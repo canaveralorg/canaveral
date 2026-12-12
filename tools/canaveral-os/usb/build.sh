@@ -44,6 +44,7 @@ build_image() (
     printf '        openssl\n        jq\n' >> mkosi.conf
     install -m755 "$bin/canaverald" "$usr/lib/canaveral-core/"
     install -m755 "$source_dir/usb/start-node" "$usr/lib/canaveral-core/"
+    install -m755 "$source_dir/usb/ensure-identity" "$usr/lib/canaveral-core/"
     install -Dm644 "$source_dir/usb/node.conf" "$usr/lib/sysusers.d/canaveral-core.conf"
     mkdir -p mkosi.extra/etc/canaveral-core
     echo '{}' > mkosi.extra/etc/canaveral-core/config.json

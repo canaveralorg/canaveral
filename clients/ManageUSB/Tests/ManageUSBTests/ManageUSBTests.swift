@@ -118,6 +118,7 @@ final class ManageUSBTests: XCTestCase {
         XCTAssertTrue(progress.queueInstall())
         XCTAssertEqual(progress.takeInstallRequest(), disk.id)
         XCTAssertEqual(progress.request, .uncertain(disk.id))
+        XCTAssertFalse(progress.canLeaveUnacknowledgedRequest)
 
         try progress.receive(ready)
         XCTAssertTrue(progress.canLeaveUnacknowledgedRequest)

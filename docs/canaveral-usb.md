@@ -22,6 +22,7 @@ sudo apt-get install build-essential pkg-config libssl-dev git ca-certificates \
   mkosi systemd-container systemd-boot systemd-boot-efi systemd-ukify \
   systemd-repart dosfstools mtools erofs-utils busybox-static rsync zstd \
   qemu-system-arm qemu-efi-aarch64 socat curl jq openssl
+tools/canaveral-os/usb/test-node-identity.sh
 tools/canaveral-os/usb/build.sh
 (cd target/usb && sha256sum -c canaveral-usb-arm64.raw.zst.sha256)
 tools/canaveral-os/usb/rehearse.sh
@@ -38,7 +39,9 @@ The test attaches the live image as read-only USB storage and creates two
 the blank disk and verifies the target is untouched until serial confirmation.
 It checks the occupied disk's digest, detaches the USB, boots the installed
 node and creates an owner. After another boot, it signs in again and compares
-installation IDs. The test removes its private files on exit.
+installation IDs and certificate fingerprints. The test removes its private
+files on exit. The separate identity test covers DHCP address changes, a
+missing key and repeated failures to flush files to disk.
 
 ## Interactive setup
 

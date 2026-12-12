@@ -52,7 +52,7 @@ boot -device qemu-xhci -drive if=none,id=live,file=usb.raw,format=raw,readonly=o
     -drive if=none,id=occupied,format=raw,file=occupied.raw \
     -device virtio-blk-pci,drive=occupied,serial=OCCUPIED \
     -device usb-storage,drive=live,bootindex=1
-await_console 'Pairing code: '
+await_console 'Pairing code: [A-Za-z0-9_-]{32}'
 tr -d '\r' < console | sed -nE 's/.*Pairing code: ([A-Za-z0-9_-]{32}).*/\1/p' > pairing
 test "$(wc -c < pairing)" -eq 33
 endpoint=127.0.0.1:19443
@@ -66,7 +66,7 @@ disk=$(jq -er 'select(.state=="ready" and (.disks|length)==1 and .disks[0].seria
 echo "Only the blank destination is offered"
 "$cli" usb "$endpoint" --pairing-file pairing --disk "$disk" > result &
 client=$!
-await_console "Type ERASE $disk "
+await_console "Type ERASE $disk [0-9]{4} within"
 status | jq -e '.state=="confirm"' >/dev/null
 test "$(stat -c %b target.raw)" = 0
 sed -nE "s/.*Type (ERASE $disk [0-9]{4}) within.*/\1/p" console | socat - UNIX-CONNECT:serial
@@ -78,7 +78,7 @@ stop
 sha256sum -c occupied.sha256
 boot
 await_console 'Canaveral node ready at'
-await_console 'Owner setup code: '
+await_console 'canaveral-health: OK release'
 # Pin the certificate from the virtual console, then exercise the installed API.
 openssl s_client -connect 127.0.0.1:18443 -showcerts </dev/null 2>/dev/null | openssl x509 -out node.pem
 fingerprint=$(openssl x509 -in node.pem -noout -fingerprint -sha256 | cut -d= -f2)
@@ -112,7 +112,7 @@ login > original
 stop
 boot
 await_console 'Canaveral node ready at'
-await_console 'Fingerprint='
+await_console 'canaveral-health: OK release'
 grep -qF "$fingerprint" console || { echo "Node certificate changed on reboot" >&2; exit 1; }
 login > reopened
 cmp original reopened

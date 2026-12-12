@@ -1,0 +1,20 @@
+#!/bin/sh
+# Run in the node's private persistent state directory before starting HTTPS.
+set -eu
+umask 077
+address=${1:?missing node IPv4 address}
+if ! test -s node.key; then
+    openssl genpkey -algorithm ED25519 -out node.key.new
+    mv node.key.new node.key
+fi
+public=$(openssl pkey -in node.key -pubout)
+if ! test -s node.pem ||
+    [ "$(openssl x509 -in node.pem -pubkey -noout 2>/dev/null)" != "$public" ] ||
+    ! openssl x509 -in node.pem -noout -checkend 604800 >/dev/null 2>&1 ||
+    ! openssl x509 -in node.pem -noout -checkip "$address" 2>/dev/null | grep -q 'does match'; then
+    openssl req -new -x509 -key node.key -days 365 -out node.pem.new \
+        -subj /CN=Canaveral -addext "subjectAltName=IP:$address" -addext 'basicConstraints=critical,CA:FALSE'
+    mv node.pem.new node.pem
+fi
+# Also sync on restart if an earlier attempt renamed files but failed to flush.
+sync -f .

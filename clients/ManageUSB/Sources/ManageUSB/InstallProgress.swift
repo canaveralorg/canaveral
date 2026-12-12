@@ -72,6 +72,8 @@ struct InstallProgress {
 
     mutating func takeInstallRequest() -> String? {
         guard case let .queued(disk) = request else { return nil }
+        // Only a status fetched after this POST may allow pairing again.
+        status = nil
         request = .uncertain(disk)
         return disk
     }
