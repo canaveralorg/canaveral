@@ -43,6 +43,7 @@ export TMPDIR="$work"
 
 zstd -qd -o usb.raw -- "$image"
 truncate -s 6G target.raw
+truncate -s 8G sata.raw nvme.raw external.raw
 cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
 
 qemu-system-x86_64 -machine q35 -accel tcg -smp 2 -m 3072 \
@@ -53,6 +54,12 @@ qemu-system-x86_64 -machine q35 -accel tcg -smp 2 -m 3072 \
     -device qemu-xhci -device usb-storage,drive=live,bootindex=1 \
     -drive if=none,id=target,format=raw,file=target.raw \
     -device virtio-blk-pci,drive=target,serial=CANAVERALTEST \
+    -drive if=none,id=ata,format=raw,file=sata.raw \
+    -device ide-hd,bus=ide.0,drive=ata,serial=SATATEST \
+    -drive if=none,id=pcie,format=raw,file=nvme.raw \
+    -device nvme,drive=pcie,serial=NVMETEST \
+    -drive if=none,id=ext,format=raw,file=external.raw \
+    -device usb-storage,drive=ext,serial=EXTERNALTEST \
     -nic user,restrict=on,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:39443-:9443 \
     -monitor unix:monitor.sock,server=on,wait=off </dev/null >/dev/null &
 vm_pid=$!
@@ -83,10 +90,10 @@ if ! { "$cli" usb "$endpoint" --pairing-file wrong-pin 2>&1 || true; } |
 fi
 status() { "$cli" --output json usb "$endpoint" --pairing-file pairing 2>/dev/null; }
 disk=$(status | jq -er '
-    select(.state == "ready" and (.disks | length) == 1
-        and .disks[0].serial == "CANAVERALTEST" and .disks[0].bytes == 6442450944)
-    | .disks[0].id | select(type == "string" and length > 0)
-') || fail 'Expected one eligible 6 GiB disk with serial CANAVERALTEST.'
+    select(.state == "ready" and ([.disks[].serial] | sort) == ["CANAVERALTEST","NVMETEST","SATATEST"])
+    | .disks[] | select(.serial == "CANAVERALTEST" and .bytes == 6442450944)
+    | .id | select(type == "string" and length > 0)
+') || fail 'Expected only the virtio, NVMe and SATA disks in the inventory.'
 
 "$cli" usb "$endpoint" --pairing-file pairing --disk "$disk" >/dev/null 2>&1 &
 client_pid=$!
@@ -112,5 +119,7 @@ if wait "$client_pid"; then
 fi
 client_pid=
 stop_vm
-[[ $(stat -c '%s %b' target.raw) == '6442450944 0' ]] || fail 'The target did not remain empty and sparse.'
-printf '%s\n' 'Boot QR pin and inventory verified. Return cancelled the install and the test disk remained sparse.'
+for device in target.raw sata.raw nvme.raw external.raw; do
+    [[ $(stat -c %b "$device") == 0 ]] || fail "Unexpected write to $device."
+done
+printf '%s\n' 'QR, pin and inventory verified. Return cancelled the install and all test disks remained sparse.'

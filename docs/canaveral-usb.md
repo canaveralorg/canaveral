@@ -83,9 +83,11 @@ USB_ARCH=amd64 USB_OUTPUT=target/usb-x86 tools/canaveral-os/usb/build.sh
 ```
 
 For the x86-64 smoke test, use a CLI native to the builder. The test boots
-the read-only USB with OVMF, reads the QR from the virtual display, checks
-pairing and disk selection, and presses Return on the virtual keyboard to
-cancel. It uses loopback port 39443. The following commands assume the
+the read-only USB with OVMF and reads the QR from the virtual display. It
+expects virtio, SATA and NVMe disks in the inventory and excludes an extra
+empty USB disk. It presses Return on the virtual keyboard to cancel and
+checks all four disks stayed untouched. It uses loopback port 39443.
+The following commands assume the
 cross-build output path above.
 
 ```sh
