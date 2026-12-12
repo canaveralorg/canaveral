@@ -1,8 +1,15 @@
 #!/bin/bash
 # Inside an isolated arm64 Debian builder with nested KVM. No host devices.
+# Usage: rehearse.sh [--hidden-data | --manage] [image [cli]]
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../../.."
+mode=install
+port=19443
+case ${1:-} in
+    --hidden-data) mode=hidden; port=29443; shift ;;
+    --manage) mode=manage; port=9443; shift ;;
+esac
 image=$(realpath "${1:-target/usb/canaveral-usb-arm64.raw.zst}")
 cli=$(realpath "${2:-target/release/canaveral}")
 work=$(mktemp -d "$HOME/usb-trial.XXXXXXXX")
@@ -20,6 +27,10 @@ cleanup() {
 }
 trap cleanup EXIT
 boot() {
+    local network="user,restrict=on,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$port-:9443"
+    if [[ $mode == install ]]; then
+        network+=",hostfwd=tcp:127.0.0.1:18443-:8443"
+    fi
     cp /usr/share/AAVMF/AAVMF_VARS.fd vars.fd
     : > console
     qemu-system-aarch64 -machine virt -accel kvm -cpu host -smp 2 -m 3072 \
@@ -27,7 +38,7 @@ boot() {
         -drive if=pflash,format=raw,file=vars.fd \
         -drive if=none,id=target,format=raw,file=target.raw \
         -device virtio-blk-pci,drive=target,serial=CANAVERALTEST \
-        -nic user,restrict=on,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:19443-:9443,hostfwd=tcp:127.0.0.1:18443-:8443 \
+        -nic "$network" \
         -chardev socket,id=term,path=serial,server=on,wait=off,logfile=console \
         -serial chardev:term -monitor none -display none "$@" &
     echo $! > pid
@@ -45,6 +56,10 @@ await_console() {
 }
 zstd -qd "$image" -o usb.raw
 truncate -s 6G target.raw
+if [[ $mode == hidden ]]; then
+    printf '\001' | dd of=target.raw bs=1 seek=$((3 * 1024 * 1024 * 1024)) conv=notrunc status=none
+    sha256sum target.raw > target.sha256
+fi
 printf 'Keep this disk intact' > occupied.raw
 truncate -s 6G occupied.raw
 sha256sum occupied.raw > occupied.sha256
@@ -55,7 +70,7 @@ boot -device qemu-xhci -drive if=none,id=live,file=usb.raw,format=raw,readonly=o
 await_console 'Pairing code: [A-Za-z0-9_-]{32}'
 tr -d '\r' < console | sed -nE 's/.*Pairing code: ([A-Za-z0-9_-]{32}).*/\1/p' > pairing
 test "$(wc -c < pairing)" -eq 33
-endpoint=127.0.0.1:19443
+endpoint=127.0.0.1:$port
 printf '%032d\n' 0 > wrong
 if "$cli" usb "$endpoint" --pairing-file wrong >/dev/null 2>&1; then exit 1; fi
 test "$(curl -ksS -o /dev/null -w '%{http_code}' "https://$endpoint/usb/v1/status")" = 401
@@ -63,14 +78,50 @@ echo "Rejected wrong pairing code and unauthenticated status"
 status() { "$cli" --output json usb "$endpoint" --pairing-file pairing; }
 status > inventory
 disk=$(jq -er 'select(.state=="ready" and (.disks|length)==1 and .disks[0].serial=="CANAVERALTEST") | .disks[0].id' inventory)
-echo "Only the blank destination is offered"
+if [[ $mode == manage ]]; then
+    echo "Waiting for Manage on loopback port $port. Private pairing file: $work/pairing"
+    await_console "Type ERASE $disk [0-9]{4} within" 480
+    test "$(stat -c %b target.raw)" = 0
+    printf '\n' | socat - UNIX-CONNECT:serial
+    await_console 'Installation cancelled'
+    status | jq -e --arg disk "$disk" '.state=="cancelled" and .disk==$disk' >/dev/null
+    # Allow the Swift client to observe the cancellation before disconnecting.
+    sleep 8
+    stop
+    test "$(stat -c %b target.raw)" = 0
+    sha256sum -c occupied.sha256
+    echo "Manage requested installation. Local cancellation left both disks intact"
+    exit 0
+fi
+if [[ $mode == hidden ]]; then
+    echo "Only the destination with blank edges is offered"
+else
+    echo "Only the blank destination is offered"
+fi
 "$cli" usb "$endpoint" --pairing-file pairing --disk "$disk" > result &
 client=$!
 await_console "Type ERASE $disk [0-9]{4} within"
 status | jq -e '.state=="confirm"' >/dev/null
-test "$(stat -c %b target.raw)" = 0
+if [[ $mode != hidden ]]; then
+    test "$(stat -c %b target.raw)" = 0
+fi
 sed -nE "s/.*Type (ERASE $disk [0-9]{4}) within.*/\1/p" console | socat - UNIX-CONNECT:serial
 await_console 'Disk verified|Installation failed' 900
+if [[ $mode == hidden ]]; then
+    if wait "$client"; then
+        echo "CLI unexpectedly accepted a disk containing existing data" >&2
+        exit 1
+    fi
+    status | jq -e --arg disk "$disk" '.state=="failed" and .disk==$disk' >/dev/null
+    grep -aqF 'disk contains existing data' console || {
+        echo "Missing expected console message: disk contains existing data" >&2
+        exit 1
+    }
+    stop
+    sha256sum -c target.sha256 occupied.sha256
+    echo "Installer rejected the destination after local confirmation and left both disks intact"
+    exit 0
+fi
 wait "$client" || { grep -a "Installer stopped" console >&2 || true; exit 1; }
 status | jq -e '.state=="complete"' >/dev/null
 echo "Write and read-back completed after local confirmation"

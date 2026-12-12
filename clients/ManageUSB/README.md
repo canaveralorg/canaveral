@@ -22,8 +22,31 @@ The [ATS exceptions](https://developer.apple.com/documentation/bundleresources/i
 cover only those four network ranges to allow manual server trust. They
 also permit HTTP at the platform level. The client always constructs HTTPS
 URLs, refuses redirects and pins the leaf before sending the bearer.
-Keep pairing links out of logs, analytics and
-restoration state. After a lost response it polls status without resending
+Keep pairing links out of logs, analytics and restoration state.
+After a lost response the client polls status without resending
 the install request. Only the local console can authorize the write.
 
 For the headless tests, use Swift 6 or later and run `swift test`.
+
+## Test against a QEMU installer
+
+On the isolated Linux builder, run `tools/canaveral-os/usb/rehearse.sh --manage`
+from the repository root. This starts a fresh USB installer at
+`10.0.2.15:9443` and forwards the port to `127.0.0.1:9443` on the builder.
+The VM has exactly one eligible disk with serial `CANAVERALTEST`.
+The rehearsal cancels from the VM console after the
+client requests installation.
+
+Forward the builder's loopback port 9443 to the same loopback port on your
+Mac. Copy the file at the path printed by the rehearsal over the private
+VM connection to a temporary user-only file on the Mac. Never print its
+contents. From this directory, run the test and remove the local file
+afterwards.
+
+```sh
+MANAGE_USB_VM_PAIRING_FILE=/path/to/private/pairing \
+  swift test --filter LiveInstallerTests
+```
+
+The test runs in debug builds and skips when the variable is unset.
+It waits up to 30 seconds for the requested disk to reach the cancelled state.

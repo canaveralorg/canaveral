@@ -1,13 +1,14 @@
 #!/bin/bash
-# Produce ordinary files only. Run on a native Debian 13 builder.
+# Produce ordinary files only. Run on a Debian 13 builder.
 set -euo pipefail
 umask 022
 cd "$(dirname "$0")/../../.."
 source_dir=$PWD/tools/canaveral-os
-case "$(uname -m)" in
-  aarch64) arch=arm64; console=ttyAMA0 ;;
-  x86_64) arch=amd64; console=tty1 ;;
-  *) echo "Unsupported build machine" >&2; exit 1 ;;
+host=$(uname -m)
+case "${USB_ARCH:-$host}" in
+  arm64|aarch64) arch=arm64; mkosi_arch=arm64; console=ttyAMA0 ;;
+  amd64|x86_64) arch=amd64; mkosi_arch=x86-64; console=tty1 ;;
+  *) echo "Unsupported image architecture" >&2; exit 1 ;;
 esac
 out=${USB_OUTPUT:-"$PWD/target/usb"}
 mkdir -p "$out"
@@ -20,8 +21,17 @@ case $profile in
   debug) flags=() ;;
   *) exit 2 ;;
 esac
+target_dir=${CARGO_TARGET_DIR:-target}
+case "$host:$arch" in
+  aarch64:arm64|x86_64:amd64) ;;
+  aarch64:amd64)
+    flags+=(--target x86_64-unknown-linux-gnu)
+    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=x86_64-linux-gnu-gcc
+    target_dir=$target_dir/x86_64-unknown-linux-gnu ;;
+  *) echo "Unsupported builder and target combination" >&2; exit 1 ;;
+esac
 cargo build --locked "${flags[@]}" -p canaverald -p canaveral-cli
-bin=$(realpath "${CARGO_TARGET_DIR:-target}/$profile")
+bin=$(realpath "$target_dir/$profile")
 build_image() (
   kind=$1
   mkdir "$work/$kind"
@@ -32,7 +42,7 @@ build_image() (
   preset=$usr/lib/systemd/system-preset/10-canaveral.preset
   rm "$units/serial-getty@ttyAMA0.service.d/lab-shell.conf"
   rm -r "$usr/lib/sysupdate.d"
-  sed -i "s/arm64/$arch/g; s/console=ttyAMA0/console=$console systemd.getty_auto=no/" mkosi.conf
+  sed -i "s/^Architecture=.*/Architecture=$mkosi_arch/; s/linux-image-arm64/linux-image-$arch/; s/console=ttyAMA0/console=$console systemd.getty_auto=no/" mkosi.conf
   if [[ $console = tty1 ]]; then
     # Debian enables this instance independently of the getty generator.
     # shellcheck disable=SC2016

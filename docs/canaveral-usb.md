@@ -1,21 +1,23 @@
 # Install a first Canaveral node from USB
 
-This is an unsigned lab build for isolated virtual machines. It creates a new,
-single-node installation. It has no join flow, release signing, supported
-hardware list or production update channel. Never use it on a machine with
-data you need.
+Use this unsigned lab build only in an isolated virtual machine with disposable
+virtual disks. It creates a fresh, single-node installation. Joining an existing
+cluster, upgrading an existing node and installing on physical hardware are
+outside this lab's scope.
 
-The CLI and [Canaveral Manage](../clients/ManageUSB/README.md) share a small
-installer API. Only the live USB has a disk writer. The installed daemon has
-no install endpoint. The keyboard attached to the target authorizes each
-write so that a pairing code alone cannot erase a disk.
+Run the CLI or [Canaveral Manage](../clients/ManageUSB/README.md) separately
+from the target. Both connect to the live USB, which contains the installer
+API and disk writer. The target's local console authorizes each write. After
+installation, the CLI uses the daemon's public API for owner setup and sign-in.
 
 ## Try it in an isolated VM
 
-Use a native Debian 13 arm64 builder with nested KVM, the Rust toolchain from
-this checkout, mkosi and enough space for two disk images and a Rust build.
-The builder needs access to Debian packages and the Rust dependency registry.
-The nested test machine gets a private network and two loopback-only forwards.
+From the repository root on a Debian 13 arm64 builder, use the Rust toolchain
+from this checkout, mkosi and a working nested KVM setup. Allow disk space for
+the Rust build, image build and rehearsal scratch files. The builder needs
+access to Debian packages and the Rust dependency registry. The full installation
+rehearsal is arm64-only. QEMU gives the guest a restricted network and forwards installer
+port 9443 and node API port 8443 to builder loopback ports 19443 and 18443.
 
 ```sh
 sudo apt-get install build-essential pkg-config libssl-dev git ca-certificates \
@@ -29,26 +31,78 @@ tools/canaveral-os/usb/rehearse.sh
 ```
 
 The build produces a compressed raw disk and checksum in `target/usb`.
-Use a fresh `USB_OUTPUT` directory for a new build. For faster iteration,
-set `USB_PROFILE=debug` and pass the compressed image path and
-`target/debug/canaveral` as arguments to the rehearsal. The checksum detects
-corruption. It does not authenticate the publisher.
+Use a fresh `USB_OUTPUT` directory for a new build. The checksum detects
+corruption. The build is unsigned.
 
-The test attaches the live image as read-only USB storage and creates two
-6 GiB virtio disks. It rejects a wrong code, checks that the CLI offers only
-the blank disk and verifies the target is untouched until serial confirmation.
-It checks the occupied disk's digest, detaches the USB, boots the installed
-node and creates an owner. After another boot, it signs in again and compares
-installation IDs and certificate fingerprints. The test removes its private
-files on exit. The separate identity test covers DHCP address changes, a
-missing key and repeated failures to flush files to disk.
+Run `rehearse.sh [--hidden-data | --manage] [image [cli]]`. Put the mode
+before the paths. The optional paths default to
+`target/usb/canaveral-usb-arm64.raw.zst` and `target/release/canaveral`.
+Relative paths are resolved from the repository root. For a build with
+`USB_PROFILE=debug`, pass the compressed image path followed by
+`target/debug/canaveral` when using Cargo's default target directory.
+
+The default rehearsal attaches the live image as read-only USB storage and
+creates two 6 GiB virtio disks. It checks that a wrong code is rejected, the
+CLI offers only the blank disk and that disk remains sparse while serial
+confirmation is pending. It checks the occupied disk's digest, detaches the
+USB, boots the installed node and creates an owner. After another boot, it
+signs in again and compares installation IDs and certificate fingerprints.
+
+```sh
+tools/canaveral-os/usb/rehearse.sh --hidden-data
+# Use custom paths when overriding the image and CLI.
+tools/canaveral-os/usb/rehearse.sh --hidden-data /path/to/canaveral-usb-arm64.raw.zst \
+  /path/to/canaveral
+```
+
+This mode puts a nonzero byte in the middle of the destination disk. The disk
+still appears in the inventory because its edges are blank and the signature
+probe passes. After serial confirmation, the full scan must reject the disk
+and the install command must fail. The rehearsal checks both disk digests and
+ends before booting an installed node. This mode uses loopback port 29443.
+
+Use `tools/canaveral-os/usb/rehearse.sh --manage` for the
+[Swift client test](../clients/ManageUSB/README.md#test-against-a-qemu-installer).
+It waits for Manage on loopback port 9443 and cancels at the virtual console
+without writing. All modes remove their private files on exit.
+The separate identity test covers DHCP address changes, a missing
+key and repeated failures to flush files to disk.
+
+## Build and test the x86-64 installer
+
+On a native Debian 13 x86-64 builder, the same build command produces
+`canaveral-usb-amd64.raw.zst`. On an arm64 builder, install the cross compiler,
+the Rust target and QEMU user emulation first. The kernel must have the
+`qemu-x86_64` binary format handler enabled. Keep the two outputs separate.
+
+```sh
+sudo apt-get install gcc-x86-64-linux-gnu libc6-dev-amd64-cross qemu-user qemu-user-binfmt
+rustup target add x86_64-unknown-linux-gnu
+USB_ARCH=amd64 USB_OUTPUT=target/usb-x86 tools/canaveral-os/usb/build.sh
+(cd target/usb-x86 && sha256sum -c canaveral-usb-amd64.raw.zst.sha256)
+```
+
+For the x86-64 smoke test, use a CLI native to the builder. The test boots
+the read-only USB with OVMF, reads the QR from the virtual display, checks
+pairing and disk selection, and presses Return on the virtual keyboard to
+cancel. It uses loopback port 39443. The following commands assume the
+cross-build output path above.
+
+```sh
+sudo apt-get install qemu-system-x86 ovmf zbar-tools
+cargo build --locked --release -p canaveral-cli
+tools/canaveral-os/usb/rehearse-amd64.sh target/usb-x86/canaveral-usb-amd64.raw.zst target/release/canaveral
+```
 
 ## Interactive setup
 
-1. Attach the uncompressed image as a USB disk to an isolated UEFI VM
-   with Secure Boot off, wired DHCP on a private IPv4 network and a blank
-   internal disk. The arm64 console is `ttyAMA0`. The untested amd64 build
-   uses `tty1`. The builder uses the local architecture.
+1. Decompress the verified image with `zstd -d canaveral-usb-arm64.raw.zst`
+   from its output directory. Attach the resulting `.raw` file as read-only
+   USB storage to an isolated arm64 UEFI VM with Secure Boot off, wired DHCP
+   on a private IPv4 network and a blank internal virtual disk. Use the
+   `ttyAMA0` console. The build script targets the builder's architecture and
+   uses the VGA console on `tty1` for amd64. Use wired Ethernet. The lab
+   image has no Wi-Fi setup or supplemental non-free firmware bundle.
 2. Scan the target's QR code with an iPhone running Manage, enter its
    address and code in Manage, or run the command on screen. For example,
    `canaveral usb 192.168.1.20:9443` prompts privately for the pairing code.
@@ -70,18 +124,23 @@ Substitute the address shown on that console.
 
 ```sh
 address=192.168.1.20:8443
-openssl s_client -connect "$address" </dev/null 2>/dev/null | openssl x509 -out node.pem
-openssl x509 -in node.pem -noout -fingerprint -sha256
+lab=$(mktemp -d)
+openssl s_client -connect "$address" </dev/null 2>/dev/null | openssl x509 -out "$lab/node.pem"
+openssl x509 -in "$lab/node.pem" -noout -fingerprint -sha256
 # Continue only after verifying the fingerprint locally.
-canaveral --api "https://$address" --ca-cert node.pem setup --display-name Owner
-canaveral --api "https://$address" --ca-cert node.pem login ACCOUNT_ID
-canaveral --api "https://$address" --ca-cert node.pem status
+canaveral --api "https://$address" --ca-cert "$lab/node.pem" setup --display-name Owner
+canaveral --api "https://$address" --ca-cert "$lab/node.pem" \
+  --session-file "$lab/session.json" login ACCOUNT_ID
+canaveral --api "https://$address" --ca-cert "$lab/node.pem" \
+  --session-file "$lab/session.json" status
 ```
 
-Enter the owner credential and password at the prompts. Keep the returned
-account ID for login. Verify the fingerprint again if DHCP changes the
-address or the node refreshes its certificate. The private key, installation
-identity and database live on the installed disk's state partition.
+Enter the owner credential and password at the prompts. Replace `ACCOUNT_ID`
+with the ID returned by setup. Use the same lab session file for subsequent
+commands. If DHCP changes the address or the node refreshes its certificate,
+fetch the certificate again and verify it against the current console
+fingerprint. Sign in again if the API address changes. The private key,
+installation identity and database live on the installed disk's state partition.
 
 ## Pairing and recovery
 
@@ -100,10 +159,11 @@ identity and database live on the installed disk's state partition.
 - Only whole, internal, non-hotplug disks with 512-byte logical sectors
   and sufficient capacity qualify. The inventory excludes partitions,
   mounted or held devices, recognized signatures and nonzero disk edges.
-  Before writing, the service stages the image in RAM, checks its digest,
-  rechecks the disk identity under exclusive access and reads the entire
-  disk. Any nonzero byte or read error stops the write.
-- If the client disconnects, reconnect to the same boot. A repeated request
+  After local confirmation, the service stages the image in RAM, checks its
+  digest, rechecks the disk identity under exclusive access and reads the
+  entire disk. Any nonzero byte or read error prevents the write.
+- If the CLI disconnects or times out, run it again with the same `--disk ID`
+  and pairing code to follow the same boot's progress. A repeated request
   cannot start a second write. After cancellation, reboot for a fresh code.
   After power loss or a failed write, treat the disk as incomplete. There
   is no persistent journal or automatic resume across power loss. Inspect

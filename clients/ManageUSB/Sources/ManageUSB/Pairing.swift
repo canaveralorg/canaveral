@@ -43,6 +43,16 @@ struct Pairing: Sendable {
         )
     }
 
+    #if DEBUG
+    // The QEMU integration test connects through a fixed, private loopback forward.
+    init(testLoopbackForwarding pairing: Pairing) {
+        address = "127.0.0.1"
+        baseURL = URL(string: "https://127.0.0.1:9443/usb/v1")!
+        pin = pairing.pin
+        bearer = pairing.bearer
+    }
+    #endif
+
     private init(endpoint: Substring, code: Substring) throws {
         let parts = endpoint.split(separator: ":", omittingEmptySubsequences: false)
         guard let host = parts.first, Self.isPrivateIPv4(host),
