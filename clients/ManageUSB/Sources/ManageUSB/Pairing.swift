@@ -80,6 +80,7 @@ struct Pairing: Sendable {
             return false
         }
         return octets[0] == 10 ||
+            (octets[0] == 169 && octets[1] == 254) ||
             (octets[0] == 172 && (16...31).contains(octets[1])) ||
             (octets[0] == 192 && octets[1] == 168)
     }

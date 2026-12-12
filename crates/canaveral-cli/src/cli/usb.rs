@@ -77,7 +77,9 @@ impl State {
             Self::Ready => "Ready",
             Self::Confirm => "Waiting for local confirmation",
             Self::Writing => "Writing to disk",
-            Self::Complete => "Installation complete",
+            Self::Complete => {
+                "Disk verified. Power off, remove the USB drive and boot the installed disk."
+            }
             Self::Failed => "Installation failed",
             Self::Cancelled => "Installation cancelled",
         }

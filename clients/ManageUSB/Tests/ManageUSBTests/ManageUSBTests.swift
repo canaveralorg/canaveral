@@ -18,6 +18,14 @@ final class ManageUSBTests: XCTestCase {
         XCTAssertEqual(urlSafe.bearer, "_-\(code.suffix(14))")
     }
 
+    func testLinkLocalInstallerUsesPinnedHTTPS() throws {
+        let link = try Pairing(link: "canaveral://usb/169.254.12.3:9443#\(code)")
+        let manual = try Pairing(address: "169.254.12.3", code: code)
+        XCTAssertEqual(link.baseURL, manual.baseURL)
+        XCTAssertEqual(link.baseURL.absoluteString, "https://169.254.12.3:9443/usb/v1")
+        XCTAssertThrowsError(try Pairing(address: "169.253.12.3", code: code))
+    }
+
     func testRejectsInvalidEndpoints() {
         let endpoints = [
             "192.168.1.20:443", "127.0.0.1:9443", "172.15.0.1:9443", "172.32.0.1:9443",
@@ -112,6 +120,7 @@ final class ManageUSBTests: XCTestCase {
         XCTAssertEqual(progress.request, .uncertain(disk.id))
 
         try progress.receive(ready)
+        XCTAssertTrue(progress.canLeaveUnacknowledgedRequest)
         progress.select(disk.id)
         XCTAssertFalse(progress.queueInstall())
         XCTAssertNil(progress.takeInstallRequest())
@@ -121,6 +130,7 @@ final class ManageUSBTests: XCTestCase {
 
         for state: InstallerStatus.State in [.confirm, .writing, .complete] {
             try progress.receive(InstallerStatus(state: state, disks: [], disk: disk.id))
+            XCTAssertFalse(progress.canLeaveUnacknowledgedRequest)
             XCTAssertEqual(progress.status?.state, state)
             XCTAssertNil(progress.takeInstallRequest())
         }

@@ -1,0 +1,29 @@
+[Unit]
+Description=Canaveral USB installation
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/usr/lib/canaveral-os/node.zst
+
+[Service]
+ExecStart=/usr/lib/canaveral-core/canaveral-usb
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+TTYReset=yes
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+StateDirectory=canaveral-stage
+StateDirectoryMode=0700
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

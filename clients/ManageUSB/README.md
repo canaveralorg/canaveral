@@ -1,42 +1,29 @@
-# Manage USB
+# Canaveral Manage
 
-`ManageUSB` is a standalone Swift package for a future Canaveral app on
-iOS 17+ or macOS 14+. It talks directly to the booted USB installer.
+The iPhone and Mac app pairs directly with the Canaveral OS USB installer.
+The SwiftUI view and protocol client also ship as a local Swift package.
 
-1. Add this directory as a local Swift package in the host app and link the
-   `ManageUSB` library. Import ManageUSB and SwiftUI in the host app, then
-   present `ManageInstallationView` in a navigation container.
-2. Register the `canaveral` URL scheme in the host app’s URL Types. Keep the
-   view in the active scene’s hierarchy so it can receive
-   `canaveral://usb/192.168.1.20:9443#CODE` through SwiftUI’s `onOpenURL`.
-   Users can also paste the link or enter the address and code from the
-   target console.
-3. Give the app local network access. Set `NSLocalNetworkUsageDescription`
-   to explain that the app connects to a USB installer on the local network.
-   Enable `NSAllowsLocalNetworking` in the host’s ATS configuration for the
-   literal IP connection, and enable outgoing network connections if the Mac
-   app is sandboxed.
+## Build the app
 
-```swift
-NavigationStack {
-    ManageInstallationView()
-}
-```
+From this directory, run `xcodegen generate` and open
+`CanaveralManage.xcodeproj`. Choose your Apple Development team locally
+and run the CanaveralManage scheme on iOS 17+ or macOS 14+. The app registers
+the `canaveral` URL scheme and requests local network access. The generated
+project and your signing settings stay outside version control.
 
-The view requires a private IPv4 address on port 9443 and uses the pairing
-code to pin the TLS leaf before sending the bearer. Keep pairing links out
-of app analytics and restoration state. After the user chooses a disk, the
-view sends one install request. The target console authorizes the erase and
-installation. If the connection drops, the view continues checking status
-and directs the user to the console.
+On the same private network, scan the QR code with the iPhone camera or
+enter the displayed address and pairing code in Manage. Use only a code
+from the machine in front of you. Choose a disk, request installation and
+check the model, capacity and serial on the target before confirming there.
+See the [installer guide](../../docs/canaveral-usb.md) for what happens next.
 
-Run the headless parsing and state tests on a Mac with Swift 6 or later from
-this directory.
+The view accepts only private or link-local IPv4 addresses on port 9443.
+The [ATS exceptions](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsallowslocalnetworking)
+cover only those four network ranges to allow manual server trust. They
+also permit HTTP at the platform level. The client always constructs HTTPS
+URLs, refuses redirects and pins the leaf before sending the bearer.
+Keep pairing links out of logs, analytics and
+restoration state. After a lost response it polls status without resending
+the install request. Only the local console can authorize the write.
 
-```sh
-(
-  scratch=$(mktemp -d /private/tmp/manage-usb.XXXXXX) || exit 1
-  trap 'rm -rf -- "$scratch"' EXIT
-  swift test --scratch-path "$scratch"
-)
-```
+For the headless tests, use Swift 6 or later and run `swift test`.

@@ -13,7 +13,7 @@ final class InstallModel {
     var paired: Bool { installer != nil }
 
     var canReset: Bool {
-        stopped || progress.status?.state.terminal == true ||
+        stopped || progress.status?.state.terminal == true || progress.canLeaveUnacknowledgedRequest ||
             (progress.request == nil && (progress.status == nil || progress.canChooseDisk))
     }
 

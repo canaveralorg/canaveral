@@ -38,7 +38,7 @@ const rustRuns = [
   {
     job: foundation,
     command: 'cargo test -p canaverald -p canaveral-cli --locked',
-    targets: ['canaverald', 'canaverald-bin', 'canaveral-bin', 'client_binary', 'http', 'durable'],
+    targets: ['canaverald', 'canaverald-bin', 'canaveral-usb-bin', 'canaveral-bin', 'client_binary', 'http', 'durable'],
     collectCli: true,
   },
   ...packages.flatMap(pkg => pkg.rustRuns ?? []),

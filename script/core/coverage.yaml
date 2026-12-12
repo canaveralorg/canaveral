@@ -1,6 +1,34 @@
 # Stable capability IDs and exact test names. See docs/core/testing.md.
 coverage:
   - capabilities:
+      - cli:usb
+      - feature:usb-client-pairing
+    checks:
+      - job: core/foundation
+        tests:
+          - canaveral-bin::cli::usb::tests::usb_dispatch_does_not_open_core_api_or_session
+          - canaveral-bin::cli::usb::tests::pairing_code_splits_leaf_pin_from_bearer
+          - canaveral-bin::cli::usb::tests::installation_action_requires_exact_disk_and_resumes_existing_work
+          - canaveral-bin::cli::usb::tests::status_output_escapes_controls_and_redacts_bearer
+  - capabilities:
+      - feature:usb-local-confirmation
+    checks:
+      - job: core/foundation
+        tests:
+          - canaveral-usb-bin::setup::tests::only_a_single_live_pairing_can_inspect_disks
+          - canaveral-usb-bin::setup::tests::expired_unknown_and_repeated_install_requests_cannot_start_writes
+  - capabilities:
+      - feature:usb-disk-eligibility
+      - feature:usb-image-verification
+    checks:
+      - job: core/foundation
+        tests:
+          - canaveral-usb-bin::disk::tests::selects_only_internal_whole_disks_with_safe_kernel_names
+          - canaveral-usb-bin::disk::tests::mountinfo_identifies_the_live_disk_by_device_number
+          - canaveral-usb-bin::disk::tests::blank_check_rejects_nonzero_bytes_and_short_reads
+          - canaveral-usb-bin::disk::tests::stage_rejects_short_oversized_and_corrupt_payloads
+          - canaveral-usb-bin::disk::tests::verifies_exact_written_bytes_and_detects_readback_corruption
+  - capabilities:
       - daemon:status
     checks:
       - job: core/foundation

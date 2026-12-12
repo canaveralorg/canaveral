@@ -1,0 +1,19 @@
+#!/bin/sh
+set -eu
+state=/var/lib/canaveral-core
+for _ in $(seq 1 60); do
+    if runuser -u canaveral-core -- /usr/lib/canaveral-core/canaverald status --system --local --output json \
+        --state-dir "$state" --runtime-dir /run/canaveral-core | jq -se 'length == 1 and (.[0] | .daemonRunning and .raftRunning)' >/dev/null; then
+        address=$(ip -4 -o addr show scope global | awk 'NR==1 { split($4,a,"/"); print a[1] }')
+        echo "Canaveral node ready at https://$address:8443" >/dev/console
+        openssl x509 -in "$state/node.pem" -noout -fingerprint -sha256 >/dev/console
+        if test -s "$state/operator-setup.token"; then
+            printf 'Owner setup code: ' >/dev/console
+            cat "$state/operator-setup.token" >/dev/console
+            echo >/dev/console
+        fi
+        exit 0
+    fi
+    sleep 1
+done
+exit 1

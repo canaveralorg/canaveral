@@ -166,7 +166,7 @@ mod checks {
                 return Err(invalid("invalid node image SHA-256"));
             }
             let mut sha256 = [0; 32];
-            for (output, pair) in sha256.iter_mut().zip(digest.chunks_exact(2)) {
+            for (output, pair) in sha256.iter_mut().zip(digest.as_chunks::<2>().0) {
                 let hex = |byte: u8| (byte as char).to_digit(16).unwrap_or_default() as u8;
                 *output = (hex(pair[0]) << 4) | hex(pair[1]);
             }
@@ -219,7 +219,7 @@ mod checks {
             }
             Ok(())
         })?;
-        if (&mut *input).bytes().next().transpose()?.is_some() {
+        if input.read(&mut [0])? != 0 {
             return Err(invalid("node image exceeds its declared size"));
         }
         image.check(digest)?;
@@ -268,11 +268,15 @@ mod linux {
     const ZSTD: &str = "/usr/bin/zstd";
 
     pub fn inventory() -> io::Result<Vec<Disk>> {
+        let image = Image::parse(&sidecar("node.size")?, &sidecar("node.sha256")?)?;
         let listing = list_devices()?;
         let mut disks = Vec::new();
         for row in &listing.blockdevices {
             let candidate = (|| {
                 let disk = snapshot(&listing, &row.kname)?;
+                if disk.bytes < image.bytes {
+                    return Err(invalid("disk is too small"));
+                }
                 let mut fd = open_disk(&disk, OFlags::RDONLY)?;
                 check_open_disk(&mut fd, &disk)?;
                 probe_blank(&mut fd, disk.bytes)?;
@@ -394,7 +398,7 @@ mod linux {
         {
             return Err(invalid("disk has holders"));
         }
-        for entry in read_dir(&sysfs) {
+        for entry in read_dir(&sysfs)? {
             let entry = entry?;
             if entry.file_type()?.is_dir() && entry.path().join("partition").try_exists()? {
                 return Err(invalid("disk has partitions"));
@@ -543,7 +547,7 @@ mod linux {
     }
 
     fn verified_stage(image: Image) -> io::Result<File> {
-        let mut stage = tempfile::tempfile_in("/run")?;
+        let mut stage = tempfile::tempfile_in("/var/lib/canaveral-stage")?;
         let mut child = command(ZSTD)
             .args(["--decompress", "--stdout", "--quiet"])
             .stdin(payload_file("node.zst")?)

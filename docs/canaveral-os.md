@@ -10,6 +10,10 @@ The prototype in [`tools/canaveral-os/`](../tools/canaveral-os) proves the
 A/B update and rollback mechanism on Debian 13 arm64. It is not a product
 image: it is unsigned, has a lab shell and does not run canaverald.
 
+The [paired USB installer](canaveral-usb.md) builds a separate live image
+and a first-node image from this base. It removes the lab shell and boots
+the installed daemon with persistent state. Both images are experimental.
+
 ## Decision
 
 Proposed direction, chosen for the prototype on 3 December 2026:

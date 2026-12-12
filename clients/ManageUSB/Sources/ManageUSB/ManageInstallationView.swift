@@ -81,7 +81,9 @@ public struct ManageInstallationView: View {
                 diskChoice(status.disks)
             }
             if model.canReset {
-                Button("Change installer") { model.reset() }
+                Button(model.progress.canLeaveUnacknowledgedRequest ? "Disconnect and pair again" : "Change installer") {
+                    model.reset()
+                }
             }
         }
     }
@@ -115,7 +117,7 @@ public struct ManageInstallationView: View {
             switch model.progress.request {
             case nil: "Ready to install."
             case .queued: "Requesting installation…"
-            case .uncertain: "The request hasn’t been acknowledged. Check the target console while status refreshes."
+            case .uncertain: "Check the target console. If no request arrived, disconnect and pair again. Disconnecting won’t cancel an installation."
             case .accepted: "Request accepted. Check the target console for the confirmation prompt."
             }
         case .confirm:
@@ -123,7 +125,7 @@ public struct ManageInstallationView: View {
         case .writing:
             "Writing Canaveral to disk. Leave the target powered on."
         case .complete:
-            "Installation complete. Follow the target console’s instructions to remove the USB drive and reboot."
+            "Disk verified. Power off, remove the USB drive and boot the installed disk."
         case .failed:
             "Installation failed. Check the target console for details."
         case .cancelled:

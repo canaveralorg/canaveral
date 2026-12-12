@@ -41,6 +41,11 @@ struct InstallProgress {
 
     var canChooseDisk: Bool { status?.state == .ready && request == nil }
 
+    var canLeaveUnacknowledgedRequest: Bool {
+        guard case .uncertain = request else { return false }
+        return status?.state == .ready
+    }
+
     mutating func receive(_ status: InstallerStatus) throws {
         if status.state != .ready, let request,
            !Self.sameID(status.disk, request.disk) {
