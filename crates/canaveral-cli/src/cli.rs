@@ -18,6 +18,7 @@ mod mcp;
 mod output;
 mod permanent;
 mod resources;
+mod usb;
 mod volume;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -37,7 +38,7 @@ pub struct Args {
         env = "CANAVERAL_CORE_API",
         default_value = "http://127.0.0.1:8080"
     )]
-    api: Url,
+    api: String,
     #[arg(long, global = true, env = "CANAVERAL_CORE_SESSION_FILE")]
     session_file: Option<PathBuf>,
     #[arg(
@@ -61,6 +62,8 @@ pub struct Args {
 enum Operation {
     #[command(about = "Serve project-scoped MCP tools over stdio")]
     Mcp(mcp::Options),
+    #[command(about = "Connect to a Canaveral OS USB installer")]
+    Usb(usb::Options),
     Node {
         #[command(subcommand)]
         command: cluster::Node,
@@ -415,8 +418,14 @@ fn session_path() -> Result<PathBuf, Failure> {
 }
 
 pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
+    // The boot installer has its own endpoint, credentials and TLS trust.
+    if let Operation::Usb(options) = args.command {
+        options.run(args.output).await?;
+        return Ok(None);
+    }
+    let url = Url::parse(&args.api).map_err(|_| local("invalid core API URL"))?;
     if let Operation::Mcp(options) = args.command {
-        let api = Api::open(args.api, PathBuf::new(), None, args.ca_cert.as_deref())?;
+        let api = Api::open(url, PathBuf::new(), None, args.ca_cert.as_deref())?;
         mcp::run(api, options).await?;
         return Ok(None);
     }
@@ -424,9 +433,9 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
         Some(file) => file,
         None => session_path()?,
     };
-    let api = Api::open(args.api, file, args.operation_id, args.ca_cert.as_deref())?;
+    let api = Api::open(url, file, args.operation_id, args.ca_cert.as_deref())?;
     let result = match args.command {
-        Operation::Mcp(_) => unreachable!(),
+        Operation::Mcp(_) | Operation::Usb(_) => unreachable!(),
         Operation::Node { command } => command.run(&api).await?,
         Operation::NodeDefaults { command } => command.run(&api).await?,
         Operation::JoinToken { command } => command.run(&api).await?,
