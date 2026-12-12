@@ -8,11 +8,14 @@ test -n "$address"
 if ! test -s node.key; then
     openssl genpkey -algorithm ED25519 -out node.key.new
     mv node.key.new node.key
+    sync -f .
 fi
 if ! openssl x509 -in node.pem -noout -checkend 604800 >/dev/null 2>&1 || ! openssl x509 -in node.pem -noout -checkip "$address" 2>/dev/null | grep -q 'does match'; then
     openssl req -new -x509 -key node.key -days 365 -out node.pem.new \
         -subj /CN=Canaveral -addext "subjectAltName=IP:$address" -addext 'basicConstraints=critical,CA:FALSE'
     mv node.pem.new node.pem
+    # Do not advertise a certificate until it survives immediate power loss.
+    sync -f .
 fi
 exec /usr/lib/canaveral-core/canaverald serve --system --config /etc/canaveral-core/config.json \
     --replication-bind 127.0.0.1:18444 --bind "$address:8443" --origin "https://$address:8443" --tls-cert "$PWD/node.pem" --tls-key "$PWD/node.key" \

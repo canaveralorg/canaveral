@@ -112,6 +112,8 @@ login > original
 stop
 boot
 await_console 'Canaveral node ready at'
+await_console 'Fingerprint='
+grep -qF "$fingerprint" console || { echo "Node certificate changed on reboot" >&2; exit 1; }
 login > reopened
 cmp original reopened
 echo "Owner login and installation identity survived a second boot"
