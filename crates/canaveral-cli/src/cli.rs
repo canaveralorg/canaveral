@@ -20,6 +20,7 @@ mod permanent;
 mod resources;
 mod usb;
 mod volume;
+mod wake;
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Output {
@@ -157,13 +158,14 @@ pub enum Failure {
     ControlLeader(std::net::SocketAddr),
     Local(&'static str),
     Network,
+    PowerOutcomeUnknown,
 }
 
 impl Failure {
     pub fn exit_code(&self) -> u8 {
         match self {
             Self::Local(_) => 2,
-            Self::Network | Self::ControlLeader(_) => 7,
+            Self::Network | Self::ControlLeader(_) | Self::PowerOutcomeUnknown => 7,
             Self::Api(code) | Self::CurrentVersion { code, .. } => match code.status() {
                 401 | 403 => 3,
                 404 | 410 => 4,
@@ -187,6 +189,9 @@ impl Failure {
                 json!({"code": "control_leader_required", "leader": address})
             }
             Self::Network => json!({"code": "network_error", "title": self.to_string()}),
+            Self::PowerOutcomeUnknown => {
+                json!({"code": "power_outcome_unknown", "title": self.to_string()})
+            }
             _ => json!({"code": "local_error", "title": self.to_string()}),
         }
     }
@@ -208,6 +213,9 @@ impl fmt::Display for Failure {
             ),
             Self::Local(message) => out.write_str(message),
             Self::Network => out.write_str("could not complete request to Canaveral"),
+            Self::PowerOutcomeUnknown => out.write_str(
+                "Power operation outcome is unknown. Check node hardware and its last power operation before issuing another command.",
+            ),
         }
     }
 }
@@ -309,6 +317,22 @@ impl Api {
         version: Option<u64>,
         authorised: bool,
     ) -> Result<Value, Failure> {
+        let response = self
+            .request(method, path, body, version, authorised)?
+            .send()
+            .await
+            .map_err(|_| Failure::Network)?;
+        Self::decode_response(response).await
+    }
+
+    fn request(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        version: Option<u64>,
+        authorised: bool,
+    ) -> Result<reqwest::RequestBuilder, Failure> {
         let mut req = self
             .http
             .request(method.clone(), format!("{}/api/v1{path}", self.base));
@@ -327,7 +351,10 @@ impl Api {
         if let Some(body) = body {
             req = req.json(&body);
         }
-        let res = req.send().await.map_err(|_| Failure::Network)?;
+        Ok(req)
+    }
+
+    async fn decode_response(res: reqwest::Response) -> Result<Value, Failure> {
         let version = res
             .headers()
             .get(reqwest::header::ETAG)
@@ -422,6 +449,12 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
     if let Operation::Usb(options) = args.command {
         options.run(args.output).await?;
         return Ok(None);
+    }
+    if let Operation::Node {
+        command: cluster::Node::Wake { mac },
+    } = args.command
+    {
+        return wake::send(mac).map(Some);
     }
     let url = Url::parse(&args.api).map_err(|_| local("invalid core API URL"))?;
     if let Operation::Mcp(options) = args.command {

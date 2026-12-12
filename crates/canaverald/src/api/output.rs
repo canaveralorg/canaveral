@@ -458,6 +458,7 @@ mod tests {
                 enrolment_address: None,
                 node_id: controller.node_id,
                 started: std::time::Instant::now(),
+                node_power: None,
                 host_enabled: false,
                 health: |_| Box::pin(async { Err(StoreError::Unavailable) }),
                 join_material: None,

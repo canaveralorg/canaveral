@@ -1,0 +1,11 @@
+[Unit]
+Description=Canaveral OS graceful @COMMAND@ request
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --no-block @COMMAND@
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX

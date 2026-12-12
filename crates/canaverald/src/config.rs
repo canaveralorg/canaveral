@@ -197,6 +197,9 @@ pub struct Serve {
     config: Option<PathBuf>,
     #[arg(long)]
     system: bool,
+    /// Enable the installed Canaveral OS power sockets.
+    #[arg(long, requires = "system")]
+    os_power: bool,
     #[command(flatten)]
     overrides: Settings,
 }
@@ -560,6 +563,13 @@ impl Serve {
                 }
             }
 
+            // OS power management is reserved for the single-node image.
+            // Recover a power hold before the inventory task can change capacity.
+            let node_power = if self.os_power && enrolment_bind.is_none() {
+                Some(canaverald::NodePower::installed(&state, &*store, bootstrap.node.actor()).await.map_err(Failure::Api)?)
+            } else {
+                None
+            };
             let inventory = async {
                 if host && first_host.is_none() {
                     bootstrap.node.report(&*store, &state, change_signal.clone()).await;
@@ -588,6 +598,7 @@ impl Serve {
                             })
                         }));
                     }
+                    diagnostics.node_power = node_power;
                     serve_with_diagnostics(
                         listener,
                         Arc::clone(&store),

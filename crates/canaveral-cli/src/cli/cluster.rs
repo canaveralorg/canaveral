@@ -3,7 +3,8 @@ use crate::local;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use canaveral_domain::{CredentialKind, JoinMaterial, NodeBudgets, NodeRoles, NodeTenancy};
 use clap::Subcommand;
-use serde::{de::DeserializeOwned, Serialize};
+use reqwest::{Method, StatusCode};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     net::SocketAddr,
@@ -57,6 +58,29 @@ pub(super) enum Node {
     },
     Usage {
         node_id: Uuid,
+    },
+    /// Show hardware inventory and the last power operation for a node.
+    Hardware {
+        node_id: Uuid,
+    },
+    /// Reboot a node. Requires --confirm and --operation-id.
+    Reboot {
+        node_id: Uuid,
+        #[arg(long, value_name = "NODE_ID")]
+        confirm: Uuid,
+    },
+    /// Shut down a node. Requires --confirm and --operation-id.
+    ///
+    /// To turn it back on, you may need physical access or a working Wake-on-LAN setup.
+    Shutdown {
+        node_id: Uuid,
+        #[arg(long, value_name = "NODE_ID")]
+        confirm: Uuid,
+    },
+    /// Send a Wake-on-LAN packet on the local LAN using a unicast MAC address.
+    Wake {
+        #[arg(value_parser = super::wake::MacAddress::parse)]
+        mac: super::wake::MacAddress,
     },
     Update {
         node_id: Uuid,
@@ -154,6 +178,99 @@ fn load<T: DeserializeOwned>(path: &Path) -> Result<T, Failure> {
     serde_json::from_slice(&bytes).map_err(|_| local("invalid node configuration input"))
 }
 
+#[derive(Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum PowerAction {
+    Reboot,
+    Shutdown,
+}
+
+fn hardware_path(node_id: Uuid) -> String {
+    format!("/nodes/{node_id}/hardware")
+}
+
+async fn power(
+    api: &Api,
+    node_id: Uuid,
+    confirm: Uuid,
+    action: PowerAction,
+) -> Result<Value, Failure> {
+    if confirm != node_id {
+        return Err(local("--confirm must match NODE_ID"));
+    }
+    let operation_id = api
+        .operation_id
+        .ok_or_else(|| local("node reboot and shutdown require --operation-id"))?;
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Hardware {
+        node_id: Uuid,
+        boot_id: Option<Uuid>,
+        power_available: bool,
+    }
+
+    let hardware = api.get(&hardware_path(node_id)).await?;
+    let hardware: Hardware =
+        serde_json::from_value(hardware).map_err(|_| local("invalid node hardware response"))?;
+    if hardware.node_id != node_id {
+        return Err(local("hardware response node ID does not match NODE_ID"));
+    }
+    if !hardware.power_available {
+        return Err(local("power control is unavailable for this node"));
+    }
+    let boot_id = hardware
+        .boot_id
+        .ok_or_else(|| local("invalid node hardware response"))?;
+
+    // Send once. A lost reply can mean the node has already begun powering down.
+    let response = api
+        .request(
+            Method::POST,
+            &format!("/nodes/{node_id}/power"),
+            Some(json!({"action": action, "bootId": boot_id})),
+            None,
+            true,
+        )?
+        .send()
+        .await
+        .map_err(|_| Failure::PowerOutcomeUnknown)?;
+    let status = response.status();
+    if status.is_server_error()
+        || status == StatusCode::REQUEST_TIMEOUT
+        || (status.is_success() && status != StatusCode::ACCEPTED)
+    {
+        return Err(Failure::PowerOutcomeUnknown);
+    }
+    let result = Api::decode_response(response).await.map_err(|error| {
+        if matches!(error, Failure::Network) {
+            Failure::PowerOutcomeUnknown
+        } else {
+            error
+        }
+    })?;
+
+    #[derive(Deserialize, PartialEq)]
+    #[serde(rename_all = "camelCase")]
+    struct Receipt {
+        node_id: Uuid,
+        operation_id: Uuid,
+        action: PowerAction,
+        boot_id: Uuid,
+    }
+    let expected = Receipt {
+        node_id,
+        operation_id,
+        action,
+        boot_id,
+    };
+    if Receipt::deserialize(&result).is_ok_and(|receipt| receipt == expected) {
+        Ok(result)
+    } else {
+        Err(Failure::PowerOutcomeUnknown)
+    }
+}
+
 impl Node {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
         match self {
@@ -173,6 +290,14 @@ impl Node {
             }
             Self::Usage { node_id } => api.get(&format!("/nodes/{node_id}/usage")).await,
             Self::Show { node_id } => api.get(&format!("/nodes/{node_id}")).await,
+            Self::Hardware { node_id } => api.get(&hardware_path(node_id)).await,
+            Self::Reboot { node_id, confirm } => {
+                power(api, node_id, confirm, PowerAction::Reboot).await
+            }
+            Self::Shutdown { node_id, confirm } => {
+                power(api, node_id, confirm, PowerAction::Shutdown).await
+            }
+            Self::Wake { .. } => unreachable!("wake does not use the API"),
             Self::Update {
                 node_id,
                 version,
@@ -284,7 +409,220 @@ impl Token {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde::Deserialize;
+    use crate::cli::{run, Args};
+    use clap::Parser;
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn node_hardware_and_power_use_the_confirmed_target_and_current_boot() {
+        use axum::{
+            http::HeaderMap,
+            routing::{get, post},
+            Json, Router,
+        };
+
+        let node_id = Uuid::from_u128(1);
+        let boot_id = Uuid::from_u128(2);
+        let operation_id = Uuid::from_u128(3);
+        let other_id = Uuid::from_u128(4);
+        let shutdown_operation_id = Uuid::from_u128(5);
+        let receipt = json!({
+            "nodeId": node_id,
+            "operationId": operation_id,
+            "action": "reboot",
+            "bootId": boot_id,
+        });
+        let hardware = json!({
+            "nodeId": node_id,
+            "bootId": boot_id,
+            "powerAvailable": true,
+            "hardware": {
+                "interfaces": [{"name": "eth0", "mac": "02:1a:2b:03:04:05", "state": "up"}]
+            },
+            "lastPowerOperation": null
+        });
+        let reported = Arc::new(Mutex::new(hardware.clone()));
+        let power_reply = Arc::new(Mutex::new((StatusCode::ACCEPTED, receipt.clone())));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let token = CredentialKind::Session.generate().unwrap();
+        let bearer = format!("Bearer {token}");
+        let routes = Router::new()
+            .route(
+                &format!("/api/v1/nodes/{node_id}/hardware"),
+                get({
+                    let reported = Arc::clone(&reported);
+                    let requests = Arc::clone(&requests);
+                    let bearer = bearer.clone();
+                    move |headers: HeaderMap| async move {
+                        assert_eq!(headers["authorization"], bearer.as_str());
+                        assert!(!headers.contains_key("operation-id"));
+                        requests.lock().unwrap().push(json!("hardware"));
+                        Json(reported.lock().unwrap().clone())
+                    }
+                }),
+            )
+            .route(
+                &format!("/api/v1/nodes/{node_id}/power"),
+                post({
+                    let requests = Arc::clone(&requests);
+                    let power_reply = Arc::clone(&power_reply);
+                    move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                        assert_eq!(headers["authorization"], bearer.as_str());
+                        let id = if body["action"] == "shutdown" {
+                            shutdown_operation_id
+                        } else {
+                            operation_id
+                        };
+                        assert_eq!(headers["operation-id"], id.to_string().as_str());
+                        requests.lock().unwrap().push(body);
+                        let (status, reply) = power_reply.lock().unwrap().clone();
+                        (status, Json(reply))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let (shutdown, stopping) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, routes)
+                .with_graceful_shutdown(async {
+                    let _ = stopping.await;
+                })
+                .await
+                .unwrap();
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let session = directory.path().join("session");
+        Api::open(origin.parse().unwrap(), session.clone(), None, None)
+            .unwrap()
+            .save_session(&token)
+            .unwrap();
+        let args = |command: &str| {
+            let prefix = [
+                "canaveral",
+                "--api",
+                &origin,
+                "--session-file",
+                session.to_str().unwrap(),
+            ];
+            Args::try_parse_from(prefix.into_iter().chain(command.split_whitespace()))
+        };
+        assert!(args(&format!(
+            "node reboot {node_id} --operation-id {operation_id}"
+        ))
+        .is_err());
+        assert!(args("node shutdown --help")
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("physical access or a working Wake-on-LAN setup"));
+        for command in [
+            format!("node reboot {node_id} --confirm {node_id}"),
+            format!("node shutdown {node_id} --confirm {other_id} --operation-id {operation_id}"),
+        ] {
+            assert!(matches!(
+                run(args(&command).unwrap()).await,
+                Err(Failure::Local(_))
+            ));
+        }
+        assert!(requests.lock().unwrap().is_empty());
+
+        let shown = run(args(&format!("node hardware {node_id}")).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(shown, Some(hardware.clone()));
+        requests.lock().unwrap().clear();
+        let reboot =
+            format!("node reboot {node_id} --confirm {node_id} --operation-id {operation_id}");
+        for (overrides, message) in [
+            (
+                json!({"nodeId": other_id}),
+                "hardware response node ID does not match NODE_ID",
+            ),
+            (
+                json!({"bootId": "invalid"}),
+                "invalid node hardware response",
+            ),
+            (json!({"bootId": null}), "invalid node hardware response"),
+            (
+                json!({"bootId": null, "powerAvailable": false}),
+                "power control is unavailable for this node",
+            ),
+        ] {
+            let mut snapshot = hardware.clone();
+            snapshot
+                .as_object_mut()
+                .unwrap()
+                .extend(overrides.as_object().unwrap().clone());
+            *reported.lock().unwrap() = snapshot;
+            assert!(matches!(
+                run(args(&reboot).unwrap()).await,
+                Err(Failure::Local(actual)) if actual == message
+            ));
+            assert_eq!(
+                std::mem::take(&mut *requests.lock().unwrap()),
+                [json!("hardware")]
+            );
+            *reported.lock().unwrap() = hardware.clone();
+        }
+        assert_eq!(
+            run(args(&reboot).unwrap()).await.unwrap(),
+            Some(receipt.clone())
+        );
+        assert_eq!(
+            std::mem::take(&mut *requests.lock().unwrap()),
+            [
+                json!("hardware"),
+                json!({"action": "reboot", "bootId": boot_id})
+            ]
+        );
+        for (field, invalid) in [
+            ("nodeId", json!(other_id)),
+            ("operationId", json!(other_id)),
+            ("action", json!("shutdown")),
+            ("bootId", json!(other_id)),
+            ("bootId", Value::Null),
+        ] {
+            let mut mismatched = receipt.clone();
+            mismatched[field] = invalid;
+            *power_reply.lock().unwrap() = (StatusCode::ACCEPTED, mismatched);
+            assert!(
+                matches!(
+                    run(args(&reboot).unwrap()).await,
+                    Err(Failure::PowerOutcomeUnknown)
+                ),
+                "{field}"
+            );
+            assert_eq!(
+                std::mem::take(&mut *requests.lock().unwrap()),
+                [
+                    json!("hardware"),
+                    json!({"action": "reboot", "bootId": boot_id})
+                ]
+            );
+        }
+
+        let shutdown_command = format!(
+            "node shutdown {node_id} --confirm {node_id} --operation-id {shutdown_operation_id}"
+        );
+        for (status, code) in [
+            (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
+            (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+        ] {
+            *power_reply.lock().unwrap() = (status, json!({"code": code}));
+            let failure = run(args(&shutdown_command).unwrap()).await.unwrap_err();
+            assert!(matches!(failure, Failure::PowerOutcomeUnknown));
+            assert_eq!(
+                std::mem::take(&mut *requests.lock().unwrap()),
+                [
+                    json!("hardware"),
+                    json!({"action": "shutdown", "bootId": boot_id})
+                ]
+            );
+        }
+        shutdown.send(()).unwrap();
+        server.await.unwrap();
+    }
 
     #[test]
     fn join_string_matches_shared_wire_golden() {

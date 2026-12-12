@@ -1619,7 +1619,7 @@ fn can_start(view: &PermanentExecution, execution: Execution) -> bool {
         })
 }
 
-fn operation_id(value: &impl Serialize) -> (Uuid, Operation) {
+pub(crate) fn operation_id(value: &impl Serialize) -> (Uuid, Operation) {
     let bytes = serde_json::to_vec(value).expect("serializable execution identity");
     let fingerprint = Fingerprint::of(&bytes);
     let id = Uuid::from_bytes(fingerprint.bytes()[..16].try_into().expect("fixed length"));

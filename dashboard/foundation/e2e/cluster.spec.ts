@@ -99,6 +99,10 @@ test("cluster operator views, revision recovery and tenant isolation", async ({ 
         initialUsage.permanent.configured.cpuMillicores, initialUsage.permanent.reserved.cpuMillicores,
         initialUsage.permanent.free.cpuMillicores,
       ].map(value => value.toLocaleString("en-US")));
+      await button(page, "Load hardware").click();
+      await expect(page.getByText("This node does not support power controls.")).toBeVisible();
+      await expect(button(page, "Reboot")).toBeDisabled();
+      await expect(button(page, "Shutdown")).toBeDisabled();
       await capture("node-detail");
 
       await button(page, "Edit node configuration").click();
@@ -280,4 +284,47 @@ test("cluster operator views, revision recovery and tenant isolation", async ({ 
       await Promise.all([operator.close(), tenant.close()]);
     }
   }, { enrolment: true });
+});
+
+test("operator checks a lost shutdown reply without repeating the request", async ({ page }) => {
+  await withDaemon(async ({ origin, setup }) => {
+    const password = "Acceptance-" + randomUUID();
+    const baseUrl = origin + "/api/v1";
+    const anonymous = new CanaveralClient({ baseUrl });
+    const account = (await anonymous.redeemSetup({ body: { token: setup, password, displayName: "Operator" } })).data;
+    const session = (await anonymous.signIn({ body: { accountId: account.id, password, delivery: "bearer" } })).data;
+    if (session.delivery !== "bearer") throw new Error("Expected bearer session");
+    const client = new CanaveralClient({ baseUrl, credentials: { kind: "bearer", token: session.token } });
+    const nodeId = (await client.getInstallationDiagnostics()).data.nodeId;
+    const bootId = randomUUID();
+    let sends = 0;
+    let lastPowerOperation: Schemas["NodePowerReceipt"] | null = null;
+    // The test daemon has no OS sockets. Intercept the two calls before they
+    // leave the browser to simulate a disconnect after an accepted request.
+    await page.route(baseUrl + "/nodes/" + nodeId + "/hardware", route => route.fulfill({
+      json: { nodeId, bootId, hardware: null, powerAvailable: !lastPowerOperation,
+        powerBlocker: lastPowerOperation ? "already_requested" : null, lastPowerOperation },
+    }));
+    await page.route(baseUrl + "/nodes/" + nodeId + "/power", async route => {
+      sends++;
+      const request = route.request();
+      expect(request.method()).toBe("POST");
+      expect(request.postDataJSON()).toEqual({ action: "shutdown", bootId });
+      lastPowerOperation = { action: "shutdown", nodeId, bootId, operationId: request.headers()["operation-id"]! };
+      await route.abort("connectionreset");
+    });
+    await page.goto(origin);
+    await signIn(page, account.id, password);
+    await page.goto(origin + install + "nodes/" + nodeId);
+    await button(page, "Load hardware").click();
+    await button(page, "Shutdown").click();
+    await expect(dialog(page)).toContainText(nodeId);
+    await expect(dialog(page)).toContainText("physical access");
+    await submit(page, "Confirm shutdown");
+    await expect(page.getByText(/Power request outcome is unknown/)).toBeVisible();
+    await button(page, "Refresh hardware").click();
+    await expect(page.getByText(/Shutdown request recorded by the node/)).toBeVisible();
+    await expect(button(page, "Shutdown")).toBeDisabled();
+    expect(sends).toBe(1);
+  });
 });

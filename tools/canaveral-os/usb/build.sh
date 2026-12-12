@@ -52,6 +52,19 @@ build_image() (
   mkdir -p "$usr/lib/canaveral-core"
   if [[ $kind = node ]]; then
     printf '        openssl\n        jq\n' >> mkosi.conf
+    # Keep Debian's default interface naming and request magic-packet wake
+    # on devices whose driver and firmware support it.
+    mkdir -p "$usr/lib/systemd/network/99-default.link.d"
+    printf '[Link]\nWakeOnLan=magic\n' > "$usr/lib/systemd/network/99-default.link.d/80-canaveral.conf"
+    # Accept a connection only from the daemon account. Each root service has
+    # a fixed command. No client data is interpreted by a privileged process.
+    for action in reboot shutdown; do
+      command=$action
+      if [[ $action == shutdown ]]; then command=poweroff; fi
+      sed "s/@ACTION@/$action/g" "$source_dir/usb/power.socket.in" > "$units/canaveral-$action.socket"
+      sed "s/@COMMAND@/$command/g" "$source_dir/usb/power@.service.in" > "$units/canaveral-$action@.service"
+      echo "enable canaveral-$action.socket" >> "$preset"
+    done
     install -m755 "$bin/canaverald" "$usr/lib/canaveral-core/"
     install -m755 "$source_dir/usb/start-node" "$usr/lib/canaveral-core/"
     install -m755 "$source_dir/usb/ensure-identity" "$usr/lib/canaveral-core/"

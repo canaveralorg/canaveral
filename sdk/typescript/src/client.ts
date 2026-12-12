@@ -39,7 +39,7 @@ type Header<K extends HttpOperation> = NonNullable<operations[K]["parameters"]["
 type JsonBody<T> = T extends { content: { "application/json": infer B } } ? B : never;
 type Body<K extends HttpOperation> = JsonBody<NonNullable<operations[K]["requestBody"]>>;
 type Success<K extends HttpOperation> = operations[K]["responses"][
-  Extract<keyof operations[K]["responses"], 200 | 201 | 204>
+  Extract<keyof operations[K]["responses"], 200 | 201 | 202 | 204>
 ];
 type Output<K extends HttpOperation> = [JsonBody<Success<K>>] extends [never] ? void : JsonBody<Success<K>>;
 type WithDefault<T, D extends PropertyKey> = T extends object ? Omit<T, D> & Partial<Pick<T, Extract<keyof T, D>>> : never;
@@ -75,6 +75,7 @@ interface PreparedRequest {
   url: URL;
   init: Omit<RequestInit, "signal">;
   operationId?: string;
+  powerNodeId?: string;
   replayable: boolean;
   deadline: number;
 }
@@ -243,6 +244,8 @@ export class CanaveralClient {
   listNodes = this.bind("listNodes");
   getNode = this.bind("getNode");
   getNodeUsage = this.bind("getNodeUsage");
+  getNodeHardware = this.bind("getNodeHardware");
+  requestNodePower = this.bind("requestNodePower");
   editNode = this.bind("editNode");
   removeNode = this.bind("removeNode");
   rotateNodeIdentity = this.bind("rotateNodeIdentity");
@@ -332,6 +335,7 @@ export class CanaveralClient {
       if (this.authorization) headers.set("Authorization", this.authorization);
       return this.send<Output<K>>({
         operation: key, url, operationId,
+        ...(key === "requestNodePower" ? { powerNodeId: String(input.nodeId) } : {}),
         // Authentication operations return or revoke a credential, so the daemon keeps no replayable receipt.
         replayable: !!operationId && !["signIn", "redeemSetup", "signOut"].includes(key),
         deadline: Date.now() + receiptWindow,
@@ -386,7 +390,7 @@ export class CanaveralClient {
       return new UncertainMutationError<T>(operationId, outcome.reason, outcome.apiError, replay,
         { cause, retryAt, validationError: outcome.validationError });
     };
-    for (let automatic = replayable ? this.mutationRetries : 0; ; automatic--) {
+    for (let automatic = replayable && request.operation !== "requestNodePower" ? this.mutationRetries : 0; ; automatic--) {
       const earlier = progress.outcome;
       try {
         await waitForRetry(progress.retryAt - Date.now(), signal);
@@ -449,6 +453,19 @@ export class CanaveralClient {
           return { kind: "unknown", reason: status === 408 ? "timeout" : "server", apiError: error, retryAfter, cause: error };
         }
         return { kind: "refused", error, apiError: error, retryAfter };
+      }
+      if (request.operation === "requestNodePower") {
+        const receipt = checked.value as Schemas["NodePowerReceipt"];
+        const sent = typeof request.init.body === "string"
+          ? JSON.parse(request.init.body) as Partial<Schemas["NodePowerRequest"]> | null
+          : null;
+        if (receipt.nodeId.toLowerCase() !== request.powerNodeId?.toLowerCase()
+          || receipt.operationId.toLowerCase() !== request.operationId?.toLowerCase()
+          || receipt.action !== sent?.action
+          || typeof sent?.bootId !== "string"
+          || receipt.bootId.toLowerCase() !== sent.bootId.toLowerCase()) {
+          throw new InvalidResponseError(status);
+        }
       }
       const data = checked.value as T;
       const etag = response.headers.get("etag")?.match(/^"([1-9][0-9]*)"$/);

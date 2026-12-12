@@ -4,6 +4,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { OperatorAccess, resolveOperatorError } from "../lib/operator-access";
 import type { FormEvent } from "react";
 import { useLiveView } from "../lib/live";
+import { NodeHardware } from "./node-hardware";
 import { DateTime, enumLabel } from "./presentation";
 import { Connection, Details, Empty, Field, InputError, intent, Loading, Mutation, NotAvailable, resourceUnavailable, Section, value, ViewError } from "./shared";
 import { Badge } from "./ui/badge";
@@ -181,6 +182,7 @@ function Nodes({ client, nodeId, checkAccount, signedOut }: ReadProps & { nodeId
               return { submit: () => client.removeNode(request) };
             }} />
         </div>
+        {nodeId === node.id && <NodeHardware client={client} signedOut={signedOut} node={node} available={!view.error} />}
         <NodeCapacity client={client} checkAccount={checkAccount} signedOut={signedOut} node={node} />
       </>}
       {!nodeId && <Section title="Configured budgets"><BudgetSummary budgets={node.cluster.budgets} compact /></Section>}

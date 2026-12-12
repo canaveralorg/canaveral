@@ -44,7 +44,9 @@ function project(index: number, value: unknown): unknown {
     case "object": if (!object(value)) return invalid; break;
     case "array": if (!Array.isArray(value)) return invalid; break;
     case "integer":
-      if (typeof value !== "number" || !Number.isSafeInteger(value)
+    case "number":
+      if (typeof value !== "number" || !Number.isFinite(value)
+          || (rule.t === "integer" && !Number.isSafeInteger(value))
           || value < (rule.n ?? -Infinity) || value > (rule.m ?? Infinity)
           || (rule.d !== undefined && value % rule.d !== 0)) return invalid;
       break;

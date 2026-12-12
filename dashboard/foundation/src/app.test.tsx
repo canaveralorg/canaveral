@@ -791,6 +791,151 @@ it("renders one node usage snapshot even when node metadata is older", async () 
   validated.assertValid();
 });
 
+const nodeHardware = {
+  nodeId: node.id, bootId: id(501), powerAvailable: true, powerBlocker: null, lastPowerOperation: null,
+  hardware: {
+    cpuModel: "Example CPU", logicalCpus: 8, uptimeSeconds: 100, loadAverage: [0.2, 0.3, 0.4],
+    memoryTotalBytes: 16_000_000_000, memoryAvailableBytes: 8_000_000_000,
+    disks: [{ name: "vda", model: null, sizeBytes: 100_000_000_000 }],
+    interfaces: [{ name: "eth0", mac: "02:00:00:00:00:01", state: "up" }],
+    temperatures: [{ name: "Package", milliCelsius: 42500 }],
+  },
+} satisfies Schemas["NodeHardware"];
+
+it("loads node hardware only on demand and confirms a reboot for the reported boot", async () => {
+  history.replaceState(null, "", "/installation/nodes/" + node.id);
+  const { user, button, dialogButton, validated } = workspace(call => {
+    if (call.operation === "getNode") return ok(node);
+    if (call.operation === "getNodeHardware") return ok(nodeHardware);
+    if (call.operation === "requestNodePower") return { status: 202, data: {
+      nodeId: call.params.nodeId, operationId: call.headers.get("Operation-Id"), ...(call.body as object),
+    } };
+    return baseline(call);
+  });
+  const hardware = within(await screen.findByRole("region", { name: "Hardware and power" }));
+  expect(validated.calls.some(call => call.operation === "getNodeHardware")).toBe(false);
+  expect(hardware.queryByRole("button", { name: "Reboot" })).toBeNull();
+  await user.click(hardware.getByRole("button", { name: "Load hardware" }));
+  expect(await hardware.findByText("Example CPU")).toBeTruthy();
+  expect(hardware.getByText("vda")).toBeTruthy();
+  expect(hardware.getByText("eth0")).toBeTruthy();
+  expect(hardware.getByText(/42[.,]5 °C/)).toBeTruthy();
+  await user.click(button("Reboot"));
+  const dialog = within(screen.getByRole("dialog", { name: "Confirm reboot" }));
+  expect(dialog.getByText(node.name)).toBeTruthy();
+  expect(dialog.getByText(node.id)).toBeTruthy();
+  expect(dialog.getByText(/take the node offline/)).toBeTruthy();
+  expect(validated.calls.some(call => call.operation === "requestNodePower")).toBe(false);
+  await user.click(dialogButton("Confirm reboot"));
+  expect(await hardware.findByText(/Reboot request accepted/)).toBeTruthy();
+  const [request] = validated.calls.filter(call => call.operation === "requestNodePower");
+  expect(request?.params.nodeId).toBe(node.id);
+  expect(request?.headers.get("Operation-Id")).toMatch(/^[a-f0-9-]{36}$/);
+  expect(request?.body).toEqual({ action: "reboot", bootId: nodeHardware.bootId });
+  expect(validated.calls.filter(call => call.operation === "getNodeHardware")).toHaveLength(1);
+  validated.assertValid();
+});
+
+it("pauses live hardware refresh during confirmation and stops it on request", async () => {
+  history.replaceState(null, "", "/installation/nodes/" + node.id);
+  const { user, button, validated } = workspace(call => {
+    if (call.operation === "getNode") return ok(node);
+    if (call.operation === "getNodeHardware") return ok(nodeHardware);
+    return baseline(call);
+  });
+  const reads = () => validated.calls.filter(call => call.operation === "getNodeHardware").length;
+  await user.click(await screen.findByRole("button", { name: "Load hardware" }));
+  const toggle = await screen.findByRole("checkbox", { name: "Refresh every 5 seconds" });
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(toggle);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(reads()).toBe(2);
+    fireEvent.click(button("Reboot"));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(reads()).toBe(2);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(toggle);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(reads()).toBe(2);
+    expect(validated.calls.some(call => call.operation === "requestNodePower")).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+  validated.assertValid();
+});
+
+it("refreshes node hardware explicitly after an uncertain shutdown without sending power again", async () => {
+  history.replaceState(null, "", "/installation/nodes/" + node.id);
+  let receipt: unknown = null;
+  const { user, button, dialogButton, validated } = workspace(call => {
+    if (call.operation === "getNode") return ok(node);
+    if (call.operation === "getNodeHardware") return ok({ ...nodeHardware, lastPowerOperation: receipt });
+    if (call.operation === "requestNodePower") {
+      receipt = { nodeId: call.params.nodeId, operationId: call.headers.get("Operation-Id"), ...(call.body as object) };
+      return { status: 202, data: receipt, drop: true };
+    }
+    return baseline(call);
+  });
+  await user.click(await screen.findByRole("button", { name: "Load hardware" }));
+  await user.click(await screen.findByRole("button", { name: "Shutdown" }));
+  await user.click(dialogButton("Confirm shutdown"));
+  expect(await screen.findByText(/Power request outcome is unknown/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
+  expect(validated.calls.filter(call => call.operation === "getNodeHardware")).toHaveLength(1);
+  await user.click(button("Refresh hardware"));
+  expect(await screen.findByText(/Shutdown request recorded by the node/)).toBeTruthy();
+  expect((button("Shutdown") as HTMLButtonElement).disabled).toBe(true);
+  expect(validated.calls.filter(call => call.operation === "requestNodePower")).toHaveLength(1);
+  validated.assertValid();
+});
+
+it("shows the power blocker when a node has no hardware telemetry or boot ID", async () => {
+  history.replaceState(null, "", "/installation/nodes/" + node.id);
+  const { user, button, validated } = workspace(call => {
+    if (call.operation === "getNode") return ok(node);
+    if (call.operation === "getNodeHardware") return ok({
+      ...nodeHardware, bootId: null, hardware: null, powerAvailable: false, powerBlocker: "unsupported",
+    });
+    return baseline(call);
+  });
+  await user.click(await screen.findByRole("button", { name: "Load hardware" }));
+  expect(await screen.findByText("Hardware telemetry is unavailable for this node.")).toBeTruthy();
+  expect(screen.getByText("This node does not support power controls.")).toBeTruthy();
+  expect((button("Reboot") as HTMLButtonElement).disabled).toBe(true);
+  expect((button("Shutdown") as HTMLButtonElement).disabled).toBe(true);
+  validated.assertValid();
+});
+
+it("withholds node power for a mismatched report and for an open confirmation after the node changes", async () => {
+  history.replaceState(null, "", "/installation/nodes/" + node.id);
+  let current: Schemas["Node"] = node;
+  let answering = id(502);
+  const { user, button, dialogButton, connections, validated } = workspace(call => {
+    if (call.operation === "getNode") return ok(current);
+    if (call.operation === "getNodeHardware") return ok({ ...nodeHardware, nodeId: answering });
+    return baseline(call);
+  });
+  await user.click(await screen.findByRole("button", { name: "Load hardware" }));
+  expect(await screen.findByText("The hardware response identifies a different node.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Reboot" })).toBeNull();
+  answering = node.id;
+  await user.click(button("Refresh hardware"));
+  await user.click(await screen.findByRole("button", { name: "Reboot" }));
+  current = { ...node, version: 2, name: "Renamed node" };
+  act(() => connections.at(-1)!.socket.message({
+    version: 1, type: "upsert", cursor: "renamed", subject: { kind: "node", id: node.id },
+    resourceVersion: 2, resource: current,
+  }));
+  expect(await screen.findByText(/The node state changed/)).toBeTruthy();
+  expect((dialogButton("Confirm reboot") as HTMLButtonElement).disabled).toBe(true);
+  await user.click(dialogButton("Cancel"));
+  expect(screen.queryByRole("button", { name: "Reboot" })).toBeNull();
+  expect(validated.calls.some(call => call.operation === "requestNodePower")).toBe(false);
+  validated.assertValid();
+});
+
 it("reloads conflicting node configuration, edits its roles and budgets, and explains a removal refusal", async () => {
   history.replaceState(null, "", "/installation/nodes/" + node.id);
   const failoverReserve = { ...node.cluster.budgets.ephemeral, cpuMillicores: 500 };
@@ -1044,6 +1189,7 @@ it.each(["nodes", "nodes/" + node.id, "node-defaults", "control-set", "join-toke
     const { validated } = workspace(call => call.operation === "getMe" ? ok({ ...me, account: { ...account, operator: false } }) : baseline(call));
     expect(await screen.findByText("Installation access requires the operator role.")).toBeTruthy();
     expect(screen.queryByRole("navigation", { name: "Cluster" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Hardware and power" })).toBeNull();
     expect(screen.queryByText(node.id)).toBeNull();
     expect(validated.calls.some(call => /Node|JoinToken|JoinMaterial|Placement|ControlSet/.test(call.operation))).toBe(false);
     validated.assertValid();

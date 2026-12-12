@@ -52,6 +52,16 @@ export const routes = {
     "path": "/nodes/{nodeId}/usage",
     "query": []
   },
+  "getNodeHardware": {
+    "method": "GET",
+    "path": "/nodes/{nodeId}/hardware",
+    "query": []
+  },
+  "requestNodePower": {
+    "method": "POST",
+    "path": "/nodes/{nodeId}/power",
+    "query": []
+  },
   "getJoinMaterial": {
     "method": "GET",
     "path": "/installation/join-material",

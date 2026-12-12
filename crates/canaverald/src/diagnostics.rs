@@ -36,6 +36,7 @@ pub struct Diagnostics<S> {
     pub hostname_resolver: Arc<dyn crate::HostnameTxtResolver>,
     pub started: Instant,
     pub host_enabled: bool,
+    pub node_power: Option<crate::NodePower>,
     pub health: Probe<S, StoreHealth>,
     pub join_material: Option<Probe<S, JoinMaterial>>,
     pub enrolment_address: Option<SocketAddr>,
@@ -58,6 +59,7 @@ impl Diagnostics<SqliteStore> {
             hostname_resolver: Arc::new(crate::api::hostname::SystemResolver),
             started,
             host_enabled,
+            node_power: None,
             health: |store| Box::pin(store.health()),
             join_material: None,
             enrolment_address: None,
@@ -87,7 +89,7 @@ pub struct ControlSetReport {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlPeerProgress {
-    node_id: Uuid,
+    pub(crate) node_id: Uuid,
     matched: Option<LogPosition>,
     applied: Option<LogPosition>,
     last_contact_age_millis: Option<u64>,
@@ -273,6 +275,14 @@ pub(crate) async fn membership<S: Store>(
     id: Uuid,
     request: ControlMembershipRequest,
 ) -> ApiResult<Response> {
+    let _membership = match state
+        .diagnostics
+        .as_ref()
+        .and_then(|d| d.node_power.as_ref())
+    {
+        Some(power) => Some(power.membership.lock().await),
+        None => None,
+    };
     let submit = state
         .diagnostics
         .as_ref()

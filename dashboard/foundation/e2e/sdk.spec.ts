@@ -74,6 +74,13 @@ test("TypeScript SDK HTTP methods against the real daemon", async () => {
     const changedIdentity = (await operator.rotateNodeIdentity({ nodeId, version: identityNode.version,
       body: { meshPublicKey: "sdk-fixture-mesh", endpoints: [enrolment] } })).data;
     expect(changedIdentity.cluster.identity.endpoints).toEqual([enrolment]);
+    const hardwareReport = (await operator.getNodeHardware({ nodeId })).data;
+    expect(hardwareReport.nodeId).toBe(nodeId);
+    expect(hardwareReport.powerAvailable).toBe(false);
+    expect(hardwareReport.powerBlocker).toBe("unsupported");
+    // This fixture never enables the installed OS power sockets.
+    await expect(operator.requestNodePower({ nodeId, operationId: randomUUID(),
+      body: { action: "reboot", bootId: randomUUID() } })).rejects.toMatchObject({ status: 422 });
     const usage = (await operator.getNodeUsage({ nodeId })).data;
     expect(usage.ledgerRevision).toBe(changedIdentity.cluster.ledgerRevision);
     for (const bucket of ["permanent", "ephemeral"] as const) {
@@ -144,7 +151,7 @@ test("TypeScript SDK HTTP methods against the real daemon", async () => {
     for (const read of [
       () => user.listNodes(), () => user.getNode({ nodeId }), () => user.getNodeDefaults(),
       () => user.listJoinTokens(), () => user.explainPlacement(placement),
-      () => user.getNodeUsage({ nodeId }), () => user.getJoinMaterial(),
+      () => user.getNodeHardware({ nodeId }), () => user.getNodeUsage({ nodeId }), () => user.getJoinMaterial(),
       () => user.getControlSet(),
     ]) {
       try {

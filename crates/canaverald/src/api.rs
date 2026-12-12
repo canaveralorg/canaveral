@@ -170,6 +170,8 @@ enum Endpoint {
     EphemeralQueue,
     Node,
     NodeUsage,
+    NodeHardware,
+    NodePower,
     JoinMaterial,
     RemoveNode,
     NodeIdentity,
@@ -292,6 +294,8 @@ routes! {
     GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/capability-stream" => CapabilityStream,
     GET "/nodes/{nodeId}" => Node,
     GET "/nodes/{nodeId}/usage" => NodeUsage,
+    GET "/nodes/{nodeId}/hardware" => NodeHardware,
+    POST "/nodes/{nodeId}/power" => NodePower,
     GET "/installation/join-material" => JoinMaterial,
     PATCH "/nodes/{nodeId}" => Node,
     DELETE "/nodes/{nodeId}" => RemoveNode,
@@ -685,6 +689,8 @@ async fn dispatch<S: Store + 'static>(
         if matches!(
             endpoint,
             Endpoint::Diagnostics
+                | Endpoint::NodeHardware
+                | Endpoint::NodePower
                 | Endpoint::ControlSet
                 | Endpoint::ControlMembership
                 | Endpoint::GrantCandidates
@@ -746,9 +752,23 @@ async fn dispatch<S: Store + 'static>(
                 }
             })?;
     }
+    if matches!(endpoint, Endpoint::NodePower) {
+        diagnostics::require_operator(&state, credentials.actor, Action::ManageCluster).await?;
+    }
     let id = auth::single_header(&parts.headers, "operation-id", ErrorCode::InvalidRequest)?
         .and_then(|value| Uuid::parse_str(value).ok())
         .ok_or(ErrorCode::InvalidRequest)?;
+    if matches!(endpoint, Endpoint::NodePower) {
+        let request = self::body(Request::from_parts(parts, body)).await?;
+        return crate::node_power::request(
+            state,
+            credentials.actor,
+            required(ids.node_id)?,
+            id,
+            request,
+        )
+        .await;
+    }
     if matches!(endpoint, Endpoint::ControlMembership) {
         let request = self::body(Request::from_parts(parts, body)).await?;
         return diagnostics::membership(&state, id, request).await;
@@ -1074,6 +1094,9 @@ async fn get<S: Store>(
         Endpoint::ProjectEphemeralPolicy => QueryKind::EphemeralPolicy(EphemeralScope::Project {
             project: ids.project()?,
         }),
+        Endpoint::NodeHardware => {
+            return crate::node_power::hardware(state, actor, required(ids.node_id)?).await
+        }
         Endpoint::NodeUsage => QueryKind::NodeUsage {
             node_id: required(ids.node_id)?,
         },

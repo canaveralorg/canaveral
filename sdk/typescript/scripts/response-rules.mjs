@@ -31,7 +31,7 @@ export function auditSchemas(document) {
       } else if (Object.hasOwn(keywords, key)) {
         if ((key === "format" && !["uuid", "uri", "password"].includes(child))
           || (key === "contentEncoding" && child !== "base64")
-          || (key === "type" && ![child].flat().every(type => ["object", "array", "string", "integer", "boolean", "null"].includes(type)))) {
+          || (key === "type" && ![child].flat().every(type => ["object", "array", "string", "integer", "number", "boolean", "null"].includes(type)))) {
           throw new Error(`Unsupported JSON Schema ${key}: ${child} at ${path}`);
         }
       } else {

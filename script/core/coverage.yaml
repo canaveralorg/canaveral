@@ -1,6 +1,60 @@
 # Stable capability IDs and exact test names. See docs/core/testing.md.
 coverage:
   - capabilities:
+      - api:getNodeHardware
+      - api:requestNodePower
+      - feature:node-power-recovery
+      - feature:node-hardware
+    checks:
+      - job: core/foundation
+        tests:
+          - http::openapi_conformance
+          - http::tenant_matrix
+          - canaverald::node_power::tests::power_replay_dispatches_once_and_never_targets_another_boot_or_node
+          - canaverald::node_power::tests::failed_dispatch_releases_its_own_hold_and_cannot_replay_as_success
+          - canaverald::node_power::tests::power_requires_an_idle_active_unfenced_node_and_an_exact_hold
+          - canaverald::node_hardware::tests::reads_linux_hardware_fixture
+          - canaverald::node_hardware::tests::tolerates_missing_and_malformed_attributes
+          - canaverald::node_hardware::tests::bounds_attribute_reads_and_inventory
+  - capabilities: [cli:node hardware, cli:node reboot, cli:node shutdown]
+    checks:
+      - job: core/foundation
+        tests:
+          - canaveral-bin::cli::cluster::tests::node_hardware_and_power_use_the_confirmed_target_and_current_boot
+  - capabilities: [cli:node wake]
+    checks:
+      - job: core/foundation
+        tests:
+          - canaveral-bin::cli::wake::tests::wake_packet_uses_validated_unicast_mac_and_limited_broadcast
+  - capabilities: [sdk-method:getNodeHardware, sdk-method:requestNodePower]
+    checks:
+      - job: core/foundation-web
+        tests: &node-control-sdk
+          - "sdk-unit::contract methods getNodeHardware"
+          - "sdk-unit::contract methods requestNodePower"
+          - "sdk-unit::keeps a power request with an HTTP 500 uncertain without retrying"
+      - job: core/foundation-web-portable
+        tests: *node-control-sdk
+      - job: core/foundation-browser
+        tests: ["browser-sdk::TypeScript SDK HTTP methods against the real daemon"]
+  - capabilities: [feature:dashboard.cluster.node-control]
+    checks:
+      - job: core/foundation-web
+        tests: &node-control-panel
+          - "dashboard-unit::pauses live hardware refresh during confirmation and stops it on request"
+          - "dashboard-unit::loads node hardware only on demand and confirms a reboot for the reported boot"
+          - "dashboard-unit::refreshes node hardware explicitly after an uncertain shutdown without sending power again"
+          - "dashboard-unit::shows the power blocker when a node has no hardware telemetry or boot ID"
+          - "dashboard-unit::withholds node power for a mismatched report and for an open confirmation after the node changes"
+      - job: core/foundation-web-portable
+        tests: *node-control-panel
+      - job: core/foundation-browser
+        tests:
+          - "browser-desktop-light::operator checks a lost shutdown reply without repeating the request"
+          - "browser-desktop-dark::operator checks a lost shutdown reply without repeating the request"
+          - "browser-mobile-light::operator checks a lost shutdown reply without repeating the request"
+          - "browser-mobile-dark::operator checks a lost shutdown reply without repeating the request"
+  - capabilities:
       - cli:usb
       - feature:usb-client-pairing
     checks:

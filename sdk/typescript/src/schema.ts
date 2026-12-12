@@ -973,6 +973,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{nodeId}/hardware": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["nodeId"];
+            };
+            cookie?: never;
+        };
+        /** Read the answering node's hardware and power state */
+        get: operations["getNodeHardware"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/power": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["nodeId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request a reboot or shutdown of the answering node
+         * @description Use the boot ID from getNodeHardware and preserve Operation-Id and the body on retry.
+         */
+        post: operations["requestNodePower"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/installation/join-material": {
         parameters: {
             query?: never;
@@ -2605,6 +2646,50 @@ export interface components {
             name: components["schemas"]["Name"];
             cluster: components["schemas"]["NodeCluster"];
             inventory: components["schemas"]["NodeInventory"];
+        };
+        NodeHardware: {
+            nodeId: components["schemas"]["Id"];
+            bootId: components["schemas"]["Id"] | null;
+            powerAvailable: boolean;
+            powerBlocker: string | null;
+            hardware: components["schemas"]["LinuxHardwareSnapshot"] | null;
+            lastPowerOperation: components["schemas"]["NodePowerReceipt"] | null;
+        };
+        LinuxHardwareSnapshot: {
+            cpuModel: string | null;
+            logicalCpus: number;
+            uptimeSeconds: number | null;
+            /** @description Load averages over 1, 5 and 15 minutes, in that order. */
+            loadAverage: number[] | null;
+            memoryTotalBytes: number | null;
+            memoryAvailableBytes: number | null;
+            disks: {
+                name: string;
+                model: string | null;
+                sizeBytes: number | null;
+            }[];
+            interfaces: {
+                name: string;
+                mac: string | null;
+                /** @enum {string} */
+                state: "up" | "down" | "testing" | "dormant" | "lowerlayerdown" | "notpresent" | "unknown";
+            }[];
+            temperatures: {
+                name: string;
+                milliCelsius: number;
+            }[];
+        };
+        /** @enum {string} */
+        NodePowerAction: "reboot" | "shutdown";
+        NodePowerRequest: {
+            action: components["schemas"]["NodePowerAction"];
+            bootId: components["schemas"]["Id"];
+        };
+        NodePowerReceipt: {
+            nodeId: components["schemas"]["Id"];
+            operationId: components["schemas"]["Id"];
+            action: components["schemas"]["NodePowerAction"];
+            bootId: components["schemas"]["Id"];
         };
         /** @description The operator sees seven fields (id, name, state, createdAt, memberCount, projectCount and ownerSetup) plus the version via ETag and watch metadata. The version changes only when one of the visible fields changes. */
         Organisation: {
@@ -6070,6 +6155,75 @@ export interface operations {
             404: components["responses"]["Problem404"];
             405: components["responses"]["Problem405"];
             408: components["responses"]["Problem408"];
+            500: components["responses"]["Problem500"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    getNodeHardware: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["nodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The local hardware snapshot and power status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeHardware"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            408: components["responses"]["Problem408"];
+            500: components["responses"]["Problem500"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    requestNodePower: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Client-chosen operation UUID. Preserve it when retrying the same intent. */
+                "Operation-Id": components["parameters"]["OperationId"];
+            };
+            path: {
+                nodeId: components["parameters"]["nodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodePowerRequest"];
+            };
+        };
+        responses: {
+            /** @description The node accepted the request for this boot. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodePowerReceipt"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            408: components["responses"]["Problem408"];
+            409: components["responses"]["Problem409"];
+            412: components["responses"]["Problem412"];
+            413: components["responses"]["Problem413"];
+            415: components["responses"]["Problem415"];
+            422: components["responses"]["Problem422"];
             500: components["responses"]["Problem500"];
             503: components["responses"]["Problem503"];
         };

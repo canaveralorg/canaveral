@@ -14,6 +14,13 @@ The [paired USB installer](canaveral-usb.md) builds a separate live image
 and a first-node image from this base. It removes the lab shell and boots
 the installed daemon with persistent state. Both images are experimental.
 
+The [installed node controls](canaveral-usb.md#manage-the-installed-node)
+live in `canaverald`. The operator uses the same API from the CLI or dashboard.
+The installed image enables two local systemd sockets for graceful restart and
+shutdown. This keeps hardware management in the existing daemon without giving
+it general root access. Wake-on-LAN runs on a separate client because a powered
+down machine cannot answer the API.
+
 ## Decision
 
 Proposed direction, chosen for the prototype on 3 December 2026:

@@ -92,6 +92,22 @@ route!(
     [ReadNode]
 );
 route!(
+    GET_NODE_HARDWARE,
+    "GET",
+    "/nodes/{nodeId}/hardware",
+    "getNodeHardware",
+    "NodeLocal::Hardware",
+    [ReadNode]
+);
+route!(
+    REQUEST_NODE_POWER,
+    "POST",
+    "/nodes/{nodeId}/power",
+    "requestNodePower",
+    "NodeLocal::Power",
+    [ManageCluster]
+);
+route!(
     GET_JOIN_MATERIAL,
     "GET",
     "/installation/join-material",
@@ -964,6 +980,8 @@ pub const HTTP_ROUTES: &[HttpRoute] = &[
     LIST_NODES,
     GET_NODE,
     GET_NODE_USAGE,
+    GET_NODE_HARDWARE,
+    REQUEST_NODE_POWER,
     GET_JOIN_MATERIAL,
     EDIT_NODE,
     LIST_ORGANISATIONS,

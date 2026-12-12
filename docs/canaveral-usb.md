@@ -34,7 +34,7 @@ The build produces a compressed raw disk and checksum in `target/usb`.
 Use a fresh `USB_OUTPUT` directory for a new build. The checksum detects
 corruption. The build is unsigned.
 
-Run `rehearse.sh [--hidden-data | --manage] [image [cli]]`. Put the mode
+Run `rehearse.sh [--hidden-data | --manage | --power] [image [cli]]`. Put the mode
 before the paths. The optional paths default to
 `target/usb/canaveral-usb-arm64.raw.zst` and `target/release/canaveral`.
 Relative paths are resolved from the repository root. For a build with
@@ -143,6 +143,72 @@ commands. If DHCP changes the address or the node refreshes its certificate,
 fetch the certificate again and verify it against the current console
 fingerprint. Sign in again if the API address changes. The private key,
 installation identity and database live on the installed disk's state partition.
+
+## Manage the installed node
+
+Sign in as an installation operator. Open the local node in the separate
+dashboard and choose **Load hardware**. Enable **Refresh every 5 seconds**
+for live readings. Updates pause while confirming a power action. The CLI
+uses the same HTTPS API and the pinned certificate from owner setup.
+
+```sh
+node_cli() {
+  canaveral --api "https://$address" --ca-cert "$lab/node.pem" \
+    --session-file "$lab/session.json" "$@"
+}
+node_cli node list
+node_cli node hardware "$node_id"
+```
+
+Set `node_id` to the UUID returned by the list. The report includes the
+current boot ID, CPU, load averages, uptime, memory, disks, interface state
+and MAC addresses, and available temperature sensors. Missing sensor data
+is normal in a VM. A power blocker explains why controls are disabled.
+
+**Reboot and shutdown interrupt the entire installation.** Check the target
+name and UUID. Keep a way to turn the machine back on. To request a reboot
+of the disposable node, use a fresh operation UUID and confirm the exact ID.
+
+```sh
+operation_id=$(uuidgen)
+node_cli --operation-id "$operation_id" node reboot "$node_id" --confirm "$node_id"
+```
+
+For shutdown, substitute `shutdown` for `reboot` and use a new operation UUID.
+HTTP 202 means the daemon connected to the selected systemd socket. It does
+not prove the machine reached the requested state. After a lost reply,
+refresh hardware and compare the boot ID and last power operation before
+doing anything else. Never retry an uncertain request with a fresh UUID.
+The same API request retains its original boot ID and operation ID. A new
+request with a stale boot ID fails. Check the VM console for shutdown.
+
+The installed image requests magic-packet wake from supporting drivers.
+Record the wired interface's MAC before shutdown. On a separate machine
+on the same LAN, `canaveral node wake MAC` sends one local broadcast.
+This needs no session and cannot confirm the node started. Verify by
+connecting again. Firmware settings, NIC support and standby power matter.
+Wake from shutdown has not been qualified on hardware.
+
+### Power limits and recovery
+
+- The API targets only the answering node. Power requires the installed OS
+  service, one active node and voter, no enrolment listener or control change,
+  no existing placement hold, no reservations and no local volume copies.
+  The daemon commits a revision-checked placement hold before dispatch.
+- The service account can connect to two private Unix sockets. Each starts
+  a fixed systemd command for graceful reboot or poweroff. No command text
+  crosses the socket. There is no forced reset or remote shell.
+- The node saves the request and dispatch phase on its state partition.
+  An uncertain dispatch cannot be sent again during that boot. A failed
+  connection releases the hold if it still belongs to the request. After a
+  new boot, recovery checks the node incarnation, hold and ledger revision
+  before resuming placement. A changed revision or failed recovery may leave
+  the node drained. Keep it out of service for inspection in that case.
+- Run `tools/canaveral-os/usb/rehearse.sh --power` on the arm64 builder to
+  install, verify hardware, reboot, sign in, replay the original receipt,
+  reject a stale request and verify guest shutdown. The test only addresses
+  the isolated VM. The Manage USB app handles installation. Post-install
+  controls are available through the CLI, SDK and separate dashboard.
 
 ## Pairing and recovery
 

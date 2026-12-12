@@ -2839,6 +2839,72 @@ paths:
         "408": {$ref: '#/components/responses/Problem408'}
         "500": {$ref: '#/components/responses/Problem500'}
         "503": {$ref: '#/components/responses/Problem503'}
+  /nodes/{nodeId}/hardware:
+    parameters:
+      - {$ref: '#/components/parameters/nodeId'}
+    get:
+      operationId: getNodeHardware
+      x-domain-binding: "NodeLocal::Hardware"
+      summary: Read the answering node's hardware and power state
+      x-authorization:
+        - action: read_node
+          actors: [operator]
+          scope: installation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: The local hardware snapshot and power status
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NodeHardware'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /nodes/{nodeId}/power:
+    parameters:
+      - {$ref: '#/components/parameters/nodeId'}
+    post:
+      operationId: requestNodePower
+      x-domain-binding: "NodeLocal::Power"
+      summary: Request a reboot or shutdown of the answering node
+      description: Use the boot ID from getNodeHardware and preserve Operation-Id and the body on retry.
+      x-authorization:
+        - action: manage_cluster
+          actors: [operator]
+          scope: installation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NodePowerRequest'}
+      responses:
+        "202":
+          description: The node accepted the request for this boot.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NodePowerReceipt'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "422": {$ref: '#/components/responses/Problem422'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
   /installation/join-material:
     get:
       operationId: getJoinMaterial
@@ -6984,6 +7050,93 @@ components:
         name: {$ref: '#/components/schemas/Name'}
         cluster: {$ref: "#/components/schemas/NodeCluster"}
         inventory: {$ref: '#/components/schemas/NodeInventory'}
+    NodeHardware:
+      type: object
+      additionalProperties: false
+      required: [nodeId, bootId, powerAvailable, powerBlocker, hardware, lastPowerOperation]
+      properties:
+        nodeId: {$ref: '#/components/schemas/Id'}
+        bootId:
+          anyOf:
+            - {$ref: '#/components/schemas/Id'}
+            - {type: "null"}
+        powerAvailable: {type: boolean}
+        powerBlocker: {type: [string, "null"]}
+        hardware:
+          anyOf:
+            - {$ref: '#/components/schemas/LinuxHardwareSnapshot'}
+            - {type: "null"}
+        lastPowerOperation:
+          anyOf:
+            - {$ref: '#/components/schemas/NodePowerReceipt'}
+            - {type: "null"}
+    LinuxHardwareSnapshot:
+      type: object
+      additionalProperties: false
+      required: [cpuModel, logicalCpus, uptimeSeconds, loadAverage, memoryTotalBytes, memoryAvailableBytes, disks, interfaces, temperatures]
+      properties:
+        cpuModel: {type: [string, "null"]}
+        logicalCpus: {type: integer, minimum: 0}
+        uptimeSeconds: {type: [integer, "null"], minimum: 0}
+        loadAverage:
+          description: Load averages over 1, 5 and 15 minutes, in that order.
+          type: [array, "null"]
+          minItems: 3
+          maxItems: 3
+          items: {type: number, minimum: 0}
+        memoryTotalBytes: {type: [integer, "null"], minimum: 0}
+        memoryAvailableBytes: {type: [integer, "null"], minimum: 0}
+        disks:
+          type: array
+          maxItems: 128
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, model, sizeBytes]
+            properties:
+              name: {type: string}
+              model: {type: [string, "null"]}
+              sizeBytes: {type: [integer, "null"], minimum: 0}
+        interfaces:
+          type: array
+          maxItems: 128
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, mac, state]
+            properties:
+              name: {type: string}
+              mac: {type: [string, "null"], pattern: '^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$'}
+              state: {type: string, enum: [up, down, testing, dormant, lowerlayerdown, notpresent, unknown]}
+        temperatures:
+          type: array
+          maxItems: 128
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, milliCelsius]
+            properties:
+              name: {type: string}
+              milliCelsius: {type: integer}
+    NodePowerAction:
+      type: string
+      enum: [reboot, shutdown]
+    NodePowerRequest:
+      type: object
+      additionalProperties: false
+      required: [action, bootId]
+      properties:
+        action: {$ref: '#/components/schemas/NodePowerAction'}
+        bootId: {$ref: '#/components/schemas/Id'}
+    NodePowerReceipt:
+      type: object
+      additionalProperties: false
+      required: [nodeId, operationId, action, bootId]
+      properties:
+        nodeId: {$ref: '#/components/schemas/Id'}
+        operationId: {$ref: '#/components/schemas/Id'}
+        action: {$ref: '#/components/schemas/NodePowerAction'}
+        bootId: {$ref: '#/components/schemas/Id'}
     Organisation:
       description: The operator sees seven fields (id, name, state, createdAt, memberCount, projectCount and ownerSetup) plus the version via ETag and watch metadata. The version changes only when one of the visible fields changes.
       type: object

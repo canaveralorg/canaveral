@@ -317,6 +317,7 @@ impl Server {
             acme_directory: canaverald::acme::Directory::default(),
             hostname_resolver,
             started: Instant::now(),
+            node_power: None,
             host_enabled: node.inventory.health.is_some(),
             join_material: None,
             enrolment_address: None,
@@ -1675,6 +1676,7 @@ fn route_case(template: &str, operation: &str, actor: &str, f: &Fixture) -> Case
             ids.insert("resourceId", ingress_cases::actor_route(actor));
             Some(ingress_cases::publish_body(f.node))
         }
+        "requestNodePower" => Some(json!({"action":"reboot","bootId":id(11)})),
         "manageControlMembership" => {
             Some(json!({"action":"withdraw","intentPosition":{"term":1,"index":0,"leader":id(1)}}))
         }
@@ -2478,6 +2480,11 @@ async fn tenant_matrix() {
                         )
                         .await
                 };
+                // The portable server has no installed OS power sockets.
+                if name == "requestNodePower" && is_allowed(actor) {
+                    reply.code(ErrorCode::CapabilityUnsupported);
+                    continue;
+                }
                 assert_eq!(
                     reply.status < 300,
                     is_allowed(actor),
@@ -2488,6 +2495,8 @@ async fn tenant_matrix() {
                 if matches!(
                     name,
                     "getInstallationDiagnostics"
+                        | "getNodeHardware"
+                        | "requestNodePower"
                         | "getNodeUsage"
                         | "getControlSet"
                         | "manageControlMembership"

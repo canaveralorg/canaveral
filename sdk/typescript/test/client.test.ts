@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ApiError, CanaveralClient, composeJoinString, InvalidResponseError, collectPages, generateCredential, paginate, setupAccountId, UncertainMutationError } from "../src/index.js";
-import type { JoinMaterial, Operation } from "../src/index.js";
+import type { JoinMaterial, Operation, Schemas } from "../src/index.js";
 import { operationIds, unwrappedOperationIds, validatedFetch } from "./contract.js";
 import type { FakeReply } from "./contract.js";
 import { account, amounts, controlSet, joinMaterial, nodeUsage, audit, budgets, candidate, diagnostics, grant, id, identity, installation, issue, joinToken, key, listedOrganisation, me, node, nodeDefaults, now, organisation, orgMember, page, placement, project, roles, scope, session } from "./fixtures.js";
@@ -18,6 +18,26 @@ const setup = { id: audit.id, token: generateCredential("setup"), ttlSeconds: 60
 const ok = (data: unknown): FakeReply => ({ status: 200, data });
 const created = (data: unknown): FakeReply => ({ status: 201, data });
 const empty: FakeReply = { status: 204 };
+const powerRequest = { action: "reboot", bootId: id(161) } satisfies Schemas["NodePowerRequest"];
+const powerReceipt = { nodeId: node.id, operationId: id(162), ...powerRequest } satisfies Schemas["NodePowerReceipt"];
+const nodeHardware = {
+  nodeId: node.id,
+  bootId: powerRequest.bootId,
+  powerAvailable: true,
+  powerBlocker: null,
+  hardware: {
+    cpuModel: "Example CPU",
+    logicalCpus: 8,
+    uptimeSeconds: 300,
+    loadAverage: [0.12, 0.23, 0.34],
+    memoryTotalBytes: 16 * 1024 ** 3,
+    memoryAvailableBytes: 8 * 1024 ** 3,
+    disks: [{ name: "vda", model: null, sizeBytes: 200 * 1024 ** 3 }],
+    interfaces: [{ name: "eth0", mac: "02:00:00:00:00:01", state: "up" }],
+    temperatures: [{ name: "cpu", milliCelsius: 42000 }],
+  },
+  lastPowerOperation: powerReceipt,
+} satisfies Schemas["NodeHardware"];
 
 // The HTTP operations the client wraps as methods.
 type Wrapped = Exclude<Extract<keyof CanaveralClient, Operation>, "watchResources">;
@@ -44,6 +64,10 @@ const cases = {
   } }), created(joinToken)],
   revokeJoinToken: [c => c.revokeJoinToken({ joinTokenId: joinToken.id, ...version }), empty],
   getNodeUsage: [c => c.getNodeUsage({ nodeId: node.id }), ok(nodeUsage)],
+  getNodeHardware: [c => c.getNodeHardware({ nodeId: node.id }), ok(nodeHardware)],
+  requestNodePower: [c => c.requestNodePower({
+    nodeId: node.id, operationId: powerReceipt.operationId, body: powerRequest,
+  }), { status: 202, data: powerReceipt }],
   getJoinMaterial: [c => c.getJoinMaterial(), ok(joinMaterial)],
   listOrganisations: [c => c.listOrganisations(), ok(page([listedOrganisation]))],
   getOrganisation: [c => c.getOrganisation(org), { ...ok(organisation), headers: { ETag: '"17"' } }],
@@ -109,7 +133,62 @@ describe("contract methods", () => {
       fixture.assertValid();
       expect(result.data).toEqual(reply.data);
       if (operation === "getOrganisation") expect(result.version).toBe(17);
+      if (operation === "requestNodePower") {
+        expect(fixture.calls).toHaveLength(1);
+        expect(fixture.calls[0]?.params.nodeId).toBe(powerReceipt.nodeId);
+        expect(fixture.calls[0]?.headers.get("Operation-Id")).toBe(powerReceipt.operationId);
+        expect(fixture.calls[0]?.body).toEqual(powerRequest);
+      }
     });
+  }
+});
+
+it.each([
+  ["nodeId", id(163)],
+  ["operationId", id(163)],
+  ["action", "shutdown"],
+  ["bootId", id(163)],
+])("keeps a power receipt with mismatched %s uncertain without retrying", async (field, value) => {
+  const fixture = validatedFetch(() => ({ status: 202, data: { ...powerReceipt, [field]: value } }));
+  const client = new CanaveralClient({ baseUrl, fetch: fixture.fetch, mutationRetries: 1 });
+  const result = client.requestNodePower({
+    nodeId: node.id, operationId: powerReceipt.operationId, body: powerRequest,
+  });
+  await expect(result).rejects.toBeInstanceOf(UncertainMutationError);
+  await expect(result).rejects.toMatchObject({
+    operationId: powerReceipt.operationId, validationError: { status: 202 },
+  });
+  fixture.assertValid();
+  expect(fixture.calls).toHaveLength(1);
+});
+
+it("keeps a power request with an HTTP 500 uncertain without retrying", async () => {
+  const fixture = validatedFetch(() => ({
+    status: 500, data: { type: "urn:canaveral:problem:internal", title: "Internal error", status: 500, code: "internal" },
+  }));
+  const client = new CanaveralClient({ baseUrl, fetch: fixture.fetch, mutationRetries: 1 });
+  const result = client.requestNodePower({
+    nodeId: node.id, operationId: powerReceipt.operationId, body: powerRequest,
+  });
+  await expect(result).rejects.toBeInstanceOf(UncertainMutationError);
+  await expect(result).rejects.toMatchObject({
+    operationId: powerReceipt.operationId, reason: "server", status: 500, apiError: { code: "internal" },
+  });
+  fixture.assertValid();
+  expect(fixture.calls).toHaveLength(1);
+});
+
+it("accepts unavailable hardware and rejects invalid load averages", async () => {
+  const unavailable = {
+    nodeId: node.id, bootId: null, powerAvailable: false, powerBlocker: "unsupported",
+    hardware: null, lastPowerOperation: null,
+  } satisfies Schemas["NodeHardware"];
+  const getHardware = (data: unknown) =>
+    new CanaveralClient({ baseUrl, fetch: async () => Response.json(data) }).getNodeHardware({ nodeId: node.id });
+  await expect(getHardware(unavailable)).resolves.toEqual({ data: unavailable });
+  for (const loadAverage of [[-0.1, 0, 0], ["0.1", 0, 0], [0, 0]]) {
+    await expect(getHardware({ ...nodeHardware, hardware: { ...nodeHardware.hardware, loadAverage } }))
+      .rejects.toBeInstanceOf(InvalidResponseError);
   }
 });
 

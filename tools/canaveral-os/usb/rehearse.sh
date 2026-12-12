@@ -1,12 +1,14 @@
 #!/bin/bash
 # Inside an isolated arm64 Debian builder with nested KVM. No host devices.
-# Usage: rehearse.sh [--hidden-data | --manage] [image [cli]]
+# Usage: rehearse.sh [--hidden-data | --manage | --power] [image [cli]]
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../../.."
 mode=install
+power_test=no
 port=19443
 case ${1:-} in
+    --power) power_test=yes; shift ;;
     --hidden-data) mode=hidden; port=29443; shift ;;
     --manage) mode=manage; port=9443; shift ;;
 esac
@@ -168,3 +170,57 @@ grep -qF "$fingerprint" console || { echo "Node certificate changed on reboot" >
 login > reopened
 cmp original reopened
 echo "Owner login and installation identity survived a second boot"
+if [[ $power_test == yes ]]; then
+    # All power calls target the private guest with its console-pinned certificate.
+    node=$(api nodes -H @authorization | jq -er 'select(.items|length==1) | .items[0].id')
+    hardware() { api "nodes/$node/hardware" -H @authorization; }
+    snapshot() {
+        hardware > report
+        jq -e --arg node "$node" '.nodeId==$node and .powerAvailable and
+            .hardware.logicalCpus==2 and .hardware.memoryTotalBytes>0 and
+            (.hardware.interfaces|length)>0 and (.hardware.disks|length)>0' report >/dev/null ||
+            { jq '{powerBlocker, cores:.hardware.logicalCpus}' report >&2; return 1; }
+        jq -er .bootId report
+    }
+    request_power() {
+        operation=$(cat /proc/sys/kernel/random/uuid)
+        jq -n --arg boot "$1" --arg action "$2" '{bootId:$boot,action:$action}' |
+            api "nodes/$node/power" -H @authorization -X POST -H "Operation-Id: $operation" \
+                -H 'Content-Type: application/json' --data-binary @- |
+            jq -e --arg op "$operation" --arg action "$2" '.operationId==$op and .action==$action' >/dev/null
+    }
+    before=$(snapshot)
+    echo "Installed node reported CPU, memory, network and disks"
+    request_power "$before" reboot
+    for _ in {1..180}; do
+        if hardware 2>/dev/null | jq -e --arg before "$before" '.bootId!=$before' >/dev/null; then break; fi
+        sleep 1
+    done
+    login > rebooted
+    cmp original rebooted
+    after=$(snapshot)
+    test "$after" != "$before"
+    jq -e --arg op "$operation" '.lastPowerOperation.operationId==$op' report >/dev/null
+    echo "API reboot changed boot ID, preserved login and released the maintenance hold"
+    # A retry returns the prior receipt without restarting the new boot.
+    jq -n --arg boot "$before" '{bootId:$boot,action:"reboot"}' |
+        api "nodes/$node/power" -H @authorization -X POST -H "Operation-Id: $operation" \
+            -H 'Content-Type: application/json' --data-binary @- |
+        jq -e --arg op "$operation" '.operationId==$op' >/dev/null
+    code=$(jq -n --arg boot "$before" '{bootId:$boot,action:"reboot"}' |
+        api "nodes/$node/power" -H @authorization -X POST -H "Operation-Id: $(cat /proc/sys/kernel/random/uuid)" \
+            -H 'Content-Type: application/json' --data-binary @- --no-fail -o /dev/null -w '%{http_code}')
+    test "$code" = 412
+    test "$(snapshot)" = "$after"
+    echo "Replaying the receipt and rejecting stale boot requests left the new boot intact"
+    request_power "$after" shutdown
+    guest=$(cat pid)
+    for _ in {1..90}; do
+        if ! kill -0 "$guest" 2>/dev/null; then break; fi
+        sleep 1
+    done
+    if kill -0 "$guest" 2>/dev/null; then echo "Guest did not shut down" >&2; exit 1; fi
+    wait "$guest"
+    rm pid
+    echo "API shutdown powered off the guest"
+fi
