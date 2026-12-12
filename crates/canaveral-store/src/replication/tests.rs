@@ -10123,6 +10123,9 @@ async fn snapshot_retains_ephemeral_rows_and_pending_clock_authority() {
     println!("seed {seed}: snapshot during pending clock intent");
     let mut group = Group::start_group(seed, 1, GateMode::Test, true).await;
     let learner = group.stage_test_learner(0).await;
+    // Keep ordinary log replication from committing the same prefix first.
+    // Raft may acknowledge a redundant snapshot before applying those logs.
+    group.network.cut(group.id(0), group.id(learner), true);
     let leader = group.node(0);
     let (_, project, request_id, _) = crate::tests::seed_ephemeral_queue(leader).await;
     let at = committed_clock(leader).await;
@@ -10148,12 +10151,18 @@ async fn snapshot_retains_ephemeral_rows_and_pending_clock_authority() {
                 .await
                 .unwrap();
             let image = snapshot::build(&leader.database).await.unwrap();
+            let through = image.meta.last_log_id.unwrap().index;
             let receiver = group.node(learner);
             receiver
                 .raft
                 .install_full_snapshot(vote, image)
                 .await
                 .unwrap();
+            group.applied(learner, through).await;
+            assert_eq!(
+                receiver.health().await.unwrap().snapshot_last_index,
+                Some(through)
+            );
             receiver
                 .database
                 .run(move |handle| {
@@ -10197,6 +10206,7 @@ async fn snapshot_retains_ephemeral_rows_and_pending_clock_authority() {
                 matches!(view, View::Resource(Resource::Ephemeral(request)) if request.id == request_id)
             );
             assert_eq!(committed_clock(leader).await, at);
+            group.network.cut(group.id(0), group.id(learner), false);
             pause.resume.notify_one();
         },
     );
