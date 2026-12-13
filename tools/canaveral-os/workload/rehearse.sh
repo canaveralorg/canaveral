@@ -3,19 +3,26 @@
 set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
-if [[ $# == 0 ]]; then
+if [[ ${1-} != --isolated ]]; then
+    app=${1-hello}
+    if (( $# > 1 )) || [[ $app != hello && $app != ntfy ]]; then
+        echo "Usage: $0 [hello|ntfy]" >&2
+        exit 2
+    fi
     out=$(realpath "${WORKLOAD_DIR:-$HOME/canaveral-workload}")
+    test -s "$out/$app" || { echo "Run build.sh $app first" >&2; exit 1; }
     # The client sees the same address as the certificate. No external
     # network exists in this namespace. Drop privileges before running QEMU.
     exec sudo -n unshare --net -- bash -ec '
         ip link set lo up
         ip addr add 10.0.2.15/32 dev lo
-        exec runuser -u "$SUDO_USER" -- bash "$1" --isolated "$2"
-    ' trial "$here/rehearse.sh" "$out"
+        exec runuser -u "$SUDO_USER" -- bash "$1" --isolated "$2" "$3"
+    ' trial "$here/rehearse.sh" "$out" "$app"
 fi
-[[ $1 == --isolated && $# == 2 && $EUID != 0 ]]
+[[ $# == 3 && $EUID != 0 && ( $3 == hello || $3 == ntfy ) ]]
 test "$(ip -o link show | wc -l)" = 1
 out=$2
+app=$3
 export CLI=$out/canaveral
 work=$(mktemp -d "$out/trial.XXXXXXXX")
 cd "$work"
@@ -34,7 +41,7 @@ cleanup() {
     if (( result != 0 )) && [[ -S serial ]]; then
         serial 'journalctl -b -u core -u mesh -u executor -u engine --no-pager -n 25 -o cat' || true
         sleep 1
-        grep -aoE 'workload guest failed at [0-9]+|condition="?[^" ]+|[a-z_]+_(failed|unavailable|invalid|refused|missing)|workload registry: [a-z ]+' console | tail -15 >&2 || true
+        grep -aoE 'workload guest failed at [0-9]+|ntfy probe failed at [a-z]+|condition="?[^" ]+|[a-z_]+_(failed|unavailable|invalid|refused|missing)|workload registry: [a-z ]+' console | tail -15 >&2 || true
     fi
     stop
     if [[ -n $proxy ]]; then
@@ -46,10 +53,15 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p disk/lib
 cp -R /opt/canaveral-container-runtime/. disk/
-cp "$out/"{canaverald,hello} "$here/"{guest,registry}.sh "$here/../usb/ensure-identity" disk/
+cp "$out/canaverald" "$out/$app" "$here/"{guest,registry}.sh "$here/../usb/ensure-identity" disk/
+printf '%s\n' "$app" > disk/app
+if [[ $app == ntfy ]]; then
+    echo '1432d9e21b83dff1f174985f91631083ddab5ac4096fa482e0b6c7914fade49c  disk/ntfy' | sha256sum --check
+    cp "$here/probe-ntfy.sh" disk/
+fi
 cp "$here/../../../script/provision_mesh_linux.sh" disk/
 cp "$here/../../../script/lib/mesh_linux_links.sh" disk/lib/
-truncate -s 256M lab.raw
+truncate -s 512M lab.raw
 /usr/sbin/mkfs.ext4 -q -d disk lab.raw
 cp --sparse=always "$out/canaveral_1.raw" node.raw
 cp /usr/share/AAVMF/AAVMF_VARS.fd vars.fd
@@ -112,12 +124,16 @@ for phase in deploy verify; do
     serial "bash /mnt/guest.sh host $ids"
     await_console 'Host started'
     echo 'Control and host started'
-    bash "$here/deploy.sh" "$phase"
+    bash "$here/deploy.sh" "$phase" "$app"
     permit=$(cat "$phase.permit")
     [[ $permit =~ ^[1-9][0-9]*$ ]]
     serial "bash /mnt/guest.sh probe $permit"
-    await_console 'HTTP success hello-canaveral' 12
-    echo 'Received hello-canaveral over HTTP in the workload network namespace'
+    await_console "HTTP success $app permit ${permit}[[:space:]]" 30
+    if [[ $app == ntfy ]]; then
+        echo "ntfy web page, publish and matching notification verified on permit $permit"
+    else
+        echo "Received hello-canaveral over HTTP on permit $permit"
+    fi
     stop
 done
 echo 'The same installation, node and service recovered after a cold boot'

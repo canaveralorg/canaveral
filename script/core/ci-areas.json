@@ -100,7 +100,8 @@
       "models/lease/"
     ],
     "lab": [
-      "script/lab/"
+      "script/lab/",
+      "tools/canaveral-os/workload/"
     ],
     "tooling": [
       "script/publish_release.mjs",
@@ -600,6 +601,7 @@
     "tools/browser-image/build.sh",
     "tools/browser-image/ci/acceptance.sh",
     "tools/browser-image/provision.sh",
+    "tools/canaveral-os/workload/rehearse.sh",
     "tools/desktop-image/build-guest-bundle.sh",
     "tools/desktop-image/build.sh",
     "tools/desktop-image/provision-disk.sh",
@@ -709,7 +711,7 @@
       "areas": [
         "lab"
       ],
-      "reason": "Runs script/lab/lab and its helpers (apple, apple-host, apple-disk, provision.sh, container-runtime.sh) by computed paths, with a stubbed limactl and fixture tools built in temporary directories. Its literal Cargo commands are guest recipes it expects the lab to send to stubbed Lima guests; it starts no Cargo command on the runner."
+      "reason": "Runs script/lab/lab and its helpers by computed paths with a stubbed limactl. It also checks app selection in tools/canaveral-os/workload/rehearse.sh with a stubbed sudo. Its literal Cargo commands are guest recipes it expects the lab to send to stubbed Lima guests. It starts no Cargo command on the runner."
     },
     "script/core/container-fixture.sh": {
       "areas": [

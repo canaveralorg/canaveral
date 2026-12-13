@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-// Every test drives the harness against limactl.stub. None starts Lima or a VM.
+// The tests stub Lima or the workload harness's privilege boundary. None starts a VM.
 const cli = fileURLToPath(new URL('./lab', import.meta.url));
 const stub = fileURLToPath(new URL('./limactl.stub', import.meta.url));
 const template = readFileSync(new URL('./ubuntu.yaml', import.meta.url), 'utf8');
@@ -127,6 +127,42 @@ echo "disk 100000000 10000000 \${LAB_TEST_FREE_KIB:-90000000} 1% /"
 
 const read = path => readFileSync(path, 'utf8');
 const stateOf = dir => read(join(dir, '.canaveral-lab-state')).trim();
+
+test('workload rehearsal keeps the requested app across isolation and refuses missing binaries', t => {
+  const { root, executable } = fixture(t);
+  const script = fileURLToPath(new URL('../../tools/canaveral-os/workload/rehearse.sh', import.meta.url));
+  executable('sudo', `#!/bin/sh
+[ "$1 $2 $3 $4" = "-n unshare --net --" ] || exit 1
+shift 4
+export SUDO_USER=lab
+exec "$@"
+`);
+  executable('ip', '#!/bin/sh\nexit 0\n');
+  executable('runuser', '#!/bin/sh\nprintf "%s\\n" "$@"\n');
+  const run = (...args) => spawnSync('bash', [script, ...args], {
+    env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, WORKLOAD_DIR: root },
+    encoding: 'utf8',
+  });
+  writeFileSync(join(root, 'hello'), 'fixture');
+  const checkSelection = (app, ...args) => {
+    const result = run(...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trimEnd().split('\n'), [
+      '-u', 'lab', '--', 'bash', script, '--isolated', realpathSync(root), app,
+    ]);
+  };
+  checkSelection('hello');
+  const missing = run('ntfy');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /build\.sh ntfy/);
+  writeFileSync(join(root, 'ntfy'), 'fixture');
+  checkSelection('ntfy', 'ntfy');
+  for (const args of [['other'], ['../hello'], ['ntfy', 'hello']]) {
+    const result = run(...args);
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, '');
+  }
+});
 
 test('help and invalid arguments never invoke Lima', t => {
   const lab = fixture(t);

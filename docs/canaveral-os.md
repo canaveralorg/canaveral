@@ -55,9 +55,33 @@ image, with a deterministic digest and a fresh trust root on each boot.
 | Step | Evidence |
 |---|---|
 | Deploy | The CLI creates the organisation, project and service. Control places one replica on the dedicated node and reports it ready. |
-| Read | A separate HTTP client in that permit's mounted network namespace receives `hello-canaveral` on port 8080. |
+| Read | A separate HTTP client in that permit's mounted network namespace receives `hello-canaveral` on port 8080 for the default example, or checks notification delivery for ntfy. |
 | Cold boot | After syncing the disks, the harness stops QEMU and starts the node services again. It checks a changed boot ID, the original certificate, account, installation and node. |
-| Recover | With no service write on the second boot, the same service must report a new ready permit and serve the same response. |
+| Recover | With no service write on the second boot, the same service must report a new ready permit and pass the HTTP checks again. |
+
+### Try a notification app
+
+For a real application, run these commands inside the same builder in
+`/src`. Each rehearsal creates a fresh installation on a disposable disk.
+
+```bash
+tools/canaveral-os/workload/build.sh ntfy
+tools/canaveral-os/workload/rehearse.sh ntfy
+```
+
+The builder checks the SHA-256 of the [ntfy 2.38.4 ARM64 release](https://github.com/binwiederhier/ntfy/releases/tag/v2.38.4)
+before extraction. The rehearsal verifies the executable again and packages
+it in a single-layer OCI image with `/ntfy serve --listen-http :8080`.
+The guest registry serves that image locally. The app has no published
+port or external push service.
+
+On each boot the [probe](../tools/canaveral-os/workload/probe-ntfy.sh)
+checks server health and fetches the web page. It publishes to a fresh topic,
+then polls that topic and compares the notification ID, topic and message
+with the publication receipt. The two boots use different messages. The
+in-memory cache does not preserve notifications across a restart.
+
+### Scope and cleanup
 
 The service is stateless. This checks durable desired state and replacement
 of a running container. Application volumes, LAN ingress, routed multi-node

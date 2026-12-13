@@ -165,6 +165,7 @@ coverage:
   # prove the harness checks and the commands it dispatches, not Lima or a guest.
   - capabilities:
       - feature:lab_cli_arguments
+      - feature:lab_workload_app_selection
       - feature:lab_instance_ownership
       - feature:lab_home_isolation
       - feature:lab_home_ancestry
@@ -204,6 +205,7 @@ coverage:
     checks:
       - job: core/lab-linux
         tests:
+          - "lab::workload rehearsal keeps the requested app across isolation and refuses missing binaries"
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
           - "lab::lab home is created private and refused when Lima would merge other configuration"
@@ -243,6 +245,7 @@ coverage:
           - "lab::HTTP capture requires DNS, GET and 200 and never overwrites evidence"
       - job: core/lab-macos
         tests:
+          - "lab::workload rehearsal keeps the requested app across isolation and refuses missing binaries"
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
           - "lab::lab home is created private and refused when Lima would merge other configuration"

@@ -8,7 +8,13 @@ unset TAR_OPTIONS
 address=${1:?missing guest registry address}
 [[ $address == 10.77.0.1 ]]
 port=5443
-repository=workload/hello
+read -r app < /mnt/app
+case "$app" in
+    hello) entrypoint='["/hello","serve"]' ;;
+    ntfy) entrypoint='["/ntfy","serve","--listen-http",":8080"]' ;;
+    *) exit 2 ;;
+esac
+repository=workload/$app
 state=/run/canaveral-workload-registry
 unit=canaveral-workload-registry.service
 trust_bundle=/etc/ssl/certs/ca-certificates.crt
@@ -50,7 +56,7 @@ for command in tar jq sha256sum stat install mv openssl flock mount mountpoint s
     command -v "$command" >/dev/null || die "missing command: $command"
 done
 [[ -s $trust_bundle ]] || die "missing CA bundle: $trust_bundle"
-[[ -s /mnt/hello ]] || die 'missing compiled /mnt/hello'
+[[ -s /mnt/$app ]] || die 'missing workload executable'
 
 install -d -m 0700 "$state"
 exec 9>"$state/lock"
@@ -59,12 +65,12 @@ cd "$state"
 
 # Fix the tar metadata and omit timestamps from the JSON so the same binary
 # produces the same digest after a reboot, independently of the TLS identity.
-install -m 0755 /mnt/hello hello
+install -m 0755 "/mnt/$app" "$app"
 tar --format=ustar --blocking-factor=1 --mtime=@0 --owner=0 --group=0 \
-    --numeric-owner --mode=0755 -cf layer.tar hello
+    --numeric-owner --mode=0755 -cf layer.tar "$app"
 layer_digest=$(digest layer.tar)
-jq -cn --arg layer "$layer_digest" '{
-    architecture: "arm64", os: "linux", config: {Entrypoint: ["/hello", "serve"]},
+jq -cn --arg layer "$layer_digest" --argjson entrypoint "$entrypoint" '{
+    architecture: "arm64", os: "linux", config: {Entrypoint: $entrypoint},
     rootfs: {type: "layers", diff_ids: [$layer]}
 }' > config.json
 config_digest=$(digest config.json)

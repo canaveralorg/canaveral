@@ -4,13 +4,14 @@ set +x
 set -euo pipefail
 umask 077
 
-if [[ $# != 1 || ( $1 != deploy && $1 != verify ) ]]; then
-    printf 'Usage: CLI=/path/to/canaveral %s {deploy|verify}\n' "${0##*/}" >&2
+app=${2-hello}
+if [[ $# -lt 1 || $# -gt 2 || ( $1 != deploy && $1 != verify ) || ( $app != hello && $app != ntfy ) ]]; then
+    printf 'Usage: CLI=/path/to/canaveral %s {deploy|verify} [hello|ntfy]\n' "${0##*/}" >&2
     exit 2
 fi
 
 fail() {
-    printf 'hello workload: %s\n' "$*" >&2
+    printf '%s workload: %s\n' "$app" "$*" >&2
     exit 1
 }
 
@@ -71,28 +72,31 @@ deploy() (
     [[ $node =~ ^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$ && $version =~ ^[0-9]+$ ]] ||
         fail 'invalid control node ID or version'
 
-    inputs=$(mktemp -d "$PWD/.hello-deploy.XXXXXXXX") || fail 'could not create private input directory'
+    inputs=$(mktemp -d "$PWD/.workload-deploy.XXXXXXXX") || fail 'could not create private input directory'
     trap 'rm -rf -- "${inputs:?}"' EXIT
 
     printf '%s\n' '{"control":true,"host":["container"]}' > "$inputs/roles.json"
     jq -n --arg org "$org" '{kind:"dedicated",organisationId:$org}' > "$inputs/tenancy.json"
-    jq -n '
+    jq -n --arg app "$app" '
         {cpuMillicores:0,memoryBytes:0,diskBytes:0,gpuMemoryBytes:0} as $zero |
-        {permanent:($zero + {cpuMillicores:500,memoryBytes:134217728,diskBytes:67108864}),
+        {permanent:($zero + {cpuMillicores:500,memoryBytes:134217728,
+         diskBytes:(if $app == "ntfy" then 134217728 else 67108864 end)}),
          ephemeral:$zero,headroom:$zero,failoverReserve:null}
     ' > "$inputs/budgets.json"
-    jq -n --arg image "$image" '
-        {schemaVersion:1,name:"hello",workload:{kind:"service",config:{
-         architecture:"aarch64",replicas:1,containers:[{name:"hello",image:{id:$image},
-         resources:{cpuMillicores:250,memoryBytes:33554432,diskBytes:8388608,gpuMemoryBytes:0},
+    jq -n --arg image "$image" --arg app "$app" '
+        {schemaVersion:1,name:$app,workload:{kind:"service",config:{
+         architecture:"aarch64",replicas:1,containers:[{name:$app,image:{id:$image},
+         resources:({cpuMillicores:250,gpuMemoryBytes:0} +
+           (if $app == "ntfy" then {memoryBytes:134217728,diskBytes:134217728}
+            else {memoryBytes:33554432,diskBytes:8388608} end)),
          ports:[{name:"http",port:8080}],healthCheck:{port:"http",intervalSeconds:5,
          timeoutSeconds:1,successThreshold:2,failureThreshold:1},
          restartPolicy:"never",volumes:[],secrets:[]}]}}}
     ' > "$inputs/service.json"
 
-    cnv org create hello-lab --id "$org" --self-owner >/dev/null ||
+    cnv org create "$app-lab" --id "$org" --self-owner >/dev/null ||
         fail "could not create organisation (CLI exit $?)"
-    cnv project --organisation "$org" create hello --id "$project" >/dev/null ||
+    cnv project --organisation "$org" create "$app" --id "$project" >/dev/null ||
         fail "could not create project (CLI exit $?)"
     set_project_policy "$inputs/policy.json"
     for attempt in 1 2 3; do
@@ -106,7 +110,7 @@ deploy() (
         fi
     done
     cnv "${service_scope[@]}" create "$service" --spec "$inputs/service.json" >/dev/null ||
-        fail "could not create hello service (CLI exit $?)"
+        fail "could not create $app service (CLI exit $?)"
 )
 
 wait_ready() {
@@ -117,18 +121,18 @@ wait_ready() {
     fi
     while (( (remaining = deadline - SECONDS) > 0 )); do
         if status=$(timeout -k 1s "${remaining}s" "${cli[@]}" "${service_scope[@]}" show "$service" 2>/dev/null) &&
-            permit=$(jq -er --arg id "$service" --arg org "$org" --arg project "$project" --arg image "$image" '
+            permit=$(jq -er --arg id "$service" --arg org "$org" --arg project "$project" --arg image "$image" --arg app "$app" '
                 select(.id == $id and .project.organisationId == $org and .project.projectId == $project and
-                       .state == "desired" and .spec.name == "hello" and .spec.workload.kind == "service") |
+                       .state == "desired" and .spec.name == $app and .spec.workload.kind == "service") |
                 select(.spec.workload.config | .architecture == "aarch64" and .replicas == 1 and
-                       (.containers | length) == 1 and .containers[0].name == "hello" and
+                       (.containers | length) == 1 and .containers[0].name == $app and
                        .containers[0].image.id == $image) |
                 .generation as $generation |
                 .observed[] | select(.replica == 0 and .generation == $generation and .state == "ready") |
                 .permitId' <<< "$status"); then
             if [[ $permit =~ ^[1-9][0-9]*$ && $permit != "$previous" ]]; then
                 printf '%s\n' "$permit" > "$1.permit"
-                printf 'hello service %s ready on permit %s\n' "$service" "$permit"
+                printf '%s service %s ready on permit %s\n' "$app" "$service" "$permit"
                 return
             fi
         fi

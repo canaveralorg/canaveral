@@ -115,9 +115,15 @@ case $1 in
         [[ $generation =~ ^[0-9a-f-]{36}$ ]]
         pin=$queue/$generation/netns
         mountpoint -q "$pin"
-        body=$(nsenter --net="$pin" curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:8080/)
-        test "$body" = hello-canaveral
+        read -r app < /mnt/app
+        case "$app" in
+            hello)
+                body=$(nsenter --net="$pin" curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:8080/)
+                test "$body" = hello-canaveral ;;
+            ntfy) nsenter --net="$pin" bash /mnt/probe-ntfy.sh ;;
+            *) exit 2 ;;
+        esac
         sync
-        echo "HTTP success $body" ;;
+        echo "HTTP success $app permit $2" ;;
     *) exit 2 ;;
 esac
