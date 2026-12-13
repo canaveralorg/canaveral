@@ -460,7 +460,10 @@ async fn routed_ingress_admits_exact_ports_and_withdraws_before_address_reuse() 
             floors: floors.clone(),
         }),
         remote: Arc::new(threads::Fresh::new(threads::MESH_PREFIX_FRESHNESS)),
-        local: BTreeMap::from([((project, backends[0].permit), local_handle)]),
+        local: BTreeMap::from([(
+            (project, backends[0].permit),
+            (local_handle, Instant(horizon().sent_nanos + 60_000_000_000)),
+        )]),
     });
     let platform = LinuxPlatform::open(host.clone()).unwrap();
     let retirement = IngressRetirement {

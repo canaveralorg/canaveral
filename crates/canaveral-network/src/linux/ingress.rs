@@ -363,6 +363,7 @@ impl ProjectNetworks<Linux> {
         network: Network,
         handle: AttachmentHandle,
         address: Ipv4Addr,
+        supervision: Deadline,
         floors: &AuthorityFloors,
     ) -> Result<bool, Error> {
         self.refresh(floors)?;
@@ -375,12 +376,8 @@ impl ProjectNetworks<Linux> {
         };
         if endpoint.handle != handle
             || endpoint.address != address
-            || endpoint.state != EndpointState::Ready
+            || !endpoint.supervised_at(supervision, now)
             || is_ingress(endpoint)
-            || endpoint
-                .spec
-                .deadline
-                .is_none_or(|deadline| !deadline.valid_at(now))
         {
             return Ok(false);
         }
@@ -438,9 +435,14 @@ impl ProjectNetworks<Linux> {
             return Err(Error::AuthorityFloor);
         }
         let identity = target.map(NetNamespace::identity).transpose()?;
-        let (effect, committed, success) = self
-            .plan(command, identity, target, now)
-            .map_err(|_| Error::Engine)?;
+        let (effect, committed, success) = match command {
+            // ensure_ingress checked the current projection's routed boundary.
+            Command::EnsureRouted(network, subnet) => {
+                self.plan_ensure(*network, Some(*subnet), true)
+            }
+            _ => self.plan(command, identity, target, now),
+        }
+        .map_err(|_| Error::Engine)?;
         let before = self.before(network.project);
         let after = committed.installed();
         self.state.pending.insert(

@@ -27,12 +27,23 @@ if [[ ! -d /opt/canaveral-container-runtime ]]; then
     bash script/lab/container-runtime.sh
 fi
 (cd /opt/canaveral-container-runtime && sha256sum --check binaries.sha256)
-if [[ ! -e $out/canaveral_1.raw ]]; then
+# Older cached lab images lack the static network for the private LAN.
+if [[ ! -e $out/lan-v1/canaveral_1.raw ]]; then
     (
         tree=$(mktemp -d "$out/tree.XXXXXXXX")
         trap 'rm -rf -- "$tree"' EXIT
         cp -R tools/canaveral-os/mkosi.{conf,extra,finalize,postinst,repart} "$tree/"
         cd "$tree"
+        # A separate, unrouted two-host Ethernet segment for the ntfy trial.
+        cat > mkosi.extra/usr/lib/systemd/network/20-workload-lan.network <<'NETWORK'
+[Match]
+MACAddress=52:54:00:76:00:02
+
+[Network]
+Address=192.168.76.2/30
+LinkLocalAddressing=no
+IPv6AcceptRA=no
+NETWORK
         # Keep the lab serial shell on this private test disk only.
         cat >> mkosi.conf <<'PACKAGES'
         iproute2
@@ -48,11 +59,14 @@ if [[ ! -e $out/canaveral_1.raw ]]; then
         curl
         socat
 PACKAGES
-        mkosi --output-dir="$out" --package-cache-dir="$out/packages" build
+        mkdir -p "$out/lan-v1"
+        mkosi --output-dir="$out/lan-v1" --package-cache-dir="$out/packages" build
     )
 fi
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$out/target"}
 export CARGO_PROFILE_DEV_DEBUG=0
-cargo build --locked -p canaverald -p canaveral-cli
+features=()
+if [[ ${1-} == ntfy ]]; then features=(--features canaverald/lab-data); fi
+cargo build --locked -p canaverald -p canaveral-cli "${features[@]}"
 install -m 755 "$CARGO_TARGET_DIR/debug/"{canaveral,canaverald} "$out/"
 cc -std=c17 -O2 -Wall -Wextra -Werror -static -o "$out/hello" crates/canaveral-container/tests/fixtures/host_http.c

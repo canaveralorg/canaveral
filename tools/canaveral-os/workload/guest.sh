@@ -12,6 +12,9 @@ queue=$root/queue
 export PATH=/run/runtime/bin:/usr/sbin:/usr/bin
 address=10.0.2.15
 registry=10.77.0.1
+read -r app < /mnt/app
+[[ $app == hello || $app == ntfy ]]
+guard=$runtime/project-guard
 run() {
     local unit=$1
     shift
@@ -21,6 +24,15 @@ run() {
 }
 prepare() {
     install -d -m700 "$state" "$runtime" "$root" "$queue" "$root/images" /run/runtime/bin
+    if [[ $app == ntfy ]]; then
+        grep -Fq 'inet 192.168.76.2/30 ' <<< "$(ip -4 -o addr show)"
+        local volume=/dev/disk/by-id/virtio-CNVDATA
+        test "$(blkid -s UUID -o value "$volume")" = "$(cat /mnt/data.uuid)"
+        install -d -m700 "$root/data"
+        mount -t ext4 -o nosuid,nodev,noexec "$volume" "$root/data"
+        chown 65534:65534 "$root/data"
+        chmod 0700 "$root/data"
+    fi
     install -m755 /mnt/bin/* /run/runtime/bin/
     (cd /run/runtime && sha256sum --check /mnt/binaries.sha256)
     ip addr add "$registry/32" dev lo
@@ -50,6 +62,7 @@ prepare() {
     echo "Control online $(cat /proc/sys/kernel/random/boot_id)"
 }
 mesh() {
+    local options=()
     sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
     if test -e /proc/sys/net/bridge/bridge-nf-call-iptables; then
         sysctl -qw net.bridge.bridge-nf-call-iptables=0
@@ -58,10 +71,17 @@ mesh() {
         --namespace cnv-mesh --host-link cnv-mesh-host --installation "$1" --node "$2" \
         --endpoint 198.18.124.1 --gateway 169.254.241.1
     install -d -m700 "$state/mesh-adapter" "$runtime/mesh-bpffs"
+    if [[ $app == ntfy ]]; then
+        ip netns exec cnv-mesh sysctl -qw net.ipv4.ip_forward=1
+        if [[ -e /proc/sys/net/bridge/bridge-nf-call-iptables ]]; then
+            ip netns exec cnv-mesh sysctl -qw net.bridge.bridge-nf-call-iptables=0
+        fi
+        options=(--project-guard "$guard")
+    fi
     mount -t bpf -o mode=0700 bpf "$runtime/mesh-bpffs"
     run mesh ip netns exec cnv-mesh /mnt/canaverald mesh-worker \
         --socket "$runtime/mesh.sock" --bpffs "$runtime/mesh-bpffs" \
-        --adapter-runtime "$state/mesh-adapter" --inside g-in --outside g-out --underlay mesh-lan
+        --adapter-runtime "$state/mesh-adapter" --inside g-in --outside g-out --underlay mesh-lan "${options[@]}"
 }
 tool() {
     local path
@@ -90,7 +110,8 @@ CONFIG
     socket=/run/engine/containerd.sock
     for _ in {1..30}; do test ! -S "$socket" || break; sleep 1; done
     chmod 0600 "$socket"
-    jq -n --arg root "$root" --arg socket "$socket" --arg version "$(cat /mnt/version)" \
+    jq -n --arg app "$app" --arg runtime "$runtime" --arg guard "$guard" \
+        --arg root "$root" --arg socket "$socket" --arg version "$(cat /mnt/version)" \
         --argjson ctr "$(tool ctr)" --argjson shim "$(tool containerd-shim-runc-v2)" \
         --argjson runc "$(tool runc)" --argjson ip "$(tool ip)" --argjson nft "$(tool nft)" \
         --argjson nsenter "$(tool nsenter)" --argjson conntrack "$(tool conntrack)" '
@@ -101,13 +122,26 @@ CONFIG
          cgroupParent:"/sys/fs/cgroup/canaveral-executor",cpuMillis:1000,
          memoryBytes:268435456,processLimit:64,imageCacheBytes:402653184,imageBytes:134217728,
          range:{base:"10.80.0.0",prefix:24,project_prefix:28},
-         ctr:$ctr,shim:$shim,runc:$runc,ip:$ip,nft:$nft,nsenter:$nsenter,conntrack:$conntrack}' \
+         ctr:$ctr,shim:$shim,runc:$runc,ip:$ip,nft:$nft,nsenter:$nsenter,conntrack:$conntrack}
+        + (if $app == "ntfy" then {
+            ingress:true,
+            routedNetwork:{namespace:"/run/netns/cnv-mesh",interface:"cnvwg0",
+                           meshRuntime:$runtime,projectGuard:$guard},
+            labData:{project:"10000000-0000-4000-8000-000000000002",
+                     service:"10000000-0000-4000-8000-000000000003",member:"ntfy"}
+          } else {} end)' \
         > "$root/executor.json"
-    run executor /mnt/canaverald host-executor --state-dir "$state" --queue "$queue" --config "$root/executor.json"
+    run executor --property=LimitNOFILE=65536 /mnt/canaverald host-executor --state-dir "$state" --queue "$queue" --config "$root/executor.json"
 }
 case $1 in
     prepare) prepare ;;
     host) mesh "$2" "$3"; executor; echo 'Host started' ;;
+    sync-data)
+        [[ $app == ntfy && $2 =~ ^[1-9][0-9]*$ ]]
+        mountpoint -q "$root/data"
+        test -s "$root/data/messages.db"
+        sync
+        echo "Data synced for permit $2" ;;
     probe)
         # Read through the task's own isolated network. No ingress is published.
         [[ $2 =~ ^[1-9][0-9]*$ ]]
@@ -115,14 +149,9 @@ case $1 in
         [[ $generation =~ ^[0-9a-f-]{36}$ ]]
         pin=$queue/$generation/netns
         mountpoint -q "$pin"
-        read -r app < /mnt/app
-        case "$app" in
-            hello)
-                body=$(nsenter --net="$pin" curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:8080/)
-                test "$body" = hello-canaveral ;;
-            ntfy) nsenter --net="$pin" bash /mnt/probe-ntfy.sh ;;
-            *) exit 2 ;;
-        esac
+        test "$app" = hello
+        body=$(nsenter --net="$pin" curl --noproxy '*' -fsS --max-time 4 http://127.0.0.1:8080/)
+        test "$body" = hello-canaveral
         sync
         echo "HTTP success $app permit $2" ;;
     *) exit 2 ;;

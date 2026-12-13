@@ -206,6 +206,7 @@ coverage:
       - job: core/lab-linux
         tests:
           - "lab::workload rehearsal keeps the requested app across isolation and refuses missing binaries"
+          - "lab::ntfy probe requires original delivery before publishing and an explicit refusal after withdrawal"
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
           - "lab::lab home is created private and refused when Lima would merge other configuration"
@@ -246,6 +247,7 @@ coverage:
       - job: core/lab-macos
         tests:
           - "lab::workload rehearsal keeps the requested app across isolation and refuses missing binaries"
+          - "lab::ntfy probe requires original delivery before publishing and an explicit refusal after withdrawal"
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
           - "lab::lab home is created private and refused when Lima would merge other configuration"
@@ -8525,6 +8527,8 @@ coverage:
           - canaveral_network::tests::recovery_can_retire_a_stale_undispatched_generation
           - canaveral_network::tests::fresh_boot_and_absence_retire_both_installed_and_pending_generations
           - canaveral_network::tests::only_fresh_local_authority_can_rebuild_an_empty_bridge_after_boot_loss
+          - canaveral_network::tests::routed_boot_loss_requires_current_authority_for_the_original_slice
+          - canaveral_network::tests::reboot_during_renewal_retires_the_endpoint_but_preserves_slice_recovery
       - job: core/project-network-native
         tests: [project_network_native::single_node_project_packets]
   - capabilities:
@@ -10596,6 +10600,16 @@ coverage:
           - canaveral_container::runtime::tests::create_replay_binds_exact_network_and_restart_retains_it
           - canaveral_container::oci::tests::attached_project_uses_exact_namespace_and_read_only_stub
   - capabilities:
+      - container-operation:AttachedNetwork.with_lab_data
+      - feature:workload-lab-private-disk
+    checks:
+      - job: core/container-native
+        tests:
+          - canaveral_container::oci::tests::lab_data_mount_is_exact_and_member_scoped_and_required_for_recovery
+      - job: core/host-executor-native
+        tests:
+          - canaverald-bin::node_enrolment::executor::worker::app_data::lab_data_scope_requires_exact_single_first_generation_member
+  - capabilities:
       - container-operation:AttachedNetwork.open
       - feature:containerd-joins-pinned-project-namespace
       - feature:containerd-refuses-replaced-network-pin
@@ -11452,6 +11466,7 @@ coverage:
       - job: core/project-network
         tests:
           - canaveral_network::ingress_deadline::tests::ingress_cutoff_remains_live_after_a_readback_crosses_the_second_boundary
+          - canaveral_network::tests::ingress_requires_live_supervision_and_a_current_attachment
   - capabilities:
       - feature:ingress-executor-retry-and-fair-cleanup
     checks:

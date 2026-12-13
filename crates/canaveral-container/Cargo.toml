@@ -36,6 +36,7 @@ required-features = ["native-fixture"]
 security-framework = "3.7"
 
 [features]
+lab-data = []
 native-fixture = []
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

@@ -299,6 +299,14 @@ fn render_with_annotation(
         json!({"destination":"/tmp","type":"tmpfs","source":"tmpfs","options":["nosuid","noexec","nodev","mode=1777","size=65536k"]}),
     ];
     if let Some(network) = network {
+        #[cfg(feature = "lab-data")]
+        if network.lab_data_for(&member.name) {
+            mounts.push(json!({
+                "destination":"/data", "type":"bind",
+                "source":"/var/lib/canaveral-host/data",
+                "options":["bind","rw","nosuid","nodev","noexec"]
+            }));
+        }
         mounts.push(json!({
             "destination":"/etc/resolv.conf",
             "type":"bind",
@@ -526,6 +534,58 @@ mod tests {
             false
         )
         .unwrap());
+    }
+
+    #[cfg(feature = "lab-data")]
+    #[test]
+    fn lab_data_mount_is_exact_and_member_scoped_and_required_for_recovery() {
+        let id = |id| crate::Id::try_from(uuid::Uuid::from_u128(id)).unwrap();
+        let execution = crate::Execution {
+            organisation: id(1),
+            workload: id(2),
+            generation: std::num::NonZeroU64::MIN,
+            slot: 0,
+            node_incarnation: std::num::NonZeroU64::MIN,
+            permit: id(3),
+        };
+        let ordinary = crate::attached_network::fixture_network(id(4), execution, 5);
+        let mut encoded = serde_json::to_value(&ordinary).unwrap();
+        encoded["lab_data"] = json!({"member":"ntfy", "identity":[8,9]});
+        let attached: AttachedNetwork = serde_json::from_value(encoded).unwrap();
+        let mut member = member();
+        member.name = "ntfy".to_owned().try_into().unwrap();
+        let bytes = spec(&member, "/group", "owner", Some(&attached)).unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(value["mounts"].as_array().unwrap().contains(&json!({"destination":"/data", "type":"bind", "source":"/var/lib/canaveral-host/data", "options":["bind","rw","nosuid","nodev","noexec"]})));
+        assert!(matches_spec(
+            &member,
+            "/group",
+            "owner",
+            Some(&attached),
+            &bytes,
+            std::env::consts::ARCH,
+            true
+        )
+        .unwrap());
+        assert!(!matches_spec(
+            &member,
+            "/group",
+            "owner",
+            Some(&ordinary),
+            &bytes,
+            std::env::consts::ARCH,
+            false
+        )
+        .unwrap());
+        member.name = "other".to_owned().try_into().unwrap();
+        let value: Value =
+            serde_json::from_slice(&spec(&member, "/group", "owner", Some(&attached)).unwrap())
+                .unwrap();
+        assert!(!value["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|mount| mount["destination"] == "/data"));
     }
 
     #[test]

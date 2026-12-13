@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [features]
+lab-data = ["canaveral-container/lab-data"]
 default = ["installer"]
 installer = ["dep:canaveral-install"]
 native-host-fixture = ["canaveral-container/native-fixture", "canaveral-network/native-fixture"]

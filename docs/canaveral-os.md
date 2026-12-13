@@ -44,18 +44,18 @@ tools/canaveral-os/workload/rehearse.sh
 ```
 
 The builder downloads Debian packages and the pinned arm64 container tools.
-It caches the base OS in `~/canaveral-workload`. Use a fresh builder after
+It caches the base OS in `~/canaveral-workload/lan-v1`. Use a fresh builder after
 changing the OS package list. The rehearsal copies the disk and attaches
 the daemon, tools and [HTTP example](../crates/canaveral-container/tests/fixtures/host_http.c)
-on a second read-only virtual disk. It uses a private network namespace
-with only loopback, restricted QEMU networking and a guest-only HTTPS
-registry. The CLI stays outside the guest. The registry serves just this
+on a second read-only virtual disk. A private network namespace isolates
+the CLI and QEMU from the Mac's network. Management uses loopback and
+restricted QEMU networking. The guest-only HTTPS registry serves just this
 image, with a deterministic digest and a fresh trust root on each boot.
 
 | Step | Evidence |
 |---|---|
 | Deploy | The CLI creates the organisation, project and service. Control places one replica on the dedicated node and reports it ready. |
-| Read | A separate HTTP client in that permit's mounted network namespace receives `hello-canaveral` on port 8080 for the default example, or checks notification delivery for ntfy. |
+| Read | The default client receives `hello-canaveral` inside the replica's network namespace. The ntfy client uses a separate virtual Ethernet link from outside the guest. |
 | Cold boot | After syncing the disks, the harness stops QEMU and starts the node services again. It checks a changed boot ID, the original certificate, account, installation and node. |
 | Recover | With no service write on the second boot, the same service must report a new ready permit and pass the HTTP checks again. |
 
@@ -71,21 +71,34 @@ tools/canaveral-os/workload/rehearse.sh ntfy
 
 The builder checks the SHA-256 of the [ntfy 2.38.4 ARM64 release](https://github.com/binwiederhier/ntfy/releases/tag/v2.38.4)
 before extraction. The rehearsal verifies the executable again and packages
-it in a single-layer OCI image with `/ntfy serve --listen-http :8080`.
-The guest registry serves that image locally. The app has no published
-port or external push service.
+it in a single-layer OCI image. ntfy listens on port 8080 and stores its
+SQLite cache at `/data/messages.db`. The rehearsal formats a separate
+128 MiB ext4 disk once and verifies its UUID on each boot. The optional
+`lab-data` build binds the disk read-write with `nosuid,nodev,noexec` only
+for the configured project's first-generation, single-replica ntfy service.
+The host checks the mounted directory's identity before releasing the task.
+The rest of the image stays read-only.
 
-On each boot the [probe](../tools/canaveral-os/workload/probe-ntfy.sh)
-checks server health and fetches the web page. It publishes to a fresh topic,
-then polls that topic and compares the notification ID, topic and message
-with the publication receipt. The two boots use different messages. The
-in-memory cache does not preserve notifications across a restart.
+The CLI delegates only TCP port 9000, grants publication permission and
+publishes the service's named HTTP port through Canaveral ingress. The
+[probe](../tools/canaveral-os/workload/probe-ntfy.sh) runs in the builder
+at `192.168.76.1` on an isolated two-host LAN with no default route.
+
+| Phase | Required evidence at `http://192.168.76.2:9000` |
+|---|---|
+| Deploy | Fetch the health endpoint and web page, publish a unique message and match the delivery to its receipt. |
+| Cold boot | Keep the publication claim, require a new ready execution permit and read the original ID, topic and body **before** sending another message. Check the second delivery too. |
+| Withdraw | Wait for the claim to become inert. A new TCP connection must be refused. A timeout or HTTP error fails the check. |
+
+This is unauthenticated HTTP with a public route audience inside the isolated
+LAN. The rehearsal opens no listener on the Mac or physical LAN and contacts
+no external push service.
 
 ### Scope and cleanup
 
-The service is stateless. This checks durable desired state and replacement
-of a running container. Application volumes, LAN ingress, routed multi-node
-recovery and automatic provisioning by the USB installer remain unverified.
+The ntfy disk survives a synced cold boot within one run. This lab supplies
+the disk directly. Managed volume provisioning, unexpected power loss,
+physical LAN clients, multi-node recovery and USB provisioning remain unverified.
 The rehearsal removes its trial disks and credentials on exit. Delete the
 disposable builder from the Mac with
 `CANAVERAL_OS_LAB=canaveral-workload tools/canaveral-os/lab/lab-vm.sh delete`.

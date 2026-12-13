@@ -164,6 +164,7 @@ jobs:
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
       - run: sudo -n apt-get update
       - run: sudo -n apt-get install -y --no-install-recommends iproute2 nftables conntrack
+      - run: cargo test -p canaverald --features native-host-fixture,lab-data --bin canaverald --locked lab_data
       - run: bash script/core/host-executor-fixture.sh
       - run: node script/core/check-coverage.mjs --job core/host-executor-native
 
@@ -863,6 +864,7 @@ jobs:
           node-version: '24.11.0'
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
       - run: cargo test -p canaveral-container --lib --locked
+      - run: cargo test -p canaveral-container --features lab-data --lib --locked lab_data
       - run: |
           source script/core/container-fixture.sh
           cargo test -p canaveral-container --features native-fixture --test containerd_native --locked

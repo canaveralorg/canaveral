@@ -38,13 +38,16 @@ rules and tracked flows. A boot change also retires lost pending generations
 before new grants. Unconfirmed objects remain held. An installer starts a
 retired project with a newer generation.
 
-When a reboot destroys a local bridge that was serving an active slice,
+When a reboot destroys a bridge that was serving an active slice,
 the journal distinguishes that loss from explicit slice retirement. After
 the engine verifies the network is gone, cleanup can use the exact
-generation's durable removal record. A fresh placement with a matching
-committed slice can rebuild an empty local bridge. Prior attachment IDs
-remain retired. Ordinary ensure requests, pending changes, explicit
-removal and routed slices cannot use this recovery path.
+generation's durable removal record. Fresh placement authority can rebuild
+an empty bridge for the same generation. Routed recovery also requires
+the exact committed /26 and can use a current ingress projection for that
+slice. A deadline renewal interrupted by reboot leaves the committed slice
+unchanged. Recovery requires proof that both inventories are gone and
+retires all prior attachment IDs. Ordinary ensure requests, pending
+topology changes, held projects and explicit removal cannot use this path.
 
 ## Authority and recovery
 

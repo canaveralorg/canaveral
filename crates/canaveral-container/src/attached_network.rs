@@ -15,10 +15,33 @@ pub struct AttachedNetwork {
     boot: uuid::Uuid,
     namespace_identity: (u64, u64),
     resolver_identity: (u64, u64),
+    #[cfg(feature = "lab-data")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lab_data: Option<LabData>,
+}
+
+#[cfg(feature = "lab-data")]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LabData {
+    member: crate::MemberName,
+    identity: (u64, u64),
 }
 
 impl AttachedNetwork {
+    #[cfg(feature = "lab-data")]
+    pub(crate) fn lab_data_for(&self, member: &crate::MemberName) -> bool {
+        self.lab_data
+            .as_ref()
+            .is_some_and(|data| &data.member == member)
+    }
     pub(crate) fn matches(&self, project: RegistryProject, execution: Execution) -> bool {
+        #[cfg(feature = "lab-data")]
+        if self.lab_data.as_ref().is_some_and(|data| {
+            data.member.as_str() != "ntfy" || execution.slot != 0 || execution.generation.get() != 1
+        }) {
+            return false;
+        }
         project.organisation == execution.organisation
             && self.project == project.project
             && self.execution == execution
@@ -44,6 +67,8 @@ pub(crate) fn fixture_network(project: Id, execution: Execution, inode: u64) -> 
         boot: uuid::Uuid::from_u128(1),
         namespace_identity: (2, inode),
         resolver_identity: (3, 4),
+        #[cfg(feature = "lab-data")]
+        lab_data: None,
     }
 }
 
@@ -81,10 +106,18 @@ mod linux {
                 boot: boot()?,
                 namespace_identity: identity(&namespace_file)?,
                 resolver_identity: identity(&resolver_file)?,
+                #[cfg(feature = "lab-data")]
+                lab_data: None,
             })
         }
 
         pub(crate) fn verify(&self) -> Result<(File, File), Error> {
+            #[cfg(feature = "lab-data")]
+            if let Some(data) = &self.lab_data {
+                if data.member.as_str() != "ntfy" || lab_data_identity()? != data.identity {
+                    return Err(Error::PrivateDirectory);
+                }
+            }
             let (namespace, resolver) = files(&self.namespace, &self.resolver, self.gateway)?;
             if boot()? != self.boot
                 || identity(&namespace)? != self.namespace_identity
@@ -102,7 +135,21 @@ mod linux {
                 OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
                 Mode::empty(),
             )?;
-            let resolver = task_resolver(&File::from(root))?;
+            let root = File::from(root);
+            #[cfg(feature = "lab-data")]
+            if let Some(data) = &self.lab_data {
+                let mounted = File::from(fs::openat2(
+                    &root,
+                    "data",
+                    OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                    Mode::empty(),
+                    ResolveFlags::IN_ROOT | ResolveFlags::NO_SYMLINKS,
+                )?);
+                if identity(&mounted)? != data.identity || lab_data_identity()? != data.identity {
+                    return Err(Error::EngineUnavailable);
+                }
+            }
+            let resolver = task_resolver(&root)?;
             if (namespace.dev(), namespace.ino()) != self.namespace_identity
                 || identity(&resolver)? != self.resolver_identity
             {
@@ -110,6 +157,59 @@ mod linux {
             }
             Ok(())
         }
+
+        /// Attach the fixed operator-provisioned lab filesystem to one member.
+        #[cfg(feature = "lab-data")]
+        pub fn with_lab_data(mut self, member: crate::MemberName) -> Result<Self, Error> {
+            if member.as_str() != "ntfy"
+                || self.execution.slot != 0
+                || self.execution.generation.get() != 1
+            {
+                return Err(Error::PrivateDirectory);
+            }
+            self.lab_data = Some(LabData {
+                member,
+                identity: lab_data_identity()?,
+            });
+            Ok(self)
+        }
+    }
+
+    #[cfg(feature = "lab-data")]
+    fn lab_data_identity() -> Result<(u64, u64), Error> {
+        let parent = Path::new("/var/lib/canaveral-host");
+        let path = parent.join("data");
+        // Check every component rather than canonicalizing through symlinks.
+        for component in path.ancestors() {
+            let metadata = std::fs::symlink_metadata(component)?;
+            if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                return Err(Error::PrivateDirectory);
+            }
+            if component != path && (metadata.uid() != 0 || metadata.mode() & 0o022 != 0) {
+                return Err(Error::PrivateDirectory);
+            }
+        }
+        let parent = std::fs::symlink_metadata(parent)?;
+        let data = std::fs::symlink_metadata(&path)?;
+        if parent.uid() != 0
+            || parent.gid() != 0
+            || parent.mode() & 0o7777 != 0o700
+            || data.uid() != 65534
+            || data.gid() != 65534
+            || data.mode() & 0o7777 != 0o700
+            || parent.dev() == data.dev()
+        {
+            return Err(Error::PrivateDirectory);
+        }
+        let file = File::from(fs::open(
+            path,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?);
+        if identity(&file)? != (data.dev(), data.ino()) {
+            return Err(Error::PrivateDirectory);
+        }
+        identity(&file)
     }
 
     fn task_resolver(root: &File) -> Result<File, Error> {

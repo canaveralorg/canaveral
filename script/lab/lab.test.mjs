@@ -137,13 +137,17 @@ shift 4
 export SUDO_USER=lab
 exec "$@"
 `);
-  executable('ip', '#!/bin/sh\nexit 0\n');
+  executable('ip', '#!/bin/sh\necho "$@" >> "$LINKS"\n');
   executable('runuser', '#!/bin/sh\nprintf "%s\\n" "$@"\n');
   const run = (...args) => spawnSync('bash', [script, ...args], {
-    env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, WORKLOAD_DIR: root },
+    env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, WORKLOAD_DIR: root, LINKS: join(root, 'links') },
     encoding: 'utf8',
   });
   writeFileSync(join(root, 'hello'), 'fixture');
+  writeFileSync(join(root, 'canaveral_1.raw'), 'legacy');
+  assert.match(run().stderr, /refresh the lab OS/);
+  mkdirSync(join(root, 'lan-v1'));
+  writeFileSync(join(root, 'lan-v1', 'canaveral_1.raw'), 'fixture');
   const checkSelection = (app, ...args) => {
     const result = run(...args);
     assert.equal(result.status, 0, result.stderr);
@@ -152,16 +156,56 @@ exec "$@"
     ]);
   };
   checkSelection('hello');
+  assert.doesNotMatch(read(join(root, 'links')), /trial-lan/);
   const missing = run('ntfy');
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /build\.sh ntfy/);
   writeFileSync(join(root, 'ntfy'), 'fixture');
   checkSelection('ntfy', 'ntfy');
+  assert.deepEqual(read(join(root, 'links')).trimEnd().split('\n').slice(-3), [
+    'tuntap add dev trial-lan mode tap user lab',
+    'addr add 192.168.76.1/30 dev trial-lan',
+    'link set trial-lan up',
+  ]);
   for (const args of [['other'], ['../hello'], ['ntfy', 'hello']]) {
     const result = run(...args);
     assert.equal(result.status, 2);
     assert.equal(result.stdout, '');
   }
+});
+
+test('ntfy probe requires original delivery before publishing and an explicit refusal after withdrawal', t => {
+  const { root, executable } = fixture(t);
+  const script = fileURLToPath(new URL('../../tools/canaveral-os/workload/probe-ntfy.sh', import.meta.url));
+  const topic = 'canaveral-lab-00000000-0000-4000-8000-000000000001';
+  const receipt = { id: 'first', topic, message: 'before reboot' };
+  writeFileSync(join(root, 'deploy.receipt'), JSON.stringify(receipt));
+  executable('curl', `#!/bin/sh
+for arg do
+  if [ "$arg" = --data-binary ]; then touch sent; exit 1; fi
+done
+case "$arg" in
+  */v1/health) echo '{"healthy":true}' ;;
+  */) echo '<html>ntfy</html>' ;;
+  */${topic}/json*) echo "$DELIVERY" ;;
+  *) exit 1 ;;
+esac
+`);
+  // Stop after the first unsuccessful poll.
+  executable('sleep', '#!/bin/sh\nexit 1\n');
+  executable('socat', '#!/bin/sh\necho "$RESULT" >&2\nexit 1\n');
+  const run = (phase, extra) => spawnSync('bash', [script, phase], {
+    cwd: root, encoding: 'utf8', env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, ...extra },
+  });
+  for (const mismatch of [{ id: 'other' }, { topic: 'other' }, { message: 'other' }]) {
+    const result = run('verify', { DELIVERY: JSON.stringify({ event: 'message', ...receipt, ...mismatch }) });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /failed at recovery/);
+    assert.equal(existsSync(join(root, 'sent')), false);
+  }
+  assert.notEqual(run('withdrawn', { RESULT: 'Network is unreachable' }).status, 0);
+  assert.notEqual(run('withdrawn', { RESULT: 'Connection timed out' }).status, 0);
+  assert.equal(run('withdrawn', { RESULT: 'Connection refused' }).status, 0);
 });
 
 test('help and invalid arguments never invoke Lima', t => {

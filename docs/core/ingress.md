@@ -118,6 +118,12 @@ The project connection cap applies across the installation. Traffic concentrated
 
 The node listener limit defaults to 64 and can be set as high as 512.
 The project route limit defaults to 16 and can be set as high as 256.
+For a local backend, ingress checks the supervised permit against the exact
+live attachment and address. The supervisor's health deadline bounds admission
+of new connections, even when the network journal still records a ready
+endpoint. If supervision stalls, the backend can lose eligibility and
+existing connections may close. Held and fenced attachments stay excluded.
+
 An ingress node reports every listener in each refresh. Control renews the
 node's status for three committed seconds and stores listener states when
 they change. Fewer than four refreshes per node per five seconds gives

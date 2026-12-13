@@ -11,18 +11,30 @@ if [[ ${1-} != --isolated ]]; then
     fi
     out=$(realpath "${WORKLOAD_DIR:-$HOME/canaveral-workload}")
     test -s "$out/$app" || { echo "Run build.sh $app first" >&2; exit 1; }
+    test -s "$out/lan-v1/canaveral_1.raw" || { echo "Run build.sh $app to refresh the lab OS" >&2; exit 1; }
     # The client sees the same address as the certificate. No external
     # network exists in this namespace. Drop privileges before running QEMU.
     exec sudo -n unshare --net -- bash -ec '
         ip link set lo up
         ip addr add 10.0.2.15/32 dev lo
+        if [[ $3 == ntfy ]]; then
+            ip tuntap add dev trial-lan mode tap user "$SUDO_USER"
+            ip addr add 192.168.76.1/30 dev trial-lan
+            ip link set trial-lan up
+        fi
         exec runuser -u "$SUDO_USER" -- bash "$1" --isolated "$2" "$3"
     ' trial "$here/rehearse.sh" "$out" "$app"
 fi
 [[ $# == 3 && $EUID != 0 && ( $3 == hello || $3 == ntfy ) ]]
-test "$(ip -o link show | wc -l)" = 1
 out=$2
 app=$3
+if [[ $app == ntfy ]]; then
+    test "$(ip -o link show | wc -l)" = 2
+    grep -Fq 'inet 192.168.76.1/30 ' <<< "$(ip -4 -o addr show dev trial-lan)"
+    test -z "$(ip route show default)"
+else
+    test "$(ip -o link show | wc -l)" = 1
+fi
 export CLI=$out/canaveral
 work=$(mktemp -d "$out/trial.XXXXXXXX")
 cd "$work"
@@ -55,15 +67,23 @@ mkdir -p disk/lib
 cp -R /opt/canaveral-container-runtime/. disk/
 cp "$out/canaverald" "$out/$app" "$here/"{guest,registry}.sh "$here/../usb/ensure-identity" disk/
 printf '%s\n' "$app" > disk/app
+devices=()
 if [[ $app == ntfy ]]; then
     echo '1432d9e21b83dff1f174985f91631083ddab5ac4096fa482e0b6c7914fade49c  disk/ntfy' | sha256sum --check
-    cp "$here/probe-ntfy.sh" disk/
+    # Format once, outside the boot loop. Never format on a guest retry.
+    cat /proc/sys/kernel/random/uuid > disk/data.uuid
+    truncate -s 128M data.raw
+    /usr/sbin/mkfs.ext4 -q -U "$(cat disk/data.uuid)" -L cnv-data data.raw
+    devices=(-drive "if=none,id=data,format=raw,file=data.raw"
+        -device "virtio-blk-pci,drive=data,serial=CNVDATA"
+        -netdev "tap,id=lan,ifname=trial-lan,script=no,downscript=no"
+        -device "virtio-net-pci,netdev=lan,mac=52:54:00:76:00:02")
 fi
 cp "$here/../../../script/provision_mesh_linux.sh" disk/
 cp "$here/../../../script/lib/mesh_linux_links.sh" disk/lib/
 truncate -s 512M lab.raw
 /usr/sbin/mkfs.ext4 -q -d disk lab.raw
-cp --sparse=always "$out/canaveral_1.raw" node.raw
+cp --sparse=always "$out/lan-v1/canaveral_1.raw" node.raw
 cp /usr/share/AAVMF/AAVMF_VARS.fd vars.fd
 
 await_console() {
@@ -93,6 +113,7 @@ for phase in deploy verify; do
         -drive if=none,id=lab,format=raw,readonly=on,file=lab.raw \
         -device virtio-blk-pci,drive=lab,serial=CNVWORKLOAD \
         -nic user,restrict=on,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:18443-:8443 \
+        "${devices[@]}" \
         -chardev socket,id=term,path=serial,server=on,wait=off,logfile=console \
         -serial chardev:term -monitor none -display none &
     guest=$!
@@ -127,11 +148,18 @@ for phase in deploy verify; do
     bash "$here/deploy.sh" "$phase" "$app"
     permit=$(cat "$phase.permit")
     [[ $permit =~ ^[1-9][0-9]*$ ]]
-    serial "bash /mnt/guest.sh probe $permit"
-    await_console "HTTP success $app permit ${permit}[[:space:]]" 30
     if [[ $app == ntfy ]]; then
-        echo "ntfy web page, publish and matching notification verified on permit $permit"
+        bash "$here/probe-ntfy.sh" "$phase"
+        echo "ntfy LAN notification round trip verified on permit $permit"
+        if [[ $phase == verify ]]; then
+            bash "$here/deploy.sh" withdraw ntfy
+            bash "$here/probe-ntfy.sh" withdrawn
+        fi
+        serial "bash /mnt/guest.sh sync-data $permit"
+        await_console "Data synced for permit ${permit}[[:space:]]" 30
     else
+        serial "bash /mnt/guest.sh probe $permit"
+        await_console "HTTP success $app permit ${permit}[[:space:]]" 30
         echo "Received hello-canaveral over HTTP on permit $permit"
     fi
     stop

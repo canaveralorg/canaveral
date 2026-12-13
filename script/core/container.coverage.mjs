@@ -32,9 +32,21 @@ export const rustRuns = [
     platformJob: true,
   },
   {
+    job: 'core/container-native',
+    command: 'cargo test -p canaveral-container --features lab-data --lib --locked lab_data',
+    targets: ['canaveral_container'],
+    platformJob: true,
+  },
+  {
+    job: 'core/host-executor-native',
+    command: 'cargo test -p canaverald --features native-host-fixture,lab-data --bin canaverald --locked lab_data',
+    targets: ['canaverald-bin'],
+    platformJob: true,
+  },
+  {
     job: 'core/host-executor-native',
     command: 'bash script/core/host-executor-fixture.sh',
-    inventoryCommand: 'cargo test -p canaverald --features native-host-fixture --bin canaverald --locked',
+    inventoryCommand: 'cargo test -p canaverald --features native-host-fixture,lab-data --bin canaverald --locked',
     targets: ['canaverald-bin'],
     platformJob: true,
     explicitIgnored: [

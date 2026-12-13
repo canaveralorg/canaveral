@@ -1107,6 +1107,135 @@ fn fresh_boot_and_absence_retire_both_installed_and_pending_generations() {
 }
 
 #[test]
+fn reboot_during_renewal_retires_the_endpoint_but_preserves_slice_recovery() {
+    let floors = AuthorityFloors::empty();
+    let project = network(1);
+    let slice = Subnet {
+        base: Ipv4Addr::new(10, 128, 0, 64),
+        prefix: 26,
+    };
+    for cut in 0..7 {
+        let dir = directory();
+        let engine = Fake::default();
+        engine.0.lock().unwrap().routed = true;
+        let mut driver = opened(&dir, &engine, &floors);
+        run(&mut driver, 1, Command::EnsureRouted(project, slice));
+        let mut request = spec(project, 11);
+        request.deadline = Some(now(8_000));
+        let command = Command::AttachRouted(request.clone(), Ipv4Addr::new(10, 128, 0, 66));
+        let Outcome::Attached(handle, _) =
+            driver.execute(n(2), command, Some(&2), &floors).unwrap()
+        else {
+            panic!("routed endpoint was not attached");
+        };
+        driver.journal.trace.clear();
+        driver.journal.cut = Some(cut);
+        assert!(driver
+            .renew_deadline(handle, now(8_000), now(10_000), &floors)
+            .is_err());
+        drop(driver);
+        {
+            let mut state = engine.0.lock().unwrap();
+            state.boot = Some(Uuid::new_v4());
+            state.projects.clear();
+        }
+        let mut driver = opened(&dir, &engine, &floors);
+        assert_eq!(
+            driver
+                .ensure_authorized_routed(n(3), project, slice, &floors)
+                .unwrap(),
+            Outcome::Ensured(slice)
+        );
+        assert!(driver.confirmed_detached(project, request.assignment, handle));
+        assert!(engine.0.lock().unwrap().projects[&project]
+            .endpoints
+            .is_empty());
+    }
+}
+
+#[test]
+fn routed_boot_loss_requires_current_authority_for_the_original_slice() {
+    let dir = directory();
+    let engine = Fake::default();
+    engine.0.lock().unwrap().routed = true;
+    let floors = AuthorityFloors::empty();
+    let project = network(1);
+    let slice = Subnet {
+        base: Ipv4Addr::new(10, 128, 0, 64),
+        prefix: 26,
+    };
+    let other = Subnet {
+        base: Ipv4Addr::new(10, 128, 0, 128),
+        prefix: 26,
+    };
+    let mut driver = opened(&dir, &engine, &floors);
+    assert_eq!(
+        run(&mut driver, 1, Command::EnsureRouted(project, slice)),
+        Outcome::Ensured(slice)
+    );
+    drop(driver);
+    {
+        let mut state = engine.0.lock().unwrap();
+        state.boot = Some(Uuid::new_v4());
+        state.projects.clear();
+    }
+    let mut driver = opened(&dir, &engine, &floors);
+    assert!(driver.confirmed_removed(project));
+    assert_eq!(
+        run(&mut driver, 2, Command::EnsureRouted(project, slice)),
+        Outcome::Refused(Refusal::Stale)
+    );
+    assert_eq!(
+        driver
+            .ensure_authorized_routed(n(3), project, other, &floors)
+            .unwrap(),
+        Outcome::Refused(Refusal::Stale)
+    );
+    assert_eq!(
+        driver
+            .ensure_authorized_routed(n(4), project, slice, &floors)
+            .unwrap(),
+        Outcome::Ensured(slice)
+    );
+    assert!(driver.cleanup_slice(project, slice, None, &floors).unwrap());
+    assert_eq!(
+        driver
+            .ensure_authorized_routed(n(5), project, slice, &floors)
+            .unwrap(),
+        Outcome::Refused(Refusal::Stale)
+    );
+}
+
+#[test]
+fn ingress_requires_live_supervision_and_a_current_attachment() {
+    let dir = directory();
+    let engine = Fake::default();
+    let mut driver = opened(&dir, &engine, &AuthorityFloors::empty());
+    let project = network(1);
+    run(&mut driver, 1, Command::Ensure(project));
+    let spec = spec(project, 11);
+    attach(&mut driver, 2, spec.clone());
+    let mut endpoint = driver.state.projects[&project.project].endpoints[&spec.attachment].clone();
+    assert!(!endpoint.supervised_at(now(40), now(10)));
+    endpoint.spec.deadline = Some(now(50));
+    for state in [EndpointState::Attached, EndpointState::Ready] {
+        endpoint.state = state;
+        assert!(endpoint.supervised_at(now(40), now(10)));
+        assert!(!endpoint.supervised_at(now(40), now(40)));
+        assert!(!endpoint.supervised_at(now(60), now(50)));
+        let stale = Deadline {
+            clock: Uuid::new_v4(),
+            ..now(40)
+        };
+        assert!(!endpoint.supervised_at(stale, now(10)));
+    }
+    for state in [EndpointState::Held, EndpointState::Fenced] {
+        endpoint.state = state;
+        assert!(!endpoint.supervised_at(now(40), now(10)));
+    }
+}
+
+#[test]
 fn only_fresh_local_authority_can_rebuild_an_empty_bridge_after_boot_loss() {
     let dir = directory();
     let engine = Fake::default();

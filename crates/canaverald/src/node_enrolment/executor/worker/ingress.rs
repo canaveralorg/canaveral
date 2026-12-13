@@ -253,7 +253,7 @@ impl State {
     }
 }
 
-type LocalBackends = BTreeMap<(network::Network, Version), network::AttachmentHandle>;
+type LocalBackends = BTreeMap<(network::Network, Version), (network::AttachmentHandle, Instant)>;
 
 trait IngressHost: Send + Sync {
     fn queue(&self) -> &Queue;
@@ -289,11 +289,11 @@ impl IngressHost for Host {
             .publications()
             .map_err(|_| unavailable())?
             .values()
-            .filter(|entry| {
-                !entry.consumer_refused
-                    && entry.local_until.is_some_and(|until| observed_at < until)
+            .filter_map(|entry| {
+                let until = entry.local_until?;
+                (!entry.consumer_refused && observed_at < until)
+                    .then_some(((entry.network, entry.work.permit.id), (entry.handle, until)))
             })
-            .map(|entry| ((entry.network, entry.work.permit.id), entry.handle))
             .collect())
     }
 
@@ -499,8 +499,7 @@ impl LinuxPlatform {
                         .as_ref()
                         .is_some_and(|gate| !gate.backends.is_empty())
                     {
-                        match self.gate(row, live, &[], &local, gate_deadline, attachment_deadline)
-                        {
+                        match self.gate(row, live, &[], gate_deadline, attachment_deadline) {
                             Ok(_) => live.gate = None,
                             Err(error) => {
                                 tracing::debug!(kind = ?error.kind(), "ingress empty gate update deferred")
@@ -516,7 +515,6 @@ impl LinuxPlatform {
                     &mut state,
                     row,
                     &eligible,
-                    &local,
                     projection.clock,
                     horizon,
                     attachment_deadline,
@@ -599,7 +597,6 @@ impl LinuxPlatform {
         state: &mut State,
         row: Row,
         eligible: &[IngressBackend],
-        local: &LocalBackends,
         clock: Timestamp,
         horizon: Horizon,
         attachment: network::Deadline,
@@ -629,7 +626,7 @@ impl LinuxPlatform {
             ..admission
         };
         let started = std::time::Instant::now();
-        let backends = self.gate(row, live, eligible, local, fresh, deadline);
+        let backends = self.gate(row, live, eligible, fresh, deadline);
         tracing::debug!(
             elapsed_ms = started.elapsed().as_millis() as u64,
             installed = backends.is_ok(),
@@ -744,10 +741,21 @@ impl LinuxPlatform {
         row: Row,
         live: &Live,
         eligible: &[IngressBackend],
-        local: &LocalBackends,
         fresh: network::Deadline,
         deadline: network::Deadline,
     ) -> io::Result<(Vec<IngressBackend>, network::Deadline, network::Deadline)> {
+        // Activation can wait on control. Recheck the supervisor after that
+        // wait and before locking the network controller.
+        let node = self.host.queue().subject.actor();
+        let local = if eligible.iter().any(|backend| backend.node == node) {
+            let (boot, observed) = self.host.queue().sample().ok_or_else(unavailable)?;
+            if boot != fresh.clock {
+                return Err(unavailable());
+            }
+            self.host.local_backends(observed)?
+        } else {
+            LocalBackends::new()
+        };
         let mut network = self.host.networks()?;
         let Networks { controller, floors } = &mut *network;
         let endpoint = controller
@@ -756,18 +764,31 @@ impl LinuxPlatform {
             .ok_or_else(unavailable)?;
         let mut admitted = Vec::new();
         let mut destinations = BTreeSet::new();
+        let mut fresh = fresh;
         for backend in eligible {
-            if backend.node == self.host.queue().subject.actor()
-                && !controller
+            if backend.node == node {
+                // Health comes from supervision of this exact permit. A
+                // journaled Ready bit cannot track missed probe deadlines.
+                let Some(&(handle, until)) = local.get(&(row.network, backend.permit)) else {
+                    continue;
+                };
+                let supervision = network::Deadline {
+                    clock: fresh.clock,
+                    millis: NonZeroU64::new(until.0 / 1_000_000).ok_or_else(invalid)?,
+                };
+                if !controller
                     .ingress_local_backend(
                         row.network,
-                        local[&(row.network, backend.permit)],
+                        handle,
                         backend.address,
+                        supervision,
                         floors,
                     )
                     .map_err(network_error)?
-            {
-                continue;
+                {
+                    continue;
+                }
+                fresh.millis = fresh.millis.min(supervision.millis);
             }
             admitted.push(*backend);
             destinations.insert(SocketAddrV4::new(backend.address, backend.port));

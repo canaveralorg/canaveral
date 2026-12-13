@@ -1,5 +1,10 @@
 # Volumes
 
+The [Canaveral OS ntfy rehearsal](../canaveral-os.md#try-a-notification-app)
+uses a fixed, operator-provisioned virtual disk outside this API. Its
+optional build feature accepts no tenant-supplied host path. The rehearsal
+does not exercise managed volume allocation, attachment or replication.
+
 A volume belongs to one project and has a stable UUID, desired logical size
 and placement, an optimistic version and a desired generation. Create, list,
 read, grow and delete use the project volume routes and the same operation

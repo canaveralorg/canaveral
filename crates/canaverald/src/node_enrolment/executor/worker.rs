@@ -12,6 +12,8 @@ use std::{
     sync::Mutex,
 };
 
+#[cfg(feature = "lab-data")]
+mod app_data;
 mod driver;
 mod ingress;
 mod routed;
@@ -69,6 +71,8 @@ impl LaunchClock {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Settings {
+    #[cfg(feature = "lab-data")]
+    lab_data: Option<app_data::Settings>,
     organisation: Uuid,
     runtime_root: PathBuf,
     network_root: PathBuf,
@@ -351,6 +355,13 @@ impl fence_floor::Floor for LocalFloor<'_> {
 }
 
 impl Networks {
+    fn failure(error: network::Error) -> Failure {
+        match error {
+            network::Error::InvalidRange => local("host_executor_project_network_range_conflict"),
+            other => engine_unavailable(other),
+        }
+    }
+
     fn execute(
         &mut self,
         id: NonZeroU64,
@@ -359,12 +370,7 @@ impl Networks {
     ) -> Result<network::Outcome, Failure> {
         self.controller
             .execute(id, command, target, &self.floors)
-            .map_err(|error| match error {
-                network::Error::InvalidRange => {
-                    local("host_executor_project_network_range_conflict")
-                }
-                other => engine_unavailable(other),
-            })
+            .map_err(Self::failure)
     }
 
     /// Hand the controller a changed floor, so the view DNS answers from is
@@ -1515,11 +1521,9 @@ impl Host {
                 subnet
             } else {
                 let result = if let Some(binding) = network_binding {
-                    managed.execute(
-                        op(6),
-                        network::Command::EnsureRouted(network_id, binding.subnet),
-                        None,
-                    )?
+                    controller
+                        .ensure_authorized_routed(op(6), network_id, binding.subnet, floors)
+                        .map_err(Networks::failure)?
                 } else {
                     // routed_binding verified this permit's current committed
                     // slice before the launch, including in local mode.
@@ -1548,6 +1552,12 @@ impl Host {
             subnet.gateway(),
         )
         .map_err(engine_unavailable)?;
+        #[cfg(feature = "lab-data")]
+        let pins = if let Some(data) = &self.settings.lab_data {
+            data.attach(self.settings.organisation, intent, pins)?
+        } else {
+            pins
+        };
         let result = self
             .runtime
             .lock()
