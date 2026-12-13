@@ -611,8 +611,14 @@ export function assertFixtureRequiresSetup(executable, variable, execute = spawn
   }
 }
 
-export function rustInventory({ targets, command, inventoryCommand = command, suffix = '', env, cwd, customTargets = [],
+export function rustInventory({ targets, command, inventoryCommand = command, testFilter, suffix = '', env, cwd, customTargets = [],
   explicitIgnored, requiredSetup = {}, collectCli }, cli, { invokeTest = invoke, execute = spawnSync } = {}) {
+  // --no-run builds the whole binary. Its two libtest listings must use
+  // the same name filter as the workflow, including when listing skips.
+  if (testFilter && !inventoryCommand.endsWith(` ${testFilter}`)) {
+    throw new Error(`Rust test filter does not match the inventory command: ${testFilter}`);
+  }
+  const filters = testFilter ? [testFilter] : [];
   const output = invokeTest('cargo', [
     ...inventoryCommand.split(' ').slice(1), '--no-run', '--message-format=json',
   ], env, cwd);
@@ -626,8 +632,8 @@ export function rustInventory({ targets, command, inventoryCommand = command, su
     if (!targets.includes(target)) continue;
     found.add(target);
     for (const variable of requiredSetup[target] ?? []) assertFixtureRequiresSetup(artifact.executable, variable, execute);
-    const listed = selectRustTests(rustTests(artifact.executable, [], invokeTest),
-      customTargets.includes(target) ? [] : rustTests(artifact.executable, ['--ignored'], invokeTest), explicitIgnored);
+    const listed = selectRustTests(rustTests(artifact.executable, filters, invokeTest),
+      customTargets.includes(target) ? [] : rustTests(artifact.executable, ['--ignored', ...filters], invokeTest), explicitIgnored);
     for (const name of listed.names) names.add(`${target}${suffix}::${name}`);
     for (const name of listed.skipped) skipped.add(`${target}${suffix}::${name}`);
     if (collectCli && (target === 'canaverald-bin' || target === 'canaveral-bin')) {

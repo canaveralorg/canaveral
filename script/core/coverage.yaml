@@ -1707,6 +1707,7 @@ coverage:
       - job: validate
         tests:
           - coverage-checker::missing derived capability fails
+          - coverage-checker::filtered Rust inventory counts only matching tests and still reports matching skips
           - coverage-checker::snapshot receiver and compaction limits are derived from Rust
           - coverage-checker::installer public surface is derived from Rust and CLI inventory
           - coverage-checker::a registered platform job must keep every runner in its matrix

@@ -48,6 +48,28 @@ test('Swift inventory selects the workflow filter within the registered target',
   ]);
 });
 
+test('filtered Rust inventory counts only matching tests and still reports matching skips', () => {
+  const run = containerRuns.find(run => run.job === 'core/host-executor-native' && run.command.endsWith(' lab_data'));
+  const cases = ['worker::lab_data_scope', 'worker::lab_data_ignored', 'worker::native_ignored', 'worker::other'];
+  const fixture = {
+    invokeTest(file, args) {
+      if (file === 'cargo') return JSON.stringify({
+        reason: 'compiler-artifact', executable: 'fixture', profile: { test: true },
+        target: { name: 'canaverald', kind: ['bin'] },
+      });
+      assert.equal(file, 'fixture');
+      const filters = args.slice(3).filter(arg => arg !== '--ignored');
+      return cases.filter(name => !args.includes('--ignored') || name.endsWith('_ignored'))
+        .filter(name => !filters.length || filters.some(filter => name.includes(filter)))
+        .map(name => `${name}: test`).join('\n');
+    },
+  };
+  const result = rustInventory(run, {}, fixture);
+  assert.deepEqual([...result.names], ['canaverald-bin::worker::lab_data_scope']);
+  assert.deepEqual([...result.skipped], ['canaverald-bin::worker::lab_data_ignored']);
+  assert.throws(() => rustInventory({ ...run, testFilter: 'other' }, {}, fixture), /filter does not match/);
+});
+
 test('privileged inventory selects only its explicitly launched ignored cases', () => {
   const all = ['portable', 'preflight', 'wire', 'unrelated'];
   const ignored = ['preflight', 'wire', 'unrelated'];

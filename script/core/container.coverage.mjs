@@ -22,24 +22,28 @@ export const rustRuns = [
   {
     job: 'core/container-native',
     command: 'cargo test -p canaveral-container --lib --locked resolver_lookup_keeps_absolute_symlinks_under_task_root',
+    testFilter: 'resolver_lookup_keeps_absolute_symlinks_under_task_root',
     targets: ['canaveral_container'],
     platformJob: true,
   },
   {
     job: 'core/container-native',
     command: 'cargo test -p canaveral-container --lib --locked containment_requests_kill_even_when_freeze_fails',
+    testFilter: 'containment_requests_kill_even_when_freeze_fails',
     targets: ['canaveral_container'],
     platformJob: true,
   },
   {
     job: 'core/container-native',
     command: 'cargo test -p canaveral-container --features lab-data --lib --locked lab_data',
+    testFilter: 'lab_data',
     targets: ['canaveral_container'],
     platformJob: true,
   },
   {
     job: 'core/host-executor-native',
     command: 'cargo test -p canaverald --features native-host-fixture,lab-data --bin canaverald --locked lab_data',
+    testFilter: 'lab_data',
     targets: ['canaverald-bin'],
     platformJob: true,
   },
