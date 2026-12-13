@@ -314,13 +314,28 @@ async fn commit_membership(
                         )
                     })
                     .collect();
-                store
-                    .archive_trust_checkpoint(TrustCheckpointArchive {
-                        position,
-                        signatures,
-                    })
-                    .await
-                    .unwrap();
+                // A control write can outlive its reply deadline. Reuse the
+                // exact signed checkpoint so the store can recognise a commit
+                // whose reply was lost. Never restart the membership change.
+                let archive = TrustCheckpointArchive {
+                    position,
+                    signatures,
+                };
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    loop {
+                        match store.archive_trust_checkpoint(archive.clone()).await {
+                            Ok(()) => break,
+                            Err(MembershipError::Unavailable) => {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                            }
+                            Err(error) => {
+                                panic!("seed {SEED}: archive {position:?} refused: {error:?}")
+                            }
+                        }
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("seed {SEED}: archive {position:?} stayed unavailable"));
                 revision = store.view().await.unwrap().committed.revision.unwrap();
             }
             Err(error) => panic!("seed {SEED}: membership did not commit: {error:?}"),
