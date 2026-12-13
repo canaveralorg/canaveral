@@ -348,6 +348,8 @@ jobs:
           node-version: '24.11.0'
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
       - run: node --test script/lab/lab.test.mjs
+      - name: Test the two-container browser workload
+        run: CGO_ENABLED=0 go test tools/canaveral-os/workload/trio/main.go tools/canaveral-os/workload/trio/main_test.go
       - run: node script/core/check-coverage.mjs --job core/lab-linux
 
   lab-macos:

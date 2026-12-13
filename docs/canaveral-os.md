@@ -94,6 +94,43 @@ This is unauthenticated HTTP with a public route audience inside the isolated
 LAN. The rehearsal opens no listener on the Mac or physical LAN and contacts
 no external push service.
 
+### Three-node browser demo
+
+Use the same disposable ARM64 builder and Rust toolchain as above. Allow
+16 GiB of builder memory and eight virtual CPUs. Inside the builder run
+
+```bash
+sudo apt-get install -y build-essential pkg-config libssl-dev golang-go
+cd /src
+tools/canaveral-os/workload/build.sh trio
+tools/canaveral-os/workload/trio/run.sh
+```
+
+Wait for `Browser ready`, then open [the live render](http://127.0.0.1:19090/)
+on the Mac running Lima. Choose **Render another variation** to request 32
+new tiles. **Color by replica** shows which web container returned each tile.
+Select a tile to see the replica address and renderer ID. Counts come from
+the responses for this render. A failed request can be retried on another node.
+
+The [launcher](../tools/canaveral-os/workload/trio/run.sh) creates three
+independent Canaveral OS disks from the cached `trio-v1` image. The first
+guest hosts the sole control voter and ingress. The two workers join with
+separate offers over private serial ports. All three guests run an executor,
+with capacity for one web container and one renderer each. Each web container
+asks its paired renderer for PNG tiles over replica loopback. Only the web
+port is published through Canaveral. The launcher checks placement on the
+three enrolled nodes and requires three distinct pairs to answer through
+ingress before announcing readiness.
+
+The guests share an isolated Ethernet bridge with no external route. Only
+the app crosses that boundary through a Unix socket and a builder loopback
+listener. Lima forwards it to Mac loopback. No login is required for this
+temporary app. Keep the listener private. Press Ctrl-C to stop the demo and
+remove the trial disks. For an unattended check, run
+`tools/canaveral-os/workload/trio/run.sh --check` instead. It skips the
+browser listener and exits after the ingress check. The demo has no persistent
+app state and does not exercise control failover.
+
 ### Scope and cleanup
 
 The ntfy disk survives a synced cold boot within one run. This lab supplies

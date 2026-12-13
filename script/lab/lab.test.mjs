@@ -128,6 +128,56 @@ echo "disk 100000000 10000000 \${LAB_TEST_FREE_KIB:-90000000} 1% /"
 const read = path => readFileSync(path, 'utf8');
 const stateOf = dir => read(join(dir, '.canaveral-lab-state')).trim();
 
+test('trio requires a ready web and renderer pair on each enrolled node', t => {
+  const { root } = fixture(t);
+  const script = fileURLToPath(new URL('../../tools/canaveral-os/workload/trio/place.sh', import.meta.url));
+  const nodes = ['alpha', 'beta', 'gamma'];
+  nodes.forEach((id, i) => writeFileSync(join(root, `id${i + 1}`), id + '\n'));
+  const run = (hosts = nodes, stale = false) => {
+    const status = {
+      id: 'demo', state: 'desired', generation: 2,
+      observed: nodes.map((_, replica) => ({
+        replica, state: 'ready', generation: stale && replica === 2 ? 1 : 2,
+      })),
+      replicaSteps: hosts.map((nodeId, replica) => ({
+        replica, remotePlacement: { nodeId, state: 'placed' },
+      })),
+    };
+    writeFileSync(join(root, 'status.json'), JSON.stringify(status));
+    return spawnSync('bash', ['-ec', `
+      source "$1"
+      org=org project=project publisher=owner service=demo image=image
+      service_scope=(service) ingress_scope=(ingress)
+      set_project_policy() { :; }
+      cnv() {
+        case "$1 $2" in
+          'node show') echo '{"version":1}' ;;
+          'node update') cp roles.json "$3.json" ;;
+          'service show') cat status.json ;;
+        esac
+      }
+      sleep() { SECONDS=400; }
+      fail() { exit 17; }
+      deploy_trio
+    `, 'test', script], { cwd: root, encoding: 'utf8', timeout: 10000 });
+  };
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  const json = name => JSON.parse(read(join(root, name + '.json')));
+  const { replicas, containers } = json('service').workload.config;
+  assert.equal(replicas, 3);
+  assert.deepEqual(containers.map(c => [c.args, c.ports[0].port, c.healthCheck.port]),
+    [[['web'], 8080, 'http'], [['render'], 8081, 'render']]);
+  for (const resource of ['cpuMillicores', 'memoryBytes', 'diskBytes']) {
+    assert.equal(containers.reduce((sum, c) => sum + c.resources[resource], 0), json('budgets').permanent[resource]);
+  }
+  assert.deepEqual(json('alpha'), { control: true, host: ['container', 'ingress'] });
+  for (const host of nodes.slice(1)) assert.deepEqual(json(host), { control: false, host: ['container'] });
+  assert.equal(run(['alpha', 'alpha', 'gamma']).status, 17);
+  assert.equal(run(['alpha', 'beta', 'foreign']).status, 17);
+  assert.equal(run(nodes, true).status, 17);
+});
+
 test('workload rehearsal keeps the requested app across isolation and refuses missing binaries', t => {
   const { root, executable } = fixture(t);
   const script = fileURLToPath(new URL('../../tools/canaveral-os/workload/rehearse.sh', import.meta.url));

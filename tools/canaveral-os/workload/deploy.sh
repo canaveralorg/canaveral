@@ -5,8 +5,8 @@ set -euo pipefail
 umask 077
 
 app=${2-hello}
-if [[ $# -lt 1 || $# -gt 2 || ( $1 != deploy && $1 != verify && $1 != withdraw ) || ( $app != hello && $app != ntfy ) || ( $1 == withdraw && $app != ntfy ) ]]; then
-    printf 'Usage: CLI=/path/to/canaveral %s {deploy|verify} [hello|ntfy] | withdraw ntfy\n' "${0##*/}" >&2
+if [[ $# -lt 1 || $# -gt 2 || ( $1 != deploy && $1 != verify && $1 != withdraw ) || ( $app != hello && $app != ntfy && $app != trio ) || ( $1 == withdraw && $app != ntfy ) || ( $app == trio && $1 != deploy ) ]]; then
+    printf 'Usage: CLI=/path/to/canaveral %s {deploy|verify} [hello|ntfy] | withdraw ntfy | deploy trio\n' "${0##*/}" >&2
     exit 2
 fi
 
@@ -21,14 +21,17 @@ command -v jq >/dev/null 2>&1 || fail 'jq is unavailable'
 command -v timeout >/dev/null 2>&1 || fail 'timeout is unavailable'
 [[ -r node.pem && -r session ]] || fail 'node.pem and session must be readable in the working directory'
 
-readonly api=https://10.0.2.15:8443
+if [[ $app == trio ]]; then
+    readonly api=https://192.168.76.11:8443 ingress_address=192.168.76.11
+else
+    readonly api=https://10.0.2.15:8443 ingress_address=192.168.76.2
+fi
 readonly org=10000000-0000-4000-8000-000000000001
 readonly project=10000000-0000-4000-8000-000000000002
 readonly service=10000000-0000-4000-8000-000000000003
 readonly image=10000000-0000-4000-8000-000000000004
 readonly route=10000000-0000-4000-8000-000000000005
 readonly publisher=10000000-0000-4000-8000-000000000006
-readonly ingress_address=192.168.76.2
 readonly -a cli=("$CLI" --api "$api" --ca-cert "$PWD/node.pem" --session-file "$PWD/session" --output json)
 readonly -a service_scope=(permanent --organisation "$org" --project "$project" service)
 readonly -a ingress_scope=(ingress project --organisation "$org" --project "$project")
@@ -149,7 +152,7 @@ wait_publication() {
                 .routeId == $route and .state == $state and
                 (if $state == "inert" then true else .port == 9000 and .claimGeneration == $claim end)
             ' <<< "$status" >/dev/null; then
-            printf 'ntfy route %s %s (claim %s)\n' "$route" "$wanted" "$claim"
+            printf '%s route %s %s (claim %s)\n' "$app" "$route" "$wanted" "$claim"
             return
         fi
         sleep 2
@@ -159,12 +162,12 @@ wait_publication() {
     fail "route $route did not become $wanted within 120s"
 }
 
-publish_ntfy() (
+publish_app() (
     local inputs generation claim node status
     inputs=$(mktemp -d "$PWD/.workload-ingress.XXXXXXXX") || fail 'could not create ingress inputs'
     trap 'rm -rf -- "${inputs:?}"' EXIT
     read -r node < deploy.node
-    jq -n --arg service "$service" '{schemaVersion:1,name:"ntfy-tcp",workload:{kind:"route",config:{
+    jq -n --arg service "$service" --arg name "$app-tcp" '{schemaVersion:1,name:$name,workload:{kind:"route",config:{
         listener:{kind:"tcp",port:9000},backend:{kind:"service",serviceId:$service,port:"http"},audience:"public"}}}' > "$inputs/route.json"
     generation=$(cnv permanent --organisation "$org" --project "$project" route create "$route" --spec "$inputs/route.json" | jq -er '.generation') || fail 'could not create TCP route'
     cnv "${ingress_scope[@]}" publish "$route" --generation "$generation" --bind "$node@$ingress_address" >/dev/null || fail 'could not publish TCP route'
@@ -203,6 +206,13 @@ wait_ready() {
     fail "service $service did not report a fresh ready permit within 120s"
 }
 
+if [[ $app == trio ]]; then
+    # shellcheck source=tools/canaveral-os/workload/trio/place.sh
+    source "$(dirname "$0")/trio/place.sh"
+    deploy_trio
+    publish_app
+    exit 0
+fi
 if [[ $1 == withdraw ]]; then
     read -r original < deploy.claim || fail 'missing original publication claim'
     [[ $original =~ ^[1-9][0-9]*$ ]] || fail 'invalid original publication claim'
@@ -218,7 +228,7 @@ if [[ $1 == deploy ]]; then deploy; fi
 wait_ready "$1"
 if [[ $app == ntfy ]]; then
     if [[ $1 == deploy ]]; then
-        publish_ntfy
+        publish_app
     else
         read -r claim < deploy.claim || fail 'missing original publication claim'
         [[ $claim =~ ^[1-9][0-9]*$ ]] || fail 'invalid original publication claim'

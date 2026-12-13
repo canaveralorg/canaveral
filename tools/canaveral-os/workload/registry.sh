@@ -11,6 +11,7 @@ port=5443
 read -r app < /mnt/app
 case "$app" in
     hello) entrypoint='["/hello","serve"]' ;;
+    trio) entrypoint='["/trio"]' ;;
     ntfy) entrypoint='["/ntfy","serve","--listen-http",":8080","--cache-file","/data/messages.db"]' ;;
     *) exit 2 ;;
 esac

@@ -13,7 +13,13 @@ export PATH=/run/runtime/bin:/usr/sbin:/usr/bin
 address=10.0.2.15
 registry=10.77.0.1
 read -r app < /mnt/app
-[[ $app == hello || $app == ntfy ]]
+[[ $app == hello || $app == ntfy || $app == trio ]]
+number=1
+if [[ $app == trio ]]; then
+    number=$(cat /mnt/number)
+    [[ $number =~ ^[123]$ ]]
+    address=192.168.76.1$number
+fi
 guard=$runtime/project-guard
 run() {
     local unit=$1
@@ -24,6 +30,9 @@ run() {
 }
 prepare() {
     install -d -m700 "$state" "$runtime" "$root" "$queue" "$root/images" /run/runtime/bin
+    if [[ $app == trio ]]; then
+        grep -qF "inet $address/24 " <<< "$(ip -4 -o addr show)"
+    fi
     if [[ $app == ntfy ]]; then
         grep -Fq 'inet 192.168.76.2/30 ' <<< "$(ip -4 -o addr show)"
         local volume=/dev/disk/by-id/virtio-CNVDATA
@@ -38,8 +47,25 @@ prepare() {
     ip addr add "$registry/32" dev lo
     bash /mnt/registry.sh "$registry"
     cd "$state"
-    /mnt/ensure-identity "$address"
     echo '{}' > "$runtime/config.json"
+    if [[ $number != 1 ]]; then
+        # A separate, non-logging virtio port carries only this node's offer.
+        local port offer
+        port=$(grep -lFx canaveral.join /sys/class/virtio-ports/*/name)
+        port=${port%/name}
+        exec 8<>"/dev/${port##*/}"
+        echo "Awaiting enrolment $number"
+        until IFS= read -r -t 120 offer <&8; do sleep 0.2; done
+        exec 8>&-
+        /mnt/canaverald --output json join --system --name "trio-$number" --state-dir "$state" <<< "$offer" >/dev/null
+        unset offer
+        run core /mnt/canaverald serve --system --config "$runtime/config.json" \
+            --state-dir "$state" --runtime-dir "$runtime" --control false --host true \
+            --mesh-advertise "198.18.124.$number:51820"
+        echo "Member joined $number"
+        return
+    fi
+    /mnt/ensure-identity "$address"
     run core /mnt/canaverald serve --system --config "$runtime/config.json" \
         --state-dir "$state" --runtime-dir "$runtime" --control true --host true \
         --ordinary-renewal true --registry-imports /run/imports.json \
@@ -62,16 +88,24 @@ prepare() {
     echo "Control online $(cat /proc/sys/kernel/random/boot_id)"
 }
 mesh() {
-    local options=()
+    local options=() topology=(--single-node) peer
+    if [[ $app == trio ]]; then
+        topology=()
+        for peer in 1 2 3; do
+            if [[ $peer != "$number" ]]; then
+                topology+=(--peer "198.18.124.$peer=192.168.76.1$peer")
+            fi
+        done
+    fi
     sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
     if test -e /proc/sys/net/bridge/bridge-nf-call-iptables; then
         sysctl -qw net.bridge.bridge-nf-call-iptables=0
     fi
-    bash /mnt/provision_mesh_linux.sh prepare --single-node --acknowledge-host-forwarding \
+    bash /mnt/provision_mesh_linux.sh prepare "${topology[@]}" --acknowledge-host-forwarding \
         --namespace cnv-mesh --host-link cnv-mesh-host --installation "$1" --node "$2" \
-        --endpoint 198.18.124.1 --gateway 169.254.241.1
+        --endpoint "198.18.124.$number" --gateway 169.254.241.1
     install -d -m700 "$state/mesh-adapter" "$runtime/mesh-bpffs"
-    if [[ $app == ntfy ]]; then
+    if [[ $app == ntfy || $app == trio ]]; then
         ip netns exec cnv-mesh sysctl -qw net.ipv4.ip_forward=1
         if [[ -e /proc/sys/net/bridge/bridge-nf-call-iptables ]]; then
             ip netns exec cnv-mesh sysctl -qw net.bridge.bridge-nf-call-iptables=0
@@ -108,9 +142,15 @@ disabled_plugins = ["io.containerd.cri.v1.images", "io.containerd.cri.v1.runtime
 CONFIG
     run engine /run/runtime/bin/containerd --config /run/engine/config.toml
     socket=/run/engine/containerd.sock
-    for _ in {1..30}; do test ! -S "$socket" || break; sleep 1; done
+    # Concurrent KVM guests can spend more than 30s starting the engine.
+    for _ in {1..120}; do
+        test ! -S "$socket" || break
+        systemctl is-active --quiet engine
+        sleep 1
+    done
+    test -S "$socket"
     chmod 0600 "$socket"
-    jq -n --arg app "$app" --arg runtime "$runtime" --arg guard "$guard" \
+    jq -n --arg app "$app" --arg runtime "$runtime" --arg guard "$guard" --arg number "$number" \
         --arg root "$root" --arg socket "$socket" --arg version "$(cat /mnt/version)" \
         --argjson ctr "$(tool ctr)" --argjson shim "$(tool containerd-shim-runc-v2)" \
         --argjson runc "$(tool runc)" --argjson ip "$(tool ip)" --argjson nft "$(tool nft)" \
@@ -123,10 +163,13 @@ CONFIG
          memoryBytes:268435456,processLimit:64,imageCacheBytes:402653184,imageBytes:134217728,
          range:{base:"10.80.0.0",prefix:24,project_prefix:28},
          ctr:$ctr,shim:$shim,runc:$runc,ip:$ip,nft:$nft,nsenter:$nsenter,conntrack:$conntrack}
-        + (if $app == "ntfy" then {
-            ingress:true,
+        + (if $app == "ntfy" or $app == "trio" then {
+            ingress:($number == "1"),
             routedNetwork:{namespace:"/run/netns/cnv-mesh",interface:"cnvwg0",
-                           meshRuntime:$runtime,projectGuard:$guard},
+                           meshRuntime:$runtime,projectGuard:$guard}
+          } else {} end)
+        | (if $app == "trio" then .range.base = ("10.8"+$number+".0.0") else . end)
+        + (if $app == "ntfy" then {
             labData:{project:"10000000-0000-4000-8000-000000000002",
                      service:"10000000-0000-4000-8000-000000000003",member:"ntfy"}
           } else {} end)' \

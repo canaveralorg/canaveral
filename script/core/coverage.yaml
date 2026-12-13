@@ -166,6 +166,7 @@ coverage:
   - capabilities:
       - feature:lab_cli_arguments
       - feature:lab_workload_app_selection
+      - feature:lab_three_node_placement
       - feature:lab_instance_ownership
       - feature:lab_home_isolation
       - feature:lab_home_ancestry
@@ -206,6 +207,7 @@ coverage:
       - job: core/lab-linux
         tests:
           - "lab::workload rehearsal keeps the requested app across isolation and refuses missing binaries"
+          - "lab::trio requires a ready web and renderer pair on each enrolled node"
           - "lab::ntfy probe requires original delivery before publishing and an explicit refusal after withdrawal"
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
@@ -247,6 +249,7 @@ coverage:
       - job: core/lab-macos
         tests:
           - "lab::workload rehearsal keeps the requested app across isolation and refuses missing binaries"
+          - "lab::trio requires a ready web and renderer pair on each enrolled node"
           - "lab::ntfy probe requires original delivery before publishing and an explicit refusal after withdrawal"
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
