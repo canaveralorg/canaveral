@@ -94,6 +94,48 @@ This is unauthenticated HTTP with a public route audience inside the isolated
 LAN. The rehearsal opens no listener on the Mac or physical LAN and contacts
 no external push service.
 
+### Run PostgreSQL on Canaveral OS
+
+Use the same disposable Debian 13 ARM64 builder as above. Install the
+client tools in the builder, then run the test from the checkout.
+
+```bash
+sudo apt-get install -y postgresql-client-17 fakeroot
+cd /src
+tools/canaveral-os/workload/build.sh postgres
+tools/canaveral-os/workload/rehearse.sh postgres
+```
+
+The builder downloads the matching Debian server package and extracts it
+without installing a system service. It packages the server, libraries,
+time zones and dictionaries into one OCI layer. The [database plan](../crates/canaveral-domain/src/database.rs)
+requests one writer on a named project volume. For this rehearsal the
+[adapter](../tools/canaveral-os/workload/deploy.sh) checks the volume UUID
+and supplies the same disk through the lab executor's fixed `/data` mount.
+The normal executor still refuses workloads with attached volume inputs.
+
+The launcher creates an empty 512 MiB ext4 disk, initialises `/data/pgdata`
+with data checksums and generates a one-run SCRAM login without administrator
+privileges. The image contains neither the password nor a database. The
+private client uses TCP `192.168.76.2:9000` on the isolated link. Ingress
+forwards to PostgreSQL on port 5432. The route has no TLS and must stay
+inside this lab. It opens no listener on the Mac.
+
+| Phase | Required evidence |
+| --- | --- |
+| First boot | Connect using SQL, check the role, settings and server version, then commit and roll back distinct values. Reconnect and verify both outcomes. Save a logical dump outside the guest. |
+| Recovery | Stop QEMU without asking the database to shut down or the guest to sync. Boot the same disk. Require a new guest boot ID, execution permit and PostgreSQL start time. Read the original rows and commit another write. |
+| Restore | Restore the previous dump into a second empty database in the same instance. Require the original commit and exclude both the rolled-back row and the later write. |
+| Retirement | Withdraw the route and require a refused connection. The guest checks the task against the current permit's network namespace and disk, requests PostgreSQL fast shutdown through containerd, checks the control file for a clean shutdown, then deletes the test service. |
+
+This is a disposable database. The launcher deletes its database disks,
+credentials and dump on exit. This tests VM loss and logical restore within
+one instance. The guest performs the planned shutdown explicitly. Ordinary
+service deletion can fence the task immediately. Physical power loss,
+failover, independent backup storage and
+the [managed database lifecycle](core/storage.md#managed-database-prototype)
+remain separate acceptance work.
+
 ### Three-node browser demo
 
 Use the same disposable ARM64 builder and Rust toolchain as above. Allow

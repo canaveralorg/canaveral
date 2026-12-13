@@ -301,6 +301,20 @@ fn render_with_annotation(
     if let Some(network) = network {
         #[cfg(feature = "lab-data")]
         if network.lab_data_for(&member.name) {
+            // PostgreSQL uses a small SysV segment in its private IPC
+            // namespace and hard links to install WAL segments atomically.
+            if member.name.as_str() == "postgres" && profile == Profile::Current {
+                syscalls.extend([
+                    "shmget",
+                    "shmat",
+                    "shmdt",
+                    "shmctl",
+                    "linkat",
+                    "signalfd4",
+                    "setitimer",
+                    "truncate",
+                ]);
+            }
             mounts.push(json!({
                 "destination":"/data", "type":"bind",
                 "source":"/var/lib/canaveral-host/data",
@@ -366,6 +380,17 @@ fn render_with_annotation(
         "annotations": {OWNER: owner, "canaveral.network": annotation}
     });
     if profile == Profile::Current {
+        #[cfg(feature = "lab-data")]
+        if member.name.as_str() == "postgres"
+            && network.is_some_and(|network| network.lab_data_for(&member.name))
+        {
+            // Let PostgreSQL children request a signal if the postmaster dies.
+            value["linux"]["seccomp"]["syscalls"]
+                .as_array_mut()
+                .ok_or(Error::EngineUnavailable)?
+                .push(json!({"names":["prctl"],"action":"SCMP_ACT_ALLOW",
+                    "args":[{"index":0,"value":1,"op":"SCMP_CMP_EQ"}]}));
+        }
         // Libc can retry newer syscalls such as pwritev2 through allowed
         // older interfaces when the kernel reports ENOSYS.
         value["linux"]["seccomp"]["defaultErrnoRet"] = json!(LINUX_ENOSYS);
@@ -586,6 +611,48 @@ mod tests {
             .unwrap()
             .iter()
             .any(|mount| mount["destination"] == "/data"));
+        member.name = "postgres".to_owned().try_into().unwrap();
+        let mut encoded = serde_json::to_value(&attached).unwrap();
+        encoded["lab_data"]["member"] = json!("postgres");
+        let database: AttachedNetwork = serde_json::from_value(encoded).unwrap();
+        for (network, enabled) in [(&ordinary, false), (&attached, false), (&database, true)] {
+            let bytes = spec(&member, "/group", "owner", Some(network)).unwrap();
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            let rules = value["linux"]["seccomp"]["syscalls"].as_array().unwrap();
+            let names = rules[0]["names"].as_array().unwrap();
+            for name in [
+                "shmget",
+                "shmat",
+                "shmdt",
+                "shmctl",
+                "linkat",
+                "signalfd4",
+                "setitimer",
+                "truncate",
+            ] {
+                assert_eq!(names.contains(&json!(name)), enabled);
+            }
+            assert_eq!(
+                rules
+                    .iter()
+                    .any(|rule| rule["names"] == json!(["prctl"]) && rule["args"][0]["value"] == 1),
+                enabled
+            );
+            assert!(value["linux"]["namespaces"]
+                .as_array()
+                .unwrap()
+                .contains(&json!({"type":"ipc"})));
+            assert_eq!(value["root"]["readonly"], true);
+            assert_eq!(value["process"]["user"]["uid"], 65534);
+            assert_eq!(
+                value["mounts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|m| m["destination"] == "/data"),
+                enabled
+            );
+        }
     }
 
     #[test]

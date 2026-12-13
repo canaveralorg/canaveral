@@ -1,8 +1,8 @@
 #!/bin/bash
 # Build the arm64 lab OS, never an installer or a release artifact.
 set -euo pipefail
-if (( $# > 1 )) || [[ ${1-hello} != hello && ${1-} != ntfy && ${1-} != trio ]]; then
-    echo "Usage: $0 [hello|ntfy|trio]" >&2
+if (( $# > 1 )) || [[ ${1-hello} != hello && ${1-} != ntfy && ${1-} != trio && ${1-} != postgres ]]; then
+    echo "Usage: $0 [hello|ntfy|trio|postgres]" >&2
     exit 2
 fi
 cd "$(dirname "$0")/../../.."
@@ -11,6 +11,9 @@ out=${WORKLOAD_DIR:-$HOME/canaveral-workload}
 mkdir -p "$out"
 out=$(realpath "$out")
 profile=lan-v1
+if [[ ${1-} == postgres ]]; then
+    bash tools/canaveral-os/workload/postgres.sh build "$out"
+fi
 if [[ ${1-} == trio ]]; then
     profile=trio-v1
     command -v go >/dev/null || { echo 'Install golang-go in the builder' >&2; exit 1; }
@@ -84,7 +87,11 @@ fi
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$out/target"}
 export CARGO_PROFILE_DEV_DEBUG=0
 features=()
-if [[ ${1-} == ntfy ]]; then features=(--features canaverald/lab-data); fi
+if [[ ${1-} == postgres ]]; then
+    cargo build --locked -p canaveral-domain --example postgres-lab
+    install -m755 "$CARGO_TARGET_DIR/debug/examples/postgres-lab" "$out/"
+fi
+if [[ ${1-} == ntfy || ${1-} == postgres ]]; then features=(--features canaverald/lab-data); fi
 cargo build --locked -p canaverald -p canaveral-cli "${features[@]}"
 install -m 755 "$CARGO_TARGET_DIR/debug/"{canaveral,canaverald} "$out/"
 cc -std=c17 -O2 -Wall -Wextra -Werror -static -o "$out/hello" crates/canaveral-container/tests/fixtures/host_http.c

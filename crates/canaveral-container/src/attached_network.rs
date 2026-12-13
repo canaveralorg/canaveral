@@ -30,15 +30,23 @@ struct LabData {
 
 impl AttachedNetwork {
     #[cfg(feature = "lab-data")]
+    fn lab_member(member: &crate::MemberName) -> bool {
+        matches!(member.as_str(), "ntfy" | "postgres")
+    }
+
+    #[cfg(feature = "lab-data")]
     pub(crate) fn lab_data_for(&self, member: &crate::MemberName) -> bool {
         self.lab_data
             .as_ref()
             .is_some_and(|data| &data.member == member)
     }
+
     pub(crate) fn matches(&self, project: RegistryProject, execution: Execution) -> bool {
         #[cfg(feature = "lab-data")]
         if self.lab_data.as_ref().is_some_and(|data| {
-            data.member.as_str() != "ntfy" || execution.slot != 0 || execution.generation.get() != 1
+            !Self::lab_member(&data.member)
+                || execution.slot != 0
+                || execution.generation.get() != 1
         }) {
             return false;
         }
@@ -114,7 +122,7 @@ mod linux {
         pub(crate) fn verify(&self) -> Result<(File, File), Error> {
             #[cfg(feature = "lab-data")]
             if let Some(data) = &self.lab_data {
-                if data.member.as_str() != "ntfy" || lab_data_identity()? != data.identity {
+                if !Self::lab_member(&data.member) || lab_data_identity()? != data.identity {
                     return Err(Error::PrivateDirectory);
                 }
             }
@@ -161,7 +169,7 @@ mod linux {
         /// Attach the fixed operator-provisioned lab filesystem to one member.
         #[cfg(feature = "lab-data")]
         pub fn with_lab_data(mut self, member: crate::MemberName) -> Result<Self, Error> {
-            if member.as_str() != "ntfy"
+            if !Self::lab_member(&member)
                 || self.execution.slot != 0
                 || self.execution.generation.get() != 1
             {

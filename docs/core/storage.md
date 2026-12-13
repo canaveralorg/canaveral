@@ -1,9 +1,10 @@
 # Volumes
 
-The [Canaveral OS ntfy rehearsal](../canaveral-os.md#try-a-notification-app)
-uses a fixed, operator-provisioned virtual disk outside this API. Its
-optional build feature accepts no tenant-supplied host path. The rehearsal
-does not exercise managed volume allocation, attachment or replication.
+The [ntfy](../canaveral-os.md#try-a-notification-app) and
+[PostgreSQL](../canaveral-os.md#run-postgresql-on-canaveral-os) rehearsals
+each use one fixed, operator-provisioned virtual disk outside this API.
+The optional build feature accepts no tenant-supplied host path. Neither
+rehearsal exercises managed volume allocation, attachment or replication.
 
 A volume belongs to one project and has a stable UUID, desired logical size
 and placement, an optimistic version and a desired generation. Create, list,
@@ -23,6 +24,32 @@ a version receipt when the key lacks read authority. Watches expose volume
 intent, conditions and observed size, copy ID and attachment status.
 References resolve within the workload's project. A reference to a foreign
 ID looks the same as a missing ID.
+
+## Managed database prototype
+
+The [PostgreSQL plan](../../crates/canaveral-domain/src/database.rs) builds a
+permanent service for one project, one PostgreSQL 17 container and one
+volume. A single writer follows the [architecture](../architecture.md).
+The scheduler can use the same resource accounting and placement rules
+as other containers. The plan requires an initialised data directory at
+`/data/pgdata` and keeps credentials out of the service arguments.
+
+The ARM64 prototype reserves half a CPU and 128 MiB of local disk in
+addition to the volume. It accepts 128–4096 MiB of RAM, sets shared buffers
+to one eighth of RAM and allows one connection per 16 MiB, clamped to
+10–100 connections including PostgreSQL's reserved slots. These are starting
+values for the lab. Only the 128 MiB profile has run in the VM. It keeps
+fsync, full-page writes and synchronous commits enabled. The service uses
+a TCP probe and restarts on failure. The lab checks SQL separately because
+a listening socket alone cannot establish that the database is writable.
+
+The plan does not create a database resource. A product controller still
+needs separate database authorization, project-scoped credentials, volume
+allocation and an exclusive writer claim before launch. Planned shutdown
+must finish while the writer still has authority. Loss of authority must
+still fence it immediately. Restore, failover and upgrades need their own
+recovery checks before a replacement can write. The lab disk adapter and
+its private plaintext route are confined to the rehearsal.
 
 ## Accounting and placement
 

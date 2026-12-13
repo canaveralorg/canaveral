@@ -606,6 +606,7 @@
     "tools/canaveral-os/workload/trio/main.go",
     "tools/canaveral-os/workload/trio/main_test.go",
     "tools/canaveral-os/workload/probe-ntfy.sh",
+    "tools/canaveral-os/workload/probe-postgres.sh",
     "tools/desktop-image/build-guest-bundle.sh",
     "tools/desktop-image/build.sh",
     "tools/desktop-image/provision-disk.sh",

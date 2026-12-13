@@ -167,6 +167,7 @@ coverage:
       - feature:lab_cli_arguments
       - feature:lab_workload_app_selection
       - feature:lab_three_node_placement
+      - feature:lab_postgres_recovery
       - feature:lab_instance_ownership
       - feature:lab_home_isolation
       - feature:lab_home_ancestry
@@ -208,6 +209,7 @@ coverage:
         tests:
           - "lab::workload rehearsal keeps the requested app across isolation and refuses missing binaries"
           - "lab::trio requires a ready web and renderer pair on each enrolled node"
+          - "lab::postgres probe refuses stale, unsafe or incomplete recovery before writing again"
           - "lab::ntfy probe requires original delivery before publishing and an explicit refusal after withdrawal"
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
@@ -250,6 +252,7 @@ coverage:
         tests:
           - "lab::workload rehearsal keeps the requested app across isolation and refuses missing binaries"
           - "lab::trio requires a ready web and renderer pair on each enrolled node"
+          - "lab::postgres probe refuses stale, unsafe or incomplete recovery before writing again"
           - "lab::ntfy probe requires original delivery before publishing and an explicit refusal after withdrawal"
           - "lab::help and invalid arguments never invoke Lima"
           - "lab::instance operations reject unsafe names and unowned or edited guests"
@@ -10604,7 +10607,18 @@ coverage:
           - canaveral_container::runtime::tests::create_replay_binds_exact_network_and_restart_retains_it
           - canaveral_container::oci::tests::attached_project_uses_exact_namespace_and_read_only_stub
   - capabilities:
+      - feature:postgres-single-writer-plan
+      - feature:postgres-resource-settings
+    checks:
+      - job: core/foundation
+        tests:
+          - canaveral_domain::database::tests::plan_is_one_scoped_writer_on_the_named_volume
+          - canaveral_domain::database::tests::nil_identifiers_are_refused
+          - canaveral_domain::database::tests::memory_bounds_the_plan_and_sizes_its_settings
+          - canaveral_domain::database::tests::arguments_continue_the_image_entrypoint
+  - capabilities:
       - container-operation:AttachedNetwork.with_lab_data
+      - feature:postgres-lab-private-ipc
       - feature:workload-lab-private-disk
     checks:
       - job: core/container-native

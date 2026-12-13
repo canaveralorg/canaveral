@@ -12,6 +12,7 @@ read -r app < /mnt/app
 case "$app" in
     hello) entrypoint='["/hello","serve"]' ;;
     trio) entrypoint='["/trio"]' ;;
+    postgres) entrypoint='["/usr/lib/postgresql/17/bin/postgres"]' ;;
     ntfy) entrypoint='["/ntfy","serve","--listen-http",":8080","--cache-file","/data/messages.db"]' ;;
     *) exit 2 ;;
 esac
@@ -66,9 +67,14 @@ cd "$state"
 
 # Fix the tar metadata and omit timestamps from the JSON so the same binary
 # produces the same digest after a reboot, independently of the TLS identity.
-install -m 0755 "/mnt/$app" "$app"
-tar --format=ustar --blocking-factor=1 --mtime=@0 --owner=0 --group=0 \
-    --numeric-owner --mode=0755 -cf layer.tar "$app"
+if [[ $app == postgres ]]; then
+    # The server needs its dynamic loader, libraries and PostgreSQL share files.
+    cp /mnt/postgres layer.tar
+else
+    install -m 0755 "/mnt/$app" "$app"
+    tar --format=ustar --blocking-factor=1 --mtime=@0 --owner=0 --group=0 \
+        --numeric-owner --mode=0755 -cf layer.tar "$app"
+fi
 layer_digest=$(digest layer.tar)
 jq -cn --arg layer "$layer_digest" --argjson entrypoint "$entrypoint" '{
     architecture: "arm64", os: "linux", config: {Entrypoint: $entrypoint},

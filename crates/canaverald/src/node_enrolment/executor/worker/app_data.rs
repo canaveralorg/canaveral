@@ -54,12 +54,19 @@ impl Settings {
 }
 
 fn allowed(member: &str, replicas: u16, slot: u16, generation: u64, members: usize) -> bool {
-    member == "ntfy" && replicas == 1 && slot == 0 && generation == 1 && members == 1
+    matches!(member, "ntfy" | "postgres")
+        && replicas == 1
+        && slot == 0
+        && generation == 1
+        && members == 1
 }
 
 #[test]
 fn lab_data_scope_requires_exact_single_first_generation_member() {
     assert!(allowed("ntfy", 1, 0, 1, 1));
+    assert!(allowed("postgres", 1, 0, 1, 1));
+    assert!(!allowed("postgres", 2, 0, 1, 1));
+    assert!(!allowed("postgres", 1, 0, 2, 1));
     assert!(!allowed("other", 1, 0, 1, 1));
     assert!(!allowed("ntfy", 2, 0, 1, 1));
     assert!(!allowed("ntfy", 1, 1, 1, 1));

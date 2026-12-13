@@ -212,6 +212,9 @@ exec "$@"
   assert.match(missing.stderr, /build\.sh ntfy/);
   writeFileSync(join(root, 'ntfy'), 'fixture');
   checkSelection('ntfy', 'ntfy');
+  assert.match(run('postgres').stderr, /build\.sh postgres/);
+  writeFileSync(join(root, 'postgres'), 'fixture');
+  checkSelection('postgres', 'postgres');
   assert.deepEqual(read(join(root, 'links')).trimEnd().split('\n').slice(-3), [
     'tuntap add dev trial-lan mode tap user lab',
     'addr add 192.168.76.1/30 dev trial-lan',
@@ -221,6 +224,47 @@ exec "$@"
     const result = run(...args);
     assert.equal(result.status, 2);
     assert.equal(result.stdout, '');
+  }
+});
+
+test('postgres probe refuses stale, unsafe or incomplete recovery before writing again', t => {
+  const { root, executable } = fixture(t);
+  const script = fileURLToPath(new URL('../../tools/canaveral-os/workload/probe-postgres.sh', import.meta.url));
+  const first = '00000000-0000-4000-8000-000000000001';
+  const rolled = '00000000-0000-4000-8000-000000000002';
+  writeFileSync(join(root, 'pgpass'), 'fixture', { mode: 0o600 });
+  writeFileSync(join(root, 'postgres.receipt'), `${first} ${rolled} 1.0\n`);
+  executable('stat', '#!/bin/sh\necho 600\n');
+  executable('timeout', '#!/bin/sh\nshift 3\nexec "$@"\n');
+  executable('sleep', '#!/bin/sh\nexit 1\n');
+  executable('psql', `#!/bin/sh
+[ "$PGHOST:$PGPORT:$PGUSER:$PGDATABASE" = 192.168.76.2:9000:trial:postgres ] || exit 1
+[ -z "$PGPASSWORD" ] || exit 1
+case "$(cat)" in
+  "SELECT 1;") echo 1 ;;
+  *pg_postmaster_start_time*) cat server ;;
+  *data_checksums*) cat profile ;;
+  *"TRUNCATE documents;"*) echo t; exit 3 ;;
+  *"SELECT (SELECT count"*"${first}"*"${rolled}"*) cat rows ;;
+  *) touch unexpected; exit 1 ;;
+esac
+`);
+  for (const [server, profile, rows, stage] of [
+    ['170012|on|1.0', 't', '1|0', 'restart'],
+    ['170012|off|2.0', 't', '1|0', 'server'],
+    ['170012|on|2.0', 'f', '1|0', 'profile'],
+    ['170012|on|2.0', 't', '0|0', 'recovery'],
+    ['170012|on|2.0', 't', '1|1', 'recovery'],
+    ['170012|on|2.0', 't', '1|0', 'compatibility'],
+  ]) {
+    for (const [key, value] of Object.entries({ server, profile, rows })) writeFileSync(join(root, key), value);
+    const result = spawnSync('bash', [script, 'verify'], {
+      cwd: root, encoding: 'utf8', timeout: 5000,
+      env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, PGPASSWORD: 'ambient' },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, new RegExp('failed at ' + stage));
+    assert.equal(existsSync(join(root, 'unexpected')), false);
   }
 });
 

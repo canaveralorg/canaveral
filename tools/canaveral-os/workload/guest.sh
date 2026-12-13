@@ -13,7 +13,7 @@ export PATH=/run/runtime/bin:/usr/sbin:/usr/bin
 address=10.0.2.15
 registry=10.77.0.1
 read -r app < /mnt/app
-[[ $app == hello || $app == ntfy || $app == trio ]]
+[[ $app == hello || $app == postgres || $app == ntfy || $app == trio ]]
 number=1
 if [[ $app == trio ]]; then
     number=$(cat /mnt/number)
@@ -33,7 +33,7 @@ prepare() {
     if [[ $app == trio ]]; then
         grep -qF "inet $address/24 " <<< "$(ip -4 -o addr show)"
     fi
-    if [[ $app == ntfy ]]; then
+    if [[ $app == postgres || $app == ntfy ]]; then
         grep -Fq 'inet 192.168.76.2/30 ' <<< "$(ip -4 -o addr show)"
         local volume=/dev/disk/by-id/virtio-CNVDATA
         test "$(blkid -s UUID -o value "$volume")" = "$(cat /mnt/data.uuid)"
@@ -105,7 +105,7 @@ mesh() {
         --namespace cnv-mesh --host-link cnv-mesh-host --installation "$1" --node "$2" \
         --endpoint "198.18.124.$number" --gateway 169.254.241.1
     install -d -m700 "$state/mesh-adapter" "$runtime/mesh-bpffs"
-    if [[ $app == ntfy || $app == trio ]]; then
+    if [[ $app == postgres || $app == ntfy || $app == trio ]]; then
         ip netns exec cnv-mesh sysctl -qw net.ipv4.ip_forward=1
         if [[ -e /proc/sys/net/bridge/bridge-nf-call-iptables ]]; then
             ip netns exec cnv-mesh sysctl -qw net.bridge.bridge-nf-call-iptables=0
@@ -163,15 +163,15 @@ CONFIG
          memoryBytes:268435456,processLimit:64,imageCacheBytes:402653184,imageBytes:134217728,
          range:{base:"10.80.0.0",prefix:24,project_prefix:28},
          ctr:$ctr,shim:$shim,runc:$runc,ip:$ip,nft:$nft,nsenter:$nsenter,conntrack:$conntrack}
-        + (if $app == "ntfy" or $app == "trio" then {
+        + (if $app == "postgres" or $app == "ntfy" or $app == "trio" then {
             ingress:($number == "1"),
             routedNetwork:{namespace:"/run/netns/cnv-mesh",interface:"cnvwg0",
                            meshRuntime:$runtime,projectGuard:$guard}
           } else {} end)
         | (if $app == "trio" then .range.base = ("10.8"+$number+".0.0") else . end)
-        + (if $app == "ntfy" then {
+        + (if $app == "postgres" or $app == "ntfy" then {
             labData:{project:"10000000-0000-4000-8000-000000000002",
-                     service:"10000000-0000-4000-8000-000000000003",member:"ntfy"}
+                     service:"10000000-0000-4000-8000-000000000003",member:$app}
           } else {} end)' \
         > "$root/executor.json"
     run executor --property=LimitNOFILE=65536 /mnt/canaverald host-executor --state-dir "$state" --queue "$queue" --config "$root/executor.json"
@@ -179,6 +179,33 @@ CONFIG
 case $1 in
     prepare) prepare ;;
     host) mesh "$2" "$3"; executor; echo 'Host started' ;;
+    stop-postgres)
+        [[ $app == postgres && $2 =~ ^[1-9][0-9]*$ ]]
+        mountpoint -q "$root/data"
+        # A normal execution fence must contain tasks immediately. Request a
+        # planned fast shutdown in the lab *before* retiring the service.
+        generation=$(jq -er .generation "$queue/$2-intent.json")
+        [[ $generation =~ ^[0-9a-f-]{36}$ ]]
+        pin=$queue/$generation/netns
+        mountpoint -q "$pin"
+        ctr=(ctr --address /run/engine/containerd.sock --namespace org-10000000000040008000000000000001)
+        task=$("${ctr[@]}" tasks list | awk 'NR > 1 {print $1, $2, $3}')
+        [[ $task =~ ^(cnv-[a-f0-9]{64})\ ([1-9][0-9]*)\ RUNNING$ ]]
+        id=${BASH_REMATCH[1]}
+        pid=${BASH_REMATCH[2]}
+        [[ /proc/$pid/ns/net -ef $pin && /proc/$pid/root/data -ef $root/data ]]
+        [[ $(readlink "/proc/$pid/exe") == /usr/lib/postgresql/17/bin/postgres ]]
+        "${ctr[@]}" tasks kill --signal SIGINT "$id"
+        for _ in {1..90}; do
+            if [[ ! -e $root/data/pgdata/postmaster.pid ]] &&
+                LC_ALL=C /mnt/pg_controldata "$root/data/pgdata" |
+                    grep -E '^Database cluster state: +shut down$' >/dev/null; then
+                echo "PostgreSQL shut down for permit $2"
+                exit 0
+            fi
+            sleep 1
+        done
+        exit 1 ;;
     sync-data)
         [[ $app == ntfy && $2 =~ ^[1-9][0-9]*$ ]]
         mountpoint -q "$root/data"

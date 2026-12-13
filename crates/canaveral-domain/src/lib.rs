@@ -6,6 +6,7 @@ mod apply;
 mod authorization;
 mod cluster;
 mod credentials;
+mod database;
 mod ephemeral;
 mod host_contact;
 mod hostname;
@@ -33,6 +34,7 @@ pub use apply::{
 pub use authorization::*;
 pub use cluster::*;
 pub use credentials::*;
+pub use database::*;
 pub use ephemeral::*;
 pub use host_contact::HostContact;
 pub use hostname::*;

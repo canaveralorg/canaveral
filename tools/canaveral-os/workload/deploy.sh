@@ -5,8 +5,8 @@ set -euo pipefail
 umask 077
 
 app=${2-hello}
-if [[ $# -lt 1 || $# -gt 2 || ( $1 != deploy && $1 != verify && $1 != withdraw ) || ( $app != hello && $app != ntfy && $app != trio ) || ( $1 == withdraw && $app != ntfy ) || ( $app == trio && $1 != deploy ) ]]; then
-    printf 'Usage: CLI=/path/to/canaveral %s {deploy|verify} [hello|ntfy] | withdraw ntfy | deploy trio\n' "${0##*/}" >&2
+if [[ $# -lt 1 || $# -gt 2 || ( $1 != deploy && $1 != verify && $1 != withdraw ) || ( $app != hello && $app != ntfy && $app != postgres && $app != trio ) || ( $1 == withdraw && $app != ntfy && $app != postgres ) || ( $app == trio && $1 != deploy ) ]]; then
+    printf 'Usage: CLI=/path/to/canaveral %s {deploy|verify} [hello|ntfy|postgres] | withdraw {ntfy|postgres} | deploy trio\n' "${0##*/}" >&2
     exit 2
 fi
 
@@ -94,15 +94,25 @@ deploy() (
     inputs=$(mktemp -d "$PWD/.workload-deploy.XXXXXXXX") || fail 'could not create private input directory'
     trap 'rm -rf -- "${inputs:?}"' EXIT
 
-    jq -n --arg app "$app" '{control:true,host:(["container"] + (if $app == "ntfy" then ["ingress"] else [] end))}' > "$inputs/roles.json"
+    jq -n --arg app "$app" '{control:true,host:(["container"] + (if $app != "hello" then ["ingress"] else [] end))}' > "$inputs/roles.json"
     jq -n --arg org "$org" '{kind:"dedicated",organisationId:$org}' > "$inputs/tenancy.json"
     jq -n --arg app "$app" '
         {cpuMillicores:0,memoryBytes:0,diskBytes:0,gpuMemoryBytes:0} as $zero |
         {permanent:($zero + {cpuMillicores:500,memoryBytes:134217728,
-         diskBytes:(if $app == "ntfy" then 134217728 else 67108864 end)}),
+         diskBytes:(if $app != "hello" then 134217728 else 67108864 end)}),
          ephemeral:$zero,headroom:$zero,failoverReserve:null}
     ' > "$inputs/budgets.json"
-    jq -n --arg image "$image" --arg app "$app" '
+    if [[ $app == postgres ]]; then
+        # The real plan requires a volume. In this disposable lab the executor
+        # supplies that exact disk directly, outside the managed volume API.
+        local volume
+        read -r volume < disk/data.uuid
+        "$POSTGRES_PLAN" "$org" "$project" "$image" "$volume" |
+            jq -e --arg disk "$volume" '
+              select(.workload.config.containers[0].volumes == [{id:$disk}]) |
+              .workload.config.containers[0].volumes = []' > "$inputs/service.json"
+    else
+        jq -n --arg image "$image" --arg app "$app" '
         {schemaVersion:1,name:$app,workload:{kind:"service",config:{
          architecture:"aarch64",replicas:1,containers:[{name:$app,image:{id:$image},
          resources:({cpuMillicores:250,gpuMemoryBytes:0} +
@@ -111,12 +121,13 @@ deploy() (
          ports:[{name:"http",port:8080}],healthCheck:{port:"http",intervalSeconds:5,
          timeoutSeconds:1,successThreshold:2,failureThreshold:1},
          restartPolicy:"never",volumes:[],secrets:[]}]}}}
-    ' > "$inputs/service.json"
+        ' > "$inputs/service.json"
+    fi
 
     cnv org create "$app-lab" --id "$org" --self-owner >/dev/null ||
         fail "could not create organisation (CLI exit $?)"
     local -a owner=()
-    if [[ $app == ntfy ]]; then owner=(--first-owner "$publisher"); fi
+    if [[ $app == ntfy || $app == postgres ]]; then owner=(--first-owner "$publisher"); fi
     cnv project --organisation "$org" create "$app" --id "$project" "${owner[@]}" >/dev/null ||
         fail "could not create project (CLI exit $?)"
     set_project_policy "$inputs/policy.json"
@@ -130,7 +141,7 @@ deploy() (
             [[ $code == 5 && $attempt -lt 3 ]] || fail "could not configure control node (CLI exit $code)"
         fi
     done
-    if [[ $app == ntfy ]]; then
+    if [[ $app == ntfy || $app == postgres ]]; then
         cnv ingress operator set-addresses "$node" --address "$ingress_address" >/dev/null || fail 'could not allow ingress address'
         cnv ingress operator set-delegation --organisation "$org" --project "$project" --range 9000-9000 >/dev/null || fail 'could not delegate ingress port'
         cnv "${ingress_scope[@]}" grant "$publisher" >/dev/null || fail 'could not grant owner publication permission'
@@ -167,8 +178,8 @@ publish_app() (
     inputs=$(mktemp -d "$PWD/.workload-ingress.XXXXXXXX") || fail 'could not create ingress inputs'
     trap 'rm -rf -- "${inputs:?}"' EXIT
     read -r node < deploy.node
-    jq -n --arg service "$service" --arg name "$app-tcp" '{schemaVersion:1,name:$name,workload:{kind:"route",config:{
-        listener:{kind:"tcp",port:9000},backend:{kind:"service",serviceId:$service,port:"http"},audience:"public"}}}' > "$inputs/route.json"
+    jq -n --arg service "$service" --arg name "$app-tcp" --arg app "$app" '{schemaVersion:1,name:$name,workload:{kind:"route",config:{
+        listener:{kind:"tcp",port:9000},backend:{kind:"service",serviceId:$service,port:(if $app == "postgres" then "postgres" else "http" end)},audience:"public"}}}' > "$inputs/route.json"
     generation=$(cnv permanent --organisation "$org" --project "$project" route create "$route" --spec "$inputs/route.json" | jq -er '.generation') || fail 'could not create TCP route'
     cnv "${ingress_scope[@]}" publish "$route" --generation "$generation" --bind "$node@$ingress_address" >/dev/null || fail 'could not publish TCP route'
     status=$(publication_status) || fail 'could not read published claim'
@@ -178,7 +189,9 @@ publish_app() (
 )
 
 wait_ready() {
-    local deadline=$((SECONDS + 120)) status='{}' permit remaining previous=0
+    local budget=120 status='{}' permit remaining previous=0
+    if [[ $app == postgres ]]; then budget=300; fi
+    local deadline=$((SECONDS + budget))
     if [[ $1 == verify ]]; then
         read -r previous < deploy.permit || fail 'missing original execution permit'
         [[ $previous =~ ^[1-9][0-9]*$ ]] || fail 'missing original execution permit'
@@ -203,7 +216,7 @@ wait_ready() {
         sleep 2
     done
     jq -r '[.observed[]? | .state] | unique | .[:8] | map(select(type == "string" and test("^[a-z_]{1,96}$"))) | join(" ")' <<< "$status" >&2 || true
-    fail "service $service did not report a fresh ready permit within 120s"
+    fail "service $service did not report a fresh ready permit within ${budget}s"
 }
 
 if [[ $app == trio ]]; then
@@ -226,7 +239,7 @@ if [[ $1 == withdraw ]]; then
 fi
 if [[ $1 == deploy ]]; then deploy; fi
 wait_ready "$1"
-if [[ $app == ntfy ]]; then
+if [[ $app == ntfy || $app == postgres ]]; then
     if [[ $1 == deploy ]]; then
         publish_app
     else
