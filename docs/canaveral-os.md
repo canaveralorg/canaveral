@@ -21,6 +21,51 @@ shutdown. This keeps hardware management in the existing daemon without giving
 it general root access. Wake-on-LAN runs on a separate client because a powered
 down machine cannot answer the API.
 
+## Run a first service in the lab
+
+The [workload rehearsal](../tools/canaveral-os/workload/rehearse.sh)
+deploys one ARM64 HTTP service through the CLI to a single Canaveral OS
+voter. It uses the actual scheduler, mesh gate, supervisor, containerd and
+runc. The lab starts the node services as root because the current host
+executor and daemon must share the same private queue and identity. The
+ordinary USB image keeps its restricted service account and has no executor.
+This lab image has a root serial shell. Keep it inside the disposable VM.
+
+On an Apple silicon Mac with nested virtualization, start a new lab with
+`CANAVERAL_OS_LAB=canaveral-workload tools/canaveral-os/lab/lab-vm.sh create`.
+Enter it with `limactl shell canaveral-workload`. Inside the builder, install
+the Rust toolchain pinned in the checkout, then run:
+
+```bash
+sudo apt-get install -y build-essential pkg-config libssl-dev
+cd /src
+tools/canaveral-os/workload/build.sh
+tools/canaveral-os/workload/rehearse.sh
+```
+
+The builder downloads Debian packages and the pinned arm64 container tools.
+It caches the base OS in `~/canaveral-workload`. Use a fresh builder after
+changing the OS package list. The rehearsal copies the disk and attaches
+the daemon, tools and [HTTP example](../crates/canaveral-container/tests/fixtures/host_http.c)
+on a second read-only virtual disk. It uses a private network namespace
+with only loopback, restricted QEMU networking and a guest-only HTTPS
+registry. The CLI stays outside the guest. The registry serves just this
+image, with a deterministic digest and a fresh trust root on each boot.
+
+| Step | Evidence |
+|---|---|
+| Deploy | The CLI creates the organisation, project and service. Control places one replica on the dedicated node and reports it ready. |
+| Read | A separate HTTP client in that permit's mounted network namespace receives `hello-canaveral` on port 8080. |
+| Cold boot | After syncing the disks, the harness stops QEMU and starts the node services again. It checks a changed boot ID, the original certificate, account, installation and node. |
+| Recover | With no service write on the second boot, the same service must report a new ready permit and serve the same response. |
+
+The service is stateless. This checks durable desired state and replacement
+of a running container. Application volumes, LAN ingress, routed multi-node
+recovery and automatic provisioning by the USB installer remain unverified.
+The rehearsal removes its trial disks and credentials on exit. Delete the
+disposable builder from the Mac with
+`CANAVERAL_OS_LAB=canaveral-workload tools/canaveral-os/lab/lab-vm.sh delete`.
+
 ## Decision
 
 Proposed direction, chosen for the prototype on 3 December 2026:

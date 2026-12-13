@@ -52,6 +52,14 @@ Ports are declarations with no host listener or publication.
 
 ## Ownership and recovery
 
+The Linux adapter records the kernel boot ID on each container before
+starting its task. After a boot change, the executor may request cleanup
+of an owned container whose operation stamp still matches if containerd
+confirms task absence and the member cgroup is empty or gone. It must
+still complete stop and destroy before reporting absence. Missing or
+invalid boot IDs leave this case held. Drain workloads started by older
+binaries before upgrading, since their labels lack this evidence.
+
 One exclusive owner holds the root's journal lock. Each CNVREPL4 journal
 checkpoint carries a payload checksum. Its independent directory attribute pins
 the successor digest and the journal lock identity. Publication flushes the
@@ -967,12 +975,21 @@ The organisation policy and its installation ceiling must allow `registry`.
 New organisations allow it by default. The project key can read the project
 and submit permanent workloads. Use the owner session for policy changes.
 An image ID in a workload refers to a project row in the control import
-catalogue. The registry pull uses anonymous HTTPS and requires a public
-address. Use the registry's literal API host in the reference. For Docker
+catalogue. The registry pull uses anonymous HTTPS and defaults to public
+addresses. Use the registry's literal API host in the reference. For Docker
 Hub use `registry-1.docker.io`, for example
 `registry-1.docker.io/nginxinc/nginx-unprivileged@sha256:<index-digest>`.
 Control allows eight seconds to resolve the images for a service generation. The
 project API key provides API access only.
+
+For a private HTTPS registry, the operator can set
+`CANAVERAL_PRIVATE_REGISTRY_IPS` separately on the control daemon and on
+each host executor. Use a comma-separated list of up to 64 exact RFC 1918
+or IPv6 ULA addresses. Leave it unset for public addresses only. The
+exception covers all HTTPS ports at each address. Use dedicated registry
+addresses and exclude node APIs, enrolment and cluster endpoints. The
+project catalogue, digest checks and OS certificate trust checks still
+apply. An empty or invalid list is an error.
 
 Set `NODE2` to the enrolled host's node ID from `cnv node list`. Configure its
 container role, tenancy and permanent budget using the existing node

@@ -8521,6 +8521,7 @@ coverage:
           - canaveral_network::tests::recover_retires_lost_inventory_with_a_newer_authority_floor
           - canaveral_network::tests::recovery_can_retire_a_stale_undispatched_generation
           - canaveral_network::tests::fresh_boot_and_absence_retire_both_installed_and_pending_generations
+          - canaveral_network::tests::only_fresh_local_authority_can_rebuild_an_empty_bridge_after_boot_loss
       - job: core/project-network-native
         tests: [project_network_native::single_node_project_packets]
   - capabilities:
@@ -9779,6 +9780,8 @@ coverage:
           - canaverald-bin::node_enrolment::placement::tests::rejects_stale_and_foreign_dispatch_before_acceptance
           - canaverald-bin::node_enrolment::placement::tests::uncertain_execution_reopens_for_observation_only
           - canaverald-bin::remote_placement::tests::imports_are_private_scoped_and_digest_pinned
+          - canaverald-bin::config::tests::private_registry_addresses_are_opt_in_and_exact
+          - canaverald-bin::config::tests::private_registry_addresses_reject_invalid_configuration
   - capabilities:
       - daemon:mesh-rotate-local
       - feature:daemon-mesh-durable-key
@@ -9841,6 +9844,7 @@ coverage:
     checks:
       - job: core/linux-mesh-wire
         tests:
+          - linux-mesh-fixture::single-node mesh keeps the gate and requires explicit zero-peer intent
           - linux-mesh-fixture::mesh provisioning dry run plans only owned links and exact routes
           - linux-mesh-fixture::mesh provisioning rejects malformed and overlapping arguments
           - linux-mesh-fixture::mesh provisioning refuses to replace management routes or foreign devices
@@ -10416,6 +10420,8 @@ coverage:
       - job: core/container
         tests:
           - canaveral_container::runtime::tests::retained_exit_survives_missing_task_without_faking_stop_proof
+          - canaveral_container::runtime::tests::start_requires_two_distinct_valid_boot_ids_to_prove_a_reboot
+          - canaveral_container::runtime::tests::rebooted_inventory_requires_explicit_stop_before_absence
       - job: core/host-executor-native
         tests:
           - canaverald-bin::node_enrolment::control::renewal_tests::host_executor_native::enrolled_container_stops_when_its_control_grants_end

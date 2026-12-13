@@ -10,7 +10,8 @@ usage() {
 Usage: provision_mesh_linux.sh prepare|teardown [--dry-run]
        [--acknowledge-host-forwarding]
        --namespace NAME --host-link NAME --installation UUID --node UUID
-       --endpoint IPV4 --gateway IPV4 --peer IPV4=NEXT_HOP [--peer ...]
+       --endpoint IPV4 --gateway IPV4
+       (--single-node | --peer IPV4=NEXT_HOP [--peer ...])
 
 Endpoint and gateway addresses must be reserved for this mesh. Each peer
 address needs an on-link next hop in the current host namespace. The script
@@ -29,7 +30,7 @@ case "$mode" in
   *) usage >&2; exit 2 ;;
 esac
 namespace='' host_link='' installation='' node='' endpoint='' gateway=''
-peers='' peer_count=0
+peers='' peer_count=0 single_node=false
 peer_hop() { awk -F= -v address="$1" '$1 == address { print $2 }' <<<"$peers"; }
 
 ipv4() {
@@ -50,6 +51,7 @@ uuid() { [[ $1 =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && $1 != 00000000-
 while (($#)); do
   case "$1" in
     --dry-run) dry_run=true; shift; continue ;;
+    --single-node) single_node=true; shift; continue ;;
     --acknowledge-host-forwarding) acknowledge_host_forwarding=true; shift; continue ;;
     --namespace) field=namespace ;;
     --host-link) field=host_link ;;
@@ -78,7 +80,11 @@ if [[ ! $namespace =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$ ]] || ! interface_name "$
 fi
 if ! uuid "$installation" || ! uuid "$node"; then fail 'invalid or missing installation or node UUID'; fi
 unicast "$endpoint" && unicast "$gateway" && [[ $endpoint != "$gateway" ]] || fail 'endpoint and gateway must be distinct canonical unicast IPv4'
-((peer_count > 0 && peer_count <= 64)) || fail 'provide between 1 and 64 peers'
+if [[ $single_node == true ]]; then
+  ((peer_count == 0)) || fail 'single-node mode cannot include peers'
+else
+  ((peer_count > 0 && peer_count <= 64)) || fail 'provide between 1 and 64 peers'
+fi
 peers=$(printf '%s' "$peers" | LC_ALL=C sort)
 for peer in $peers; do
   address=${peer%%=*}; hop=${peer#*=}

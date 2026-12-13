@@ -6,7 +6,7 @@ use canaveral_vm::{InstanceHandle, SupervisorToken, VmState};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    net::Ipv4Addr,
+    net::{IpAddr, Ipv4Addr},
     num::NonZeroU64,
     os::unix::fs::PermissionsExt,
     sync::Mutex,
@@ -250,6 +250,7 @@ struct Host {
     project_reads: Arc<Mutex<project_endpoints::Projects>>,
     mesh_prefixes: routed::Installed,
     settings: Arc<Settings>,
+    private_registry_addresses: Arc<[IpAddr]>,
     io: Arc<tokio::runtime::Runtime>,
     #[cfg(all(test, feature = "native-host-fixture"))]
     registry_ca: Option<Vec<u8>>,
@@ -560,6 +561,8 @@ impl Worker {
             .map_err(|_| local("host_executor_restart_containment_unconfirmed"))?;
         let restart_contained_at =
             BootClock::open().and_then(|clock| clock.sample_non_decreasing());
+        // Contain surviving workloads even if the registry setting is invalid.
+        let private_registry_addresses = crate::config::private_registry_addresses_from_env()?;
 
         let (subject, _) = member::MemberState::read(&self.state_dir)?
             .ok_or_else(|| local("host_executor_enrolment_missing"))?
@@ -644,6 +647,7 @@ impl Worker {
             state_dir: self.state_dir,
             queue,
             settings: Arc::new(settings),
+            private_registry_addresses,
             io: Arc::new(threads::io_runtime().map_err(engine_unavailable)?),
             runtime: Arc::new(Mutex::new(runtime)),
             output: Arc::new(super::output::HostOutput::new(output_reader)),
@@ -1510,12 +1514,20 @@ impl Host {
             {
                 subnet
             } else {
-                let command = network_binding
-                    .map_or(network::Command::Ensure(network_id), |binding| {
-                        network::Command::EnsureRouted(network_id, binding.subnet)
-                    });
-                let network::Outcome::Ensured(subnet) = managed.execute(op(6), command, None)?
-                else {
+                let result = if let Some(binding) = network_binding {
+                    managed.execute(
+                        op(6),
+                        network::Command::EnsureRouted(network_id, binding.subnet),
+                        None,
+                    )?
+                } else {
+                    // routed_binding verified this permit's current committed
+                    // slice before the launch, including in local mode.
+                    controller
+                        .ensure_authorized_local(op(6), network_id, floors)
+                        .map_err(engine_unavailable)?
+                };
+                let network::Outcome::Ensured(subnet) = result else {
                     return Err(local("host_executor_network_unavailable"));
                 };
                 subnet
@@ -2133,11 +2145,12 @@ impl Host {
             )
             .map_err(engine_unavailable);
         }
-        registry::RegistryClient::new(
+        registry::RegistryClient::with_private_addresses(
             scope,
             Arc::new(Anonymous),
             self.settings.registry_staging.clone(),
             registry::PullLimits::default(),
+            &self.private_registry_addresses,
         )
         .map_err(engine_unavailable)
     }
@@ -2308,7 +2321,13 @@ impl recovery::Cleanup<network::AttachmentHandle> for Cleanup<'_> {
     }
 
     fn fence_network(&mut self) -> Result<(), Failure> {
-        let fence = self.host.networks()?.execute(
+        let mut networks = self.host.networks()?;
+        // A cold boot can retire the entire generation before this cut
+        // is replayed. A new fence on that generation would be stale.
+        if networks.controller.confirmed_removed(self.network_id) {
+            return Ok(());
+        }
+        let fence = networks.execute(
             self.op(8),
             network::Command::Fence(self.network_id, self.assignment),
             None,
@@ -2354,6 +2373,15 @@ impl recovery::Cleanup<network::AttachmentHandle> for Cleanup<'_> {
         attach_issued: bool,
         attachment: Option<network::AttachmentHandle>,
     ) -> Result<(), Failure> {
+        if attach_issued
+            && self
+                .host
+                .networks()?
+                .controller
+                .confirmed_removed(self.network_id)
+        {
+            return Ok(());
+        }
         let attach = match (attach_issued, attachment) {
             (true, None) => {
                 self.host
@@ -2362,7 +2390,14 @@ impl recovery::Cleanup<network::AttachmentHandle> for Cleanup<'_> {
             (_, handle) => handle,
         };
         if let Some(handle) = attach {
-            let detached = self.host.networks()?.execute(
+            let mut networks = self.host.networks()?;
+            if networks
+                .controller
+                .confirmed_detached(self.network_id, self.assignment, handle)
+            {
+                return Ok(());
+            }
+            let detached = networks.execute(
                 self.op(10),
                 network::Command::Detach(
                     handle,

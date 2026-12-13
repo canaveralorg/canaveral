@@ -11,6 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     io::Read,
+    net::IpAddr,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -287,12 +288,17 @@ impl RegistryCredentials for Anonymous {
 pub(crate) struct ImportCatalogue {
     imports: Arc<BTreeMap<(ProjectScope, Uuid), RegistryReference>>,
     staging: PathBuf,
+    private_registry_addresses: Arc<[IpAddr]>,
     #[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
     pub(crate) fixture_ca: Option<Vec<u8>>,
 }
 
 impl ImportCatalogue {
-    pub(crate) fn open(path: &Path, state: &Path) -> Result<Self, Failure> {
+    pub(crate) fn open(
+        path: &Path,
+        state: &Path,
+        private_registry_addresses: Arc<[IpAddr]>,
+    ) -> Result<Self, Failure> {
         let mut bytes = Vec::new();
         const LIMIT: u64 = 512 * 1024;
         let file = private_file::open_private(path, false)
@@ -338,6 +344,7 @@ impl ImportCatalogue {
         Ok(Self {
             imports: Arc::new(imports),
             staging,
+            private_registry_addresses,
             #[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
             fixture_ca: None,
         })
@@ -355,11 +362,12 @@ impl ImportCatalogue {
                 Some(ca),
             );
         }
-        RegistryClient::new(
+        RegistryClient::with_private_addresses(
             scope,
             anonymous,
             self.staging.clone(),
             PullLimits::default(),
+            &self.private_registry_addresses,
         )
     }
 
@@ -1249,15 +1257,18 @@ mod tests {
         let digest = format!("registry.example/hello@sha256:{}", "ab".repeat(32));
         let write =
             |rows| private_file::write(&file, &serde_json::to_vec(&rows).unwrap(), true).unwrap();
+        let open = |addresses| ImportCatalogue::open(&file, directory.path(), addresses);
         write(vec![row(&digest)]);
-        let imports = ImportCatalogue::open(&file, directory.path()).unwrap();
+        let address: IpAddr = "10.0.0.5".parse().unwrap();
+        let imports = open(Arc::from([address])).unwrap();
+        assert_eq!(imports.private_registry_addresses.as_ref(), &[address]);
         assert!(imports.imports.contains_key(&(project, image)));
         assert!(!imports.imports.contains_key(&(other, image)));
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(ImportCatalogue::open(&file, directory.path()).is_err());
+        assert!(open(Arc::default()).is_err());
         write(vec![row(&digest), row(&digest)]);
-        assert!(ImportCatalogue::open(&file, directory.path()).is_err());
+        assert!(open(Arc::default()).is_err());
         write(vec![row("registry.example/hello:latest")]);
-        assert!(ImportCatalogue::open(&file, directory.path()).is_err());
+        assert!(open(Arc::default()).is_err());
     }
 }

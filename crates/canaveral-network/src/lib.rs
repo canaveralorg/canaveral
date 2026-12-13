@@ -428,6 +428,8 @@ struct Project {
     network: Network,
     subnet: Subnet,
     removed: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    lost_local_bridge: bool,
     held: bool,
     endpoints: BTreeMap<AttachmentId, Endpoint>,
 }
@@ -648,6 +650,29 @@ impl<E: Engine> ProjectNetworks<E> {
         target: Option<&E::Target>,
         floors: &AuthorityFloors,
     ) -> Result<Outcome, Error> {
+        self.execute_inner(id, command, target, floors, false)
+    }
+
+    /// Only the executor holding a fresh placement and matching committed
+    /// slice may rebuild a local bridge lost across a boot. This creates an
+    /// empty bridge. All old attachment IDs stay retired.
+    pub fn ensure_authorized_local(
+        &mut self,
+        id: OperationId,
+        network: Network,
+        floors: &AuthorityFloors,
+    ) -> Result<Outcome, Error> {
+        self.execute_inner(id, Command::Ensure(network), None, floors, true)
+    }
+
+    fn execute_inner(
+        &mut self,
+        id: OperationId,
+        command: Command,
+        target: Option<&E::Target>,
+        floors: &AuthorityFloors,
+        authorized_local: bool,
+    ) -> Result<Outcome, Error> {
         self.journal.healthy()?;
         self.refresh(floors)?;
         let authority_held = self.authority_held
@@ -817,7 +842,10 @@ impl<E: Engine> ProjectNetworks<E> {
             }
             _ => {}
         }
-        let planned = self.plan(&command, identity, target, now);
+        let planned = match command {
+            Command::Ensure(network) if authorized_local => self.plan_ensure(network, None, true),
+            _ => self.plan(&command, identity, target, now),
+        };
         let (effect, committed, success) = match planned {
             Ok(planned) => planned,
             Err(refusal) => return self.record(id, fingerprint, Outcome::Refused(refusal)),
@@ -843,6 +871,38 @@ impl<E: Engine> ProjectNetworks<E> {
             return Ok(Outcome::Refused(Refusal::Held));
         }
         self.complete(project_id)
+    }
+
+    /// Cleanup may rely on a durable tombstone for this exact generation.
+    /// Missing inventory alone is not proof. Only confirmed removal or
+    /// recovery after the engine proved the entire network gone sets it.
+    pub fn confirmed_removed(&self, network: Network) -> bool {
+        self.journal.healthy().is_ok()
+            && !self.authority_held
+            && !self.state.pending.contains_key(&network.project)
+            && self
+                .state
+                .projects
+                .get(&network.project)
+                .is_some_and(|known| {
+                    known.network == network && known.removed && known.endpoints.is_empty()
+                })
+    }
+
+    /// Old attachments remain retired even if a different replica has
+    /// already rebuilt the same generation's empty bridge.
+    pub fn confirmed_detached(
+        &self,
+        network: Network,
+        assignment: AssignmentId,
+        handle: AttachmentHandle,
+    ) -> bool {
+        self.journal.healthy().is_ok()
+            && !self.authority_held
+            && handle.network == network
+            && handle.assignment == assignment
+            && self.state.retired.contains(&handle.attachment)
+            && !self.attachment_is_live(handle)
     }
 
     /// Read the installed subnet for a reusable, unheld project generation.
@@ -1254,6 +1314,9 @@ impl<E: Engine> ProjectNetworks<E> {
     }
 
     fn retire_missing(&mut self, id: ProjectId, inventories: &[Inventory]) -> Result<(), Error> {
+        let lost_on_reboot = !self.state.pending.contains_key(&id)
+            && self.state.boot != self.engine.now()?.clock
+            && !self.engine.routed();
         self.state
             .retired
             .extend(inventories.iter().flat_map(|inventory| {
@@ -1278,6 +1341,7 @@ impl<E: Engine> ProjectNetworks<E> {
             self.state.projects.insert(id, pending.committed);
         }
         let project = self.state.projects.get_mut(&id).ok_or(Error::Journal)?;
+        project.lost_local_bridge = lost_on_reboot && !project.held;
         project.removed = true;
         project.endpoints.clear();
         let requests: Vec<_> = self
@@ -1611,6 +1675,15 @@ impl<E: Engine> ProjectNetworks<E> {
         {
             return Ok(true);
         }
+        if known.as_ref().is_some_and(|known| known.lost_local_bridge) {
+            // A slice retirement supersedes the earlier boot loss.
+            self.state
+                .projects
+                .get_mut(&network.project)
+                .ok_or(Error::Journal)?
+                .lost_local_bridge = false;
+            self.save()?;
+        }
         let subnet = known.map_or(subnet, |known| known.subnet);
         self.engine.gone(
             self.state.root,
@@ -1654,9 +1727,9 @@ impl<E: Engine> ProjectNetworks<E> {
         now: Deadline,
     ) -> Result<(Effect, Project, Outcome), Refusal> {
         match command {
-            Command::Ensure(network) => return self.plan_ensure(*network, None),
+            Command::Ensure(network) => return self.plan_ensure(*network, None, false),
             Command::EnsureRouted(network, subnet) => {
-                return self.plan_ensure(*network, Some(*subnet))
+                return self.plan_ensure(*network, Some(*subnet), false)
             }
             _ => {}
         }
@@ -1850,12 +1923,17 @@ impl<E: Engine> ProjectNetworks<E> {
         &self,
         network: Network,
         routed: Option<Subnet>,
+        authorized_local: bool,
     ) -> Result<(Effect, Project, Outcome), Refusal> {
         if !self.current(network) {
             return Err(Refusal::Stale);
         }
         if let Some(project) = self.state.projects.get(&network.project) {
-            if !project.removed || project.network.generation >= network.generation {
+            let rebuild = authorized_local
+                && project.lost_local_bridge
+                && project.network == network
+                && !self.engine.routed();
+            if !project.removed || (!rebuild && project.network.generation >= network.generation) {
                 return Err(Refusal::Stale);
             }
         }
@@ -1911,6 +1989,7 @@ impl<E: Engine> ProjectNetworks<E> {
                 network,
                 subnet,
                 removed: false,
+                lost_local_bridge: false,
                 held: false,
                 endpoints: BTreeMap::new(),
             },

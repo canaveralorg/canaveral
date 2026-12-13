@@ -38,6 +38,14 @@ rules and tracked flows. A boot change also retires lost pending generations
 before new grants. Unconfirmed objects remain held. An installer starts a
 retired project with a newer generation.
 
+When a reboot destroys a local bridge that was serving an active slice,
+the journal distinguishes that loss from explicit slice retirement. After
+the engine verifies the network is gone, cleanup can use the exact
+generation's durable removal record. A fresh placement with a matching
+committed slice can rebuild an empty local bridge. Prior attachment IDs
+remain retired. Ordinary ensure requests, pending changes, explicit
+removal and routed slices cannot use this recovery path.
+
 ## Authority and recovery
 
 The controller persists intent before dispatch and records positive completion

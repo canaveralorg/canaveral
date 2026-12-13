@@ -711,7 +711,8 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
     )
     .unwrap();
     let mut imports =
-        crate::remote_placement::ImportCatalogue::open(&catalogue, local.path()).unwrap();
+        crate::remote_placement::ImportCatalogue::open(&catalogue, local.path(), Arc::default())
+            .unwrap();
     imports.fixture_ca = Some(ca.clone());
     let poll = || placement::Request::Poll {
         nonce: Uuid::new_v4(),

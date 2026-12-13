@@ -128,13 +128,13 @@ test('failure footer identifies the assertion command status and stderr', () => 
   ].join('\n'));
 });
 
-function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, args = [] } = {}) {
+function provisioning({ mode = 'prepare', probe = 'ready', dryRun = true, peer = true, args = [] } = {}) {
   const values = [
     '--namespace', 'cnv-fixture-ns', '--host-link', 'cnv-fixt-host',
     '--installation', '00000000-0000-0000-0000-000000000001',
     '--node', '00000000-0000-0000-0000-000000000002',
     '--endpoint', '198.18.124.1', '--gateway', '169.254.241.1',
-    '--peer', '198.18.124.2=192.0.2.2',
+    ...(peer ? ['--peer', '198.18.124.2=192.0.2.2'] : []),
     ...args,
   ];
   return spawnSync('bash', ['-c', String.raw`
@@ -211,6 +211,16 @@ function linkWait(required, probe) {
     timeout: 5000,
   });
 }
+
+test('single-node mesh keeps the gate and requires explicit zero-peer intent', () => {
+  const plan = provisioning({ peer: false, args: ['--single-node'] });
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.match(plan.stdout, /link add g-in type veth peer name g-out/);
+  assert.match(plan.stdout, /route add 198\.18\.124\.1\/32 dev cnv-fixt-host/);
+  assert.doesNotMatch(plan.stdout, /route add .* via /);
+  assert.match(provisioning({ peer: false }).stderr, /provide between 1 and 64 peers/);
+  assert.match(provisioning({ args: ['--single-node'] }).stderr, /cannot include peers/);
+});
 
 test('mesh provisioning dry run plans only owned links and exact routes', () => {
   const dryRun = provisioning();

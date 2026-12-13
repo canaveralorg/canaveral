@@ -1075,6 +1075,8 @@ fn fresh_boot_and_absence_retire_both_installed_and_pending_generations() {
     assert!(driver.authority_held);
     assert_eq!(driver.state.boot, now(1).clock);
     assert!(driver.state.projects.contains_key(&a.project));
+    assert!(!driver.confirmed_removed(a));
+    assert!(!driver.confirmed_removed(b));
     assert!(matches!(
         driver.execute(n(4), Command::Ensure(network(3)), None, &floors),
         Err(Error::AuthorityFloor)
@@ -1087,6 +1089,13 @@ fn fresh_boot_and_absence_retire_both_installed_and_pending_generations() {
     );
     assert_eq!(driver.state.boot, reboot);
     assert!(driver.state.pending.is_empty());
+    assert!(driver.confirmed_removed(a));
+    assert!(driver.confirmed_removed(b));
+    assert!(!driver.confirmed_removed(network(3)));
+    assert!(!driver.confirmed_removed(Network {
+        generation: n(2),
+        ..a
+    }));
     assert_eq!(
         run(&mut driver, 2, Command::Attach(request)),
         Outcome::Refused(Refusal::Retired)
@@ -1094,6 +1103,65 @@ fn fresh_boot_and_absence_retire_both_installed_and_pending_generations() {
     assert_eq!(
         run(&mut driver, 3, Command::Ensure(b)),
         Outcome::Refused(Refusal::Retired)
+    );
+}
+
+#[test]
+fn only_fresh_local_authority_can_rebuild_an_empty_bridge_after_boot_loss() {
+    let dir = directory();
+    let engine = Fake::default();
+    let floors = AuthorityFloors::empty();
+    let project = network(1);
+    let mut driver = with_spare_addresses(&dir, &engine);
+    run(&mut driver, 1, Command::Ensure(project));
+    let old = spec(project, 11);
+    let (first, _) = attach(&mut driver, 2, old.clone());
+    let second = spec(project, 12);
+    let (other, _) = attach(&mut driver, 3, second.clone());
+    let empty = network(2);
+    run(&mut driver, 4, Command::Ensure(empty));
+    drop(driver);
+    engine.0.lock().unwrap().boot = Some(Uuid::new_v4());
+    engine.0.lock().unwrap().projects.clear();
+    let mut driver = with_spare_addresses(&dir, &engine);
+    assert!(driver.confirmed_removed(project));
+    assert_eq!(
+        run(&mut driver, 5, Command::Ensure(project)),
+        Outcome::Refused(Refusal::Stale)
+    );
+    assert!(matches!(
+        driver
+            .ensure_authorized_local(n(6), project, &floors)
+            .unwrap(),
+        Outcome::Ensured(_)
+    ));
+    assert!(!driver.confirmed_removed(project));
+    assert!(driver.confirmed_detached(project, old.assignment, first));
+    assert!(driver.confirmed_detached(project, second.assignment, other));
+    assert!(!driver.confirmed_detached(project, old.assignment, other));
+    assert!(!driver.confirmed_detached(empty, old.assignment, first));
+    assert!(matches!(
+        driver
+            .ensure_authorized_local(n(7), empty, &floors)
+            .unwrap(),
+        Outcome::Ensured(_)
+    ));
+    assert!(engine.0.lock().unwrap().projects[&project]
+        .endpoints
+        .is_empty());
+    assert_eq!(
+        run(&mut driver, 2, Command::Attach(old)),
+        Outcome::Refused(Refusal::Retired)
+    );
+    assert_eq!(
+        run(&mut driver, 8, Command::Remove(project)),
+        Outcome::Removed
+    );
+    assert_eq!(
+        driver
+            .ensure_authorized_local(n(9), project, &floors)
+            .unwrap(),
+        Outcome::Refused(Refusal::Stale)
     );
 }
 

@@ -20,21 +20,31 @@ pub(crate) enum EngineMember {
     Prepared,
     Running,
     Exited(u32),
+    /// An owned task from an earlier boot is gone. Allow explicit stop
+    /// cleanup, but only a verified stop may produce an absence receipt.
+    Rebooted,
     Stopped,
     Unknown,
     Foreign,
 }
 
 #[cfg(any(target_os = "linux", test))]
+pub(crate) fn previous_boot(recorded: Option<&str>, current: &str) -> bool {
+    let parse = |value: &str| Uuid::parse_str(value.trim()).ok().filter(|id| !id.is_nil());
+    matches!((recorded.and_then(parse), parse(current)), (Some(old), Some(now)) if old != now)
+}
+
 pub(crate) fn retain_member_exit(
     inventory: EngineMember,
     waited: Option<u32>,
     empty: bool,
 ) -> EngineMember {
     match (inventory, waited, empty) {
-        (EngineMember::Unknown | EngineMember::Stopped, Some(status), true) => {
-            EngineMember::Exited(status)
-        }
+        (
+            EngineMember::Unknown | EngineMember::Rebooted | EngineMember::Stopped,
+            Some(status),
+            true,
+        ) => EngineMember::Exited(status),
         _ => inventory,
     }
 }
@@ -851,7 +861,10 @@ impl Runtime {
                 Phase::Created => matches!(member, EngineMember::Prepared | EngineMember::Stopped),
                 Phase::Started => matches!(
                     member,
-                    EngineMember::Running | EngineMember::Exited(_) | EngineMember::Stopped
+                    EngineMember::Running
+                        | EngineMember::Exited(_)
+                        | EngineMember::Stopped
+                        | EngineMember::Rebooted
                 ),
                 Phase::Stopped => matches!(
                     member,
@@ -903,7 +916,12 @@ impl Runtime {
                             *member == EngineMember::Prepared
                         }
                         (Phase::Started, Effect::Stop) => {
-                            matches!(member, EngineMember::Running | EngineMember::Exited(_))
+                            matches!(
+                                member,
+                                EngineMember::Running
+                                    | EngineMember::Exited(_)
+                                    | EngineMember::Rebooted
+                            )
                         }
                         (Phase::Stopped, Effect::Destroy) => *member == EngineMember::Stopped,
                         _ => false,

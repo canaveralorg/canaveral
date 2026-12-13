@@ -4,6 +4,19 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 
 #[test]
+fn start_requires_two_distinct_valid_boot_ids_to_prove_a_reboot() {
+    let old = Uuid::new_v4().to_string();
+    let now = format!("{}\n", Uuid::new_v4());
+    assert!(previous_boot(Some(&old), &now));
+    assert!(!previous_boot(Some(&old), &format!("{old}\n")));
+    assert!(!previous_boot(None, &now));
+    for bad in ["", "invalid", &Uuid::nil().to_string()] {
+        assert!(!previous_boot(Some(bad), &now));
+        assert!(!previous_boot(Some(&old), bad));
+    }
+}
+
+#[test]
 fn retained_exit_survives_missing_task_without_faking_stop_proof() {
     use EngineMember::*;
     assert_eq!(retain_member_exit(Unknown, Some(0), true), Exited(0));
@@ -277,6 +290,7 @@ impl Engine for Fake {
                             object.state,
                             EngineMember::Prepared
                                 | EngineMember::Running
+                                | EngineMember::Rebooted
                                 | EngineMember::Exited(_)
                         ),
                         Effect::Destroy => object.state == EngineMember::Stopped,
@@ -418,6 +432,54 @@ fn run(driver: &mut Runtime, effect: Effect, request: Request) -> Result<Outcome
 }
 
 const EFFECTS: [Effect; 4] = [Effect::Create, Effect::Start, Effect::Stop, Effect::Destroy];
+
+#[test]
+fn rebooted_inventory_requires_explicit_stop_before_absence() {
+    let (dir, fake, mut runtime) = fixture();
+    for (op, effect) in [(1, Effect::Create), (2, Effect::Start)] {
+        assert_eq!(
+            run(&mut runtime, effect, req(op)).unwrap(),
+            Outcome::Applied(effect)
+        );
+    }
+    for object in fake.0.lock().unwrap().objects.values_mut() {
+        object.state = EngineMember::Rebooted;
+    }
+    assert_eq!(
+        retain_member_exit(EngineMember::Rebooted, Some(7), true),
+        EngineMember::Exited(7)
+    );
+    let observed = runtime
+        .inspect(req(1).execution, Readiness::Unknown)
+        .unwrap();
+    assert!(observed.held);
+    assert_eq!(observed.replica, Lifecycle::Unknown);
+    fake.0.lock().unwrap().stop_after = Some(0);
+    assert_eq!(
+        run(&mut runtime, Effect::Stop, req(3)).unwrap(),
+        Outcome::Held
+    );
+    drop(runtime);
+    let mut runtime = reopen(&dir, &fake);
+    assert_eq!(
+        run(&mut runtime, Effect::Stop, req(3)).unwrap(),
+        Outcome::Applied(Effect::Stop)
+    );
+    assert_eq!(
+        run(&mut runtime, Effect::Destroy, req(4)).unwrap(),
+        Outcome::Applied(Effect::Destroy)
+    );
+    assert_eq!(
+        fake.0.lock().unwrap().calls,
+        [
+            Effect::Create,
+            Effect::Start,
+            Effect::Stop,
+            Effect::Stop,
+            Effect::Destroy
+        ]
+    );
+}
 
 #[test]
 fn unreleased_proof_requires_prepared_inventory_and_containment() {

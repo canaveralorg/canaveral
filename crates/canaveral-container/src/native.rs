@@ -36,6 +36,7 @@ const ROOT: &str = "canaveral.journal";
 const OWNER: &str = oci::OWNER;
 const STAMP: &str = "canaveral.operation";
 const PHASE: &str = "canaveral.phase";
+const START_BOOT: &str = "canaveral.start-boot";
 const NETWORK: &str = "canaveral.network";
 const SNAPSHOT_GC_ROOT: &str = "containerd.io/gc.root";
 const SNAPSHOTTER: &str = "overlayfs";
@@ -834,6 +835,20 @@ impl Native {
                                 ) {
                                     (Ok(None), Some("prepared")) => Prepared,
                                     (Ok(None), Some("stopped")) => Stopped,
+                                    // The engine retains the container across a
+                                    // reboot, but cannot retain a running task.
+                                    // Ownership, stamp, task absence and empty
+                                    // cgroup have all been checked above.
+                                    (Ok(None), Some("starting"))
+                                        if crate::runtime::previous_boot(
+                                            container.labels.get(START_BOOT).map(String::as_str),
+                                            &std::fs::read_to_string(
+                                                "/proc/sys/kernel/random/boot_id",
+                                            )?,
+                                        ) =>
+                                    {
+                                        Rebooted
+                                    }
                                     _ => Unknown,
                                 };
                                 match (task, waited) {
@@ -1451,6 +1466,12 @@ impl Native {
             .labels
             .insert(STAMP.into(), target.stamp.to_string());
         container.labels.insert(PHASE.into(), phase.into());
+        if phase == "starting" {
+            let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+            container
+                .labels
+                .insert(START_BOOT.into(), boot.trim().into());
+        }
         let reply = required(
             self.rpc::<w::ContainerReply>(
                 org,

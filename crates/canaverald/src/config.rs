@@ -16,14 +16,43 @@ use canaverald::{
 use clap::Args;
 use serde::Deserialize;
 use std::{
-    env, fs,
-    net::SocketAddr,
+    env,
+    ffi::OsStr,
+    fs,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
 };
 
 const CORE: &str = "canaveral-core";
+
+/// Operator-provisioned separately for the daemon and the host executor.
+pub(crate) fn private_registry_addresses_from_env() -> Result<Arc<[IpAddr]>, Failure> {
+    parse_private_registry_addresses(env::var_os("CANAVERAL_PRIVATE_REGISTRY_IPS").as_deref())
+}
+
+fn parse_private_registry_addresses(value: Option<&OsStr>) -> Result<Arc<[IpAddr]>, Failure> {
+    let Some(value) = value else {
+        return Ok(Arc::default());
+    };
+    const INVALID: &str = "CANAVERAL_PRIVATE_REGISTRY_IPS requires 1 to 64 comma-separated RFC1918 IPv4 or ULA IPv6 addresses";
+    let value = value.to_str().ok_or_else(|| local(INVALID))?;
+    let mut addresses = Vec::new();
+    for entry in value.split(',') {
+        let address = entry.trim().parse::<IpAddr>().map_err(|_| local(INVALID))?;
+        // Match RegistryClient's policy before opening the registry client.
+        let private = match address {
+            IpAddr::V4(ip) => ip.is_private(),
+            IpAddr::V6(ip) => ip.is_unique_local(),
+        };
+        if !private || addresses.len() == 64 {
+            return Err(local(INVALID));
+        }
+        addresses.push(address);
+    }
+    Ok(addresses.into())
+}
 
 fn ordinary_renewal(setting: Option<bool>, control: bool) -> Result<OrdinaryRenewal, Failure> {
     match (setting.unwrap_or(false), control) {
@@ -284,6 +313,7 @@ pub(crate) fn state_path(system: bool, path: Option<PathBuf>) -> Result<PathBuf,
 impl Serve {
     pub async fn run(self, output: Output) -> Result<(), Failure> {
         let started = Instant::now();
+        let private_registry_addresses = private_registry_addresses_from_env()?;
         let signals = Signals::listen()?;
         let paths = paths(self.system)?;
         let file = read_settings(self.config, &paths.config)?;
@@ -367,7 +397,13 @@ impl Serve {
         let imports = flags
             .registry_imports
             .or(file.registry_imports)
-            .map(|path| crate::remote_placement::ImportCatalogue::open(&path, &state))
+            .map(|path| {
+                crate::remote_placement::ImportCatalogue::open(
+                    &path,
+                    &state,
+                    private_registry_addresses,
+                )
+            })
             .transpose()?;
         let defaults = Limits::default();
         let listen = ListenConfig {
@@ -927,6 +963,68 @@ impl Signals {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn private_registry_addresses_are_opt_in_and_exact() {
+        assert!(parse_private_registry_addresses(None).unwrap().is_empty());
+
+        let value = OsStr::new("10.0.0.5, 172.16.0.2,192.168.1.1,fc00::1,fd00::2");
+        let expected = [
+            "10.0.0.5",
+            "172.16.0.2",
+            "192.168.1.1",
+            "fc00::1",
+            "fd00::2",
+        ]
+        .map(|address| address.parse::<IpAddr>().unwrap());
+        assert_eq!(
+            parse_private_registry_addresses(Some(value))
+                .unwrap()
+                .as_ref(),
+            expected
+        );
+    }
+
+    #[test]
+    fn private_registry_addresses_reject_invalid_configuration() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let maximum = (1..=64)
+            .map(|host| format!("10.0.0.{host}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let oversized = format!("{maximum},10.0.0.65");
+        assert_eq!(
+            parse_private_registry_addresses(Some(OsStr::new(&maximum)))
+                .unwrap()
+                .len(),
+            64
+        );
+        for value in [
+            "",
+            "  ",
+            "10.0.0.1,",
+            "10.0.0.1,,fd00::1",
+            "10.0.0.1,8.8.8.8",
+            "10.0.0.0/8",
+            "10.0.0.1:443",
+            "registry.example",
+            "127.0.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "::1",
+            "::ffff:10.0.0.1",
+            "fe80::1",
+            &oversized,
+        ] {
+            let error = parse_private_registry_addresses(Some(OsStr::new(value))).unwrap_err();
+            assert!(
+                error.to_string().contains("CANAVERAL_PRIVATE_REGISTRY_IPS"),
+                "{value}"
+            );
+        }
+        assert!(parse_private_registry_addresses(Some(OsStr::from_bytes(b"\xff"))).is_err());
+    }
+
     #[test]
     fn acme_directory_accepts_staging_and_prioritises_the_flag() {
         use canaverald::acme::Directory;
