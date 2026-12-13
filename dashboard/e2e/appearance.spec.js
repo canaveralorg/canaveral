@@ -337,9 +337,13 @@ for (const scheme of ["light", "dark"])
     await page.keyboard.press("Escape");
     // A keyboard-focused control's outline reaches 3:1 against the surface around it.
     const create = page.getByRole("button", { name: "Create machine" }).first();
-    await create.focus();
+    // Let the dialog restore focus before tabbing. Otherwise its deferred
+    // restoration can put focus back on the trigger between the two keys.
+    await expect(create).toBeFocused();
     await page.keyboard.press("Shift+Tab");
+    await expect(create).not.toBeFocused();
     await page.keyboard.press("Tab");
+    await expect(create).toBeFocused();
     await expect(create).toHaveCSS("outline-width", "2px");
     expect(await outlineContrast(create)).toBeGreaterThanOrEqual(3);
   });
