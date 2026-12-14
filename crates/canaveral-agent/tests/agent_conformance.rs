@@ -2118,6 +2118,30 @@ async fn executable_refuses_a_workspace_that_is_not_a_mount_root() {
     );
 }
 
+/// Outside PID 1 the executable never boots a guest: without arguments it
+/// reports its usage, and it takes one transport, named once.
+#[test]
+fn executable_refuses_a_missing_workspace_and_ambiguous_transports() {
+    let target = Uuid::from_u128(1).to_string();
+    let workspace = ["/", "1000", "1000", target.as_str()];
+    for transports in [
+        None,
+        Some(&["vsock:1024", "broker:3"][..]),
+        Some(&["vsock:1024", "vsock:1024"]),
+        Some(&["vsock:"]),
+        Some(&["vsock:-1"]),
+    ] {
+        let mut command = std::process::Command::new(AGENT);
+        if let Some(transports) = transports {
+            command.args(workspace).args(transports);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{transports:?}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("ROOT UID GID TARGET"), "{error}");
+    }
+}
+
 /// The shipped binary has no path around the mount check under any feature
 /// combination. This test build enables `unverified-workspace`, so it also
 /// covers the case where the feature is on: the binary's source names no

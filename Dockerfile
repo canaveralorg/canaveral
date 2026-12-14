@@ -56,7 +56,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     groupadd --gid 10001 canaveral && useradd --uid 10001 --gid 10001 --create-home canaveral
 COPY --from=rust-build /source/target/release/canaveral-runner-client /usr/local/bin/
 COPY --from=rust-build /source/target/release/canaveral-model-execution /usr/local/bin/
-COPY --from=rust-build /source/target/release/canaveral-guest-agent /usr/local/bin/
 COPY --from=rust-build /source/target/release/canaveral-mobile-native /usr/local/bin/
 USER 10001:10001
 # Each native executable keeps its own strict configuration and acceptance gates.

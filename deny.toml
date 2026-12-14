@@ -5,8 +5,6 @@ exclude = [
     "canaveral-apple-satellite",
     "canaveral-boot-bundle",
     "canaveral-execution-core",
-    "canaveral-guest-agent",
-    "canaveral-guest-protocol",
     "canaveral-host-installer",
     "canaveral-libvirt-native",
     "canaveral-mobile-native",

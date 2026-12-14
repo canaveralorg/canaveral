@@ -1,5 +1,10 @@
 # Guest protocol 1
 
+> Release 0.9 only. Its agent and protocol crates are removed and stay readable
+> at tag `v0.9.0`; links below to those crates and to launch versions 1 and 2
+> refer to that tag. The current agent and protocol are described in
+> [the guest agent](core/guest-agent.md).
+
 Status: executable guest core. The Rust Apple satellite implements host hello/ready/renew and [lease-scoped discrete commands](linux-command-operations.md), exercised through the TypeScript consumer API with a fake guest over verified TLS. This is fixture coverage; native boot and acceptance remain outstanding. The direct-boot Linux lease backend uses Apple Virtualization. No Python production agent is introduced.
 
 Transport: one AF_VSOCK stream on port 1024, accepted only from HOST_CID (2). One session per launch, no reconnect authority. Every frame is a four-byte unsigned big-endian JSON byte length (1..1048576), then UTF-8 JSON. Unknown fields, invalid types, noncanonical UUIDs and versions other than 1 fail closed. See `canaveral-guest-protocol` for exact field names. All numeric values are integers within JavaScript's safe range.
@@ -23,7 +28,7 @@ The initial workspace is tmpfs with an explicit byte capacity in launch.json; it
 The following interface is implemented for experimental workspace-v2 boots.
 Full native acceptance remains false; see the implementation boundary below.
 Control protocol 1 above remains unchanged. Workspace-capable images
-use bundle/launch version 2 as defined in [boot bundles](linux-boot-bundle.md#st-535-workspace-launch-contract-unimplemented).
+use bundle/launch version 2 as defined in boot bundles of that release.
 There is no downgrade to tmpfs or NAT if v2 negotiation fails.
 
 PID1 binds both AF_VSOCK listeners, 1024 (control) and 1025 (data), before any

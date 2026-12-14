@@ -1,4 +1,4 @@
-use canaveral_guest_protocol::Result;
+use canaveral_agent_protocol::boot::Result;
 use std::{
     ffi::CString,
     fs::{File, Metadata},

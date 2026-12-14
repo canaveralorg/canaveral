@@ -316,7 +316,7 @@ impl Running {
                 process::fchdir(&dir)?;
                 if terminal {
                     process::setsid()?;
-                    if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) < 0 {
+                    if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0) < 0 {
                         return Err(io::Error::last_os_error());
                     }
                 }

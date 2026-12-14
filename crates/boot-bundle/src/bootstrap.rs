@@ -1,5 +1,5 @@
 //! Minimal PID1 path. Pure parsing/planning is portable; mounts are Linux-only.
-use canaveral_guest_protocol::Result;
+use canaveral_agent_protocol::boot::{boot_attempt, launch_serial, Result};
 pub fn base_args(s: &str) -> Result<()> {
     let tokens: Vec<_> = s.split_whitespace().collect();
     if s.is_empty()
@@ -27,18 +27,7 @@ pub fn base_args(s: &str) -> Result<()> {
 }
 pub fn launch(s: &str) -> Result<uuid::Uuid> {
     base_args(s.trim_end_matches('\n'))?;
-    let values: Vec<_> = s
-        .split_whitespace()
-        .filter_map(|s| s.strip_prefix("canaveral.launch="))
-        .collect();
-    if values.len() != 1 {
-        return Err("exactly one launch nonce required".into());
-    }
-    let id = uuid::Uuid::parse_str(values[0])?;
-    if id.is_nil() || id.to_string() != values[0] {
-        return Err("canonical nonnil launch nonce required".into());
-    }
-    Ok(id)
+    boot_attempt(s)
 }
 #[derive(Debug)]
 pub struct Candidate {
@@ -49,7 +38,7 @@ pub struct Candidate {
     pub filesystem_uuid: uuid::Uuid,
 }
 pub fn select(id: uuid::Uuid, root: u64, devices: &[Candidate]) -> Result<&Candidate> {
-    let serial = &id.simple().to_string()[..20];
+    let serial = launch_serial(id);
     let matching: Vec<_> = devices
         .iter()
         .filter(|d| d.filesystem_uuid == id && d.serial == serial)
@@ -75,6 +64,7 @@ pub fn run() -> Result<()> {
 #[cfg(target_os = "linux")]
 mod native {
     use super::*;
+    use canaveral_agent_protocol::boot::AGENT_PATH;
     use std::{
         ffi::CString,
         fs::{self, OpenOptions},
@@ -195,7 +185,7 @@ mod native {
             }
             let matches = devices
                 .iter()
-                .filter(|d| d.filesystem_uuid == id && d.serial == id.simple().to_string()[..20])
+                .filter(|d| d.filesystem_uuid == id && d.serial == launch_serial(id))
                 .count();
             if matches > 0 {
                 let c = select(id, root.rdev(), &devices)?;
@@ -219,7 +209,7 @@ mod native {
         if m.uid() != 0 || m.mode() & 0o777 != 0o700 || m.dev() != device {
             return Err("unsafe launch filesystem root".into());
         }
-        // Leave future proc/sys/dev unmounted: guest-agent owns their creation.
+        // Leave future proc/sys/dev unmounted: the agent mounts its own.
         // Unmount only our temporary mounts before moving the entire root tree;
         // MS_MOVE preserves the nested /etc/canaveral filesystem root mount.
         for path in ["/dev", "/sys", "/proc"] {
@@ -231,7 +221,8 @@ mod native {
         let dot = CString::new(".")?;
         syscall(unsafe { libc::chroot(dot.as_ptr()) })?;
         std::env::set_current_dir("/")?;
-        let agent = CString::new("/sbin/canaveral-guest-agent")?;
+        // Without arguments, the agent as PID 1 boots the guest.
+        let agent = CString::new(AGENT_PATH)?;
         let args = [agent.as_ptr(), std::ptr::null()];
         let env = [std::ptr::null()];
         unsafe {

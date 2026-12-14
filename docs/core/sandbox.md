@@ -81,7 +81,7 @@ the adapter and the engine. [Pinned Jailer documentation](https://github.com/fir
 
 The optional TAP has no addresses and lives in a private network
 namespace with no host link or routes. The TAP disappears when its
-namespace loses its last process. The guest agent listens on AF_VSOCK
+namespace loses its last process. The [guest agent](guest-agent.md) listens on AF_VSOCK
 port 1024. Under the instance lock that lifecycle operations use, the
 driver checks the handle's ownership, refuses an instance with a durable
 destroy intent, opens the expected Unix socket beneath the verified

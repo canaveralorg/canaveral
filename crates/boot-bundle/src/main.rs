@@ -7,7 +7,7 @@ fn main() {
     }
 }
 #[cfg(unix)]
-fn run() -> canaveral_guest_protocol::Result<()> {
+fn run() -> canaveral_agent_protocol::boot::Result<()> {
     let a: Vec<_> = std::env::args().skip(1).collect();
     if a.len() != 7
         || a[1] != "--recipe"
@@ -38,6 +38,6 @@ fn usage() -> &'static str {
     "usage: canaveral-boot-bundle assemble --recipe FILE --inputs DIR --output NEW_DIR\n       canaveral-boot-bundle verify-inputs --recipe FILE --inputs DIR --evidence FILE"
 }
 #[cfg(not(unix))]
-fn run() -> canaveral_guest_protocol::Result<()> {
+fn run() -> canaveral_agent_protocol::boot::Result<()> {
     Err("boot bundle authoring requires a Unix host".into())
 }

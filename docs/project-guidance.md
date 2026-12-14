@@ -86,7 +86,8 @@ interpreter dependency to the controller, host or SDK; see
 - [windows guest files](windows-guest-files.md)
 - [windows guest terminals](windows-guest-terminals.md)
 
-- [Linux agent boot bundle](linux-boot-bundle.md) and [guest wire protocol](guest-wire.md) (Rust guest core, deterministic local bundle/initrd assembly, read-only digest preflight and bootstrap source; satellite readiness and consumer commands fixture-covered; kernel/rootfs construction and native acceptance remain outstanding)
+- [Guest agent](core/guest-agent.md) and [Linux boot bundle](linux-boot-bundle.md) (one Rust agent, its Linux boot and the bundle assembler; booting a guest with the current agent remains outstanding)
+- [Release 0.9 guest wire protocol](guest-wire.md) (removed agent, kept while other 0.9 documents refer to it)
 
 - [Native direct Linux boot](../VirtualMachines/Documentation/DirectBoot.md) (direct-kernel helper and relay fixtures; satellite integration and initrd assembly fixture-covered; production kernel/rootfs builds, artifact installation and native acceptance remain open)
 
