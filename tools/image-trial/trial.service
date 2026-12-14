@@ -1,0 +1,6 @@
+[Unit]
+Description=Disposable image trial
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /root/trial/guest.sh

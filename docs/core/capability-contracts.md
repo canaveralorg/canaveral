@@ -23,7 +23,6 @@ then the Rust types, and run:
 
 ```sh
 cargo test -p canaveral-capability --locked
-cd sdk/typescript && npm run generate && npm run check:generated
 ```
 
 Adapters enforce some API bounds after decoding, such as a nonzero port. The

@@ -9,10 +9,10 @@ area.
 
 Run `npm run setup` in a source checkout to install dependencies and Git
 hooks. Use `npm run hooks` to install just the hooks. The commit message hook
-checks the PR message rules. Pre-commit formats staged Rust and dashboard
-sources with rustfmt and the dashboard's locked Prettier. Missing formatters
-block applicable commits. Formatting updates the index and preserves local
-edits, so review both `git diff --cached` and `git diff` after formatting.
+checks the PR message rules. Pre-commit formats staged Rust sources with
+rustfmt, and a missing rustfmt blocks those commits. Formatting updates the
+index and preserves local edits, so review both `git diff --cached` and
+`git diff` after formatting.
 
 The hook checks whitespace, conflict markers, file size, Python sources,
 config syntax, workflow lint and component boundaries. Install actionlint
@@ -29,7 +29,6 @@ pull request what you ran and what you did not.
 | --- | --- |
 | A Rust crate | `cargo clippy -p <crate> --all-targets --locked -- -D warnings` and `cargo test -p <crate> --locked` |
 | `coordination/` | `npm --prefix coordination run typecheck`, then the [focused tests](docs/getting-started.md#run-focused-coordination-tests) for that area |
-| `dashboard/` | `npm --prefix dashboard run typecheck`, `npm --prefix dashboard test`, then `npm --prefix dashboard run build` |
 | `script/` | `npm run test:tools` |
 | `script/core/` or `.github/workflows/` | `npm --prefix script/core ci`, `node --test script/core/*.test.mjs`, `node script/core/check-coverage.mjs` and `actionlint` |
 | Documentation only | Nothing beyond the hooks |

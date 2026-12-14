@@ -270,8 +270,7 @@ identity, a checksummed raw base, an ARM64 kernel and initramfs with a
 serial readiness marker. A delegated cgroup v2 subtree adds a check on
 the placement of QEMU and its watchdog. The installer uses a fresh
 systemd guest and the commands in `crates/canaveral-install/TRIAL.md`
-on the installer ref. An embedded dashboard build allows the installed
-binary to serve the production bundle through the same guest API listener.
+on the installer ref.
 
 ## Rehearse Apple virtualisation
 
@@ -444,7 +443,7 @@ the exact workload and timing requirements.
 
 | Proof | Lab | Branches or components | Topology and remaining gap |
 | --- | --- | --- | --- |
-| 0. Single-node install | Partly | `feat/core-installer`, dashboard bundle from `feat/typescript-sdk-dashboard` | A fresh Linux guest runs both roles under systemd. The guest CLI creates an organisation, project and key and checks them after a cold boot. The macOS half needs a separate Mac or a provisioned macOS guest for rehearsal. |
+| 0. Single-node install | Partly | `feat/core-installer` | A fresh Linux guest runs both roles under systemd. The guest CLI creates an organisation, project and key and checks them after a cold boot. The macOS half needs a separate Mac or a provisioned macOS guest for rehearsal. |
 | 1.1 Three voters, host power loss | Partly | `feat/control-replication`, `feat/scheduler`, `feat/lease-heartbeats`, `feat/vm-supervised-ownership` | Guest A holds three separate voter processes and a replacement host, guest B the original KVM VM. Stop B abruptly. Voters share a physical failure domain, and the isolated branches need the integrated placement and replacement path. |
 | 1.2 Live partition, then paused and killed daemon | Partly | `feat/mesh-macos`, `feat/lease-heartbeats`, `feat/vm-supervised-ownership` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon stopped by SIGSTOP and SIGKILL. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. |
 | 1.3 Sleep past deadline and wake | Partly | `feat/host-supervisor`, `feat/vm-supervised-ownership`, `feat/mesh-macos` | Guest A holds control, B the VM. Exercise overdue resume with B's workload frozen and authority withdrawn. Real sleep, pre-sleep pause hooks, elapsed-time semantics and mesh re-admission need native suspend and integrated wiring. |

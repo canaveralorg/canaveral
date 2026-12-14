@@ -35,6 +35,7 @@ later fixes in the history up to commit `740d1e6d`.
 | [Swift package](../VirtualMachines/README.md) | Its helpers: [direct Linux boot](../VirtualMachines/Documentation/DirectBoot.md), [macOS guest helpers](../VirtualMachines/Documentation/MacGuestHelper.md) and [macOS desktop image](../VirtualMachines/Documentation/MacGuestImage.md) |
 | [Guest agent](core/guest-agent.md) and [Linux boot bundle](linux-boot-bundle.md) | How the agent starts, boots a Linux guest and is reached, and the bundle it boots from |
 | [Canaveral OS](canaveral-os.md) | The node image |
+| [Desktop image](../tools/desktop-image/README.md), [browser image](../tools/browser-image/README.md) and [Linux guest builder](../tools/linux-guest-builder/README.md) | Building the Linux guest images |
 
 ## Working on the repository
 

@@ -1,4 +1,6 @@
 #!/bin/sh
+# Runs inside the build container. Installs the browsers, the Playwright release
+# that drives them and the Canaveral agent. No service starts a browser.
 set -eu
 export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
 # Use the same signed Debian archive snapshot on every build.
@@ -9,10 +11,14 @@ if [ -e "$policy" ] || [ -L "$policy" ]; then mv "$policy" "$policy.browser-buil
 printf '#!/bin/sh\nexit 101\n' > "$policy"
 chmod 0755 "$policy"
 apt-get update
-apt-get install -y nginx xz-utils curl unzip
-tar xJf /opt/worker/node.tar.xz --strip-components=1 -C /usr/local
-rm /opt/worker/node.tar.xz
-cd /opt/worker
+apt-get install -y xz-utils curl unzip
+# The agent must load against this image's libraries. Without arguments it
+# refuses to start and exits with 1; a loader failure exits with 127.
+status=0; /usr/sbin/canaveral-agent </dev/null >/dev/null 2>&1 || status=$?
+[ "$status" -eq 1 ] || { echo "canaveral-agent does not run in this image: exit $status" >&2; exit 1; }
+tar xJf /opt/playwright/node.tar.xz --strip-components=1 -C /usr/local
+rm /opt/playwright/node.tar.xz
+cd /opt/playwright
 npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 export PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
 node_modules/.bin/playwright-core install-deps chromium firefox webkit
@@ -25,14 +31,6 @@ while read -r digest directory url; do
   rm /tmp/browser.zip
 done < browsers.lock
 node --input-type=module -e "import {chromium,firefox,webkit} from 'playwright-core'; import {accessSync,constants} from 'node:fs'; for(const b of [chromium,firefox,webkit]) accessSync(b.executablePath(),constants.X_OK)"
-useradd --system --create-home --home-dir /var/lib/browser --shell /usr/sbin/nologin browser
-useradd --system --user-group --no-create-home --shell /usr/sbin/nologin browser-runtime
-install -d -m 0700 /etc/canaveral-browser
-rm -f /etc/nginx/sites-enabled/default
-mv /opt/worker/browser-gateway /etc/nginx/conf.d/browser.conf
-mkdir -p /etc/systemd/system/nginx.service.d
-printf '[Unit]\nConditionPathExists=/etc/canaveral-browser/fullchain.pem\nConditionPathExists=/etc/canaveral-browser/key.pem\n' >/etc/systemd/system/nginx.service.d/browser.conf
-systemctl enable browser.service nginx.service
 apt-get clean
 rm "$policy"
 if [ -e "$policy.browser-build" ] || [ -L "$policy.browser-build" ]; then mv "$policy.browser-build" "$policy"; fi

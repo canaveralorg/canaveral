@@ -1237,7 +1237,7 @@ The constructor checks the parent, socket type, owner, mode and connected
 peer UID. The supervisor retains the same per-lease provider across
 channel rediscovery and supplies the replacement execution's path after
 Lifecycle restart. Remove the old path only after the old execution has
-ended. The SDK and dashboard must adopt the authenticated subprotocol,
+ended. API clients must adopt the authenticated subprotocol,
 frame credit and manifest check, and input mappings above.
 
 ## SSH fallback
@@ -1410,8 +1410,8 @@ must coordinate with the reader if they require a point-in-time copy. Staged
 remote names left by a severed connection belong to supervisor cleanup of that
 workspace.
 
-The SDK and dashboard use the existing capability advertisements, WebSocket
-requests and cursor handling. They must handle an SSH host-key refusal and
+API clients use the existing capability advertisements, WebSocket requests
+and cursor handling. They must handle an SSH host-key refusal and
 rediscover capabilities after channel loss. The fixtures cover POSIX
 behavior. Windows OpenSSH path and process behavior is outside this adapter's
 verified scope.

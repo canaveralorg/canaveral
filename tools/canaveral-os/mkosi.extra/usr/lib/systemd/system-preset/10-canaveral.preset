@@ -5,5 +5,3 @@ enable systemd-networkd-wait-online.service
 # mode, but a first boot applies them fully and would re-enable these.
 disable systemd-sysupdate.timer
 disable systemd-sysupdate-reboot.timer
-disable libvirtd-tcp.socket
-disable libvirtd-tls.socket

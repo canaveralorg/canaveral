@@ -3,9 +3,10 @@
 This recipe builds arm64 direct-boot inputs for Apple Virtualization. It does not
 qualify an image for production or run a lease. All pins are experimental operator
 choices. Keep `productionBuildReady`, production signature approval, and native
-acceptance false. Review the [bundle contract](../../docs/linux-boot-bundle.md),
-[wire contract](../../docs/guest-wire.md), and [satellite admission
-rules](../../crates/apple-satellite/README.md) before use.
+acceptance false. Review the [bundle contract](../../docs/linux-boot-bundle.md)
+before use. The root filesystem contains the agent from
+`crates/canaveral-agent` at `/sbin/canaveral-agent`, built from the selected
+source revision.
 
 ## Prerequisites and ancestry
 
@@ -17,8 +18,8 @@ no host sudo, security changes, services or signing identities are needed.
 
 Before downloading anything large, inspect every component of the build and
 installation paths with `stat`/`lstat`. Reject symlinks, foreign ownership, and
-writable ancestors unless root-owned and sticky. Both Rust `private::walk` and
-Swift `PinnedBootFile.verify` accept root/current-uid directories without group
+writable ancestors unless root-owned and sticky. The Swift
+`PinnedBootFile.verify` accepts root/current-uid directories without group
 or other write bits. A root-owned `/Users` at 0755 is accepted without sticky.
 The final directory should be current-uid 0700. `/tmp` is a symlink on macOS;
 use `/private/tmp` explicitly if choosing that location. `install.mjs` repeats
@@ -26,7 +27,7 @@ ancestry checks but assumes a trusted operator keeps entries stable throughout.
 
 Use a canonical path without spaces, outside the checkout. Examples below use
 `$HOME/.canaveral-native`; every build/output directory must be new. Do not reuse
-satellite runtime state or an existing VM. Limit concurrent work to this VM's
+an existing VM. Limit concurrent work to this VM's
 4 CPUs / 8 GiB / 40 GiB. Check free RAM and disk first.
 
 ## Build
@@ -135,9 +136,9 @@ satellite runtime state or an existing VM. Limit concurrent work to this VM's
    The initial host build linked only `libSystem`; no Homebrew runtime library is
    needed. Copy `mkfs/mkfs.erofs` into a private `bin` directory with exclusive
    creation, set mode **0500**, flush, `chflags uchg`, and pin its actual hash.
-   Boot data is 0400; the builder requires owner execute, so 0400 fails satellite
-   admission. Do not weaken that check. Test the exact satellite invocation with
-   an empty environment, a 0700 source directory and a 0400 `launch.json`:
+   Boot data is 0400; `mkfs.erofs` requires owner execute. It builds the
+   launch medium for each boot. Test that invocation with an empty environment, a
+   0700 source directory and a 0400 `launch.json`:
    `--quiet --all-root -b4096 -T 0 -U BOOT_ATTEMPT DESTINATION SOURCE`.
 8. Install with `node tools/linux-guest-builder/install.mjs "$WORK/bundle" "$DEST"`.
    Capture stdout to an external report. It exclusively creates private files,
@@ -169,7 +170,7 @@ ST-534 native integration requires `CONFIG_PROC_CHILDREN=y` for PID1 orphan
 supervision; tool probes and readiness alone did not exercise that interface.
 The recipe verifies the resolved built-in. `CONFIG_DEBUG_INFO_NONE=y` is the
 resolved Kconfig choice for builds without debug information. Native findings
-and still-open production gates are in the [evidence record](../../coordination/native-acceptance/README.md).
+came from the release 0.9 agent and do not carry over to this one.
 
 ST-534 review authenticated the exact existing Rust archives and erofs-utils
 source; all hashes matched the experimental pins, so installed artifacts were
@@ -260,8 +261,8 @@ loopback TCP, vsock and ext4 are built in, and virtio-net is explicitly disabled
 The build checks Linux 6.12.117's unconditional openat2 implementation and generic
 arm64 syscall-table entry; there is no openat2 Kconfig switch to enable.
 `productionBuildReady` stays false. Native acceptance must still build and verify
-the actual closure/probe, boot the v2 PID1 implementation, confirm no NIC and both
-vsock listeners, format/mount the separately reserved disk once, observe its
+the actual closure/probe, boot the PID1 implementation, confirm no NIC and the
+vsock listener, format/mount the separately reserved disk once, observe its
 serial/size, and test filesystem/VZ flush and independent data/control behavior.
 
 The native v2 build disables `CONFIG_NETDEVICES` explicitly. Kconfig omits
