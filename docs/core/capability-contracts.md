@@ -3,7 +3,7 @@
 The capability contract is part of the API. [`api/openapi.yaml`](../../api/openapi.yaml)
 holds the only definition of each operation, owned by Access. This document
 says where to find it and how it differs from the release 0.9
-[capability contracts](../capability-contracts.md), which it replaces for the
+[capability contracts](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/capability-contracts.md), which it replaces for the
 new core. [Target capabilities](capabilities.md) describes how targets behave.
 
 | Part | Definition in `api/openapi.yaml` |

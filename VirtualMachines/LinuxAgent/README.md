@@ -122,5 +122,5 @@ These fixtures cover worker recovery, cancellation, file confinement, delivery,
 delegate concurrency, approval gates, stale frames and changed native targets.
 They do not establish EFI provisioning, Linux vsock transport, native X11 or
 AT-SPI behavior, process cleanup across escaped sessions, or VM ownership/release.
-The JavaScript namespace gate is `fixtures/guest-agent/namespace.mjs`; it remains
-a separately authorized Linux experiment and has not been run by these checks.
+The namespace experiment that drove `crates/guest-agent/examples/namespace-supervision.rs`
+left with release 0.9 and is at tag `v0.9.0` in `fixtures/guest-agent/namespace.mjs`.

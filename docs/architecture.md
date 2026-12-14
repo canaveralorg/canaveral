@@ -3,8 +3,7 @@
 Status: accepted direction, 5 December 2026. This document defines what
 Canaveral is and how it should work. It is the target design, not a description
 of release 0.9. For the design of new work it wins over every other document
-in this repository. The existing contract documents remain the authority on
-how the 0.9 code behaves and on how to maintain it.
+in this repository. Release 0.9 and its contract documents are at tag `v0.9.0`.
 
 It was written from an interview with the project owner after a survey of the
 repository. Four kinds of statement appear and are kept apart:
@@ -999,20 +998,21 @@ up to commit `740d1e6d`.
 | Disposition | What | Why |
 | --- | --- | --- |
 | **Port** | Swift virtualisation package (`VirtualMachines/`) | Booted Linux guests on real hardware; becomes the Apple VM driver's helper |
-| **Port** | Apple ownership helper (`crates/apple-native`, source in `coordination/src/providers/apple-native.rs`) | Used in the real-hardware Apple trials; becomes part of the Apple VM driver |
-| **Port** | Mobile lease supervisor (`crates/mobile-native`) and the Android and iOS logic in `coordination/src/providers/` | Leased real emulators and simulators; becomes the mobile drivers |
+| **Port** | Apple ownership helper (`crates/apple-native`) | Used in the real-hardware Apple trials; becomes part of the Apple VM driver |
+| **Port** | Mobile lease supervisor (`crates/mobile-native`) and, from the reference copy, the Android and iOS logic in `coordination/src/providers/` | Leased real emulators and simulators; becomes the mobile drivers |
 | **Port** | Rust guest agent and wire protocol (`crates/guest-agent`, `crates/guest-protocol`) | Ran in real Linux guests; becomes the base of the single agent |
 | **Port** | Image builders (`tools/`, `crates/boot-bundle`) and Canaveral OS (`tools/canaveral-os`) | Still needed; Canaveral OS becomes first-class |
-| **Port** | Capability contracts (`coordination/src/protocol/capabilities`) | The same idea, restated as part of the API |
-| **Port** | Dashboard (`dashboard/`) | Kept as the TypeScript client, reworked onto the new API. Its Node gateway (`coordination/src/dashboard.ts`) is retired. |
-| **Reference, then delete** | TypeScript controller, host, CLI and tests (`coordination/`) | Replaced by the Rust core; read for behaviour and edge cases |
+| **Port** | Capability contracts (`coordination/src/protocol/capabilities` in the reference copy) | The same idea, restated as part of the API |
+| **Port** | Dashboard (`dashboard/`) | Kept as the TypeScript client, reworked onto the new API. Its Node gateway (`coordination/src/dashboard.ts`) was deleted on 2026-12-14. |
+| **Deleted 2026-12-14** | TypeScript controller, host, CLI and tests (`coordination/`), with its `Dockerfile`, `compose.yaml` and scripts | Replaced by the Rust core; read for behaviour and edge cases |
 | **Deleted 2026-12-14** | Rust runner path (`crates/apple-satellite`, `runner-client`, `execution-core`) | Its job merges into the host role |
 | **Deleted 2026-12-14** | Model executor (`crates/model-execution`, except the `socket_owner` sources that `crates/mobile-native` compiles), libvirt guardian (`crates/libvirt-native`) | Useful logic for engine supervision and the KVM driver |
-| **Reference, then delete** | Host installer (`crates/host-installer`), signed update code | Useful logic for install and updates |
-| **Reference, then delete** | Windows guest worker (`coordination/src/guest/windows`) | No recorded run on real hardware; informs the agent's Windows build |
-| **Remove** | Node guest worker and `seven-agent` service; both model job APIs (`/v1/jobs` and `/v1/model-jobs`); Hyper-V provider; runner enrollment; the two-ledger mapping; legacy migration fixtures | Duplicates, leftovers or out of scope |
+| **Deleted 2026-12-14** | Host installer (`crates/host-installer`), signed update code | Useful logic for install and updates |
+| **Deleted 2026-12-14** | Windows guest worker (`coordination/src/guest/windows`) | No recorded run on real hardware; informs the agent's Windows build |
+| **Remove** | Node guest worker (`crates/guest-agent/worker.ts`) and `seven-agent` service (`VirtualMachines/LinuxAgent`) | Duplicates, leftovers or out of scope |
+| **Deleted 2026-12-14** | Both model job APIs (`/v1/jobs` and `/v1/model-jobs`); Hyper-V provider; runner enrollment; the two-ledger mapping; legacy migration fixtures (`fixtures/`) | Duplicates, leftovers or out of scope |
 | **Deleted 2026-12-14** | Kubernetes node deployment and the other manifests in `deploy/`; the built dashboard copy in `canaveral/web`, with the 0.9 schemas and Android transfer helper beside it; `examples/` | Duplicates, leftovers or out of scope |
-| **Reference, not ported now** | Qualification records and tooling (`qualification/`, `script/qualification.mjs`); warm pools; recording, live view and tunnels; events, usage and alerts | Set aside by the owner in favour of working VMs, containers, simulators and browsers (D33). See the note below the table. |
+| **Deleted 2026-12-14, not ported now** | Qualification records and tooling (`qualification/`, `script/qualification.mjs`); warm pools; recording, live view and tunnels; events, usage and alerts | Set aside by the owner in favour of working VMs, containers, simulators and browsers (D33). See the note below the table. |
 | **Subsumed** | Cold storage, device baselines, private previews, dashboard builds | Become volume moves and backups, snapshots, routes and pipelines |
 
 D33 sets aside the four 0.9 features as built. It does not remove what the
@@ -1022,9 +1022,10 @@ snapshots as a storage operation, and real-hardware trials as the bar for
 "supported" all stand. Whether warm pools, recordings, usage figures and
 alerts return is asked again once every workload kind runs on real hardware.
 
-The remaining contract documents directly under `docs/` describe 0.9. They
-stay as reference for the code they describe and are replaced area by area as
-the new core lands. They do not constrain the new design.
+The 0.9 contract documents directly under `docs/` were deleted on 2026-12-14
+and are in the reference copy. What they said about the kept macOS guest helpers
+moved to `VirtualMachines/Documentation/`. The documents for the kept boot bundle,
+guest wire protocol and Canaveral OS stay. None of them constrains the new design.
 
 ## Build order
 
