@@ -21,6 +21,10 @@ and documents are at tag
 [`v0.9.0`](https://github.com/seventwo-studio/canaveral/tree/v0.9.0). There is no
 compatibility between 0.x and the new core.
 
+The web client and the TypeScript SDK were removed on 2026-12-15; a Rust and GPUI
+dashboard on the Rust SDK replaces them
+([D72 and D73](docs/architecture.md#decision-log)).
+
 ## Where to read
 
 | Read | For |
@@ -33,7 +37,7 @@ compatibility between 0.x and the new core.
 | --- | --- |
 | `crates/` | The daemon `canaverald`, the `canaveral` command line client, the drivers and the guest agent |
 | `VirtualMachines/` | The Swift package for Apple's Virtualization framework |
-| `api/`, `sdk/`, `dashboard/` | The API description and its TypeScript clients |
+| `api/` | The API description |
 | `models/` | The lease protocol model |
 | `tools/` | Image builders and Canaveral OS |
 | `script/` | [Repository checks, fixtures and the lab](script/README.md) |

@@ -11,15 +11,16 @@ so only the first caller can deliver its setup credential. The host reports
 its CPU, memory and platform, and reports disk capacity on the state volume,
 OS name and version, virtualisation capability and timestamped health when
 available. The [OpenAPI description](../../api/openapi.yaml)
-defines the wire format used by the dashboard, CLI, generated SDK and reference
-docs.
+defines the wire format.
 
-Deploy the dashboard separately. A same-origin gateway can serve its files
-and forward `/api/v1` to the daemon, including WebSocket upgrades. The API
-accepts one exact configured browser origin, issues a host-only,
-`HttpOnly; SameSite=Strict; Path=/api/v1` cookie with `Secure` on TLS, and
-has no CORS support. Use TLS between the gateway and the daemon. The public
-origin scheme must match the daemon listener scheme.
+The web client and the TypeScript SDK were removed on 2026-12-15; a Rust and
+GPUI dashboard on the Rust SDK replaces them
+([D72 and D73](../architecture.md#decision-log)).
+
+For browser sessions, the API accepts one exact configured origin, issues a
+host-only, `HttpOnly; SameSite=Strict; Path=/api/v1` cookie with `Secure` on
+TLS, and has no CORS support. The public origin scheme must match the daemon
+listener scheme.
 
 ## HTTP and watch
 
@@ -324,8 +325,8 @@ guards the replicated wire format.
 
 ## Remaining phase 0 work
 
-The SQLite and one-voter Raft backend, HTTP daemon, SDK, dashboard, CLI and
-installer are separate implementation slices. This contract does not establish
+The SQLite and one-voter Raft backend, HTTP daemon, CLI and installer are
+separate implementation slices. This contract does not establish
 a native installation or a working network service. Project secrets and their
 encryption key, OpenID Connect, broader invitations, durable watch replay,
 break-glass, clustering and compaction, MCP, automatic updates and Windows

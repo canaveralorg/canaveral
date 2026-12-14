@@ -74,7 +74,6 @@ test('daemon boundary rejects static asset serving and embedding', () => {
     ['src/generated.rs', 'static DATA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/packed"));'],
     ['src/generated_text.rs', 'static DATA: &str = include_str!(concat!(env!("OUT_DIR"), "/packed"));'],
     ['src/archive.rs', 'static DATA: &str = include_str!("assets.zip");'],
-    ['build.rs', 'let dir = env::var("CANAVERAL_DASHBOARD_DIST");'],
   ];
   assert.deepEqual(daemonAssetViolations(pkg, sources), [
     'canaverald declares a dashboard feature',
@@ -88,7 +87,6 @@ test('daemon boundary rejects static asset serving and embedding', () => {
     'src/generated.rs embeds or serves static assets',
     'src/generated_text.rs embeds or serves static assets',
     'src/archive.rs embeds or serves static assets',
-    'build.rs embeds or serves static assets',
   ]);
 });
 

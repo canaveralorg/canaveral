@@ -1,0 +1,39 @@
+/** What a release contains. Packaging and verification both read this list. */
+import { parseVersion } from './version.mjs';
+
+export const BINARIES = ['canaverald', 'canaveral'];
+/** Cargo package of each binary, for its dependency closure. */
+export const PACKAGES = { canaverald: 'canaverald', canaveral: 'canaveral-cli' };
+export const TARGETS = {
+  'linux-x86_64': { os: 'linux', arch: 'x86_64', triple: 'x86_64-unknown-linux-gnu' },
+  'linux-arm64': { os: 'linux', arch: 'arm64', triple: 'aarch64-unknown-linux-gnu' },
+  'macos-arm64': { os: 'macos', arch: 'arm64', triple: 'aarch64-apple-darwin' },
+};
+export const RECORD = 'release.json';
+export const SUMS = 'SHA256SUMS';
+
+/**
+ * Files copied into the release as they are and covered by SHA256SUMS, as
+ * asset name to path in the repository. The install script is added here.
+ */
+export const EXTRA_ASSETS = {};
+/**
+ * Files that may exist next to SHA256SUMS without being listed in it, because
+ * they are made from it. The Sigstore bundle is added here.
+ */
+export const DETACHED_ASSETS = [];
+
+export function archiveRoot(version, target) {
+  parseVersion(version);
+  if (!Object.hasOwn(TARGETS, target)) throw new Error(`Unknown release target ${target}.`);
+  return `canaveral-${version}-${target}`;
+}
+export const archiveName = (version, target) => archiveRoot(version, target) + '.tar.gz';
+export const sbomName = (version, target) => archiveName(version, target) + '.cdx.json';
+
+/** Every file SHA256SUMS must list, in the order it lists them. */
+export function coveredAssets(version, extras = EXTRA_ASSETS) {
+  const names = [RECORD, ...Object.keys(extras)];
+  for (const target of Object.keys(TARGETS)) names.push(archiveName(version, target), sbomName(version, target));
+  return names.sort();
+}

@@ -8,11 +8,11 @@ area.
 ## Checks
 
 Run `node script/tasks.mjs install` once in a clone to install the checker
-dependencies and the Git hooks, or `npm run hooks` for just the hooks. The commit message hook
-checks the PR message rules. Pre-commit formats staged Rust and dashboard
-sources with rustfmt and the dashboard's locked Prettier. Missing formatters
-block applicable commits. Formatting updates the index and preserves local
-edits, so review both `git diff --cached` and `git diff` after formatting.
+dependencies and the Git hooks, or `npm run hooks` for just the hooks. The
+commit message hook checks the PR message rules. Pre-commit formats staged Rust
+sources with rustfmt, and a missing rustfmt blocks those commits. Formatting
+updates the index and preserves local edits, so review both
+`git diff --cached` and `git diff` after formatting.
 
 The hook checks whitespace, conflict markers, file size, Python sources,
 config syntax and workflow lint. Install actionlint
@@ -28,8 +28,6 @@ first run in the merge queue, so run them yourself.
 | You changed | Run |
 | --- | --- |
 | A Rust crate | `cargo clippy -p <crate> --all-targets --locked -- -D warnings` and `cargo test -p <crate> --locked` |
-| `sdk/typescript/` | `npm --prefix sdk/typescript run typecheck` and `npm --prefix sdk/typescript test` |
-| `dashboard/foundation/` | `npm --prefix dashboard/foundation test`, then `npm --prefix dashboard/foundation run build` |
 | `VirtualMachines/` | `swift test --package-path VirtualMachines` |
 | `script/` | `npm run test:tools` |
 | `script/core/` or `.github/workflows/` | `npm --prefix script/core ci`, `node --test script/core/*.test.mjs`, `node script/core/check-coverage.mjs` and `actionlint -shellcheck=shellcheck` |

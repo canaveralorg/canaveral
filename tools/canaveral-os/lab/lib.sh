@@ -1,3 +1,4 @@
+# shellcheck shell=sh
 # Shared helpers for the Canaveral OS lab. Source from the other lab scripts.
 # Helpers take the node name as their first argument and keep their own
 # variables prefixed so they never overwrite the caller's.

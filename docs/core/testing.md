@@ -26,6 +26,12 @@ and none releases or deploys.
 A missing, renamed, skipped or failed job fails the gate. See
 [required CI](#required-ci-and-draft-feedback) for the rules of each stage.
 
+The web client and the TypeScript SDK were removed on 2026-12-15; a Rust and
+GPUI dashboard on the Rust SDK replaces them
+([D72 and D73](../architecture.md#decision-log)). The Vitest and Playwright
+evidence rules below describe code in `script/core/` that no longer has a suite
+to check.
+
 ## Evidence by layer
 
 | Layer | What it proves | Where it runs |
@@ -35,9 +41,6 @@ A missing, renamed, skipped or failed job fails the gate. See
 | Tenant and authorization matrix | Drive the OpenAPI actor scopes through domain policy and the running router. Exercise the operator, organisation and project owners, members, viewers, keys, unrelated tenants, anonymous callers and expired or revoked credentials. Compare missing and hidden responses byte for byte. | Core foundation |
 | Deterministic simulation | Run the same prepared commands against memory and SQLite with the same logical clock. Assert receipts, changes, retention, role transitions and restart invariants. Extend this layer for mesh and cluster partitions, delayed and reordered messages, and loss of a leader. | Core foundation and future package jobs |
 | Multi-process integration | Start the real `canaverald` executable on loopback with an ephemeral port and isolated state. Drive it with the real CLI and prove that acknowledged writes survive kill and restart. Wait for structured readiness and verify the restarted state independently. | Core foundation |
-| SDK contract generation | Check the generated OpenAPI bindings for drift and build the API reference. | Core foundation web, Linux |
-| SDK and dashboard unit tests | Check SDK request and response schemas, dashboard states and interaction failures. | Core foundation web, Linux, macOS and Windows |
-| SDK and browser end to end | Exercise SDK HTTP methods against the real daemon and the built dashboard on desktop and mobile in both themes. Verify watch recovery, text contrast and separately hosted same-origin assets. | Core foundation browser, Linux and macOS |
 | Installer | Use a fake root and service manager to verify install, repair, upgrade and rollback, permissions, bootstrap credential delivery and removal. Run the daemon separately to check the contract at the service boundary. | Core installer on Linux and macOS. Windows runs CLI feature gating and unsupported-platform checks. |
 | Model checking | Run bounded TLA+ configurations for node and lease protocols. Check invariants for fencing and forced recovery, and keep counterexamples as replayable regressions. | Core lease protocol model, Linux. Four jobs run the proof, projection, mutation and witness suites. |
 | Privileged Linux | Create a disposable network namespace and verify loopback inside it. Add mesh dataplane tests in isolated namespaces and KVM smoke tests on runners where the device is usable. | Core Linux capability job |
@@ -98,8 +101,6 @@ Each crate's job runs Clippy with warnings denied and the crate's tests. The
 On Linux and macOS, `core/foundation-store` tests the domain and store and
 checks licenses and advisories. `core/foundation` tests the default daemon
 and standalone CLI. It builds the test agent and CLI before the HTTP tests run.
-Browser acceptance uses a separate loopback server for the dashboard.
-It forwards API requests and watch connections to the daemon.
 The Linux capability job is bounded to 5 minutes. The
 `validate` job has 15 minutes, including compilation of test binaries to
 list their names. The jobs run in parallel.
@@ -224,21 +225,6 @@ node --test script/core/check-coverage.test.mjs script/core/workflow-startup.tes
 node script/core/check-coverage.mjs
 ```
 
-To check a web job's inventory, create the evidence directory and nonce, run
-that job's install, build and test commands in the same shell, then run the
-check, for example:
-
-```sh
-eval "$(node script/core/web-evidence.mjs)"
-npm --prefix sdk/typescript test
-npm --prefix sdk/typescript run build
-npm --prefix dashboard/foundation test
-node script/core/check-coverage.mjs --job core/foundation-web
-```
-
-For the browser job, run `CI=true npm --prefix dashboard/foundation run test:browser`
-in that shell so the safe reporter records the results.
-
 ## Time, seeds and flakes
 
 Use logical or injected clocks for expiry, backoff and retries. For
@@ -296,7 +282,6 @@ existing issue. Measurements and intentionally longer soaks are listed under
 | SQLite failed apply recovery | Bounded polling waits for OpenRaft to report the core stopped. | Await an OpenRaft metrics change or shutdown completion once the test observes that signal. |
 | SQLite crash window sampling | Seed-derived delay follows the child's `GO` marker. Fixed crash points already park on explicit events. | Keep seeded sampling for scheduler interleavings. Convert any reproducible failure to a parked boundary test. |
 | Listener accept backoff | The unit test verifies a monotonic minimum delay inside a two-second outer timeout. | Drive the retry timer with paused Tokio time and assert the retry sequence. |
-| Browser dialog dismissal | Radix restores focus after the portal and focus guards disappear. | Wait for the opening control to regain focus before checking the page's Tab order. |
 
 ### Package-specific inventories
 
@@ -315,9 +300,8 @@ there from another. The per-job check is the only source of credit for these
 suites. The central check verifies the job and its commands but credits
 nothing, and reports these capabilities separately, so a skipped or cancelled
 job earns no coverage. `foundation-web.coverage.mjs` also derives an
-`sdk-method` capability for every OpenAPI operation. Until the SDK wraps an
-operation, record it under `uncovered` with `package: sdk/typescript` and a
-reason.
+`sdk-method` capability for every OpenAPI operation; nothing can cover those
+since the TypeScript SDK was removed.
 Custom Rust harnesses list their executed cases with `--list --format terse`
 and a `: test` suffix on each name.
 On macOS, the Apple helper job inventories the built XCTest package with
@@ -379,8 +363,6 @@ still reports only `ci-draft`.
 
 | Smoke target | What runs on a GitHub-hosted Linux runner |
 | --- | --- |
-| Library | SDK tarball installed offline in a clean consumer, public import and call |
-| Foundation | Production build, size budget and HTTP checks for the page and its entry scripts |
 | Rust | Built Canaveral client binary with version and exit status assertions |
 
 Title, body and ordinary label edits on a ready PR carry the outcome of
