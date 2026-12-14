@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
 
@@ -77,6 +80,50 @@ test('caller jobs reject step keys, missing inputs and wrong literal types', () 
   assert.deepEqual(check(), ['validate.yaml job core passes the wrong type for jobs']);
 });
 
+test('main validation calls the full workflow unless enforce mode has a positive verification', t => {
+  const load = file => parse(readFileSync(new URL(file, directory), 'utf8'));
+  const main = load('main.yaml');
+  const validate = load('validate.yaml');
+  assert.deepEqual(main.on, { push: { branches: ['main'] } });
+  assert.equal(Object.hasOwn(validate.on, 'push'), false);
+  for (const event of ['workflow_call', 'workflow_dispatch', 'pull_request', 'merge_group']) {
+    assert.ok(Object.hasOwn(validate.on, event), event);
+  }
+  assert.deepEqual(Object.keys(main.jobs), ['verify', 'full']);
+  const { verify, full } = main.jobs;
+  assert.equal(full.needs, 'verify');
+  assert.equal(full.uses, './.github/workflows/validate.yaml');
+  assert.equal(full.if, "${{ always() && (needs.verify.result != 'success' || needs.verify.outputs.mode != 'enforce' || needs.verify.outputs.verified != 'true') }}");
+  const step = verify.steps.find(step => step.id === 'queue');
+  assert.ok(['enforce', 'shadow'].includes(step.env.MAIN_VALIDATION_MODE));
+  assert.equal(step.run, 'node script/core/ci-gate.mjs --verify-main');
+  const dir = mkdtempSync(join(tmpdir(), 'canaveral-main-outputs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, 'output');
+  execFileSync(process.execPath, step.run.split(' ').slice(1), {
+    cwd: new URL('../../', import.meta.url), env: { GITHUB_OUTPUT: output, MAIN_VALIDATION_MODE: step.env.MAIN_VALIDATION_MODE },
+  });
+  const outputs = readFileSync(output, 'utf8').trimEnd().split('\n').map(line => line.split('=')[0]);
+  assert.deepEqual(outputs.sort(), Object.keys(verify.outputs).sort());
+  for (const name of outputs) {
+    const source = `steps.${step.id}.outputs.${name}`;
+    const expression = name === 'reason' ? source + " || 'The verification job did not report a decision.'" : source;
+    assert.equal(verify.outputs[name], '${{ ' + expression + ' }}');
+  }
+
+  // Evaluate the tested expression with each verifier result and mode. It is
+  // restricted to the literal shape above before being evaluated.
+  const shouldRun = new Function('needs', 'always', 'return ' + full.if.slice(3, -2));
+  for (const mode of ['enforce', 'shadow', '']) {
+    for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
+      for (const verified of ['true', 'false', '']) {
+        assert.equal(shouldRun({ verify: { result, outputs: { mode, verified } } }, () => true),
+          mode !== 'enforce' || result !== 'success' || verified !== 'true', JSON.stringify({ mode, result, verified }));
+      }
+    }
+  }
+});
+
 // A called workflow may request only permissions its caller grants; GitHub
 // otherwise rejects the whole run at startup, before any job reports.
 // https://docs.github.com/en/actions/sharing-automations/reusing-workflows#access-and-permissions
@@ -145,10 +192,10 @@ test('every caller grants each permission its called workflows request', () => {
   const files = readdirSync(directory).filter(file => /\.ya?ml$/.test(file));
   const workflows = Object.fromEntries(files.map(file => [file, parse(readFileSync(new URL(file, directory), 'utf8'))]));
   assert.deepEqual(permissionErrors(workflows), []);
-  // Nightly and release validation call the full validation workflow.
+  // Nightly, main fallback and release runs call the full validation workflow.
   const callers = Object.entries(workflows).flatMap(([file, workflow]) => Object.entries(workflow.jobs ?? {})
     .filter(([, job]) => job.uses === './.github/workflows/validate.yaml').map(([id]) => `${file}/${id}`));
-  assert.deepEqual(callers.sort(), ['core-soak.yaml/validation', 'release.yaml/validation']);
+  assert.deepEqual(callers.sort(), ['core-soak.yaml/validation', 'main.yaml/full', 'release.yaml/validation']);
 });
 
 test('the permission check rejects a callee that exceeds any caller, at any depth', () => {

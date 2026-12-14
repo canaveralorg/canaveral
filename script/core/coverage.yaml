@@ -4072,6 +4072,12 @@ coverage:
           - ci-scoping::a full run requires requested remote TLS and the fixed core jobs
           - ci-scoping::the full gate requires every core job in the area map, including main's newer jobs
           - coverage-checker::no workflow runs on pull_request_target or workflow_run
+          - coverage-checker::main validation calls the full workflow unless enforce mode has a positive verification
+          - ci-scoping::main validation verifies the exact SHA and reads every latest-job page
+          - ci-scoping::main validation accepts carried successes when the queue gate ran again
+          - ci-scoping::main validation retries a bounded number of API requests and hides error details
+          - ci-scoping::main validation stops the current request and retries at the overall deadline
+          - ci-scoping::main validation CLI writes the decision and effective mode to Actions
           - "ci-scoping::the plan must keep the always-run jobs: shard missing from plan and results"
           - "ci-scoping::the plan must keep the always-run jobs: core flag missing from plan and results"
           - "ci-scoping::the plan must keep the always-run jobs: validate unselected and skipped"

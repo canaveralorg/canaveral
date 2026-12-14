@@ -282,8 +282,11 @@ required GitHub Actions check and GitHub's merge queue.
 | --- | --- | --- |
 | Draft push | Workflow and config lint, formatting, boundaries, CI tests, source coverage, affected type checks and fast unit tests | `ci-draft` |
 | Mark ready or update a ready PR | Repeat fast checks, then smoke-test affected builds in parallel | `ci-required` for queue admission |
-| Merge group | Full job set and compiled coverage inventory on GitHub's candidate, including an isolated container deployment | `ci-required` for this batch |
-| Push to main, release validation, scheduled or manual full run | Full validation with optional operator inputs where requested | `ci-required` |
+| Merge group | Full job set and compiled coverage inventory on the batch SHA, including an isolated container deployment | `ci-required` for this batch |
+| Push to main with a verified queue result in enforce mode | Verify the landed SHA and link to the queue run | Verification summary |
+| Push to main without reusable queue evidence, or in shadow mode | Report the verdict and run full validation | Full validation result |
+| Scheduled or forced | Full validation through the nightly soak, a manual dispatch, or `ci:full` on a PR | The gate for the triggering event |
+| Release | Full validation of the tagged revision, then release qualification | Release eligibility |
 
 ### Ready pull requests
 
@@ -360,8 +363,8 @@ on its own.
 Inside the repository, these rules limit the exposure without making the gate
 trusted:
 
-- Merge queue groups and pushes to `main` always run every required job,
-  whatever the change. CI policy changes select the broadest PR matrix.
+- Merge queue groups always run every required job, whatever the change.
+  CI policy changes select the broadest PR matrix.
   A candidate can still rewrite these rules for its own run.
 - Such a change should receive review from a code owner who reads the
   workflow and gate diff, not only the check result. `.github/CODEOWNERS`
@@ -371,6 +374,47 @@ Protecting the gate needs a repository or organization ruleset that requires
 a workflow from the default branch (a protected source), so that a pull
 request cannot replace the workflow or the gate it runs. That is an owner
 action in repository settings. It is not configured here.
+
+### Main after the queue
+
+[Verify main validation](../../.github/workflows/main.yaml) checks the
+landed SHA against the same repository's `validate.yaml` workflow ID and
+path. It requires a `merge_group` run on `gh-readonly-queue/main/…` for
+that exact SHA, with a successful latest attempt, exactly one successful
+`ci-required` job, one successful `validate` job and no unsuccessful
+jobs in the latest job set. The aggregate gate accounts for the required
+matrix and reusable-workflow jobs by ID. The verifier relies on that
+accounting because the Actions API shows display names for those jobs.
+On a partial re-run, the verifier accepts carried successful jobs.
+The successful `ci-required` job must itself have started in the latest
+attempt to account for those results.
+An exact SHA match establishes that the queue tested the whole tree and
+executed the workflow policy of the landed commit, including when a push
+contains several commits. A verified push links to that result.
+
+A push without a queue result for its exact SHA runs full validation.
+This can happen on a direct push or when a squash or rebase lands a
+different SHA. Conflicting, pending, superseded, unsuccessful or
+unreadable evidence also triggers the full suite. The verifier
+reads the latest jobs in pages of 30 and allows ten seconds per API
+request and a minute overall, including retries. The verification job
+summary records the fallback reason.
+
+To force a full run, dispatch **Validate Canaveral** on `main`. Set
+`MAIN_VALIDATION_MODE` to `shadow` in `main.yaml` to run the full suite
+on every push and report what `enforce` mode would have done. To restore
+the original push trigger, revert this change.
+
+Only jobs on `refs/heads/main` save validation caches that queue and
+PR runs can share across refs. These are the nightly `core-soak.yaml`
+validation, manual dispatches of `validate.yaml` on `main`, and full
+push runs during fallback or in shadow mode.
+Runtime qualification writes its npm cache independently. GitHub evicts
+entries after seven days without access or to stay within the 10 GB
+repository limit. A candidate may run cold until a main-scoped run
+repopulates a changed or evicted key.
+Dispatch **Validate Canaveral** on `main` to warm caches after changing
+their layout.
 
 ### Repository settings this depends on
 

@@ -73,6 +73,9 @@ and [reading `check:boundaries` failures](docs/component-boundaries.md#reading-c
   or rerunning it; a flaky test is a bug to report, not a retry. Do not use
   `[skip ci]`: `ci-required` would never report and the pull request could
   not merge.
+- A push to `main` verifies the full queue result for the landed SHA.
+  See [main after the queue](docs/core/testing.md#main-after-the-queue)
+  for fallback rules and how to force a full run.
 - **Description.** Follow the template: what changed, wire changes (routes,
   fields, headers, error codes) and package export changes or "None"
   ([compatibility and versioning](docs/component-boundaries.md#compatibility-and-versioning)),
