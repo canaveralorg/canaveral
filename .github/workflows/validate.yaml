@@ -219,6 +219,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     outputs:
       core-coverage: ${{ steps.core-coverage.outputs.checked }}
       inventory: ${{ steps.core-coverage.outputs.inventory }}
