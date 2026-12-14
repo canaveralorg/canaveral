@@ -12,8 +12,6 @@ secrets/
 host.json
 node_modules/
 target/
-/native/
-/coordination/dist/
 dashboard/test-results/
 dashboard/playwright-report/
 *.pyo
