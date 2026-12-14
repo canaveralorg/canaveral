@@ -376,11 +376,10 @@ can seed the new exact `Cargo.lock` key. Cargo always validates and rebuilds
 artifacts as needed. Build or cache layout changes also require updating the
 feature group or cache version when they make prior outputs incompatible.
 
-Writer jobs save misses on `refs/heads/main` after their tests pass. The
-nightly core soak calls full validation, and an operator can dispatch
-`validate.yaml` on main. Pushes to main currently run full validation. Once
-duplicate validation is skipped, only pushes without a verified queue result
-run the full workflow. A candidate can run cold until one of these main runs
+Writer jobs save misses on `refs/heads/main` after their tests pass. Full
+validation runs on main can come from the nightly core soak, a manual dispatch
+of `validate.yaml` on main, or a push to main that runs the full workflow.
+A candidate can run cold until one of these main runs
 repopulates a changed or evicted key. The sub-15-minute timing target was
 measured with cold caches in manual full runs. Candidates and pull requests
 only restore. Cache state never changes which checks run.
