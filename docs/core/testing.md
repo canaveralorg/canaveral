@@ -170,11 +170,12 @@ Then follow the case that applies:
   its directory, such as `apps/<name>/`, and no `cargo` selector: the planner
   reads only the root workspace graph. Add the areas of the root crates it
   uses to its job. For the Console, that is one entry: add the area of
-  `sdk/rust/` to `core/console` when it depends on the SDK. Its job runs Cargo from that directory, where it may omit
-  `-p`, and must run its own format check, because `validate` formats only
-  the root workspace. `cargo deny` in `foundation-store` does not read its
-  lockfile either. A cache for it needs its own key and its own refresh job in
-  `main.yaml`. The `console` job is the example.
+  `sdk/rust/` to `core/console` when it depends on the SDK. Its job runs Cargo
+  from that directory, where it may omit `-p`, and must run its own format
+  check, because `validate` formats only the root workspace. `cargo deny` in
+  `foundation-store` does not read its lockfile either. A cache for it needs
+  its own key and its own refresh job in `main.yaml`. The `console` job is the
+  example.
 - **A crate that is removed.** Delete its rows. Until a `cargo` selector without a
   package is gone, the planner selects every job, and the coverage checker
   fails on a job row without a job.
