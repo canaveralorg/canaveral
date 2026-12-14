@@ -5,7 +5,7 @@ export const rustRuns = [{
 }];
 
 export function mcpTools(read) {
-  return [...read('crates/canaveral-cli/src/mcp/tools.rs')
+  return [...read('apps/cli/src/mcp/tools.rs')
     .matchAll(/^\s*(?:target_tool|tool)\(\s*"([a-z_]+)"/gm)]
     .map(match => match[1]);
 }

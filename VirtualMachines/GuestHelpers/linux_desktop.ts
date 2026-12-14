@@ -600,7 +600,11 @@ const NATIVE_MAX_BYTES = 6 * 1048576;
 export const runNativeAccessibility: NativeRunner = async (mode, input) => {
     if (process.platform !== 'linux')
         throw new Error('Native AT-SPI requires an isolated Linux guest');
-    const executable = process.env.CANAVERAL_ATSPI_HELPER ?? '/sbin/canaveral-guest-agent';
+    // No current build provides this helper: the reader left with the 0.9 agent
+    // and is at tag v0.9.0. Without one, report accessibility as unavailable.
+    const executable = process.env.CANAVERAL_ATSPI_HELPER;
+    if (executable === undefined)
+        return { code: 42, stdout: Buffer.alloc(0) };
     if (!isAbsolute(executable))
         throw new Error('Configure an absolute native guest helper path');
     const env: NodeJS.ProcessEnv = { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: homedir() };

@@ -491,7 +491,8 @@ node does not acknowledge within 10 seconds, the agent guarantees:
    only a writer that implements the sealed `Transport` trait, which the
    crate implements for its own transports alone (the stdio
    `NonBlocking` descriptor, the write half of a Tokio Unix stream socket
-   for broker channels, and Tokio's in-memory duplex stream). A writer
+   for broker channels, and Tokio's in-memory duplex stream). A vsock
+   channel uses `NonBlocking` too. A writer
    whose writes run on a background thread, such as Tokio's own standard
    output, does not compile.
 
@@ -611,8 +612,10 @@ and generation. The agent serializes channels and keeps transfer offsets,
 terminal replay and bounded mutation receipts across connections. A new
 broker process has a fresh generation and refuses a prior incarnation.
 Stdio mode, on Unix only, serves a single diagnostic connection. It sends its initial
-incarnation on stdout before framed messages. In either mode, the node
-discards the observed generation after process exit.
+incarnation on stdout before framed messages. In a Linux virtual machine the
+agent instead listens on AF_VSOCK for the host and sends its generation first
+on every connection; see [the guest agent](guest-agent.md#the-vsock-channel).
+In every mode, the node discards the observed generation after process exit.
 
 A later connection in the same generation can resume a transfer or terminal
 by ID. The node capability API must enforce per-client ownership before

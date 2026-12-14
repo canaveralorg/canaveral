@@ -58,6 +58,17 @@ descriptors from the supervisor. Retain the sending endpoint until the broker
 acknowledges adoption with byte `1`. Continue to route all requests over the
 private channel.
 
+In a Linux virtual machine the node reaches the agent over AF_VSOCK.
+
+```text
+canaveral-agent ROOT UID GID TARGET vsock:PORT
+```
+
+The agent admits the host only and sends the same 8-byte generation first on
+every connection. As PID 1 without arguments it boots the guest from a boot
+bundle and then starts itself in this mode. See
+[the guest agent](../../docs/core/guest-agent.md).
+
 A later connection in the same generation can resume a transfer or terminal
 by ID. The node capability API must check per-client ownership before
 forwarding resource IDs or replay requests.

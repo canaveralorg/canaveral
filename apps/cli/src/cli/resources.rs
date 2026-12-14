@@ -1,0 +1,328 @@
+use super::{token, Api, Failure};
+use crate::local;
+use canaveral_domain::KeyAction;
+use canaveral_sdk::{CredentialKind, ListOptions};
+use clap::{Args, Subcommand, ValueEnum};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+#[derive(Args, Default)]
+pub(super) struct Page {
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..=200))]
+    limit: Option<u16>,
+    #[arg(long)]
+    cursor: Option<String>,
+}
+
+impl From<Page> for ListOptions {
+    fn from(Page { limit, cursor }: Page) -> Self {
+        Self { cursor, limit }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum State {
+    Active,
+    Disabled,
+}
+
+#[derive(Subcommand)]
+pub(super) enum Org {
+    Create {
+        name: String,
+        #[arg(long)]
+        id: Option<Uuid>,
+        #[arg(long)]
+        first_owner: Option<Uuid>,
+        #[arg(long)]
+        self_owner: bool,
+    },
+    List(Page),
+    Show {
+        id: Uuid,
+    },
+    Update {
+        id: Uuid,
+        #[arg(long)]
+        version: u64,
+        #[arg(value_enum)]
+        state: State,
+    },
+    ReplaceSetup {
+        id: Uuid,
+        /// Target a pending member as an organisation owner.
+        member: Option<Uuid>,
+    },
+}
+
+impl Org {
+    pub async fn run(self, api: &Api) -> Result<Value, Failure> {
+        let client = &api.client;
+        match self {
+            Self::Create {
+                name,
+                id,
+                first_owner,
+                self_owner,
+            } => {
+                let id = id.unwrap_or_else(Uuid::new_v4);
+                let owner = first_owner.unwrap_or_else(Uuid::new_v4);
+                if self_owner {
+                    let body = json!({"name": name, "firstOwnerId": owner, "setup": null});
+                    let organisation = api.send(client.create_organisation(id, body)).await?;
+                    return Ok(json!({"organisation": organisation, "firstOwnerId": owner}));
+                }
+                let setup = token(CredentialKind::Setup)?;
+                let body = json!({
+                    "name": name, "firstOwnerId": owner, "setup": {
+                        "id": Uuid::new_v4(), "token": setup.expose(),
+                    },
+                });
+                let result = api.send(client.create_organisation(id, body)).await?;
+                Ok(json!({
+                    "organisation": result, "firstOwnerId": owner,
+                    "setupCredential": setup.expose(),
+                }))
+            }
+            Self::List(page) => api.send(client.list_organisations(page.into())).await,
+            Self::Show { id } => api.send(client.get_organisation(id)).await,
+            Self::Update { id, version, state } => {
+                let state = match state {
+                    State::Active => "active",
+                    State::Disabled => "disabled",
+                };
+                let body = json!({"state": state});
+                api.send(client.edit_organisation(id, version, body)).await
+            }
+            Self::ReplaceSetup { id, member } => {
+                let setup_id = Uuid::new_v4();
+                let setup = token(CredentialKind::Setup)?;
+                let call = if let Some(member) = member {
+                    let body = json!({"memberId": member, "token": setup.expose()});
+                    client.issue_setup_credential(id, setup_id, body)
+                } else {
+                    let body = json!({"id": setup_id, "token": setup.expose()});
+                    client.issue_first_owner_setup(id, body)
+                };
+                api.send(call).await?;
+                Ok(json!({"id": setup_id, "setupCredential": setup.expose()}))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum Role {
+    Owner,
+    Member,
+    Viewer,
+}
+impl Role {
+    fn text(self, in_project: bool) -> Result<&'static str, Failure> {
+        Ok(match self {
+            Self::Owner => "owner",
+            Self::Member => "member",
+            Self::Viewer if in_project => "viewer",
+            Self::Viewer => return Err(local("viewer is a project role")),
+        })
+    }
+}
+
+#[derive(Subcommand)]
+pub(super) enum Member {
+    Create {
+        #[arg(long)]
+        id: Option<Uuid>,
+        #[arg(long)]
+        organisation_member: Option<Uuid>,
+        #[arg(value_enum)]
+        role: Role,
+    },
+    List(Page),
+    Show {
+        id: Uuid,
+    },
+    Update {
+        id: Uuid,
+        #[arg(long)]
+        version: u64,
+        #[arg(value_enum)]
+        role: Role,
+    },
+    Delete {
+        id: Uuid,
+        #[arg(long)]
+        version: u64,
+    },
+    Audit(Page),
+}
+
+impl Member {
+    pub async fn run(
+        self,
+        api: &Api,
+        organisation: Uuid,
+        project: Option<Uuid>,
+    ) -> Result<Value, Failure> {
+        let client = &api.client;
+        let call = match (self, project) {
+            (
+                Self::Create {
+                    id,
+                    organisation_member,
+                    role,
+                },
+                project,
+            ) => {
+                let role = role.text(project.is_some())?;
+                let id = id.unwrap_or_else(Uuid::new_v4);
+                let Some(project) = project else {
+                    if organisation_member.is_some() {
+                        return Err(local("--organisation-member is for project members"));
+                    }
+                    let setup = token(CredentialKind::Setup)?;
+                    let body = json!({"role": role, "setup": {
+                        "id": Uuid::new_v4(), "token": setup.expose(),
+                    }});
+                    let call = client.create_organisation_member(organisation, id, body);
+                    let member = api.send(call).await?;
+                    return Ok(json!({"member": member, "setupCredential": setup.expose()}));
+                };
+                let member = organisation_member
+                    .ok_or(local("project members require --organisation-member"))?;
+                let body = json!({"organisationMemberId": member, "role": role});
+                client.create_project_member(organisation, project, id, body)
+            }
+            (Self::List(page), Some(project)) => {
+                client.list_project_members(organisation, project, page.into())
+            }
+            (Self::List(page), None) => client.list_organisation_members(organisation, page.into()),
+            (Self::Show { id }, Some(project)) => {
+                client.get_project_member(organisation, project, id)
+            }
+            (Self::Show { id }, None) => client.get_organisation_member(organisation, id),
+            (Self::Update { id, version, role }, project) => {
+                let body = json!({"role": role.text(project.is_some())?});
+                match project {
+                    Some(project) => {
+                        client.edit_project_member(organisation, project, id, version, body)
+                    }
+                    None => client.edit_organisation_member(organisation, id, version, body),
+                }
+            }
+            (Self::Delete { id, version }, Some(project)) => {
+                client.delete_project_member(organisation, project, id, version)
+            }
+            (Self::Delete { id, version }, None) => {
+                client.delete_organisation_member(organisation, id, version)
+            }
+            (Self::Audit(page), _) => client.list_setup_audit(organisation, page.into()),
+        };
+        api.send(call).await
+    }
+}
+
+#[derive(Subcommand)]
+pub(super) enum Project {
+    Create {
+        name: String,
+        #[arg(long)]
+        id: Option<Uuid>,
+        #[arg(long)]
+        first_owner: Option<Uuid>,
+    },
+    List(Page),
+    Show {
+        id: Uuid,
+    },
+    Update {
+        id: Uuid,
+        #[arg(long)]
+        version: u64,
+        name: String,
+    },
+    Delete {
+        id: Uuid,
+        #[arg(long)]
+        version: u64,
+    },
+}
+
+impl Project {
+    pub async fn run(self, api: &Api, org: Uuid) -> Result<Value, Failure> {
+        let client = &api.client;
+        let call = match self {
+            Self::Create {
+                name,
+                id,
+                first_owner,
+            } => {
+                let id = id.unwrap_or_else(Uuid::new_v4);
+                let owner = first_owner.unwrap_or_else(Uuid::new_v4);
+                let body = json!({"name": name, "firstOwnerId": owner});
+                client.create_project(org, id, body)
+            }
+            Self::List(page) => client.list_projects(org, page.into()),
+            Self::Show { id } => client.get_project(org, id),
+            Self::Update { id, version, name } => {
+                client.edit_project(org, id, version, json!({"name": name}))
+            }
+            Self::Delete { id, version } => client.delete_project(org, id, version),
+        };
+        api.send(call).await
+    }
+}
+
+#[derive(Subcommand)]
+pub(super) enum Key {
+    Create {
+        name: String,
+        #[arg(long)]
+        id: Option<Uuid>,
+        #[arg(long)]
+        project_read: bool,
+        #[arg(long)]
+        permanent_write: bool,
+    },
+    List(Page),
+    Show {
+        id: Uuid,
+    },
+    Delete {
+        id: Uuid,
+        #[arg(long)]
+        version: u64,
+    },
+}
+
+impl Key {
+    pub async fn run(self, api: &Api, org: Uuid, project: Uuid) -> Result<Value, Failure> {
+        let client = &api.client;
+        let call = match self {
+            Self::Create {
+                name,
+                id,
+                project_read,
+                permanent_write,
+            } => {
+                let id = id.unwrap_or_else(Uuid::new_v4);
+                let token = token(CredentialKind::ProjectKey)?;
+                let actions = [
+                    project_read.then_some(KeyAction::ProjectRead),
+                    permanent_write.then_some(KeyAction::PermanentWrite),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>();
+                let body = json!({"name": name, "actions": actions, "token": token.expose()});
+                let call = client.create_project_key(org, project, id, body);
+                let key = api.send(call).await?;
+                return Ok(json!({"key": key, "token": token.expose()}));
+            }
+            Self::List(page) => client.list_project_keys(org, project, page.into()),
+            Self::Show { id } => client.get_project_key(org, project, id),
+            Self::Delete { id, version } => client.delete_project_key(org, project, id, version),
+        };
+        api.send(call).await
+    }
+}

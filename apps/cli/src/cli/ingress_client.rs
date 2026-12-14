@@ -1,0 +1,530 @@
+use super::{permanent, Api, Failure};
+use canaveral_domain::{
+    HostnameLimits, IngressBind, IngressLimits, IngressPortRange, SharedWebListeners,
+};
+use canaveral_sdk::{Call, CanaveralClient};
+use clap::{Args, Subcommand};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    path::PathBuf,
+};
+use uuid::Uuid;
+
+#[derive(Clone, Args)]
+pub(super) struct Scope {
+    #[arg(long)]
+    organisation: Uuid,
+    #[arg(long)]
+    project: Uuid,
+}
+
+#[derive(Subcommand)]
+pub(super) enum Command {
+    Operator {
+        #[command(subcommand)]
+        command: Operator,
+    },
+    Project {
+        #[command(flatten)]
+        scope: Scope,
+        #[command(subcommand)]
+        command: Project,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum Operator {
+    HostnameLimits,
+    SetHostnameLimits {
+        settings: PathBuf,
+    },
+    SharedWebListeners {
+        node: Uuid,
+    },
+    SetSharedWebListeners {
+        node: Uuid,
+        #[arg(long = "address")]
+        addresses: Vec<IpAddr>,
+        #[arg(long = "port", value_parser = clap::value_parser!(u16))]
+        ports: Vec<u16>,
+    },
+    Limits,
+    SetLimits {
+        settings: PathBuf,
+    },
+    Addresses {
+        node: Uuid,
+    },
+    SetAddresses {
+        node: Uuid,
+        #[arg(long = "address")]
+        addresses: Vec<IpAddr>,
+    },
+    Delegation {
+        #[command(flatten)]
+        scope: Scope,
+    },
+    SetDelegation {
+        #[command(flatten)]
+        scope: Scope,
+        #[arg(long = "range", value_parser = port_range, value_name = "FIRST-LAST")]
+        ranges: Vec<IngressPortRange>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum Project {
+    #[command(subcommand)]
+    Hostname(Hostname),
+    Permission {
+        member: Uuid,
+    },
+    Grant {
+        member: Uuid,
+    },
+    Revoke {
+        member: Uuid,
+    },
+    Show {
+        route: Uuid,
+    },
+    Publish {
+        route: Uuid,
+        /// Generation of the route resource.
+        #[arg(long)]
+        generation: u64,
+        #[arg(long = "bind", required = true, value_parser = bind, value_name = "NODE@ADDRESS")]
+        binds: Vec<(Uuid, IpAddr)>,
+    },
+    Withdraw {
+        route: Uuid,
+        /// Generation of the publication claim.
+        #[arg(long)]
+        generation: u64,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum Hostname {
+    Claim {
+        route: Uuid,
+        #[arg(long)]
+        generation: u64,
+        #[arg(long = "node", required = true)]
+        nodes: Vec<Uuid>,
+    },
+    Txt {
+        route: Uuid,
+    },
+    Verify {
+        route: Uuid,
+        #[arg(long)]
+        generation: u64,
+    },
+    /// Show hostname and managed certificate status.
+    Status {
+        route: Uuid,
+    },
+    Withdraw {
+        route: Uuid,
+        #[arg(long)]
+        generation: u64,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum Service {
+    Show { id: Uuid },
+}
+
+impl Service {
+    pub(super) async fn run(self, api: &Api, scope: Scope) -> Result<Value, Failure> {
+        match self {
+            Self::Show { id } => {
+                permanent::Command::Show { id }
+                    .run(
+                        api,
+                        scope.organisation,
+                        scope.project,
+                        permanent::Kind::Service,
+                    )
+                    .await
+            }
+        }
+    }
+}
+
+fn port_range(value: &str) -> Result<IngressPortRange, String> {
+    let invalid = || "expected an inclusive port range FIRST-LAST within 1-65535".to_owned();
+    let (first, last) = value.split_once('-').ok_or_else(invalid)?;
+    let first = first.parse().map_err(|_| invalid())?;
+    let last = last.parse().map_err(|_| invalid())?;
+    if first == 0 || last < first {
+        return Err(invalid());
+    }
+    Ok(IngressPortRange { first, last })
+}
+
+fn bind(value: &str) -> Result<(Uuid, IpAddr), String> {
+    let invalid = || "expected a bind in NODE@ADDRESS format".to_owned();
+    let (node, address) = value.split_once('@').ok_or_else(invalid)?;
+    Ok((
+        node.parse().map_err(|_| invalid())?,
+        address.parse().map_err(|_| invalid())?,
+    ))
+}
+
+impl Command {
+    pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
+        let txt = matches!(
+            &self,
+            Self::Project {
+                command: Project::Hostname(Hostname::Txt { .. }),
+                ..
+            }
+        );
+        let value = api.send(self.call(&api.client)?).await?;
+        if txt {
+            Ok(json!({ "name": value["txtName"], "type": "TXT", "value": value["txtValue"] }))
+        } else {
+            Ok(value)
+        }
+    }
+
+    fn call(self, client: &CanaveralClient) -> Result<Call, Failure> {
+        match self {
+            Self::Operator { command } => command.call(client),
+            Self::Project { scope, command } => Ok(command.call(client, &scope)),
+        }
+    }
+}
+
+impl Operator {
+    fn call(self, client: &CanaveralClient) -> Result<Call, Failure> {
+        Ok(match self {
+            Self::HostnameLimits => client.get_hostname_limits(),
+            Self::SetHostnameLimits { settings } => {
+                let body = permanent::read_spec(&settings)?;
+                serde_json::from_value::<HostnameLimits>(body.clone())
+                    .map_err(|_| super::local("invalid hostname limits document"))?;
+                client.set_hostname_limits(body)
+            }
+            Self::SharedWebListeners { node } => client.get_shared_web_listeners(node),
+            Self::SetSharedWebListeners {
+                node,
+                addresses,
+                ports,
+            } => {
+                let body = json!(SharedWebListeners { addresses, ports });
+                client.set_shared_web_listeners(node, body)
+            }
+            Self::Limits => client.get_ingress_limits(),
+            Self::SetLimits { settings } => {
+                let body = permanent::read_spec(&settings)?;
+                serde_json::from_value::<IngressLimits>(body.clone())
+                    .map_err(|_| super::local("invalid ingress limits document"))?;
+                client.set_ingress_limits(body)
+            }
+            Self::Addresses { node } => client.get_ingress_addresses(node),
+            Self::SetAddresses { node, addresses } => {
+                client.set_ingress_addresses(node, json!({ "addresses": addresses }))
+            }
+            Self::Delegation { scope } => {
+                client.get_ingress_delegation(scope.organisation, scope.project)
+            }
+            Self::SetDelegation { scope, ranges } => client.set_ingress_delegation(
+                scope.organisation,
+                scope.project,
+                json!({ "ranges": ranges }),
+            ),
+        })
+    }
+}
+
+impl Project {
+    fn call(self, client: &CanaveralClient, scope: &Scope) -> Call {
+        let (org, project) = (scope.organisation, scope.project);
+        let permit = |member, allowed: bool| {
+            client.set_ingress_permission(org, project, member, json!({ "allowed": allowed }))
+        };
+        match self {
+            Self::Hostname(command) => command.call(client, scope),
+            Self::Permission { member } => client.get_ingress_permission(org, project, member),
+            Self::Grant { member } => permit(member, true),
+            Self::Revoke { member } => permit(member, false),
+            Self::Show { route } => client.get_ingress_publication(org, project, route),
+            Self::Publish {
+                route,
+                generation,
+                binds,
+            } => {
+                let mut by_node = BTreeMap::<_, BTreeSet<_>>::new();
+                for (node, address) in binds {
+                    by_node.entry(node).or_default().insert(address);
+                }
+                let binds: Vec<_> = by_node
+                    .into_iter()
+                    .map(|(node_id, addresses)| IngressBind {
+                        node_id,
+                        addresses: addresses.into_iter().collect(),
+                    })
+                    .collect();
+                let body = json!({ "routeGeneration": generation, "binds": binds });
+                client.publish_ingress(org, project, route, body)
+            }
+            Self::Withdraw { route, generation } => {
+                client.withdraw_ingress(org, project, route, generation)
+            }
+        }
+    }
+}
+
+impl Hostname {
+    fn call(self, client: &CanaveralClient, scope: &Scope) -> Call {
+        let (org, project) = (scope.organisation, scope.project);
+        match self {
+            Self::Claim {
+                route,
+                generation,
+                nodes,
+            } => {
+                let body = json!({ "routeGeneration": generation, "nodes": nodes });
+                client.claim_hostname(org, project, route, body)
+            }
+            Self::Txt { route } | Self::Status { route } => {
+                client.get_hostname(org, project, route)
+            }
+            Self::Verify { route, generation } => {
+                client.verify_hostname(org, project, route, generation)
+            }
+            Self::Withdraw { route, generation } => {
+                client.withdraw_hostname(org, project, route, generation)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    struct Request {
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+        version: Option<u64>,
+    }
+
+    fn parse(arguments: &[&str]) -> Request {
+        let options = super::super::Args::try_parse_from(
+            std::iter::once("canaveral").chain(arguments.iter().copied()),
+        )
+        .unwrap();
+        let super::super::Operation::Ingress { command } = options.command else {
+            panic!("expected an ingress client command");
+        };
+        let url = "http://127.0.0.1:1".parse().unwrap();
+        let client = super::super::connect(url, None, |_| {}).unwrap();
+        let call = command.call(&client).unwrap();
+        Request {
+            method: call.route().method,
+            path: call.path().to_owned(),
+            body: call.json_body().cloned(),
+            version: call.expected_version(),
+        }
+    }
+
+    #[test]
+    fn hostname_client_uses_only_public_http_resources() {
+        let org = "00000000-0000-0000-0000-000000000001";
+        let project = "00000000-0000-0000-0000-000000000002";
+        let route = "00000000-0000-0000-0000-000000000003";
+        let node = "00000000-0000-0000-0000-000000000004";
+        let base = format!("/organisations/{org}/projects/{project}/routes/{route}/hostname");
+        let project_command = |mut args: Vec<&str>| {
+            let mut prefix = vec![
+                "ingress",
+                "project",
+                "--organisation",
+                org,
+                "--project",
+                project,
+                "hostname",
+            ];
+            prefix.append(&mut args);
+            parse(&prefix)
+        };
+        let claim = project_command(vec!["claim", route, "--generation", "7", "--node", node]);
+        assert_eq!((claim.method, claim.path), ("PUT", base.clone()));
+        assert_eq!(
+            claim.body,
+            Some(json!({"routeGeneration":7,"nodes":[node]}))
+        );
+        for verb in ["txt", "status"] {
+            let request = project_command(vec![verb, route]);
+            assert_eq!((request.method, request.path), ("GET", base.clone()));
+        }
+        let verify = project_command(vec!["verify", route, "--generation", "8"]);
+        assert_eq!(
+            (verify.method, verify.path, verify.version),
+            ("POST", format!("{base}/verification"), Some(8))
+        );
+        let withdraw = project_command(vec!["withdraw", route, "--generation", "8"]);
+        assert_eq!(
+            (withdraw.method, withdraw.path, withdraw.version),
+            ("DELETE", base, Some(8))
+        );
+        let reserve = parse(&[
+            "ingress",
+            "operator",
+            "set-shared-web-listeners",
+            node,
+            "--address",
+            "192.0.2.1",
+            "--port",
+            "443",
+        ]);
+        assert_eq!(
+            (reserve.method, reserve.path),
+            ("PUT", format!("/nodes/{node}/shared-web-listeners"))
+        );
+        assert_eq!(
+            reserve.body,
+            Some(json!({"addresses":["192.0.2.1"],"ports":[443]}))
+        );
+        for verb in ["hostname-limits", "shared-web-listeners"] {
+            let mut command = vec!["ingress", "operator", verb];
+            if verb == "shared-web-listeners" {
+                command.push(node);
+            }
+            assert_eq!(parse(&command).method, "GET");
+        }
+    }
+
+    #[test]
+    fn ingress_client_uses_the_public_operator_and_project_resources() {
+        let org = "00000000-0000-0000-0000-000000000001";
+        let project = "00000000-0000-0000-0000-000000000002";
+        let route = "00000000-0000-0000-0000-000000000003";
+        let node = "00000000-0000-0000-0000-000000000004";
+        let base = format!("/organisations/{org}/projects/{project}");
+
+        let service = super::super::Args::try_parse_from([
+            "canaveral",
+            "service",
+            "--organisation",
+            org,
+            "--project",
+            project,
+            "show",
+            route,
+        ])
+        .unwrap();
+        assert!(matches!(service.command, super::super::Operation::Service {
+            command: Service::Show { id }, ..
+        } if id.to_string() == route));
+
+        let limits = parse(&["ingress", "operator", "limits"]);
+        assert_eq!(
+            (limits.method, limits.path.as_str()),
+            ("GET", "/installation/ingress-limits")
+        );
+        let addresses = parse(&[
+            "ingress",
+            "operator",
+            "set-addresses",
+            node,
+            "--address",
+            "192.0.2.1",
+        ]);
+        assert_eq!(
+            (addresses.method, addresses.path),
+            ("PUT", format!("/nodes/{node}/ingress-addresses"))
+        );
+        assert_eq!(addresses.body, Some(json!({"addresses":["192.0.2.1"]})));
+        let delegation = parse(&[
+            "ingress",
+            "operator",
+            "set-delegation",
+            "--organisation",
+            org,
+            "--project",
+            project,
+            "--range",
+            "9000-9015",
+        ]);
+        assert_eq!(
+            (delegation.method, delegation.path),
+            ("PUT", format!("{base}/ingress-delegation"))
+        );
+        assert_eq!(
+            delegation.body,
+            Some(json!({"ranges":[{"first":9000,"last":9015}]}))
+        );
+        assert!(port_range("9001-9000").is_err());
+
+        let grant = parse(&[
+            "ingress",
+            "project",
+            "--organisation",
+            org,
+            "--project",
+            project,
+            "grant",
+            node,
+        ]);
+        assert_eq!(
+            (grant.method, grant.path),
+            ("PUT", format!("{base}/members/{node}/ingress-permission"))
+        );
+        assert_eq!(grant.body, Some(json!({"allowed":true})));
+        let publication = format!("{base}/routes/{route}/publication");
+        let request = parse(&[
+            "ingress",
+            "project",
+            "--organisation",
+            org,
+            "--project",
+            project,
+            "publish",
+            route,
+            "--generation",
+            "7",
+            "--bind",
+            &format!("{node}@192.0.2.1"),
+            "--bind",
+            &format!("{node}@2001:db8::1"),
+            "--bind",
+            &format!("{node}@192.0.2.1"),
+            "--bind",
+            &format!("{route}@192.0.2.3"),
+        ]);
+        assert_eq!((request.method, request.path), ("PUT", publication.clone()));
+        assert_eq!(
+            request.body,
+            Some(
+                json!({"routeGeneration":7,"binds":[{"nodeId":route,"addresses":["192.0.2.3"]},{"nodeId":node,"addresses":["192.0.2.1","2001:db8::1"]}]})
+            )
+        );
+        assert_eq!(request.version, None);
+        let withdraw = parse(&[
+            "ingress",
+            "project",
+            "--organisation",
+            org,
+            "--project",
+            project,
+            "withdraw",
+            route,
+            "--generation",
+            "8",
+        ]);
+        assert_eq!(
+            (withdraw.method, withdraw.path, withdraw.version),
+            ("DELETE", publication, Some(8))
+        );
+    }
+}

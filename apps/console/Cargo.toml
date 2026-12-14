@@ -1,0 +1,32 @@
+# Its own workspace, apart from the core. See docs/core/console.md.
+[workspace]
+
+[package]
+name = "canaveral-console"
+version = "0.1.0"
+description = "Canaveral Console, the native desktop application"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+# GPUI Kit pins GPUI exactly. Keep its default backend, the official GPUI: the
+# optional `gpui-fast` is a fork. Only `src/kit/` may name this crate's
+# components.
+gpui-kit = "~1.0"
+
+[dev-dependencies]
+gpui-kit = { version = "~1.0", features = ["test-support"] }
+# The images of `examples/snapshot`. GPUI returns this version.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[[test]]
+name = "snapshot"
+harness = false
+
+[profile.dev.package."*"]
+# Dependency debug information is most of a development target folder.
+debug = false
+
+[profile.release]
+strip = true

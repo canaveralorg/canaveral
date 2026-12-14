@@ -35,8 +35,10 @@ Keep it out of the agent's prompt and the server's command arguments.
 
 Set `CANAVERAL_MCP_PROJECT_KEY` in the child's environment to a key with
 `ephemeral:use` on the configured project. You can set the scope with
-`CANAVERAL_MCP_ORGANISATION` and `CANAVERAL_MCP_PROJECT`. HTTPS uses the CLI's `--ca-cert` option. Project and lease credentials are sent only
-to the configured API origin. The process claims each lease key on demand,
+`CANAVERAL_MCP_ORGANISATION` and `CANAVERAL_MCP_PROJECT`. HTTPS uses the CLI's
+`--ca-cert` option. The server reaches the API through the [SDK](sdk.md), which
+sends project and lease credentials only to the configured API origin. The
+server allows 10 seconds and 512 KiB for a response and repeats no call. The process claims each lease key on demand,
 keeps it in memory, and drops it on acknowledged release or cancellation, an
 ended status or wait result, or process exit.
 The API issues a lease key once. If a process holding it exits, or the successful
