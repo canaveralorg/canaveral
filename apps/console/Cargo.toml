@@ -17,6 +17,12 @@ gpui-kit = "~1.0"
 
 [dev-dependencies]
 gpui-kit = { version = "~1.0", features = ["test-support"] }
+# The images of `examples/snapshot`. GPUI returns this version.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[[test]]
+name = "snapshot"
+harness = false
 
 [profile.dev.package."*"]
 # Dependency debug information is most of a development target folder.

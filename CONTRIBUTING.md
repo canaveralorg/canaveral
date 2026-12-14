@@ -10,9 +10,10 @@ area.
 Run `node script/tasks.mjs install` once in a clone to install the checker
 dependencies and the Git hooks, or `npm run hooks` for just the hooks. The
 commit message hook checks the PR message rules. Pre-commit formats staged Rust
-sources with rustfmt, and a missing rustfmt blocks those commits. Formatting
-updates the index and preserves local edits, so review both
-`git diff --cached` and `git diff` after formatting.
+sources with rustfmt, using the toolchain and edition of the workspace each file
+is in, and a missing rustfmt blocks those commits. Formatting updates the index
+and preserves local edits, so review both `git diff --cached` and `git diff`
+after formatting.
 
 The hook checks whitespace, conflict markers, file size, Python sources,
 config syntax and workflow lint. Install actionlint
