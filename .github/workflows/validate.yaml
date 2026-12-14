@@ -37,11 +37,13 @@ jobs:
   detect:
     permissions:
       contents: read
-      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       plan: ${{ steps.scope.outputs.plan }}
+      stage: ${{ steps.scope.outputs.stage }}
+      types: ${{ steps.scope.outputs.types }}
+      smoke: ${{ steps.scope.outputs.smoke || github.event_name != 'pull_request' && '["service","web","library","foundation","rust"]' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
@@ -56,20 +58,82 @@ jobs:
         run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
       - id: scope
         if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
-        env:
-          CI_HISTORY_TOKEN: ${{ github.token }}
-          BROWSER_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && (inputs.build_browser_image || inputs.verify_browser_vm) }}
-          TLS_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.tls_controller_url != '' }}
         run: node script/core/ci-plan.mjs
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: github.event_name == 'pull_request' && github.event.pull_request.draft == true && github.event.action != 'ready_for_review'
-        with:
-          name: ci-selected-${{ github.run_attempt }}
-          path: ci-selected.json
-          retention-days: 14
-          if-no-files-found: error
       - if: github.event_name != 'pull_request'
         run: echo "Full validation uses the required workflow jobs directly." >> "$GITHUB_STEP_SUMMARY"
+  typecheck:
+    needs: detect
+    if: needs.detect.outputs.types != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.detect.outputs.types) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.11.0'
+      - name: Check types without emitting a build
+        env:
+          PACKAGE: ${{ matrix.package }}
+        run: |
+          npm --prefix "$PACKAGE" ci --ignore-scripts --no-audit --no-fund
+          if [[ "$PACKAGE" == dashboard/foundation ]]; then
+            npm --prefix sdk/typescript ci --ignore-scripts --no-audit --no-fund
+            cd dashboard/foundation
+            node_modules/.bin/tsc --noEmit -p tsconfig.check.json
+          else
+            npm --prefix "$PACKAGE" run typecheck
+          fi
+          case "$PACKAGE" in
+            dashboard) npm --prefix dashboard test -- src/lib/clock.test.ts src/lib/catalogue.test.ts ;;
+            dashboard/foundation) npm test -- src/contrast.test.ts ;;
+            sdk/typescript) npm --prefix sdk/typescript test -- test/validation.test.ts test/outcome.test.ts ;;
+          esac
+  smoke:
+    needs: [detect, validate, workflow-lint, typecheck]
+    if: (!cancelled() && !failure() && needs.detect.outputs.smoke != '' && (github.event_name != 'pull_request' || (needs.validate.result == 'success' && needs.workflow-lint.result == 'success' && (needs.typecheck.result == 'success' || needs.typecheck.result == 'skipped'))))
+    strategy:
+      fail-fast: false
+      matrix:
+        product: ${{ fromJSON(needs.detect.outputs.smoke) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.11.0'
+      - name: Build coordination
+        if: matrix.product == 'service' || matrix.product == 'web'
+        working-directory: coordination
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
+      - name: Build dashboard
+        if: matrix.product == 'web'
+        working-directory: dashboard
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
+      - name: Build SDK
+        if: matrix.product == 'library' || matrix.product == 'foundation'
+        working-directory: sdk/typescript
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
+      - name: Build Foundation and check size
+        if: matrix.product == 'foundation'
+        working-directory: dashboard/foundation
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build && npm run size
+      - name: Test built JavaScript product
+        if: matrix.product != 'rust'
+        env:
+          PRODUCT: ${{ matrix.product }}
+        run: node --test --test-name-pattern="^$PRODUCT " script/smoke/build.test.mjs
+      - name: Test Rust CLI
+        if: matrix.product == 'rust'
+        run: cargo test --locked -p canaveral-cli --test client_binary
   browser-vm-image:
     needs: detect
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['browser-vm-image'] == true)
@@ -157,6 +221,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       core-coverage: ${{ steps.core-coverage.outputs.checked }}
+      inventory: ${{ steps.core-coverage.outputs.inventory }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -166,22 +231,29 @@ jobs:
           node-version: '24.11.0'
       - run: npm run check:no-python
       - run: npm run check:boundaries
-      # Formatting reads every workspace crate, so it runs on every event here
-      # rather than in a job selected by part of the workspace.
-      - run: cargo fmt --all --check
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
           key: core-inventory-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-      - run: node --test script/core/ci-plan.test.mjs script/core/ci-gate.test.mjs script/core/ci-history.test.mjs script/core/ci-integration.test.mjs
+      - run: node --test script/core/ci-plan.test.mjs script/core/ci-gate.test.mjs script/core/ci-integration.test.mjs
       - run: node --test script/core/check-coverage.test.mjs script/core/workflow-startup.test.mjs
       - id: core-coverage
+        env:
+          FULL: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
-          node script/core/check-coverage.mjs
+          if [[ "$FULL" == true ]]; then
+            cargo fmt --all --check
+            node script/core/check-coverage.mjs
+            echo 'inventory=full' >> "$GITHUB_OUTPUT"
+          else
+            node script/core/check-coverage.mjs --sources
+            echo 'inventory=sources' >> "$GITHUB_OUTPUT"
+          fi
           echo 'checked=true' >> "$GITHUB_OUTPUT"
   legacy-validation:
     needs: detect
@@ -420,18 +492,40 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '2' }}
           persist-credentials: false
-      - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -shellcheck=""
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.11.0'
+      - env:
+          BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          actionlint -shellcheck=""
+          if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == merge_group ]]; then
+            npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
+            if ! git diff --quiet "$BASE" HEAD -- dashboard; then
+              npm --prefix dashboard ci --ignore-scripts --no-audit --no-fund
+            fi
+            node script/githooks.mjs check-diff "$BASE" HEAD
+          fi
   container-images:
     needs: detect
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['container-images'] == true)
     name: Container images (release targets)
+    env:
+      COMPOSE_FILE: compose.yaml
+      COMPOSE_PROJECT_NAME: canaveral-ci-${{ github.run_id }}-${{ github.run_attempt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.11.0'
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
       - name: Verify helper export from both published architectures
         if: github.event_name == 'workflow_dispatch' && inputs.lease_helper_image != ''
@@ -450,17 +544,38 @@ jobs:
             rmSync(temporary, { recursive: true, force: true });
           }
           NODE
-      # Build every published target for one platform without pushing, so a release
-      # cannot be the first place a Dockerfile change is exercised.
-      - name: Build orchestrator and dashboard targets
+      - name: Build and start the disposable Compose project
+        env:
+          CANAVERAL_TLS_DIRECTORY: ${{ runner.temp }}/ci-tls
         run: |
-          for target in orchestrator dashboard; do
-            docker buildx build . --target "$target" --platform linux/amd64 --progress plain --output type=cacheonly
-          done
+          mkdir -m 755 "$CANAVERAL_TLS_DIRECTORY"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=orchestrator \
+            -addext 'subjectAltName=DNS:orchestrator,IP:127.0.0.1' \
+            -keyout "$CANAVERAL_TLS_DIRECTORY/server.key" -out "$CANAVERAL_TLS_DIRECTORY/server.crt"
+          cp "$CANAVERAL_TLS_DIRECTORY/server.crt" "$CANAVERAL_TLS_DIRECTORY/ca.crt"
+          sudo chown 10001 "$CANAVERAL_TLS_DIRECTORY/server.key"
+          docker compose --profile setup --profile dashboard build
+          docker compose run --rm init
+          docker compose up --detach --no-build dashboard
+      - name: Verify the deployed controller and dashboard
+        env:
+          CANAVERAL_TLS_DIRECTORY: ${{ runner.temp }}/ci-tls
+          NODE_EXTRA_CA_CERTS: ${{ runner.temp }}/ci-tls/ca.crt
+        run: |
+          # Docker can accept the connection before the service can complete TLS.
+          readiness=(--fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 --max-time 3 --retry-max-time 30)
+          curl "${readiness[@]}" --cacert "$NODE_EXTRA_CA_CERTS" https://127.0.0.1:8765/healthz
+          curl "${readiness[@]}" http://127.0.0.1:8766/healthz
+          node --test --test-name-pattern='^deployment ' script/smoke/build.test.mjs
+      - name: Remove disposable services and volumes
+        if: always()
+        env:
+          CANAVERAL_TLS_DIRECTORY: ${{ runner.temp }}/ci-tls
+        run: docker compose --profile '*' down --volumes --remove-orphans
   ci-required:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && 'ci-draft' || 'ci-required' }}
     if: ${{ always() }}
-    needs: ["detect","browser-vm-image","typescript-parallel-1","typescript-parallel-2","typescript-timed-1","typescript-timed-2","rust","core","validate","legacy-validation","dashboard","model-conformance","runner-conformance","apple-satellite-conformance","native-compile","remote-tls-acceptance","workflow-lint","container-images"]
+    needs: ["detect","typecheck","smoke","browser-vm-image","typescript-parallel-1","typescript-parallel-2","typescript-timed-1","typescript-timed-2","rust","core","validate","legacy-validation","dashboard","model-conformance","runner-conformance","apple-satellite-conformance","native-compile","remote-tls-acceptance","workflow-lint","container-images"]
     permissions:
       contents: read
       actions: read
@@ -473,6 +588,7 @@ jobs:
           persist-credentials: false
       - name: Require every selected prerequisite and its completion proofs
         env:
+          CI_STAGE: ${{ needs.detect.outputs.stage || 'full' }}
           RESULTS: ${{ toJSON(needs) }}
           DRAFT_FEEDBACK: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true }}
           UNCHANGED_INPUT: ${{ !(github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) }}
@@ -481,13 +597,6 @@ jobs:
           GATE_TOKEN: ${{ github.token }}
           TLS_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.tls_controller_url != '' }}
         run: node script/core/ci-gate.mjs
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always() && !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft == true
-        with:
-          name: ci-state-${{ github.run_attempt }}
-          path: ci-state.json
-          retention-days: 14
-          if-no-files-found: error
       # Whose run this is, for carried runs after a title, body or label change.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always() && !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft != true && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))

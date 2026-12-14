@@ -7,17 +7,18 @@ area.
 
 ## Checks
 
-Install the Git hooks once per clone:
+Run `npm run setup` in a source checkout to install dependencies and Git
+hooks. Use `npm run hooks` to install just the hooks. The commit message hook
+checks the PR message rules. Pre-commit formats staged Rust and dashboard
+sources with rustfmt and the dashboard's locked Prettier. Missing formatters
+block applicable commits. Formatting updates the index and preserves local
+edits, so review both `git diff --cached` and `git diff` after formatting.
 
-```sh
-npm run hooks
-```
-
-They take under a second. `commit-msg` applies the same rules as the PR message
-check, and `pre-commit` checks only the staged files for whitespace errors and
-conflict markers, files over 5 MiB, Python sources, Rust formatting, workflow
-lint and component boundaries. A missing `rustfmt` or `actionlint` is skipped
-with a note. Builds, lints and tests stay in CI.
+The hook checks whitespace, conflict markers, file size, Python sources,
+config syntax, workflow lint and component boundaries. Install actionlint
+1.7.12 and Mike Farah yq v4 for workflow and TOML checks. Missing optional
+parsers or linters produce a local warning. CI requires the tools and checks
+the committed diff without rewriting it.
 
 Before you push, run the checks for what you changed. CI runs the rest (see
 [required CI](docs/core/testing.md#required-ci-and-draft-feedback)), so a full
@@ -64,10 +65,9 @@ and [reading `check:boundaries` failures](docs/component-boundaries.md#reading-c
   conventional message: `git merge origin/main -m "chore: merge main into <branch>"`.
   Git's default `Merge branch …` message fails the PR message check.
 - **Push when the focused checks pass, not after every commit.** Work in a
-  draft pull request: each push runs the jobs its change selects and reports
-  `ci-draft`, which cannot satisfy the merge gate. Marking the pull request
-  ready starts a fresh `ci-required` run for the complete merge diff. Each
-  push rechecks affected suites and their dependents. Editing the
+  draft pull request. Each push runs fast checks and reports `ci-draft`.
+  Marking it ready or pushing again while ready adds smoke tests of affected
+  builds. The merge queue requires full validation on its candidate. Editing the
   title, body or labels other than `ci:full` reruns nothing; a carried run
   reports the last validation result. Read a failed job's log before pushing a fix
   or rerunning it; a flaky test is a bug to report, not a retry. Do not use

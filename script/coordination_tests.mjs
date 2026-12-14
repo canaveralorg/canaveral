@@ -9,7 +9,8 @@ import durations from './coordination_test_durations.json' with { type: 'json' }
 
 const root = fileURLToPath(new URL('../coordination/', import.meta.url));
 const testDirectories = ['dist/test', 'dist/test/control', 'dist/test/capabilities', 'dist/test/host-modules', 'dist/test/standalone-host'];
-const timedFiles = ['lease-tunnels', 'mobile-live-leases', 'mobile-live', 'mobile-live-android', 'mobile-live-owned', 'requests-visibility', 'android-warm-pool']
+// Dashboard device relays also exercise live control leases and timed handoffs.
+const timedFiles = ['lease-tunnels', 'mobile-live-leases', 'mobile-live', 'mobile-live-android', 'mobile-live-owned', 'dashboard-desktop', 'requests-visibility', 'android-warm-pool']
   .map(name => `dist/test/control/${name}.test.js`);
 
 function discoverFiles() {

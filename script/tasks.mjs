@@ -10,7 +10,10 @@ export function run(command, args, cwd = ROOT) {
   if (result.status !== 0) throw new Error(`${command} failed (${result.status ?? result.signal}).`);
 }
 const npm = (project, ...args) => run('npm', ['--prefix', project, ...args]);
-function install() { for (const project of ['coordination', 'dashboard']) npm(project, 'ci', '--ignore-scripts'); }
+function install() {
+  for (const project of ['coordination', 'dashboard', 'script/core']) npm(project, 'ci', '--ignore-scripts');
+  if (existsSync(resolve(ROOT, '.git'))) run('npm', ['run', 'hooks']);
+}
 function prepare() {
   // Source checkouts install the two independently locked packages. Published
   // packages already contain their compiled CLI/SDK and static dashboard assets.

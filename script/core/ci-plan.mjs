@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { mergeInputReaders, repositoryInputs, treeInputs, undeclaredInputs } from './ci-discovery.mjs';
-import { carryTitle, jobCheckpoint, readyScoped } from './ci-gate.mjs';
-import { carryJobs, chooseMode, fingerprintJobs, readDraftHistory } from './ci-history.mjs';
+import { carryTitle, readyScoped, matrices, smokeTargets } from './ci-gate.mjs';
 import { archivedMetadata, changedCoverageJobs, changedLockPackages, changedMembers, coverageCheckerInput, inventoryJobs, packageKey, workflowJobs } from './ci-inputs.mjs';
+
 
 export const config = JSON.parse(readFileSync(new URL('./ci-areas.json', import.meta.url), 'utf8'));
 export const draftFeedback = "github.event_name == 'pull_request' && github.event.pull_request.draft == true";
@@ -37,6 +37,7 @@ export const gateTimeout = '${{ !(' + activeEvent + ') && ' + carryTimeout + ' |
 // Only a ready pull request's run can go stale against a moving base branch.
 export const baseCheck = "${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}";
 export const gateEnv = Object.freeze({
+  CI_STAGE: "${{ needs.detect.outputs.stage || 'full' }}",
   RESULTS: '${{ toJSON(needs) }}',
   DRAFT_FEEDBACK: '${{ ' + draftFeedback + ' }}',
   UNCHANGED_INPUT: unchangedInput,
@@ -54,7 +55,10 @@ export const coreJobsInput = "${{ github.event_name == 'pull_request' && toJSON(
 export const coreResultsOutput = '${{ toJSON(jobs) }}';
 // The core wrapper follows the nested selection on both kinds of pull request.
 // The gate accounts for its omission via the nested jobs.
-export const condition = id => id.startsWith('core/')
+export const matrixJobs = ['typecheck', 'smoke'];
+export const typeCondition = "needs.detect.outputs.types != ''";
+export const smokeCondition = "(!cancelled() && !failure() && needs.detect.outputs.smoke != '' && (github.event_name != 'pull_request' || (needs.validate.result == 'success' && needs.workflow-lint.result == 'success' && (needs.typecheck.result == 'success' || needs.typecheck.result == 'skipped'))))";
+export const condition = id => id === 'typecheck' ? typeCondition : id === 'smoke' ? smokeCondition : id.startsWith('core/')
   ? `inputs.jobs == '' || fromJSON(inputs.jobs)['${id.slice(5)}'] == true`
   : id === 'remote-tls-acceptance' ? remoteCondition
     : ['validate', 'workflow-lint'].includes(id) ? activeEvent
@@ -163,7 +167,7 @@ export function planJobs(scope, validate, core, { browser = false, tls = false }
     return jobs.has(id) || !areas || areas.some(area => scope.areas[area]);
   };
   const nested = Object.fromEntries(Object.keys(core.jobs).map(id => [id, selected(`core/${id}`)]));
-  const top = Object.fromEntries(Object.keys(validate.jobs).filter(id => !['detect', 'ci-required'].includes(id))
+  const top = Object.fromEntries(Object.keys(validate.jobs).filter(id => !['detect', 'ci-required', ...matrixJobs].includes(id))
     .map(id => [id, selected(id)]));
   top.core = Object.values(nested).some(Boolean);
   top['browser-vm-image'] ||= browser;
@@ -324,53 +328,8 @@ export function classifyCheckout(cwd, base, head, graphRoot = cwd, {
   }
 }
 
-export function comparisonAncestry(cwd, base) {
-  const ancestor = (before, after) => {
-    if (![before, after].every(sha => /^[\da-f]{40}$/i.test(sha ?? ''))) return false;
-    try {
-      run(cwd, 'git', ['merge-base', '--is-ancestor', before, after]);
-      return true;
-    } catch { return false; }
-  };
-  const advancedBase = (before, after) => {
-    try {
-      return run(cwd, 'git', ['merge-base', base, after])
-        !== run(cwd, 'git', ['merge-base', base, before]);
-    } catch { return true; }
-  };
-  return { ancestor, advancedBase };
-}
-
-export function planDraft(cwd, base, tree, validate, core, options = {}) {
-  const { prior, uncertain = false, full = false, oldGraph } = options;
-  const all = () => carryJobs(planJobs(classify(null, new Map()), validate, core), undefined, true);
-  try {
-    const discovery = options.discovery ?? mergeInputReaders(treeInputs(cwd, base), treeInputs(cwd, tree));
-    const newGraph = options.newGraph ?? { directory: realpathSync(cwd), metadata: readMetadata(cwd) };
-    const cargo = rustAreas(newGraph.metadata, newGraph.directory);
-    const scope = full ? classify(null, cargo) : classifyCheckout(cwd, base, tree, cwd, {
-      incremental: true, validate, core, oldGraph, newGraph, discovery,
-    });
-    const selected = planJobs(scope, validate, core);
-    selected.always = ['validate', 'workflow-lint', ...Object.entries(core.jobs)
-      .filter(([, job]) => !job.if).map(([id]) => 'core/' + id)];
-    const inputs = declaredInputJobs(validate, core, cargo, discovery, scope.documentReaders);
-    const fingerprints = fingerprintJobs(cwd, base, selected, inputs, tree);
-    delete selected.documentReaders;
-    return carryJobs(selected, prior, uncertain || scope.full, fingerprints);
-  } catch (error) {
-    console.error('Draft input proofs unavailable, running every job:', error.message);
-    return all();
-  }
-}
-
-// A ready pull request runs every required job except the ready-scoped ones
-// (readyScoped in ci-gate.mjs) whose areas GitHub's merge tree leaves
-// unchanged against the base it merged onto. It reads no earlier run, so no
-// draft proof, checkpoint or carried job can stand in for a job. A fork, the
-// ci:full label, a rerun, an unverified merge checkout, and any change the
-// planner cannot classify (a workflow, the planner, gate, area map or coverage
-// checker, an unknown path, an undeclared input edge) run every job.
+// Both PR stages use the complete merge diff. If we cannot prove impact,
+// select every target in the current stage.
 export function planReady(cwd, event, validate, core, { sha, attempt = 1, discovery, newGraph } = {}) {
   const pr = event?.pull_request;
   const full = reason => readyPlan(planJobs(classify(null, new Map()), validate, core), reason);
@@ -1235,78 +1194,49 @@ export function commandScopeIssues(commands, { scopes = config, always = [], tra
   return [...new Set(issues)];
 }
 
+// A broad impact runs every check in the current stage. Only an explicit
+// full run or the queue can substitute the entire release suite for PR checks.
+export function pullRequestPlan(impact, sha, draft) {
+  const stage = draft ? 'draft' : 'ready';
+  const validate = Object.fromEntries(Object.keys(impact.validate).map(id => [id, ['validate', 'workflow-lint'].includes(id)]));
+  const core = Object.fromEntries(Object.keys(impact.core).map(id => [id, false]));
+  return {
+    stage, ready: { tree: sha }, impact, ...matrices(impact, stage),
+    validate, core, omitted: readyScoped,
+  };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const readWorkflow = name => parse(readFileSync(resolve(root, '.github/workflows', name), 'utf8'));
   const [base, head] = process.argv.slice(2);
   const event = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')) : {};
   const validate = readWorkflow('validate.yaml'), core = readWorkflow('core.yaml');
   const pr = event.pull_request;
-  const isDraftRun = process.env.GITHUB_EVENT_NAME === 'pull_request' && pr?.draft === true && !base && !head;
-  const isReadyRun = process.env.GITHUB_EVENT_NAME === 'pull_request' && pr && pr.draft !== true && !base && !head;
-  const repository = process.env.GITHUB_REPOSITORY, runId = Number(process.env.GITHUB_RUN_ID), attempt = Number(process.env.GITHUB_RUN_ATTEMPT ?? 1);
-  const { ancestor, advancedBase } = comparisonAncestry(root, pr?.base?.sha);
-  const draftMode = chooseMode(process.env.GITHUB_EVENT_NAME, event, undefined, ancestor, attempt, advancedBase);
-  const { prior, uncertain: historyUncertain } = isDraftRun && draftMode.mode !== 'full'
-    ? await readDraftHistory({ pr, repository, run: runId, token: process.env.CI_HISTORY_TOKEN, api: process.env.GITHUB_API_URL }, event)
-    : { uncertain: false };
-  const selection = base || head ? { mode: 'whole PR', why: 'explicit comparison' }
-    : chooseMode(process.env.GITHUB_EVENT_NAME, event, prior, ancestor, attempt, advancedBase);
+  const sha = process.env.GITHUB_SHA;
   let plan;
-  if (isDraftRun) {
-    let commit = 'HEAD';
-    let matchesEvent = false;
-    try {
-      const [sha, parentBase, parentHead, ...extra] = run(root, 'git', ['rev-list', '--parents', '-n', '1', 'HEAD']).trim().split(' ');
-      commit = sha;
-      matchesEvent = !extra.length && sha === process.env.GITHUB_SHA && parentBase === pr.base.sha && parentHead === pr.head.sha;
-    } catch {
-      console.error('Cannot verify the draft merge checkout, running every job.');
-    }
-    const compatible = selection.mode === 'incremental';
-    // History compatibility permits reuse. Selection still compares the
-    // complete merge tree with its tested base before applying those proofs.
-    if (compatible) {
-      selection.mode = 'whole PR';
-      selection.why = 'complete diff with a matching draft checkpoint';
-    }
-    plan = matchesEvent ? planDraft(root, pr.base.sha, commit, validate, core, {
-      prior: compatible ? prior : undefined,
-      uncertain: historyUncertain || (!!prior && !compatible),
-      full: selection.mode === 'full',
-    }) : carryJobs(planJobs(classify(null, new Map()), validate, core), undefined, true);
-  } else if (isReadyRun) {
-    plan = planReady(root, event, validate, core, { sha: process.env.GITHUB_SHA, attempt });
-    selection.mode = plan.full ? 'full' : 'ready';
-    selection.why = 'ready pull request: ' + plan.reason;
+  if (base || head) {
+    plan = planJobs(classifyCheckout(root, base, head, root, { validate, core }), validate, core);
+  } else if (process.env.GITHUB_EVENT_NAME === 'pull_request' && pr && !pr.labels?.some(label => label.name === 'ci:full')) {
+    if (run(root, 'git', ['rev-parse', 'HEAD']).trim() !== sha) throw Error('Checkout differs from the event revision');
+    const impact = planReady(root, event, validate, core, { sha, attempt: Number(process.env.GITHUB_RUN_ATTEMPT ?? 1) });
+    plan = pullRequestPlan(impact, sha, pr.draft);
   } else {
-    plan = planJobs(selection.mode === 'full' ? classify(null, new Map())
-      : classifyCheckout(root, base, head, root, { validate, core }), validate, core, {
-      browser: process.env.BROWSER_REQUESTED === 'true', tls: process.env.TLS_REQUESTED === 'true',
-    });
+    plan = { ...planJobs(classify(null, new Map()), validate, core), stage: 'full', types: [], smoke: smokeTargets };
   }
   delete plan.documentReaders;
-  Object.assign(plan, selection);
-  if (isDraftRun) plan.checkpoint = { repository, pr: pr.number, run: runId, attempt, base: pr.base.sha, branch: pr.base.ref, head: pr.head.sha };
   const result = JSON.stringify(plan);
-  if (plan.checkpoint) {
-    const selected = jobCheckpoint({ detect: { result: 'success', outputs: { plan: result } } });
-    writeFileSync('ci-selected.json', JSON.stringify(selected));
+  if (process.env.GITHUB_OUTPUT) {
+    const output = (key, value) => appendFileSync(process.env.GITHUB_OUTPUT, key + '=' + value + '\n');
+    output('plan', result);
+    output('stage', plan.stage);
+    for (const name of ['types', 'smoke']) if (plan[name]?.length) output(name, JSON.stringify(plan[name]));
   }
-  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `plan=${result}\n`);
   if (process.env.GITHUB_STEP_SUMMARY) {
-    const jobs = (flags, prefix = '') => Object.entries(flags).filter(([, ready]) => ready).map(([id]) => prefix + id);
-    const selected = [...jobs(plan.validate).filter(id => id !== 'core'), ...jobs(plan.core, 'core/')];
-    const reason = plan.reason.replace(/[\r\n`<>]/g, ' ');
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
-      '## CI selection', '',
-      `- Mode: **${selection.mode}** (${selection.why})`,
-      `- Scope: ${plan.full ? 'full suite; ' : ''}${reason}`,
-      `- Reused matching job proofs: ${Object.keys(plan.reused ?? {}).length}`,
-      `- Changed areas: ${Object.keys(plan.areas).filter(area => plan.areas[area]).join(', ') || 'none'}`,
-      `- Workflow or coverage jobs: ${plan.jobs?.join(', ') || 'none'}`,
-      `- Selected: detect, ${selected.join(', ')}, ${isDraftRun ? 'ci-draft' : 'ci-required'}`,
-      ...isReadyRun ? [`- Omitted on this ready pull request: ${plan.omitted?.join(', ') || 'none'}`] : [],
-      `- Carried forward: ${plan.carried?.join(', ') || 'none'}${historyUncertain ? ' (history could not establish prior results)' : ''}`, '',
+      '## Validation stage: ' + plan.stage,
+      '- Type checks: ' + (plan.types?.join(', ') || (plan.stage === 'full' ? 'included in full suites' : 'unaffected')),
+      '- Smoke tests: ' + (plan.smoke?.join(', ') || (pr?.draft ? 'deferred until ready' : 'unaffected')),
+      '- Full validation: ' + (plan.stage === 'full' ? 'required' : 'deferred to the merge queue'), '',
     ].join('\n'));
   }
   console.log(result);

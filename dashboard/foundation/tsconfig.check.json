@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@/*": ["./src/*"],
+      "@canaveral/sdk": ["../../sdk/typescript/src/index.ts"]
+    }
+  }
+}

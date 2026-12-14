@@ -11,6 +11,7 @@ import { NAMESPACE,DEPLOYMENT,SOURCE,IMAGES,bundle,checkIdentity,draftRelease,Re
 import { inspectArtifact } from './build_android_transfer.mjs';
 import { violations,scan } from './check_no_python.mjs';
 import { uniqueJSON } from './json.mjs';
+import { requiredCoreJobs, smokeTargets } from './core/ci-gate.mjs';
 import { CI_SHARD_COUNT, planShards } from './coordination_tests.mjs';
 
 test('coordination shards cover each suite once, including suites without durations', () => {
@@ -26,6 +27,7 @@ test('coordination shards cover each suite once, including suites without durati
   assert.equal(shards.length, 2 * CI_SHARD_COUNT);
   assert.ok(shards.every(shard => shard.files.length > 0 && shard.milliseconds > 0));
   const assigned = shards.flatMap(shard => shard.files);
+  assert.ok(plan.timed.some(shard => shard.files.includes('dist/test/control/dashboard-desktop.test.js')));
   assert.equal(new Set(assigned).size, assigned.length);
   assert.deepEqual(assigned.sort(), [...files].sort());
  }
@@ -64,31 +66,30 @@ test('Validate requires coordination shard results and completion proofs for sha
  assert.match(gate, /run: node script\/core\/ci-gate\.mjs/);
  const succeeded = { result: 'success', outputs: { completed: 'true' } };
  const results = Object.fromEntries(needs.map(id => [id, structuredClone(succeeded)]));
- const plan = { validate: Object.fromEntries(needs.filter(id => id !== 'detect').map(id => [id, true])),
-  core: { foundation: true }, checkpoint: {}, fingerprints: {}, reused: {} };
- results.validate.outputs['core-coverage'] = 'true';
- results.core.outputs.results = JSON.stringify({ foundation: succeeded });
- const gateStatus = (changes = {}, selection = plan, detector = 'success') =>
+ results.validate.outputs = { 'core-coverage': 'true', inventory: 'full' };
+ results.core.outputs.results = JSON.stringify(Object.fromEntries(requiredCoreJobs.map(id => [id, succeeded])));
+ results.typecheck = results['remote-tls-acceptance'] = { result: 'skipped' };
+ results.detect.outputs = { smoke: JSON.stringify(smokeTargets) };
+ const gateStatus = (changes = {}) =>
   spawnSync(process.execPath, [fileURLToPath(new URL('./core/ci-gate.mjs', import.meta.url))], {
-   env: { ...process.env, RUN_CANCELLED: 'false', DRAFT_FEEDBACK: 'true', GITHUB_EVENT_NAME: 'fixture',
-    RESULTS: JSON.stringify({ ...results, ...changes, detect: { result: detector, outputs: { plan: JSON.stringify(selection) } } }) },
+   env: { ...process.env, RUN_CANCELLED: 'false', DRAFT_FEEDBACK: 'false', GITHUB_EVENT_NAME: 'merge_group',
+    CI_STAGE: 'full', RESULTS: JSON.stringify({ ...results, ...changes }) },
   }).status;
  assert.equal(gateStatus(), 0);
  const firstShard = expected[0];
  for (const result of ['failure', 'cancelled', 'skipped']) {
   assert.equal(gateStatus({ [firstShard]: { ...succeeded, result } }), 1, result);
  }
- const digest = 'a'.repeat(64);
- const unselected = { ...plan, validate: { ...plan.validate, [firstShard]: false },
-  fingerprints: { [firstShard]: digest }, reused: { [firstShard]: digest } };
- const skipped = { [firstShard]: { result: 'skipped' } };
- assert.equal(gateStatus(skipped, unselected), 0);
- for (const detector of ['failure', 'cancelled', 'skipped']) {
-  assert.equal(gateStatus(skipped, unselected, detector), 1, detector);
+ // A PR omission cannot excuse a missing shard on the merge candidate.
+ const plan = { stage: 'draft', omitted: [firstShard], validate: { [firstShard]: false } };
+ const detect = { ...succeeded, outputs: { ...results.detect.outputs, plan: JSON.stringify(plan) } };
+ assert.equal(gateStatus({ detect, [firstShard]: { result: 'skipped' } }), 1);
+ for (const result of ['failure', 'cancelled', 'skipped']) {
+  assert.equal(gateStatus({ detect: { ...detect, result } }), 1, result);
  }
  assert.equal(gateStatus({ [firstShard]: { result: 'success' } }), 1, 'missing completion proof');
  for (const proof of [undefined, 'false', true]) {
-  const validate = { ...results.validate, outputs: { 'core-coverage': proof } };
+  const validate = { ...results.validate, outputs: { ...results.validate.outputs, 'core-coverage': proof } };
   assert.equal(gateStatus({ validate }), 1, `invalid core coverage proof: ${JSON.stringify(proof)}`);
  }
  assert.equal(gateStatus({ [firstShard]: undefined }), 1, 'missing shard');

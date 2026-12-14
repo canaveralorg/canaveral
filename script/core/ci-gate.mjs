@@ -4,6 +4,55 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// The same target sets drive the Actions matrices and the gate. Keep the
+// matrix values literal: they are never derived from user-supplied filenames.
+export const typeTargets = ['coordination', 'dashboard', 'sdk/typescript', 'dashboard/foundation'];
+export const smokeTargets = ['service', 'web', 'library', 'foundation', 'rust'];
+
+export function matrices(impact, stage) {
+  const { validate, core, areas, full } = impact;
+  const service = full || areas.typescript || areas.sdk || areas['worker-smoke'] || areas.deployment || areas.images;
+  const web = full || validate.dashboard;
+  const foundation = full || core['foundation-web'] || core['foundation-browser'];
+  const rust = full || areas.core || areas.rust || core.foundation || core.mcp || core.installer || validate.rust;
+  const affected = {
+    coordination: service, dashboard: web, 'sdk/typescript': foundation, 'dashboard/foundation': foundation,
+    service, web, library: foundation, foundation, rust,
+  };
+  return {
+    types: typeTargets.filter(id => affected[id]),
+    smoke: stage === 'draft' ? [] : smokeTargets.filter(id => affected[id]),
+  };
+}
+
+export function stageErrors(results, { stage, sha, draft, pullRequest }) {
+  const errors = [];
+  if (stage !== 'full' && (!pullRequest || stage !== (draft ? 'draft' : 'ready'))) return ['Invalid CI stage for this event.'];
+  const { detect, validate, typecheck, smoke } = results;
+  if (detect?.result !== 'success') return ['Change detection did not succeed.'];
+  const coverage = stage === 'full' ? 'full' : 'sources';
+  if (validate?.outputs?.inventory !== coverage) errors.push('Wrong coverage inventory for this stage.');
+  let expected = { types: [], smoke: smokeTargets };
+  if (stage !== 'full') {
+    let plan;
+    try { plan = JSON.parse(detect.outputs.plan); } catch { return ['Missing PR plan.']; }
+    if (!/^[a-f0-9]{40}$/.test(sha ?? '') || plan?.ready?.tree !== sha || plan.stage !== stage) {
+      return ['PR plan does not match the tested revision.'];
+    }
+    if (!plan.impact?.areas || !plan.impact.validate || !plan.impact.core) return ['Missing PR impact.'];
+    expected = matrices(plan.impact, stage);
+    for (const key of ['types', 'smoke']) {
+      if (JSON.stringify(plan[key]) !== JSON.stringify(expected[key])) errors.push('Invalid ' + key + ' selection.');
+    }
+  }
+  for (const [id, job] of [['types', typecheck], ['smoke', smoke]]) {
+    const output = expected[id].length ? JSON.stringify(expected[id]) : '';
+    if ((detect.outputs?.[id] ?? '') !== output) errors.push('Incorrect ' + id + ' matrix output.');
+    if (job?.result !== (expected[id].length ? 'success' : 'skipped')) errors.push('Missing or unsuccessful ' + id + ' matrix.');
+  }
+  return errors;
+}
+
 export const shards = Object.freeze(['typescript-parallel-1', 'typescript-parallel-2', 'typescript-timed-1', 'typescript-timed-2']);
 // Jobs that call a reusable workflow must also return the completion output of
 // its final step, so a skipped or truncated inner job cannot read as success.
@@ -36,36 +85,6 @@ export const requiredCoreJobs = Object.freeze(readyScoped
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const decode = value => { try { return JSON.parse(value); } catch { return undefined; } };
 
-function proof(id, job) {
-  return job?.result === 'success'
-    && (!proofJobs.includes(id) || job.outputs?.completed === 'true')
-    && (id !== 'validate' || job.outputs?.['core-coverage'] === 'true');
-}
-
-export function jobCheckpoint(results) {
-  const plan = results?.detect?.result === 'success' ? decode(results.detect.outputs?.plan) : undefined;
-  if (!plan?.checkpoint || !object(plan.validate) || !object(plan.core)) return undefined;
-  const pending = new Set(plan.carried ?? []);
-  const passed = { ...plan.reused };
-  const check = (flags, jobs, prefix = '') => {
-    for (const [id, selected] of Object.entries(flags)) {
-      if (['core', 'remote-tls-acceptance'].includes(id)) continue;
-      if (!selected && (!jobs?.[id] || jobs[id].result === 'skipped')) continue;
-      const name = prefix + id;
-      if (proof(name, jobs?.[id])) {
-        pending.delete(name);
-        if (plan.fingerprints?.[name]) passed[name] = plan.fingerprints[name];
-      } else {
-        pending.add(name);
-        delete passed[name];
-      }
-    }
-  };
-  check(plan.validate, results);
-  check(plan.core, decode(results.core?.outputs?.results), 'core/');
-  return { version: 2, ...plan.checkpoint, fingerprints: plan.fingerprints ?? {}, passed, pending: [...pending].sort() };
-}
-
 // The ready-scoped jobs a ready pull request's run may skip: those its plan
 // omits, for the merge commit this run tested. A plan for another commit, a
 // draft plan and a plan without an omission list excuse nothing.
@@ -76,7 +95,7 @@ export function readyOmissions(plan, sha) {
     && (id.startsWith('core/') ? plan.core[id.slice(5)] : plan.validate[id]) === false);
 }
 
-export function gateErrors(results, cancelled = false, { full = false, tls = false, requireCheckpoint = false, ready } = {}) {
+export function gateErrors(results, cancelled = false, { full = false, tls = false, ready } = {}) {
   if (cancelled) return ['The validation run was cancelled.'];
   if (results?.detect?.result !== 'success') return ['Change detection did not succeed.'];
   const reportedCore = decode(results.core?.outputs?.results);
@@ -94,7 +113,6 @@ export function gateErrors(results, cancelled = false, { full = false, tls = fal
   if (!object(plan?.validate) || !object(plan?.core)
       || !['validate', 'workflow-lint', 'core', ...shards].every(id => Object.hasOwn(plan.validate, id))
       || plan.validate.validate !== true || plan.validate['workflow-lint'] !== true
-      || requireCheckpoint && !object(plan.checkpoint)
       || !Object.keys(plan.core).length || plan.validate.core !== Object.values(plan.core).some(value => value === true)) {
     return ['Missing or invalid job plan.'];
   }
@@ -107,15 +125,7 @@ export function gateErrors(results, cancelled = false, { full = false, tls = fal
         continue;
       }
       const job = actual[id];
-      if (job?.result === 'skipped' && expected[id] === false) {
-        const name = prefix + id;
-        if (!plan.checkpoint || name === 'core' || name === 'remote-tls-acceptance'
-                || plan.reused?.[name] && plan.reused[name] === plan.fingerprints?.[name]
-            || Array.isArray(plan.unaffected) && plan.unaffected.includes(name)
-              && /^[a-f0-9]{64}$/.test(plan.fingerprints?.[name] ?? '')) continue;
-        errors.push(name + ' skipped without a matching input proof.');
-        continue;
-      }
+      if (job?.result === 'skipped' && expected[id] === false) continue;
       if (job?.result !== 'success') { errors.push(`${prefix}${id} did not succeed (${job?.result ?? 'missing'}).`); continue; }
       if (!prefix && proofJobs.includes(id) && job.outputs?.completed !== 'true') errors.push(`${id} has no completion proof.`);
       if (!prefix && id === 'validate' && job.outputs?.['core-coverage'] !== 'true') errors.push('The core coverage check did not complete successfully.');
@@ -124,10 +134,6 @@ export function gateErrors(results, cancelled = false, { full = false, tls = fal
   const { detect, ...top } = results;
   check(plan.validate, top);
   if (top.core?.result === 'success') check(plan.core, reportedCore, 'core/');
-  else if (!full && plan.checkpoint && top.core?.result === 'skipped') {
-    const skipped = Object.fromEntries(Object.keys(plan.core).map(id => [id, { result: 'skipped' }]));
-    check(plan.core, skipped, 'core/');
-  }
   return errors;
 }
 
@@ -174,7 +180,7 @@ function repositoryReader({ api, token, repository, request, delays }) {
   };
 }
 
-export async function readFreshness({ api, token, repository, sha, pr, ref, request = fetch, delays = [500, 1500] }) {
+export async function readFreshness({ api, token, repository, sha, pr, ref, requireQueue = false, request = fetch, delays = [500, 1500] }) {
   if (!api || !token || !/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') || !/^[\da-f]{40}$/i.test(sha ?? '')
       || !/^[1-9]\d*$/.test(String(pr ?? ''))) return {};
   const get = repositoryReader({ api, token, repository, request, delays });
@@ -186,7 +192,7 @@ export async function readFreshness({ api, token, repository, sha, pr, ref, requ
     const parents = Array.isArray(commit?.parents) ? commit.parents.map(parent => parent?.sha) : [];
     const tested = { parents: parents.length, base: parents[0], head: parents[1], ref };
     const current = { ref: branch, head: pull?.head?.sha, base: tip?.object?.sha };
-    if (branch && branch === ref && current.base !== tested.base) {
+    if (branch && branch === ref && (requireQueue || current.base !== tested.base)) {
       try {
         const path = 'rules/branches/' + encodeURIComponent(branch);
         for (let page = 1; ; page++) {
@@ -388,47 +394,37 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(errors.length ? 1 : 0);
   }
   const results = decode(process.env.RESULTS);
-  const full = process.env.DRAFT_FEEDBACK !== 'true';
-  // BASE_CHECK marks a ready pull request, the one full event that may omit
-  // ready-scoped jobs its plan found unaffected.
-  const ready = full && process.env.BASE_CHECK === 'true' ? { sha: process.env.GITHUB_SHA } : undefined;
-  const errors = gateErrors(results, process.env.RUN_CANCELLED === 'true', {
-    full, tls: process.env.TLS_REQUESTED === 'true', requireCheckpoint: !full, ready,
-  });
+  const draft = process.env.DRAFT_FEEDBACK === 'true';
+  const stage = process.env.CI_STAGE;
+
+  const scoped = stage === 'ready' || stage === 'draft';
+  const ready = scoped || (!stage && !draft && process.env.BASE_CHECK === 'true') ? { sha: process.env.GITHUB_SHA } : undefined;
+  const errors = stage ? stageErrors(results, {
+    stage, draft, sha: process.env.GITHUB_SHA, pullRequest: process.env.GITHUB_EVENT_NAME === 'pull_request',
+  }) : [];
+  if (stage) {
+    delete results.smoke;
+    delete results.typecheck;
+  }
+  errors.push(...gateErrors(results, process.env.RUN_CANCELLED === 'true', {
+    full: true, tls: process.env.TLS_REQUESTED === 'true', ready,
+  }));
   if (ready && process.env.GITHUB_STEP_SUMMARY) {
     const omitted = readyOmissions(decode(results?.detect?.outputs?.plan), ready.sha);
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
-      '## Ready validation',
-      '- Omitted as unaffected by the merge tree: ' + (omitted.join(', ') || 'none'),
+      '## ' + (draft ? 'Draft' : 'Ready') + ' validation',
+      '- Deferred to full validation: ' + (omitted.join(', ') || 'none'),
       '- Every other required job must succeed.',
       '',
     ].join('\n'));
   }
-  if (!full && process.env.GITHUB_STEP_SUMMARY) {
-    const plan = decode(results?.detect?.outputs?.plan);
-    const nested = decode(results?.core?.outputs?.results) ?? {};
-    const outcomes = [...Object.entries(results ?? {}).filter(([id]) => id !== 'core' || !Object.keys(nested).length),
-      ...Object.entries(nested).map(([id, job]) => ['core/' + id, job])];
-    const ran = outcomes.filter(([, job]) => job?.result && job.result !== 'skipped')
-      .map(([id, job]) => id + ' (' + job.result + ')');
-    appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
-      '## Draft validation',
-      '- Ran: ' + (ran.join(', ') || 'none'),
-      '- Reused success: ' + (Object.keys(plan?.reused ?? {}).join(', ') || 'none'),
-      '- Skipped as unaffected: ' + (plan?.unaffected?.join(', ') || 'none'),
-      '',
-    ].join('\n'));
-  }
-  const checkpoint = full ? undefined : jobCheckpoint(results);
-  if (checkpoint && process.env.GITHUB_EVENT_NAME === 'pull_request') {
-    writeFileSync('ci-state.json', JSON.stringify(checkpoint));
-  }
   if (process.env.BASE_CHECK === 'true') {
     const { tested, current } = await readFreshness({
       api: process.env.GITHUB_API_URL, token: process.env.GATE_TOKEN, repository: process.env.GITHUB_REPOSITORY,
-      sha: process.env.GITHUB_SHA, pr: process.env.PR_NUMBER, ref: process.env.GITHUB_BASE_REF,
+      sha: process.env.GITHUB_SHA, pr: process.env.PR_NUMBER, ref: process.env.GITHUB_BASE_REF, requireQueue: scoped,
     });
     errors.push(...freshnessErrors(tested, current));
+    if (scoped && !current?.mergeQueue) errors.push('Merge queue unavailable. Add ci:full to validate this candidate before merging.');
     if (current?.mergeQueue === true) {
       console.log('The merge queue revalidates against the current base.');
     }

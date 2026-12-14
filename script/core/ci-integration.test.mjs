@@ -9,11 +9,10 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { calledWorkflows, checkScopes } from './check-coverage.mjs';
 import { discoverInputs, repositoryInputs, undeclaredInputs } from './ci-discovery.mjs';
-import { carryTitle, gateErrors, proofJobs, readyOmissions, readyScoped, requiredCoreJobs, requiredJobs, shards } from './ci-gate.mjs';
-import { carryJobs, chooseMode, fingerprintJobs } from './ci-history.mjs';
+import { smokeTargets, typeTargets, carryTitle, gateErrors, proofJobs, readyOmissions, readyScoped, requiredCoreJobs, requiredJobs, shards } from './ci-gate.mjs';
 import {
-  activeEvent, classify, classifyCheckout, comparisonAncestry, condition, config, coreJobsInput, diffPaths, draftFeedback,
-  gateName, planDraft, planEvent, planJobs, planReady, rustAreas,
+  activeEvent, classify, classifyCheckout, condition, config, coreJobsInput, diffPaths, draftFeedback,
+  gateName, planEvent, planJobs, planReady, pullRequestPlan, rustAreas,
 } from './ci-plan.mjs';
 
 const selected = ({ validate }) => Object.keys(validate).filter(id => validate[id]).sort();
@@ -137,7 +136,7 @@ test('Git planner runs locked all-feature Cargo metadata', t => {
   assert.equal(readFileSync(join(cwd, 'args'), 'utf8'), 'metadata\n--locked\n--all-features\n--format-version\n1\n');
 });
 
-test('Git ancestry and merge-tree proofs reject rewrites, base advances and changed inputs', t => {
+test('merge trees with symlinks widen PR checks', t => {
   const { cwd, commit, git } = repo(t);
   const files = { 'data.txt': 'value', '.github/workflows/validate.yaml': 'jobs: {}' };
   const common = commit(files);
@@ -145,35 +144,15 @@ test('Git ancestry and merge-tree proofs reject rewrites, base advances and chan
   const before = commit({ ...files, 'pr.txt': 'previous' }, common);
   const branch = commit({ ...files, 'pr.txt': 'next' }, before);
   const merge = commit(files, base, branch);
-  const { ancestor, advancedBase } = comparisonAncestry(cwd, base);
-  assert.equal(ancestor(before, branch), true);
-  assert.equal(ancestor(before, base), false);
-  assert.equal(advancedBase(before, branch), false);
-  assert.equal(advancedBase(before, merge), true);
-
-  const plan = () => ({ validate: { rust: false, core: false }, core: { foundation: false } });
   git(['update-ref', 'HEAD', merge]);
-  const prior = { pending: ['rust'], passed: { 'core/foundation': fingerprintJobs(cwd, base, plan())['core/foundation'] } };
-  const same = carryJobs(plan(), prior, false, fingerprintJobs(cwd, base, plan()));
-  assert.deepEqual(same.carried, ['rust']);
-  assert.ok(same.reused['core/foundation']);
-  assert.equal(carryJobs(plan(), prior, false, fingerprintJobs(cwd, common, plan())).core.foundation, true);
-  for (const [path, value] of [['data.txt', 'changed'], ['.github/workflows/validate.yaml', 'jobs: {other: {}}']]) {
-    git(['update-ref', 'HEAD', commit({ ...files, [path]: value }, merge)]);
-    assert.equal(carryJobs(plan(), prior, false, fingerprintJobs(cwd, base, plan())).core.foundation, true);
-  }
   const link = git(['hash-object', '-w', '--stdin'], 'some/other/path');
   const workflowsTree = git(['rev-parse', 'HEAD:.github']);
   const linked = git(['mktree'], '040000 tree ' + workflowsTree + '\t.github\n120000 blob ' + link + '\tlink\n');
-  git(['update-ref', 'HEAD', git(['commit-tree', linked, '-p', merge], 'linked tree\n')]);
-  assert.throws(() => fingerprintJobs(cwd, base, plan()), /links without an input proof/);
   const sha = git(['commit-tree', linked, '-p', base, '-p', branch], 'linked merge\n');
   git(['update-ref', 'HEAD', sha]);
   const linkedPlan = planReady(cwd, readyEvent(base, branch), workflows.validate, workflows.core, { sha });
   assert.equal(linkedPlan.full, true);
   assert.match(linkedPlan.reason, /links without an input proof/);
-  const event = { action: 'synchronize', before, after: branch, pull_request: { draft: true, base: { sha: base, ref: 'main', repo: { full_name: 'org/repo' } }, head: { sha: branch, repo: { full_name: 'org/repo' } } } };
-  assert.equal(chooseMode('pull_request', event, { head: before, base, branch: 'main' }, ancestor, 2, advancedBase).mode, 'full');
 });
 
 test('input discovery requires explicit sharing for Rust, script, workflow and fixture reads', () => {
@@ -205,19 +184,14 @@ test('checked-in validation separates draft feedback and cannot skip the require
   assert.deepEqual(validate.on.merge_group.types, ['checks_requested']);
   assert.equal(validate.on.pull_request.types.includes('unlabeled'), false);
   assert.equal(validate.concurrency['cancel-in-progress'], "$" + "{{ github.event_name == 'pull_request' }}");
-  assert.deepEqual(gate.needs.toSorted(), ['detect', ...requiredJobs].sort());
+  assert.deepEqual(gate.needs.toSorted(), ['detect', 'typecheck', 'smoke', ...requiredJobs].sort());
   assert.equal(gate.if, '$' + '{{ always() }}');
   assert.equal(gate.name, gateName);
   assert.equal(core.on.workflow_call.inputs.jobs.default, '');
   assert.equal(validate.jobs.core.with.jobs, coreJobsInput);
   const detector = validate.jobs.detect;
   assert.equal(detector.steps.find(step => step.id === 'scope').if, planEvent);
-  const selected = detector.steps.find(step => step.with?.path === 'ci-selected.json');
-  const final = gate.steps.find(step => step.with?.path === 'ci-state.json');
-  assert.match(selected.uses, /^actions\/upload-artifact@/);
-  assert.match(final.uses, /^actions\/upload-artifact@/);
-  assert.equal(selected.if, draftFeedback + " && github.event.action != 'ready_for_review'");
-  assert.equal(final.if, 'always() && !cancelled() && ' + draftFeedback);
+  assert.equal(detector.outputs.stage, '${{ steps.scope.outputs.stage }}');
   assert.equal(gate.steps.find(step => step.if === 'cancelled()').run, 'exit 1');
   for (const id of requiredJobs.filter(id => !['validate', 'workflow-lint'].includes(id))) {
     assert.equal(validate.jobs[id].needs, 'detect');
@@ -257,79 +231,8 @@ test('the actual full gate ignores an undersized planner output and rejects skip
   assert.equal(gate({ core: { result: 'success', outputs: { results: '{}' } } }), 1);
 });
 
-test('draft gate requires a separate fingerprint proof for each skipped core job', () => {
-  const digest = 'a'.repeat(64);
-  const plan = {
-    validate: Object.fromEntries(requiredJobs.map(id => [id, id !== 'core' && id !== 'remote-tls-acceptance'])),
-    core: { foundation: false, 'linux-capabilities': false },
-    checkpoint: { pr: 1 }, fingerprints: { 'core/foundation': digest, 'core/linux-capabilities': digest },
-    reused: { 'core/foundation': digest, 'core/linux-capabilities': digest },
-  };
-  const jobs = Object.fromEntries(Object.entries(plan.validate).map(([id, selected]) =>
-    [id, { result: selected ? 'success' : 'skipped', outputs: { completed: 'true', 'core-coverage': 'true' } }]));
-  const result = () => spawnSync(process.execPath, [join(root, 'script/core/ci-gate.mjs')], {
-    cwd: root, env: { ...process.env, GITHUB_EVENT_NAME: 'fixture', DRAFT_FEEDBACK: 'true',
-      RESULTS: JSON.stringify({ ...jobs, detect: { result: 'success', outputs: { plan: JSON.stringify(plan) } } }) },
-  }).status;
-  assert.equal(result(), 0);
-  delete plan.reused['core/foundation'];
-  assert.equal(result(), 1);
-  delete plan.checkpoint;
-  assert.equal(result(), 1);
-});
-
-test('draft scope compares the tested tree against the current base and reuses only matching job inputs', t => {
-  const { cwd, commit } = repo(t);
-  const files = {
-    '.github/workflows/validate.yaml': 'jobs: {}',
-    'tools/browser-image/feature.txt': 'old',
-    'dashboard/src/feature.txt': 'old',
-  };
-  const ancestor = commit(files);
-  const baseFiles = { ...files, 'dashboard/src/base-only.ts': 'present on the current base' };
-  const base = commit(baseFiles, ancestor);
-  const rawHead = commit({ ...files, 'tools/browser-image/feature.txt': 'new' }, ancestor);
-  const change = { ...baseFiles, 'tools/browser-image/feature.txt': 'new' };
-  const first = commit(change, base, rawHead);
-  const next = commit({ ...change, 'dashboard/src/feature.txt': 'new' }, first);
-  const options = { newGraph: { directory: cwd, metadata: metadata(cwd) } };
-  const draft = (tree, extra) => planDraft(cwd, base, tree, workflows.validate, workflows.core, { ...options, ...extra });
-  const firstPlan = draft(first);
-  assert.deepEqual(selected(firstPlan), ['browser-vm-image', 'validate', 'workflow-lint']);
-  assert.ok(firstPlan.unaffected.includes('rust'));
-  assert.ok(!firstPlan.reused.rust);
-  const report = join(cwd, 'summary');
-  const gate = plan => {
-    const results = Object.fromEntries(Object.entries(plan.validate).map(([id, selected]) =>
-      [id, { result: selected ? 'success' : 'skipped', outputs: { completed: 'true', 'core-coverage': 'true' } }]));
-    results.detect = { result: 'success', outputs: { plan: JSON.stringify({ ...plan, checkpoint: { pr: 1 } }) } };
-    return spawnSync(process.execPath, [join(root, 'script/core/ci-gate.mjs')], { cwd, env: {
-      ...process.env, GITHUB_EVENT_NAME: 'fixture', DRAFT_FEEDBACK: 'true', RESULTS: JSON.stringify(results), GITHUB_STEP_SUMMARY: report,
-    } }).status;
-  };
-  assert.equal(gate(firstPlan), 0);
-  assert.match(readFileSync(report, 'utf8'), /Ran: .*browser-vm-image \(success\)/);
-  assert.match(readFileSync(report, 'utf8'), /Skipped as unaffected: .*rust/);
-  assert.equal(gate({ ...firstPlan, unaffected: firstPlan.unaffected.filter(id => id !== 'rust') }), 1);
-  const prior = { passed: { 'browser-vm-image': firstPlan.fingerprints['browser-vm-image'] }, pending: [] };
-  const second = draft(next, { prior });
-  assert.equal(second.validate['browser-vm-image'], false);
-  assert.equal(second.reused['browser-vm-image'], prior.passed['browser-vm-image']);
-  assert.equal(gate(second), 0);
-  assert.match(readFileSync(report, 'utf8'), /Reused success: .*browser-vm-image/);
-  assert.equal(second.validate.dashboard, true);
-  assert.notEqual(second.fingerprints.dashboard, firstPlan.fingerprints.dashboard);
-  assert.equal(second.fingerprints.rust, firstPlan.fingerprints.rust);
-  const third = commit({ ...change, 'tools/browser-image/feature.txt': 'third' }, next);
-  assert.equal(draft(third, { prior }).validate['browser-vm-image'], true);
-  assert.equal(draft(first, { prior: { pending: ['rust'], passed: {} } }).validate.rust, true);
-  assert.equal(draft(first, { prior, uncertain: true }).validate.rust, true);
-  const policy = commit({ ...change, 'script/core/ci-areas.json': '{}' }, first);
-  assert.equal(draft(policy, { prior }).validate['browser-vm-image'], true);
-});
-
-test('a shared include changes the scope and proof for both consuming areas', t => {
-  const { cwd, commit } = repo(t);
+test('a shared include selects both consuming areas', t => {
+  const { cwd, commit, git } = repo(t);
   const files = {
     '.github/workflows/validate.yaml': 'jobs: {}',
     'api/openapi.yaml': 'old',
@@ -339,17 +242,19 @@ test('a shared include changes the scope and proof for both consuming areas', t 
   const changed = { ...files, 'api/openapi.yaml': 'new' };
   const head = commit(changed, base);
   const graph = { directory: cwd, metadata: metadata(cwd) };
-  const draft = tree => planDraft(cwd, base, tree, workflows.validate, workflows.core, { newGraph: graph });
-  const previous = draft(base), current = draft(head);
+  const impact = (files, head) => {
+    const sha = commit(files, base, head);
+    git(['update-ref', 'HEAD', sha]);
+    return planReady(cwd, readyEvent(base, head), workflows.validate, workflows.core, { sha, newGraph: graph });
+  };
+  const current = impact(changed, head);
   assert.equal(current.full, false);
   assert.equal(current.validate.rust, true);
   assert.equal(current.core.foundation, true);
   assert.equal(current.validate.dashboard, false);
-  assert.notEqual(current.fingerprints.rust, previous.fingerprints.rust);
-  assert.notEqual(current.fingerprints['core/foundation'], previous.fingerprints['core/foundation']);
-  const removed = draft(commit({ ...files, 'crates/canaveral-model-execution/src/lib.rs': '' }, head));
+  const withoutReader = { ...files, 'crates/canaveral-model-execution/src/lib.rs': '' };
+  const removed = impact(withoutReader, commit(withoutReader, head));
   assert.equal(removed.validate.rust, true);
-  assert.notEqual(removed.fingerprints.rust, current.fingerprints.rust);
 });
 
 test('a draft edit to a crate that a validation script tests selects that job', t => {
@@ -366,13 +271,13 @@ test('a draft edit to a crate that a validation script tests selects that job', 
   const head = commit({ ...files, 'crates/execution-core/src/lease_guard.rs': 'new' }, base);
   const graph = metadata(cwd);
   graph.packages.find(pkg => pkg.name === 'canaveral-execution-core').manifest_path = join(cwd, 'crates/execution-core/Cargo.toml');
-  const draft = tree => planDraft(cwd, base, tree, workflows.validate, workflows.core, { newGraph: { directory: cwd, metadata: graph } });
-  const before = draft(base), plan = draft(head);
+  const plan = planJobs(classifyCheckout(cwd, base, head, cwd, {
+    ...workflows, newGraph: { directory: cwd, metadata: graph }, incremental: true,
+  }), workflows.validate, workflows.core);
   assert.equal(plan.full, false);
   assert.equal(plan.validate['legacy-validation'], true);
   assert.equal(plan.validate.rust, true);
   assert.equal(plan.validate.dashboard, false);
-  assert.notEqual(plan.fingerprints['legacy-validation'], before.fingerprints['legacy-validation']);
   // The scope check finds the edge through the script, so the area cannot be dropped silently.
   const scopes = structuredClone(config);
   scopes.jobs['legacy-validation'] = scopes.jobs['legacy-validation'].filter(area => area !== 'lease-guard');
@@ -381,13 +286,6 @@ test('a draft edit to a crate that a validation script tests selects that job', 
 });
 
 test('ready and merge-group events read no draft proof', () => {
-  const before = 'a'.repeat(40), after = 'b'.repeat(40);
-  const pr = { draft: false, base: { sha: before, ref: 'main' }, head: { sha: after } };
-  const prior = { head: before, base: before, branch: 'main', passed: { rust: 'a'.repeat(64) } };
-  for (const [type, event] of [['pull_request', { action: 'ready_for_review', pull_request: pr }],
-    ['merge_group', { action: 'checks_requested' }]]) {
-    assert.equal(chooseMode(type, event, prior, () => true).mode, 'full');
-  }
   // A ready pull request is planned by planReady, which takes no prior run.
   assert.equal(workflows.validate.jobs.detect.steps.find(step => step.id === 'scope').if, planEvent);
   assert.equal(planReady.length, 4);
@@ -401,7 +299,7 @@ const fullResults = () => {
   results['remote-tls-acceptance'].result = 'skipped';
   return results;
 };
-// The gate writes its proof and checkpoint files to its working directory.
+// The gate writes its proof file to its working directory.
 const gateDirectory = realpathSync(mkdtempSync(join(tmpdir(), 'canaveral-ci-gate-')));
 after(() => rmSync(gateDirectory, { recursive: true, force: true }));
 function runGate(env) {
@@ -438,6 +336,16 @@ test('the actual gate re-reads the pull request base on ready pull requests', as
   // The ready gate records whose run this is for later carried runs.
   assert.deepEqual(JSON.parse(readFileSync(join(gateDirectory, 'ci-required-proof.json'), 'utf8')), {
     version: 1, repository: 'owner/repo', pr: 7, run: 41, attempt: 2, head: tested.head, baseRef: 'main', baseSha: tested.base, passed: true });
+  const staged = { ...env, CI_STAGE: 'ready', GITHUB_EVENT_NAME: 'pull_request',
+    RESULTS: stagedResults(pullRequestPlan(planJobs(classify(null, new Map()), workflows.validate, workflows.core), tested.merge, false)) };
+  assert.match((await runGate(staged)).output, /Merge queue unavailable/);
+  live.rules = [{ type: 'merge_queue' }];
+  const accepted = await runGate(staged);
+  assert.equal(accepted.status, 0, accepted.output);
+  const failed = JSON.parse(staged.RESULTS);
+  failed.smoke.result = 'failure';
+  assert.equal((await runGate({ ...staged, RESULTS: JSON.stringify(failed) })).status, 1);
+  live.rules = [];
   // A ready run may omit a ready-scoped job only with a plan for this merge
   // commit. Push and merge group runs (no BASE_CHECK) omit nothing.
   const omitting = tree => {
@@ -563,7 +471,7 @@ test('unchanged-input events neither cancel the full run nor leave the head with
     assert.equal(group, context.github.event_name === 'pull_request' ? `validate-7-${active ? 'run' : 'unchanged'}` : 'validate-99', label);
     if (context.github.event.pull_request?.draft) continue;
     for (const [id, job] of Object.entries(validate.jobs)) {
-      if (['detect', 'ci-required', 'remote-tls-acceptance'].includes(id)) continue;
+      if (['detect', 'typecheck', 'smoke', 'ci-required', 'remote-tls-acceptance'].includes(id)) continue;
       assert.equal(!!evaluate(job.if, context), active, `${label}: ${id}`);
     }
   }
@@ -712,25 +620,9 @@ test('a gate without an explicit draft flag applies the full rule', async () => 
   assert.equal((await runGate({ RESULTS: JSON.stringify(fullResults()), DRAFT_FEEDBACK: '' })).status, 0);
 });
 
-test('only a pull request draft gate writes its checkpoint', t => {
-  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'canaveral-ci-state-')));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const plan = { validate: Object.fromEntries(requiredJobs.map(id => [id, id !== 'remote-tls-acceptance'])),
-    core: { foundation: true }, checkpoint: { pr: 1, head: 'a'.repeat(40) }, fingerprints: {} };
-  const results = fullResults();
-  results.core.outputs.results = JSON.stringify({ foundation: { result: 'success' } });
-  results.detect.outputs.plan = JSON.stringify(plan);
-  const gate = event => spawnSync(process.execPath, [join(root, 'script/core/ci-gate.mjs')], {
-    cwd, env: { ...process.env, RESULTS: JSON.stringify(results), DRAFT_FEEDBACK: 'true', GITHUB_EVENT_NAME: event } }).status;
-  assert.equal(gate('push'), 0);
-  assert.throws(() => readFileSync(join(cwd, 'ci-state.json')));
-  assert.equal(gate('pull_request'), 0);
-  assert.equal(JSON.parse(readFileSync(join(cwd, 'ci-state.json'), 'utf8')).pr, 1);
-});
-
 test('every job in the checked-in workflows has inputs in the area map', () => {
   const { validate, core } = workflows;
-  const fixed = ['detect', 'ci-required', 'core', 'validate', 'workflow-lint', 'remote-tls-acceptance'];
+  const fixed = ['detect', 'typecheck', 'smoke', 'ci-required', 'core', 'validate', 'workflow-lint', 'remote-tls-acceptance'];
   for (const id of Object.keys(validate.jobs).filter(id => !fixed.includes(id))) assert.ok(Object.hasOwn(config.jobs, id), id);
   for (const id of Object.keys(core.jobs)) assert.ok(Object.hasOwn(config.jobs, 'core/' + id), 'core/' + id);
   for (const id of ['core/linux-mesh-wire', 'core/apple-helper', 'core/lease-proofs', 'core/lease-witnesses']) {
@@ -779,33 +671,6 @@ test('core jobs from main run only when their own inputs change', () => {
   const quarantine = selectedCore(['script/core/quarantine.yaml']);
   for (const id of ['foundation', 'vm-driver', 'vm-linux', 'mesh-control', 'linux-mesh-wire', 'apple-helper']) assert.ok(quarantine.includes(id), id);
   assert.deepEqual(selectedCore(['script/test_mesh_macos.sh']), ['macos-mesh-wire']);
-});
-
-test('a red core job from main stays selected on a later unrelated draft push', () => {
-  const { validate, core } = workflows;
-  const later = planJobs(classify(['dashboard/src/app.tsx'], new Map()), validate, core);
-  assert.equal(later.core['linux-mesh-wire'], false);
-  const carried = carryJobs(later, { pending: ['core/linux-mesh-wire'], passed: {} });
-  assert.equal(carried.core['linux-mesh-wire'], true);
-  assert.equal(carried.validate.core, true);
-  assert.deepEqual(carried.carried, ['core/linux-mesh-wire']);
-  const results = Object.fromEntries(Object.entries(carried.validate).map(([id, selected]) =>
-    [id, { result: selected ? 'success' : 'skipped', outputs: { completed: 'true', 'core-coverage': 'true' } }]));
-  // Unselected jobs carry an input proof, as planDraft records for unaffected jobs.
-  const unaffected = [...Object.keys(carried.validate).filter(id => !carried.validate[id]),
-    ...Object.keys(carried.core).filter(id => !carried.core[id]).map(id => 'core/' + id)];
-  const fingerprints = Object.fromEntries(unaffected.map(id => [id, 'a'.repeat(64)]));
-  const plan = { ...carried, unaffected, fingerprints, checkpoint: { pr: 1 } };
-  results.detect = { result: 'success', outputs: { plan: JSON.stringify(plan) } };
-  const report = jobs => {
-    results.core.outputs.results = JSON.stringify(Object.fromEntries(Object.entries(carried.core).map(([id, selected]) =>
-      [id, { result: selected ? jobs[id] ?? 'success' : 'skipped' }])));
-    return gateErrors(results, false, { requireCheckpoint: true });
-  };
-  assert.deepEqual(report({}), []);
-  for (const result of ['failure', 'cancelled', 'skipped']) {
-    assert.deepEqual(report({ 'linux-mesh-wire': result }), [`core/linux-mesh-wire did not succeed (${result}).`], result);
-  }
 });
 
 // A ready pull request runs every required job except the ready-scoped ones
@@ -1031,9 +896,13 @@ test('ready-scoped jobs read only inputs inside their areas', () => {
     if (source) current.parents.push(source.slice('--from='.length));
     else current.copies.push(...words.filter(word => !word.startsWith('--')).slice(0, -1));
   }
-  const built = [...validate.jobs['container-images'].steps.find(step => /docker buildx build/.test(step.run ?? '')).run
-    .matchAll(/for target in ([\w\s-]+); do/g)][0][1].trim().split(/\s+/);
-  assert.deepEqual(built, ['orchestrator', 'dashboard']);
+  const compose = parse(readFileSync(join(root, 'compose.yaml'), 'utf8'));
+  const commands = validate.jobs['container-images'].steps.map(step => step.run).join('\n');
+  assert.match(commands, /docker compose --profile setup --profile dashboard build/);
+  assert.match(commands, /docker compose up --detach --no-build dashboard/);
+  assert.match(commands, /docker compose --profile '\*' down --volumes/);
+  const built = [...new Set(Object.values(compose.services).map(service => service.build.target))];
+  assert.deepEqual(built.sort(), ['dashboard', 'orchestrator']);
   const reached = new Set(), pending = [...built];
   while (pending.length) {
     const stage = stages.get(pending.pop());
@@ -1063,4 +932,66 @@ test('ready-scoped jobs read only inputs inside their areas', () => {
     assert.match(cache?.with.key, /steps\.tlc\.outputs\.revision/, id);
     assert.match(cache?.with.key, /hashFiles\('models\/lease\/check\.sh'\)/, id);
   }
+});
+
+function stagedResults(plan) {
+  const results = plan ? readyResults(plan) : fullResults();
+  results.validate.outputs.inventory = plan ? 'sources' : 'full';
+  for (const [key, job, entries] of [['types', 'typecheck', plan?.types ?? []], ['smoke', 'smoke', plan?.smoke ?? smokeTargets]]) {
+    results[job] = { result: entries.length ? 'success' : 'skipped' };
+    if (entries.length) results.detect.outputs[key] = JSON.stringify(entries);
+  }
+  return JSON.stringify(results);
+}
+
+test('PR stages select affected builds and defer every expensive suite to the queue', () => {
+  const plan = (paths, draft = false) => pullRequestPlan(
+    planJobs(classify(paths, new Map()), workflows.validate, workflows.core), '3'.repeat(40), draft);
+  const docs = plan(['docs/overview.md']);
+  assert.deepEqual(docs.smoke, []);
+  assert.deepEqual(docs.types, []);
+  assert.deepEqual(selected(docs), ['validate', 'workflow-lint']);
+  assert.deepEqual(plan(['dashboard/src/app.ts']).smoke, ['web']);
+  assert.ok(plan(['sdk/typescript/src/index.ts']).smoke.includes('library'));
+  assert.deepEqual(plan(null, true).smoke, []);
+  assert.deepEqual(plan(null, true).types, typeTargets);
+  assert.deepEqual(plan(['.github/workflows/validate.yaml']).smoke, smokeTargets);
+  assert.ok(workflows.validate.jobs.detect.outputs.smoke.includes(JSON.stringify(smokeTargets)));
+});
+
+test('queue rejects incomplete results and cannot use a PR stage or a stale plan', async () => {
+  const sha = '3'.repeat(40);
+  const impact = planJobs(classify(null, new Map()), workflows.validate, workflows.core);
+  const check = (stage, results, event, revision = sha) => runGate({
+    CI_STAGE: stage, RESULTS: results, GITHUB_EVENT_NAME: event, BASE_CHECK: 'false',
+    DRAFT_FEEDBACK: String(stage === 'draft'), GITHUB_SHA: revision,
+  });
+  const draft = stagedResults(pullRequestPlan(impact, sha, true));
+  assert.equal((await check('draft', draft, 'pull_request')).status, 0);
+  assert.equal((await check('draft', draft, 'pull_request', '4'.repeat(40))).status, 1);
+  const ready = stagedResults(pullRequestPlan(impact, sha, false));
+  assert.equal((await check('ready', ready, 'merge_group')).status, 1);
+  assert.equal((await check('full', ready, 'merge_group')).status, 1);
+  const full = stagedResults();
+  assert.equal((await check('full', full, 'merge_group')).status, 0);
+  for (const mutate of [
+    r => { r.smoke.result = 'skipped'; },
+    r => { r.core.result = 'failure'; },
+    r => { r.validate.outputs.inventory = 'sources'; },
+    r => { r.detect.outputs.smoke = '["service"]'; },
+  ]) {
+    const results = JSON.parse(full);
+    mutate(results);
+    assert.equal((await check('full', JSON.stringify(results), 'merge_group')).status, 1);
+  }
+});
+
+test('release validates the tag revision and requires it on main before publishing', () => {
+  const { validation, qualification, release } = workflow('release').jobs;
+  assert.equal(validation.uses, './.github/workflows/validate.yaml');
+  assert.equal(qualification.needs, 'validation');
+  assert.equal(release.needs, 'qualification');
+  assert.equal(release.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.ref, '${{ github.sha }}');
+  const source = readFileSync(join(root, 'script/publish_release.mjs'), 'utf8');
+  assert.match(source, /'merge-base','--is-ancestor',revision,'origin\/main'[\s\S]*releaseIdentity\(tag,configured,lock,revision,.*process.env.GITHUB_SHA/);
 });

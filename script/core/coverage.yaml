@@ -4009,6 +4009,7 @@ coverage:
     checks:
       - job: validate
         tests:
+          - ci-scoping::release validates the tag revision and requires it on main before publishing
           - ci-scoping::Cargo selection follows transitive, target-specific and development dependencies
           - ci-scoping::unknown input
           - ci-scoping::input discovery requires explicit sharing for Rust, script, workflow and fixture reads
@@ -4041,7 +4042,7 @@ coverage:
           - ci-scoping::reusable workflow changes run the full suite
           - ci-scoping::area map changes run the full suite
           - ci-scoping::input discovery changes run the full suite
-          - ci-scoping::draft history changes run the full suite
+          - ci-scoping::smoke test changes select broad checks
           - ci-scoping::a workflow reading a changed input maps to its caller jobs
           - ci-scoping::every job in the checked-in workflows has inputs in the area map
           - coverage-checker::a workflow job missing from the area map fails the check
@@ -4071,19 +4072,13 @@ coverage:
           - ci-scoping::a full run requires requested remote TLS and the fixed core jobs
           - ci-scoping::the full gate requires every core job in the area map, including main's newer jobs
           - coverage-checker::no workflow runs on pull_request_target or workflow_run
-          - ci-scoping::a pull_request_target draft event runs the full suite
-          - ci-scoping::a draft from a fork runs the full suite
-          - ci-scoping::a draft without a known head repository runs the full suite
           - "ci-scoping::the plan must keep the always-run jobs: shard missing from plan and results"
           - "ci-scoping::the plan must keep the always-run jobs: core flag missing from plan and results"
           - "ci-scoping::the plan must keep the always-run jobs: validate unselected and skipped"
           - "ci-scoping::the plan must keep the always-run jobs: workflow lint unselected and skipped"
           - "ci-scoping::the plan must keep the always-run jobs: empty core plan"
           - "ci-scoping::the plan must keep the always-run jobs: selected core job behind an unselected caller"
-          - ci-scoping::a draft skip needs a proof that matches the current job fingerprint
           - ci-scoping::a gate without an explicit draft flag applies the full rule
-          - ci-scoping::the draft checkpoint records every job that ran without proof as pending
-          - ci-scoping::only a pull request draft gate writes its checkpoint
   - capabilities:
       - feature:ci-current-base-gate
       - feature:ci-merge-queue-base-freshness
@@ -4121,38 +4116,23 @@ coverage:
         tests:
           - ci-scoping::platform-specific harnesses select their consuming jobs and enter their input proofs
           - ci-scoping::the core wrapper uses the pull request plan on ready and draft runs
-          - ci-scoping::draft and ready plans use the complete tested diff with draft-only reuse
+          - ci-scoping::draft and ready plans use the complete tested diff
           - ci-scoping::a ready pull request omits only ready-scoped jobs that its merge tree leaves unchanged
           - ci-scoping::the ready gate accepts only planned ready-scoped omissions for the tested merge commit
           - ci-scoping::ready-scoped jobs follow the plan on pull requests and always run on full events
           - ci-scoping::ready-scoped jobs read only inputs inside their areas
           - ci-scoping::the actual gate re-reads the pull request base on ready pull requests
   - capabilities:
-      - feature:ci-incremental-draft-checkpoint
+      - feature:ci-staged-pr-validation
     checks:
       - job: validate
         tests:
-          - ci-scoping::ordinary draft push
-          - ci-scoping::draft scope compares the tested tree against the current base and reuses only matching job inputs
-          - ci-scoping::a shared include changes the scope and proof for both consuming areas
+          - ci-scoping::PR stages select affected builds and defer every expensive suite to the queue
+          - ci-scoping::queue rejects incomplete results and cannot use a PR stage or a stale plan
+          - ci-scoping::a shared include selects both consuming areas
           - ci-scoping::ready and merge-group events read no draft proof
-          - ci-scoping::draft gate requires a separate fingerprint proof for each skipped core job
-          - ci-scoping::unavailable Actions history and capped inventories are cache misses
-          - ci-scoping::Git ancestry and merge-tree proofs reject rewrites, base advances and changed inputs
-          - ci-scoping::a base-only merge with an unchanged base SHA uses whole PR scope
-          - ci-scoping::draft becomes ready
-          - ci-scoping::ci:full forces full in a draft
-          - ci-scoping::manual run
-          - ci-scoping::push to main
-          - ci-scoping::nightly schedule
-          - ci-scoping::merge queue
+          - ci-scoping::merge trees with symlinks widen PR checks
           - coverage-checker::default pull request events omit required review and retarget runs
-          - ci-scoping::previous failure in an untouched area remains selected until it passes
-          - ci-scoping::a red core job from main stays selected on a later unrelated draft push
-          - ci-scoping::a detection checkpoint carries selected jobs on cancellation without widening scope
-          - ci-scoping::missing history including cancellation carries uncertain jobs forward
-          - ci-scoping::an older checkpoint cannot clear jobs in an unobserved push
-          - ci-scoping::the Actions API uses the final checkpoint when its run completed
 
   # Target capability and guest channel contracts
   - capabilities:

@@ -5,7 +5,7 @@ import { run } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { proofJobs, stepConditions, failureUpload } from './ci-gate.mjs';
-import { activeEvent, commandScopeIssues, concurrencyGroup, condition, config, coreJobsInput, coreResultsOutput, draftFeedback, gateEnv, gateName, gateTimeout, planEvent, proofUpload, runName } from './ci-plan.mjs';
+import { activeEvent, commandScopeIssues, concurrencyGroup, condition, config, coreJobsInput, coreResultsOutput, draftFeedback, matrixJobs, gateEnv, gateName, gateTimeout, planEvent, proofUpload, runName } from './ci-plan.mjs';
 import { evidenceInventory, evidenceWiringIssues, readEvidence } from './web-evidence.mjs';
 
 // Web suites are credited only from evidence that the test ran and passed on each
@@ -58,8 +58,8 @@ const nodeRuns = [
   },
   {
     job: 'validate',
-    command: 'node --test script/core/ci-plan.test.mjs script/core/ci-gate.test.mjs script/core/ci-history.test.mjs script/core/ci-integration.test.mjs',
-    files: ['script/core/ci-plan.test.mjs', 'script/core/ci-gate.test.mjs', 'script/core/ci-history.test.mjs', 'script/core/ci-integration.test.mjs'],
+    command: 'node --test script/core/ci-plan.test.mjs script/core/ci-gate.test.mjs script/core/ci-integration.test.mjs',
+    files: ['script/core/ci-plan.test.mjs', 'script/core/ci-gate.test.mjs', 'script/core/ci-integration.test.mjs'],
     target: 'ci-scoping',
   },
   {
@@ -181,9 +181,13 @@ const workloadEvidence = Object.fromEntries(Object.entries({
   'local-reconcile-crash-recovery': 'durable_reconciliation_survives_sigkill_across_commit_dispatch_and_report',
 }).map(([feature, test]) => [`feature:${feature}`, { job: foundation, test: `http::reconcile_cases::${test}` }]));
 
-export function deriveCapabilities(contract, cli) {
+// These surfaces are emitted by compiled binaries. Only the full audit
+// can enumerate them. Never count them as verified by the PR source check.
+const compiledKinds = new Set(['cli', 'daemon', 'installer-cli']);
+export function deriveCapabilities(contract, cli, sourceOnly = false) {
   const sources = {};
   const add = (kind, names) => {
+    if (sourceOnly && compiledKinds.has(kind)) return;
     if (!Array.isArray(names) || !names.length || names.some(name => typeof name !== 'string' || !name)) {
       throw new Error(`Empty or invalid ${kind} capability source`);
     }
@@ -252,8 +256,8 @@ const runsIn = (job, command, cwd = '.') => stepPositions(job, command, cwd).len
 
 const workflowFile = uses => /^\.\/\.github\/workflows\/([\w.-]+\.ya?ml)$/.exec(uses ?? '')?.[1];
 const expression = value => typeof value === 'string' ? value.trim().replace(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/, '$1') : String(value);
-// Change detection checks out and plans every active pull request event, keeps
-// draft checkpoints, and only reports on other events.
+// Change detection checks out and plans every active pull request event, only reports on other events.
+const fullCondition = "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')";
 const detectStepConditions = [planEvent, draftFeedback + " && github.event.action != 'ready_for_review'", "github.event_name != 'pull_request'"];
 const gateStepConditions = ['always() && !cancelled() && ' + draftFeedback, proofUpload.if, 'cancelled()'];
 const proofStep = 'echo \'completed=true\' >> "$GITHUB_OUTPUT"';
@@ -267,6 +271,8 @@ function stepIssues(label, job, allowed = stepConditions) {
     if (Object.hasOwn(step, 'continue-on-error')) issues.push(`${name} is allowed to fail`);
     if (step.if === undefined) continue;
     const test = expression(step.if);
+    if (label === 'Job validate' && test === fullCondition && step.uses?.startsWith('actions/cache@')) continue;
+    if (label === 'Job container-images' && test === 'always()' && step.run === "docker compose --profile '*' down --volumes --remove-orphans") continue;
     if (test === failureUpload && /^actions\/upload-artifact@/.test(step.uses ?? '')) continue;
     if (!allowed.includes(test)) issues.push(`Unsanctioned step condition in ${name}`);
   }
@@ -305,7 +311,7 @@ export function calledWorkflows(validate) {
 // Jobs that run on every active event and therefore need no row in the area
 // map: change detection, the reusable core caller (each nested job has its own
 // row), the coverage and workflow checks, and the operator-requested TLS check.
-const fixedJobs = new Set(['detect', 'core', 'validate', 'workflow-lint', 'remote-tls-acceptance']);
+const fixedJobs = new Set([...matrixJobs, 'detect', 'core', 'validate', 'workflow-lint', 'remote-tls-acceptance']);
 
 export function repositoryFiles() {
   return {
@@ -325,7 +331,7 @@ export function jobCommands(validate, core, called, dockerfile = '') {
     if (typeof step.run !== 'string') return [];
     const directory = step['working-directory'] ?? job.defaults?.run?.['working-directory'];
     const text = directory ? `cd ${directory}\n` + step.run : step.run;
-    return /\bdocker (?:buildx )?build \./.test(text) ? [text, dockerfile] : [text];
+    return /\bdocker (?:(?:buildx )?build \.|compose .* build\b)/.test(text) ? [text, dockerfile] : [text];
   });
   const commands = {};
   for (const [id, job] of Object.entries(validate.jobs)) {
@@ -340,7 +346,7 @@ export function jobCommands(validate, core, called, dockerfile = '') {
 export function checkScopes(validate, core, scopes = config, called = calledWorkflows(validate), workflows = repositoryWorkflows(), files = repositoryFiles()) {
   const issues = triggerIssues(workflows);
   // Jobs that run on every event, or only on operator request, need no area.
-  const always = ['detect', 'core', 'ci-required', 'validate', 'workflow-lint', 'remote-tls-acceptance',
+  const always = [...matrixJobs, 'detect', 'core', 'ci-required', 'validate', 'workflow-lint', 'remote-tls-acceptance',
     ...Object.entries(core.jobs).filter(([, job]) => job.if === undefined).map(([id]) => 'core/' + id)];
   issues.push(...commandScopeIssues(jobCommands(validate, core, called, files.dockerfile), { scopes, always, ...files }));
   const top = validate.jobs;
@@ -368,7 +374,7 @@ export function checkScopes(validate, core, scopes = config, called = calledWork
     if (!nested && !needs.has(id)) issues.push(`Job ${id} is missing from ci-required accounting`);
     const scoped = Object.hasOwn(scopedJobs, id) || indirect.has(id);
     // A job without an area may skip only on an event that changes no input.
-    const allowed = scoped || ['validate', 'workflow-lint'].includes(id) ? [condition(id)]
+    const allowed = matrixJobs.includes(id) || scoped || ['validate', 'workflow-lint'].includes(id) ? [condition(id)]
       : nested || id === 'detect' ? [undefined] : [undefined, activeEvent];
     if (!allowed.includes(job.if)) {
       issues.push(`Unsanctioned condition for job ${id}`);
@@ -376,7 +382,20 @@ export function checkScopes(validate, core, scopes = config, called = calledWork
     if (scoped && !nested && (job.needs !== 'detect' || !top.detect)) {
       issues.push(`Job ${id} must depend on change detection`);
     }
-    issues.push(...stepIssues(`Job ${id}`, job, id === 'detect' ? detectStepConditions : stepConditions));
+    const allowedSteps = id === 'smoke' ? [
+      "matrix.product == 'service' || matrix.product == 'web'", "matrix.product == 'web'",
+      "matrix.product == 'library' || matrix.product == 'foundation'", "matrix.product == 'foundation'",
+      "matrix.product != 'rust'", "matrix.product == 'rust'",
+    ] : id === 'detect' ? detectStepConditions : stepConditions;
+    issues.push(...stepIssues(`Job ${id}`, job, allowedSteps));
+  }
+  if (top.validate) {
+    for (const [id, key, field] of [['typecheck', 'package', 'types'], ['smoke', 'product', 'smoke']]) {
+      const job = top[id];
+      if (!needs.has(id) || job?.strategy?.matrix?.[key] !== '${{ fromJSON(needs.detect.outputs.' + field + ') }}' ||
+          Object.keys(job.strategy.matrix).length !== 1 || job.strategy['fail-fast'] !== false ||
+          ![job.needs].flat().includes('detect')) issues.push('Invalid required matrix ' + id);
+    }
   }
   for (const [id, job] of Object.entries(top)) {
     const file = workflowFile(job.uses);
@@ -425,7 +444,7 @@ export function checkScopes(validate, core, scopes = config, called = calledWork
   return issues;
 }
 
-export function checkRegistry({ map, sources, inventories, validate, core, selectedJob, scopes = config, requiredEvidence = {}, runners = {} }) {
+export function checkRegistry({ map, sources, inventories, validate, core, selectedJob, sourceOnly = false, scopes = config, requiredEvidence = {}, runners = {} }) {
   const issues = [...checkRunners(core, runners), ...checkScopes(validate, core, scopes)];
   const workflows = { ...validate.jobs };
   for (const [id, job] of Object.entries(core.jobs)) workflows[`${caller}/${id}`] = job;
@@ -479,7 +498,8 @@ export function checkRegistry({ map, sources, inventories, validate, core, selec
     for (const capability of group.capabilities) {
       if (seen.has(capability)) issues.push(`Duplicate capability ${capability}`);
       seen.add(capability);
-      if (!selectedJob && !known.has(capability) && !capability.startsWith('feature:')) {
+      if (!selectedJob && !known.has(capability) && !capability.startsWith('feature:')
+          && !(sourceOnly && compiledKinds.has(capability.split(':')[0]))) {
         issues.push(`Unknown derived capability ${capability}`);
       }
     }
@@ -497,7 +517,7 @@ export function checkRegistry({ map, sources, inventories, validate, core, selec
       }
       for (const test of tests ?? []) {
         const suite = inventories[job];
-        const deferred = suite?.deferred && job !== selectedJob;
+        const deferred = (sourceOnly && !leaseJobs.includes(job)) || (suite?.deferred && job !== selectedJob);
         if (!suite || (!deferred && !suite.tests.has(test))) {
           issues.push(`Unknown or ignored test ${test} in hosted job ${job}`);
         }
@@ -720,6 +740,7 @@ export function checkSkippedTests({ quarantine, extended }, skipped, today) {
 }
 
 async function main() {
+  const sourceOnly = process.argv[2] === '--sources';
   const jobMode = process.argv[2] === '--job';
   const selectedJob = jobMode ? process.argv[3] : undefined;
   if (jobMode && !selectedJob) throw new Error('--job requires a hosted job ID');
@@ -732,6 +753,7 @@ async function main() {
       const suite = inventories[job] ??= { commands: [], tests: new Set(), deferred: platformJob };
       suite.commands.push({ command, cwd });
       if (spec.results) (suite.evidence ??= []).push({ command, cwd });
+      if (sourceOnly) continue;
       if (selectedJob ? job !== selectedJob : platformJob) {
         suite.deferred = true;
         continue;
@@ -746,12 +768,12 @@ async function main() {
     : undefined));
   const quarantine = readYaml('script/core/quarantine.yaml');
   const relevant = ({ job }) => selectedJob ? job === selectedJob || (!job && selectedJob === foundation) : !job;
-  checkSkippedTests({
+  if (!sourceOnly) checkSkippedTests({
     quarantine: quarantine.quarantine.filter(relevant),
     extended: quarantine.extended.filter(relevant),
   }, skipped, new Date().toISOString().slice(0, 10));
-  const sources = selectedJob ? {} : deriveCapabilities(readYaml('api/openapi.yaml'), cli);
-  const map = readYaml((selectedJob ? process.argv[4] : process.argv[2]) ?? 'script/core/coverage.yaml');
+  const sources = selectedJob ? {} : deriveCapabilities(readYaml('api/openapi.yaml'), cli, sourceOnly);
+  const map = readYaml((selectedJob ? process.argv[4] : sourceOnly ? undefined : process.argv[2]) ?? 'script/core/coverage.yaml');
   if (selectedJob) {
     map.coverage = map.coverage.flatMap(group => {
       const checks = group.checks.filter(check => check.job === selectedJob);
@@ -764,6 +786,7 @@ async function main() {
     inventories,
     validate: readYaml('.github/workflows/validate.yaml'),
     core: readYaml('.github/workflows/core.yaml'),
+    sourceOnly,
     requiredEvidence: workloadEvidence,
     selectedJob,
     runners: registeredRunners,
@@ -771,6 +794,10 @@ async function main() {
   const counts = Object.entries(sources).map(([name, ids]) => `${name}=${ids.length}`);
   if (selectedJob) {
     console.log(`Verified test inventory for ${selectedJob} on ${process.env.RUNNER_OS ?? process.platform}`);
+    return;
+  }
+  if (sourceOnly) {
+    console.log('Coverage map, hosted commands and source capabilities verified. Compiled surfaces and test inventories require full validation.');
     return;
   }
   const total = map.coverage.reduce((count, group) => count + group.capabilities.length, 0);
