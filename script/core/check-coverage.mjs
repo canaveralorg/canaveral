@@ -271,6 +271,12 @@ const proofStep = 'echo \'completed=true\' >> "$GITHUB_OUTPUT"';
 const cargoCache = './.github/actions/cargo-cache';
 const cacheSave = 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830';
 
+function isMainCargoPrefetch(step, job) {
+  const cwd = step['working-directory'] ?? job.defaults?.run?.['working-directory'];
+  return (!cwd || cwd === '.') && step.run === 'cargo fetch --locked'
+    && expression(step.if) === "github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.download-key != ''";
+}
+
 function isMainCacheSave(step, condition, previous) {
   if (step.uses !== cacheSave) return false;
   const restore = previous.find(candidate => candidate.uses === cacheSave.replace('/save@', '/restore@')
@@ -290,6 +296,7 @@ function stepIssues(label, job, allowed = stepConditions) {
     if (step.if === undefined) continue;
     const test = expression(step.if);
     if (label === 'Job validate' && test === fullCondition && step.uses === cargoCache) continue;
+    if (label === 'Job rust' && isMainCargoPrefetch(step, job)) continue;
     if (isMainCacheSave(step, test, job.steps.slice(0, index))) continue;
     if (label === 'Job container-images' && test === 'always()' && step.run === "docker compose --profile '*' down --volumes --remove-orphans") continue;
     if (test === failureUpload && /^actions\/upload-artifact@/.test(step.uses ?? '')) continue;
@@ -346,8 +353,11 @@ export function repositoryFiles() {
 // it, so the scope check resolves the scripts and npm packages it runs from
 // there.
 export function jobCommands(validate, core, called, dockerfile = '') {
-  const runs = job => (job.steps ?? []).flatMap(step => {
+  const runs = (job, id) => (job.steps ?? []).flatMap(step => {
     if (typeof step.run !== 'string') return [];
+    // The full-lockfile prefetch runs only on main. It does not expand the
+    // Rust execution job's inputs for pull requests.
+    if (id === 'rust' && isMainCargoPrefetch(step, job)) return [];
     const directory = step['working-directory'] ?? job.defaults?.run?.['working-directory'];
     const text = directory ? `cd ${directory}\n` + step.run : step.run;
     return /\bdocker (?:(?:buildx )?build \.|compose .* build\b)/.test(text) ? [text, dockerfile] : [text];
@@ -356,7 +366,7 @@ export function jobCommands(validate, core, called, dockerfile = '') {
   for (const [id, job] of Object.entries(validate.jobs)) {
     const file = workflowFile(job.uses);
     const inner = file && file !== 'core.yaml' ? Object.values(called[file]?.jobs ?? {}) : [];
-    commands[id] = [...runs(job), ...inner.flatMap(runs)];
+    commands[id] = [...runs(job, id), ...inner.flatMap(callee => runs(callee))];
   }
   for (const [id, job] of Object.entries(core.jobs)) commands['core/' + id] = runs(job);
   return commands;

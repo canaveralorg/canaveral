@@ -204,6 +204,9 @@ jobs:
       # here rather than built and tested twice.
       - run: cargo clippy --workspace --exclude canaveral-domain --exclude canaveral-store --exclude canaverald --exclude canaveral-cli --exclude canaveral-vm --exclude canaveral-mesh --exclude canaveral-supervisor --exclude canaveral-capability --exclude canaveral-agent-protocol --exclude canaveral-agent --exclude canaveral-install --all-targets --locked -- -D warnings
       - run: cargo test --workspace --exclude canaveral-domain --exclude canaveral-store --exclude canaverald --exclude canaveral-cli --exclude canaveral-vm --exclude canaveral-mesh --exclude canaveral-supervisor --exclude canaveral-capability --exclude canaveral-agent-protocol --exclude canaveral-agent --exclude canaveral-install --locked
+      - name: Fetch all locked Cargo dependencies for the main cache
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.download-key != ''
+        run: cargo fetch --locked
       - uses: ./.github/actions/cargo-cache
         with:
           mode: save

@@ -4,6 +4,9 @@ import test from 'node:test';
 import { isAlias, parse, parseDocument, visit } from 'yaml';
 
 const directory = new URL('../../.github/workflows/', import.meta.url);
+const cargoCache = './.github/actions/cargo-cache';
+const cacheCommit = '0057852bfaa89a56745cba8c7296529d2fc39830';
+const expression = source => '${{ ' + source + ' }}';
 // https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
 const callKeys = new Set(['name', 'uses', 'with', 'secrets', 'strategy', 'needs', 'if', 'concurrency', 'permissions', 'cache-mode']);
 
@@ -14,6 +17,10 @@ function startupErrors(workflows) {
       const label = file + ' job ' + id;
       for (const { uses } of job.steps ?? []) {
         // The repository requires a full commit pin for repository actions.
+        // A new local action needs its execution policy checked here.
+        if (uses?.startsWith('./') && uses !== cargoCache) {
+          issues.push(label + ' uses an unchecked local action ' + uses);
+        }
         // Local actions and Docker images use different reference formats.
         if (uses && !uses.startsWith('./') && !uses.startsWith('docker://') && !/@[\da-f]{40}$/i.test(uses)) {
           issues.push(label + ' must pin ' + uses + ' to a full commit SHA');
@@ -52,22 +59,108 @@ test('repository workflows use full action pins and valid reusable calls', () =>
   assert.deepEqual(startupErrors(workflows), []);
 });
 
-test('Cargo cache uses runner-compatible metadata and saves matching paths only on main', () => {
+function cargoCacheAction() {
   const file = new URL('../actions/cargo-cache/action.yaml', directory);
   const document = parseDocument(readFileSync(file, 'utf8'));
   assert.deepEqual(document.errors, []);
   visit(document, (_key, node) => {
     assert.ok(!isAlias(node) && !node.anchor, 'The runner cannot load anchors or aliases in action metadata');
   });
-  const steps = document.toJS().runs.steps;
-  for (const [id, input] of [['downloads', 'download-key'], ['build', 'build-key']]) {
-    const restore = steps.find(step => step.id === id);
-    const save = steps.find(step => step.with.key === '${{ inputs.' + input + ' }}');
-    assert.match(restore.uses, /^actions\/cache\/restore@[a-f\d]{40}$/);
-    assert.equal(save.uses, restore.uses.replace('/restore@', '/save@'));
-    assert.equal(save.if, "inputs.mode == 'save' && github.ref == 'refs/heads/main' && inputs." + input + " != ''");
-    assert.equal(save.with.path, restore.with.path);
+  return document.toJS();
+}
+
+function assertCargoCachePolicy(action) {
+  const { steps, ...runtime } = action.runs;
+  assert.deepEqual(runtime, { using: 'composite' });
+  const caches = [
+    {
+      id: 'downloads',
+      input: 'download-key',
+      path: '~/.cargo/registry/cache\n~/.cargo/git/db\n',
+      prefix: 'cargo-downloads-v2-' + expression('runner.os') + '-' + expression('runner.arch') + '-',
+    },
+    {
+      id: 'build',
+      input: 'build-key',
+      path: ['target/debug/.fingerprint', 'target/debug/build',
+        ...['rlib', 'rmeta', 'dylib', 'so', 'dll', 'd'].map(ext => 'target/debug/deps/*.' + ext), ''].join('\n'),
+      prefix: ['cargo-build-v1', expression('inputs.platform'), expression('runner.arch'), expression('inputs.build'),
+        'dev-test', expression("env.CARGO_PROFILE_DEV_DEBUG || 'default'"),
+        expression("env.CARGO_PROFILE_TEST_DEBUG || 'default'"),
+        expression("hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/**/Cargo.toml', '.cargo/config', '.cargo/config.toml')"), ''].join('-'),
+    },
+  ];
+  assert.deepEqual(steps.map(({ name, ...step }) => step), [
+    ...caches.map(({ id, path, prefix }) => ({
+      id,
+      if: "inputs.mode == 'restore'" + (id === 'build' ? " && inputs.build != ''" : ''),
+      uses: 'actions/cache/restore@' + cacheCommit,
+      env: { CACHE_PREFIX: prefix },
+      with: {
+        path,
+        key: expression('env.CACHE_PREFIX') + expression("hashFiles('Cargo.lock')"),
+        'restore-keys': expression('env.CACHE_PREFIX'),
+      },
+    })),
+    ...caches.map(({ input, path }) => ({
+      if: "inputs.mode == 'save' && github.ref == 'refs/heads/main' && inputs." + input + " != ''",
+      uses: 'actions/cache/save@' + cacheCommit,
+      with: { path, key: expression('inputs.' + input) },
+    })),
+  ], 'Only the four pinned cache steps with their approved paths, keys and main-only writes may run');
+  assert.deepEqual(Object.keys(action.outputs).sort(), ['build-key', 'download-key']);
+  for (const { id, input } of caches) {
+    const { description, ...output } = action.outputs[input];
+    assert.deepEqual(output, {
+      value: expression("steps." + id + ".outputs.cache-hit != 'true' && steps." + id + ".outputs.cache-primary-key || ''"),
+    });
   }
+}
+
+test('the local Cargo cache action follows the required workflow policy', () => {
+  assertCargoCachePolicy(cargoCacheAction());
+});
+
+for (const [name, mutate] of [
+  ['an unpinned action', action => action.runs.steps.push({ uses: 'someone/action@main' })],
+  ['a shell step', action => action.runs.steps.push({ run: 'echo CACHE_PROBE=1 >> "$GITHUB_ENV"', shell: 'bash' })],
+  ['broader build outputs', action => {
+    for (const index of [1, 3]) action.runs.steps[index].with.path = 'target/debug/deps\n';
+  }],
+  ['a key without debuginfo', action => {
+    action.runs.steps[1].env.CACHE_PREFIX = action.runs.steps[1].env.CACHE_PREFIX.replace(/-\$\{\{ env\.CARGO_PROFILE_(DEV|TEST)_DEBUG.*? \}\}/g, '');
+  }],
+  ['a non-main save', action => { action.runs.steps[2].if = "inputs.mode == 'save'"; }],
+  ['an extra output', action => { action.outputs.extra = { value: 'extra' }; }],
+]) {
+  test('the Cargo cache policy rejects ' + name, () => {
+    const action = cargoCacheAction();
+    mutate(action);
+    assert.throws(() => assertCargoCachePolicy(action));
+  });
+}
+
+test('required workflows reject an unchecked local action', () => {
+  const workflow = { jobs: { validate: { steps: [{ uses: './.github/actions/unchecked' }] } } };
+  assert.deepEqual(startupErrors({ 'validate.yaml': workflow }), [
+    'validate.yaml job validate uses an unchecked local action ./.github/actions/unchecked',
+  ]);
+});
+
+test('Rust execution fetches the complete lockfile before saving a main download miss', () => {
+  const workflow = parse(readFileSync(new URL('validate.yaml', directory), 'utf8'));
+  const steps = workflow.jobs.rust.steps;
+  const writer = steps.findIndex(step => step.uses === cargoCache && step.with?.['download-key']);
+  assert.ok(writer > 0);
+  const { name, ...fetch } = steps[writer - 1];
+  assert.deepEqual(fetch, {
+    if: "github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.download-key != ''",
+    run: 'cargo fetch --locked',
+  });
+  assert.deepEqual(steps[writer].with, {
+    mode: 'save',
+    'download-key': expression('steps.cargo-cache.outputs.download-key'),
+  });
 });
 
 test('action pins reject a truncated SHA before GitHub loads the workflow', () => {

@@ -44,9 +44,9 @@ Lima guests on Apple silicon, including nested KVM when available.
 [Validate Canaveral](../../.github/workflows/validate.yaml) calls the
 [core workflow](../../.github/workflows/core.yaml) during full validation.
 For a merge group, `ci-required` requires both `validate` and the `core` caller to succeed.
-On Linux and macOS, `core/foundation` tests the domain, store and default
-daemon alongside the standalone CLI and checks licenses and advisories.
-The job builds the test agent and the CLI before the HTTP tests run.
+On Linux and macOS, `core/foundation-store` tests the domain and store and
+checks licenses and advisories. `core/foundation` tests the default daemon
+and standalone CLI. It builds the test agent and CLI before the HTTP tests run.
 Browser acceptance uses a separate loopback server for the dashboard.
 It forwards API requests and watch connections to the daemon.
 The Linux capability job is bounded to 5 minutes. The
@@ -267,11 +267,12 @@ Installer errors, platforms, operations, phases, result variants and the
 `Host` and `FixtureDaemon` trait methods are derived from the Rust
 declarations in [installer.coverage.mjs](../../script/core/installer.coverage.mjs).
 Installer flags come from the compiled Clap tree that the foundation run
-reports. The `core/installer` job runs on Linux and macOS and
-`core/installer-windows` checks feature gating and the unsupported-platform
-errors. Each ends with its own `--job` inventory, so every test mapped to it
-must run on each runner in its matrix. Real service-manager changes are
-listed under `unhosted`.
+reports. On Linux and macOS, `core/installer` checks the installer with the
+default daemon and `core/installer-no-default` checks the daemon with default
+features disabled. `core/installer-windows` checks feature gating and
+unsupported-platform errors. Each ends with its own `--job` inventory, so
+every test mapped to it must run on each runner in its matrix. Real
+service-manager changes are listed under `unhosted`.
 
 ## Required CI and draft feedback
 
@@ -353,13 +354,15 @@ and CLI tests and the public CLI surfaces.
 | Installer default daemon (`installer`), Installer feature-disabled daemon (`installer-no-default`) | Default installer fixtures use the daemon cache. The feature-disabled job builds its fixtures and saves a separate cache. Windows compatibility keeps both feature checks in its existing job and restores downloads. |
 | Linux mesh wire | Retains a compiled cache for its native feature set. |
 | Foundation browser, MCP, `validate` and soak repeat | Restore the default daemon cache. Cargo checks which artifacts match the current build. |
-| Rust execution, all four coordination shards, model/runner/Apple satellite conformance, VM driver/Linux VM/Firecracker/Apple helper, mesh control/macOS mesh wire, host supervisor, capability agent/Windows contracts, storage local/image | Restore the shared Cargo downloads for the runner OS and architecture. Rust execution populates these on main. |
+| Rust execution, all four coordination shards, model/runner/Apple satellite conformance, VM driver/Linux VM/Firecracker/Apple helper, mesh control/macOS mesh wire, host supervisor, capability agent/Windows contracts, storage local/image | Restore shared Cargo downloads by runner OS and architecture. On a main cache miss, Rust execution fetches the full lockfile before saving. |
 | Coordination shards, model/runner/Apple satellite conformance, dashboard, Foundation web and browser | Restore npm downloads by Node major, OS, architecture and lockfile. Coordination shard 1, dashboard and Foundation web are the main writers. Every job still installs its locked dependencies. |
 | All four lease jobs and lease soak | Use one TLC key for the pinned upstream revision and the checksum-verifying script. Lease proofs writes the cache on main. |
 
 Budget up to 3 GB for macOS compiled outputs, 3.5 GB for Linux compiled
 outputs, and 0.5 GB for Cargo/npm downloads and TLC, with 3 GB of headroom under
 the 10 GB repository limit. These are working-set targets for the current keys.
+The Cargo download cache keeps registry archives and Git object databases.
+The full-lockfile fetch fills it without compiling crates or archiving a build directory.
 Use Actions cache usage to check the totals after priming and during lockfile
 rotations, when GitHub can retain prior generations. Compiled caches retain
 dependency libraries, fingerprints and build-script outputs. Incremental state,
@@ -373,13 +376,14 @@ can seed the new exact `Cargo.lock` key. Cargo always validates and rebuilds
 artifacts as needed. Build or cache layout changes also require updating the
 feature group or cache version when they make prior outputs incompatible.
 
-Writer jobs save misses only on `refs/heads/main` after their tests pass. Once
-duplicate validation is skipped, a fallback full run, a `Cargo.lock` or
-`rust-toolchain.toml` change, the
-nightly core soak's full validation, or a manual validation dispatch on main
-can warm the keys. A candidate may run cold before a main run repopulates an
-evicted key or a changed cache layout. Candidates and pull requests only
-restore. Cache state never changes which checks run.
+Writer jobs save misses on `refs/heads/main` after their tests pass. The
+nightly core soak calls full validation, and an operator can dispatch
+`validate.yaml` on main. Pushes to main currently run full validation. Once
+duplicate validation is skipped, only pushes without a verified queue result
+run the full workflow. A candidate can run cold until one of these main runs
+repopulates a changed or evicted key. The sub-15-minute timing target was
+measured with cold caches in manual full runs. Candidates and pull requests
+only restore. Cache state never changes which checks run.
 
 ### What the required check establishes
 
