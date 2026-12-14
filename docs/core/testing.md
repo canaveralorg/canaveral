@@ -9,6 +9,25 @@ and on every pull request whose merge tree changes its inputs; most jobs run
 on every ready pull request (see [ready pull requests](#ready-pull-requests)).
 The foundation daemon and store currently target Linux and macOS.
 
+## Validation is suspended
+
+Since 2026-12-14 no workflow builds or tests this repository. The owner
+suspended validation so that release 0.9 can be removed and its kept parts
+ported to the new core without keeping a pipeline for both designs alive.
+Validation is then rebuilt for the new core only.
+
+| Until validation is rebuilt | What it means |
+| --- | --- |
+| [Validate Canaveral](../../.github/workflows/validate.yaml) reports `ci-required` and nothing else | A green check proves nothing about the change. The merge queue still serialises merges. |
+| No scheduled, acceptance, soak, qualification, image or release workflow exists | Nothing runs nightly, and no release can be cut from `main`. Release 0.9 and its workflows stay readable at tag `v0.9.0`. |
+| The planner, gate, coverage checker and their tests stay in `script/core/` | Nothing runs them. They and the [coverage map](../../script/core/coverage.yaml) are the starting point for the rebuild and may be stale. |
+| Local checks are the only evidence | Run the focused checks in [CONTRIBUTING](../../CONTRIBUTING.md#checks) and write in the pull request what ran, what failed and what was not run. |
+
+Tests may fail on `main` during the port. A pull request that leaves one
+failing names it, so the rebuild starts from a known list. The sections below
+describe the pipeline as it was on 2026-12-14. Read them as the design to
+rebuild from, not as what runs today.
+
 ## Evidence by layer
 
 | Layer | What it proves | Where it runs |
