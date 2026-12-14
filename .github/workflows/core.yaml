@@ -466,184 +466,6 @@ jobs:
       - run: cargo test -p canaverald --test install_commands --no-default-features --locked
       - run: node script/core/check-coverage.mjs --job core/installer-windows
 
-  foundation-web:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['foundation-web'] == true
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    container:
-      # Keep the image version and digest aligned with dashboard/foundation/package-lock.json.
-      image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
-      options: --user 1001 --init --shm-size=1g
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        id: npm-cache
-        with:
-          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
-          key: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('sdk/typescript/package-lock.json', 'dashboard/foundation/package-lock.json') }}
-          restore-keys: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-
-      # Evidence commands run as standalone steps so the coverage checker can
-      # prove that nothing guards or masks them.
-      # Bind coverage evidence to this job run: a fresh directory under the runner's
-      # temporary directory and a nonce, passed to each test step and to the check.
-      - id: evidence
-        run: node script/core/web-evidence.mjs
-      - run: npm --prefix sdk/typescript ci --ignore-scripts --no-audit --no-fund
-      - run: npm --prefix sdk/typescript run check:generated
-      - run: npm --prefix sdk/typescript run typecheck
-      - run: npm --prefix sdk/typescript test
-        env:
-          CANAVERAL_EVIDENCE_DIR: ${{ steps.evidence.outputs.dir }}
-          CANAVERAL_EVIDENCE_NONCE: ${{ steps.evidence.outputs.nonce }}
-      - run: npm --prefix sdk/typescript run build
-      - run: npm --prefix sdk/typescript run docs:api
-      - run: npm --prefix dashboard/foundation ci --ignore-scripts --no-audit --no-fund
-      - run: npm --prefix dashboard/foundation run typecheck
-      - run: npm --prefix dashboard/foundation test
-        env:
-          CANAVERAL_EVIDENCE_DIR: ${{ steps.evidence.outputs.dir }}
-          CANAVERAL_EVIDENCE_NONCE: ${{ steps.evidence.outputs.nonce }}
-      - run: npm --prefix dashboard/foundation run build
-      - run: npm --prefix dashboard/foundation run size
-      - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
-      - if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
-          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
-      - run: node script/core/check-coverage.mjs --job core/foundation-web
-        env:
-          CANAVERAL_EVIDENCE_DIR: ${{ steps.evidence.outputs.dir }}
-          CANAVERAL_EVIDENCE_NONCE: ${{ steps.evidence.outputs.nonce }}
-  foundation-web-portable:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['foundation-web-portable'] == true
-    name: Foundation web tests (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    defaults:
-      run:
-        shell: bash
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        id: npm-cache
-        with:
-          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
-          key: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('sdk/typescript/package-lock.json', 'dashboard/foundation/package-lock.json') }}
-          restore-keys: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-
-      # Bind coverage evidence to this job run: a fresh directory under the runner's
-      # temporary directory and a nonce, passed to each test step and to the check.
-      - id: evidence
-        run: node script/core/web-evidence.mjs
-      - run: npm --prefix sdk/typescript ci --ignore-scripts --no-audit --no-fund
-      - run: npm --prefix sdk/typescript run typecheck
-      - run: npm --prefix sdk/typescript test
-        env:
-          CANAVERAL_EVIDENCE_DIR: ${{ steps.evidence.outputs.dir }}
-          CANAVERAL_EVIDENCE_NONCE: ${{ steps.evidence.outputs.nonce }}
-      - run: npm --prefix sdk/typescript run build
-      - run: npm --prefix dashboard/foundation ci --ignore-scripts --no-audit --no-fund
-      - run: npm --prefix dashboard/foundation run typecheck
-      - run: npm --prefix dashboard/foundation test
-        env:
-          CANAVERAL_EVIDENCE_DIR: ${{ steps.evidence.outputs.dir }}
-          CANAVERAL_EVIDENCE_NONCE: ${{ steps.evidence.outputs.nonce }}
-      - run: npm --prefix dashboard/foundation run build
-      - run: npm --prefix dashboard/foundation run size
-      # Inventory this runner's own results: a skip here is not covered here.
-      - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
-      - if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
-          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
-      - run: node script/core/check-coverage.mjs --job core/foundation-web-portable
-        env:
-          CANAVERAL_EVIDENCE_DIR: ${{ steps.evidence.outputs.dir }}
-          CANAVERAL_EVIDENCE_NONCE: ${{ steps.evidence.outputs.nonce }}
-  foundation-browser:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['foundation-browser'] == true
-    name: Foundation browser (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
-          key: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('sdk/typescript/package-lock.json', 'dashboard/foundation/package-lock.json') }}
-          restore-keys: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-
-      - uses: ./.github/actions/cargo-cache
-        with:
-          platform: ${{ matrix.os }}
-          build: daemon-default
-      # Bind coverage evidence to this job run: a fresh directory under the runner's
-      # temporary directory and a nonce, passed to each test step and to the check.
-      - id: evidence
-        run: node script/core/web-evidence.mjs
-      - run: npm --prefix sdk/typescript ci --ignore-scripts --no-audit --no-fund
-      - run: npm --prefix sdk/typescript run build
-      - run: npm --prefix dashboard/foundation ci --ignore-scripts --no-audit --no-fund
-      - run: npm --prefix dashboard/foundation run build
-      - name: Install locked Chromium with its Linux dependencies
-        if: runner.os == 'Linux'
-        run: npm --prefix dashboard/foundation exec --offline -- playwright install --with-deps chromium
-      - name: Install locked Chromium
-        if: runner.os == 'macOS'
-        run: npm --prefix dashboard/foundation exec --offline -- playwright install chromium
-      - name: Build the API daemon and standalone client for browser acceptance
-        run: cargo build -p canaverald -p canaveral-cli --locked
-      - name: Smoke-test the separately hosted dashboard
-        run: npm --prefix dashboard/foundation run test:assets
-      - name: Run desktop and mobile acceptance in both themes
-        env:
-          CI: 'true'
-          CANAVERAL_SHOTS_DIR: ${{ runner.temp }}/foundation-browser
-          CANAVERAL_EVIDENCE_DIR: ${{ steps.evidence.outputs.dir }}
-          CANAVERAL_EVIDENCE_NONCE: ${{ steps.evidence.outputs.nonce }}
-        run: npm --prefix dashboard/foundation run test:browser
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: failure()
-        with:
-          name: foundation-browser-failure-${{ runner.os }}
-          path: ${{ runner.temp }}/foundation-browser/*/*.png
-          retention-days: 3
-          if-no-files-found: ignore
-      - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
-      - run: node script/core/check-coverage.mjs --job core/foundation-browser
-        env:
-          CANAVERAL_EVIDENCE_DIR: ${{ steps.evidence.outputs.dir }}
-          CANAVERAL_EVIDENCE_NONCE: ${{ steps.evidence.outputs.nonce }}
-
   # Add package-group jobs here. The reusable workflow's caller is required
   # by ci-required, so new mandatory jobs need no change to validate.yaml.
   lease-proofs:
@@ -1049,3 +871,27 @@ jobs:
       - run: npm run test:tools
       - run: node --test tools/linux-guest-builder/*.test.mjs
       - run: node --test VirtualMachines/GuestHelpers/linux_desktop.test.ts
+
+  linux-agent:
+    if: inputs.jobs == '' || fromJSON(inputs.jobs)['linux-agent'] == true
+    name: Guest agent (ARM64 Linux)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: bash tools/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent"
+      # boot.sh runs guest.sh inside a built image, which takes an image build
+      # and a boot under software emulation: this runner has no KVM. Here the
+      # same check runs on the runner itself.
+      - name: Install the agent where the images have it
+        run: |
+          sudo install -m 0755 "$RUNNER_TEMP/canaveral-agent" /usr/sbin/canaveral-agent
+          sudo mkdir /root/trial
+          echo desktop | sudo tee /root/trial/kind
+      # guest.sh powers its disposable guest off when it ends. An empty
+      # systemctl ahead of the real one keeps the runner up to report.
+      - run: install -D -m 0755 /bin/true "$RUNNER_TEMP/trial/systemctl"
+      - run: sudo env PATH="$RUNNER_TEMP/trial:$PATH" bash tools/image-trial/guest.sh
+      - run: sudo grep -qx passed /root/trial/result

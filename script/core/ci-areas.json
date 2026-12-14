@@ -55,6 +55,13 @@
       "script/verify_linux_boot_inputs.test.mjs",
       "tools/"
     ],
+    "release": [
+      "script/release/"
+    ],
+    "linux-agent": [
+      "tools/linux-agent/",
+      "tools/image-trial/"
+    ],
     "storage": [],
     "container": [],
     "container-native": [
@@ -63,15 +70,6 @@
     ],
     "image-cache": [],
     "project-network": [],
-    "foundation-web": [
-      "sdk/typescript/",
-      "dashboard/foundation/",
-      "api/",
-      "script/core/foundation-web.coverage.mjs",
-      "script/core/web-evidence.mjs",
-      "script/core/web-evidence.d.mts",
-      "script/core/vitest-evidence-reporter.mjs"
-    ],
     "host-executor": [
       "script/core/host-executor-fixture.sh"
     ],
@@ -272,16 +270,6 @@
     "core/project-network-native": [
       "project-network"
     ],
-    "core/foundation-web": [
-      "foundation-web"
-    ],
-    "core/foundation-web-portable": [
-      "foundation-web"
-    ],
-    "core/foundation-browser": [
-      "foundation-web",
-      "foundation"
-    ],
     "core/host-executor-native": [
       "host-executor",
       "container",
@@ -302,7 +290,12 @@
     ],
     "core/tools": [
       "tooling",
+      "release",
       "swift"
+    ],
+    "core/linux-agent": [
+      "linux-agent",
+      "capability"
     ]
   },
   "sharedInputs": [
@@ -325,7 +318,6 @@
     "crates/canaverald/src/acme/transport.rs",
     "crates/canaverald/src/local_cli.rs",
     "crates/canaverald/tests/mesh_linux_wire.rs",
-    "dashboard/foundation/package-lock.json",
     "models/lease/check.sh",
     "script/check_boundaries.test.mjs",
     "script/check_no_python.test.mjs",
@@ -336,13 +328,12 @@
     "script/core/host-executor-fixture.sh",
     "script/core/linux-mesh-fixture.test.mjs",
     "script/core/repeat-tests.sh",
-    "script/core/vitest-evidence-reporter.mjs",
-    "script/core/web-evidence.mjs",
     "script/githooks.mjs",
     "script/lab/lab.test.mjs",
     "script/test_mesh_linux.sh",
     "script/test_mesh_macos.sh",
-    "sdk/typescript/package-lock.json",
+    "tools/image-trial/guest.sh",
+    "tools/linux-agent/build.sh",
     "tools/macos-image/build-guest-app.sh"
   ],
   "opaqueScripts": {
@@ -405,6 +396,12 @@
         "tooling"
       ],
       "reason": "Runs the hook against a disposable Git repository with its own index, using a dynamically chosen working directory. No Cargo builds run."
+    },
+    "script/githooks.mjs": {
+      "areas": [
+        "tooling"
+      ],
+      "reason": "Runs git, rustfmt, yq and actionlint from the paths it finds them at, on a temporary snapshot of the proposed tree. It starts no Cargo command."
     }
   }
 }

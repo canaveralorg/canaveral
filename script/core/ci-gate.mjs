@@ -4,32 +4,24 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// The same target sets drive the Actions matrices and the gate. Keep the
-// matrix values literal: they are never derived from user-supplied filenames.
-export const typeTargets = ['sdk/typescript', 'dashboard/foundation'];
-export const smokeTargets = ['library', 'foundation', 'rust'];
+// The same target set drives the Actions matrix and the gate. Keep the matrix
+// values literal: they are never derived from user-supplied filenames.
+export const smokeTargets = ['rust'];
 
-export function matrices(impact, stage) {
-  const { core, areas, full } = impact;
-  const foundation = full || core['foundation-web'] || core['foundation-browser'];
-  const rust = full || areas.core || core.foundation || core['foundation-store'] || core.mcp
-    || core.installer || core['installer-no-default']
-    || core['boot-bundle'] || core['apple-native'] || core['mobile-native'];
-  const affected = { 'sdk/typescript': foundation, 'dashboard/foundation': foundation, library: foundation, foundation, rust };
-  return {
-    types: typeTargets.filter(id => affected[id]),
-    smoke: stage === 'draft' ? [] : smokeTargets.filter(id => affected[id]),
-  };
+// A pull request smoke-tests the built client when its diff reaches a crate.
+export function matrices({ areas: affected, full }, stage) {
+  const rust = full || affected.core || Object.keys(areas.cargo).some(area => affected[area]);
+  return { smoke: stage === 'draft' ? [] : smokeTargets.filter(id => ({ rust })[id]) };
 }
 
 export function stageErrors(results, { stage, sha, draft, pullRequest }) {
   const errors = [];
   if (stage !== 'full' && (!pullRequest || stage !== (draft ? 'draft' : 'ready'))) return ['Invalid CI stage for this event.'];
-  const { detect, validate, typecheck, smoke } = results;
+  const { detect, validate, smoke } = results;
   if (detect?.result !== 'success') return ['Change detection did not succeed.'];
   const coverage = stage === 'full' ? 'full' : 'sources';
   if (validate?.outputs?.inventory !== coverage) errors.push('Wrong coverage inventory for this stage.');
-  let expected = { types: [], smoke: smokeTargets };
+  let expected = { smoke: smokeTargets };
   if (stage !== 'full') {
     let plan;
     try { plan = JSON.parse(detect.outputs.plan); } catch { return ['Missing PR plan.']; }
@@ -38,15 +30,11 @@ export function stageErrors(results, { stage, sha, draft, pullRequest }) {
     }
     if (!plan.impact?.areas || !plan.impact.validate || !plan.impact.core) return ['Missing PR impact.'];
     expected = matrices(plan.impact, stage);
-    for (const key of ['types', 'smoke']) {
-      if (JSON.stringify(plan[key]) !== JSON.stringify(expected[key])) errors.push('Invalid ' + key + ' selection.');
-    }
+    if (JSON.stringify(plan.smoke) !== JSON.stringify(expected.smoke)) errors.push('Invalid smoke selection.');
   }
-  for (const [id, job] of [['types', typecheck], ['smoke', smoke]]) {
-    const output = expected[id].length ? JSON.stringify(expected[id]) : '';
-    if ((detect.outputs?.[id] ?? '') !== output) errors.push('Incorrect ' + id + ' matrix output.');
-    if (job?.result !== (expected[id].length ? 'success' : 'skipped')) errors.push('Missing or unsuccessful ' + id + ' matrix.');
-  }
+  const output = expected.smoke.length ? JSON.stringify(expected.smoke) : '';
+  if ((detect.outputs?.smoke ?? '') !== output) errors.push('Incorrect smoke matrix output.');
+  if (smoke?.result !== (expected.smoke.length ? 'success' : 'skipped')) errors.push('Missing or unsuccessful smoke matrix.');
   return errors;
 }
 
@@ -59,10 +47,10 @@ export const stepConditions = Object.freeze([
 ]);
 // Diagnostics may upload after a failure; they cannot turn it into success.
 export const failureUpload = 'failure()';
-// The top-level jobs a full run must succeed in, beside the type check and
-// smoke matrices that stageErrors checks. The core caller has no independent
-// inputs: its children decide whether it must run. Validation, coverage and
-// workflow lint are unconditional.
+// The top-level jobs a full run must succeed in, beside the smoke matrix that
+// stageErrors checks. The core caller has no independent inputs: its children
+// decide whether it must run. Validation, coverage and workflow lint are
+// unconditional.
 export const requiredJobs = Object.freeze(['core', 'validate', 'workflow-lint']);
 // Each row of the area map declares the inputs of a core job that may be
 // omitted on a verified merge tree. A full run requires every row, so a job
@@ -529,7 +517,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }) : [];
   if (stage) {
     delete results.smoke;
-    delete results.typecheck;
   }
   errors.push(...gateErrors(results, process.env.RUN_CANCELLED === 'true', {
     full: true, ready,

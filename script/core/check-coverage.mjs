@@ -4,14 +4,8 @@ import { resolve } from 'node:path';
 import { run } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { stepConditions, failureUpload } from './ci-gate.mjs';
+import { failureUpload, smokeTargets, stepConditions } from './ci-gate.mjs';
 import { activeEvent, commandScopeIssues, concurrencyGroup, condition, config, coreJobsInput, coreResultsOutput, draftFeedback, matrixJobs, gateEnv, gateName, gateTimeout, planEvent, proofUpload, runName } from './ci-plan.mjs';
-import { evidenceInventory, evidenceWiringIssues, readEvidence } from './web-evidence.mjs';
-
-// Web suites are credited only from evidence that the test ran and passed on each
-// registered runner of its job, recorded by the required step itself in that job run and
-// bound by the job's nonce, and the check step must run after those steps (web-evidence.mjs).
-// They are platform suites: only the per-job check credits them, never the central run.
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = path => readFileSync(resolve(root, path), 'utf8');
@@ -75,9 +69,6 @@ const nodeRuns = [
   ...packages.flatMap(pkg => pkg.nodeRuns ?? []),
 ];
 const swiftRuns = packages.flatMap(pkg => pkg.swiftRuns ?? []);
-// A web run names every job that executes its command; each of those jobs inventories it.
-const webRuns = packages.flatMap(pkg => (pkg.webRuns ?? []).flatMap(({ jobs, ...run }) =>
-  jobs.map(job => ({ ...run, job }))));
 export const registeredRunners = Object.assign({
   [foundation]: ['ubuntu-24.04', 'macos-15'],
   [foundationStore]: ['ubuntu-24.04', 'macos-15'],
@@ -395,14 +386,11 @@ export function checkScopes(validate, core, scopes = config, workflows = reposit
     if (scoped && !nested && (job.needs !== 'detect' || !top.detect)) {
       issues.push(`Job ${id} must depend on change detection`);
     }
-    const allowedSteps = id === 'smoke' ? [
-      "matrix.product == 'library' || matrix.product == 'foundation'", "matrix.product == 'foundation'",
-      "matrix.product != 'rust'", "matrix.product == 'rust'",
-    ] : id === 'detect' ? detectStepConditions : stepConditions;
+    const allowedSteps = id === 'smoke' ? smokeTargets.map(target => `matrix.product == '${target}'`) : id === 'detect' ? detectStepConditions : stepConditions;
     issues.push(...stepIssues(`Job ${id}`, job, allowedSteps));
   }
   if (top.validate) {
-    for (const [id, key, field] of [['typecheck', 'package', 'types'], ['smoke', 'product', 'smoke']]) {
+    for (const [id, key, field] of [['smoke', 'product', 'smoke']]) {
       const job = top[id];
       if (!needs.has(id) || job?.strategy?.matrix?.[key] !== '${{ fromJSON(needs.detect.outputs.' + field + ') }}' ||
           Object.keys(job.strategy.matrix).length !== 1 || job.strategy['fail-fast'] !== false ||
@@ -459,12 +447,6 @@ export function checkRegistry({ map, sources, inventories, validate, core, selec
     if (inScope) expected.push({ command: check, cwd: '.' });
     if (!expected.every(({ command, cwd }) => runsIn(workflows[job], command, cwd))) {
       issues.push(`A test command is absent or conditional in hosted job ${job}`);
-    } else if (inScope && suite.evidence?.length) {
-      // The per-job check reads what the job's test steps recorded, so it runs after them.
-      issues.push(...evidenceWiringIssues({
-        job: workflows[job], label: job, commands: suite.evidence, check,
-        positions: (command, cwd) => stepPositions(workflows[job], command, cwd),
-      }));
     }
     if (inScope && suite.localCheck
         && stepPositions(workflows[job], check).at(-1) !== (workflows[job]?.steps?.length ?? 0) - 1) {
@@ -534,7 +516,7 @@ export function checkRegistry({ map, sources, inventories, validate, core, selec
         issues.push('Uncovered entries require a feature capability and a reason');
       }
     } else {
-      if (!/^(?:api|sdk-method):/.test(capability ?? '') || (!selectedJob && !known.has(capability))) {
+      if (!/^api:/.test(capability ?? '') || (!selectedJob && !known.has(capability))) {
         issues.push(`Unknown or non-API uncovered capability ${capability}`);
       }
       if (typeof owner !== 'string' || !owner.trim() || typeof reason !== 'string' || !reason.trim()) {
@@ -696,13 +678,6 @@ export function swiftTestNames(output, target, filter) {
   });
 }
 
-export { evidenceInventory as webInventory };
-
-// A web run is credited from the results its required step recorded in this job run.
-function webRunInventory({ target, format, results }) {
-  return evidenceInventory(readEvidence({ file: results, format, checkout: root }), format, target);
-}
-
 function swiftInventory({ command, target, cwd, env }) {
   const args = command.split(' ');
   const packagePath = args[args.indexOf('--package-path') + 1];
@@ -744,12 +719,11 @@ async function main() {
   const inventories = {};
   const skipped = new Set();
   const cli = { daemon: new Set(), commands: new Set(), installerFlags: new Set() };
-  for (const [runs, inventoryFor] of [[rustRuns, rustInventory], [nodeRuns, nodeInventory], [swiftRuns, swiftInventory], [webRuns, webRunInventory]]) {
+  for (const [runs, inventoryFor] of [[rustRuns, rustInventory], [nodeRuns, nodeInventory], [swiftRuns, swiftInventory]]) {
     for (const spec of runs) {
       const { job, command, cwd = '.', platformJob = false, localCheck = false } = spec;
       const suite = inventories[job] ??= { commands: [], tests: new Set(), deferred: platformJob, localCheck };
       suite.commands.push({ command, cwd });
-      if (spec.results) (suite.evidence ??= []).push({ command, cwd });
       if (sourceOnly) continue;
       if (selectedJob ? job !== selectedJob : platformJob) {
         suite.deferred = true;

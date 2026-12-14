@@ -37,10 +37,12 @@ const cargo = new Map([
 ]);
 for (const [label, paths, enabled, full, inputs] of [
   ['docs', ['docs/core/testing.md', 'crates/canaveral-domain/README.md'], [], false],
-  ['test-read docs', ['docs/core/mesh.md'], ['foundation-web'], false, new Map([['docs/core/mesh.md', ['dashboard/foundation/src/docs.test.ts']]])],
+  ['test-read docs', ['docs/core/mesh.md'], ['lab'], false, new Map([['docs/core/mesh.md', ['script/lab/lab.test.mjs']]])],
   ['core dependency', ['crates/canaveral-domain/src/lib.rs'], ['foundation', 'core', 'installer'], false],
   ['native helper', ['crates/mobile-native/src/lib.rs'], ['mobile-native'], false],
-  ['dashboard', ['dashboard/foundation/src/app.tsx'], ['foundation-web'], false],
+  ['release tooling', ['script/release/package.mjs'], ['release'], false],
+  ['guest agent build and trial', ['tools/linux-agent/build.sh', 'tools/image-trial/guest.sh'], ['linux-agent', 'tooling'], false],
+  ['unknown program', ['apps/who-knows/src/main.rs'], [], true],
   ['unknown input', ['new-input'], [], true],
   ['unknown crate', ['crates/who-knows/src/lib.rs'], [], true],
   ['toolchain', ['rust-toolchain.toml'], [], true],
@@ -56,7 +58,7 @@ for (const [label, paths, enabled, full, inputs] of [
   ['cache action changes run the full suite', ['.github/actions/cargo-cache/action.yaml'], [], true],
   ['area map changes run the full suite', ['script/core/ci-areas.json'], [], true],
   ['input discovery changes run the full suite', ['script/core/ci-discovery.mjs'], [], true],
-  ['smoke test changes select broad checks', ['script/core/build.smoke.mjs'], [], true],
+  ['new core scripts run the full suite', ['script/core/another.mjs'], [], true],
   ['code owners run the full suite', ['.github/CODEOWNERS'], [], true],
   ['coverage checker changes run the full suite', ['script/core/check-coverage.mjs'], [], true],
   ['member manifests select the workspace graph jobs', ['crates/canaveral-domain/Cargo.toml'], ['foundation', 'core', 'installer', 'tooling'], false],
@@ -165,14 +167,14 @@ test('draft and ready plans use the complete tested diff', t => {
   };
   writeTree('.github/workflows/validate.yaml', 'jobs: {}');
   writeTree('docs/events.md', '# Events');
-  const base = git('commit-tree', writeTree('dashboard/foundation/src/document.ts', "export const document = 'docs/events.md';"), '-m', 'base');
+  const base = git('commit-tree', writeTree('script/lab/document.mjs', "export const document = 'docs/events.md';"), '-m', 'base');
   const docs = writeTree('docs/core/ownership.md', '# Ownership');
   const docsHead = git('commit-tree', docs, '-p', base, '-m', 'docs');
   const tools = writeTree('tools/linux-guest-builder/config', 'builder input');
   const first = git('commit-tree', tools, '-p', docsHead, '-m', 'first push');
-  const next = git('commit-tree', writeTree('dashboard/foundation/src/app.tsx', 'dashboard input'), '-p', first, '-m', 'second push');
+  const next = git('commit-tree', writeTree('script/lab/provision.sh', 'lab input'), '-p', first, '-m', 'second push');
   const validate = { jobs: { validate: {}, 'workflow-lint': {}, core: {} } };
-  const core = { jobs: Object.fromEntries(['foundation', 'foundation-web', 'tools'].map(id => [id, { if: condition('core/' + id) }])) };
+  const core = { jobs: Object.fromEntries(['foundation', 'lab-linux', 'tools'].map(id => [id, { if: condition('core/' + id) }])) };
   const packages = [...new Set(Object.values(config.cargo).flatMap(selector => selector.packages ?? []))]
     .map(name => ({ ...packageAt(name), manifest_path: join(repo, 'crates', name, 'Cargo.toml'), targets: [] }));
   const newGraph = { directory: repo, metadata: { packages, workspace_members: packages.map(pkg => pkg.id),
@@ -193,24 +195,23 @@ test('draft and ready plans use the complete tested diff', t => {
   }
   const current = merge(next);
   const impact = ready(current, next);
-  assert.deepEqual(running(impact), ['foundation-web', 'tools']);
+  assert.deepEqual(running(impact), ['lab-linux', 'tools']);
   for (const draft of [true, false]) {
     const plan = pullRequestPlan(impact, current, draft);
-    assert.deepEqual(plan.types, ['sdk/typescript', 'dashboard/foundation']);
-    assert.deepEqual(plan.smoke, draft ? [] : ['library', 'foundation']);
+    assert.deepEqual(plan.smoke, [], 'no crate changed');
   }
   const unknownHead = git('commit-tree', writeTree('unknown.input', 'unknown'), '-p', next, '-m', 'unknown');
   {
     const plan = ready(merge(unknownHead), unknownHead);
     assert.equal(plan.full, true);
-    assert.deepEqual(running(plan), ['foundation', 'foundation-web', 'tools']);
+    assert.deepEqual(running(plan), ['foundation', 'lab-linux', 'tools']);
   }
   git('read-tree', base);
   const readDoc = git('commit-tree', writeTree('docs/events.md', '# Updated events'), '-p', base, '-m', 'consumer input');
   {
     const plan = ready(merge(readDoc), readDoc);
     assert.equal(plan.full, false, plan.reason);
-    assert.deepEqual(running(plan), ['foundation-web']);
+    assert.deepEqual(running(plan), ['lab-linux']);
   }
 });
 
@@ -305,7 +306,26 @@ test('a job running a workspace-wide or globbed command must have an area that c
   assert.deepEqual(check({ tools: ['npm run test:tools'] }, { tracked, scripts }), []);
   assert.deepEqual(check({ mesh: ['npm run test:tools'] }, { tracked, scripts }),
     ['Job mesh runs script/githooks.test.mjs through script/*.test.mjs but no area of the job contains it (through package.json)']);
-  assert.deepEqual(check({ mesh: ['npm --prefix sdk/typescript run test:tools'] }, { tracked, scripts }), []);
+  assert.deepEqual(check({ mesh: ['npm --prefix tools/example run test:tools'] }, { tracked, scripts }), []);
+});
+
+test('Cargo in a workspace that the root one excludes needs an area that lists its directory', () => {
+  const tracked = ['Cargo.lock', 'apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'apps/tool/Cargo.toml'];
+  const scopes = {
+    paths: { desktop: ['apps/desktop/'], tool: ['apps/tool/'], mesh: [] },
+    cargo: { mesh: { packages: ['canaveral-mesh'] } },
+    jobs: { desktop: ['desktop'], tool: ['tool'], mesh: ['mesh'] },
+  };
+  const check = commands => commandScopeIssues(commands, { scopes, tracked });
+  const outside = id => [`Job ${id} runs \`cargo test\` in the separate workspace apps/desktop/ but no area of the job lists it`];
+  // Cargo reads the whole workspace there, so no package list is needed.
+  assert.deepEqual(check({ desktop: ['cd apps/desktop\ncargo test --locked\ncargo fmt --all --check'] }), []);
+  assert.deepEqual(check({ desktop: ['cargo test --manifest-path apps/desktop/Cargo.toml --locked'] }), []);
+  assert.deepEqual(check({ mesh: ['cd apps/desktop/src\ncargo test --locked'] }), outside('mesh'));
+  // A package named like a covered one is still another workspace's package.
+  assert.deepEqual(check({ mesh: ['cargo test --manifest-path=apps/desktop/Cargo.toml -p canaveral-mesh'] }), outside('mesh'));
+  // Without a lockfile of its own, a directory belongs to the root workspace.
+  assert.equal(check({ tool: ['cd apps/tool\ncargo test --locked'] }).length, 1);
 });
 
 test('the scope check follows the scripts a job runs into the Cargo commands they start', () => {

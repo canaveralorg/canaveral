@@ -23,8 +23,7 @@ jobs:
     outputs:
       plan: ${{ steps.scope.outputs.plan }}
       stage: ${{ steps.scope.outputs.stage }}
-      types: ${{ steps.scope.outputs.types }}
-      smoke: ${{ steps.scope.outputs.smoke || github.event_name != 'pull_request' && '["library","foundation","rust"]' || '' }}
+      smoke: ${{ steps.scope.outputs.smoke || github.event_name != 'pull_request' && '["rust"]' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
@@ -42,41 +41,9 @@ jobs:
         run: node script/core/ci-plan.mjs
       - if: github.event_name != 'pull_request'
         run: echo "Full validation uses the required workflow jobs directly." >> "$GITHUB_STEP_SUMMARY"
-  typecheck:
-    needs: detect
-    if: needs.detect.outputs.types != ''
-    strategy:
-      fail-fast: false
-      matrix:
-        package: ${{ fromJSON(needs.detect.outputs.types) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - name: Check types without emitting a build
-        env:
-          PACKAGE: ${{ matrix.package }}
-        run: |
-          npm --prefix "$PACKAGE" ci --ignore-scripts --no-audit --no-fund
-          if [[ "$PACKAGE" == dashboard/foundation ]]; then
-            npm --prefix sdk/typescript ci --ignore-scripts --no-audit --no-fund
-            cd dashboard/foundation
-            node_modules/.bin/tsc --noEmit -p tsconfig.check.json
-          else
-            npm --prefix "$PACKAGE" run typecheck
-          fi
-          case "$PACKAGE" in
-            dashboard/foundation) npm test -- src/contrast.test.ts ;;
-            sdk/typescript) npm --prefix sdk/typescript test -- test/validation.test.ts test/outcome.test.ts ;;
-          esac
   smoke:
-    needs: [detect, validate, workflow-lint, typecheck]
-    if: (!cancelled() && !failure() && needs.detect.outputs.smoke != '' && (github.event_name != 'pull_request' || (needs.validate.result == 'success' && needs.workflow-lint.result == 'success' && (needs.typecheck.result == 'success' || needs.typecheck.result == 'skipped'))))
+    needs: [detect, validate, workflow-lint]
+    if: (!cancelled() && !failure() && needs.detect.outputs.smoke != '' && (github.event_name != 'pull_request' || (needs.validate.result == 'success' && needs.workflow-lint.result == 'success')))
     strategy:
       fail-fast: false
       matrix:
@@ -87,22 +54,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: '24.11.0'
-      - name: Build SDK
-        if: matrix.product == 'library' || matrix.product == 'foundation'
-        working-directory: sdk/typescript
-        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
-      - name: Build Foundation and check size
-        if: matrix.product == 'foundation'
-        working-directory: dashboard/foundation
-        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build && npm run size
-      - name: Test built JavaScript product
-        if: matrix.product != 'rust'
-        env:
-          PRODUCT: ${{ matrix.product }}
-        run: node --test --test-name-pattern="^$PRODUCT " script/core/build.smoke.mjs
       - name: Test Rust CLI
         if: matrix.product == 'rust'
         run: cargo test --locked -p canaveral-cli --test client_binary
@@ -181,7 +132,7 @@ jobs:
   ci-required:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && 'ci-draft' || 'ci-required' }}
     if: ${{ always() }}
-    needs: [detect, typecheck, smoke, core, validate, workflow-lint]
+    needs: [detect, smoke, core, validate, workflow-lint]
     permissions:
       contents: read
       actions: read

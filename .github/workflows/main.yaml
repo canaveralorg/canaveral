@@ -48,7 +48,7 @@ jobs:
         run: |
           if [[ -z "$BEFORE" ]] || ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- \
             Cargo.lock Cargo.toml ':(glob)crates/**/Cargo.toml' rust-toolchain.toml .cargo \
-            sdk/typescript/package-lock.json dashboard/foundation/package-lock.json models/lease/check.sh \
+            models/lease/check.sh \
             .github/actions/cargo-cache .github/workflows/main.yaml; then
             echo 'refresh=true' >> "$GITHUB_OUTPUT"
           else
@@ -77,4 +77,4 @@ jobs:
       contents: read
     uses: ./.github/workflows/core.yaml
     with:
-      jobs: '{"foundation":true,"foundation-store":true,"vm-driver":true,"linux-mesh-wire":true,"installer-no-default":true,"foundation-web":true,"foundation-web-portable":true,"lease-proofs":true}'
+      jobs: '{"foundation":true,"foundation-store":true,"vm-driver":true,"linux-mesh-wire":true,"installer-no-default":true,"lease-proofs":true}'

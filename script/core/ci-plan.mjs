@@ -3,7 +3,7 @@ import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { mergeInputReaders, repositoryInputs, treeInputs, undeclaredInputs } from './ci-discovery.mjs';
+import { mergeInputReaders, packageRoot, repositoryInputs, treeInputs, undeclaredInputs } from './ci-discovery.mjs';
 import { carryTitle, readyScoped, matrices, smokeTargets } from './ci-gate.mjs';
 import { archivedMetadata, changedCoverageJobs, changedLockPackages, changedMembers, coverageCheckerInput, inventoryJobs, packageKey, workflowJobs } from './ci-inputs.mjs';
 
@@ -54,10 +54,9 @@ export const coreJobsInput = "${{ github.event_name == 'pull_request' && toJSON(
 export const coreResultsOutput = '${{ toJSON(jobs) }}';
 // The core wrapper follows the nested selection on both kinds of pull request.
 // The gate accounts for its omission via the nested jobs.
-export const matrixJobs = ['typecheck', 'smoke'];
-export const typeCondition = "needs.detect.outputs.types != ''";
-export const smokeCondition = "(!cancelled() && !failure() && needs.detect.outputs.smoke != '' && (github.event_name != 'pull_request' || (needs.validate.result == 'success' && needs.workflow-lint.result == 'success' && (needs.typecheck.result == 'success' || needs.typecheck.result == 'skipped'))))";
-export const condition = id => id === 'typecheck' ? typeCondition : id === 'smoke' ? smokeCondition : id.startsWith('core/')
+export const matrixJobs = ['smoke'];
+export const smokeCondition = "(!cancelled() && !failure() && needs.detect.outputs.smoke != '' && (github.event_name != 'pull_request' || (needs.validate.result == 'success' && needs.workflow-lint.result == 'success')))";
+export const condition = id => id === 'smoke' ? smokeCondition : id.startsWith('core/')
   ? `inputs.jobs == '' || fromJSON(inputs.jobs)['${id.slice(5)}'] == true`
   : ['validate', 'workflow-lint'].includes(id) ? activeEvent
       : `(${activeEvent}) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['${id}'] == true)`;
@@ -107,9 +106,8 @@ export function lockAreas(packages, ...graphs) {
   return areas;
 }
 
-// Harness and dashboard builds can read a document without its path appearing
-// in their source.
-const documentInputs = [...config.paths['lease-model'], ...config.paths.lab, 'dashboard/foundation/'];
+// Harnesses can read a document without its path appearing in their source.
+const documentInputs = [...config.paths['lease-model'], ...config.paths.lab];
 const markdown = path => (/^(?:docs\/.*|[^/]+)\.md$/i.test(path) || /(^|\/)README(?:\.[^/]+)?$/i.test(path))
   && !documentInputs.some(entry => matches(path, entry));
 
@@ -130,7 +128,7 @@ export const globalPath = path => path.startsWith('.github/') || path === 'scrip
 // full set, so neither needs a declaration in sharedInputs. A workflow counts
 // as placed: its readers are selected job by job.
 export const scopedPath = path => {
-  const directory = /^crates\/([^/]+)\//.exec(path)?.[1];
+  const directory = packageRoot(path)?.split('/')[1];
   const named = name => Object.values(config.cargo).some(({ packages, prefixes }) => packages.includes(name)
     || prefixes?.some(prefix => name.startsWith(prefix)));
   return workflowFile(path) || directory && (named(directory) || named('canaveral-' + directory))
@@ -147,7 +145,7 @@ export function classify(paths, cargo, docInputs = new Map()) {
     for (const [prefix, rust] of cargo) if (path.startsWith(prefix)) found.push(...rust);
     if (found.length && /^crates\/(?:canaveral-[^/]+|canaverald)\//.test(path)) found.push('core');
     // cargo-deny checks licenses and advisories for the workspace graph.
-    if (found.length && /^crates\/[^/]+\/Cargo\.toml$/.test(path)) found.push(...config.workspaceGraph);
+    if (cargo.has(packageRoot(path)) && path === packageRoot(path) + 'Cargo.toml') found.push(...config.workspaceGraph);
     return found;
   }
   for (const path of paths) {
@@ -252,8 +250,8 @@ export function classifyCheckout(cwd, base, head, graphRoot = cwd, {
       const isReadme = /(^|\/)README(?:\.[^/]+)?$/i.test(path);
       // A crate can embed its own README by relative path, as canaveral-store does.
       const needle = isReadme ? path.split('/').at(-1) : path;
-      const search = isReadme && path.startsWith('crates/') ? [dirname(path)]
-        : ['crates', 'dashboard/foundation', 'sdk', ':(glob)script/*.mjs', 'script/lab', 'tools', 'VirtualMachines'];
+      const search = isReadme && packageRoot(path) ? [dirname(path)]
+        : ['crates', 'apps', 'sdk', ':(glob)script/*.mjs', 'script/lab', 'script/release', 'tools', 'VirtualMachines'];
       const readers = [start, head].flatMap(revision => {
         try {
           return run(cwd, 'git', ['grep', '-n', '-F', '-e', needle, revision, '--', ...search])
@@ -278,7 +276,7 @@ export function classifyCheckout(cwd, base, head, graphRoot = cwd, {
     }));
     const expanded = paths.map(path => changedInputs(path, discovery, inputDocs));
     const inputs = [...new Set(expanded.flat())].filter(path => !markdown(path));
-    const cargoSource = inputs.some(path => path.startsWith('crates/'));
+    const cargoSource = inputs.some(packageRoot);
     let metadata = newGraph?.metadata;
     const graph = () => metadata ??= readMetadata(graphDirectory);
     const cargo = cargoSource ? rustAreas(graph(), graphDirectory) : new Map();
@@ -383,9 +381,11 @@ function readyPlan(selected, reason, tested) {
 // A job is selected by its areas, so every file its commands read must fall
 // in one of them. Commands that read a whole workspace or a glob of files are
 // checked here: Cargo commands without a package list, cargo-deny, Cargo
-// package lists and `node --test` globs, including npm scripts. No area reads
-// every crate, so only a job that runs on every event may start Cargo without
-// a package list. Those jobs need no area.
+// package lists, Cargo commands in a workspace that the root one excludes and
+// `node --test` globs, including npm scripts. No area reads every crate, so
+// only a job that runs on every event may start Cargo without a package list.
+// Those jobs need no area. A separate workspace is read as a whole, so its
+// area lists its directory under `paths`.
 //
 // A script a job runs can start Cargo itself, as script/test_mesh_linux.sh
 // does for one crate's tests. With `read`, the check follows what a job runs
@@ -901,7 +901,14 @@ export function commandScopeIssues(commands, { scopes = config, always = [], tra
         report(`Job ${id} runs ${file} through ${pattern} but no area of the job contains it`, via);
       }
     };
-    function cargo(words, via) {
+    // The nearest directory at or above `cwd` with its own tracked Cargo.lock,
+    // below the repository root: a workspace that the root one excludes.
+    const separateWorkspace = cwd => {
+      for (let directory = cwd; directory && directory !== '.' && !directory.startsWith('..'); directory = posix.dirname(directory)) {
+        if (files.has(directory + '/Cargo.lock')) return directory;
+      }
+    };
+    function cargo(words, via, cwd) {
       const separator = words.findIndex(word => word.value === '--' && !word.dynamic);
       const own = separator < 0 ? words : words.slice(0, separator);
       if (own.some((word, index) => word.dynamic && !cargoValueFlags.has(own[index - 1]?.value)
@@ -913,6 +920,15 @@ export function commandScopeIssues(commands, { scopes = config, always = [], tra
       const values = flag => args.flatMap((token, index) => token === flag ? [args[index + 1]]
         : token.startsWith(flag + '=') ? [token.slice(flag.length + 1)] : []);
       const packages = [...values('-p'), ...values('--package')];
+      const manifest = values('--manifest-path')[0];
+      const workspace = separateWorkspace(manifest === undefined ? cwd : cwd && posix.dirname(join(cwd, manifest)));
+      if (workspace) {
+        // Cargo reads that whole workspace there, whatever packages it names.
+        if (!areas.some(([area]) => scopes.paths?.[area]?.includes(workspace + '/'))) {
+          report(`Job ${id} runs \`cargo ${command}\` in the separate workspace ${workspace}/ but no area of the job lists it`, via);
+        }
+        return;
+      }
       if (command === 'deny' || command === 'metadata') {
         if (!areas.some(([area]) => scopes.workspaceGraph?.includes(area))) {
           report(`Job ${id} runs cargo ${command} over the workspace graph but has no area in workspaceGraph`, via);
@@ -947,7 +963,7 @@ export function commandScopeIssues(commands, { scopes = config, always = [], tra
       for (const { name, args } of calls) {
         if (name === 'cargo') {
           const list = literalArray(args[1], via) ?? args.slice(1).map(arg => literalValue(arg, via));
-          if (list.every(value => value !== undefined)) cargo(list.map(literalWord), via);
+          if (list.every(value => value !== undefined)) cargo(list.map(literalWord), via, cwd);
           else opaque('starts Cargo with arguments the scope check cannot read', via);
           continue;
         }
@@ -1105,7 +1121,7 @@ export function commandScopeIssues(commands, { scopes = config, always = [], tra
       if (head.dynamic || program === 'eval') return opaque(`runs ${head.raw}, a program the scope check cannot read`, via);
       const runner = ['cargo', 'node', 'tsx', 'bash', 'sh', 'zsh', 'source', '.', 'npm'].includes(program) || program.includes('/');
       if (!readable) return runner ? opaque(`starts ${program} with arguments the scope check cannot read`, via) : undefined;
-      if (program === 'cargo') return cargo(args, via);
+      if (program === 'cargo') return cargo(args, via, state.cwd);
       if (program === 'npm') return npm(args, via, state);
       if (program === 'node' || program === 'tsx') return node(args, via, state, heredoc);
       if (['bash', 'sh', 'zsh'].includes(program)) {
@@ -1216,7 +1232,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const impact = planReady(root, event, validate, core, { sha, attempt: Number(process.env.GITHUB_RUN_ATTEMPT ?? 1) });
     plan = pullRequestPlan(impact, sha, pr.draft);
   } else {
-    plan = { ...planJobs(classify(null, new Map()), validate, core), stage: 'full', types: [], smoke: smokeTargets };
+    plan = { ...planJobs(classify(null, new Map()), validate, core), stage: 'full', smoke: smokeTargets };
   }
   delete plan.documentReaders;
   const result = JSON.stringify(plan);
@@ -1224,12 +1240,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const output = (key, value) => appendFileSync(process.env.GITHUB_OUTPUT, key + '=' + value + '\n');
     output('plan', result);
     output('stage', plan.stage);
-    for (const name of ['types', 'smoke']) if (plan[name]?.length) output(name, JSON.stringify(plan[name]));
+    if (plan.smoke?.length) output('smoke', JSON.stringify(plan.smoke));
   }
   if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
       '## Validation stage: ' + plan.stage,
-      '- Type checks: ' + (plan.types?.join(', ') || (plan.stage === 'full' ? 'included in full suites' : 'unaffected')),
       '- Smoke tests: ' + (plan.smoke?.join(', ') || (pr?.draft ? 'deferred until ready' : 'unaffected')),
       '- Full validation: ' + (plan.stage === 'full' ? 'required' : 'deferred to the merge queue'), '',
     ].join('\n'));

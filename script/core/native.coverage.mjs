@@ -6,5 +6,6 @@ export const runners = {
   'core/apple-native': unix,
   'core/mobile-native': unix,
   'core/swift-package': ['macos-26'],
+  'core/linux-agent': ['ubuntu-24.04-arm'],
   'core/tools': ['ubuntu-24.04'],
 };

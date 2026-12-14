@@ -14,8 +14,10 @@ const literalPath = /(?:^|[\s"'=([{])((?:\.\.?\/)*[\w.-][\w./-]*\/[\w.-][\w./-]*
 const sourceFile = /(?:\.(?:rs|mjs|cjs|js|jsx|ts|tsx|mts|cts|sh|swift)$|^\.github\/workflows\/.*\.ya?ml$|(?:^|\/)package\.json$)/;
 const readsInputs = path => sourceFile.test(path) && !path.startsWith('script/core/');
 
-function packageRoot(path) {
-  return /^crates\/[^/]+\//.exec(path)?.[0];
+// The directory of the package that holds a path. Libraries and the daemon live
+// in crates/, programs in apps/ and the SDK in sdk/ (D74).
+export function packageRoot(path) {
+  return /^(?:crates|apps|sdk)\/[^/]+\//.exec(path)?.[0];
 }
 
 export function discoverInputs(files) {
