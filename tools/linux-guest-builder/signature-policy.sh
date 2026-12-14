@@ -1,5 +1,6 @@
 #!/bin/bash
 # Public primary release-key pins; subkey identity alone never authorizes a release.
+# shellcheck disable=SC2034 # read by the scripts that source this file
 RUST_PRIMARY=108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE
 DEBIAN_PRIMARIES="B8B80B5B623EAB6AD8775C45B7C5D7D6350947F8 4D64FEC119C2029067D6E791F8D2585B8783D481 04B54C3CDCA79751B16BC6B5225629DF75B188BD 41587F7DB8C774BCCF131416762F67A0B2C39DE4"
 require_primary_signature() {
@@ -21,6 +22,7 @@ require_pinned_keyring() {
     END {exit (!found || bad)}'
 }
 export_pinned_keyring() {
+  # shellcheck disable=SC2086 # one argument for each fingerprint
   gpg --batch --no-default-keyring --keyring "$1" --export $DEBIAN_PRIMARIES > "$2"
   require_pinned_keyring "$2"
 }

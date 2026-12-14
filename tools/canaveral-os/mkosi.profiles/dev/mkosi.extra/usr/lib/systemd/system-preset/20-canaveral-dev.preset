@@ -1,7 +1,1 @@
 enable canaverald-dev.service
-# Socket activation, as Debian ships libvirt; started directly, libvirtd
-# expects TLS listener configuration.
-enable libvirtd.socket
-enable libvirtd-ro.socket
-enable libvirtd-admin.socket
-enable canaveral-dev-network.service

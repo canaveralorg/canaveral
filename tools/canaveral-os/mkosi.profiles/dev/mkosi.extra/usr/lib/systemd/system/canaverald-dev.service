@@ -1,18 +1,38 @@
-# Dev only: canaverald from the source checkout bind-mounted at /src, in
-# standalone mode with an owner-only local API. Runs as root for the lab.
+# Dev only: canaverald built from the source checkout, which dev.sh bind-mounts
+# at /usr/lib/canaveral-core. The image's root is read-only, so nothing runs
+# `canaverald install` here. Below the [Unit] section this is the definition
+# the installer writes; keep it equal to
+# crates/canaveral-install/fixtures/canaveral-core.service.
 [Unit]
-Description=canaverald (dev, from /src)
-After=network-online.target libvirtd.socket canaveral-dev-network.service
-Wants=network-online.target libvirtd.socket canaveral-dev-network.service
-ConditionPathExists=/src/coordination/dist/src/canaverald.js
+Description=Canaveral Core (dev, from source)
+After=network.target
+ConditionPathExists=/usr/lib/canaveral-core/canaverald
 
 [Service]
-Type=simple
-ExecStart=/usr/local/bin/node /src/coordination/dist/src/canaverald.js --standalone --config /etc/canaveral/host.json --state /var/lib/canaveral/agent
+Type=exec
+User=canaveral-core
+ExecStart=/usr/lib/canaveral-core/canaverald serve --system --config /etc/canaveral-core/config.json --bind 127.0.0.1:8080 --state-dir /var/lib/canaveral-core --runtime-dir /run/canaveral-core --origin http://127.0.0.1:8080
 Restart=on-failure
-RestartSec=2
-OOMPolicy=continue
+RestartSec=2s
 UMask=0077
+StateDirectory=canaveral-core
+StateDirectoryMode=0700
+RuntimeDirectory=canaveral-core
+RuntimeDirectoryMode=0700
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LimitCORE=0
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
 
 [Install]
 WantedBy=multi-user.target

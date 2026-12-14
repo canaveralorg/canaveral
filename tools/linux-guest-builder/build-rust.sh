@@ -12,9 +12,9 @@ done
 export PATH="$BUILD/rust/bin:$PATH" CARGO_BUILD_JOBS=2
 export RUSTFLAGS='-C target-feature=+crt-static -C relocation-model=static'
 cd repo
-cargo build --locked --release --target aarch64-unknown-linux-musl -p canaveral-guest-agent
+cargo build --locked --release --target aarch64-unknown-linux-musl -p canaveral-agent --bin canaveral-agent
 cargo build --locked --release --target aarch64-unknown-linux-musl -p canaveral-boot-bundle --bin canaveral-bootstrap
-for name in canaveral-guest-agent canaveral-bootstrap; do
+for name in canaveral-agent canaveral-bootstrap; do
   binary="target/aarch64-unknown-linux-musl/release/$name"
   readelf -h -l "$binary" > "$BUILD/$name.elf.txt"
   grep -q 'Type:.*EXEC' "$BUILD/$name.elf.txt"
