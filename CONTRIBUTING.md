@@ -66,10 +66,10 @@ and [reading `check:boundaries` failures](docs/component-boundaries.md#reading-c
 - **Push when the focused checks pass, not after every commit.** Work in a
   draft pull request: each push runs the jobs its change selects and reports
   `ci-draft`, which cannot satisfy the merge gate. Marking the pull request
-  ready starts the full run that reports `ci-required`, 35 to 45 jobs on
-  Linux, macOS and Windows, and every later push restarts it. Editing the
+  ready starts a fresh `ci-required` run for the complete merge diff. Each
+  push rechecks affected suites and their dependents. Editing the
   title, body or labels other than `ci:full` reruns nothing; a carried run
-  reports the last full result. Read a failed job's log before pushing a fix
+  reports the last validation result. Read a failed job's log before pushing a fix
   or rerunning it; a flaky test is a bug to report, not a retry. Do not use
   `[skip ci]`: `ci-required` would never report and the pull request could
   not merge.

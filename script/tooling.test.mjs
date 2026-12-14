@@ -55,7 +55,7 @@ test('Validate requires coordination shard results and completion proofs for sha
   assert.match(body, new RegExp(`^      shard: ${index}/${CI_SHARD_COUNT}$`, 'm'));
   assert.doesNotMatch(body, /^    (strategy|continue-on-error):/m);
   // The full condition, including unchanged-input events, is pinned by script/core.
-  assert.ok(body.includes(`(github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['${id}'] == true)\n`));
+  assert.ok(body.includes(`(github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['${id}'] == true)\n`));
   assert.match(body, /^    needs: detect$/m);
  }
  const gate = jobs.get('ci-required');

@@ -26,25 +26,12 @@ export const requiredJobs = Object.freeze([
   'model-conformance', 'runner-conformance', 'apple-satellite-conformance', 'native-compile',
   'remote-tls-acceptance', 'workflow-lint', 'container-images',
 ]);
-// The only jobs a ready pull request may omit, and only when the planner finds
-// that GitHub's merge tree leaves every input in their areas unchanged
-// against the tested base. Each is a build-only lane or a self-contained suite
-// whose inputs are closed within its areas: the browser VM disk, the macOS and
-// Android native builds, the release container targets, and the lease TLC
-// suites, which read only models/lease/ and a checksum-pinned TLC source archive.
-// Every other job runs on every ready pull request. Main, merge queue groups,
-// nightly and release validation and ci:full run all of them. Adding a job here
-// is a policy change that needs review.
-export const readyScoped = Object.freeze([
-  'browser-vm-image', 'native-compile', 'container-images',
-  'core/lease-proofs', 'core/lease-projection', 'core/lease-mutations', 'core/lease-witnesses',
-]);
-
-// Every core job the area map requires. A full run must report each one, so a
-// core job cannot pass by being absent from the reusable workflow's results.
-// The coverage check fails when a workflow job has no row in the area map.
+// Each row declares the inputs of a job that may be omitted on a verified
+// merge tree. The core caller has no independent inputs. Its children decide
+// whether it must run. Validation, coverage and workflow lint are unconditional.
 const areas = JSON.parse(readFileSync(new URL('./ci-areas.json', import.meta.url), 'utf8'));
-export const requiredCoreJobs = Object.freeze(Object.keys(areas.jobs)
+export const readyScoped = Object.freeze(Object.keys(areas.jobs));
+export const requiredCoreJobs = Object.freeze(readyScoped
   .filter(id => id.startsWith('core/')).map(id => id.slice('core/'.length)));
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const decode = value => { try { return JSON.parse(value); } catch { return undefined; } };
@@ -102,6 +89,7 @@ export function gateErrors(results, cancelled = false, { full = false, tls = fal
       if (id.startsWith('core/')) plan.core[id.slice(5)] = false;
       else plan.validate[id] = false;
     }
+    plan.validate.core = Object.values(plan.core).some(Boolean);
   }
   if (!object(plan?.validate) || !object(plan?.core)
       || !['validate', 'workflow-lint', 'core', ...shards].every(id => Object.hasOwn(plan.validate, id))

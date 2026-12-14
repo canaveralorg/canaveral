@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { changedCoverageJobs, changedLockPackages, changedMembers, packageKey, workflowJobs } from './ci-inputs.mjs';
 import { jobCommands } from './check-coverage.mjs';
-import { classify, commandScopeIssues, declaredInputJobs, diffPaths, lexShell, lockAreas, planJobs, processCalls, rustAreas } from './ci-plan.mjs';
+import { classify, commandScopeIssues, condition, config, declaredInputJobs, diffPaths, lexShell, lockAreas, planDraft, planJobs, planReady, processCalls, rustAreas } from './ci-plan.mjs';
 
 const cwd = '/repo';
 const packageAt = (name, source = null) => ({ id: name, name, version: '1', source, manifest_path: `/repo/crates/${name}/Cargo.toml` });
@@ -134,6 +138,97 @@ test('standalone Linux probe and nightly soak scripts are scoped to their workfl
     const plan = planJobs(scope, validate, core);
     assert.deepEqual(plan.core, { foundation: false, 'linux-capabilities': probe }, file);
     assert.equal(plan.validate.rust, false, file);
+  }
+});
+
+test('platform-specific harnesses select their consuming jobs and enter their input proofs', () => {
+  const validate = { jobs: {} };
+  const core = { jobs: Object.fromEntries(Object.keys(config.jobs).filter(id => id.startsWith('core/'))
+    .map(id => [id.slice(5), {}])) };
+  const selected = paths => Object.entries(planJobs(classify(paths, new Map()), validate, core).core)
+    .filter(([, run]) => run).map(([id]) => id).sort();
+  for (const [path, jobs] of [
+    ['script/test_mesh_linux.sh', ['linux-mesh-wire']],
+    ['script/lib/mesh_linux_links.sh', ['linux-mesh-wire']],
+    ['script/test_mesh_macos.sh', ['macos-mesh-wire']],
+    ['script/core/build-firecracker-fixture.sh', ['vm-firecracker']],
+    ['script/core/run-firecracker-fixture.sh', ['vm-firecracker']],
+    ['script/core/container-fixture.sh', ['container-native', 'host-executor-native']],
+    ['crates/host-installer/src/pins.json', ['container-native', 'host-executor-native']],
+  ]) {
+    assert.deepEqual(selected([path]), jobs, path);
+    const inputs = declaredInputJobs(validate, core, new Map(), new Map());
+    assert.deepEqual(inputs(path).filter(id => id.startsWith('core/')).sort(), jobs.map(id => 'core/' + id), path);
+  }
+});
+
+test('the core wrapper uses the pull request plan on ready and draft runs', () => {
+  assert.equal(condition('core'), condition('browser-vm-image').replace("'browser-vm-image'", "'core'"));
+});
+
+test('draft and ready plans use the complete tested diff with draft-only reuse', t => {
+  const repo = mkdtempSync(join(tmpdir(), 'canaveral-plan-test-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=CI', '-c', 'user.email=ci@example.test',
+    '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  const writeTree = (path, value) => {
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    writeFileSync(join(repo, path), value);
+    git('add', '--', path);
+    return git('write-tree');
+  };
+  writeTree('.github/workflows/validate.yaml', 'jobs: {}');
+  writeTree('docs/events.md', '# Events');
+  const base = git('commit-tree', writeTree('dashboard/src/document.ts', "export const document = 'docs/events.md';"), '-m', 'base');
+  const docs = writeTree('docs/core/ownership.md', '# Ownership');
+  const docsHead = git('commit-tree', docs, '-p', base, '-m', 'docs');
+  const tools = writeTree('tools/browser-image/config', 'browser input');
+  const first = git('commit-tree', tools, '-p', docsHead, '-m', 'first push');
+  const next = git('commit-tree', writeTree('dashboard/src/app.tsx', 'dashboard input'), '-p', first, '-m', 'second push');
+  const validate = { jobs: { validate: {}, 'workflow-lint': {}, 'browser-vm-image': {}, dashboard: {}, rust: {} } };
+  const core = { jobs: { foundation: { if: condition('core/foundation') } } };
+  const packages = [...new Set(Object.values(config.cargo).flatMap(selector => selector.packages ?? []))]
+    .map(name => ({ ...packageAt(name), manifest_path: join(repo, 'crates', name, 'Cargo.toml'), targets: [] }));
+  const newGraph = { directory: repo, metadata: { packages, workspace_members: packages.map(pkg => pkg.id),
+    resolve: { nodes: packages.map(pkg => ({ id: pkg.id, dependencies: [] })) } } };
+  const draft = (tree, extra) => planDraft(repo, base, tree, validate, core, { newGraph, ...extra });
+  const ready = (tree, head) => {
+    git('update-ref', 'HEAD', tree);
+    const repository = { full_name: 'owner/repo' };
+    const event = { action: 'synchronize', pull_request: { base: { repo: repository }, head: { sha: head, repo: repository } } };
+    return planReady(repo, event, validate, core, { sha: tree, newGraph });
+  };
+  const merge = (head, tree = git('rev-parse', head + '^{tree}')) => git('commit-tree', tree, '-p', base, '-p', head, '-m', 'test merge');
+  const running = plan => Object.keys(plan.validate).filter(id => plan.validate[id]).sort();
+  const mandatory = ['validate', 'workflow-lint'];
+  for (const plan of [draft(merge(docsHead)), ready(merge(docsHead), docsHead)]) {
+    assert.equal(plan.full, false, plan.reason);
+    assert.deepEqual(running(plan), mandatory);
+    assert.equal(plan.core.foundation, false);
+  }
+  const initial = draft(merge(first));
+  const current = merge(next);
+  assert.equal(initial.validate['browser-vm-image'], true);
+  const digest = initial.fingerprints['browser-vm-image'];
+  const prior = { passed: { 'browser-vm-image': digest }, pending: ['rust'] };
+  assert.deepEqual(running(draft(current)), ['browser-vm-image', 'dashboard', ...mandatory]);
+  const reused = draft(current, { prior });
+  assert.deepEqual(running(reused), ['dashboard', 'rust', ...mandatory]);
+  assert.equal(reused.reused['browser-vm-image'], digest);
+  assert.equal(draft(current, { prior, uncertain: true }).validate['browser-vm-image'], true);
+  assert.deepEqual(running(ready(current, next)), ['browser-vm-image', 'dashboard', ...mandatory]);
+  const unknownHead = git('commit-tree', writeTree('unknown.input', 'unknown'), '-p', next, '-m', 'unknown');
+  for (const plan of [draft(merge(unknownHead), { prior }), ready(merge(unknownHead), unknownHead)]) {
+    assert.equal(plan.full, true);
+    assert.equal(plan.validate.rust, true);
+    assert.equal(plan.core.foundation, true);
+  }
+  git('read-tree', base);
+  const readDoc = git('commit-tree', writeTree('docs/events.md', '# Updated events'), '-p', base, '-m', 'consumer input');
+  for (const plan of [draft(merge(readDoc)), ready(merge(readDoc), readDoc)]) {
+    assert.equal(plan.full, false, plan.reason);
+    assert.deepEqual(running(plan), ['dashboard', ...mandatory]);
   }
 });
 

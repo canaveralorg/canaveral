@@ -36,13 +36,21 @@
       "script/build_android_transfer.mjs"
     ],
     "mesh": [
-      "docs/core/mesh-fixtures/",
+      "docs/core/mesh-fixtures/"
+    ],
+    "linux-mesh-wire": [
       "script/core/linux-mesh-fixture.test.mjs",
       "script/test_mesh_linux.sh",
+      "script/provision_mesh_linux.sh",
+      "script/lib/mesh_linux_links.sh"
+    ],
+    "macos-mesh-wire": [
       "script/test_mesh_macos.sh"
     ],
     "vm": [
-      "fixtures/vm/",
+      "fixtures/vm/"
+    ],
+    "vm-firecracker": [
       "script/core/build-firecracker-fixture.sh",
       "script/core/run-firecracker-fixture.sh"
     ],
@@ -112,7 +120,8 @@
       "script/verify_linux_boot_inputs.test.mjs"
     ],
     "storage": [],
-    "container": [
+    "container": [],
+    "container-native": [
       "script/core/container-fixture.sh",
       "crates/host-installer/src/pins.json"
     ],
@@ -288,6 +297,7 @@
     ],
     "core/linux-mesh-wire": [
       "mesh",
+      "linux-mesh-wire",
       "foundation"
     ],
     "core/apple-helper": [
@@ -298,10 +308,12 @@
       "supervisor"
     ],
     "core/macos-mesh-wire": [
-      "mesh"
+      "mesh",
+      "macos-mesh-wire"
     ],
     "core/vm-firecracker": [
-      "vm"
+      "vm",
+      "vm-firecracker"
     ],
     "core/lab-linux": [
       "lab",
@@ -393,7 +405,8 @@
       "container"
     ],
     "core/container-native": [
-      "container"
+      "container",
+      "container-native"
     ],
     "core/storage-image": [
       "image-cache"
@@ -417,6 +430,7 @@
     "core/host-executor-native": [
       "host-executor",
       "container",
+      "container-native",
       "foundation"
     ]
   },
@@ -711,19 +725,19 @@
     },
     "script/core/container-fixture.sh": {
       "areas": [
-        "container"
+        "container-native"
       ],
       "reason": "Sourced by core/container-native. Runs the containerd, ctr and runc release binaries it downloads and checks against the digests pinned in crates/host-installer/src/pins.json, and an isolation probe it compiles from crates/canaveral-container/tests/fixtures/isolation.c. It starts no Cargo command; the job step runs cargo test itself."
     },
     "script/provision_mesh_linux.sh": {
       "areas": [
-        "mesh"
+        "linux-mesh-wire"
       ],
       "reason": "Sources script/lib/mesh_linux_links.sh beside it through \"$(dirname \"$0\")\". It runs ip, jq, nft and sysctl, and starts no Cargo command."
     },
     "script/lib/mesh_linux_links.sh": {
       "areas": [
-        "mesh"
+        "linux-mesh-wire"
       ],
       "reason": "mesh_run runs the command it is given; every caller passes ip. It starts no Cargo command."
     },
