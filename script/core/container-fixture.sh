@@ -66,7 +66,7 @@ cleanup_container_fixture() {
 }
 trap cleanup_container_fixture EXIT
 
-pins=crates/host-installer/src/pins.json
+pins=crates/canaveral-container/runtime-pins.json
 arch=$(uname -m)
 fetch_pin() {
   local name=$1 url digest bytes

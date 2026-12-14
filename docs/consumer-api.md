@@ -1,6 +1,6 @@
 # Consumer HTTP contract
 
-The packaged [OpenAPI document](../canaveral/schemas/consumer-api.openapi.json)
+The packaged [OpenAPI document](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/canaveral/schemas/consumer-api.openapi.json)
 describes the implemented application/lease HTTP interface using
 [OpenAPI 3.1.1](https://spec.openapis.org/oas/v3.1.1.html) and JSON Schema 2020-12.
 Load it without a controller connection or optional validator dependencies:

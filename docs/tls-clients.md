@@ -51,7 +51,7 @@ identity is reused only for the same controller and binding. Trust configuration
 grants no enrollment approval and no consumer lease eligibility.
 
 The Rust runner client has its own documented trust semantics: see
-[runner-client](../crates/runner-client/README.md). Do not assume its optional
+[runner-client](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/crates/runner-client/README.md). Do not assume its optional
 root bundle and the TypeScript SDK's replacement trust store are interchangeable.
 
 ## Verification and live gates

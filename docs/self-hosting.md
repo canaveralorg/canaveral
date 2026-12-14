@@ -211,7 +211,7 @@ selecting `--standalone`.
 
 ## Kubernetes
 
-For node-local execution through a DaemonSet, see [Kubernetes hosts](cluster-hosts.md).
+For node-local execution through a DaemonSet, see [Kubernetes hosts](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/cluster-hosts.md).
 The release artifact's `canaverald/` stage pins the daemon image digest recorded
 in `release.json` under `images.canaverald`; unlike the controller stages it
 creates its namespace and a cluster-scoped admission policy.
@@ -221,7 +221,7 @@ one replica with a Recreate strategy. It does not need Kubernetes API access. Us
 or the release artifact's namespace-free `orchestrator/` Kustomization for your
 own GitOps setup. Select the matching immutable image digest from `release.json`.
 For published releases from 0.4.0, configure Cosign keyless verification before
-consuming the deployment OCI artifact. The [release signature contract](../script/README.md#deployment-signature-contract)
+consuming the deployment OCI artifact. The [release signature contract](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/script/README.md#deployment-signature-contract)
 specifies the exact GitHub issuer, workflow subject, stable polling example and
 verification conditions. CI publishes artifacts without cluster access; operators
 own reconciliation, credentials, backups and runtime acceptance.

@@ -3,7 +3,7 @@
 `coordination/src/model-jobs.ts` adds an application-owned `model-job/1` ledger to the
 TypeScript controller's owned SQLite worker and HTTP handler. Runner execution happens
 outside the controller: the runner pulls work over the outbound runner routes below.
-The [Rust model executor](rust-model-execution.md) claims and reports work through
+The [Rust model executor](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/rust-model-execution.md) claims and reports work through
 these routes and owns the local runtime process. The public API integration
 fixture covers the controller-to-executor lifecycle. Model installation, VM
 placement and native runtime acceptance are outside this controller slice;

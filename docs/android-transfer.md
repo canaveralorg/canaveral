@@ -1,6 +1,6 @@
 # Android native upload primitive
 
-The [native transfer helper](../canaveral/native/android_transfer.c) implements
+The [native transfer helper](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/canaveral/native/android_transfer.c) implements
 checked upload staging and publication. The Android provider now integrates it
 when an operator configures a validated helper manifest. Provider and end-to-end
 fixtures pass; real device execution remains unverified. No helper has been
@@ -50,7 +50,7 @@ need acceptance; successful syscalls alone are not that proof.
 
 ## Build without deployment
 
-Use an already installed Android NDK:
+From a checkout of tag `v0.9.0`, with an already installed Android NDK:
 
 ```sh
 node script/build_android_transfer.mjs \

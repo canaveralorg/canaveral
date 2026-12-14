@@ -38,7 +38,6 @@ private actor ShellDesktopFixture: GuestDesktopDevice {
 }
 
 @MainActor final class GuestShellsTests: XCTestCase {
-    private var transcript: [JSONValue]?
     private func directory() throws -> URL {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent("CanaveralPTY-\(UUID())")
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
@@ -50,7 +49,6 @@ private actor ShellDesktopFixture: GuestDesktopDevice {
     @discardableResult private func call(_ shells: GuestShells, _ route: String, _ values: [String:JSONValue]) async throws -> [String:JSONValue] {
         let response=try await shells.handle(request(route,values)); XCTAssertEqual(response.status,200)
         let result=try XCTUnwrap(JSONDecoder().decode(JSONValue.self,from:response.body).object)
-        if transcript != nil { transcript!.append(.object(["route":.string("/v1/shell/"+route),"request":.object(values),"response":.object(result)])) }
         return result
     }
     private func identity(_ id: UUID) -> [String:JSONValue] { ["session":.string(id.uuidString)] }
@@ -179,18 +177,14 @@ private actor ShellDesktopFixture: GuestDesktopDevice {
         }
         try await open(shells,id); try await call(shells,"close",identity(id))
     }
-    func testSharedTerminalAdapterTranscript() async throws {
+    func testTerminalRoutesCompleteInOrder() async throws {
         let factory=ShellFactory(), shells=try GuestShells(state:directory(),permitted:{ true },factory:factory.open)
         let id=UUID(uuidString:"30303030-3030-4030-8030-303030303030")!
-        transcript=[]; try await open(shells,id)
+        try await open(shells,id)
         try await call(shells,"resize",["session":.string(id.uuidString),"cols":.number(120),"rows":.number(40)])
         try await call(shells,"write",["session":.string(id.uuidString),"text":.string("printf 'terminal fixture'\n")])
         try await call(shells,"read",["session":.string(id.uuidString),"offset":.number(0)])
         try await call(shells,"close",identity(id))
-        if let output=ProcessInfo.processInfo.environment["CANAVERAL_PTY_FIXTURE_OUTPUT"] {
-            try JSONEncoder().encode(JSONValue.object(["format":.string("canaveral-native-pty-transcript-v1"),"events":.array(transcript!)])).write(to:URL(fileURLWithPath:output),options:.atomic)
-        }
-        transcript=nil
     }
     private func native(_ root: URL) throws -> GuestNativePTY {
         let terminal=try GuestNativePTY(directory:root,argv:["/bin/sh","-i"],environment:["HOME":root.path,"PATH":"/usr/bin:/bin","TERM":"xterm-256color","LANG":"C","TMPDIR":root.path],columns:80,rows:24,permitted:{ true })

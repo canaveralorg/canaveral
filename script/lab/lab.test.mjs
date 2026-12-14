@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync,
   rmSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync,
@@ -878,8 +879,54 @@ test('native suites refuse a ref that lacks their files before syncing', t => {
     cwd: guest, env: { ...process.env, PATH: `${join(lab.root, 'bin')}:${process.env.PATH}`, LAB_TEST_CALLS: join(lab.root, 'calls') }, encoding: 'utf8',
   });
   assert.equal(runtime.status, 1);
-  assert.match(runtime.stderr, /lacks crates\/host-installer\/src\/pins\.json/);
+  assert.match(runtime.stderr, /lacks crates\/canaveral-container\/runtime-pins\.json/);
   assert.deepEqual(lab.calls(), []);
+});
+
+test('runtime fixtures download from the pin file and refuse a wrong size or digest', t => {
+  const lab = fixture(t);
+  const source = path => fileURLToPath(new URL(`../../${path}`, import.meta.url));
+  const pinPath = 'crates/canaveral-container/runtime-pins.json';
+  const pins = JSON.parse(readFileSync(source(pinPath), 'utf8'));
+  const guest = join(lab.root, 'guest');
+  mkdirSync(join(guest, 'crates/canaveral-container'), { recursive: true });
+  lab.executable('uname', '#!/bin/sh\necho aarch64\n');
+  // macOS sha256sum cannot check a list on stdin; shasum can on both systems.
+  lab.executable('sha256sum', '#!/bin/sh\nexec shasum -a 256 "$@"\n');
+  // Records its arguments and writes four bytes in place of the release asset.
+  lab.executable('curl', `#!/bin/bash
+printf '%s\\0' "$@" > "$LAB_TEST_CALLS"
+while [[ $1 != --output ]]; do shift; done
+printf 'fake' > "$2"
+`);
+  const env = {
+    ...process.env, PATH: `${join(lab.root, 'bin')}:${process.env.PATH}`,
+    LAB_TEST_CALLS: join(lab.root, 'calls'), downloads: lab.root,
+  };
+  // The hosted fixture needs root, so run only its pin download function.
+  const [hosted] = readFileSync(source('script/core/container-fixture.sh'), 'utf8')
+    .match(/^pins=[\s\S]*?^}$/m);
+  const scripts = [
+    [source('script/lab/container-runtime.sh')],
+    ['-c', `set -euo pipefail\n${hosted}\nfetch_pin containerd`],
+  ];
+  const [containerd] = pins.aarch64;
+  for (const args of scripts) {
+    const run = pin => {
+      writeFileSync(join(guest, pinPath), JSON.stringify({ ...pins, aarch64: [{ ...containerd, ...pin }] }));
+      return spawnSync('bash', args, { cwd: guest, env, encoding: 'utf8' });
+    };
+    const sha256 = createHash('sha256').update('fake').digest('hex');
+    // The digest matches, so only the pinned size can refuse this download.
+    const size = run({ sha256 });
+    assert.notEqual(size.status, 0);
+    assert.ok(lab.calls().includes(containerd.url));
+    assert.doesNotMatch(size.stdout, /containerd: /);
+    const digest = run({ bytes: 4 });
+    assert.notEqual(digest.status, 0);
+    assert.match(digest.stdout, /containerd: FAILED/);
+    assert.match(run({ bytes: 4, sha256 }).stdout, /containerd: OK/);
+  }
 });
 
 test('project probe validates arguments before Lima and runs only in an owned guest', t => {

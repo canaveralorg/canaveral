@@ -64,7 +64,7 @@ before removing a referenced version.
 The executor quarantines unsafe cache entries (`runtime_cache_entry_unsafe`)
 and refuses unsafe loader paths (`runtime_loader_path_unsafe`). Use Ollama
 only on trusted single-tenant hosts. Its loopback API is unauthenticated and
-Go bypasses proxies for loopback destinations. See [Rust model execution](rust-model-execution.md).
+Go bypasses proxies for loopback destinations. See [Rust model execution](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/rust-model-execution.md).
 
 - `absent` means the required installation was not found.
 - `installed` means tools or a receipt indicate installation.

@@ -106,13 +106,11 @@
   },
   "files": [
     "coordination/dist/src",
-    "canaveral/web",
     "script/tasks.mjs",
     "coordination/package.json",
     "coordination/package-lock.json",
     "dashboard/package.json",
     "dashboard/package-lock.json",
-    "canaveral/schemas",
     "native"
   ],
   "scripts": {
