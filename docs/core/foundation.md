@@ -1,5 +1,8 @@
 # Foundation contract
 
+See the [core ownership map](ownership.md) for the planned split of records,
+handlers and public contracts.
+
 Phase 1 node and capacity contracts are in [Cluster domain contract](cluster.md).
 
 Phase 0 runs one Canaveral node with both roles. The control role owns the API
