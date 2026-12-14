@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Enforces the boundaries of the Rust core: the daemon links no client program,
-// makes no API calls, declares only local commands and serves no static assets,
-// and the CLI links no workspace crate but the domain.
+// makes no API calls, declares only local commands and serves no static assets.
+// Every client reaches the API through the SDK, the CLI links no workspace crate
+// but the domain and the SDK, and the SDK links none.
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -12,10 +13,15 @@ const posix = path => path.split(sep).join('/');
 
 const daemon = 'canaverald';
 const client = 'canaveral-cli';
-const clientWorkspaceDependencies = new Set(['canaveral-domain']);
+const sdk = 'canaveral-sdk';
+const sdkTransport = 'sdk/rust/src/transport/http.rs';
+const clientWorkspaceDependencies = new Set(['canaveral-domain', sdk]);
 const isClient = pkg => pkg.metadata?.canaveral?.component === 'client'
   || /(?:^|[-_])(?:cli|client|mcp|dashboard)(?:$|[-_])/.test(pkg.name);
 const httpClients = new Set(['reqwest', 'ureq', 'isahc', 'curl', 'awc', 'tokio-tungstenite']);
+const isHttpClient = dependency => httpClients.has(dependency.name)
+  || (['hyper', 'hyper-util'].includes(dependency.name)
+    && dependency.features.some(feature => feature === 'full' || feature.startsWith('client')));
 const staticAssetCrates = new Set([
   'include_dir', 'rust-embed', 'axum-embed', 'memory-serve',
   'static-files', 'static_files', 'actix-web-static-files',
@@ -67,15 +73,38 @@ export function coreDependencyViolations(metadata, sources = []) {
           }
           continue;
         }
-        if (httpClients.has(dependency.name)
-          || (['hyper', 'hyper-util'].includes(dependency.name)
-            && dependency.features.some(feature => feature === 'full' || feature.startsWith('client')))) {
+        if (isHttpClient(dependency)) {
           violations.add(`${daemon} has an HTTP client dependency on ${dependency.name}`);
         }
       }
     }
   }
   return [...violations].sort();
+}
+
+// The SDK is the one client of the API. Only its transport knows how bytes
+// travel, and no other client can build a request of its own.
+export function sdkViolations(metadata, sdkSources) {
+  const members = metadata.packages.filter(pkg => metadata.workspace_members.includes(pkg.id));
+  const names = new Set(members.map(pkg => pkg.name));
+  if (!names.has(sdk)) throw new Error(`Missing core package ${sdk}`);
+  const violations = [];
+  for (const pkg of members.filter(isClient)) {
+    for (const dependency of pkg.dependencies) {
+      if (pkg.name !== sdk && isHttpClient(dependency)) {
+        violations.push(`${pkg.name} depends on ${dependency.name} instead of reaching the API through ${sdk}`);
+      }
+      if (pkg.name === sdk && dependency.kind !== 'dev' && names.has(dependency.name)) {
+        violations.push(`${sdk} depends on ${dependency.name}`);
+      }
+    }
+  }
+  for (const [path, source] of sdkSources) {
+    if (path !== sdkTransport && /\b(?:reqwest|tokio_tungstenite|tungstenite|hyper|hyper_util)\s*::/.test(source)) {
+      violations.push(`${path} uses an HTTP or WebSocket library outside ${sdkTransport}`);
+    }
+  }
+  return violations.sort();
 }
 
 export function daemonCommandViolations(source) {
@@ -129,17 +158,23 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       : `Could not read Cargo metadata for the core boundary: ${error.message}`);
     process.exit(1);
   }
-  const daemonPackage = metadata.packages.find(pkg => pkg.name === daemon
-    && metadata.workspace_members.includes(pkg.id));
-  if (!daemonPackage) throw new Error(`Missing core package ${daemon}`);
+  const member = name => {
+    const found = metadata.packages.find(pkg => pkg.name === name && metadata.workspace_members.includes(pkg.id));
+    if (!found) throw new Error(`Missing core package ${name}`);
+    return found;
+  };
+  const read = path => [posix(relative(ROOT, path)), readFileSync(path, 'utf8')];
+  const daemonPackage = member(daemon);
   const daemonSources = [
     ...assetSources(join(dirname(daemonPackage.manifest_path), 'src')),
     ...daemonPackage.targets.filter(target => target.kind.includes('custom-build'))
       .map(target => target.src_path),
-  ].map(path => [posix(relative(ROOT, path)), readFileSync(path, 'utf8')]);
+  ].map(read);
+  const sdkSources = assetSources(join(dirname(member(sdk).manifest_path), 'src')).map(read);
   const core = [
     ...daemonAssetViolations(daemonPackage, daemonSources),
     ...coreDependencyViolations(metadata, daemonSources),
+    ...sdkViolations(metadata, sdkSources),
     ...daemonCommandViolations(readFileSync(join(ROOT, 'crates/canaverald/src/local_cli.rs'), 'utf8')),
   ];
   for (const violation of core) console.error(`Core boundary crossing: ${violation}`);

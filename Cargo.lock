@@ -486,18 +486,14 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "canaveral-domain",
+ "canaveral-sdk",
  "clap",
  "futures-util",
- "libc",
- "reqwest",
  "rpassword",
  "serde",
  "serde_json",
- "serde_urlencoded",
- "sha2 0.10.9",
  "tempfile",
  "tokio",
- "tokio-tungstenite",
  "uuid",
 ]
 
@@ -635,6 +631,33 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "uuid",
+]
+
+[[package]]
+name = "canaveral-sdk"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "canaveral-domain",
+ "canaveral-sdk",
+ "futures-util",
+ "getrandom 0.4.3",
+ "httpdate",
+ "libc",
+ "rcgen",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]

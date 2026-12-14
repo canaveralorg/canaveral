@@ -22,6 +22,7 @@ later fixes in the history up to commit `740d1e6d`.
 | [Ephemeral queue and leases](core/ephemeral.md) | Requests, quotas and leases |
 | [Capabilities](core/capabilities.md) and [MCP](core/mcp.md) | Reaching into a target, and the MCP server |
 | [Volumes](core/storage.md) | Volume storage |
+| [SDK](core/sdk.md) | The one client of the API: errors, retries, watches, streams and every operation |
 | [Core testing](core/testing.md) and the [Linux lab](core/lab.md) | Checks, coverage and rehearsals |
 
 ## Clients
