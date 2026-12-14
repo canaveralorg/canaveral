@@ -161,20 +161,26 @@ export function freshnessErrors(tested, current) {
 // Reads JSON, or the raw bytes of a download, from the repository's REST
 // API, retrying after each delay. The error names no URL: network errors may
 // include internal addresses.
-function repositoryReader({ api, token, repository, request, delays }) {
+function repositoryReader({ api, token, repository, request, delays, deadline, timeout = 15_000 }) {
   const endpoint = new URL(`repos/${repository}/`, api.endsWith('/') ? api : api + '/');
   return async function get(path, binary = false) {
     for (let attempt = 0; ; attempt++) {
       try {
+        deadline?.throwIfAborted();
+        const timer = AbortSignal.timeout(timeout);
         const response = await request(new URL(path, endpoint), {
           headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json' },
-          signal: AbortSignal.timeout(15_000),
+          signal: deadline ? AbortSignal.any([deadline, timer]) : timer,
         });
-        if (response.ok) return binary ? Buffer.from(await response.arrayBuffer()) : await response.json();
+        if (response.ok) {
+          const data = binary ? Buffer.from(await response.arrayBuffer()) : await response.json();
+          deadline?.throwIfAborted();
+          return data;
+        }
       } catch {
         // Network errors may include internal URLs. Do not copy them to logs.
       }
-      if (attempt >= delays.length) throw Error('GitHub API unavailable');
+      if (deadline?.aborted || attempt >= delays.length) throw Error('GitHub API unavailable');
       await new Promise(done => setTimeout(done, delays[attempt]));
     }
   };
@@ -380,7 +386,160 @@ export async function carryForward({ api, token, repository, run, pr, request = 
   }
 }
 
+const validationPath = '.github/workflows/validate.yaml';
+// Repository files used in cache keys by validate.yaml and its callees.
+const cacheKeyInputs = [
+  'Cargo.lock', 'rust-toolchain.toml', 'models/lease/check.sh',
+  'coordination/package-lock.json', 'dashboard/package-lock.json',
+  'dashboard/foundation/package-lock.json', 'sdk/typescript/package-lock.json',
+];
+const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+const positiveInt = value => Number.isSafeInteger(value) && value > 0;
+const repoName = value => typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value);
+const sameRepo = (a, b) => repoName(a) && a.toLowerCase() === b.toLowerCase();
+const mainFallback = (reason, queueRunUrl = '') => ({ verified: false, reason, queueRunUrl });
+
+export function queueCandidates(runs, { repository, sha, workflowId, self }) {
+  return runs.filter(run => run.id !== self && run.head_sha === sha && run.event === 'merge_group'
+    && run.workflow_id === workflowId && run.path === validationPath
+    && /^gh-readonly-queue\/main\/.+/.test(run.head_branch)
+    && sameRepo(run.repository?.full_name, repository) && sameRepo(run.head_repository?.full_name, repository))
+    .sort((a, b) => b.id - a.id);
+}
+
+// The aggregate at the landed SHA already checks requiredJobs and
+// requiredCoreJobs, including the outputs of the reusable workflows. REST
+// job names are display names and may include caller and matrix labels.
+export function queueAttemptReason(run, jobs) {
+  if (!positiveInt(run.run_attempt)) return 'Malformed queue run attempt.';
+  if (['queued', 'in_progress', 'pending', 'requested', 'waiting'].includes(run.status)) {
+    return run.run_attempt > 1 ? 'A newer queue attempt is still pending.' : 'The queue run is still pending.';
+  }
+  if (run.status !== 'completed' || typeof run.conclusion !== 'string' || !run.conclusion) return 'Malformed queue run result.';
+  if (run.conclusion !== 'success') {
+    return run.run_attempt > 1 ? 'The latest queue attempt was unsuccessful.' : 'The queue run was unsuccessful.';
+  }
+  if (jobs === undefined) return '';
+  if (!jobs.every(job => object(job) && positiveInt(job.id) && job.run_id === run.id
+      && job.head_sha === run.head_sha && positiveInt(job.run_attempt) && typeof job.name === 'string'
+      && job.status === 'completed' && typeof job.conclusion === 'string' && job.conclusion)) {
+    return 'Malformed or incomplete queue job results.';
+  }
+  if (jobs.some(job => job.run_attempt !== run.run_attempt)) return 'Queue jobs do not all belong to the latest attempt.';
+  for (const name of ['ci-required', 'validate']) {
+    const matches = jobs.filter(job => job.name === name);
+    if (matches.length !== 1 || matches[0].conclusion !== 'success') return `Expected one successful queue job named ${name}.`;
+  }
+  if (jobs.some(job => !['success', 'skipped'].includes(job.conclusion))) return 'The queue job set contains an unsuccessful job.';
+  return '';
+}
+
+export function cacheRangeReason(compare, { before, sha }) {
+  const files = compare?.files;
+  // GitHub returns at most 300 files. A list at that limit may be incomplete.
+  if (compare?.status !== 'ahead' || compare.base_commit?.sha !== before || compare.merge_base_commit?.sha !== before
+      || !Array.isArray(compare.commits) || compare.commits.at(-1)?.sha !== sha || !Array.isArray(files)
+      || !files.every(file => object(file) && typeof file.filename === 'string' && file.filename
+        && ['added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged'].includes(file.status)
+        && (file.status !== 'renamed' || typeof file.previous_filename === 'string' && file.previous_filename))) {
+    return 'Could not determine the pushed range.';
+  }
+  const changed = cacheKeyInputs.filter(path => files.some(file => file.filename === path || file.previous_filename === path));
+  if (changed.length) return 'Cache key inputs changed: ' + changed.join(', ') + '.';
+  return files.length >= 300 ? 'Could not determine the pushed range: file list may be truncated.' : '';
+}
+
+export async function readMainValidation({ api = 'https://api.github.com', token, repository, sha, before, run,
+  request = fetch, delays = [300, 900] }) {
+  if (!api || !token || !repoName(repository) || !validSha(sha)
+      || (run !== undefined && !positiveInt(Number(run)))) {
+    return mainFallback('Missing or invalid main validation context.');
+  }
+  if (!validSha(before) || before === sha || /^0+$/.test(before)) {
+    return mainFallback('Could not determine the pushed range.');
+  }
+  const context = { repository, sha, self: Number(run) };
+  try {
+    const get = repositoryReader({ api, token, repository, request, delays,
+      deadline: AbortSignal.timeout(20_000), timeout: 4_000 });
+    async function pages(path, key) {
+      const entries = [];
+      const ids = new Set();
+      let total;
+      for (let page = 1; page <= 10; page++) {
+        const data = await get(`${path}&per_page=100&page=${page}`);
+        const items = data?.[key];
+        total ??= data?.total_count;
+        if (!Array.isArray(items) || !Number.isSafeInteger(total) || total < 0 || data.total_count !== total
+            || items.length !== Math.min(100, total - entries.length)) break;
+        for (const item of items) {
+          if (!positiveInt(item?.id) || ids.has(item.id)) throw Error('Invalid GitHub list entry');
+          ids.add(item.id);
+        }
+        entries.push(...items);
+        if (entries.length === total) return entries;
+      }
+      throw Error('Incomplete GitHub list');
+    }
+
+    const workflow = await get('actions/workflows/validate.yaml');
+    if (workflow?.path !== validationPath || !positiveInt(workflow.id)) {
+      return mainFallback('Could not identify the validation workflow.');
+    }
+    context.workflowId = workflow.id;
+    const runs = await pages(`actions/workflows/${workflow.id}/runs?event=merge_group&head_sha=${sha}`, 'workflow_runs');
+    if (runs.some(candidate => !validSha(candidate.head_sha) || !positiveInt(candidate.workflow_id)
+        || ![candidate.path, candidate.event, candidate.head_branch].every(value => typeof value === 'string' && value)
+        || ![candidate.repository?.full_name, candidate.head_repository?.full_name].every(repoName))) {
+      return mainFallback('Malformed queue run metadata.');
+    }
+    const candidates = queueCandidates(runs, context);
+    if (!candidates.length) return mainFallback('No exact-SHA main queue run.');
+    const queueRunUrl = `https://github.com/${repository}/actions/runs/${candidates[0].id}`;
+    const outcomes = [];
+    for (const candidate of candidates) {
+      let reason = queueAttemptReason(candidate);
+      if (!reason) {
+        const path = `actions/runs/${candidate.id}`;
+        const jobs = await pages(`${path}/jobs?filter=latest`, 'jobs');
+        const latest = await get(path);
+        // A re-run may start while reading the latest job pages.
+        reason = latest?.id !== candidate.id || !queueCandidates([latest], context).length
+          || latest.run_attempt !== candidate.run_attempt || latest.status !== candidate.status || latest.conclusion !== candidate.conclusion
+          ? 'The queue attempt changed during verification.' : queueAttemptReason(candidate, jobs);
+      }
+      outcomes.push(reason);
+    }
+    if (outcomes.some(reason => reason !== outcomes[0])) return mainFallback('Queue results for this SHA disagree.', queueRunUrl);
+    if (outcomes[0]) return mainFallback(outcomes[0], queueRunUrl);
+
+    let compare;
+    try { compare = await get(`compare/${before}...${sha}`); }
+    catch { return mainFallback('Could not read the pushed range from GitHub.', queueRunUrl); }
+    const reason = cacheRangeReason(compare, { before, sha });
+    return reason ? mainFallback(reason, queueRunUrl) : { verified: true, reason: 'Exact-SHA queue validation passed.', queueRunUrl };
+  } catch {
+    return mainFallback('Queue validation data was inaccessible or incomplete.');
+  }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv[2] === '--verify-main') {
+    const env = process.env;
+    const mode = env.MAIN_VALIDATION_MODE ?? 'enforce';
+    const result = await readMainValidation({
+      api: env.GITHUB_API_URL, token: env.GATE_TOKEN, repository: env.GITHUB_REPOSITORY,
+      sha: env.GITHUB_SHA, before: env.MAIN_PUSH_BEFORE, run: env.GITHUB_RUN_ID,
+    });
+    const { verified, reason, queueRunUrl } = result;
+    const outcome = verified ? `Verified \`${env.GITHUB_SHA}\` in the [successful queue run](${queueRunUrl}).` : `Full validation: ${reason}`;
+    const summary = mode === 'shadow' ? `Shadow mode runs full validation. Enforce mode verdict: ${outcome}` : outcome;
+    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary + '\n');
+    if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT,
+      `verified=${verified}\nreason=${reason}\nqueue-run-url=${queueRunUrl}\nmode=${mode === 'enforce' ? 'enforce' : 'shadow'}\n`);
+    console.log(JSON.stringify(result));
+    process.exit(0);
+  }
   if (process.env.UNCHANGED_INPUT === 'true') {
     // Label and title or body events on a ready pull request validate nothing
     // themselves. This run's suite is now the newest for the head, so it must

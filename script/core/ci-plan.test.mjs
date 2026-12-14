@@ -52,6 +52,7 @@ for (const [label, paths, enabled, full, inputs] of [
   ['shared parser dependencies run the full suite', ['script/core/package-lock.json'], [], true],
   ['unknown core tools run the full suite', ['script/core/check-coverage-extra.mjs'], [], true],
   ['validate workflow', ['.github/workflows/validate.yaml'], [], true],
+  ['main verification workflow is CI policy', ['.github/workflows/main.yaml'], [], true],
   ['core workflow changes run the full suite', ['.github/workflows/core.yaml'], [], true],
   ['reusable workflow changes run the full suite', ['.github/workflows/coordination-shard.yaml'], [], true],
   ['area map changes run the full suite', ['script/core/ci-areas.json'], [], true],

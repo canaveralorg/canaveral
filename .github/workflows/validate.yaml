@@ -24,8 +24,6 @@ on:
     types: [opened, synchronize, reopened, labeled, ready_for_review, converted_to_draft, edited]
   merge_group:
     types: [checks_requested]
-  push:
-    branches: [main]
 permissions:
   contents: read
 env:

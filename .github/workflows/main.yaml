@@ -1,0 +1,44 @@
+name: Verify main validation
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      verified: ${{ steps.queue.outputs.verified }}
+      reason: ${{ steps.queue.outputs.reason || 'The verification job did not report a decision.' }}
+      queue-run-url: ${{ steps.queue.outputs.queue-run-url }}
+      mode: ${{ steps.queue.outputs.mode }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.11.0'
+      - name: Verify the landed SHA
+        id: queue
+        env:
+          # Set to shadow to always run full validation and report the decision.
+          MAIN_VALIDATION_MODE: enforce
+          MAIN_PUSH_BEFORE: ${{ github.event.before }}
+          GATE_TOKEN: ${{ github.token }}
+        run: node script/core/ci-gate.mjs --verify-main
+      - name: Summarize verifier failure
+        if: failure() || cancelled()
+        run: |
+          echo 'Full validation: the verification job did not complete successfully.' >> "$GITHUB_STEP_SUMMARY"
+  full:
+    needs: verify
+    if: ${{ always() && (needs.verify.result != 'success' || needs.verify.outputs.mode != 'enforce' || needs.verify.outputs.verified != 'true') }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    uses: ./.github/workflows/validate.yaml

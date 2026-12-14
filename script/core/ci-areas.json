@@ -447,6 +447,7 @@
     ".github/workflows/core.yaml",
     ".github/workflows/daemon-acceptance.yaml",
     ".github/workflows/host-acceptance.yaml",
+    ".github/workflows/main.yaml",
     ".github/workflows/model-acceptance.yaml",
     ".github/workflows/release.yaml",
     ".github/workflows/validate.yaml",

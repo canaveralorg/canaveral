@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { carryCandidates, carryForward, carryTitle, carryVerdict, freshnessErrors, gateProof, proofVerdict, gateErrors, proofJobs, readFreshness, requiredCoreJobs, requiredJobs, shards } from './ci-gate.mjs';
+import { carryCandidates, carryForward, carryTitle, carryVerdict, freshnessErrors, gateProof, proofVerdict, gateErrors, proofJobs, readFreshness, readMainValidation, requiredCoreJobs, requiredJobs, shards } from './ci-gate.mjs';
 
 const success = outputs => ({ result: 'success', outputs });
 function fixture(scope = true) {
@@ -70,6 +70,128 @@ test('a reusable browser image job needs its completion proof', () => {
 });
 
 const sha = digit => digit.repeat(40);
+
+function mainFixture() {
+  const context = { repository: 'owner/repo', sha: sha('2'), before: sha('1'), run: '7', token: 'fixture', delays: [] };
+  const workflow = { id: 8, path: '.github/workflows/validate.yaml' };
+  const repository = { full_name: context.repository };
+  const run = { id: 9, path: workflow.path, workflow_id: workflow.id, event: 'merge_group', head_sha: context.sha,
+    head_branch: 'gh-readonly-queue/main/pr-1-abc', repository, head_repository: repository,
+    run_attempt: 1, status: 'completed', conclusion: 'success' };
+  const job = (name, id, conclusion = 'success') => ({ id, name, conclusion, run_id: run.id, run_attempt: 1,
+    head_sha: context.sha, status: 'completed' });
+  const jobs = [job('validate', 11), job('ci-required', 12), job('Core / Example (Linux)', 13), job('optional', 14, 'skipped')];
+  const compare = { status: 'ahead', base_commit: { sha: context.before }, merge_base_commit: { sha: context.before },
+    commits: [{ sha: context.sha }], files: [{ filename: 'README.md', status: 'modified' }] };
+  const fixture = { context, workflow, run, latest: run, runs: [run], jobs, compare, job };
+  function page(entries, url) {
+    const offset = (Number(url.searchParams.get('page')) - 1) * 100;
+    return entries && { total_count: entries.length, [url.pathname.endsWith('/jobs') ? 'jobs' : 'workflow_runs']: entries.slice(offset, offset + 100) };
+  }
+  fixture.read = () => readMainValidation({ ...context, request: async url => {
+    const path = url.pathname.replace('/repos/owner/repo/', '');
+    const additional = fixture.runs?.slice(1).find(candidate => path.startsWith(`actions/runs/${candidate.id}`));
+    const value = ({
+      'actions/workflows/validate.yaml': fixture.workflow,
+      'actions/workflows/8/runs': () => {
+        assert.equal(url.searchParams.get('event'), 'merge_group');
+        assert.equal(url.searchParams.get('head_sha'), context.sha);
+        return page(fixture.runs, url);
+      },
+      'actions/runs/9/jobs': () => {
+        assert.equal(url.searchParams.get('filter'), 'latest');
+        return page(fixture.jobs, url);
+      },
+      'actions/runs/9': fixture.latest,
+      [`compare/${context.before}...${context.sha}`]: fixture.compare,
+    })[path] ?? (additional && (path.endsWith('/jobs')
+      ? () => page(fixture.jobs.map(entry => ({ ...entry, run_id: additional.id })), url) : additional));
+    return value === undefined ? { ok: false } : { ok: true, json: async () => typeof value === 'function' ? value() : value };
+  } });
+  return fixture;
+}
+
+test('main validation verifies the exact SHA and reads every latest-job page', async () => {
+  const input = mainFixture();
+  input.jobs.unshift(...Array.from({ length: 100 }, (_, i) => input.job(`matrix (${i})`, i + 20)));
+  input.compare.commits.unshift({ sha: sha('3') });
+  assert.deepEqual(await input.read(), { verified: true, reason: 'Exact-SHA queue validation passed.',
+    queueRunUrl: 'https://github.com/owner/repo/actions/runs/9' });
+  input.jobs.at(-1).conclusion = 'timed_out';
+  assert.match((await input.read()).reason, /unsuccessful job/);
+});
+
+test('main validation accepts multiple queue runs only when each provides successful evidence', async () => {
+  const input = mainFixture();
+  input.runs.push({ ...input.run, id: 10 });
+  const result = await input.read();
+  assert.equal(result.verified, true);
+  assert.match(result.queueRunUrl, /\/10$/);
+});
+
+for (const [label, change, reason] of [
+  ['direct push or queue bypass', input => { input.runs = []; }, /No exact-SHA/],
+  ['changed batch, squash, or rebase SHA', ({ run }) => { run.head_sha = sha('3'); }, /No exact-SHA/],
+  ['another workflow path', ({ run }) => { run.path = '.github/workflows/other.yaml'; }, /No exact-SHA/],
+  ['another workflow ID', ({ run }) => { run.workflow_id = 10; }, /No exact-SHA/],
+  ['another queue branch', ({ run }) => { run.head_branch = 'gh-readonly-queue/main-other/pr-1-abc'; }, /No exact-SHA/],
+  ['ordinary PR', ({ run }) => { run.event = 'pull_request'; }, /No exact-SHA/],
+  ['ordinary push', ({ run }) => { run.event = 'push'; }, /No exact-SHA/],
+  ['current push run even with queue metadata', ({ run }) => { run.id = 7; }, /No exact-SHA/],
+  ['fork head', ({ run }) => { run.head_repository = { full_name: 'fork/repo' }; }, /No exact-SHA/],
+  ['fork run repository', ({ run }) => { run.repository = { full_name: 'fork/repo' }; }, /No exact-SHA/],
+  ['pending run', ({ run }) => { run.status = 'in_progress'; run.conclusion = null; }, /still pending/],
+  ['failed run', ({ run }) => { run.conclusion = 'failure'; }, /run was unsuccessful/],
+  ['cancelled run', ({ run }) => { run.conclusion = 'cancelled'; }, /run was unsuccessful/],
+  ['failed rerun after earlier success', ({ run }) => { run.run_attempt = 2; run.conclusion = 'failure'; }, /latest queue attempt was unsuccessful/],
+  ['pending rerun after earlier success', ({ run }) => { run.run_attempt = 2; run.status = 'queued'; }, /newer queue attempt is still pending/],
+  ['apparently successful rerun with old jobs', ({ run }) => { run.run_attempt = 2; }, /latest attempt/],
+  ['rerun starts while listing jobs', input => { input.latest = { ...input.run, run_attempt: 2, status: 'queued' }; }, /attempt changed/],
+  ['conflicting runs', ({ run, runs }) => { runs.push({ ...run, id: 10, conclusion: 'failure' }); }, /disagree/],
+  ['missing gate', ({ jobs }) => { jobs.splice(1, 1); }, /one successful queue job named ci-required/],
+  ['duplicate gate', ({ jobs, job }) => { jobs.push(job('ci-required', 15)); }, /one successful queue job named ci-required/],
+  ['skipped gate', ({ jobs }) => { jobs[1].conclusion = 'skipped'; }, /one successful queue job named ci-required/],
+  ['failed gate', ({ jobs }) => { jobs[1].conclusion = 'failure'; }, /one successful queue job named ci-required/],
+  ['missing validate job', ({ jobs }) => { jobs.shift(); }, /one successful queue job named validate/],
+  ['cancelled worker', ({ jobs }) => { jobs[2].conclusion = 'cancelled'; }, /unsuccessful job/],
+  ['failed worker', ({ jobs }) => { jobs[2].conclusion = 'failure'; }, /unsuccessful job/],
+  ['malformed run', ({ run }) => { delete run.repository; }, /Malformed queue run/],
+  ['malformed jobs', ({ jobs }) => { delete jobs[2].name; }, /Malformed or incomplete queue job/],
+  ['unavailable runs API', input => { input.runs = undefined; }, /inaccessible or incomplete/],
+  ['malformed workflow API response', input => { input.workflow = {}; }, /Could not identify/],
+  ['missing token', ({ context }) => { delete context.token; }, /Missing or invalid main validation context/],
+  ['missing push base', ({ context }) => { delete context.before; }, /determine the pushed range/],
+  ['new ref with zero base', ({ context }) => { context.before = sha('0'); }, /determine the pushed range/],
+  ['non-fast-forward push', ({ compare }) => { compare.status = 'diverged'; }, /determine the pushed range/],
+  ['unavailable compare API', input => { input.compare = undefined; }, /read the pushed range/],
+  ['malformed compare API', ({ compare }) => { delete compare.files; }, /determine the pushed range/],
+  ['truncated compare', ({ compare }) => { compare.files = Array(300).fill(compare.files[0]); }, /may be truncated/],
+  ['Cargo lockfile changes', ({ compare }) => { compare.files[0].filename = 'Cargo.lock'; }, /Cache key inputs changed: Cargo.lock/],
+  ['toolchain renamed away', ({ compare }) => {
+    compare.files[0] = { filename: 'old.toml', previous_filename: 'rust-toolchain.toml', status: 'renamed' };
+  }, /Cache key inputs changed: rust-toolchain.toml/],
+  ['npm and lease cache inputs change', ({ compare }) => {
+    compare.files = ['sdk/typescript/package-lock.json', 'models/lease/check.sh'].map(filename => ({ filename, status: 'modified' }));
+  }, /Cache key inputs changed: models\/lease\/check.sh, sdk\/typescript\/package-lock.json/],
+]) test('main validation falls back for ' + label, async () => {
+  const input = mainFixture();
+  change(input);
+  const result = await input.read();
+  assert.equal(result.verified, false);
+  assert.match(result.reason, reason);
+});
+
+test('main validation retries a bounded number of API requests and hides error details', async () => {
+  let requests = 0;
+  const result = await readMainValidation({ ...mainFixture().context, delays: [0, 0],
+    request: async (_url, { signal }) => {
+      assert.ok(signal instanceof AbortSignal);
+      requests++;
+      throw Error('private address from network exception');
+    } });
+  assert.equal(requests, 3);
+  assert.deepEqual(result, { verified: false, reason: 'Queue validation data was inaccessible or incomplete.', queueRunUrl: '' });
+});
 for (const [label, change, expected] of [
   ['fresh merge commit', () => {}, []],
   ['base moved', ({ current }) => { current.base = sha('9'); }, [/moved from 1{40} to 9{40}/]],

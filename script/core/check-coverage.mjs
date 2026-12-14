@@ -299,6 +299,9 @@ export function triggerIssues(workflows) {
     for (const event of events.filter(event => untrustedTriggers.includes(event))) {
       issues.push(`Workflow ${file} must not run on ${event}`);
     }
+    if (file === 'validate.yaml' && events.includes('push')) {
+      issues.push('validate.yaml must receive main pushes through the verification workflow');
+    }
   }
   return issues;
 }
