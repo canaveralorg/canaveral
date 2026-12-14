@@ -1114,9 +1114,25 @@ is needed for it. If a browser client returns, the question returns with it:
 the recommended option was a same-origin HTTPS gateway that re-encrypts API
 traffic to the daemon and forwards Host, Origin and WebSocket upgrades.
 
-**Console in a browser (D73).** Whether the Console can also run in a browser
-depends on what GPUI supports and is not decided. The recommendation is to
-ship the native application first and not to plan on browser access.
+**Console in a browser (D73).** Not decided. GPUI can compile to WebAssembly,
+but on 15 December 2026 that route had no accessibility support, no credential
+storage and no WebSocket client, a component gallery weighed about 9 MB
+compressed, and the SDK would need a second transport with cookie sign-in and
+a same-origin gateway again. The recommendation is to ship the native
+application, accept that browser and phone access end with the web dashboard,
+and keep the Console's view state free of native calls so a later experiment
+stays possible.
+
+**Viewing a lease you did not submit (D73).** The API lets only the submitter
+of an ephemeral request claim its lease key, once, and capability routes accept
+nothing else. The Console therefore cannot show an operator the screen,
+terminal or logs of an environment that an agent or a CI job requested, which
+the dashboard is meant to do. Deciding this needs an authority (which role may
+watch), whether watching is view-only or allows control, and an audit record
+of each use. The recommendation is a view-only grant for organisation and
+project administrators that is audited, with control left to the submitter.
+No live screen, terminal or log view is built in the Console before this is
+settled.
 
 The earlier numbers are retired and not reused: O1 became D33, O4, O5, O7 and
 O15 became D24 to D32, and the rest became A1 to A11 as listed above.

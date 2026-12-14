@@ -17,5 +17,8 @@
 /rust-toolchain.toml @lucasilverentand
 /deny.toml @lucasilverentand
 
+# Canaveral Console.
+/apps/console/ @lucasilverentand
+
 # Container runtime release assets the fixtures download and verify.
 /crates/canaveral-container/runtime-pins.json @lucasilverentand
