@@ -17,7 +17,6 @@ private. It has no dependencies and publishes nothing.
 | `core/` | The coverage map and the validation tooling, see [core testing](../docs/core/testing.md) |
 | `lab/` | The [Linux rehearsal lab](../docs/core/lab.md) and Apple rehearsals |
 | `provision_mesh_linux.sh`, `test_mesh_linux.sh`, `test_mesh_macos.sh`, `test_daemon_mesh_linux.sh`, `lib/` | Mesh provisioning and its privileged wire fixtures |
-| `build_guest_bundle.mjs` | Guest bundle assembly for the desktop image |
 
 No release can be cut from `main` while
 [validation is suspended](../docs/core/testing.md#validation-is-suspended). The 0.9
