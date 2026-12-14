@@ -87,3 +87,13 @@ operations the new core already serves.
 | Operation receipts with a caller UUID and stored result | Ordered mutation numbers on a channel, kept by the target. Lifecycle uses `Operation-Id` receipts. |
 | Stream session views, generations and the relay | Each stream is a WebSocket on the lease route, authorized by the lease key. |
 | Per-host, per-credential and per-owner session quotas | The daemon limits sockets per lease, per organisation and in total. |
+
+### Decided for later changes
+
+The owner decided on 14 December 2026 (D70, D71 in the
+[architecture](../architecture.md#decision-log)):
+
+| Gap | Decision |
+| --- | --- |
+| `apps` uninstall, open-url, permission, logs and inspect-install; `input` rotate and location; `accessibility` raw hierarchy | They return as contract operations when the mobile drivers are bound to the core, as their own reviewed change. Until then they do not exist. |
+| `accessibility` nodes without bounds, states or actions, and `act` without a snapshot check | A version 2 of the accessibility contract adds them before the first accessibility adapter is written. No adapter is built against version 1. |
