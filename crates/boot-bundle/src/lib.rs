@@ -5,10 +5,7 @@ mod files;
 mod formats;
 mod inputs;
 mod recipe;
-use canaveral_guest_protocol::{
-    bundle::{Artifact, Manifest},
-    Result,
-};
+use canaveral_agent_protocol::boot::{Artifact, Manifest, Result};
 pub use inputs::{verify_inputs, InputReport};
 pub use recipe::Recipe;
 use sha2::{Digest, Sha256};
@@ -83,10 +80,9 @@ pub fn assemble(recipe: &[u8], inputs: &Path, output: &Path) -> Result<Manifest>
         size: initrd.metadata()?.len(),
         sha256: hash_file(&mut initrd)?,
     };
-    let mut manifest = recipe.manifest();
+    let mut manifest = recipe.manifest(initrd_pin);
     manifest.kernel.path = "Image".into();
     manifest.rootfs.path = "rootfs.erofs".into();
-    manifest.initrd = Some(initrd_pin);
     stage.write("manifest.json", &manifest.canonical_bytes()?)?;
     stage.write("image.digest", manifest.digest()?.as_bytes())?;
     stage.write("recipe.json", &serde_json::to_vec(&recipe)?)?;

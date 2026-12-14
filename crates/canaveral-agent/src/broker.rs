@@ -34,11 +34,16 @@ fn receive_fd(socket: impl AsFd) -> io::Result<Option<OwnedFd>> {
     let mut tag = [0];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = RecvAncillaryBuffer::new(&mut space);
+    // Where the kernel can, set close-on-exec as the descriptor is created.
+    #[cfg(target_os = "linux")]
+    let flags = RecvFlags::CMSG_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let flags = RecvFlags::empty();
     let received = net::recvmsg(
         socket,
         &mut [IoSliceMut::new(&mut tag)],
         &mut control,
-        RecvFlags::empty(),
+        flags,
     )?;
     if received.bytes == 0 {
         return Ok(None);

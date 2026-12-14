@@ -1,6 +1,5 @@
-use canaveral_guest_protocol::{
-    bundle::{Artifact, Manifest},
-    Result,
+use canaveral_agent_protocol::boot::{
+    Artifact, Manifest, Result, AGENT_VSOCK_PORT, MANIFEST_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -57,22 +56,20 @@ impl Recipe {
         Unique::deserialize(&mut decoder)?;
         decoder.end()?;
         let r: Self = serde_json::from_slice(bytes)?;
-        if r.version != 1 && r.version != 2 {
+        // Version 1 described a guest without a workspace formatter.
+        if r.version != 2 {
             return Err("unsupported recipe".into());
         }
-        let mut candidate = r.manifest();
         // Assembly generates the initrd from this pinned bootstrap. Validate the
         // input artifact here; only assembly can publish the actual initrd pin.
-        if r.version == 2 {
-            candidate.initrd = Some(r.bootstrap.clone());
-        }
-        candidate.validate()?;
-        let mut bootstrap = candidate;
-        bootstrap.kernel = r.bootstrap.clone();
-        bootstrap.validate()?;
-        super::bootstrap::base_args(&r.command_line)?;
-        if !r.tool_versions["git"].starts_with("git version ") {
-            return Err("exact Git probe line required".into());
+        r.manifest(r.bootstrap.clone()).validate()?;
+        let tool = |name: &str| r.tool_versions.get(name).map(String::as_str);
+        if r.tool_versions.len() != 4
+            || tool("shell") != Some("canaveral-shell-v1")
+            || tool("node") != Some("v24.11.0")
+            || !tool("git").is_some_and(|line| line.starts_with("git version "))
+        {
+            return Err("exact shell, Git and Node probe lines required".into());
         }
 
         let p = &r.provenance;
@@ -143,7 +140,13 @@ impl Recipe {
             }
         }
         // Required direct packages, including version and arm64 identity; transitive closure is operator evidence.
-        for name in ["bash=", "coreutils=", "git=", "ca-certificates="] {
+        for name in [
+            "bash=",
+            "coreutils=",
+            "git=",
+            "ca-certificates=",
+            "e2fsprogs=",
+        ] {
             if !p.debian.packages.iter().any(|v| {
                 v.identity.starts_with(name)
                     && v.identity
@@ -155,15 +158,6 @@ impl Recipe {
             }) {
                 return Err("missing required Debian package pin".into());
             }
-        }
-        if r.version == 2
-            && !p
-                .debian
-                .packages
-                .iter()
-                .any(|v| v.identity.starts_with("e2fsprogs="))
-        {
-            return Err("v2 requires an exact e2fsprogs package pin".into());
         }
         if p.node.identity != "node-v24.11.0-linux-arm64.tar.xz"
             || !p
@@ -179,20 +173,18 @@ impl Recipe {
         }
         Ok(r)
     }
-    pub fn manifest(&self) -> Manifest {
+    pub fn manifest(&self, initrd: Artifact) -> Manifest {
         Manifest {
-            version: self.version,
+            version: MANIFEST_VERSION,
             id: self.id.clone(),
             revision: self.revision,
             arch: "arm64".into(),
             kernel: self.kernel.clone(),
             rootfs: self.rootfs.clone(),
-            initrd: None,
+            initrd,
             command_line: self.command_line.clone(),
-            agent_vsock_port: 1024,
-            protocol: 1,
-            data_vsock_port: (self.version == 2).then_some(1025),
-            data_protocol: (self.version == 2).then_some(1),
+            agent_vsock_port: AGENT_VSOCK_PORT,
+            protocol: canaveral_agent_protocol::VERSION,
             tool_versions: self.tool_versions.clone(),
         }
     }

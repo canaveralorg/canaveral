@@ -1,6 +1,6 @@
 //! Header layouts: Linux fs/erofs/erofs_fs.h, include/uapi/linux/elf.h,
 //! arch/arm64/include/asm/image.h. Header checks are not mountability proofs.
-use canaveral_guest_protocol::Result;
+use canaveral_agent_protocol::boot::Result;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom, Write},

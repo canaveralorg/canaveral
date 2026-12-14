@@ -1,8 +1,9 @@
-//! The agent executable: argument parsing, process protection, the stdio
-//! and broker transports, and shutdown. The shipped binary passes
+//! The agent executable: argument parsing, process protection, the stdio,
+//! broker and vsock transports, and shutdown. The shipped binary passes
 //! [`crate::Agent::new`], which refuses a workspace that is not a verified
-//! mount root. Nothing here reads the environment or offers another way to
-//! start.
+//! mount root. Nothing here reads the environment. The only other way to
+//! start is as PID 1 of a Linux guest without arguments, which boots the
+//! guest (see `crate::boot`) and starts this executable again.
 
 #[cfg(unix)]
 use crate::Shared;
@@ -20,6 +21,10 @@ pub type Start = fn(&Path, u32, u32, Uuid, u64) -> Result<Agent, StartError>;
 /// Run the executable with `start` as the agent constructor.
 pub fn main(start: Start) -> ExitCode {
     #[cfg(target_os = "linux")]
+    if std::process::id() == 1 && std::env::args_os().len() <= 1 {
+        return crate::boot::run();
+    }
+    #[cfg(target_os = "linux")]
     if crate::protect_process().is_err() {
         eprintln!("could not protect private agent descriptors");
         return ExitCode::FAILURE;
@@ -31,7 +36,7 @@ pub fn main(start: Start) -> ExitCode {
         return ExitCode::FAILURE;
     }
     run(start).unwrap_or_else(|| {
-        eprintln!("agent requires ROOT UID GID TARGET with optional broker:FD, managed-stage-parent:PATH and managed-transfer-bytes:BYTES");
+        eprintln!("agent requires ROOT UID GID TARGET with optional broker:FD or vsock:PORT, managed-stage-parent:PATH and managed-transfer-bytes:BYTES");
         ExitCode::FAILURE
     })
 }
@@ -43,12 +48,17 @@ fn run(start: Start) -> Option<ExitCode> {
     let gid: u32 = args.next()?.to_str()?.parse().ok()?;
     let target: Uuid = args.next()?.to_str()?.parse().ok()?;
     let mut broker = None;
+    let mut vsock = None;
     let mut staging = None;
     let mut transfer_bytes = None;
     for arg in args {
         let arg = arg.to_str()?;
         if let Some(fd) = arg.strip_prefix("broker:") {
             if broker.replace(fd.parse::<i32>().ok()?).is_some() {
+                return None;
+            }
+        } else if let Some(port) = arg.strip_prefix("vsock:") {
+            if vsock.replace(port.parse::<u32>().ok()?).is_some() {
                 return None;
             }
         } else if let Some(path) = arg.strip_prefix("managed-stage-parent:") {
@@ -62,8 +72,12 @@ fn run(start: Start) -> Option<ExitCode> {
             }
         }
     }
-    if transfer_bytes.is_some() && staging.is_none() {
+    if transfer_bytes.is_some() && staging.is_none() || broker.is_some() && vsock.is_some() {
         return None;
+    }
+    if vsock.is_some() && !cfg!(target_os = "linux") {
+        eprintln!("the vsock transport requires Linux");
+        return Some(ExitCode::FAILURE);
     }
     #[cfg(not(unix))]
     {
@@ -108,12 +122,14 @@ fn run(start: Start) -> Option<ExitCode> {
             .enable_all()
             .build()
             .ok()?;
-        let result = match broker {
-            Some(fd) => {
+        let result = match (broker, vsock) {
+            (Some(fd), _) => {
                 let broker = inherited_broker(fd)?;
                 runtime.block_on(crate::serve_broker(&agent, broker, generation, crate::TICK))
             }
-            None => runtime.block_on(serve_stdio(&agent, generation)),
+            #[cfg(target_os = "linux")]
+            (None, Some(port)) => runtime.block_on(serve_vsock(&agent, port, generation)),
+            (None, _) => runtime.block_on(serve_stdio(&agent, generation)),
         };
         // A target call may still run on a blocking thread. Leave it to the
         // shutdown below, which waits for it, without joining the pool here.
@@ -166,6 +182,20 @@ async fn serve_stdio(
         .map_err(|_| Fault::Deadline)?
         .map_err(|_| Fault::Io)?;
     crate::serve_with_tick(agent, None, input, output, crate::TICK).await
+}
+
+/// Serve the node's connections to an AF_VSOCK port of this guest.
+#[cfg(target_os = "linux")]
+async fn serve_vsock(
+    agent: &Shared<Agent>,
+    port: u32,
+    generation: u64,
+) -> canaveral_agent_protocol::Result<()> {
+    let listener = crate::Listener::vsock(port).map_err(|error| {
+        eprintln!("cannot listen on vsock port {port}: {error}");
+        Fault::Io
+    })?;
+    crate::serve_listener(agent, &listener, generation, crate::TICK).await
 }
 
 #[cfg(unix)]

@@ -3,8 +3,6 @@
 exclude = [
     "canaveral-apple-native",
     "canaveral-boot-bundle",
-    "canaveral-guest-agent",
-    "canaveral-guest-protocol",
     "canaveral-mobile-native",
 ]
 

@@ -111,7 +111,12 @@ fn window(rows: u16, cols: u16) -> Result<Winsize> {
 }
 
 fn pty(size: Winsize) -> Result<(File, File)> {
-    let master = pty::openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).map_err(os_error)?;
+    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
+    // Where the kernel can, set close-on-exec as the descriptor is created.
+    #[cfg(target_os = "linux")]
+    let flags = flags | OpenptFlags::CLOEXEC;
+    let master = pty::openpt(flags).map_err(os_error)?;
+    #[cfg(not(target_os = "linux"))]
     rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC).map_err(os_error)?;
     pty::grantpt(&master).map_err(os_error)?;
     pty::unlockpt(&master).map_err(os_error)?;
@@ -316,7 +321,7 @@ impl Running {
                 process::fchdir(&dir)?;
                 if terminal {
                     process::setsid()?;
-                    if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) < 0 {
+                    if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0) < 0 {
                         return Err(io::Error::last_os_error());
                     }
                 }
