@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.22"
-canaveral-domain = { path = "../canaveral-domain" }
+canaveral-domain = { path = "../../crates/canaveral-domain" }
 canaveral-sdk = { path = "../../sdk/rust", features = ["stored-credentials"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

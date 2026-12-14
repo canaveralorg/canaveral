@@ -8,7 +8,7 @@ The CLI and MCP tools currently support Linux and macOS. Their private file hand
 ## Run locally
 
 Build the client with `cargo build -p canaveral-cli --locked`. For a local
-installation, [start the daemon](../canaverald/README.md#run-locally) first.
+installation, [start the daemon](../../crates/canaverald/README.md#run-locally) first.
 
 ```sh
 canaveral setup --credential-file /path/printed/by/serve --display-name "Local operator"
