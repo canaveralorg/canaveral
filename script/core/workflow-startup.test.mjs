@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { parse } from 'yaml';
 
@@ -77,7 +80,7 @@ test('caller jobs reject step keys, missing inputs and wrong literal types', () 
   assert.deepEqual(check(), ['validate.yaml job core passes the wrong type for jobs']);
 });
 
-test('main validation calls the full workflow unless enforce mode has a positive verification', () => {
+test('main validation calls the full workflow unless enforce mode has a positive verification', t => {
   const load = file => parse(readFileSync(new URL(file, directory), 'utf8'));
   const main = load('main.yaml');
   const validate = load('validate.yaml');
@@ -91,9 +94,22 @@ test('main validation calls the full workflow unless enforce mode has a positive
   assert.equal(full.needs, 'verify');
   assert.equal(full.uses, './.github/workflows/validate.yaml');
   assert.equal(full.if, "${{ always() && (needs.verify.result != 'success' || needs.verify.outputs.mode != 'enforce' || needs.verify.outputs.verified != 'true') }}");
-  assert.equal(verify.outputs.mode, '${{ steps.queue.outputs.mode }}');
-  assert.equal(verify.outputs.verified, '${{ steps.queue.outputs.verified }}');
-  assert.ok(['enforce', 'shadow'].includes(verify.steps.find(step => step.id === 'queue').env.MAIN_VALIDATION_MODE));
+  const step = verify.steps.find(step => step.id === 'queue');
+  assert.ok(['enforce', 'shadow'].includes(step.env.MAIN_VALIDATION_MODE));
+  assert.equal(step.run, 'node script/core/ci-gate.mjs --verify-main');
+  const dir = mkdtempSync(join(tmpdir(), 'canaveral-main-outputs-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const output = join(dir, 'output');
+  execFileSync(process.execPath, step.run.split(' ').slice(1), {
+    cwd: new URL('../../', import.meta.url), env: { GITHUB_OUTPUT: output, MAIN_VALIDATION_MODE: step.env.MAIN_VALIDATION_MODE },
+  });
+  const outputs = readFileSync(output, 'utf8').trimEnd().split('\n').map(line => line.split('=')[0]);
+  assert.deepEqual(outputs.sort(), Object.keys(verify.outputs).sort());
+  for (const name of outputs) {
+    const source = `steps.${step.id}.outputs.${name}`;
+    const expression = name === 'reason' ? source + " || 'The verification job did not report a decision.'" : source;
+    assert.equal(verify.outputs[name], '${{ ' + expression + ' }}');
+  }
 
   // Evaluate the tested expression with each verifier result and mode. It is
   // restricted to the literal shape above before being evaluated.

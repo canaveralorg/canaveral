@@ -387,12 +387,13 @@ export async function carryForward({ api, token, repository, run, pr, request = 
 }
 
 const validationPath = '.github/workflows/validate.yaml';
-// Repository files used in cache keys by validate.yaml and its callees.
-const cacheKeyInputs = [
+// Cache-bearing workflows and the repository files in their cache keys.
+export const cacheKeyInputs = Object.freeze([
   'Cargo.lock', 'rust-toolchain.toml', 'models/lease/check.sh',
   'coordination/package-lock.json', 'dashboard/package-lock.json',
   'dashboard/foundation/package-lock.json', 'sdk/typescript/package-lock.json',
-];
+  validationPath, '.github/workflows/coordination-shard.yaml', '.github/workflows/core.yaml',
+]);
 const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const positiveInt = value => Number.isSafeInteger(value) && value > 0;
 const repoName = value => typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value);
@@ -425,11 +426,16 @@ export function queueAttemptReason(run, jobs) {
       && job.status === 'completed' && typeof job.conclusion === 'string' && job.conclusion)) {
     return 'Malformed or incomplete queue job results.';
   }
-  if (jobs.some(job => job.run_attempt !== run.run_attempt)) return 'Queue jobs do not all belong to the latest attempt.';
-  for (const name of ['ci-required', 'validate']) {
-    const matches = jobs.filter(job => job.name === name);
-    if (matches.length !== 1 || matches[0].conclusion !== 'success') return `Expected one successful queue job named ${name}.`;
+  const gates = jobs.filter(job => job.name === 'ci-required');
+  if (gates.length !== 1 || gates[0].conclusion !== 'success') return 'Expected one successful queue job named ci-required.';
+  const gate = gates[0];
+  // GitHub labels carried jobs with the latest attempt number too, but keeps
+  // their original start time. The aggregate itself must have executed again.
+  if (gate.run_attempt !== run.run_attempt || !(Date.parse(gate.started_at) >= Date.parse(run.run_started_at))) {
+    return 'ci-required did not run in the latest queue attempt.';
   }
+  const validation = jobs.filter(job => job.name === 'validate');
+  if (validation.length !== 1 || validation[0].conclusion !== 'success') return 'Expected one successful queue job named validate.';
   if (jobs.some(job => !['success', 'skipped'].includes(job.conclusion))) return 'The queue job set contains an unsuccessful job.';
   return '';
 }
@@ -461,7 +467,7 @@ export async function readMainValidation({ api = 'https://api.github.com', token
   const context = { repository, sha, self: Number(run) };
   try {
     const get = repositoryReader({ api, token, repository, request, delays,
-      deadline: AbortSignal.timeout(20_000), timeout: 4_000 });
+      deadline: AbortSignal.timeout(60_000), timeout: 10_000 });
     async function pages(path, key) {
       const entries = [];
       const ids = new Set();
@@ -506,7 +512,7 @@ export async function readMainValidation({ api = 'https://api.github.com', token
         // A re-run may start while reading the latest job pages.
         reason = latest?.id !== candidate.id || !queueCandidates([latest], context).length
           || latest.run_attempt !== candidate.run_attempt || latest.status !== candidate.status || latest.conclusion !== candidate.conclusion
-          ? 'The queue attempt changed during verification.' : queueAttemptReason(candidate, jobs);
+          ? 'The queue attempt changed during verification.' : queueAttemptReason(latest, jobs);
       }
       outcomes.push(reason);
     }
@@ -526,7 +532,7 @@ export async function readMainValidation({ api = 'https://api.github.com', token
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (process.argv[2] === '--verify-main') {
     const env = process.env;
-    const mode = env.MAIN_VALIDATION_MODE ?? 'enforce';
+    const mode = env.MAIN_VALIDATION_MODE === 'enforce' ? 'enforce' : 'shadow';
     const result = await readMainValidation({
       api: env.GITHUB_API_URL, token: env.GATE_TOKEN, repository: env.GITHUB_REPOSITORY,
       sha: env.GITHUB_SHA, before: env.MAIN_PUSH_BEFORE, run: env.GITHUB_RUN_ID,
@@ -536,7 +542,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const summary = mode === 'shadow' ? `Shadow mode runs full validation. Enforce mode verdict: ${outcome}` : outcome;
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, summary + '\n');
     if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT,
-      `verified=${verified}\nreason=${reason}\nqueue-run-url=${queueRunUrl}\nmode=${mode === 'enforce' ? 'enforce' : 'shadow'}\n`);
+      `verified=${verified}\nreason=${reason}\nqueue-run-url=${queueRunUrl}\nmode=${mode}\n`);
     console.log(JSON.stringify(result));
     process.exit(0);
   }

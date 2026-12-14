@@ -6,7 +6,7 @@ permissions: {}
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions:
       contents: read
       actions: read

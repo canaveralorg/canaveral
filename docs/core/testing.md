@@ -385,8 +385,9 @@ that exact SHA, with a successful latest attempt, exactly one successful
 jobs in the latest job set. The aggregate gate accounts for the required
 matrix and reusable-workflow jobs by ID. The verifier relies on that
 accounting because the Actions API shows display names for those jobs.
-An attempt that mixes job results from different attempts requires a full
-run on main.
+On a partial re-run, the verifier accepts carried successful jobs.
+The successful `ci-required` job must itself have started in the latest
+attempt to account for those results.
 An exact SHA match establishes that the queue executed the workflow policy
 of the commit that landed. A verified push links to that result.
 
@@ -394,8 +395,10 @@ The workflow runs the full suite if evidence is missing, conflicting,
 pending, superseded, unsuccessful or unreadable. A direct push or a
 different squash or rebase SHA needs its own validation. A change to a
 [cache key input](../../script/core/ci-gate.mjs), such as `Cargo.lock`
-or `rust-toolchain.toml`, or an indeterminate pushed range also triggers
-full validation. The verification job summary records the reason.
+or a workflow that writes a validation cache, also triggers full
+validation. An indeterminate pushed range triggers it too. The verifier
+allows ten seconds per API request and a minute overall, including retries.
+The verification job summary records the reason.
 
 To force a full run, dispatch **Validate Canaveral** on `main`. Set
 `MAIN_VALIDATION_MODE` to `shadow` in `main.yaml` to run the full suite
