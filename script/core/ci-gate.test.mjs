@@ -7,8 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { cacheKeyInputs, carryCandidates, carryForward, carryTitle, carryVerdict, freshnessErrors, gateProof, proofVerdict, gateErrors, proofJobs, readFreshness, readMainValidation, requiredCoreJobs, requiredJobs, shards } from './ci-gate.mjs';
-import { parse } from 'yaml';
+import { carryCandidates, carryForward, carryTitle, carryVerdict, freshnessErrors, gateProof, proofVerdict, gateErrors, proofJobs, readFreshness, readMainValidation, requiredCoreJobs, requiredJobs, shards } from './ci-gate.mjs';
 
 const success = outputs => ({ result: 'success', outputs });
 function fixture(scope = true) {
@@ -76,7 +75,7 @@ test('a reusable browser image job needs its completion proof', () => {
 const sha = digit => digit.repeat(40);
 
 function mainFixture() {
-  const context = { repository: 'owner/repo', sha: sha('2'), before: sha('1'), run: '7', token: 'fixture', delays: [] };
+  const context = { repository: 'owner/repo', sha: sha('2'), run: '7', token: 'fixture', delays: [] };
   const workflow = { id: 8, path: '.github/workflows/validate.yaml' };
   const repository = { full_name: context.repository };
   const run = { id: 9, path: workflow.path, workflow_id: workflow.id, event: 'merge_group', head_sha: context.sha,
@@ -85,15 +84,15 @@ function mainFixture() {
   const job = (name, id, conclusion = 'success') => ({ id, name, conclusion, run_id: run.id, run_attempt: 1,
     head_sha: context.sha, status: 'completed', started_at: '2026-12-10T16:02:27Z' });
   const jobs = [job('validate', 11), job('ci-required', 12), job('Core / Example (Linux)', 13), job('optional', 14, 'skipped')];
-  const compare = { status: 'ahead', base_commit: { sha: context.before }, merge_base_commit: { sha: context.before },
-    commits: [{ sha: context.sha }], files: [{ filename: 'README.md', status: 'modified' }] };
-  const fixture = { context, workflow, run, latest: run, runs: [run], jobs, compare, job,
+  const fixture = { context, workflow, run, latest: run, runs: [run], jobs, job,
     jobCount: entries => entries.length };
   function page(entries, url) {
-    const offset = (Number(url.searchParams.get('page')) - 1) * 100;
     const key = url.pathname.endsWith('/jobs') ? 'jobs' : 'workflow_runs';
+    const perPage = Number(url.searchParams.get('per_page'));
+    assert.equal(perPage, key === 'jobs' ? 30 : 100);
+    const offset = (Number(url.searchParams.get('page')) - 1) * perPage;
     const total = entries && (key === 'jobs' ? fixture.jobCount(entries, offset) : entries.length);
-    return entries && { total_count: total, [key]: entries.slice(offset, offset + 100) };
+    return entries && { total_count: total, [key]: entries.slice(offset, offset + perPage) };
   }
   fixture.response = url => {
     const path = url.pathname.replace('/repos/owner/repo/', '');
@@ -110,7 +109,6 @@ function mainFixture() {
         return page(fixture.jobs, url);
       },
       'actions/runs/9': fixture.latest,
-      [`compare/${context.before}...${context.sha}`]: fixture.compare,
     })[path] ?? (additional && (path.endsWith('/jobs')
       ? () => page(fixture.jobs.map(entry => ({ ...entry, run_id: additional.id })), url) : additional));
     return typeof value === 'function' ? value() : value;
@@ -124,10 +122,15 @@ function mainFixture() {
 
 test('main validation verifies the exact SHA and reads every latest-job page', async () => {
   const input = mainFixture();
-  input.jobs.unshift(...Array.from({ length: 100 }, (_, i) => input.job(`matrix (${i})`, i + 20)));
-  input.compare.commits.unshift({ sha: sha('3') });
+  input.jobs.unshift(...Array.from({ length: 73 }, (_, i) => input.job(`matrix (${i})`, i + 20)));
+  const offsets = [];
+  input.jobCount = (jobs, offset) => {
+    offsets.push(offset);
+    return jobs.length;
+  };
   assert.deepEqual(await input.read(), { verified: true, reason: 'Exact-SHA queue validation passed.',
     queueRunUrl: 'https://github.com/owner/repo/actions/runs/9' });
+  assert.deepEqual(offsets, [0, 30, 60]);
   input.jobs.at(-1).conclusion = 'timed_out';
   assert.match((await input.read()).reason, /unsuccessful job/);
   input.jobs.at(-1).conclusion = 'success';
@@ -191,24 +194,6 @@ for (const [label, change, reason] of [
   ['unavailable runs API', input => { input.runs = undefined; }, /inaccessible or incomplete/],
   ['malformed workflow API response', input => { input.workflow = {}; }, /Could not identify/],
   ['missing token', ({ context }) => { delete context.token; }, /Missing or invalid main validation context/],
-  ['missing push base', ({ context }) => { delete context.before; }, /determine the pushed range/],
-  ['new ref with zero base', ({ context }) => { context.before = sha('0'); }, /determine the pushed range/],
-  ['non-fast-forward push', ({ compare }) => { compare.status = 'diverged'; }, /determine the pushed range/],
-  ['compare base differs from the previous tip', ({ compare }) => { compare.base_commit.sha = sha('3'); }, /determine the pushed range/],
-  ['compare merge base differs from the previous tip', ({ compare }) => { compare.merge_base_commit.sha = sha('3'); }, /determine the pushed range/],
-  ['compare ends at a different commit', ({ compare }) => { compare.commits.push({ sha: sha('3') }); }, /determine the pushed range/],
-  ['unavailable compare API', input => { input.compare = undefined; }, /read the pushed range/],
-  ['malformed compare API', ({ compare }) => { delete compare.files; }, /determine the pushed range/],
-  ['truncated compare', ({ compare }) => { compare.files = Array(300).fill(compare.files[0]); }, /may be truncated/],
-  ['Cargo lockfile changes', ({ compare }) => { compare.files[0].filename = 'Cargo.lock'; }, /Cache key inputs changed: Cargo.lock/],
-  ['toolchain renamed away', ({ compare }) => {
-    compare.files[0] = { filename: 'old.toml', previous_filename: 'rust-toolchain.toml', status: 'renamed' };
-  }, /Cache key inputs changed: rust-toolchain.toml/],
-  ['npm and lease cache inputs change', ({ compare }) => {
-    compare.files = ['sdk/typescript/package-lock.json', 'models/lease/check.sh'].map(filename => ({ filename, status: 'modified' }));
-  }, /Cache key inputs changed: models\/lease\/check.sh, sdk\/typescript\/package-lock.json/],
-  ['cache-bearing workflow changes', ({ compare }) => { compare.files[0].filename = '.github/workflows/core.yaml'; },
-    /Cache key inputs changed: \.github\/workflows\/core.yaml/],
 ]) test('main validation falls back for ' + label, async () => {
   const input = mainFixture();
   change(input);
@@ -238,38 +223,6 @@ test('main validation stops the current request and retries at the overall deadl
   assert.deepEqual(requests, ['/repos/owner/repo/actions/workflows/validate.yaml', '/repos/owner/repo/actions/workflows/8/runs']);
   assert.equal(abortedInFlight, true);
   assert.deepEqual(result, { verified: false, reason: 'Queue validation data was inaccessible or incomplete.', queueRunUrl: '' });
-});
-
-test('main validation lists each cache-bearing workflow and the paths it hashes', () => {
-  const expected = new Set();
-  const visited = new Set();
-  function visit(path) {
-    if (visited.has(path)) return;
-    visited.add(path);
-    const workflow = parse(readFileSync(new URL('../../' + path, import.meta.url), 'utf8'));
-    for (const job of Object.values(workflow.jobs)) {
-      if (job.uses?.startsWith('./.github/workflows/')) visit(job.uses.slice(2));
-      for (const step of job.steps ?? []) {
-        const inputs = step.with?.['cache-dependency-path'];
-        const cacheAction = /^actions\/cache(?:\/(?:restore|save))?@/.test(step.uses ?? '');
-        if (!cacheAction && inputs === undefined && !step.with?.cache) continue;
-        expected.add(path);
-        if (!cacheAction) {
-          assert.equal(typeof inputs, 'string', path + ' cache must declare its dependency paths');
-          for (const filename of inputs.trim().split(/\s+/)) expected.add(filename);
-        }
-        for (const [, args] of (step.with?.key ?? '').matchAll(/hashFiles\(([^)]*)\)/g)) {
-          for (const arg of args.split(',')) {
-            const filename = /^\s*'([\w./-]+)'\s*$/.exec(arg)?.[1];
-            assert.ok(filename, 'Expected a literal cache key input in ' + path);
-            expected.add(filename);
-          }
-        }
-      }
-    }
-  }
-  visit('.github/workflows/validate.yaml');
-  assert.deepEqual([...cacheKeyInputs].sort(), [...expected].sort());
 });
 
 test('main validation CLI writes the decision and effective mode to Actions', async t => {
@@ -305,7 +258,7 @@ test('main validation CLI writes the decision and effective mode to Actions', as
     await promisify(execFile)(process.execPath, [cli, '--verify-main'], { timeout: 5000, env: {
       GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GATE_TOKEN: scenario.missingToken ? '' : input.context.token,
       GITHUB_REPOSITORY: input.context.repository, GITHUB_SHA: input.context.sha, GITHUB_RUN_ID: input.context.run,
-      MAIN_PUSH_BEFORE: input.context.before, MAIN_VALIDATION_MODE: scenario.mode,
+      MAIN_VALIDATION_MODE: scenario.mode,
       GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary,
     } });
     assert.equal(readFileSync(output, 'utf8'), [
@@ -313,7 +266,7 @@ test('main validation CLI writes the decision and effective mode to Actions', as
       `queue-run-url=${scenario.reason ? '' : queueUrl}`, `mode=${scenario.effective}`, '',
     ].join('\n'));
     assert.equal(readFileSync(summary, 'utf8'), scenario.summary + '\n');
-    assert.equal(requests, scenario.missingToken ? 0 : scenario.noRuns ? 2 : 5);
+    assert.equal(requests, scenario.missingToken ? 0 : scenario.noRuns ? 2 : 4);
   });
 });
 

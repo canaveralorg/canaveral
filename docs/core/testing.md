@@ -388,31 +388,32 @@ accounting because the Actions API shows display names for those jobs.
 On a partial re-run, the verifier accepts carried successful jobs.
 The successful `ci-required` job must itself have started in the latest
 attempt to account for those results.
-An exact SHA match establishes that the queue executed the workflow policy
-of the commit that landed. A verified push links to that result.
+An exact SHA match establishes that the queue tested the whole tree and
+executed the workflow policy of the landed commit, including when a push
+contains several commits. A verified push links to that result.
 
 The workflow runs the full suite if evidence is missing, conflicting,
 pending, superseded, unsuccessful or unreadable. A direct push or a
-different squash or rebase SHA needs its own validation. A change to a
-[cache key input](../../script/core/ci-gate.mjs), such as `Cargo.lock`
-or a workflow that writes a validation cache, also triggers full
-validation. An indeterminate pushed range triggers it too. The verifier
-allows ten seconds per API request and a minute overall, including retries.
-The verification job summary records the reason.
+different squash or rebase SHA needs its own validation. The verifier
+reads the latest jobs in pages of 30 and allows ten seconds per API
+request and a minute overall, including retries. The verification job
+summary records the fallback reason.
 
 To force a full run, dispatch **Validate Canaveral** on `main`. Set
 `MAIN_VALIDATION_MODE` to `shadow` in `main.yaml` to run the full suite
 on every push and report what `enforce` mode would have done. To restore
 the original push trigger, revert this change.
 
-Queue and PR validations save caches under their own refs. The full
-validation runs that write main-scoped caches are push fallbacks
-(including cache-key changes), shadow-mode pushes, the nightly
-`core-soak.yaml` caller and manual dispatches of `validate.yaml` on
-`main`. Runtime qualification still writes its npm cache independently.
-GitHub evicts caches after seven days without access or to stay within the
-10 GB repository limit. The next successful main-scoped run that uses the
-entry rewrites it, normally by the next nightly soak.
+Shared validation caches are saved by jobs on `refs/heads/main`. These
+are the nightly `core-soak.yaml` validation, manual dispatches of
+`validate.yaml` on `main`, and full push runs during fallback or in
+shadow mode. Queue and PR validations save caches under their own refs.
+Runtime qualification writes its npm cache independently. GitHub evicts
+entries after seven days without access or to stay within the 10 GB
+repository limit. A candidate may run cold until a main-scoped run
+repopulates a changed or evicted key.
+Dispatch **Validate Canaveral** on `main` to warm caches after changing
+their layout.
 
 ### Repository settings this depends on
 

@@ -387,13 +387,6 @@ export async function carryForward({ api, token, repository, run, pr, request = 
 }
 
 const validationPath = '.github/workflows/validate.yaml';
-// Cache-bearing workflows and the repository files in their cache keys.
-export const cacheKeyInputs = Object.freeze([
-  'Cargo.lock', 'rust-toolchain.toml', 'models/lease/check.sh',
-  'coordination/package-lock.json', 'dashboard/package-lock.json',
-  'dashboard/foundation/package-lock.json', 'sdk/typescript/package-lock.json',
-  validationPath, '.github/workflows/coordination-shard.yaml', '.github/workflows/core.yaml',
-]);
 const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 const positiveInt = value => Number.isSafeInteger(value) && value > 0;
 const repoName = value => typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value);
@@ -440,44 +433,26 @@ export function queueAttemptReason(run, jobs) {
   return '';
 }
 
-export function cacheRangeReason(compare, { before, sha }) {
-  const files = compare?.files;
-  // GitHub returns at most 300 files. A list at that limit may be incomplete.
-  if (compare?.status !== 'ahead' || compare.base_commit?.sha !== before || compare.merge_base_commit?.sha !== before
-      || !Array.isArray(compare.commits) || compare.commits.at(-1)?.sha !== sha || !Array.isArray(files)
-      || !files.every(file => object(file) && typeof file.filename === 'string' && file.filename
-        && ['added', 'removed', 'modified', 'renamed', 'copied', 'changed', 'unchanged'].includes(file.status)
-        && (file.status !== 'renamed' || typeof file.previous_filename === 'string' && file.previous_filename))) {
-    return 'Could not determine the pushed range.';
-  }
-  const changed = cacheKeyInputs.filter(path => files.some(file => file.filename === path || file.previous_filename === path));
-  if (changed.length) return 'Cache key inputs changed: ' + changed.join(', ') + '.';
-  return files.length >= 300 ? 'Could not determine the pushed range: file list may be truncated.' : '';
-}
-
-export async function readMainValidation({ api = 'https://api.github.com', token, repository, sha, before, run,
+export async function readMainValidation({ api = 'https://api.github.com', token, repository, sha, run,
   request = fetch, delays = [300, 900] }) {
   if (!api || !token || !repoName(repository) || !validSha(sha)
       || (run !== undefined && !positiveInt(Number(run)))) {
     return mainFallback('Missing or invalid main validation context.');
   }
-  if (!validSha(before) || before === sha || /^0+$/.test(before)) {
-    return mainFallback('Could not determine the pushed range.');
-  }
   const context = { repository, sha, self: Number(run) };
   try {
     const get = repositoryReader({ api, token, repository, request, delays,
       deadline: AbortSignal.timeout(60_000), timeout: 10_000 });
-    async function pages(path, key) {
+    async function pages(path, key, perPage = 100) {
       const entries = [];
       const ids = new Set();
       let total;
-      for (let page = 1; page <= 10; page++) {
-        const data = await get(`${path}&per_page=100&page=${page}`);
+      for (let page = 1; page <= Math.ceil(1_000 / perPage); page++) {
+        const data = await get(`${path}&per_page=${perPage}&page=${page}`);
         const items = data?.[key];
         total ??= data?.total_count;
         if (!Array.isArray(items) || !Number.isSafeInteger(total) || total < 0 || data.total_count !== total
-            || items.length !== Math.min(100, total - entries.length)) break;
+            || items.length !== Math.min(perPage, total - entries.length)) break;
         for (const item of items) {
           if (!positiveInt(item?.id) || ids.has(item.id)) throw Error('Invalid GitHub list entry');
           ids.add(item.id);
@@ -507,7 +482,8 @@ export async function readMainValidation({ api = 'https://api.github.com', token
       let reason = queueAttemptReason(candidate);
       if (!reason) {
         const path = `actions/runs/${candidate.id}`;
-        const jobs = await pages(`${path}/jobs?filter=latest`, 'jobs');
+        // The Actions API can return 502 for larger job pages on reruns.
+        const jobs = await pages(`${path}/jobs?filter=latest`, 'jobs', 30);
         const latest = await get(path);
         // A re-run may start while reading the latest job pages.
         reason = latest?.id !== candidate.id || !queueCandidates([latest], context).length
@@ -519,11 +495,7 @@ export async function readMainValidation({ api = 'https://api.github.com', token
     if (outcomes.some(reason => reason !== outcomes[0])) return mainFallback('Queue results for this SHA disagree.', queueRunUrl);
     if (outcomes[0]) return mainFallback(outcomes[0], queueRunUrl);
 
-    let compare;
-    try { compare = await get(`compare/${before}...${sha}`); }
-    catch { return mainFallback('Could not read the pushed range from GitHub.', queueRunUrl); }
-    const reason = cacheRangeReason(compare, { before, sha });
-    return reason ? mainFallback(reason, queueRunUrl) : { verified: true, reason: 'Exact-SHA queue validation passed.', queueRunUrl };
+    return { verified: true, reason: 'Exact-SHA queue validation passed.', queueRunUrl };
   } catch {
     return mainFallback('Queue validation data was inaccessible or incomplete.');
   }
@@ -535,7 +507,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const mode = env.MAIN_VALIDATION_MODE === 'enforce' ? 'enforce' : 'shadow';
     const result = await readMainValidation({
       api: env.GITHUB_API_URL, token: env.GATE_TOKEN, repository: env.GITHUB_REPOSITORY,
-      sha: env.GITHUB_SHA, before: env.MAIN_PUSH_BEFORE, run: env.GITHUB_RUN_ID,
+      sha: env.GITHUB_SHA, run: env.GITHUB_RUN_ID,
     });
     const { verified, reason, queueRunUrl } = result;
     const outcome = verified ? `Verified \`${env.GITHUB_SHA}\` in the [successful queue run](${queueRunUrl}).` : `Full validation: ${reason}`;

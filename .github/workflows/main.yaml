@@ -27,7 +27,6 @@ jobs:
         env:
           # Set to shadow to always run full validation and report the decision.
           MAIN_VALIDATION_MODE: enforce
-          MAIN_PUSH_BEFORE: ${{ github.event.before }}
           GATE_TOKEN: ${{ github.token }}
         run: node script/core/ci-gate.mjs --verify-main
       - name: Summarize verifier failure

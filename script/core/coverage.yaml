@@ -4077,7 +4077,6 @@ coverage:
           - ci-scoping::main validation accepts carried successes when the queue gate ran again
           - ci-scoping::main validation retries a bounded number of API requests and hides error details
           - ci-scoping::main validation stops the current request and retries at the overall deadline
-          - ci-scoping::main validation lists each cache-bearing workflow and the paths it hashes
           - ci-scoping::main validation CLI writes the decision and effective mode to Actions
           - "ci-scoping::the plan must keep the always-run jobs: shard missing from plan and results"
           - "ci-scoping::the plan must keep the always-run jobs: core flag missing from plan and results"
