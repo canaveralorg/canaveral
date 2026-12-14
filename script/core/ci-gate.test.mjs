@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { carryCandidates, carryForward, carryTitle, carryVerdict, freshnessErrors, gateProof, proofVerdict, gateErrors, jobCheckpoint, proofJobs, readFreshness, requiredCoreJobs, requiredJobs, shards } from './ci-gate.mjs';
+import { carryCandidates, carryForward, carryTitle, carryVerdict, freshnessErrors, gateProof, proofVerdict, gateErrors, proofJobs, readFreshness, requiredCoreJobs, requiredJobs, shards } from './ci-gate.mjs';
 
 const success = outputs => ({ result: 'success', outputs });
 function fixture(scope = true) {
@@ -198,55 +198,6 @@ for (const [label, change] of [
   change(input);
   input.results.detect.outputs = { plan: JSON.stringify(input.plan) };
   assert.deepEqual(gateErrors(input.results), ['Missing or invalid job plan.']);
-});
-
-test('a draft skip needs a proof that matches the current job fingerprint', () => {
-  const { plan, results } = fixture();
-  plan.validate[shards[0]] = false;
-  results[shards[0]] = { result: 'skipped' };
-  plan.checkpoint = { pr: 1 };
-  plan.fingerprints = { [shards[0]]: 'b'.repeat(64) };
-  plan.reused = { [shards[0]]: 'a'.repeat(64) };
-  const errors = () => { results.detect.outputs = { plan: JSON.stringify(plan) }; return gateErrors(results, false, { requireCheckpoint: true }); };
-  assert.deepEqual(errors(), [shards[0] + ' skipped without a matching input proof.']);
-  plan.reused[shards[0]] = plan.fingerprints[shards[0]];
-  assert.deepEqual(errors(), []);
-  delete plan.reused[shards[0]];
-  plan.unaffected = [shards[0]];
-  assert.deepEqual(errors(), []);
-  plan.fingerprints[shards[0]] = 'not a digest';
-  assert.deepEqual(errors(), [shards[0] + ' skipped without a matching input proof.']);
-  delete plan.checkpoint;
-  assert.deepEqual(errors(), ['Missing or invalid job plan.']);
-});
-
-test('the draft checkpoint records every job that ran without proof as pending', () => {
-  const { plan, results } = fixture();
-  plan.validate[shards[0]] = false;
-  plan.checkpoint = { pr: 1 };
-  plan.fingerprints = { [shards[0]]: 'a'.repeat(64), [shards[1]]: 'b'.repeat(64) };
-  plan.reused = { [shards[0]]: 'a'.repeat(64) };
-  results[shards[0]] = { result: 'failure' };
-  results[shards[1]] = { result: 'failure' };
-  results.detect.outputs = { plan: JSON.stringify(plan) };
-  const state = jobCheckpoint(results);
-  assert.ok(state.pending.includes(shards[0]) && state.pending.includes(shards[1]));
-  assert.equal(state.passed[shards[0]], undefined);
-  results[shards[0]] = { result: 'skipped' };
-  results[shards[1]] = success({ completed: 'true' });
-  const next = jobCheckpoint(results);
-  assert.equal(next.pending.includes(shards[0]), false);
-  assert.equal(next.passed[shards[0]], 'a'.repeat(64));
-  assert.equal(next.passed[shards[1]], 'b'.repeat(64));
-  assert.equal(Object.hasOwn(next.passed, shards[2]), false, 'a success without a fingerprint proves nothing');
-  plan.fingerprints.validate = 'c'.repeat(64);
-  results.detect.outputs = { plan: JSON.stringify(plan) };
-  results.validate = success({});
-  const uncovered = jobCheckpoint(results);
-  assert.ok(uncovered.pending.includes('validate'));
-  assert.equal(uncovered.passed.validate, undefined);
-  results.detect.result = 'failure';
-  assert.equal(jobCheckpoint(results), undefined);
 });
 
 // A carried run reports the ci-required conclusion of the newest full run of

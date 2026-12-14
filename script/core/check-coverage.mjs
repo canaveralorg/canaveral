@@ -58,8 +58,8 @@ const nodeRuns = [
   },
   {
     job: 'validate',
-    command: 'node --test script/core/ci-plan.test.mjs script/core/ci-gate.test.mjs script/core/ci-history.test.mjs script/core/ci-integration.test.mjs',
-    files: ['script/core/ci-plan.test.mjs', 'script/core/ci-gate.test.mjs', 'script/core/ci-history.test.mjs', 'script/core/ci-integration.test.mjs'],
+    command: 'node --test script/core/ci-plan.test.mjs script/core/ci-gate.test.mjs script/core/ci-integration.test.mjs',
+    files: ['script/core/ci-plan.test.mjs', 'script/core/ci-gate.test.mjs', 'script/core/ci-integration.test.mjs'],
     target: 'ci-scoping',
   },
   {
@@ -272,6 +272,7 @@ function stepIssues(label, job, allowed = stepConditions) {
     if (step.if === undefined) continue;
     const test = expression(step.if);
     if (label === 'Job validate' && test === fullCondition && step.uses?.startsWith('actions/cache@')) continue;
+    if (label === 'Job container-images' && test === 'always()' && step.run === "docker compose --profile '*' down --volumes --remove-orphans") continue;
     if (test === failureUpload && /^actions\/upload-artifact@/.test(step.uses ?? '')) continue;
     if (!allowed.includes(test)) issues.push(`Unsanctioned step condition in ${name}`);
   }
@@ -330,7 +331,7 @@ export function jobCommands(validate, core, called, dockerfile = '') {
     if (typeof step.run !== 'string') return [];
     const directory = step['working-directory'] ?? job.defaults?.run?.['working-directory'];
     const text = directory ? `cd ${directory}\n` + step.run : step.run;
-    return /\bdocker (?:buildx )?build \./.test(text) ? [text, dockerfile] : [text];
+    return /\bdocker (?:(?:buildx )?build \.|compose .* build\b)/.test(text) ? [text, dockerfile] : [text];
   });
   const commands = {};
   for (const [id, job] of Object.entries(validate.jobs)) {
@@ -381,7 +382,12 @@ export function checkScopes(validate, core, scopes = config, called = calledWork
     if (scoped && !nested && (job.needs !== 'detect' || !top.detect)) {
       issues.push(`Job ${id} must depend on change detection`);
     }
-    issues.push(...stepIssues(`Job ${id}`, job, id === 'detect' ? detectStepConditions : stepConditions));
+    const allowedSteps = id === 'smoke' ? [
+      "matrix.product == 'service' || matrix.product == 'web'", "matrix.product == 'web'",
+      "matrix.product == 'library' || matrix.product == 'foundation'", "matrix.product == 'foundation'",
+      "matrix.product != 'rust'", "matrix.product == 'rust'",
+    ] : id === 'detect' ? detectStepConditions : stepConditions;
+    issues.push(...stepIssues(`Job ${id}`, job, allowedSteps));
   }
   if (top.validate) {
     for (const [id, key, field] of [['typecheck', 'package', 'types'], ['smoke', 'product', 'smoke']]) {

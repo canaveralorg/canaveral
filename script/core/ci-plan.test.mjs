@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { changedCoverageJobs, changedLockPackages, changedMembers, packageKey, workflowJobs } from './ci-inputs.mjs';
 import { jobCommands } from './check-coverage.mjs';
-import { classify, commandScopeIssues, condition, config, declaredInputJobs, diffPaths, lexShell, lockAreas, planDraft, planJobs, planReady, processCalls, rustAreas } from './ci-plan.mjs';
+import { classify, commandScopeIssues, condition, config, declaredInputJobs, diffPaths, lexShell, lockAreas, pullRequestPlan, planJobs, planReady, processCalls, rustAreas } from './ci-plan.mjs';
 
 const cwd = '/repo';
 const packageAt = (name, source = null) => ({ id: name, name, version: '1', source, manifest_path: `/repo/crates/${name}/Cargo.toml` });
@@ -56,7 +56,7 @@ for (const [label, paths, enabled, full, inputs] of [
   ['reusable workflow changes run the full suite', ['.github/workflows/coordination-shard.yaml'], [], true],
   ['area map changes run the full suite', ['script/core/ci-areas.json'], [], true],
   ['input discovery changes run the full suite', ['script/core/ci-discovery.mjs'], [], true],
-  ['draft history changes run the full suite', ['script/core/ci-history.mjs'], [], true],
+  ['smoke test changes select broad checks', ['script/smoke/build.test.mjs'], [], true],
   ['code owners run the full suite', ['.github/CODEOWNERS'], [], true],
   ['coverage checker changes run the full suite', ['script/core/check-coverage.mjs'], [], true],
   ['member manifests select the workspace graph jobs', ['crates/canaveral-domain/Cargo.toml'], ['foundation', 'core', 'images'], false],
@@ -166,7 +166,7 @@ test('the core wrapper uses the pull request plan on ready and draft runs', () =
   assert.equal(condition('core'), condition('browser-vm-image').replace("'browser-vm-image'", "'core'"));
 });
 
-test('draft and ready plans use the complete tested diff with draft-only reuse', t => {
+test('draft and ready plans use the complete tested diff', t => {
   const repo = mkdtempSync(join(tmpdir(), 'canaveral-plan-test-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', ['-c', 'user.name=CI', '-c', 'user.email=ci@example.test',
@@ -192,7 +192,6 @@ test('draft and ready plans use the complete tested diff with draft-only reuse',
     .map(name => ({ ...packageAt(name), manifest_path: join(repo, 'crates', name, 'Cargo.toml'), targets: [] }));
   const newGraph = { directory: repo, metadata: { packages, workspace_members: packages.map(pkg => pkg.id),
     resolve: { nodes: packages.map(pkg => ({ id: pkg.id, dependencies: [] })) } } };
-  const draft = (tree, extra) => planDraft(repo, base, tree, validate, core, { newGraph, ...extra });
   const ready = (tree, head) => {
     git('update-ref', 'HEAD', tree);
     const repository = { full_name: 'owner/repo' };
@@ -202,31 +201,31 @@ test('draft and ready plans use the complete tested diff with draft-only reuse',
   const merge = (head, tree = git('rev-parse', head + '^{tree}')) => git('commit-tree', tree, '-p', base, '-p', head, '-m', 'test merge');
   const running = plan => Object.keys(plan.validate).filter(id => plan.validate[id]).sort();
   const mandatory = ['validate', 'workflow-lint'];
-  for (const plan of [draft(merge(docsHead)), ready(merge(docsHead), docsHead)]) {
+  {
+    const plan = ready(merge(docsHead), docsHead);
     assert.equal(plan.full, false, plan.reason);
     assert.deepEqual(running(plan), mandatory);
     assert.equal(plan.core.foundation, false);
   }
-  const initial = draft(merge(first));
   const current = merge(next);
-  assert.equal(initial.validate['browser-vm-image'], true);
-  const digest = initial.fingerprints['browser-vm-image'];
-  const prior = { passed: { 'browser-vm-image': digest }, pending: ['rust'] };
-  assert.deepEqual(running(draft(current)), ['browser-vm-image', 'dashboard', ...mandatory]);
-  const reused = draft(current, { prior });
-  assert.deepEqual(running(reused), ['dashboard', 'rust', ...mandatory]);
-  assert.equal(reused.reused['browser-vm-image'], digest);
-  assert.equal(draft(current, { prior, uncertain: true }).validate['browser-vm-image'], true);
-  assert.deepEqual(running(ready(current, next)), ['browser-vm-image', 'dashboard', ...mandatory]);
+  const impact = ready(current, next);
+  assert.deepEqual(running(impact), ['browser-vm-image', 'dashboard', ...mandatory]);
+  for (const draft of [true, false]) {
+    const plan = pullRequestPlan(impact, current, draft);
+    assert.deepEqual(plan.types, ['dashboard']);
+    assert.deepEqual(plan.smoke, draft ? [] : ['web']);
+  }
   const unknownHead = git('commit-tree', writeTree('unknown.input', 'unknown'), '-p', next, '-m', 'unknown');
-  for (const plan of [draft(merge(unknownHead), { prior }), ready(merge(unknownHead), unknownHead)]) {
+  {
+    const plan = ready(merge(unknownHead), unknownHead);
     assert.equal(plan.full, true);
     assert.equal(plan.validate.rust, true);
     assert.equal(plan.core.foundation, true);
   }
   git('read-tree', base);
   const readDoc = git('commit-tree', writeTree('docs/events.md', '# Updated events'), '-p', base, '-m', 'consumer input');
-  for (const plan of [draft(merge(readDoc)), ready(merge(readDoc), readDoc)]) {
+  {
+    const plan = ready(merge(readDoc), readDoc);
     assert.equal(plan.full, false, plan.reason);
     assert.deepEqual(running(plan), ['dashboard', ...mandatory]);
   }

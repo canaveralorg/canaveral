@@ -295,7 +295,7 @@ select all targets **in the current stage**. A document without readers
 can skip all builds. Superseded pushes cancel earlier PR runs. Draft
 results cannot satisfy the ready gate.
 
-The [stage selector](../../script/core/ci-stages.mjs) supplies literal
+The [stage selector](../../script/core/ci-gate.mjs) supplies literal
 matrix entries. The gate checks the plan against the tested SHA, matrix
 outputs, job results and coverage mode. Empty matrices must be skipped.
 The workflow summary lists selected checks and deferred suites. The
@@ -323,10 +323,18 @@ GitHub creates a new merge group when the base or batch changes. Every
 required job must pass on that candidate. A failed batch must be split or
 fixed and validated again. The full audit compiles and enumerates tests
 and CLI surfaces that the fast `--sources` audit defers. The image job
-loads the built orchestrator locally, runs it without external networking
-with temporary credentials, storage and TLS, and checks health, access
-control and the template catalogue. It removes the container afterwards.
-This exercises a representative deployment without production credentials.
+builds the controller and dashboard from the repository's [Compose file](../../compose.yaml).
+Each run gets a separate project, temporary TLS and fresh volumes. GitHub
+Actions starts the services and always tears down the project and volumes.
+The [Node tests](../../script/smoke/build.test.mjs) check health, access
+control, served JavaScript and the catalogue through both endpoints.
+
+Keep job dependencies, cancellation, matrices and cleanup in GitHub Actions.
+Use package commands, Git, Cargo, Node's test runner and Compose directly.
+Keep custom code for Canaveral's dependency graph, gate rules and product
+assertions. To rerun a smoke test after building the relevant packages,
+run `node --test --test-name-pattern='^web ' script/smoke/build.test.mjs`
+with `web`, `service`, `library` or `foundation` as the prefix.
 
 Release validation runs again for the tagged revision. After qualification,
 the publishing job checks out that SHA. The publisher checks local and

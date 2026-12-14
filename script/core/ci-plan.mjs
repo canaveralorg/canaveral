@@ -4,11 +4,9 @@ import { dirname, posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { mergeInputReaders, repositoryInputs, treeInputs, undeclaredInputs } from './ci-discovery.mjs';
-import { carryTitle, readyScoped } from './ci-gate.mjs';
-import { carryJobs, fingerprintJobs } from './ci-history.mjs';
+import { carryTitle, readyScoped, matrices, smokeTargets } from './ci-gate.mjs';
 import { archivedMetadata, changedCoverageJobs, changedLockPackages, changedMembers, coverageCheckerInput, inventoryJobs, packageKey, workflowJobs } from './ci-inputs.mjs';
 
-import { matrices, smokeTargets } from './ci-stages.mjs';
 
 export const config = JSON.parse(readFileSync(new URL('./ci-areas.json', import.meta.url), 'utf8'));
 export const draftFeedback = "github.event_name == 'pull_request' && github.event.pull_request.draft == true";
@@ -330,53 +328,8 @@ export function classifyCheckout(cwd, base, head, graphRoot = cwd, {
   }
 }
 
-export function comparisonAncestry(cwd, base) {
-  const ancestor = (before, after) => {
-    if (![before, after].every(sha => /^[\da-f]{40}$/i.test(sha ?? ''))) return false;
-    try {
-      run(cwd, 'git', ['merge-base', '--is-ancestor', before, after]);
-      return true;
-    } catch { return false; }
-  };
-  const advancedBase = (before, after) => {
-    try {
-      return run(cwd, 'git', ['merge-base', base, after])
-        !== run(cwd, 'git', ['merge-base', base, before]);
-    } catch { return true; }
-  };
-  return { ancestor, advancedBase };
-}
-
-export function planDraft(cwd, base, tree, validate, core, options = {}) {
-  const { prior, uncertain = false, full = false, oldGraph } = options;
-  const all = () => carryJobs(planJobs(classify(null, new Map()), validate, core), undefined, true);
-  try {
-    const discovery = options.discovery ?? mergeInputReaders(treeInputs(cwd, base), treeInputs(cwd, tree));
-    const newGraph = options.newGraph ?? { directory: realpathSync(cwd), metadata: readMetadata(cwd) };
-    const cargo = rustAreas(newGraph.metadata, newGraph.directory);
-    const scope = full ? classify(null, cargo) : classifyCheckout(cwd, base, tree, cwd, {
-      incremental: true, validate, core, oldGraph, newGraph, discovery,
-    });
-    const selected = planJobs(scope, validate, core);
-    selected.always = ['validate', 'workflow-lint', ...Object.entries(core.jobs)
-      .filter(([, job]) => !job.if).map(([id]) => 'core/' + id)];
-    const inputs = declaredInputJobs(validate, core, cargo, discovery, scope.documentReaders);
-    const fingerprints = fingerprintJobs(cwd, base, selected, inputs, tree);
-    delete selected.documentReaders;
-    return carryJobs(selected, prior, uncertain || scope.full, fingerprints);
-  } catch (error) {
-    console.error('Draft input proofs unavailable, running every job:', error.message);
-    return all();
-  }
-}
-
-// A ready pull request runs every required job except the ready-scoped ones
-// (readyScoped in ci-gate.mjs) whose areas GitHub's merge tree leaves
-// unchanged against the base it merged onto. It reads no earlier run, so no
-// draft proof, checkpoint or carried job can stand in for a job. A fork, the
-// ci:full label, a rerun, an unverified merge checkout, and any change the
-// planner cannot classify (a workflow, the planner, gate, area map or coverage
-// checker, an unknown path, an undeclared input edge) run every job.
+// Both PR stages use the complete merge diff. If we cannot prove impact,
+// select every target in the current stage.
 export function planReady(cwd, event, validate, core, { sha, attempt = 1, discovery, newGraph } = {}) {
   const pr = event?.pull_request;
   const full = reason => readyPlan(planJobs(classify(null, new Map()), validate, core), reason);

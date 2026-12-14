@@ -2,10 +2,10 @@
 // Local Git hooks, installed once per clone with `npm run hooks`.
 // The staged and CI checks share the same file selection and validation.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { accessSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // The rules that seventwo-studio/.github's pr-message action applies to every
@@ -72,41 +72,19 @@ function changedFiles(root, diff) {
   return files;
 }
 
-export function stagedFiles(root) {
-  return changedFiles(root, ['--cached']).filter(file => /^(?:100[0-7]{3}|120000)$/u.test(file.mode));
-}
-
 function blob(root, id) {
   return git(root, ['cat-file', 'blob', id], { encoding: null });
 }
 
-function snapshotFiles(root, head, paths) {
-  const args = head ? ['ls-tree', '-r', '-z', head] : ['ls-files', '--stage', '-z'];
-  return nulList(git(root, [...args, '--', ...paths])).flatMap(entry => {
-    const tab = entry.indexOf('\t');
-    const [mode, second, third] = entry.slice(0, tab).split(' ');
-    if (!/^100/u.test(mode) || (!head && third !== '0')) return [];
-    return [{ id: head ? third : second, path: entry.slice(tab + 1) }];
+// Ask Git to check out just the regular files a tool needs. CI reads a
+// temporary index for the proposed tree. Neither mode touches local edits.
+function checkout(root, directory, env, paths) {
+  const entries = nulList(git(root, ['ls-files', '--stage', '-z', '--', ...paths], { env }));
+  const files = entries.filter(entry => /^100[0-7]{3} [0-9a-f]+ 0\t/.test(entry))
+    .map(entry => entry.slice(entry.indexOf('\t') + 1));
+  if (files.length) git(root, ['checkout-index', '--prefix=' + directory + '/', '-z', '--stdin'], {
+    env, input: files.join('\0') + '\0',
   });
-}
-
-function materialize(root, directory, files) {
-  if (!files.length) return;
-  const output = git(root, ['cat-file', '--batch'], {
-    input: Buffer.from(files.map(file => file.id + '\n').join('')),
-    encoding: null,
-  });
-  let offset = 0;
-  for (const file of files) {
-    const newline = output.indexOf(10, offset);
-    const [id, type, size] = output.toString('ascii', offset, newline).split(' ');
-    if (id !== file.id || type !== 'blob' || !/^\d+$/u.test(size)) throw new Error('Cannot read Git blob for ' + file.path);
-    offset = newline + 1;
-    const destination = join(directory, file.path);
-    mkdirSync(dirname(destination), { recursive: true });
-    writeFileSync(destination, output.subarray(offset, offset + Number(size)));
-    offset += Number(size) + 1;
-  }
 }
 
 function eolProblems(root, diff, env, merge) {
@@ -143,38 +121,18 @@ function formatsFor(file) {
   if (DASHBOARD_FORMAT.test(file.path)) return 'prettier';
 }
 
-// Git itself may supply an alternate index, for example during git commit -a.
-// Take its lock before checking that the validated index is still current.
-function publishIndex(index, original, candidate) {
-  const lock = index + '.lock';
-  const descriptor = openSync(lock, 'wx');
-  let published = false;
-  try {
-    try {
-      if (!readFileSync(index).equals(original)) throw new Error('The Git index changed during validation. Retry the commit.');
-      writeFileSync(descriptor, readFileSync(candidate));
-    } finally {
-      closeSync(descriptor);
-    }
-    renameSync(lock, index);
-    published = true;
-  } finally {
-    if (!published) rmSync(lock, { force: true });
-  }
-}
-
 async function changeProblems(root, { diff, head, warn }) {
   const merge = !head && existsSync(resolve(root, git(root, ['rev-parse', '--git-path', 'MERGE_HEAD']).trimEnd()));
   const env = head ? { ...gitEnv, GIT_ATTR_SOURCE: head } : gitEnv;
   // Avoid formatting incoming merge changes. The resulting revision is checked in CI.
   if (merge) return eolProblems(root, diff, env, true);
-  const index = !head && resolve(root, git(root, ['rev-parse', '--git-path', 'index']).trimEnd());
-  const original = index && existsSync(index) && readFileSync(index);
   const changed = changedFiles(root, diff);
   if (!changed.length) return eolProblems(root, diff, env, false);
 
   const directory = mkdtempSync(join(tmpdir(), 'canaveral-staged-'));
   try {
+    const snapshot = head ? { ...env, GIT_INDEX_FILE: join(directory, 'proposed.index') } : env;
+    if (head) git(root, ['read-tree', head], { env: snapshot });
     const problems = [];
     const missing = (name, install) => {
       const problem = name + ' is required for these files. ' + install;
@@ -201,7 +159,8 @@ async function changeProblems(root, { diff, head, warn }) {
     const prettier = formatterKinds.has('prettier') && existsSync(prettierPath) ? prettierPath : undefined;
     if (formatterKinds.has('rustfmt') && !rustfmt) missing('rustfmt', 'Install Rust with the repository toolchain and rustfmt component.');
     if (formatterKinds.has('prettier') && !prettier) missing('Prettier', 'Run npm --prefix dashboard ci.');
-    if (rustfmt) materialize(root, directory, snapshotFiles(root, head, RUST_CONFIG));
+    const original = !head && (rustfmt || prettier) && git(root, ['write-tree']).trim();
+    if (rustfmt) checkout(root, directory, snapshot, RUST_CONFIG);
 
     const updates = new Map();
     const contents = new Map();
@@ -228,18 +187,16 @@ async function changeProblems(root, { diff, head, warn }) {
       }
     }
 
-    let candidate;
     let checkEnv = env;
+    const entries = [];
     if (updates.size) {
-      candidate = join(directory, 'index');
-      writeFileSync(candidate, original);
-      checkEnv = { ...env, GIT_INDEX_FILE: candidate };
-      const entries = [];
+      checkEnv = { ...env, GIT_INDEX_FILE: join(directory, 'formatted.index') };
+      git(root, ['read-tree', original], { env: checkEnv });
       for (const file of text.filter(file => updates.has(file.path))) {
         const id = git(root, ['hash-object', '-w', '--stdin'], { input: updates.get(file.path) }).trim();
         entries.push(file.mode + ' ' + id + '\t' + file.path + '\0');
       }
-      git(root, ['-c', 'core.splitIndex=false', 'update-index', '-z', '--index-info'], { env: checkEnv, input: entries.join('') });
+      git(root, ['update-index', '-z', '--index-info'], { env: checkEnv, input: entries.join('') });
     }
 
     problems.push(...eolProblems(root, diff, checkEnv, false));
@@ -275,23 +232,14 @@ async function changeProblems(root, { diff, head, warn }) {
     if (actionlint) {
       // actionlint uses project metadata to resolve local actions and reusable workflows.
       mkdirSync(join(directory, '.git'));
-      const workflowPaths = new Set(workflows.map(file => file.path));
-      const metadata = snapshotFiles(root, head, []).filter(({ path }) =>
-        !workflowPaths.has(path) && (WORKFLOW.test(path) || ACTION_CONFIG.includes(path) || /(?:^|\/)action\.ya?ml$/u.test(path)));
-      materialize(root, directory, metadata);
-      for (const file of workflows) {
-        const destination = join(directory, file.path);
-        mkdirSync(dirname(destination), { recursive: true });
-        writeFileSync(destination, contents.get(file.path) ?? '');
-      }
+      checkout(root, directory, snapshot, ['.github/workflows', ...ACTION_CONFIG, ':(glob)**/action.yml', ':(glob)**/action.yaml']);
       const result = run(actionlint, ['-shellcheck=', '-pyflakes=', ...workflows.map(file => file.path)], directory);
       if (result.status !== 0) problems.push('actionlint:\n' + (result.stdout + result.stderr).trim());
     }
 
     const checker = join(root, BOUNDARY_CHECKER);
     if (existsSync(checker) && changed.some(({ path }) => path.startsWith('coordination/src/') || path === BOUNDARY_ALLOWLIST || path === BOUNDARY_CHECKER)) {
-      const boundaryFiles = snapshotFiles(root, head, ['coordination/src', BOUNDARY_ALLOWLIST]);
-      materialize(root, directory, boundaryFiles.filter(({ path }) => /\.tsx?$/u.test(path) || path === BOUNDARY_ALLOWLIST));
+      checkout(root, directory, snapshot, ['coordination/src', BOUNDARY_ALLOWLIST]);
       const { crossings, check } = await import(pathToFileURL(checker).href);
       const chains = new Map();
       const found = crossings(join(directory, 'coordination/src'), chains);
@@ -300,8 +248,9 @@ async function changeProblems(root, { diff, head, warn }) {
       for (const edge of stale) problems.push('Resolved boundary crossing still allowlisted: ' + edge);
     }
 
-    if (!problems.length && candidate) {
-      publishIndex(index, original, candidate);
+    if (!problems.length && entries.length) {
+      if (git(root, ['write-tree']).trim() !== original) throw new Error('Staged files changed during validation. Retry the commit.');
+      git(root, ['update-index', '-z', '--index-info'], { input: entries.join('') });
       for (const path of updates.keys()) warn('pre-commit: formatted the Git index for ' + path + '. Working-tree bytes were preserved.');
     }
     return problems;

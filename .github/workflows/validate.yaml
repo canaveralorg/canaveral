@@ -110,35 +110,30 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
-      - name: Exercise the built product
+      - name: Build coordination
+        if: matrix.product == 'service' || matrix.product == 'web'
+        working-directory: coordination
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
+      - name: Build dashboard
+        if: matrix.product == 'web'
+        working-directory: dashboard
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
+      - name: Build SDK
+        if: matrix.product == 'library' || matrix.product == 'foundation'
+        working-directory: sdk/typescript
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build
+      - name: Build Foundation and check size
+        if: matrix.product == 'foundation'
+        working-directory: dashboard/foundation
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm run build && npm run size
+      - name: Test built JavaScript product
+        if: matrix.product != 'rust'
         env:
           PRODUCT: ${{ matrix.product }}
-        run: |
-          build() {
-            npm --prefix "$1" ci --ignore-scripts --no-audit --no-fund
-            npm --prefix "$1" run build
-          }
-          case "$PRODUCT" in
-            service)
-              build coordination
-              node script/ci-smoke.mjs cli
-              node script/ci-smoke.mjs service ;;
-            web)
-              build coordination
-              build dashboard
-              node script/ci-smoke.mjs web ;;
-            library)
-              build sdk/typescript
-              node script/ci-smoke.mjs library ;;
-            foundation)
-              build sdk/typescript
-              build dashboard/foundation
-              npm --prefix dashboard/foundation run size
-              node script/ci-smoke.mjs foundation ;;
-            rust)
-              cargo test --locked -p canaveral-cli --test client_binary ;;
-            *) exit 1 ;;
-          esac
+        run: node --test --test-name-pattern="^$PRODUCT " script/smoke/build.test.mjs
+      - name: Test Rust CLI
+        if: matrix.product == 'rust'
+        run: cargo test --locked -p canaveral-cli --test client_binary
   browser-vm-image:
     needs: detect
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['browser-vm-image'] == true)
@@ -245,7 +240,7 @@ jobs:
             ~/.cargo/git
             target
           key: core-inventory-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-      - run: node --test script/core/ci-plan.test.mjs script/core/ci-gate.test.mjs script/core/ci-history.test.mjs script/core/ci-integration.test.mjs
+      - run: node --test script/core/ci-plan.test.mjs script/core/ci-gate.test.mjs script/core/ci-integration.test.mjs
       - run: node --test script/core/check-coverage.test.mjs script/core/workflow-startup.test.mjs
       - id: core-coverage
         env:
@@ -519,6 +514,9 @@ jobs:
     needs: detect
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['container-images'] == true)
     name: Container images (release targets)
+    env:
+      COMPOSE_FILE: compose.yaml
+      COMPOSE_PROJECT_NAME: canaveral-ci-${{ github.run_id }}-${{ github.run_attempt }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -546,14 +544,32 @@ jobs:
             rmSync(temporary, { recursive: true, force: true });
           }
           NODE
-      # Build every published target for one platform without pushing, so a release
-      # cannot be the first place a Dockerfile change is exercised.
-      - name: Build orchestrator and dashboard targets
+      - name: Build and start the disposable Compose project
+        env:
+          CANAVERAL_TLS_DIRECTORY: ${{ runner.temp }}/ci-tls
         run: |
-          for target in orchestrator dashboard; do
-            docker buildx build . --target "$target" --platform linux/amd64 --progress plain --load --tag "canaveral-$target:ci"
-          done
-          node script/ci-smoke.mjs image canaveral-orchestrator:ci
+          mkdir -m 755 "$CANAVERAL_TLS_DIRECTORY"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=orchestrator \
+            -addext 'subjectAltName=DNS:orchestrator,IP:127.0.0.1' \
+            -keyout "$CANAVERAL_TLS_DIRECTORY/server.key" -out "$CANAVERAL_TLS_DIRECTORY/server.crt"
+          cp "$CANAVERAL_TLS_DIRECTORY/server.crt" "$CANAVERAL_TLS_DIRECTORY/ca.crt"
+          sudo chown 10001 "$CANAVERAL_TLS_DIRECTORY/server.key"
+          docker compose --profile setup --profile dashboard build
+          docker compose run --rm init
+          docker compose up --detach --no-build dashboard
+      - name: Verify the deployed controller and dashboard
+        env:
+          CANAVERAL_TLS_DIRECTORY: ${{ runner.temp }}/ci-tls
+          NODE_EXTRA_CA_CERTS: ${{ runner.temp }}/ci-tls/ca.crt
+        run: |
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 --cacert "$NODE_EXTRA_CA_CERTS" https://127.0.0.1:8765/healthz
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8766/healthz
+          node --test --test-name-pattern='^deployment ' script/smoke/build.test.mjs
+      - name: Remove disposable services and volumes
+        if: always()
+        env:
+          CANAVERAL_TLS_DIRECTORY: ${{ runner.temp }}/ci-tls
+        run: docker compose --profile '*' down --volumes --remove-orphans
   ci-required:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && 'ci-draft' || 'ci-required' }}
     if: ${{ always() }}

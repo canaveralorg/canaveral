@@ -436,7 +436,7 @@
   },
   "optionalJobs": {},
   "sharedInputs": [
-    "script/ci-smoke.mjs",
+    "script/smoke/build.test.mjs",
     "script/githooks.mjs",
     "crates/canaverald/src/acme/transport.rs",
     "crates/canaverald/src/local_cli.rs",
@@ -583,7 +583,6 @@
     "script/core/check-linux.sh",
     "script/core/ci-gate.mjs",
     "script/core/ci-gate.test.mjs",
-    "script/core/ci-history.test.mjs",
     "script/core/ci-integration.test.mjs",
     "script/core/ci-plan.mjs",
     "script/core/ci-plan.test.mjs",
@@ -755,11 +754,11 @@
       ],
       "reason": "Runs the hook against a disposable Git repository with its own index, using a dynamically chosen working directory. No Cargo builds run."
     },
-    "script/ci-smoke.mjs": {
+    "script/smoke/build.test.mjs": {
       "areas": [
         "images"
       ],
-      "reason": "The image probe invokes Docker and OpenSSL with a generated container name and disposable TLS files. It does not execute Cargo."
+      "reason": "The deployment test reads the disposable Compose fixture with docker compose exec. The remaining Node tests invoke the built CLI and npm in a temporary SDK consumer. No Cargo commands run."
     }
   }
 }
