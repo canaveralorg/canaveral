@@ -4119,6 +4119,9 @@ coverage:
     checks:
       - job: validate
         tests:
+          - ci-scoping::platform-specific harnesses select their consuming jobs and enter their input proofs
+          - ci-scoping::the core wrapper uses the pull request plan on ready and draft runs
+          - ci-scoping::draft and ready plans use the complete tested diff with draft-only reuse
           - ci-scoping::a ready pull request omits only ready-scoped jobs that its merge tree leaves unchanged
           - ci-scoping::the ready gate accepts only planned ready-scoped omissions for the tested merge commit
           - ci-scoping::ready-scoped jobs follow the plan on pull requests and always run on full events

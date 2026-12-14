@@ -78,7 +78,7 @@ jobs:
       verify_guest: ${{ inputs.verify_browser_vm == true }}
   typescript-parallel-1:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['typescript-parallel-1'] == true)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['typescript-parallel-1'] == true)
     name: TypeScript controller, SDK and guest services (shard 1)
     uses: ./.github/workflows/coordination-shard.yaml
     with:
@@ -86,7 +86,7 @@ jobs:
       shard: 1/2
   typescript-parallel-2:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['typescript-parallel-2'] == true)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['typescript-parallel-2'] == true)
     name: TypeScript controller, SDK and guest services (shard 2)
     uses: ./.github/workflows/coordination-shard.yaml
     with:
@@ -94,7 +94,7 @@ jobs:
       shard: 2/2
   typescript-timed-1:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['typescript-timed-1'] == true)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['typescript-timed-1'] == true)
     name: TypeScript timing-sensitive suites (shard 1)
     uses: ./.github/workflows/coordination-shard.yaml
     with:
@@ -102,7 +102,7 @@ jobs:
       shard: 1/2
   typescript-timed-2:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['typescript-timed-2'] == true)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['typescript-timed-2'] == true)
     name: TypeScript timing-sensitive suites (shard 2)
     uses: ./.github/workflows/coordination-shard.yaml
     with:
@@ -110,7 +110,7 @@ jobs:
       shard: 2/2
   rust:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['rust'] == true)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['rust'] == true)
     name: Rust execution (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -147,7 +147,7 @@ jobs:
       - run: cargo test --workspace --exclude canaveral-domain --exclude canaveral-store --exclude canaverald --exclude canaveral-cli --exclude canaveral-vm --exclude canaveral-mesh --exclude canaveral-supervisor --exclude canaveral-capability --exclude canaveral-agent-protocol --exclude canaveral-agent --exclude canaveral-install --locked
   core:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['core'] == true)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['core'] == true)
     uses: ./.github/workflows/core.yaml
     with:
       jobs: ${{ github.event_name == 'pull_request' && toJSON(fromJSON(needs.detect.outputs.plan).core) || '' }}
@@ -185,7 +185,7 @@ jobs:
           echo 'checked=true' >> "$GITHUB_OUTPUT"
   legacy-validation:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['legacy-validation'] == true)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['legacy-validation'] == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -228,7 +228,7 @@ jobs:
           done
   dashboard:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['dashboard'] == true)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['dashboard'] == true)
     runs-on: ubuntu-24.04
     container:
       # Keep the image version/digest aligned with dashboard/package-lock.json.
@@ -265,7 +265,7 @@ jobs:
           if-no-files-found: ignore
   model-conformance:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['model-conformance'] == true)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['model-conformance'] == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -305,7 +305,7 @@ jobs:
         run: node fixtures/model-execution/public-api.mjs coordination/dist/src/main.js target/debug/canaveral-model-execution "$MODEL_RUNTIME_FIXTURE" "$MODEL_BACKEND_FIXTURE"
   runner-conformance:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['runner-conformance'] == true)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['runner-conformance'] == true)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -331,7 +331,7 @@ jobs:
         run: node crates/runner-client/tests/tls-conformance.mjs
   apple-satellite-conformance:
     needs: detect
-    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || fromJSON(needs.detect.outputs.plan).validate['apple-satellite-conformance'] == true)
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['apple-satellite-conformance'] == true)
     # Fixture only: fake native helper, ad-hoc signed; no VM, secrets or privileges.
     runs-on: macos-26
     timeout-minutes: 20

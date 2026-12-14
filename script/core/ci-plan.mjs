@@ -10,7 +10,6 @@ import { archivedMetadata, changedCoverageJobs, changedLockPackages, changedMemb
 
 export const config = JSON.parse(readFileSync(new URL('./ci-areas.json', import.meta.url), 'utf8'));
 export const draftFeedback = "github.event_name == 'pull_request' && github.event.pull_request.draft == true";
-export const fullValidation = "github.event_name != 'pull_request' || github.event.pull_request.draft != true";
 // On a ready pull request, a label other than `ci:full` or a title or body
 // edit changes no validation input. That run must not cancel or repeat the
 // full run for the same head and base: it has its own concurrency group and
@@ -53,13 +52,13 @@ export const remoteCondition = "github.event_name == 'workflow_dispatch' && inpu
 // event passes the empty input, which selects every core job.
 export const coreJobsInput = "${{ github.event_name == 'pull_request' && toJSON(fromJSON(needs.detect.outputs.plan).core) || '' }}";
 export const coreResultsOutput = '${{ toJSON(jobs) }}';
-// A ready-scoped job follows the plan on every pull request event, draft or
-// ready; any other scoped job follows it on drafts only.
+// The core wrapper follows the nested selection on both kinds of pull request.
+// The gate accounts for its omission via the nested jobs.
 export const condition = id => id.startsWith('core/')
   ? `inputs.jobs == '' || fromJSON(inputs.jobs)['${id.slice(5)}'] == true`
   : id === 'remote-tls-acceptance' ? remoteCondition
     : ['validate', 'workflow-lint'].includes(id) ? activeEvent
-      : `(${activeEvent}) && (${readyScoped.includes(id) ? "github.event_name != 'pull_request'" : fullValidation} || fromJSON(needs.detect.outputs.plan).validate['${id}'] == true)`;
+      : `(${activeEvent}) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['${id}'] == true)`;
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const run = (cwd, cmd, args) => execFileSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 120_000 });
@@ -114,7 +113,7 @@ const harnessPaths = [...config.paths['lease-model'], ...config.paths.lab];
 // Release image stages copy these trees. Build-time scanners can read a
 // document without its path appearing in application source.
 const imageInputTrees = ['coordination/', 'dashboard/', 'canaveral/schemas/'];
-const markdown = path => (/^docs\/.*\.md$/i.test(path) || /(^|\/)README(?:\.[^/]+)?$/i.test(path))
+const markdown = path => (/^(?:docs\/.*|[^/]+)\.md$/i.test(path) || /(^|\/)README(?:\.[^/]+)?$/i.test(path))
   && ![...harnessPaths, ...imageInputTrees].some(entry => matches(path, entry));
 
 const workflowFile = path => /^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(path);
@@ -186,7 +185,13 @@ function readersOf(path, discovery) {
   return [...paths];
 }
 
-function readerJobs(path, paths, validate, core) {
+function changedInputs(path, discovery, documentReaders) {
+  const inputs = readersOf(path, discovery);
+  for (const reader of documentReaders.get(path) ?? []) inputs.push(...readersOf(reader, discovery));
+  return [...new Set(inputs)];
+}
+
+function readerJobs(paths, validate, core) {
   const jobs = new Set();
   for (const reader of paths.filter(workflowFile)) {
     const target = reader === '.github/workflows/validate.yaml' ? validate : reader === '.github/workflows/core.yaml' ? core : undefined;
@@ -195,7 +200,10 @@ function readerJobs(path, paths, validate, core) {
       continue;
     }
     const prefix = target === core ? 'core/' : '';
-    for (const [id, job] of Object.entries(target.jobs)) if (JSON.stringify(job).includes(path)) jobs.add(prefix + id);
+    for (const [id, job] of Object.entries(target.jobs)) {
+      const source = JSON.stringify(job);
+      if (paths.some(input => !workflowFile(input) && source.includes(input))) jobs.add(prefix + id);
+    }
   }
   return jobs;
 }
@@ -212,10 +220,9 @@ export function declaredInputJobs(validate, core, cargo, discovery, documentRead
       for (const area of Object.keys(config.cargo)) scope.areas[area] = true;
       return selected(planJobs(scope, validate, core));
     }
-    const paths = readersOf(path, discovery);
-    const docs = new Map([[path, [...paths.slice(1), ...(documentReaders.get(path) ?? [])]]]);
-    const scope = classify(paths.filter(input => !workflowFile(input)), cargo, docs);
-    scope.jobs = [...readerJobs(path, paths, validate, core)];
+    const paths = changedInputs(path, discovery, documentReaders);
+    const scope = classify(paths.filter(input => !workflowFile(input) && !markdown(input)), cargo);
+    scope.jobs = [...readerJobs(paths, validate, core)];
     return scope.full ? every : selected(planJobs(scope, validate, core));
   };
 }
@@ -240,28 +247,39 @@ export function classifyCheckout(cwd, base, head, graphRoot = cwd, {
       const needle = isReadme ? path.split('/').at(-1) : path;
       const search = isReadme && path.startsWith('crates/') ? [dirname(path)]
         : ['coordination/test', 'crates', 'fixtures', ':(glob)script/*.mjs', 'tests', 'tools'];
-      try {
-        const readers = run(cwd, 'git', ['grep', '-n', '-F', '-e', needle, head, '--', ...search])
-          .split('\n').flatMap(line => {
-            const match = /^[a-f0-9]{40}:([^:]+):[0-9]+:(.*)$/.exec(line);
-            return match && !/^\s*(?:\/\/|#\s|\*)/.test(match[2]) ? [match[1]] : [];
-          });
-        return [path, readers];
-      } catch (error) {
-        if (error.status === 1) return [path, []];
-        throw error;
-      }
+      const readers = [start, head].flatMap(revision => {
+        try {
+          return run(cwd, 'git', ['grep', '-n', '-F', '-e', needle, revision, '--', ...search])
+            .split('\n').flatMap(line => {
+              const match = /^[a-f0-9]{40}:([^:]+):[0-9]+:(.*)$/.exec(line);
+              if (!match || markdown(match[1]) || /^\s*(?:\/\/|#\s|\*)/.test(match[2])) return [];
+              // A URL or a Rust include of a different crate's README can
+              // contain the same basename without reading this document.
+              let source = match[2].replace(/https?:\/\/[^\s"']+/g, '');
+              if (match[1].endsWith('.rs')) {
+                source = source.replace(/include_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*\)/g,
+                  (literal, file) => posix.join(posix.dirname(match[1]), file) === path ? literal : '');
+              }
+              return source.includes(needle) ? [match[1]] : [];
+            });
+        } catch (error) {
+          if (error.status === 1) return [];
+          throw error;
+        }
+      });
+      return [path, [...new Set(readers)]];
     }));
-    const inputs = paths.flatMap(path => (markdown(path) ? inputDocs.get(path) : [path]).flatMap(input => readersOf(input, discovery)));
+    const expanded = paths.map(path => changedInputs(path, discovery, inputDocs));
+    const inputs = [...new Set(expanded.flat())].filter(path => !markdown(path));
     const cargoSource = inputs.some(path => path.startsWith('crates/'));
     let metadata = newGraph?.metadata;
     const graph = () => metadata ??= readMetadata(graphDirectory);
     const cargo = cargoSource ? rustAreas(graph(), graphDirectory) : new Map();
-    const scope = classify(inputs.filter(path => !refined(path)), cargo, inputDocs);
+    const scope = classify(inputs.filter(path => !refined(path)), cargo);
     if (scope.full) return scope;
     const jobs = new Set();
-    if (validate && core) for (const path of paths) {
-      for (const id of readerJobs(path, readersOf(path, discovery), validate, core)) jobs.add(id);
+    if (validate && core) for (const readers of expanded) {
+      for (const id of readerJobs(readers, validate, core)) jobs.add(id);
     }
     if (paths.includes('script/core/coverage.yaml')) {
       for (const job of changedCoverageJobs(readAt(start, 'script/core/coverage.yaml'), readAt(head, 'script/core/coverage.yaml'))) jobs.add(job);
@@ -376,6 +394,8 @@ export function planReady(cwd, event, validate, core, { sha, attempt = 1, discov
   }
   if (!tested) return full('merge checkout unverified');
   try {
+    const entries = run(cwd, 'git', ['ls-tree', '-r', '-z', tested.tree]).split('\0');
+    if (entries.some(entry => /^(?:120000|160000) /.test(entry))) return full('merge tree contains links without an input proof');
     discovery ??= mergeInputReaders(treeInputs(cwd, tested.base), treeInputs(cwd, tested.tree));
     const scope = classifyCheckout(cwd, tested.base, tested.tree, cwd, { incremental: true, validate, core, discovery, newGraph });
     return readyPlan(planJobs(scope, validate, core), scope.full ? scope.reason : 'merge tree against tested base', tested);
@@ -1221,27 +1241,34 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const event = process.env.GITHUB_EVENT_PATH ? JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')) : {};
   const validate = readWorkflow('validate.yaml'), core = readWorkflow('core.yaml');
   const pr = event.pull_request;
+  const isDraftRun = process.env.GITHUB_EVENT_NAME === 'pull_request' && pr?.draft === true && !base && !head;
+  const isReadyRun = process.env.GITHUB_EVENT_NAME === 'pull_request' && pr && pr.draft !== true && !base && !head;
   const repository = process.env.GITHUB_REPOSITORY, runId = Number(process.env.GITHUB_RUN_ID), attempt = Number(process.env.GITHUB_RUN_ATTEMPT ?? 1);
-  const { prior, uncertain: historyUncertain } = pr?.draft === true && !base && !head
+  const { ancestor, advancedBase } = comparisonAncestry(root, pr?.base?.sha);
+  const draftMode = chooseMode(process.env.GITHUB_EVENT_NAME, event, undefined, ancestor, attempt, advancedBase);
+  const { prior, uncertain: historyUncertain } = isDraftRun && draftMode.mode !== 'full'
     ? await readDraftHistory({ pr, repository, run: runId, token: process.env.CI_HISTORY_TOKEN, api: process.env.GITHUB_API_URL }, event)
     : { uncertain: false };
-  const { ancestor, advancedBase } = comparisonAncestry(root, pr?.base?.sha);
   const selection = base || head ? { mode: 'whole PR', why: 'explicit comparison' }
     : chooseMode(process.env.GITHUB_EVENT_NAME, event, prior, ancestor, attempt, advancedBase);
-  const isDraftRun = pr?.draft === true && !base && !head;
-  const isReadyRun = process.env.GITHUB_EVENT_NAME === 'pull_request' && pr && pr.draft !== true && !base && !head;
   let plan;
   if (isDraftRun) {
     let commit = 'HEAD';
     let matchesEvent = false;
     try {
-      const [sha, parentBase, parentHead] = run(root, 'git', ['rev-list', '--parents', '-n', '1', 'HEAD']).trim().split(' ');
+      const [sha, parentBase, parentHead, ...extra] = run(root, 'git', ['rev-list', '--parents', '-n', '1', 'HEAD']).trim().split(' ');
       commit = sha;
-      matchesEvent = sha === process.env.GITHUB_SHA && parentBase === pr.base.sha && parentHead === pr.head.sha;
+      matchesEvent = !extra.length && sha === process.env.GITHUB_SHA && parentBase === pr.base.sha && parentHead === pr.head.sha;
     } catch {
       console.error('Cannot verify the draft merge checkout, running every job.');
     }
     const compatible = selection.mode === 'incremental';
+    // History compatibility permits reuse. Selection still compares the
+    // complete merge tree with its tested base before applying those proofs.
+    if (compatible) {
+      selection.mode = 'whole PR';
+      selection.why = 'complete diff with a matching draft checkpoint';
+    }
     plan = matchesEvent ? planDraft(root, pr.base.sha, commit, validate, core, {
       prior: compatible ? prior : undefined,
       uncertain: historyUncertain || (!!prior && !compatible),
