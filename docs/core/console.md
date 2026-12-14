@@ -43,6 +43,7 @@ application has not been accepted in a real window on any platform.
 | `src/model/` | Routes, history, session, palette and every string |
 | `src/kit/` | The controls and the theme, on GPUI Kit |
 | `tests/` | Tests of the whole window, without a display |
+| `examples/snapshot/` | Draws a screen to a PNG file, for development |
 
 ## Theme
 
@@ -83,11 +84,37 @@ cargo deny check
 ```
 
 The tests run GPUI without a display. They click, press keys and read the
-accessibility tree, but they do not show what the window looks like or what a
-screen reader says.
+accessibility tree, but they do not say how the window looks or what a screen
+reader says.
+
+### See a screen without a display
+
+`examples/snapshot` draws the real shell to a PNG file and opens no window:
+
+```sh
+cargo run --example snapshot -- nodes.png --route nodes --appearance dark
+cargo run --example snapshot -- focus.png --size 900x600 --scale 2 --keys tab,down
+```
+
+The default is the connection screen in light, 1280 by 800 points, with one
+pixel for each point. `--scale 2` matches a Retina display. `--keys` presses keys
+first, which shows the keyboard focus. Look at both appearances when you change
+what a screen looks like, and do not commit the images.
+
+The image has the window's content, without the title bar that the system draws.
+It is an example because Cargo builds examples with the development dependencies
+and `cargo build --release` leaves them out, so neither the renderer nor GPUI's
+test support reaches the application.
+
+`tests/snapshot.rs` checks the size and the colours of two images on macOS. On
+Linux the renderer needs a Vulkan or OpenGL driver. That has not been tried, so
+the test does nothing there.
+
+### Licences and advisories
 
 The licence policy is `apps/console/deny.toml`. It repeats the root policy and
-names each exception. [The notices](../../apps/console/NOTICES.md) list what the
+names each exception and each ignored advisory. An ignored advisory says why and
+when to remove it. [The notices](../../apps/console/NOTICES.md) list what the
 application must ship beyond the generated licence list.
 
 [Validation](testing.md#validation-is-suspended) does not cover the Console yet.
