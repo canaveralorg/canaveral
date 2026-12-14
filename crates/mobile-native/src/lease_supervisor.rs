@@ -15,6 +15,9 @@
 //! while the hold is unfenced and unexpired, records the new owner durably and
 //! from then on enforces the lease. Every other owner change is a fence.
 //!
+//! What it enforces is published in `lease-enforced.json`. The host may use a device only
+//! up to that deadline, so a renewal that this process has not accepted opens nothing.
+//!
 //! The supervisor holds an exclusive `flock` on `lease-supervisor.lock` for its whole
 //! life, so the host can prove it is gone without trusting a PID. It exits with
 //! `REFUSED` only when it spawned nothing; every path after spawn stops the group first.
@@ -56,6 +59,9 @@ const AUTHORIZATION: &str = "lease-authorization.json";
 const SUPERVISOR: &str = "lease-supervisor.json";
 const FENCED: &str = "lease-fenced.json";
 const STOPPED: &str = "lease-stopped.json";
+/// The terms this process enforces right now. An authorization on disk is only a request
+/// until it shows up here: a renewal first seen after the old deadline never does.
+const ENFORCED: &str = "lease-enforced.json";
 const LOCK: &str = "lease-supervisor.lock";
 /// Simulator tree members recorded while their parents were alive.
 const TREE: &str = "lease-tree.json";
@@ -239,6 +245,12 @@ fn read_bounded(dir: &Path, name: &str) -> Result<Option<Value>> {
 }
 
 fn save(dir: &Path, name: &str, value: &Value) -> Result<()> {
+    write(dir, name, value, true)
+}
+
+/// `durable` is false only for a record that means nothing after a power loss, so that
+/// writing it never makes the deadline wait for a disk flush.
+fn write(dir: &Path, name: &str, value: &Value, durable: bool) -> Result<()> {
     let temporary = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&temporary);
     let mut file = OpenOptions::new()
@@ -256,10 +268,14 @@ fn save(dir: &Path, name: &str, value: &Value) -> Result<()> {
     if name == FENCED {
         tests::before_fence_sync(dir);
     }
-    file.sync_all()?;
+    if durable {
+        file.sync_all()?;
+    }
     drop(file);
     std::fs::rename(&temporary, dir.join(name))?;
-    File::open(dir)?.sync_all()?;
+    if durable {
+        File::open(dir)?.sync_all()?;
+    }
     Ok(())
 }
 
@@ -410,8 +426,12 @@ fn lock_file(dir: &Path, create: bool) -> io::Result<File> {
 }
 
 fn try_lock(file: &File) -> io::Result<bool> {
+    lock_now(file, libc::LOCK_EX)
+}
+
+fn lock_now(file: &File, kind: libc::c_int) -> io::Result<bool> {
     loop {
-        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        if unsafe { libc::flock(file.as_raw_fd(), kind | libc::LOCK_NB) } == 0 {
             return Ok(true);
         }
         let error = io::Error::last_os_error();
@@ -450,12 +470,16 @@ pub fn status(path: &str) -> Result<&'static str> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok("absent"),
         Err(error) => return Err(error.into()),
     };
-    if try_lock(&file)? {
-        let _probe = LifetimeLock(file);
-        Ok("free")
-    } else {
-        Ok("held")
-    }
+    Ok(match probe(file)? {
+        Some(_probe) => "free",
+        None => "held",
+    })
+}
+
+/// Shared, so that two probes never take each other for a live supervisor. Only a holder
+/// of the exclusive lock refuses a probe: the supervisor, or a recovery of a fenced lease.
+fn probe(file: File) -> io::Result<Option<LifetimeLock>> {
+    Ok(lock_now(&file, libc::LOCK_SH)?.then(|| LifetimeLock(file)))
 }
 
 struct Group {
@@ -1359,6 +1383,7 @@ pub fn prepare(path: &str, request: &Value, elapsed: fn() -> Result<f64>) -> Res
         TREE_PENDING,
         TREE_DIRTY,
         TREE_RECOVERY,
+        ENFORCED,
     ] {
         if std::fs::symlink_metadata(dir.join(name)).is_ok() {
             return Err("A supervised launch already used this assignment".into());
@@ -1532,11 +1557,13 @@ pub fn run(prepared: Prepared, elapsed: fn() -> Result<f64>, announce: impl FnOn
         identity,
         launch: &launch,
         current,
+        enforced: None,
         elapsed,
     };
     let mut handoff = None;
     let reason = match save(&dir, SUPERVISOR, &launch.record(&state.identity)) {
         Ok(()) => {
+            state.attest();
             announce(&json!({"supervisorPid": std::process::id(), "childPid": pid}));
             // The simulator boots only after the record exists, so a host that lost this
             // process always finds the device set it has to prove stopped. Sampling starts
@@ -1677,10 +1704,27 @@ struct Watch<'a> {
     identity: Identity,
     launch: &'a Launch<'a>,
     current: Authorization,
+    /// The terms that `lease-enforced.json` states.
+    enforced: Option<(Owner, Authorization)>,
     elapsed: fn() -> Result<f64>,
 }
 
 impl Watch<'_> {
+    /// Publishes the accepted terms. A failed write is tried again at the next tick; until
+    /// then the host keeps to the older terms.
+    fn attest(&mut self) {
+        let terms = (self.identity.owner.clone(), self.current.clone());
+        if self.enforced.as_ref() == Some(&terms) {
+            return;
+        }
+        let mut record = self.identity.record();
+        record["bootSessionID"] = json!(self.launch.session);
+        record["revision"] = json!(self.current.revision);
+        record["deadline"] = json!(self.current.deadline);
+        if write(self.dir, ENFORCED, &record, false).is_ok() {
+            self.enforced = Some(terms);
+        }
+    }
     /// One tick: the reason to stop now, if any.
     fn check(&mut self, group: &Group) -> Option<&'static str> {
         match group.exited() {
@@ -1733,6 +1777,7 @@ impl Watch<'_> {
         if now >= self.current.deadline {
             return Some("expired");
         }
+        self.attest();
         None
     }
 }
@@ -2218,6 +2263,62 @@ mod tests {
         // Even with the lock free, a used assignment is never launched again.
         request(&dir, 5000.0, false);
         assert!(prepare(&path, &launch, clock).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn concurrent_probes_never_take_each_other_for_a_supervisor() {
+        let dir = storage("probes");
+        let path = dir.to_str().unwrap().to_owned();
+        // A supervisor ran here and was killed, so only its lock file is left.
+        drop(lock_file(&dir, true).unwrap());
+        // Another host thread is in the middle of its probe.
+        let other = probe(lock_file(&dir, false).unwrap()).unwrap();
+        assert!(other.is_some());
+        assert_eq!(status(&path).unwrap(), "free");
+        drop(other);
+        // A live supervisor still refuses every probe.
+        let launch = request(&dir, 5000.0, false);
+        let prepared = prepare(&path, &launch, clock).unwrap();
+        assert_eq!(status(&path).unwrap(), "held");
+        drop(prepared);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_terms_in_force_are_published_before_the_launch_is_announced() {
+        let dir = storage("enforced");
+        let path = dir.to_str().unwrap().to_owned();
+        let launch = request(&dir, 5000.0, false);
+        let prepared = prepare(&path, &launch, clock).unwrap();
+        let announced = dir.clone();
+        let worker = std::thread::spawn(move || {
+            run(prepared, clock, |_| {
+                let first = record(&announced, ENFORCED);
+                assert_eq!(first["revision"], 1);
+                assert_eq!(first["deadline"], 5000.0);
+                assert_eq!(first["bootSessionID"], boot_session().unwrap());
+                assert_eq!(
+                    (&first["leaseId"], &first["bootId"]),
+                    (&json!(LEASE), &json!(BOOT))
+                );
+            })
+        });
+        wait_for("the launch terms", || dir.join(ENFORCED).exists());
+        publish(&dir, ("leaseId", LEASE), 2, 6000.0, false);
+        wait_for("the renewal", || {
+            record(&dir, ENFORCED)["deadline"] == 6000.0
+        });
+        // An older revision is not a renewal, and a repeated one only shortens.
+        publish(&dir, ("leaseId", LEASE), 2, 5500.0, false);
+        wait_for("the shortening", || {
+            record(&dir, ENFORCED)["deadline"] == 5500.0
+        });
+        publish(&dir, ("leaseId", LEASE), 1, 9000.0, false);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(record(&dir, ENFORCED)["deadline"], 5500.0);
+        publish(&dir, ("leaseId", LEASE), 2, 5500.0, true);
+        assert_eq!(worker.join().unwrap(), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

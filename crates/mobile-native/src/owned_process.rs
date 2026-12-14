@@ -1,11 +1,10 @@
 //! Dedicated child process group with a WNOWAIT-pinned leader and kernel socket ownership.
+use crate::socket_owner;
 use serde_json::{json, Value};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[path = "../../model-execution/src/socket_owner.rs"]
-mod socket_owner;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Default)]
 pub struct OwnedProcess {

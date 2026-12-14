@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/boot-bundle", "crates/mobile-native", "crates/apple-native", "crates/canaveral-domain", "crates/canaveral-store", "crates/canaverald", "apps/cli", "crates/canaveral-vm", "crates/canaveral-mesh", "crates/canaveral-supervisor", "crates/canaveral-capability", "crates/canaveral-agent-protocol", "crates/canaveral-agent", "crates/canaveral-container", "crates/canaveral-install", "crates/canaveral-storage", "crates/canaveral-image-cache", "crates/canaveral-network", "sdk/rust"]
+members = ["crates/boot-bundle", "crates/mobile-native", "crates/canaveral-mobile", "crates/apple-native", "crates/canaveral-domain", "crates/canaveral-store", "crates/canaverald", "apps/cli", "crates/canaveral-vm", "crates/canaveral-mesh", "crates/canaveral-supervisor", "crates/canaveral-capability", "crates/canaveral-agent-protocol", "crates/canaveral-agent", "crates/canaveral-container", "crates/canaveral-install", "crates/canaveral-storage", "crates/canaveral-image-cache", "crates/canaveral-network", "sdk/rust"]
 # The Console is its own workspace: GPUI needs a newer toolchain than the core,
 # and a daemon build never compiles it. See docs/core/console.md.
 exclude = ["apps/console"]
