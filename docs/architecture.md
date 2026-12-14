@@ -105,28 +105,176 @@ resource) are 0.9 terms and are not part of this design.
 
 ## System shape
 
-```text
- Separately deployed clients (all use the one API)
- ┌───────────┬─────────┬──────────┬─────────────┬───────────────────┬──────────┐
- │ Dashboard │   CLI   │   MCP    │   SDK       │ Terraform, GitOps │ CI hooks │
- └─────┬─────┴────┬────┴────┬─────┴──────┬──────┴─────────┬─────────┴────┬─────┘
-       └──────────┴─────────┴──── API ───┴────────────────┴──────────────┘
-                                   │
- ┌─────────────────────────────────┼────────────────────────────────────────────┐
- │ canaverald on every node        │                                            │
- │                                                                              │
- │  Control role (1, or 3+ nodes)         Host role (any node)                  │
- │  ┌──────────────────────────────┐      ┌──────────────────────────────────┐  │
- │  │ API · identity and tenancy   │      │ node agent: inventory, budgets   │  │
- │  │ replicated cluster state     │ ───▶ │ drivers: VMs, containers,        │  │
- │  │ scheduler · queue · quotas   │      │   devices, browsers              │  │
- │  │ reconcilers · failover       │ ◀─── │ engines: storage, databases,     │  │
- │  │ pipelines · ingress config   │      │   models, ingress                │  │
- │  └──────────────────────────────┘      │ guest channel to each target     │  │
- │                                        └──────────────────────────────────┘  │
- └──────────────────────────────────────────────────────────────────────────────┘
-        Encrypted mesh between all nodes: control traffic, storage, workload networks
+```mermaid
+flowchart TB
+  subgraph clients["Clients, shipped separately"]
+    direction TB
+    dashboard["Dashboard"]
+    cli["CLI"]
+    mcp["MCP server"]
+    sdk["SDK"]
+    terraform["Terraform provider"]
+    gitops["GitOps"]
+    ci["CI hooks"]
+  end
+
+  subgraph nodeA["Node A: control + host roles"]
+    subgraph daemon["canaverald, one binary"]
+      subgraph control["Control role"]
+        api["API<br/>the only way in"]
+        identity["Identity and tenancy"]
+        pipelines["Pipelines"]
+        quotas["Quotas"]
+        queue["Queue"]
+        scheduler["Scheduler"]
+        state["Cluster state<br/>desired + observed<br/>SQLite + Raft"]
+        failover["Failover<br/>detect, fence,<br/>restart elsewhere"]
+        reconcilers["Reconcilers<br/>one per resource kind"]
+        ingressConfig["Ingress config<br/>routes, hostnames,<br/>certificates"]
+        meshControl["Mesh control<br/>peers, keys,<br/>node certificates"]
+        api -->|checks every call| identity
+        api -->|triggers| pipelines
+        api -->|requests| queue
+        pipelines -->|steps| queue
+        queue --> scheduler
+        quotas -->|limits| scheduler
+        scheduler -->|placements, leases| state
+        api -->|desired state| state
+        state -->|missed node leases| failover
+        failover -->|re-place| scheduler
+        state -->|desired vs observed| reconcilers
+        state --> ingressConfig
+        state --> meshControl
+      end
+      subgraph hostA["Host role"]
+        agent["Node agent<br/>inventory, health,<br/>budgets, capacity ledger"]
+        drivers["Driver interface"]
+        engines["Engine supervision"]
+        vmDriver["VM driver"]
+        containerDriver["Container driver"]
+        deviceDriver["Mobile device driver"]
+        browserDriver["Browser driver"]
+        storage["Storage engines<br/>volumes, buckets, shares"]
+        database["Database engine"]
+        model["Model engine"]
+        ingress["Ingress engine"]
+        channel["Guest channel<br/>capability protocol<br/>to each target"]
+        agent --> drivers
+        agent --> engines
+        agent --> channel
+        drivers --> vmDriver
+        drivers --> containerDriver
+        drivers --> deviceDriver
+        drivers --> browserDriver
+        engines --> storage
+        engines --> database
+        engines --> model
+        engines --> ingress
+      end
+    end
+
+    qemu["QEMU + KVM<br/>VMs, desktops, Windows<br/>(Linux node)"]
+    firecracker["Firecracker<br/>sandboxes (Linux node)"]
+    apple["Apple Virtualization<br/>via Swift helper (Mac node)"]
+    containerd["containerd + runc<br/>in a Linux VM on a Mac"]
+    android["Android Emulator"]
+    ios["iOS Simulator<br/>Mac node, shared-host"]
+    chromium["Chromium<br/>browser session"]
+    volumes["Volumes: local disk,<br/>NVMe/TCP, DRBD 9<br/>(candidates)"]
+    garage["Buckets: Garage<br/>(candidate)"]
+    shares["Shares: kernel NFS,<br/>Samba (candidates)"]
+    postgres["PostgreSQL<br/>(candidate)"]
+    llama["llama.cpp server<br/>(candidate)"]
+    traefik["Traefik<br/>(candidate)"]
+    selfStop["Self-stop supervisor<br/>separate process: stops<br/>protected workloads when<br/>the node lease runs out"]
+
+    subgraph vm["VM target, one of N"]
+      guest["Guest agent<br/>one Rust agent for<br/>Linux, macOS, Windows"]
+      port["Service or<br/>environment port"]
+    end
+
+    wgA["WireGuard mesh<br/>kernel on Linux,<br/>in the daemon on a Mac"]
+
+    vmDriver --> qemu
+    vmDriver --> firecracker
+    vmDriver --> apple
+    qemu ~~~ firecracker ~~~ apple
+    containerDriver --> containerd
+    deviceDriver --> android
+    deviceDriver --> ios
+    android ~~~ ios
+    browserDriver --> chromium
+    storage --> volumes
+    storage --> garage
+    storage --> shares
+    volumes ~~~ garage ~~~ shares
+    database --> postgres
+    model --> llama
+    ingress -->|route configuration| traefik
+    agent -...->|lease renewals| selfStop
+    qemu --> guest
+    firecracker --> guest
+    apple --> guest
+    selfStop -->|forced power-off| guest
+    channel <-->|files, terminal,<br/>display, input, ...| guest
+    traefik -->|traffic over the<br/>project network| port
+    port <-->|project network| wgA
+  end
+
+  internet["Internet users"]
+  edge["Public address of an ingress node,<br/>or a tunnel provider edge<br/>(Cloudflare Tunnel, candidate)"]
+
+  subgraph nodeB["Node B: host role only"]
+    wgB["WireGuard mesh"]
+    hostB["Host role<br/>same detail as Node A"]
+    envB["VMs, containers,<br/>environments"]
+    wgB <-->|work / status| hostB
+    hostB --> envB
+    envB <-->|project network| wgB
+  end
+
+  subgraph nodeC["Node C: control role only"]
+    wgC["WireGuard mesh"]
+    controlC["Control role<br/>same detail as Node A,<br/>tiebreaker and relay"]
+    wgC <--> controlC
+  end
+
+  clients -->|HTTPS + JSON,<br/>WebSocket streams| api
+  internet --> edge --> traefik
+  api <-->|capability traffic, relayed<br/>by the target's node| channel
+  ingressConfig -->|routes and certificates| ingress
+  reconcilers <-->|work / status| agent
+  reconcilers <-->|work / status<br/>for other nodes| wgA
+  meshControl -->|peers, revocations| wgA
+  wgA <-->|encrypted mesh: control,<br/>storage, workload traffic| wgB
+  wgA <-->|encrypted mesh:<br/>Raft replication, relay| wgC
+
+  classDef controlNode fill:#b2f2bb,stroke:#2b8a3e,color:#102a15
+  classDef hostNode fill:#ffe99a,stroke:#c98b00,color:#332400
+  classDef canaveralOther fill:#d0bfff,stroke:#6741d9,color:#1f1147
+  classDef externalNode fill:#a5d8ff,stroke:#1971c2,color:#09243a
+  classDef thirdParty fill:#e9ecef,stroke:#868e96,color:#222222
+  class api,identity,state,pipelines,queue,quotas,scheduler,reconcilers,failover,ingressConfig,meshControl,controlC controlNode
+  class agent,drivers,vmDriver,containerDriver,deviceDriver,browserDriver,channel,engines,storage,database,model,ingress,hostB hostNode
+  class selfStop,wgA,wgB,wgC,guest canaveralOther
+  class dashboard,cli,mcp,sdk,terraform,gitops,ci,internet,edge,port,envB externalNode
+  class qemu,firecracker,apple,containerd,android,ios,chromium,volumes,garage,shares,postgres,llama,traefik thirdParty
+  style control stroke:#2b8a3e,stroke-width:2px
+  style hostA stroke:#c98b00,stroke-width:2px
+  style daemon stroke-dasharray:6 4
 ```
+
+Green is the control role, yellow the host role and purple the Canaveral
+code that runs outside the two roles. Blue is everything that is not
+Canaveral: clients, users and workloads. Grey is a third-party engine or
+runtime that Canaveral installs and supervises. Node A is drawn in full;
+every node with the same role has the same parts.
+
+The control role reaches every host through that node's agent, directly on
+its own node and over the mesh elsewhere. A client never connects to a
+target: capability traffic goes through the API and the target's node. The
+engines marked as candidates are the [adopted defaults](#adopted-defaults)
+(A3). Each platform uses only the runtimes that exist for it.
 
 A single machine runs both roles and is a full installation. A larger
 installation may add host-only nodes and control-only nodes. A control-only
