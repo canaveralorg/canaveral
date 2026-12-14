@@ -6,10 +6,10 @@
 //! channel is served at a time and the target stays alive between them, so a
 //! node that reconnects resumes transfers and terminals.
 //!
-//! Processes in the guest can reach the listener too. They are refused by
-//! the peer address the kernel reports, and connections keep being accepted
-//! while a channel is served, so refused ones cannot fill the backlog the
-//! host needs.
+//! Processes in the guest can reach the listener too. Every peer enters the
+//! same kernel backlog first. The agent then refuses guests by the peer
+//! address the kernel reports, and it keeps accepting while a channel is
+//! served, so that guests holding connections open do not occupy the backlog.
 
 use crate::{serve_with_tick, stdio::NonBlocking, ServedTarget, Shared};
 use canaveral_agent_protocol::{Fault, Result, IO_TIMEOUT};
@@ -46,9 +46,7 @@ impl Listener {
         loop {
             let accepted = self
                 .socket
-                .async_io(Interest::READABLE, |socket| {
-                    Ok(rustix::net::accept(socket)?)
-                })
+                .async_io(Interest::READABLE, |socket| Ok(accept(socket)?))
                 .await;
             let stream = match accepted {
                 Ok(stream) => stream,
@@ -63,12 +61,29 @@ impl Listener {
                 }
                 Err(error) => return Err(error),
             };
-            rustix::io::fcntl_setfd(&stream, rustix::io::FdFlags::CLOEXEC)?;
             if (self.admit)(stream.as_fd()) {
                 return Ok(stream);
             }
         }
     }
+}
+
+/// Accept one connection that no command can inherit. A command may start on
+/// another thread at any moment, so the kernel must set close-on-exec as it
+/// creates the descriptor.
+#[cfg(target_os = "linux")]
+fn accept(socket: impl AsFd) -> rustix::io::Result<OwnedFd> {
+    use rustix::net::SocketFlags;
+    rustix::net::accept_with(socket, SocketFlags::CLOEXEC | SocketFlags::NONBLOCK)
+}
+
+/// Tests only: the listener ships on Linux alone, and this system has no
+/// call that sets the flag atomically.
+#[cfg(not(target_os = "linux"))]
+fn accept(socket: impl AsFd) -> rustix::io::Result<OwnedFd> {
+    let stream = rustix::net::accept(socket)?;
+    rustix::io::fcntl_setfd(&stream, rustix::io::FdFlags::CLOEXEC)?;
+    Ok(stream)
 }
 
 /// Serve the node's connections one after another until the listener or the
@@ -193,13 +208,17 @@ mod tests {
     use canaveral_agent_protocol::{self as wire, Binding, Message};
     use canaveral_capability::{Limits, VERSION};
     use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketType};
+    use std::future::Future;
     use std::os::unix::net::UnixStream as StdStream;
     use std::path::Path;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncReadExt;
     use tokio::net::UnixStream;
     use uuid::Uuid;
 
     const GENERATION: u64 = 7;
+    const TARGET: Uuid = Uuid::from_u128(1);
+    /// Smaller than the numbers of refused connections made below.
+    const BACKLOG: i32 = 2;
 
     /// Unix sockets stand in for vsock: the socket named `host` plays the
     /// host, every other peer a process in the guest.
@@ -211,29 +230,41 @@ mod tests {
         })
     }
 
-    fn connect(directory: &Path, host: bool) -> UnixStream {
-        let socket = net::socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
-        if host {
-            let name = directory.join("host");
-            let _ = std::fs::remove_file(&name);
-            net::bind(&socket, &SocketAddrUnix::new(&name).unwrap()).unwrap();
+    /// Connect without blocking, and retry for a while when the backlog is
+    /// full, which Linux and macOS report differently.
+    fn dial(directory: &Path, host: bool) -> StdStream {
+        for _ in 0..500 {
+            let socket = net::socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+            rustix::io::ioctl_fionbio(&socket, true).unwrap();
+            if host {
+                let name = directory.join("host");
+                let _ = std::fs::remove_file(&name);
+                net::bind(&socket, &SocketAddrUnix::new(&name).unwrap()).unwrap();
+            }
+            let agent = SocketAddrUnix::new(directory.join("agent")).unwrap();
+            match net::connect(&socket, &agent) {
+                Ok(()) => return StdStream::from(socket),
+                Err(Errno::AGAIN | Errno::CONNREFUSED) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("{error}"),
+            }
         }
-        net::connect(
-            &socket,
-            &SocketAddrUnix::new(directory.join("agent")).unwrap(),
-        )
-        .unwrap();
-        let socket = StdStream::from(socket);
-        socket.set_nonblocking(true).unwrap();
-        UnixStream::from_std(socket).unwrap()
+        panic!("the backlog stayed full");
     }
 
-    async fn open(stream: &mut UnixStream, target: Uuid) -> wire::Result<()> {
-        let generation = tokio::time::timeout(Duration::from_secs(5), stream.read_u64())
+    async fn connect(directory: &Path, host: bool) -> UnixStream {
+        let directory = directory.to_owned();
+        let stream = tokio::task::spawn_blocking(move || dial(&directory, host));
+        UnixStream::from_std(stream.await.unwrap()).unwrap()
+    }
+
+    async fn open(stream: &mut UnixStream, target: Uuid, generation: u64) -> wire::Result<()> {
+        let announced = tokio::time::timeout(Duration::from_secs(5), stream.read_u64())
             .await
             .expect("the agent announces its generation")
             .unwrap();
-        assert_eq!(generation, GENERATION);
+        assert_eq!(announced, GENERATION);
         let binding = Binding {
             target,
             generation,
@@ -251,8 +282,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn only_the_host_opens_channels_and_it_can_reconnect() {
+    /// Run `client` against an agent that listens in a directory, within a
+    /// deadline.
+    async fn with_agent<F: Future<Output = ()>>(client: impl FnOnce(std::path::PathBuf) -> F) {
         // A short path: a Unix socket name holds about 100 bytes.
         let directory = tempfile::Builder::new()
             .prefix("cnv")
@@ -264,38 +296,46 @@ mod tests {
             &SocketAddrUnix::new(directory.path().join("agent")).unwrap(),
         )
         .unwrap();
-        // Smaller than the refused connections made below.
-        net::listen(&socket, 2).unwrap();
+        net::listen(&socket, BACKLOG).unwrap();
         let listener = Listener::new(socket, named_host).unwrap();
-        let target = Uuid::from_u128(1);
         let agent = Shared::new(
             Agent::with_unverified_workspace(
                 directory.path(),
                 rustix::process::getuid().as_raw(),
                 rustix::process::getgid().as_raw(),
-                target,
+                TARGET,
                 GENERATION,
                 Limits::default(),
             )
             .unwrap(),
         );
-        let client = async {
+        tokio::select! {
+            result = serve_listener(&agent, &listener, GENERATION, crate::TICK) => {
+                panic!("the listener stopped: {result:?}")
+            }
+            done = tokio::time::timeout(
+                Duration::from_secs(30),
+                client(directory.path().to_owned()),
+            ) => done.expect("the client finishes in time"),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_host_opens_channels_and_it_can_reconnect() {
+        with_agent(|directory| async move {
             let refuse = || async {
-                let mut guest = connect(directory.path(), false);
-                let mut byte = [0];
-                let read = tokio::time::timeout(Duration::from_secs(5), guest.read(&mut byte));
-                assert!(matches!(read.await.unwrap(), Ok(0) | Err(_)));
+                let mut guest = connect(&directory, false).await;
+                assert!(matches!(guest.read(&mut [0]).await, Ok(0) | Err(_)));
             };
             refuse().await;
-            let mut first = connect(directory.path(), true);
-            open(&mut first, target).await.unwrap();
-            // Refused connections do not disturb the open channel or keep
-            // the host from queueing its next one.
+            let mut first = connect(&directory, true).await;
+            open(&mut first, TARGET, GENERATION).await.unwrap();
+            // Refused connections do not disturb the open channel.
             for _ in 0..8 {
                 refuse().await;
             }
-            let mut stale = connect(directory.path(), true);
-            let mut second = connect(directory.path(), true);
+            let mut stale = connect(&directory, true).await;
+            let mut second = connect(&directory, true).await;
             assert_eq!(stale.read(&mut [0]).await.unwrap(), 0, "replaced");
             wire::send(&mut first, &Message::Ping { nonce: 1 }, IO_TIMEOUT)
                 .await
@@ -303,19 +343,103 @@ mod tests {
             let pong = wire::receive(&mut first, IO_TIMEOUT).await.unwrap();
             assert_eq!(pong, Message::Pong { nonce: 1 });
             drop(first);
-            open(&mut second, target).await.unwrap();
-            second.shutdown().await.unwrap();
-            // A Hello for another target ends only its own channel.
-            let mut wrong = connect(directory.path(), true);
-            assert!(open(&mut wrong, Uuid::from_u128(2)).await.is_err());
-            let mut third = connect(directory.path(), true);
-            open(&mut third, target).await.unwrap();
-        };
-        tokio::select! {
-            result = serve_listener(&agent, &listener, GENERATION, crate::TICK) => {
-                panic!("the listener stopped: {result:?}")
+            open(&mut second, TARGET, GENERATION).await.unwrap();
+        })
+        .await;
+    }
+
+    /// Many more guest connections than the backlog holds, all kept open by
+    /// the guest while a channel is served.
+    #[tokio::test]
+    async fn guest_connections_held_open_leave_room_for_the_host() {
+        with_agent(|directory| async move {
+            let mut first = connect(&directory, true).await;
+            open(&mut first, TARGET, GENERATION).await.unwrap();
+            let mut guests = Vec::new();
+            for _ in 0..16 * BACKLOG {
+                guests.push(connect(&directory, false).await);
             }
-            () = client => {}
+            let mut second = connect(&directory, true).await;
+            drop(first);
+            open(&mut second, TARGET, GENERATION).await.unwrap();
+            for mut guest in guests {
+                assert!(matches!(guest.read(&mut [0]).await, Ok(0) | Err(_)));
+            }
+        })
+        .await;
+    }
+
+    /// A Hello for another generation or target ends only its own channel.
+    #[tokio::test]
+    async fn a_stale_generation_opens_no_channel() {
+        with_agent(|directory| async move {
+            for (target, generation) in [
+                (TARGET, GENERATION - 1),
+                (TARGET, GENERATION + 1),
+                (Uuid::from_u128(2), GENERATION),
+            ] {
+                let mut stale = connect(&directory, true).await;
+                assert!(open(&mut stale, target, generation).await.is_err());
+            }
+            let mut current = connect(&directory, true).await;
+            open(&mut current, TARGET, GENERATION).await.unwrap();
+        })
+        .await;
+    }
+
+    /// Commands start on other threads while connections are accepted. One
+    /// that inherited a connection would hold it open for as long as it
+    /// runs. Linux only: the fallback for other systems has that gap.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_started_during_an_accept_inherits_no_connection() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        /// Releases the commands also when the test fails.
+        struct Finish<'a>(&'a AtomicBool);
+        impl Drop for Finish<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
         }
+
+        const STARTERS: usize = 4;
+        let directory = tempfile::tempdir_in("/tmp").unwrap();
+        let name = directory.path().join("agent");
+        let listener = std::os::unix::net::UnixListener::bind(&name).unwrap();
+        let (done, starting) = (AtomicBool::new(false), AtomicUsize::new(STARTERS));
+        let mut inherited = 0;
+        std::thread::scope(|scope| {
+            for _ in 0..STARTERS {
+                scope.spawn(|| {
+                    let start = || {
+                        Command::new("/bin/sleep")
+                            .arg("60")
+                            .stdin(Stdio::null())
+                            .spawn()
+                    };
+                    let children: Vec<_> = (0..64).map_while(|_| start().ok()).collect();
+                    starting.fetch_sub(1, Ordering::SeqCst);
+                    while !done.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    for mut child in children {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                });
+            }
+            let _finish = Finish(&done);
+            while inherited == 0 && starting.load(Ordering::SeqCst) != 0 {
+                let mut peer = StdStream::connect(&name).unwrap();
+                peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                drop(accept(&listener).unwrap());
+                // End of file, unless a command still holds the connection.
+                inherited += usize::from(!matches!(peer.read(&mut [0]), Ok(0)));
+            }
+        });
+        assert_eq!(inherited, 0, "a command holds an accepted connection");
     }
 }

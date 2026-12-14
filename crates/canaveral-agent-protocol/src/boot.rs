@@ -56,6 +56,33 @@ pub fn boot_attempt(command_line: &str) -> Result<Uuid> {
     Ok(id)
 }
 
+/// Require the root arguments the bootstrap mounts by, unambiguously: the
+/// first virtio disk as a read-only EROFS root. Quotes and `--` would let the
+/// kernel read the line differently from this check. The assembler, the
+/// launcher and the bootstrap all apply this one rule, to a manifest's
+/// arguments or to the full kernel command line.
+pub fn check_root_arguments(command_line: &str) -> Result<()> {
+    let tokens: Vec<_> = command_line.split_whitespace().collect();
+    if !printable(command_line)
+        || command_line.contains(['"', '\''])
+        || tokens.contains(&"--")
+        || tokens.contains(&"rw")
+        || tokens.iter().filter(|token| **token == "ro").count() != 1
+    {
+        return Err("unsafe boot arguments".into());
+    }
+    for (prefix, required) in [
+        ("root=", "root=/dev/vda"),
+        ("rootfstype=", "rootfstype=erofs"),
+    ] {
+        let mut values = tokens.iter().filter(|token| token.starts_with(prefix));
+        if values.next() != Some(&required) || values.next().is_some() {
+            return Err(format!("exactly one {required} argument required").into());
+        }
+    }
+    Ok(())
+}
+
 fn canonical_uuid<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Uuid, D::Error> {
@@ -171,17 +198,12 @@ impl Manifest {
             || self.arch != "arm64"
             || self.agent_vsock_port != AGENT_VSOCK_PORT
             || self.protocol != crate::VERSION
-            || self.command_line.is_empty()
             || self.command_line.len() > MAX_COMMAND_LINE
-            || !printable(&self.command_line)
-            || self.command_line.contains(['"', '\''])
-            || self
-                .command_line
-                .split_whitespace()
-                .any(|token| token == "--" || token.starts_with(LAUNCH_ARGUMENT))
+            || self.command_line.contains(LAUNCH_ARGUMENT)
         {
             return Err("invalid boot bundle contract".into());
         }
+        check_root_arguments(&self.command_line)?;
         self.kernel.validate()?;
         self.initrd.validate()?;
         self.rootfs.validate()?;
@@ -265,6 +287,14 @@ pub struct Launch {
 }
 
 /// The blank disk the agent formats as the workspace.
+///
+/// The launcher must create the backing storage exclusively for this one
+/// launch, so that it has never held data, and must check before the guest
+/// starts that the storage it attaches is the one it created. The guest finds
+/// the disk by the serial and size below, which the launcher chose, and scans
+/// only where filesystems and partition tables put their signatures. It
+/// cannot tell a blank disk from one whose data lies elsewhere, and it
+/// formats either.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Workspace {
@@ -364,20 +394,33 @@ mod tests {
     #[test]
     fn command_line_tokens_and_arm64_bound() {
         let mut manifest = manifest();
+        let root = "root=/dev/vda rootfstype=erofs ro";
         for bad in [
-            "",
-            "ro -- rw",
-            "ro \"rw\"",
-            "ro 'rw'",
-            "ro canaveral.launch=x",
-            "unicode-é",
-            "line\n",
-            "tab\t",
+            "".to_owned(),
+            "ro".to_owned(),
+            "root=/dev/vda rootfstype=erofs".to_owned(),
+            "root=/dev/vda ro".to_owned(),
+            "rootfstype=erofs ro".to_owned(),
+            root.replace("vda", "vdb"),
+            root.replace("erofs", "ext4"),
+            format!("{root} ro"),
+            format!("{root} rw"),
+            format!("{root} root=/dev/vdb"),
+            format!("root=/dev/vdb {root}"),
+            format!("{root} rootfstype=ext4"),
+            format!("{root} -- x"),
+            format!("{root} \"x\""),
+            format!("{root} 'x'"),
+            format!("{root} canaveral.launch=x"),
+            format!("{root} unicode-é"),
+            format!("{root}\n"),
+            format!("{root}\tx"),
         ] {
-            manifest.command_line = bad.into();
+            manifest.command_line = bad.clone();
             assert!(manifest.digest().is_err(), "{bad:?}");
         }
-        manifest.command_line = "a".repeat(1993);
+        let padding = "a".repeat(1993 - root.len() - 1);
+        manifest.command_line = format!("{root} {padding}");
         assert!(manifest.validate().is_ok());
         let full = format!("{} canaveral.launch={}", manifest.command_line, Uuid::max());
         assert_eq!(full.len() + 1, 2048);

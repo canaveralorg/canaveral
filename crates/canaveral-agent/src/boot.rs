@@ -21,9 +21,12 @@ mod linux;
 pub use linux::run;
 
 use canaveral_agent_protocol::boot::{valid_serial, Result, LAUNCH_DIRECTORY, MIN_WORKSPACE_BYTES};
+use rustix::process::{Pid, WaitOptions, WaitStatus};
 use std::io::{Read, Seek, SeekFrom};
+use std::process::{Command, Stdio};
 
 const MIB: u64 = 1024 * 1024;
+const MKFS: &str = "/usr/sbin/mkfs.ext4";
 
 /// The `major:minor` device of the launch medium. The medium must be a
 /// read-only EROFS filesystem of its own, so a directory baked into the
@@ -95,9 +98,10 @@ fn discover(candidates: &[Candidate], serial: &str, bytes: u64) -> Result<usize>
 }
 
 /// Refuse a disk with bytes where partition tables and filesystems put their
-/// signatures: the first and last MiB, and the btrfs mirrors. The node
-/// creates the disk blank; this scan is defence in depth and reads at most
-/// 2 MiB and 8 KiB whatever the size.
+/// signatures: the first and last MiB, and the btrfs mirrors. This reads at
+/// most 2 MiB and 8 KiB whatever the size, so it does not prove the disk
+/// empty. The host does that by creating the disk itself; see
+/// [`canaveral_agent_protocol::boot::Workspace`].
 fn require_blank(disk: &mut (impl Read + Seek), bytes: u64) -> Result<()> {
     if bytes < 2 * MIB {
         return Err("workspace too small for signature scan".into());
@@ -123,9 +127,46 @@ fn require_blank(disk: &mut (impl Read + Seek), bytes: u64) -> Result<()> {
     Ok(())
 }
 
+/// The one command that writes to the workspace disk. It discards nothing:
+/// if the host attached a wrong disk that passed the scan, what mkfs does
+/// not overwrite stays recoverable.
+fn mkfs(source: &str) -> Command {
+    let mut command = Command::new(MKFS);
+    command
+        .args(["-E", "nodiscard", source])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+/// Wait, through `wait`, until the agent has ended or stopped, and reap
+/// every other child meanwhile. Commands run as the agent's user and can stop
+/// it with a signal. A stopped agent enforces no limit and cleans up nothing
+/// while its sockets stay open, so PID 1 treats it like one that ended.
+fn watch(
+    agent: Pid,
+    mut wait: impl FnMut(WaitOptions) -> rustix::io::Result<Option<(Pid, WaitStatus)>>,
+) -> String {
+    loop {
+        match wait(WaitOptions::UNTRACED) {
+            Ok(Some((pid, status))) if pid == agent => {
+                return match status.stopping_signal() {
+                    Some(signal) => format!("the agent was stopped by signal {signal}"),
+                    None => format!("the agent ended: {status:?}"),
+                };
+            }
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return format!("cannot wait for the agent: {error}"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::process::{kill_process, waitpid, Signal};
     use std::io::Cursor;
 
     #[test]
@@ -182,6 +223,38 @@ mod tests {
             assert!(find(&[unsafe_disk]).is_err());
         }
         assert!(discover(&[candidate()], "short", MIN_WORKSPACE_BYTES).is_err());
+    }
+
+    #[test]
+    fn formatting_discards_nothing() {
+        let command = mkfs("/proc/1/fd/5");
+        assert_eq!(command.get_program(), MKFS);
+        let arguments: Vec<_> = command.get_args().collect();
+        assert_eq!(arguments, ["-E", "nodiscard", "/proc/1/fd/5"]);
+    }
+
+    #[test]
+    fn a_stopped_or_ended_agent_ends_the_watch() {
+        for (signal, expected) in [(Signal::STOP, "stopped"), (Signal::KILL, "ended")] {
+            let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+            let agent = Pid::from_child(&child);
+            let (report, seen) = std::sync::mpsc::channel();
+            // Wait for this child only: other tests have children too.
+            let watcher = std::thread::spawn(move || {
+                report.send(watch(agent, |options| waitpid(Some(agent), options)))
+            });
+            kill_process(agent, signal).unwrap();
+            let seen = seen.recv_timeout(std::time::Duration::from_secs(10));
+            // Also ends a watch that missed the stop. A child it saw end is
+            // already reaped, and its number may belong to another process.
+            if !matches!(&seen, Ok(seen) if seen.contains("ended")) {
+                let _ = child.kill();
+            }
+            watcher.join().unwrap().ok();
+            let _ = child.wait();
+            let seen = seen.expect("the watch notices");
+            assert!(seen.contains(expected), "{seen}");
+        }
     }
 
     #[test]

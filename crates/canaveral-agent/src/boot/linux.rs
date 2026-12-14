@@ -1,6 +1,6 @@
 //! The system calls of a guest boot. Only PID 1 runs them.
 
-use super::{discover, launch_mount, require_blank, Candidate};
+use super::{discover, launch_mount, mkfs, require_blank, watch, Candidate, MKFS};
 use canaveral_agent_protocol::boot::{
     boot_attempt, launch_serial, Launch, Result, AGENT_PATH, AGENT_VSOCK_PORT, LAUNCH_DIRECTORY,
     LAUNCH_FILE, MAX_LAUNCH_BYTES,
@@ -8,7 +8,7 @@ use canaveral_agent_protocol::boot::{
 use rustix::fs::{fstatfs, fstatvfs, major, minor, openat, statvfs, Mode, OFlags};
 use rustix::fs::{StatVfs, StatVfsMountFlags};
 use rustix::mount::MountFlags;
-use rustix::process::WaitOptions;
+use rustix::process::{Pid, WaitOptions};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -22,7 +22,6 @@ use std::time::{Duration, Instant};
 const WORKSPACE: &str = "/workspace";
 /// The user and group of the agent and of everything it starts.
 const WORKLOAD: u32 = 1000;
-const MKFS: &str = "/usr/sbin/mkfs.ext4";
 const EXT4_MAGIC: u64 = 0xef53;
 const POLL: Duration = Duration::from_millis(5);
 
@@ -134,19 +133,23 @@ fn read_launch() -> Result<Launch> {
 fn prepare_workspace(launch: &Launch) -> Result<()> {
     // Compare the tool before anything destructive.
     require_mkfs(&launch.manifest.tool_versions["mkfsExt4"])?;
-    let (mut disk, device) = open_workspace_disk(launch)?;
-    require_blank(&mut disk, launch.workspace.bytes)?;
-    // mkfs and mount act on the descriptor checked above, not on a second
-    // lookup in /dev. It stays open through both.
+    let (disk, device) = open_workspace_disk(launch)?;
+    // The claim, mkfs and mount act on the descriptor checked above, not on
+    // a second lookup in /dev. It stays open through all three.
     let source = format!("/proc/{}/fd/{}", std::process::id(), disk.as_raw_fd());
-    let mut mkfs = Command::new(MKFS)
-        .arg(&source)
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    finish(&mut mkfs, Duration::from_secs(120))?;
+    {
+        // The kernel refuses this open while a mount, a device mapper target
+        // or another exclusive open uses the disk, and refuses those until
+        // the scan is done. mkfs and then the mount each need the same claim
+        // for themselves and fail while it is held here, so it ends first.
+        let mut claim = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_EXCL)
+            .open(&source)
+            .map_err(|error| format!("cannot claim the workspace device: {error}"))?;
+        require_blank(&mut claim, launch.workspace.bytes)?;
+    }
+    finish(&mut mkfs(&source).spawn()?, Duration::from_secs(120))?;
     let flags = MountFlags::NOSUID | MountFlags::NODEV;
     mount(&source, WORKSPACE, "ext4", flags, "")?;
     let root = OpenOptions::new()
@@ -210,9 +213,9 @@ fn open_workspace_disk(launch: &Launch) -> Result<(File, u64)> {
         launch.workspace.bytes,
     )?;
     let (name, number) = &devices[index];
+    // Only mkfs opens the disk for writing.
     let mut disk = OpenOptions::new()
         .read(true)
-        .write(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(Path::new("/dev").join(name))?;
     let found = disk.metadata()?;
@@ -343,23 +346,11 @@ fn start_agent(launch: &Launch) -> Result<Child> {
     Ok(agent.spawn()?)
 }
 
-/// Reap every process the guest orphans until the agent ends, then kill
-/// what it left and hold the guest. The node sees the channel close and
-/// stops the machine; nothing restarts in it.
+/// Reap every process the guest orphans until the agent ends or is stopped,
+/// then kill everything and hold the guest. The node sees the channel close
+/// and stops the machine; nothing restarts in it.
 fn supervise(agent: &Child) -> ! {
-    loop {
-        match rustix::process::wait(WaitOptions::empty()) {
-            Ok(Some((pid, status))) if pid.as_raw_nonzero().get() as u32 == agent.id() => {
-                eprintln!("agent ended: {status:?}");
-                break;
-            }
-            Ok(_) | Err(rustix::io::Errno::INTR) => {}
-            Err(error) => {
-                eprintln!("cannot wait for the agent: {error}");
-                break;
-            }
-        }
-    }
+    eprintln!("{}", watch(Pid::from_child(agent), rustix::process::wait));
     loop {
         // SAFETY: PID 1 of the guest signals every other process in it.
         unsafe { libc::kill(-1, libc::SIGKILL) };

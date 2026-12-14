@@ -28,8 +28,10 @@ required and unknown fields and duplicate tool names are refused.
 
 The launcher appends exactly 54 bytes to `commandLine`: a space,
 `canaveral.launch=` and a UUID. With the trailing NUL the maximum is ARM64's
-2048 bytes. The arguments must contain `root=/dev/vda rootfstype=erofs ro`
-and no `rw`.
+2048 bytes. The arguments must contain `root=/dev/vda rootfstype=erofs ro`,
+each exactly once, with no other `root=` or `rootfstype=` and no `rw`. The
+manifest is invalid otherwise, and the bootstrap applies the same rule to the
+kernel command line.
 
 The kernel is an **uncompressed ARM64 Linux Image**, not EFI, PE, bzImage or
 gzip. The root filesystem is read-only EROFS. Neither the schema nor a
@@ -67,11 +69,19 @@ root directory with mode 0700, of at most 16 KiB:
 ```
 
 `target` is the identity the agent answers for. `workspace.bytes` is the exact
-size of the disk, a multiple of 4096 and at least 16 MiB. The agent
-recomputes the manifest's digest and refuses a launch whose digest, boot
-attempt or medium differs. The file holds no credential. Commands in the
-guest cannot read it, which protects the configuration from them and not
-from the guest's root.
+size of the disk, a multiple of 4096 and at least 16 MiB.
+
+The launcher must create the workspace disk's storage exclusively for this
+launch and never adopt storage that already existed. Just before it starts the
+guest it must check that the storage it attaches is the one it created. The
+guest cannot replace this: it finds the disk by a serial and size the launcher
+chose, scans a few MiB where filesystems keep signatures, and formats a disk
+whose data lies elsewhere.
+
+The agent recomputes the manifest's digest and refuses a launch whose digest,
+boot attempt or medium differs. The file holds no credential. Commands in the
+guest cannot read it, which protects the configuration from them and not from
+the guest's root.
 
 These checks bind the parts of one launch together. They do not attest which
 kernel or root filesystem is running, and the launcher remains trusted. Never

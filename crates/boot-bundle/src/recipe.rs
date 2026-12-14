@@ -63,7 +63,6 @@ impl Recipe {
         // Assembly generates the initrd from this pinned bootstrap. Validate the
         // input artifact here; only assembly can publish the actual initrd pin.
         r.manifest(r.bootstrap.clone()).validate()?;
-        super::bootstrap::base_args(&r.command_line)?;
         let tool = |name: &str| r.tool_versions.get(name).map(String::as_str);
         if r.tool_versions.len() != 4
             || tool("shell") != Some("canaveral-shell-v1")

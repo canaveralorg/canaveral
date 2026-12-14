@@ -1,32 +1,7 @@
 //! Minimal PID1 path. Pure parsing/planning is portable; mounts are Linux-only.
-use canaveral_agent_protocol::boot::{boot_attempt, launch_serial, Result};
-pub fn base_args(s: &str) -> Result<()> {
-    let tokens: Vec<_> = s.split_whitespace().collect();
-    if s.is_empty()
-        || s.len() > 2047
-        || !s.bytes().all(|b| (32..=126).contains(&b))
-        || s.contains(['\'', '"'])
-        || tokens.contains(&"--")
-        || tokens.contains(&"rw")
-    {
-        return Err("unsafe boot arguments".into());
-    }
-    for (prefix, expected) in [
-        ("root=", "root=/dev/vda"),
-        ("rootfstype=", "rootfstype=erofs"),
-    ] {
-        let values: Vec<_> = tokens.iter().filter(|t| t.starts_with(prefix)).collect();
-        if values.len() != 1 || *values[0] != expected {
-            return Err("unambiguous read-only EROFS /dev/vda root required".into());
-        }
-    }
-    if tokens.iter().filter(|t| **t == "ro").count() != 1 {
-        return Err("exactly one ro required".into());
-    }
-    Ok(())
-}
+use canaveral_agent_protocol::boot::{boot_attempt, check_root_arguments, launch_serial, Result};
 pub fn launch(s: &str) -> Result<uuid::Uuid> {
-    base_args(s.trim_end_matches('\n'))?;
+    check_root_arguments(s.trim_end_matches('\n'))?;
     boot_attempt(s)
 }
 #[derive(Debug)]
