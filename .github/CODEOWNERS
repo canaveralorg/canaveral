@@ -21,3 +21,6 @@
 /qualification/ @lucasilverentand
 /script/qualification*.mjs @lucasilverentand
 /coordination/src/host-runtimes/qualified-pins.ts @lucasilverentand
+
+# Container runtime release assets the fixtures download and verify.
+/crates/canaveral-container/runtime-pins.json @lucasilverentand
