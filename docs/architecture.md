@@ -1000,7 +1000,7 @@ up to commit `740d1e6d`.
 | **Port** | Swift virtualisation package (`VirtualMachines/`) | Booted Linux guests on real hardware; becomes the Apple VM driver's helper |
 | **Port** | Apple ownership helper (`crates/apple-native`) | Used in the real-hardware Apple trials; becomes part of the Apple VM driver |
 | **Port** | Mobile lease supervisor (`crates/mobile-native`) and, from the reference copy, the Android and iOS logic in `coordination/src/providers/` | Leased real emulators and simulators; becomes the mobile drivers |
-| **Port** | Rust guest agent and wire protocol (`crates/guest-agent`, `crates/guest-protocol`) | Ran in real Linux guests; becomes the base of the single agent |
+| **Ported** | Rust guest agent and wire protocol (`crates/guest-agent`, `crates/guest-protocol`) | Ran in real Linux guests. Its vsock channel, Linux boot and workspace disk checks moved into `crates/canaveral-agent` and `crates/canaveral-agent-protocol`, which have not booted a guest yet. [What was ported and dropped](core/guest-agent.md#release-09-agent) |
 | **Port** | Image builders (`tools/`, `crates/boot-bundle`) and Canaveral OS (`tools/canaveral-os`) | Still needed; Canaveral OS becomes first-class |
 | **Port** | Capability contracts (`coordination/src/protocol/capabilities` in the reference copy) | The same idea, restated as part of the API |
 | **Port** | Dashboard (`dashboard/`) | Kept as the TypeScript client, reworked onto the new API. Its Node gateway (`coordination/src/dashboard.ts`) was deleted on 2026-12-14. |
@@ -1009,7 +1009,7 @@ up to commit `740d1e6d`.
 | **Deleted 2026-12-14** | Model executor (`crates/model-execution`, except the `socket_owner` sources that `crates/mobile-native` compiles), libvirt guardian (`crates/libvirt-native`) | Useful logic for engine supervision and the KVM driver |
 | **Deleted 2026-12-14** | Host installer (`crates/host-installer`), signed update code | Useful logic for install and updates |
 | **Deleted 2026-12-14** | Windows guest worker (`coordination/src/guest/windows`) | No recorded run on real hardware; informs the agent's Windows build |
-| **Remove** | Node guest worker (`crates/guest-agent/worker.ts`) and `seven-agent` service (`VirtualMachines/LinuxAgent`) | Duplicates, leftovers or out of scope |
+| **Deleted 2026-12-15** | Node guest worker (`crates/guest-agent/worker.ts`) and `seven-agent` service (`VirtualMachines/LinuxAgent`) | Duplicates, leftovers or out of scope |
 | **Deleted 2026-12-14** | Both model job APIs (`/v1/jobs` and `/v1/model-jobs`); Hyper-V provider; runner enrollment; the two-ledger mapping; legacy migration fixtures (`fixtures/`) | Duplicates, leftovers or out of scope |
 | **Deleted 2026-12-14** | Kubernetes node deployment and the other manifests in `deploy/`; the built dashboard copy in `canaveral/web`, with the 0.9 schemas and Android transfer helper beside it; `examples/` | Duplicates, leftovers or out of scope |
 | **Deleted 2026-12-14, not ported now** | Qualification records and tooling (`qualification/`, `script/qualification.mjs`); warm pools; recording, live view and tunnels; events, usage and alerts | Set aside by the owner in favour of working VMs, containers, simulators and browsers (D33). See the note below the table. |
@@ -1024,8 +1024,8 @@ alerts return is asked again once every workload kind runs on real hardware.
 
 The 0.9 contract documents directly under `docs/` were deleted on 2026-12-14
 and are in the reference copy. What they said about the kept macOS guest helpers
-moved to `VirtualMachines/Documentation/`. The documents for the kept boot bundle,
-guest wire protocol and Canaveral OS stay. None of them constrains the new design.
+moved to `VirtualMachines/Documentation/`. The documents for the kept boot bundle and
+Canaveral OS stay. None of them constrains the new design.
 
 ## Build order
 

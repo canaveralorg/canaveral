@@ -157,5 +157,5 @@ blank-disk decisions. The Linux system calls are compiled and linted for the
 musl target and are not executed by any test.
 
 The release 0.9 agent booted bundles of the earlier versions in experimental
-runs, recorded in the [native evidence record](../coordination/native-acceptance/README.md).
+runs, recorded in the [native evidence record](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/coordination/native-acceptance/README.md).
 That evidence does not carry over to the current agent.

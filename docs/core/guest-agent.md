@@ -70,6 +70,12 @@ first failure:
    user and group 1000 with no supplementary groups, `no_new_privs`, an
    environment of only `PATH`, and no standard input.
 
+The disk layout and the disk serials are unverified on Firecracker. Its driver
+attaches one writable root disk today, while this boot needs a read-only root,
+a launch medium and a workspace disk. The boot also relies on the host choosing
+each virtio disk's serial, and no test shows that Firecracker allows it. Test
+both before the Firecracker driver binds boot bundles.
+
 A refused boot ends PID 1, which panics the kernel. The refusal is printed on
 the console. Nothing formats a disk a second time, and nothing falls back to
 a shell or to another disk.

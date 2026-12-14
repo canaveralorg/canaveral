@@ -1,8 +1,27 @@
-# Native direct Linux boot v1
+# Native direct Linux boot
+
+This describes the direct boot of the 0.9 VM runner (`CanaveralVMRunner` and the
+`CanaveralMachines` library). It prepared launches for the release 0.9 guest
+agent, which is removed and stays readable at tag `v0.9.0`. No test or run shows
+this runner booting the current [guest agent](../../docs/core/guest-agent.md),
+and the [Apple VM driver](../../docs/core/apple-vms.md) does not use it. What
+differs for the current agent:
+
+| Current agent | This runner |
+| --- | --- |
+| Boots only from manifest and launch version 3, see [Linux boot bundle](../../docs/linux-boot-bundle.md) | Does not read either, but its inventory carries the 0.9 lease binding |
+| Always needs a workspace disk | Inventory version 1 has none, so only version 2 fits |
+| Serves every connection on port 1024, one at a time, and sends its generation first | Relays one local stream for each boot and never reconnects |
+| Has no second port | Version 2 also connects to port 1025, where nothing listens now. That failure does not end the control channel |
+
+In the sections below, "satellite" is the 0.9 Rust Apple satellite and "guest
+agent" is the 0.9 agent.
+
+## Inventory
 
 `Preparation.directBoot` is an optional operator-only inventory entry. Existing EFI/raw and Apple native macOS paths retain their configuration. Direct boot requires a leased Linux headless machine. This component does not download or build a kernel/rootfs or bridge a host shell.
 
-The inventory resolver must verify the guest bundle v1 manifest and its artifact pins using the guest-protocol verifier before invoking preparation. Swift does not parse or canonicalize that manifest: `bundleDigest` is the resolver's verified canonical digest, never a Swift JSONEncoder digest. The Rust canonical.json / canonical.sha256 fixture remains authoritative for any future Swift manifest interpreter.
+The inventory resolver must verify the guest bundle v1 manifest and its artifact pins using the 0.9 `guest-protocol` verifier before invoking preparation. Swift does not parse or canonicalize that manifest: `bundleDigest` is the resolver's verified canonical digest, never a Swift JSONEncoder digest. The current known bytes and digest are in `crates/canaveral-agent-protocol/tests/fixtures/`.
 
 Inventory fields are version=1, revision (positive safe integer), kernel, initrd, rootfs, launchMedium (each absolute path, lowercase SHA256 and exact byte size), bundleDigest, commandLine (the exact verified manifest base string), leaseID, memberID, bootSessionID, bootAttempt, launchFilesystemUUID and workspaceBytes. These are trusted host-resolved fields, not consumer-selected paths. The resolver must match kernel/initrd/rootfs to the manifest and launchMedium to the complete fresh launch tuple. `memberID` is this machine's UUID. `bootSessionID` is the native host boot session; `bootAttempt` is a fresh canonical guest UUID. The launch filesystem UUID is operator inventory evidence, not read or attested by Swift.
 
@@ -10,9 +29,9 @@ Installed files must be private single-link regular files, owner root or the hel
 
 ## Trusted bootstrap delivery
 
-The Rust Apple satellite prepares the fresh launch EROFS medium for each launch with the operator's pinned `mkfs.erofs` builder (see its README); the local `canaveral-boot-bundle` assembler now packages an operator-built static AArch64 bootstrap into a deterministic initrd (see [authoring contract](../../docs/linux-boot-bundle.md)). Bootstrap source is implemented; the operator still builds/pins kernel, rootfs and bootstrap binary and installs the artifacts. Assembly does not set immutable flags or establish helper admission. Swift only attaches these pinned files. Null initrd is explicitly unsupported in v1. No mounting, filesystem creation, formatting or image generation occurs in preparation.
+The Rust Apple satellite prepared the fresh launch EROFS medium for each launch with the operator's pinned `mkfs.erofs` builder (see its README); the local `canaveral-boot-bundle` assembler packages an operator-built static AArch64 bootstrap into a deterministic initrd (see [authoring contract](../../docs/linux-boot-bundle.md)). Bootstrap source is implemented; the operator still builds/pins kernel, rootfs and bootstrap binary and installs the artifacts. Assembly does not set immutable flags or establish helper admission. Swift only attaches these pinned files. Null initrd is explicitly unsupported in v1. No mounting, filesystem creation, formatting or image generation occurs in preparation.
 
-The launch medium must contain uid 0 directory mode 0700 and uid 0 launch.json mode 0400, at most 16384 bytes. Its JSON must contain binding {leaseId, memberId, revision, bootAttempt, bundleDigest}, workspaceBytes and the complete manifest. The trusted initrd must mount this medium's filesystem root at /etc/canaveral with ro,nosuid,nodev,noexec, distinct from the EROFS root device, and retain PID1 through switch-root into /sbin/canaveral-guest-agent. A baked launch file is insufficient. Bootstrap selects exactly one separate whole block device whose EROFS superblock UUID equals the full bootAttempt and whose sysfs serial equals its first 20 lowercase UUID hex digits. It never guesses a workspace device. It unmounts temporary proc/sys/dev before MS_MOVE/chroot/exec handoff, preserving the nested launch mount; the guest agent mounts its own proc/sys/dev. Signature trust, kernel/rootfs production, installation and native PID1 handoff remain operator acceptance gates.
+The launch medium must contain uid 0 directory mode 0700 and uid 0 launch.json mode 0400, at most 16384 bytes. Its JSON must contain binding {leaseId, memberId, revision, bootAttempt, bundleDigest}, workspaceBytes and the complete manifest. The trusted initrd must mount this medium's filesystem root at /etc/canaveral with ro,nosuid,nodev,noexec, distinct from the EROFS root device, and retain PID1 through switch-root into the agent: /sbin/canaveral-guest-agent in 0.9, /sbin/canaveral-agent in bundles built now. A baked launch file is insufficient. Bootstrap selects exactly one separate whole block device whose EROFS superblock UUID equals the full bootAttempt and whose sysfs serial equals its first 20 lowercase UUID hex digits. It never guesses a workspace device. It unmounts temporary proc/sys/dev before MS_MOVE/chroot/exec handoff, preserving the nested launch mount; the guest agent mounts its own proc/sys/dev. Signature trust, kernel/rootfs production, installation and native PID1 handoff remain operator acceptance gates.
 
 The base commandLine is printable ASCII, at most 1993 bytes, without single/double quotes or a standalone `--` token. The appended space plus `canaveral.launch=` and UUID is exactly 54 bytes; with a NUL, the effective line fits ARM64’s 2048-byte limit. Required root=/dev/vda, rootfstype=erofs and ro tokens cannot be hidden behind quotes or the kernel’s `--` separator. No shell consumes this string.
 
