@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
-import { parse } from 'yaml';
+import { isAlias, parse, parseDocument, visit } from 'yaml';
 
 const directory = new URL('../../.github/workflows/', import.meta.url);
 // https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
@@ -50,6 +50,24 @@ test('repository workflows use full action pins and valid reusable calls', () =>
   const files = readdirSync(directory).filter(file => /\.ya?ml$/.test(file));
   const workflows = Object.fromEntries(files.map(file => [file, parse(readFileSync(new URL(file, directory), 'utf8'))]));
   assert.deepEqual(startupErrors(workflows), []);
+});
+
+test('Cargo cache uses runner-compatible metadata and saves matching paths only on main', () => {
+  const file = new URL('../actions/cargo-cache/action.yaml', directory);
+  const document = parseDocument(readFileSync(file, 'utf8'));
+  assert.deepEqual(document.errors, []);
+  visit(document, (_key, node) => {
+    assert.ok(!isAlias(node) && !node.anchor, 'The runner cannot load anchors or aliases in action metadata');
+  });
+  const steps = document.toJS().runs.steps;
+  for (const [id, input] of [['downloads', 'download-key'], ['build', 'build-key']]) {
+    const restore = steps.find(step => step.id === id);
+    const save = steps.find(step => step.with.key === '${{ inputs.' + input + ' }}');
+    assert.match(restore.uses, /^actions\/cache\/restore@[a-f\d]{40}$/);
+    assert.equal(save.uses, restore.uses.replace('/restore@', '/save@'));
+    assert.equal(save.if, "inputs.mode == 'save' && github.ref == 'refs/heads/main' && inputs." + input + " != ''");
+    assert.equal(save.with.path, restore.with.path);
+  }
 });
 
 test('action pins reject a truncated SHA before GitHub loads the workflow', () => {

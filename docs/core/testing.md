@@ -373,8 +373,9 @@ can seed the new exact `Cargo.lock` key. Cargo always validates and rebuilds
 artifacts as needed. Build or cache layout changes also require updating the
 feature group or cache version when they make prior outputs incompatible.
 
-Only successful writer jobs on `refs/heads/main` save misses. Once duplicate
-validation is skipped, a fallback full run, a lockfile or toolchain change, the
+Writer jobs save misses only on `refs/heads/main` after their tests pass. Once
+duplicate validation is skipped, a fallback full run, a `Cargo.lock` or
+`rust-toolchain.toml` change, the
 nightly core soak's full validation, or a manual validation dispatch on main
 can warm the keys. A candidate may run cold before a main run repopulates an
 evicted key or a changed cache layout. Candidates and pull requests only
