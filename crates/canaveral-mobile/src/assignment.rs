@@ -13,9 +13,22 @@ pub enum Arch {
     Amd64,
 }
 
+/// What separates a device from its host and from other devices. Whoever offers, places or
+/// reports a device has to show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum IsolationClass {
+    /// A virtual machine, cut off from the host's loopback services.
+    Isolated,
+    /// Ordinary processes of the host's own account, with its files and network. For
+    /// trusted code only.
+    SharedHost,
+}
+
 /// A device definition names exact SDK identifiers; nothing is resolved or defaulted.
 pub trait Device: Clone + PartialEq + Serialize {
     const KIND: &'static str;
+    const ISOLATION: IsolationClass;
     fn validate(&self, arch: Arch) -> Result<()>;
 }
 
@@ -39,6 +52,7 @@ pub struct AndroidDevice {
 
 impl Device for AndroidDevice {
     const KIND: &'static str = "android";
+    const ISOLATION: IsolationClass = IsolationClass::Isolated;
     fn validate(&self, arch: Arch) -> Result<()> {
         identifier(&self.profile)?;
         let parts: Vec<&str> = identifier(&self.system_image)?.split(';').collect();
@@ -80,6 +94,7 @@ pub struct IosDevice {
 
 impl Device for IosDevice {
     const KIND: &'static str = "ios";
+    const ISOLATION: IsolationClass = IsolationClass::SharedHost;
     fn validate(&self, _: Arch) -> Result<()> {
         if identifier(&self.runtime)?.starts_with("com.apple.CoreSimulator.SimRuntime.iOS-")
             && identifier(&self.device_type)?.starts_with("com.apple.CoreSimulator.SimDeviceType.")
@@ -161,6 +176,7 @@ impl<D: Device> Assignment<D> {
 pub struct Offer<D> {
     pub device: D,
     pub arch: Arch,
+    pub isolation: IsolationClass,
     /// Why it cannot run. `None` means that it can.
     pub missing: Option<&'static str>,
 }
@@ -168,6 +184,7 @@ pub struct Offer<D> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Desired {
     Running,
+    /// Final. The assignment is fenced for good, also when nothing was started yet.
     Stopped,
 }
 
@@ -199,24 +216,26 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
     pub phase: Phase,
+    pub isolation: IsolationClass,
     /// Access has ended for good, also when the stop is not proven yet.
     pub fenced: bool,
     pub detail: String,
 }
 
 impl Report {
-    pub(crate) fn new(phase: Phase, detail: impl Into<String>) -> Self {
+    pub(crate) fn new<D: Device>(phase: Phase, detail: impl Into<String>) -> Self {
         Self {
             phase,
+            isolation: D::ISOLATION,
             fenced: false,
             detail: detail.into(),
         }
     }
 
-    pub(crate) fn fenced(phase: Phase, detail: impl Into<String>) -> Self {
+    pub(crate) fn fenced<D: Device>(phase: Phase, detail: impl Into<String>) -> Self {
         Self {
             fenced: true,
-            ..Self::new(phase, detail)
+            ..Self::new::<D>(phase, detail)
         }
     }
 }

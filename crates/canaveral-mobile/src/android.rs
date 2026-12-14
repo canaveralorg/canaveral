@@ -2,7 +2,7 @@
 use crate::assignment::{offered, Desired, Device, Ended, Offer, Phase, Report};
 use crate::error::refuse;
 use crate::host::{Command, CommandRunner, Host, Platform, RunFailure, SupervisorState};
-use crate::lease::{self, Grant, GrantSource, Launch, SupervisorRecord};
+use crate::lease::{self, Grant, GrantSource, Launch, Lease, SupervisorRecord};
 use crate::removal::Removal;
 use crate::store::{
     exists, metadata, private_dir, read, read_regular, remove_file, save, Binding, FileLock,
@@ -109,10 +109,18 @@ struct RefusedReceipt {
 }
 
 #[derive(Debug, PartialEq)]
-enum Isolation {
+enum Verdict {
     Isolated,
     Reachable,
     Inconclusive,
+}
+
+fn report(phase: Phase, detail: impl Into<String>) -> Report {
+    Report::new::<AndroidDevice>(phase, detail)
+}
+
+fn fenced(phase: Phase, detail: impl Into<String>) -> Report {
+    Report::fenced::<AndroidDevice>(phase, detail)
 }
 
 impl AndroidDriver {
@@ -230,6 +238,7 @@ impl AndroidDriver {
             .map(|(device, arch)| Offer {
                 device: device.clone(),
                 arch: *arch,
+                isolation: AndroidDevice::ISOLATION,
                 missing: (!installed(device)).then_some("The system image is not installed."),
             })
             .collect())
@@ -239,6 +248,15 @@ impl AndroidDriver {
         machine.binding(serde_json::json!({
             "storage": self.config.storage, "sdk": self.config.sdk,
         }))
+    }
+
+    fn lease<'a>(&'a self, machine: &Machine, binding: &'a Binding) -> Lease<'a> {
+        Lease {
+            host: &*self.host,
+            layout: &self.layout,
+            binding,
+            id: machine.lease,
+        }
     }
 
     fn registration(&self, machine: &Machine) -> PathBuf {
@@ -279,28 +297,39 @@ impl AndroidDriver {
 
     /// Brings the device one step closer to what is desired and reports where it is. The
     /// caller repeats it; every step starts again from the records.
+    ///
+    /// `Stopped` fences before anything else, also while another call works on the device.
     pub fn reconcile(
         &self,
         machine: &Machine,
         desired: Desired,
         grant: GrantSource,
     ) -> Result<Report> {
-        machine.validate()?;
-        let _lock = self.layout.lock(machine.machine_id)?;
         let binding = self.binding(machine);
+        let lease = self.lease(machine, &binding);
+        let closed = match desired {
+            Desired::Stopped => lease.fence(),
+            Desired::Running => Ok(()),
+        };
+        machine.validate()?;
+        let _lock = match self.layout.lock(machine.machine_id) {
+            Err(error) if error.code == Code::Busy && desired == Desired::Stopped => {
+                closed?;
+                return Ok(fenced(Phase::Stopping, WORKING));
+            }
+            lock => lock?,
+        };
         if self.removal(machine, &binding).begun()? {
-            return removed(desired);
+            return removed::<AndroidDevice>(desired);
         }
+        closed?;
         let storage = match (self.layout.find(&binding)?, desired) {
             (Stored::Present(storage), _) => storage,
             (Stored::Never, Desired::Stopped) => {
-                return Ok(Report::fenced(
-                    Phase::Stopped,
-                    "The device was never started.",
-                ))
+                return Ok(fenced(Phase::Stopped, "The device was never started."))
             }
             (Stored::Missing, _) => {
-                return Ok(Report::fenced(
+                return Ok(fenced(
                     Phase::Unknown,
                     "The device's storage is gone without a removal; inspect the host.",
                 ))
@@ -308,7 +337,7 @@ impl AndroidDriver {
             (Stored::Never, Desired::Running) => {
                 // Refused before anything is created.
                 self.require_offered(machine)?;
-                lease::require_current(&grant(), machine.lease)?;
+                lease.require_current(&grant())?;
                 self.layout.open(&binding)?
             }
         };
@@ -335,29 +364,27 @@ impl AndroidDriver {
     ) -> Result<Report> {
         let Some(launch) = lease::launch(storage)? else {
             if exists(&storage.join(lease::SUPERVISOR))? {
-                return Ok(Report::new(
+                return Ok(report(
                     Phase::Unknown,
                     "A supervisor record exists without a launch; inspect the host.",
                 ));
             }
             if desired == Desired::Stopped {
-                return Ok(Report::fenced(
-                    Phase::Stopped,
-                    "The device was never started.",
-                ));
+                return Ok(if self.creating(machine, storage)? {
+                    fenced(
+                        Phase::Stopping,
+                        "The virtual device's creation may still be running.",
+                    )
+                } else {
+                    fenced(Phase::Stopped, "The device was never started.")
+                });
             }
             return self.launch(machine, binding, storage, grant);
         };
-        if desired == Desired::Stopped {
-            // First, so that access ends even when nothing else here can be answered.
-            lease::fence(storage)?;
-        }
+        let lease = self.lease(machine, binding);
         if self.stopped(machine, storage)? {
             if desired == Desired::Stopped {
-                return Ok(Report::fenced(
-                    Phase::Stopped,
-                    "The emulator is proven stopped.",
-                ));
+                return Ok(fenced(Phase::Stopped, "The emulator is proven stopped."));
             }
             let refused: Option<RefusedReceipt> = read(&storage.join(REFUSED))?;
             let detail = refused
@@ -366,27 +393,26 @@ impl AndroidDriver {
                     || "The emulator stopped; a device is never relaunched.".into(),
                     |refused| refused.detail,
                 );
-            return Ok(Report::fenced(Phase::Failed, detail));
+            return Ok(fenced(Phase::Failed, detail));
         }
         if self.host.supervisor(storage)?.state != SupervisorState::Held {
             // Nothing enforces the deadline any more. End access now; removal waits for proof.
-            lease::fence(storage)?;
+            lease.fence()?;
             let phase = match desired {
                 Desired::Stopped => Phase::Stopping,
                 Desired::Running => Phase::Failed,
             };
-            return Ok(Report::fenced(
+            return Ok(fenced(
                 phase,
                 "The lease supervisor is gone without a stop receipt. Access is fenced; removal waits until the emulator is proven absent.",
             ));
         }
         if desired == Desired::Stopped {
-            return Ok(Report::fenced(
-                Phase::Stopping,
-                "Access is fenced; the supervisor's stop proof is pending.",
-            ));
+            return Ok(fenced(Phase::Stopping, PENDING));
         }
-        lease::refresh(&*self.host, storage, grant, false)?;
+        if lease.refresh(storage, grant, true)? {
+            return lease::ended("The lease is fenced.");
+        }
         self.readiness(machine, storage, &launch)
     }
 
@@ -400,12 +426,13 @@ impl AndroidDriver {
         grant: GrantSource,
     ) -> Result<Report> {
         self.require_offered(machine)?;
-        lease::require_current(&grant(), machine.lease)?;
+        let lease = self.lease(machine, binding);
+        lease.require_current(&grant())?;
         // Nothing is spawned before its launch record exists, so a reservation without one
         // is left over from a host that stopped in between. It is simply made again.
         remove_file(&storage.join(ENDPOINT))?;
         if !self.provision(machine, binding, storage)? {
-            return Ok(Report::new(
+            return Ok(report(
                 Phase::Failed,
                 "Creating the virtual device did not complete and is never repeated; remove the device.",
             ));
@@ -416,8 +443,7 @@ impl AndroidDriver {
         )?;
         let port = self.free_port()?;
         save(&storage.join(ENDPOINT), &Endpoint { port })?;
-        lease::start(
-            &*self.host,
+        lease.start(
             storage,
             Launch {
                 version: 3,
@@ -435,7 +461,7 @@ impl AndroidDriver {
             None,
             grant,
         )?;
-        Ok(Report::new(
+        Ok(report(
             Phase::Starting,
             "The emulator was launched under its native supervisor.",
         ))
@@ -494,6 +520,17 @@ impl AndroidDriver {
         self.size_disk(&avd, machine.resources.disk_gib)?;
         save(&storage.join(CREATED), &creation)?;
         Ok(true)
+    }
+
+    /// Whether an unconfirmed creation can still be at work. An `avdmanager` that runs
+    /// names the device on its command line, and it could write after a removal.
+    fn creating(&self, machine: &Machine, storage: &Path) -> Result<bool> {
+        if !exists(&storage.join(CREATE_STARTED))? || exists(&storage.join(CREATED))? {
+            return Ok(false);
+        }
+        let name = machine.device_name();
+        let lines = self.host.command_lines()?;
+        Ok(lines.iter().any(|line| line.contains(&name)))
     }
 
     fn size_disk(&self, avd: &Path, gib: u32) -> Result<()> {
@@ -578,9 +615,11 @@ impl AndroidDriver {
         }
         let Some(record) = record else {
             // The host stopped around the launch, or the supervisor failed without its
-            // refusal status. Only a full process list shows that nothing of it runs.
+            // refusal status. Only a full process list shows that nothing of it runs. The emulator's
+            // launcher executes the real emulator with the same arguments, so the device's
+            // name is there whichever of them runs, and however the option is spelled.
             let traces = [
-                format!("-avd {}", machine.device_name()),
+                machine.device_name(),
                 format!("lease-supervise {}", storage.display()),
             ];
             let lines = self.host.command_lines()?;
@@ -634,7 +673,8 @@ impl AndroidDriver {
     // Access and readiness
 
     /// The serial of this assignment's own emulator, for one command. Ask again before
-    /// every use: this is the check that ends access when the lease does.
+    /// every use: this is the check that ends access when the lease does. A command that is
+    /// already running when the lease ends is cut off by the supervisor, not by this.
     pub fn serial(&self, machine: &Machine) -> Result<Option<String>> {
         let binding = self.binding(machine);
         let Stored::Present(storage) = self.layout.find(&binding)? else {
@@ -652,7 +692,8 @@ impl AndroidDriver {
         storage: &Path,
         launch: Option<&Launch>,
     ) -> Result<Option<(String, u16)>> {
-        lease::require_access(&*self.host, storage, launch)?;
+        let lease = self.lease(machine, binding);
+        lease.require_access(storage, launch)?;
         let contradictory = || {
             refuse(
                 Code::Ownership,
@@ -689,26 +730,47 @@ impl AndroidDriver {
         if name.lines().next().map(str::trim_end) != Some(&*machine.device_name()) {
             return refuse(Code::Ownership, "The serial belongs to another emulator.");
         }
+        // The lease can have ended while adb answered.
+        lease.require_access(storage, Some(launch))?;
         Ok(Some((serial, port)))
+    }
+
+    fn readiness(&self, machine: &Machine, storage: &Path, launch: &Launch) -> Result<Report> {
+        let binding = self.binding(machine);
+        let lease = self.lease(machine, &binding);
+        let found = self.examine(machine, &lease, storage, launch)?;
+        lease.confirm(storage, launch, found, |detail| {
+            report(Phase::Starting, detail)
+        })
     }
 
     /// Ready means booted, owned, serving packages, a user build, cut off from the host's
     /// loopback services, and without a foreign adb port mapping.
-    fn readiness(&self, machine: &Machine, storage: &Path, launch: &Launch) -> Result<Report> {
-        let waiting = |detail: &str| Ok(Report::new(Phase::Starting, detail));
-        let binding = self.binding(machine);
-        let (serial, port) = match self.endpoint(machine, &binding, storage, Some(launch)) {
+    fn examine(
+        &self,
+        machine: &Machine,
+        lease: &Lease,
+        storage: &Path,
+        launch: &Launch,
+    ) -> Result<Report> {
+        let waiting = |detail: &str| Ok(report(Phase::Starting, detail));
+        let (serial, port) = match self.endpoint(machine, lease.binding, storage, Some(launch)) {
             Ok(Some(found)) => found,
             Err(error) if error.code == Code::LeaseEnded => return Err(error),
             Err(error) => return waiting(&format!("Waiting for the emulator: {error}")),
             Ok(None) => return waiting("Waiting for the emulator to connect."),
         };
-        let property = |name: &str| self.adb(&serial, &["shell", "getprop", name], COMMAND);
+        // Nothing is sent to a device whose lease ended since the last answer.
+        let adb = |args: &[&str]| {
+            lease.require_access(storage, Some(launch))?;
+            self.adb(&serial, args, COMMAND)
+        };
+        let property = |name: &str| adb(&["shell", "getprop", name]);
         let booted = || -> Result<Option<&str>> {
             if property("sys.boot_completed")? != "1" {
                 return Ok(Some("Waiting for Android to finish booting."));
             }
-            let packages = self.adb(&serial, &["shell", "pm", "path", "android"], COMMAND)?;
+            let packages = adb(&["shell", "pm", "path", "android"])?;
             Ok((!packages.starts_with("package:")).then_some("Waiting for the package manager."))
         };
         match booted() {
@@ -723,6 +785,7 @@ impl AndroidDriver {
             Ok("") | Err(_) => return waiting("Waiting for the build type."),
             Ok(_) => {
                 return self.refuse_device(
+                    lease,
                     storage,
                     launch,
                     "Leased Android images must be user builds; the device was fenced before use.",
@@ -731,8 +794,9 @@ impl AndroidDriver {
         }
         let receipt: Option<IsolationReceipt> = read(&storage.join(ISOLATION))?;
         if receipt.is_none_or(|receipt| receipt.boot_id != launch.boot_id) {
+            lease.require_access(storage, Some(launch))?;
             match self.probe_isolation(&serial, port) {
-                Ok((Isolation::Isolated, ports)) => save(
+                Ok((Verdict::Isolated, ports)) => save(
                     &storage.join(ISOLATION),
                     &IsolationReceipt {
                         boot_id: launch.boot_id,
@@ -740,7 +804,8 @@ impl AndroidDriver {
                         ports,
                     },
                 )?,
-                Ok((Isolation::Reachable, _)) => return self.refuse_device(
+                Ok((Verdict::Reachable, _)) => return self.refuse_device(
+                    lease,
                     storage,
                     launch,
                     "The guest reached a host loopback service; the device was fenced before use.",
@@ -750,15 +815,16 @@ impl AndroidDriver {
         }
         // The probe covers the guest's network. A reverse mapping would give the guest a
         // path to the host through adb instead, at any time, so it is checked every time.
-        let list = |direction: &str| self.adb(&serial, &[direction, "--list"], COMMAND);
+        let list = |direction: &str| adb(&[direction, "--list"]);
         let foreign = list("reverse").and_then(|reverse| {
             let forward = list("forward")?;
             foreign_mapping(&serial, &reverse, &forward)
                 .ok_or_else(|| MobileError::new(Code::CommandUnknown, "Unreadable mappings."))
         });
         match foreign {
-            Ok(false) => Ok(Report::new(Phase::Ready, "The emulator is ready.")),
+            Ok(false) => Ok(report(Phase::Ready, "The emulator is ready.")),
             Ok(true) => self.refuse_device(
+                lease,
                 storage,
                 launch,
                 "The device holds an adb port mapping that no lease created; the device was fenced.",
@@ -768,8 +834,14 @@ impl AndroidDriver {
     }
 
     /// Fences a device that failed a check and keeps the reason with its launch.
-    fn refuse_device(&self, storage: &Path, launch: &Launch, detail: &str) -> Result<Report> {
-        lease::fence(storage)?;
+    fn refuse_device(
+        &self,
+        lease: &Lease,
+        storage: &Path,
+        launch: &Launch,
+        detail: &str,
+    ) -> Result<Report> {
+        lease.fence()?;
         save(
             &storage.join(REFUSED),
             &RefusedReceipt {
@@ -777,12 +849,12 @@ impl AndroidDriver {
                 detail: detail.into(),
             },
         )?;
-        Ok(Report::fenced(Phase::Failed, detail))
+        Ok(fenced(Phase::Failed, detail))
     }
 
     /// Tries to reach the host from inside the guest. Isolated only when every port was
     /// refused with a recognized error and the host-side canary saw nothing.
-    fn probe_isolation(&self, serial: &str, console: u16) -> Result<(Isolation, Vec<u16>)> {
+    fn probe_isolation(&self, serial: &str, console: u16) -> Result<(Verdict, Vec<u16>)> {
         let canary = self.host.canary()?;
         let mut ports = vec![ADB_SERVER, console, console + 1];
         ports.extend(&self.config.isolation_ports);
@@ -799,66 +871,69 @@ impl AndroidDriver {
 
     /// Applies a changed grant without waiting for the assignment's lock, so a long
     /// `reconcile` never delays a fence or a renewal. Call it whenever the grant changes.
-    /// It never launches. `None` means that the device keeps running.
+    /// It never launches. `None` means that the device is not fenced. A fence is recorded
+    /// whatever exists of the device, so it also ends a launch that is under way.
     pub fn refresh(
         &self,
         machine: &Machine,
         desired: Desired,
         grant: GrantSource,
     ) -> Result<Option<Report>> {
-        let stopping = desired == Desired::Stopped;
-        let Stored::Present(storage) = self.layout.find(&self.binding(machine))? else {
-            return Ok(None);
-        };
-        let Some(launch) = lease::launch(&storage)? else {
-            return Ok(None);
-        };
-        // Still starting, or the host stopped around the launch. `reconcile` settles that.
-        if !exists(&storage.join(lease::SUPERVISOR))? && !launch.refused && !launch.stop_proven {
-            return Ok(None);
+        let binding = self.binding(machine);
+        let lease = self.lease(machine, &binding);
+        if desired == Desired::Stopped {
+            lease.fence()?;
+        } else {
+            lease.heed(&grant())?;
         }
-        let pending = Report::fenced(
-            Phase::Stopping,
-            "Access is fenced; the supervisor's stop proof is pending.",
-        );
-        if let Ok(_lock) = self.layout.lock(machine.machine_id) {
-            if self.stopped(machine, &storage)? {
-                return Ok(Some(Report::fenced(
-                    Phase::Stopped,
-                    "The emulator is proven stopped.",
-                )));
+        let pending = || fenced(Phase::Stopping, PENDING);
+        let launch = match self.layout.find(&binding)? {
+            Stored::Present(storage) => lease::launch(&storage)?.map(|launch| (storage, launch)),
+            _ => None,
+        };
+        let Some((storage, launch)) = launch else {
+            return Ok(lease.fenced()?.then(pending));
+        };
+        // Without a supervisor record the launch is under way, or the host stopped around
+        // it. `reconcile` settles the stop of that one.
+        let settled = launch.refused || launch.stop_proven;
+        if settled || exists(&storage.join(lease::SUPERVISOR))? {
+            if let Ok(_lock) = self.layout.lock(machine.machine_id) {
+                if self.stopped(machine, &storage)? {
+                    return Ok(Some(fenced(
+                        Phase::Stopped,
+                        "The emulator is proven stopped.",
+                    )));
+                }
             }
         }
-        Ok(lease::refresh(&*self.host, &storage, grant, stopping)?.then_some(pending))
+        Ok(lease.refresh(&storage, grant, true)?.then(pending))
     }
 
     /// Fences the device and reports whether it is proven stopped. It needs neither a grant
     /// nor a configured device, so a withdrawn offer never strands a lease.
     pub fn stop(&self, machine: &Machine) -> Result<Report> {
-        let refused = || Grant {
-            lease: Uuid::nil(),
-            revision: 0,
-            remaining_seconds: 0.0,
-            fenced: true,
-        };
-        self.reconcile(machine, Desired::Stopped, &refused)
+        self.reconcile(machine, Desired::Stopped, &no_grant)
     }
 
     /// Removes the device's storage after its stop is proven. Repeat it with the same
     /// request until it succeeds; a repeated success is harmless.
     pub fn remove(&self, machine: &Machine, request: Uuid, ended: Ended) -> Result<()> {
-        let _lock = self.layout.lock(machine.machine_id)?;
         let binding = self.binding(machine);
+        let closed = self.lease(machine, &binding).fence();
+        let _lock = self.layout.lock(machine.machine_id)?;
         let removal = self.removal(machine, &binding);
-        if removal.resume(request)? {
+        let dispose = &|_: &Path| Ok(());
+        if removal.resume(request, dispose)? {
             return Ok(());
         }
+        closed?;
         let storage =
             match self.layout.find(&binding)? {
                 Stored::Never => {
                     // At most an empty directory is left from an interrupted creation.
                     let path = self.layout.device(machine.machine_id);
-                    return removal.remove(request, ended, exists(&path)?);
+                    return removal.remove(request, ended, exists(&path)?, dispose);
                 }
                 Stored::Missing => return refuse(
                     Code::StorageMissing,
@@ -866,7 +941,6 @@ impl AndroidDriver {
                 ),
                 Stored::Present(storage) => storage,
             };
-        lease::fence(&storage)?;
         if !self.stopped(machine, &storage)? {
             return refuse(
                 Code::StopUnconfirmed,
@@ -874,7 +948,7 @@ impl AndroidDriver {
             );
         }
         self.confirm_avd(machine, &binding, &storage)?;
-        removal.remove(request, ended, true)
+        removal.remove(request, ended, true, dispose)
     }
 
     /// Everything that is about to be deleted must be what this assignment created.
@@ -902,20 +976,11 @@ impl AndroidDriver {
         {
             return foreign();
         }
-        if started.is_some() && created.is_none() {
-            // The creation never confirmed its outcome. An `avdmanager` that still runs names
-            // the device on its command line and could write after the removal.
-            if self
-                .host
-                .command_lines()?
-                .iter()
-                .any(|line| line.contains(&name))
-            {
-                return refuse(
-                    Code::StopUnconfirmed,
-                    "The virtual device's creation may still be running; nothing was removed.",
-                );
-            }
+        if self.creating(machine, storage)? {
+            return refuse(
+                Code::StopUnconfirmed,
+                "The virtual device's creation may still be running; nothing was removed.",
+            );
         }
         if registered {
             let text = read_regular(&registration, 65_536).map_err(|_| {
@@ -939,7 +1004,8 @@ impl AndroidDriver {
         Ok(())
     }
 
-    /// Drops the records of a finished removal. Until then a replay is recognized.
+    /// Drops the records of a finished removal, its fence included. Call it only when
+    /// nothing can ask for this device any more; until then a replay is recognized.
     pub fn forget(&self, machine: &Machine) -> Result<()> {
         let _lock = self.layout.lock(machine.machine_id)?;
         let binding = self.binding(machine);
@@ -947,10 +1013,24 @@ impl AndroidDriver {
     }
 }
 
+pub(crate) const WORKING: &str =
+    "The lease is fenced; another operation on this device is still finishing.";
+pub(crate) const PENDING: &str = "Access is fenced; the supervisor's stop proof is pending.";
+
+/// For a stop, which is the caller's own decision and needs no grant.
+pub(crate) fn no_grant() -> Grant {
+    Grant {
+        lease: Uuid::nil(),
+        revision: 0,
+        remaining_seconds: 0.0,
+        fenced: true,
+    }
+}
+
 /// The answer for a device whose removal has started.
-pub(crate) fn removed(desired: Desired) -> Result<Report> {
+pub(crate) fn removed<D: Device>(desired: Desired) -> Result<Report> {
     match desired {
-        Desired::Stopped => Ok(Report::fenced(
+        Desired::Stopped => Ok(Report::fenced::<D>(
             Phase::Stopped,
             "The device is being removed.",
         )),
@@ -1010,7 +1090,7 @@ fn isolation_script(ports: &[u16]) -> String {
     )
 }
 
-fn judge_isolation(output: &str, ports: &[u16], canary_connections: usize) -> Isolation {
+fn judge_isolation(output: &str, ports: &[u16], canary_connections: usize) -> Verdict {
     let mut results: BTreeMap<u16, (&str, String)> = BTreeMap::new();
     let mut done = false;
     for line in output.lines().map(str::trim) {
@@ -1022,13 +1102,13 @@ fn judge_isolation(output: &str, ports: &[u16], canary_connections: usize) -> Is
         if let (Some(Ok(port)), Some(status)) = (parts.next().map(str::parse), parts.next()) {
             let reason = parts.next().unwrap_or("").to_ascii_lowercase();
             if status == "0" {
-                return Isolation::Reachable;
+                return Verdict::Reachable;
             }
             results.insert(port, (status, reason));
         }
     }
     if canary_connections > 0 {
-        return Isolation::Reachable;
+        return Verdict::Reachable;
     }
     let refused = |port: &u16| {
         results.get(port).is_some_and(|(status, reason)| {
@@ -1039,9 +1119,9 @@ fn judge_isolation(output: &str, ports: &[u16], canary_connections: usize) -> Is
         })
     };
     if done && ports.iter().all(refused) {
-        Isolation::Isolated
+        Verdict::Isolated
     } else {
-        Isolation::Inconclusive
+        Verdict::Inconclusive
     }
 }
 
@@ -1055,16 +1135,16 @@ mod tests {
                        canaveral-isolation 5554 1 nc: connect: Network is unreachable\n\
                        canaveral-isolation-done\n";
         let ports = [5037, 5554];
-        assert_eq!(judge_isolation(refused, &ports, 0), Isolation::Isolated);
+        assert_eq!(judge_isolation(refused, &ports, 0), Verdict::Isolated);
         // The guest's answer does not matter once the host saw a connection.
-        assert_eq!(judge_isolation(refused, &ports, 1), Isolation::Reachable);
+        assert_eq!(judge_isolation(refused, &ports, 1), Verdict::Reachable);
         assert_eq!(
             judge_isolation(refused, &[5037, 5554, 8443], 0),
-            Isolation::Inconclusive
+            Verdict::Inconclusive
         );
         assert_eq!(
             judge_isolation("canaveral-isolation 5037 0 \n", &ports, 0),
-            Isolation::Reachable
+            Verdict::Reachable
         );
         for unclear in [
             "",
@@ -1077,7 +1157,7 @@ mod tests {
         ] {
             assert_eq!(
                 judge_isolation(unclear, &[5037], 0),
-                Isolation::Inconclusive,
+                Verdict::Inconclusive,
                 "{unclear}"
             );
         }

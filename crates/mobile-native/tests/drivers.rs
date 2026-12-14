@@ -253,6 +253,33 @@ fn an_emulator_ends_at_its_renewed_deadline_without_its_host() {
 }
 
 #[test]
+fn a_renewal_the_supervisor_sees_too_late_opens_nothing() {
+    let lab = android();
+    let lease = Uuid::new_v4();
+    let mine = emulator(lease);
+    let first = after(6);
+    lab.ready(&mine, &until(lease, 1, first));
+    let processes = lab.processes(&mine);
+    // It is alive and holds its lock, but it does not get to run for a while.
+    let supervisor = lab.root.pid(mine.machine_id, "supervisorPid");
+    kill(supervisor, libc::SIGSTOP);
+    let renewal = until(lease, 2, after(120));
+    let refresh = || lab.driver.refresh(&mine, Desired::Running, &renewal);
+    assert_eq!(refresh().unwrap(), None);
+    assert!(lab.driver.serial(&mine).is_ok());
+    std::thread::sleep(first.saturating_duration_since(Instant::now()));
+    assert!(lab.driver.serial(&mine).is_err());
+    let report = lab.driver.reconcile(&mine, Desired::Running, &renewal);
+    assert_ne!(report.unwrap().phase, Phase::Ready);
+    kill(supervisor, libc::SIGCONT);
+    eventually(15, "the first deadline stops the emulator", || {
+        assert!(lab.driver.serial(&mine).is_err());
+        processes.iter().all(|pid| gone(*pid))
+    });
+    eventually(10, "the stop is proven", || lab.remove(&mine).is_ok());
+}
+
+#[test]
 fn a_fence_stops_the_emulator_and_proves_it() {
     let lab = android();
     let lease = Uuid::new_v4();

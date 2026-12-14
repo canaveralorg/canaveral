@@ -4,16 +4,19 @@
 //! account that runs this host, with that account's network and files. Nothing here
 //! separates it from the host or from other simulators. That is why a lease needs the
 //! operator's explicit opt-in per image, and why it is for trusted code only.
-use crate::android::{removed, text_output};
+use crate::android::{no_grant, removed, text_output, PENDING, WORKING};
 use crate::assignment::{offered, Desired, Device, Ended, Offer, Phase, Report};
 use crate::error::refuse;
 use crate::host::{
-    Command, CommandRunner, Host, Platform, SupervisorState, SupervisorStatus, TreeProbe, TreeState,
+    ClockSample, Command, CommandRunner, Host, Platform, SupervisorState, SupervisorStatus,
+    TreeProbe, TreeState,
 };
-use crate::lease::{self, Grant, GrantSource, Launch, SupervisorRecord};
+use crate::lease::{self, GrantSource, Launch, Lease, SupervisorRecord};
 use crate::removal::Removal;
-use crate::store::{exists, private_dir, read, remove_file, save, Binding, Layout, Stored};
-use crate::{Arch, Assignment, Code, IosDevice, MobileError, Result};
+use crate::store::{
+    confirm_private, exists, private_dir, read, remove_file, save, Binding, Layout, Stored,
+};
+use crate::{Arch, Assignment, Code, IosDevice, IsolationClass, MobileError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -21,9 +24,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
-
-/// The only isolation class a simulator lease runs in. Every surface has to show it.
-pub const IOS_LEASE_ISOLATION: &str = "shared-host";
 
 /// macOS limits a Unix socket path to 104 bytes, terminator included.
 const COMPANION_SOCKET_BYTES: usize = 100;
@@ -38,6 +38,7 @@ const CREATE_STARTED: &str = "create-started.json";
 const CREATED: &str = "simulator.json";
 const READY: &str = "lease-ready.json";
 const OBSERVATION: &str = "lease-stop-observation.json";
+const CREATE_OBSERVATION: &str = "create-observation.json";
 const TREE_SEEN: &str = "lease-tree-observed.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,7 +98,7 @@ struct Creation {
 #[serde(rename_all = "camelCase")]
 struct ReadyReceipt {
     boot_id: Uuid,
-    isolation: String,
+    isolation: IsolationClass,
     network_isolation: String,
 }
 
@@ -140,6 +141,20 @@ enum Stop {
     Ended,
     /// The supervisor is gone without a receipt and the evidence is incomplete.
     Lost,
+}
+
+fn report(phase: Phase, detail: impl Into<String>) -> Report {
+    Report::new::<IosDevice>(phase, detail)
+}
+
+fn fenced(phase: Phase, detail: impl Into<String>) -> Report {
+    Report::fenced::<IosDevice>(phase, detail)
+}
+
+/// A single simulator's identity, and never one of the words `simctl` takes instead of
+/// one, such as `all` or `booted`.
+fn is_udid(text: &str) -> bool {
+    text.len() == 36 && Uuid::try_parse(text).is_ok()
 }
 
 fn same_udid(one: &str, two: &str) -> bool {
@@ -288,6 +303,7 @@ impl IosDriver {
             .map(|image| Offer {
                 device: image.device.clone(),
                 arch: image.arch,
+                isolation: IosDevice::ISOLATION,
                 missing: if !runtimes.iter().any(|runtime| {
                     runtime["identifier"] == *image.device.runtime && runtime["isAvailable"] == true
                 }) {
@@ -319,6 +335,15 @@ impl IosDriver {
         }))
     }
 
+    fn lease<'a>(&'a self, machine: &Machine, binding: &'a Binding) -> Lease<'a> {
+        Lease {
+            host: &*self.host,
+            layout: &self.layout,
+            binding,
+            id: machine.lease,
+        }
+    }
+
     fn removal<'a>(&'a self, binding: &'a Binding) -> Removal<'a> {
         Removal {
             layout: &self.layout,
@@ -329,90 +354,101 @@ impl IosDriver {
 
     /// Brings the simulator one step closer to what is desired and reports where it is.
     /// The caller repeats it; every step starts again from the records.
+    ///
+    /// `Stopped` fences before anything else, also while another call works on the device.
     pub fn reconcile(
         &self,
         machine: &Machine,
         desired: Desired,
         grant: GrantSource,
     ) -> Result<Report> {
-        machine.validate()?;
-        let _lock = self.layout.lock(machine.machine_id)?;
         let binding = self.binding(machine);
+        let lease = self.lease(machine, &binding);
+        let closed = match desired {
+            Desired::Stopped => lease.fence(),
+            Desired::Running => Ok(()),
+        };
+        machine.validate()?;
+        let _lock = match self.layout.lock(machine.machine_id) {
+            Err(error) if error.code == Code::Busy && desired == Desired::Stopped => {
+                closed?;
+                return Ok(fenced(Phase::Stopping, WORKING));
+            }
+            lock => lock?,
+        };
         if self.removal(&binding).begun()? {
-            return removed(desired);
+            return removed::<IosDevice>(desired);
         }
+        closed?;
         let storage = match (self.layout.find(&binding)?, desired) {
             (Stored::Present(storage), _) => storage,
             (Stored::Never, Desired::Stopped) => {
-                return Ok(Report::fenced(
-                    Phase::Stopped,
-                    "The simulator was never started.",
-                ))
+                return Ok(fenced(Phase::Stopped, "The simulator was never started."))
             }
             (Stored::Missing, _) => {
-                return Ok(Report::fenced(
+                return Ok(fenced(
                     Phase::Unknown,
                     "The simulator's storage is gone without a removal; inspect the host.",
                 ))
             }
             (Stored::Never, Desired::Running) => {
                 self.require_offered(machine)?;
-                lease::require_current(&grant(), machine.lease)?;
+                lease.require_current(&grant())?;
                 self.layout.open(&binding)?
             }
         };
         let stopping = desired == Desired::Stopped;
         let Some(launch) = lease::launch(&storage)? else {
             if exists(&storage.join(lease::SUPERVISOR))? {
-                return Ok(Report::new(
+                return Ok(report(
                     Phase::Unknown,
                     "A supervisor record exists without a launch; inspect the host.",
                 ));
             }
             if stopping {
-                return Ok(Report::fenced(
-                    Phase::Stopped,
-                    "The simulator was never started.",
-                ));
+                // The same proof that the removal asks for.
+                return Ok(match self.stop_state(machine, &binding, &storage)? {
+                    Stop::Proven => fenced(Phase::Stopped, "The simulator was never started."),
+                    _ => fenced(
+                        Phase::Stopping,
+                        "The simulator's creation is unconfirmed or its device set is not quiet yet; removal waits.",
+                    ),
+                });
             }
             return self.launch(machine, &binding, &storage, grant);
         };
-        if stopping {
-            // First, so that access ends even when nothing else here can be answered.
-            lease::fence(&storage)?;
-        }
         let ended = if stopping {
             Phase::Stopping
         } else {
             Phase::Failed
         };
-        match self.stop_state(machine, &storage)? {
-            Stop::Proven if stopping => Ok(Report::fenced(
-                Phase::Stopped,
-                "The simulator is proven stopped.",
-            )),
-            Stop::Proven => Ok(Report::fenced(
+        match self.stop_state(machine, &binding, &storage)? {
+            Stop::Proven if stopping => {
+                Ok(fenced(Phase::Stopped, "The simulator is proven stopped."))
+            }
+            Stop::Proven => Ok(fenced(
                 Phase::Failed,
                 "The simulator stopped; a lease is never relaunched.",
             )),
-            Stop::Ended => Ok(Report::fenced(
+            Stop::Ended => Ok(fenced(
                 ended,
                 "The supervisor ended and its stop is not confirmed yet; removal waits.",
             )),
             Stop::Lost => {
-                lease::fence(&storage)?;
-                Ok(Report::fenced(
+                lease.fence()?;
+                Ok(fenced(
                     ended,
                     "The lease supervisor is gone without a stop receipt. Access is fenced; removal waits until the simulator's processes are proven absent.",
                 ))
             }
-            Stop::Held if stopping => Ok(Report::fenced(
-                Phase::Stopping,
-                "Access is fenced; the supervisor's stop proof is pending.",
-            )),
+            Stop::Held if stopping => Ok(fenced(Phase::Stopping, PENDING)),
             Stop::Held => {
-                lease::refresh(&*self.host, &storage, grant, false)?;
-                self.readiness(machine, &binding, &storage, &launch)
+                let offer = self.require_offered(machine);
+                if lease.refresh(&storage, grant, offer.is_ok())? {
+                    return lease::ended("The lease is fenced.");
+                }
+                offer?;
+                self.readiness(machine, &lease, &storage, &launch)
             }
         }
     }
@@ -427,9 +463,10 @@ impl IosDriver {
         grant: GrantSource,
     ) -> Result<Report> {
         self.require_offered(machine)?;
-        lease::require_current(&grant(), machine.lease)?;
+        let lease = self.lease(machine, binding);
+        lease.require_current(&grant())?;
         let Some(udid) = self.provision(machine, binding, storage)? else {
-            return Ok(Report::new(
+            return Ok(report(
                 Phase::Failed,
                 "Creating the simulator did not complete and is never repeated; remove the device.",
             ));
@@ -448,8 +485,7 @@ impl IosDriver {
             "--log-level".into(),
             "info".into(),
         ];
-        lease::start(
-            &*self.host,
+        lease.start(
             storage,
             Launch {
                 version: 3,
@@ -469,7 +505,7 @@ impl IosDriver {
             })),
             grant,
         )?;
-        Ok(Report::new(
+        Ok(report(
             Phase::Starting,
             "The simulator is booting under its native supervisor.",
         ))
@@ -504,9 +540,7 @@ impl IosDriver {
                 &machine.device.runtime,
             ];
             match self.simctl(Some(&set), &args, COMMAND) {
-                Ok(udid) if Uuid::try_parse(&udid).is_ok() && udid.len() == 36 => {
-                    creation.udid = Some(udid)
-                }
+                Ok(udid) if is_udid(&udid) => creation.udid = Some(udid),
                 // It never ran, so the attempt is withdrawn. The new set is still empty.
                 Err(error) if error.code == Code::ToolUnavailable => {
                     let _ = std::fs::remove_dir(&set);
@@ -554,13 +588,15 @@ impl IosDriver {
         let Some(device) = found.pop().filter(|_| found.is_empty()) else {
             return foreign();
         };
-        let outside = |path: &PathBuf| !path.starts_with(&set) || *path == set;
         if !same_udid(&device.udid, &udid)
             || device.name != machine.device_name()
             || device.runtime != machine.device.runtime
             || device.device_type_identifier != machine.device.device_type
             || !device.is_available
-            || device.data_path.as_ref().is_some_and(outside)
+            || device
+                .data_path
+                .as_ref()
+                .is_some_and(|path| outside(path, &set))
         {
             return foreign();
         }
@@ -569,20 +605,47 @@ impl IosDriver {
 
     // Stop proof
 
-    fn stop_state(&self, machine: &Machine, storage: &Path) -> Result<Stop> {
+    /// Without a launch nothing ever asked for a boot: only a supervisor boots a leased
+    /// simulator. If a device set exists, CoreSimulator still has to report everything in it
+    /// shut down. Ending a `simctl` client does not cancel what CoreSimulator began for it,
+    /// so a creation that was never confirmed also has to stay quiet for a while.
+    fn never_booted(&self, machine: &Machine, storage: &Path) -> Result<bool> {
+        let set = Self::set(storage);
+        if !exists(&set)? {
+            return Ok(true);
+        }
+        let observation = storage.join(CREATE_OBSERVATION);
+        let quiet = self
+            .inventory(&set)
+            .is_ok_and(|found| found.iter().all(|device| device.state == "Shutdown"));
+        if !quiet {
+            return remove_file(&observation).map(|()| false);
+        }
+        if exists(&storage.join(CREATED))? {
+            return Ok(true);
+        }
+        let set = set.to_string_lossy().into_owned();
+        if self
+            .host
+            .command_lines()?
+            .iter()
+            .any(|line| line.contains(&set))
+        {
+            return remove_file(&observation).map(|()| false);
+        }
+        settled(&observation, machine.machine_id, &self.host.clock()?)
+    }
+
+    fn stop_state(&self, machine: &Machine, binding: &Binding, storage: &Path) -> Result<Stop> {
         let record: Option<SupervisorRecord> = read(&storage.join(lease::SUPERVISOR))?;
         let Some(launch) = lease::launch(storage)? else {
-            // Only a supervisor boots a leased simulator and none was ever asked to. If a
-            // device set exists, CoreSimulator still has to report everything in it shut down.
-            if record.is_some() {
-                return Ok(Stop::Lost);
-            }
-            let set = Self::set(storage);
-            let quiet = !exists(&set)?
-                || self
-                    .inventory(&set)
-                    .is_ok_and(|found| found.iter().all(|device| device.state == "Shutdown"));
-            return Ok(if quiet { Stop::Proven } else { Stop::Lost });
+            return Ok(
+                if record.is_none() && self.never_booted(machine, storage)? {
+                    Stop::Proven
+                } else {
+                    Stop::Lost
+                },
+            );
         };
         if launch.machine_id != machine.machine_id || launch.lease_id != machine.lease {
             return refuse(Code::Ownership, "The launch belongs to another lease.");
@@ -621,7 +684,7 @@ impl IosDriver {
         // Recovery takes the supervisor's own lock. Fence first, so that nobody takes the
         // recovery for a supervisor that still enforces the lease.
         if record.is_some() && receipt.is_none() {
-            lease::fence(storage)?;
+            self.lease(machine, binding).fence()?;
         }
         let proven = self
             .stop_evidence(storage, &launch, record.as_ref(), receipt.as_ref(), &status)
@@ -714,7 +777,7 @@ impl IosDriver {
             if !quiet || record.is_some() && !exists(&seen)? {
                 return restart();
             }
-            if !settled(&observation, launch.boot_id, status)? {
+            if !settled(&observation, launch.boot_id, &status.clock)? {
                 return Ok(false);
             }
             if !tree_now.recovering {
@@ -743,14 +806,21 @@ impl IosDriver {
     // Access and readiness
 
     /// This assignment's own booted simulator, for one command. Ask again before every use:
-    /// this is the check that ends access when the lease does.
+    /// this is the check that ends access when the lease does, or when the operator
+    /// withdraws the opt-in. A command that is already running when the lease ends is cut
+    /// off by the supervisor, not by this.
     pub fn target(&self, machine: &Machine) -> Result<SimulatorTarget> {
+        self.require_offered(machine)?;
         let binding = self.binding(machine);
+        let lease = self.lease(machine, &binding);
         let Stored::Present(storage) = self.layout.find(&binding)? else {
             return lease::ended("The simulator does not exist.");
         };
-        lease::require_access(&*self.host, &storage, lease::launch(&storage)?.as_ref())?;
+        let launch = lease::launch(&storage)?;
+        lease.require_access(&storage, launch.as_ref())?;
         let device = self.simulator(machine, &binding, &storage)?;
+        // The lease can have ended while CoreSimulator answered.
+        lease.require_access(&storage, launch.as_ref())?;
         if device.state != "Booted" {
             return refuse(Code::CommandUnknown, "The simulator is not booted.");
         }
@@ -761,22 +831,41 @@ impl IosDriver {
         })
     }
 
-    /// Ready means booted, the only device of its set, and answering through the install
-    /// service, the launch service and the lease's own control companion.
     fn readiness(
         &self,
         machine: &Machine,
-        binding: &Binding,
+        lease: &Lease,
         storage: &Path,
         launch: &Launch,
     ) -> Result<Report> {
-        let waiting = |detail: &str| Ok(Report::new(Phase::Starting, detail));
+        let found = self.examine(machine, lease, storage, launch)?;
+        lease.confirm(storage, launch, found, |detail| {
+            report(Phase::Starting, detail)
+        })
+    }
+
+    /// Ready means booted, the only device of its set, and answering through the install
+    /// service, the launch service and the lease's own control companion.
+    fn examine(
+        &self,
+        machine: &Machine,
+        lease: &Lease,
+        storage: &Path,
+        launch: &Launch,
+    ) -> Result<Report> {
+        let waiting = |detail: &str| Ok(report(Phase::Starting, detail));
         let refused = |detail: &str| {
-            lease::fence(storage)?;
-            Ok(Report::fenced(Phase::Failed, detail))
+            lease.fence()?;
+            Ok(fenced(Phase::Failed, detail))
         };
-        lease::require_access(&*self.host, storage, Some(launch))?;
-        let device = match self.simulator(machine, binding, storage) {
+        // Nothing is sent to a device whose lease ended since the last answer.
+        let current = || lease.require_access(storage, Some(launch));
+        match current() {
+            Err(error) if error.code == Code::LeaseEnded => return Err(error),
+            Err(error) => return waiting(&format!("Waiting for the supervisor: {error}")),
+            Ok(()) => {}
+        }
+        let device = match self.simulator(machine, lease.binding, storage) {
             Ok(device) => device,
             // A set that is no longer exactly this lease's is never handed out.
             Err(error) if error.code == Code::Ownership => return refused(
@@ -788,32 +877,34 @@ impl IosDriver {
             return waiting("Waiting for the simulator to boot.");
         }
         let receipt = storage.join(READY);
-        let ready = || Ok(Report::new(Phase::Ready, "The simulator is ready."));
+        let ready = || Ok(report(Phase::Ready, "The simulator is ready."));
         if read::<ReadyReceipt>(&receipt)?.is_some_and(|found| found.boot_id == launch.boot_id) {
             return ready();
         }
         let set = Self::set(storage);
         let udid = &*device.udid;
         let services = || -> Result<bool> {
+            let simctl = |args: &[&str], timeout| {
+                current()?;
+                self.simctl(Some(&set), args, timeout)
+            };
             // Never `bootstatus -b`: that would boot the device, which only the supervisor may.
-            self.simctl(Some(&set), &["bootstatus", udid], BOOT_STATUS)?;
-            let listed = self.simctl(Some(&set), &["listapps", udid], COMMAND)?;
+            simctl(&["bootstatus", udid], BOOT_STATUS)?;
+            let listed = simctl(&["listapps", udid], COMMAND)?;
             let launchd = ["spawn", udid, "launchctl", "print", "system"];
-            Ok(!listed.is_empty() && !self.simctl(Some(&set), &launchd, COMMAND)?.is_empty())
+            Ok(!listed.is_empty() && !simctl(&launchd, COMMAND)?.is_empty())
         };
         if !services().unwrap_or(false) {
             return waiting("Waiting for the simulator's install and launch services.");
         }
-        let described = self.run(
-            vec![
-                self.config.idb.to_string_lossy().into_owned(),
-                "--companion".into(),
-                Self::companion(storage).to_string_lossy().into_owned(),
-                "describe".into(),
-                "--json".into(),
-            ],
-            COMMAND,
-        );
+        let describe = vec![
+            self.config.idb.to_string_lossy().into_owned(),
+            "--companion".into(),
+            Self::companion(storage).to_string_lossy().into_owned(),
+            "describe".into(),
+            "--json".into(),
+        ];
+        let described = current().and_then(|()| self.run(describe, COMMAND));
         let described: Value = described
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -834,7 +925,7 @@ impl IosDriver {
             &receipt,
             &ReadyReceipt {
                 boot_id: launch.boot_id,
-                isolation: IOS_LEASE_ISOLATION.into(),
+                isolation: IosDevice::ISOLATION,
                 network_isolation: "none".into(),
             },
         )?;
@@ -851,60 +942,64 @@ impl IosDriver {
         desired: Desired,
         grant: GrantSource,
     ) -> Result<Option<Report>> {
-        let stopping = desired == Desired::Stopped;
-        let Stored::Present(storage) = self.layout.find(&self.binding(machine))? else {
-            return Ok(None);
-        };
-        let Some(launch) = lease::launch(&storage)? else {
-            return Ok(None);
-        };
-        if !exists(&storage.join(lease::SUPERVISOR))? && !launch.refused && !launch.stop_proven {
-            return Ok(None);
+        let binding = self.binding(machine);
+        let lease = self.lease(machine, &binding);
+        if desired == Desired::Stopped {
+            lease.fence()?;
+        } else {
+            lease.heed(&grant())?;
         }
-        if let Ok(_lock) = self.layout.lock(machine.machine_id) {
-            if self.stop_state(machine, &storage)? == Stop::Proven {
-                return Ok(Some(Report::fenced(
-                    Phase::Stopped,
-                    "The simulator is proven stopped.",
-                )));
+        let pending = || fenced(Phase::Stopping, PENDING);
+        let launch = match self.layout.find(&binding)? {
+            Stored::Present(storage) => lease::launch(&storage)?.map(|launch| (storage, launch)),
+            _ => None,
+        };
+        let Some((storage, launch)) = launch else {
+            return Ok(lease.fenced()?.then(pending));
+        };
+        let settled = launch.refused || launch.stop_proven;
+        if settled || exists(&storage.join(lease::SUPERVISOR))? {
+            if let Ok(_lock) = self.layout.lock(machine.machine_id) {
+                if self.stop_state(machine, &binding, &storage)? == Stop::Proven {
+                    return Ok(Some(fenced(
+                        Phase::Stopped,
+                        "The simulator is proven stopped.",
+                    )));
+                }
             }
         }
-        Ok(
-            lease::refresh(&*self.host, &storage, grant, stopping)?.then(|| {
-                Report::fenced(
-                    Phase::Stopping,
-                    "Access is fenced; the supervisor's stop proof is pending.",
-                )
-            }),
-        )
+        // A withdrawn opt-in lets the lease run out at its present deadline at the latest.
+        let offer = self.require_offered(machine);
+        if lease.refresh(&storage, grant, offer.is_ok())? {
+            return Ok(Some(pending()));
+        }
+        offer.map(|()| None)
     }
 
     /// Fences the simulator and reports whether it is proven stopped. It needs neither a
     /// grant nor the opt-in, so withdrawing the opt-in never strands a lease.
     pub fn stop(&self, machine: &Machine) -> Result<Report> {
-        let refused = || Grant {
-            lease: Uuid::nil(),
-            revision: 0,
-            remaining_seconds: 0.0,
-            fenced: true,
-        };
-        self.reconcile(machine, Desired::Stopped, &refused)
+        self.reconcile(machine, Desired::Stopped, &no_grant)
     }
 
     /// Deletes the simulator through CoreSimulator and then its storage, after its stop is
-    /// proven. Repeat it with the same request until it succeeds.
+    /// proven and the request is on record. Repeat it with the same request until it
+    /// succeeds.
     pub fn remove(&self, machine: &Machine, request: Uuid, ended: Ended) -> Result<()> {
-        let _lock = self.layout.lock(machine.machine_id)?;
         let binding = self.binding(machine);
+        let closed = self.lease(machine, &binding).fence();
+        let _lock = self.layout.lock(machine.machine_id)?;
         let removal = self.removal(&binding);
-        if removal.resume(request)? {
+        let dispose = &|storage: &Path| self.empty_set(machine, &binding, storage);
+        if removal.resume(request, dispose)? {
             return Ok(());
         }
+        closed?;
         let storage =
             match self.layout.find(&binding)? {
                 Stored::Never => {
                     let path = self.layout.device(machine.machine_id);
-                    return removal.remove(request, ended, exists(&path)?);
+                    return removal.remove(request, ended, exists(&path)?, &|_| Ok(()));
                 }
                 Stored::Missing => return refuse(
                     Code::StorageMissing,
@@ -912,57 +1007,90 @@ impl IosDriver {
                 ),
                 Stored::Present(storage) => storage,
             };
-        lease::fence(&storage)?;
-        if self.stop_state(machine, &storage)? != Stop::Proven {
+        if self.stop_state(machine, &binding, &storage)? != Stop::Proven {
             return refuse(
                 Code::StopUnconfirmed,
                 "The simulator is not proven stopped; nothing was removed.",
             );
         }
-        self.empty_set(machine, &Self::set(&storage))?;
-        removal.remove(request, ended, true)
+        // Asked before the journal is written too, so a set that is not this lease's does
+        // not leave a removal behind that can never finish.
+        self.deletable(machine, &binding, &storage)?;
+        removal.remove(request, ended, true, dispose)
     }
 
-    /// Nothing else creates devices in this set, so one with another name means that the
-    /// set is not what this lease made.
-    fn empty_set(&self, machine: &Machine, set: &Path) -> Result<()> {
-        if !exists(set)? {
-            return Ok(());
+    /// The one simulator that the removal may delete. It has to be the one the creation
+    /// receipt names. A creation that was never confirmed has no such name, so there the
+    /// only device of the set has to match everything that was asked for.
+    fn deletable(
+        &self,
+        machine: &Machine,
+        binding: &Binding,
+        storage: &Path,
+    ) -> Result<Option<String>> {
+        let set = Self::set(storage);
+        if !exists(&set)? {
+            return Ok(None);
         }
-        let incomplete = |_| {
-            MobileError::new(
-                Code::RemovalIncomplete,
-                "The simulator's deletion is unconfirmed; the removal is resumed later.",
-            )
+        // CoreSimulator follows whatever is at this path.
+        confirm_private(&set)?;
+        let mut found = self.inventory(&set).map_err(unconfirmed)?;
+        let Some(device) = found.pop() else {
+            return Ok(None);
         };
-        let found = self.inventory(set).map_err(incomplete)?;
-        if found
-            .iter()
-            .any(|device| device.name != machine.device_name())
+        let created: Option<Creation> = read(&storage.join(CREATED))?;
+        let intent: Option<Creation> = read(&storage.join(CREATE_STARTED))?;
+        let named = match &created {
+            Some(created) => created
+                .udid
+                .as_ref()
+                .is_some_and(|udid| same_udid(udid, &device.udid)),
+            None => true,
+        };
+        let ours = created.or(intent).is_some_and(|receipt| {
+            receipt.fingerprint == binding.fingerprint
+                && receipt.device_set == set
+                && receipt.name == device.name
+        });
+        if !found.is_empty()
+            || !named
+            || !ours
+            || !is_udid(&device.udid)
+            || device.name != machine.device_name()
+            || device.runtime != machine.device.runtime
+            || device.device_type_identifier != machine.device.device_type
+            || device
+                .data_path
+                .as_ref()
+                .is_some_and(|path| outside(path, &set))
         {
             return refuse(
                 Code::Ownership,
-                "The device set holds a simulator this lease did not create; nothing was removed.",
+                "The device set holds a simulator this lease did not create; it was not removed.",
             );
         }
-        if found.iter().any(|device| device.state != "Shutdown") {
+        if device.state != "Shutdown" {
             return refuse(Code::StopUnconfirmed, "The simulator is not shut down.");
         }
-        for device in &found {
-            self.simctl(Some(set), &["delete", &device.udid], COMMAND)
-                .map_err(incomplete)?;
-        }
-        if self.inventory(set).map_err(incomplete)?.is_empty() {
-            Ok(())
-        } else {
-            refuse(
-                Code::RemovalIncomplete,
-                "The simulator's deletion is unconfirmed; the removal is resumed later.",
-            )
+        Ok(Some(device.udid))
+    }
+
+    /// Runs with the removal on record, and again when that one is resumed.
+    fn empty_set(&self, machine: &Machine, binding: &Binding, storage: &Path) -> Result<()> {
+        let Some(udid) = self.deletable(machine, binding, storage)? else {
+            return Ok(());
+        };
+        let set = Self::set(storage);
+        self.simctl(Some(&set), &["delete", &udid], COMMAND)
+            .map_err(unconfirmed)?;
+        match self.inventory(&set).map_err(unconfirmed)?.len() {
+            0 => Ok(()),
+            _ => Err(unconfirmed(())),
         }
     }
 
-    /// Drops the records of a finished removal. Until then a replay is recognized.
+    /// Drops the records of a finished removal, its fence included. Call it only when
+    /// nothing can ask for this device any more; until then a replay is recognized.
     pub fn forget(&self, machine: &Machine) -> Result<()> {
         let _lock = self.layout.lock(machine.machine_id)?;
         let binding = self.binding(machine);
@@ -970,12 +1098,23 @@ impl IosDriver {
     }
 }
 
+fn outside(path: &Path, set: &Path) -> bool {
+    !path.starts_with(set) || path == set
+}
+
+fn unconfirmed<T>(_: T) -> MobileError {
+    MobileError::new(
+        Code::RemovalIncomplete,
+        "The simulator's deletion is unconfirmed; the removal is resumed later.",
+    )
+}
+
 /// Counts consecutive quiet looks on the host's continuous clock.
-fn settled(path: &Path, boot_id: Uuid, status: &SupervisorStatus) -> Result<bool> {
-    let now = status.clock.continuous;
+fn settled(path: &Path, boot_id: Uuid, clock: &ClockSample) -> Result<bool> {
+    let now = clock.continuous;
     let previous = read::<Observation>(path)?.filter(|previous| {
         previous.boot_id == boot_id
-            && previous.boot_session_id == status.clock.boot_session_id
+            && previous.boot_session_id == clock.boot_session_id
             && now >= previous.since
     });
     let observation = match previous {
@@ -986,7 +1125,7 @@ fn settled(path: &Path, boot_id: Uuid, status: &SupervisorStatus) -> Result<bool
         None => Observation {
             version: 1,
             boot_id,
-            boot_session_id: status.clock.boot_session_id.clone(),
+            boot_session_id: clock.boot_session_id.clone(),
             since: now,
             samples: 1,
         },

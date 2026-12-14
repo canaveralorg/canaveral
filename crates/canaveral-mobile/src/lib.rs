@@ -31,8 +31,8 @@ pub use android::{
     foreign_mapping, AndroidConfig, AndroidDriver, GUEST_HOST_ALIAS, LEASE_ISOLATION_ARGUMENTS,
 };
 pub use assignment::{
-    AndroidDevice, Arch, Assignment, Desired, Device, Ended, IosDevice, Offer, Phase, Report,
-    Resources,
+    AndroidDevice, Arch, Assignment, Desired, Device, Ended, IosDevice, IsolationClass, Offer,
+    Phase, Report, Resources,
 };
 pub use error::{Class, Code, MobileError, Result};
 pub use host::{
@@ -40,6 +40,6 @@ pub use host::{
     RunFailure, SimulatorTree, Supervised, SupervisorState, SupervisorStatus, TreeProbe, TreeState,
     SUPERVISOR_REFUSED,
 };
-pub use ios::{IosConfig, IosDriver, IosImage, SimulatorTarget, IOS_LEASE_ISOLATION};
+pub use ios::{IosConfig, IosDriver, IosImage, SimulatorTarget};
 pub use lease::{Grant, GrantSource};
 pub use native::{NativeHost, ProcessRunner};

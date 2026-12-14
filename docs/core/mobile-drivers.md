@@ -10,12 +10,17 @@ proven](#what-is-proven).
 | Crate | Role |
 | --- | --- |
 | `crates/canaveral-mobile` | The library. Decides what to create, launch, fence and remove. |
-| `crates/mobile-native` | The lease supervisor; its behaviour is unchanged. A small process per device that outlives the daemon and stops the device at its deadline. |
+| `crates/mobile-native` | The lease supervisor. A small process per device that outlives the daemon and stops the device at its deadline. |
 
 The library is a separate crate so that the supervisor stays small. They share
 JSON files in the device's private storage and one request line, not Rust
 types. `crates/mobile-native/tests/drivers.rs` runs the library against the
 real supervisor binary, so the two cannot drift apart unnoticed.
+
+The supervisor changed in two ways since 0.9. It publishes the deadline it
+enforces in `lease-enforced.json`, and two status probes at the same moment no
+longer take each other for a live supervisor. When and how it stops a device is
+unchanged.
 
 The library does not depend on `crates/canaveral-vm`. Tool commands go through
 `CommandRunner`; clocks, processes and the supervisor go through `Host`. Tests
@@ -33,12 +38,28 @@ Both device kinds:
   created.
 - The deadline is published on the host's continuous clock. The same grant
   revision can only shorten it, a newer one replaces it, an older one is
-  refused. A fence is final.
-- A stop fences first, then waits for proof. A lost supervisor fences at once.
+  refused.
+- A renewal after the deadline does nothing. One before it opens access only
+  once the supervisor enforces it, because the supervisor may already be
+  stopping the device.
+- A fence is final, also before the device exists. It is recorded outside the
+  device's storage and needs no clock, no valid revision and no lock that a
+  running `reconcile` holds. Every access, launch and renewal checks it.
+- Access is checked before every readiness command and again after the last
+  one, so an answer that arrives after the lease ended counts for nothing. A
+  command that is already running is not interrupted; the supervisor stops the
+  device under it.
+- A stop fences first, then waits for proof. `Stopped` is reported only with the
+  proof that a removal needs. A lost supervisor ends access at once.
 - A creation or launch with an unknown outcome is never repeated. One that
   provably never started is.
-- Removal needs an ended lease and a proven stop. It is journalled, checks that
-  it deletes what it created, and resumes after a crash at any step.
+- Removal needs an ended lease and a proven stop. It is journalled before
+  anything is deleted, deletes only what this lease created, and resumes after
+  a crash at any step. A journal that is empty, of another version or of another
+  assignment proves nothing.
+- `forget` drops an assignment's records, its fence included. It needs a
+  completed removal and no storage that came back. Call it only when control can
+  no longer ask for this device.
 - Storage that vanished without a removal is reported `Unknown`. It is neither
   recreated nor called stopped.
 
@@ -50,10 +71,19 @@ fails one of the last three checks is fenced and the reason is kept.
 iOS: each lease gets a private CoreSimulator device set with one simulator,
 controlled through its own `idb_companion` socket. **The isolation class is
 `shared-host`:** an app runs as the host's macOS account, with its files and
-network. Each image therefore needs the operator's opt-in, and every report
-surface must show the class. Without a supervisor receipt, a stop counts only
-after the simulator's processes were seen once and then stayed absent for five
-seconds over three looks.
+network. Each image therefore needs the operator's opt-in, and every offer and
+report carries the class. When the operator withdraws the opt-in, access and
+renewal end at once and the device runs out at its current deadline; stopping
+and removing it still work.
+
+Without a supervisor receipt, a simulator's stop counts only after its processes
+were seen once and then stayed absent for five seconds over three looks. A
+simulator whose creation was not confirmed counts as stopped only after the same
+five seconds in which no process names its device set.
+
+A removal deletes one simulator: the one whose identifier the creation returned.
+Without a confirmed creation it is the only one in the set, and only if its name,
+type, runtime and data path are what the lease asked for.
 
 ## Changed from 0.9
 
@@ -61,7 +91,13 @@ seconds over three looks.
 | --- | --- |
 | A leftover lock file blocked a device until an operator removed it | Kernel locks, released when the holder exits |
 | A port reservation without a launch, or a tool that never started, blocked the device | Tried again |
-| An AVD creation without a confirmed outcome needed an operator | Can be removed once no process names the device |
+| A creation without a confirmed outcome needed an operator | Can be removed once nothing of it runs |
+| A renewal on disk opened access even if the supervisor had already seen the deadline pass | Opens access once the supervisor enforces it |
+| A fence needed a clock, a current revision and existing storage, and could wait for a running reconcile | Needs none of them |
+| Access was checked once, at the start of a readiness pass | Checked around every command |
+| An iOS removal deleted every simulator in the set before its journal was written | Journal first, then only this lease's simulator |
+| iOS reported a stop that a removal did not accept | One proof for both |
+| Withdrawing the iOS opt-in ended access but not renewal | Ends both |
 | Android stop proof was derived again at every look | Recorded once, because process ids are reused |
 | adb port mappings were checked only with tunnels enabled | Always checked, on every readiness pass |
 | Tools inherited the host's environment | The caller supplies it |
@@ -97,12 +133,22 @@ port does.
 | Android: daemon loss, renewal, restart during a lease, crash around the launch, Linux hosts, other emulator versions | Fixtures only |
 | iOS: expiry, forced shutdown, interrupted boot, supervisor loss and recovery, several devices at once | Fixtures only |
 | iOS: processes found by their `launchd_sim` name, and the five-second settling period | Fixtures only; both are assumptions about CoreSimulator |
-| The Rust library with the real supervisor and stand-in tools: deadline, renewal, fence, supervisor loss, refusal | Automated, on macOS |
+| The Rust library with the real supervisor and stand-in tools: deadline, renewal, a renewal that comes too late, fence, supervisor loss, refusal | Automated, on macOS |
 | **The Rust library with a real emulator or simulator** | **None** |
 
-Known limit: if the supervisor dies during an iOS teardown it can leave
-`lease-tree.dirty`. The device then stays fenced and an operator has to recover
-it.
+Known limits:
+
+- If the supervisor dies during an iOS teardown it can leave `lease-tree.dirty`.
+  The device then stays fenced and an operator has to recover it.
+- If the host stops between an Android launch and the supervisor's first record,
+  the stop is proven by a process list without the device's name in it. In the
+  0.9 trial of 19 November the running emulator kept the launcher's arguments, so
+  the name was there. That is one macOS host and one emulator version; Linux and
+  the moment before the record were not observed.
+- CoreSimulator does its work outside `simctl`, so a creation may go on after
+  its `simctl` client is gone. Nobody has tested how long. The five seconds
+  above are a margin, not a proof. If a simulator is written after its removal,
+  `forget` refuses and an operator has to look.
 
 ## What the driver contract needs
 
@@ -112,11 +158,15 @@ there is no adapter. The contract needs:
 - A device spec with the exact SDK identifiers, beside the machine spec.
 - A readiness state with a reason. "Process started" is not "ready".
 - An isolation class, `isolated` or `shared-host`, with the operator's opt-in.
+  Offers and reports of this library carry it.
 - A state for "fenced, stop not proven", distinct from failure, that keeps the
   capacity reserved.
 - Removal with a stable request id and the reason the lease ended.
 - A grant per lease with a revision and remaining seconds, and a call to
-  `refresh` on every change that does not wait for a running `reconcile`.
+  `refresh` or `stop` on every change that does not wait for a running
+  `reconcile`.
+- A retryable answer to an access check, for the moment in which the supervisor
+  has not accepted a renewal yet.
 - An access check before every command: `serial()` for Android, `target()` for
   iOS.
 

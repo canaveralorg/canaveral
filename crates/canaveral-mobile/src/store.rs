@@ -12,6 +12,9 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+/// Prefix of a journal directory that `forget` has taken away.
+const FORGOTTEN: &str = ".forgotten-";
+
 /// The supervisor refuses larger records, so neither side ever writes one.
 const RECORD_LIMIT: u64 = 65_536;
 
@@ -144,7 +147,7 @@ pub fn remove_file(path: &Path) -> Result<()> {
 }
 
 /// Confirms a real directory of this account that nobody else can enter.
-fn confirm_private(path: &Path) -> Result<()> {
+pub fn confirm_private(path: &Path) -> Result<()> {
     let found = metadata(path)?;
     let private = found.is_some_and(|found| {
         found.is_dir()
@@ -208,6 +211,16 @@ impl FileLock {
                 _ => return Err(error),
             }
         }
+    }
+
+    /// Whether the locked file is still the one at this path.
+    fn is_at(&self, path: &Path) -> Result<bool> {
+        let held = self
+            .0
+            .metadata()
+            .map_err(|error| io_error("A device lock cannot be inspected", error))?;
+        Ok(metadata(path)?
+            .is_some_and(|found| (found.dev(), found.ino()) == (held.dev(), held.ino())))
     }
 
     pub fn now(path: &Path, what: &str) -> Result<Self> {
@@ -300,15 +313,74 @@ impl Layout {
         self.journal(machine_id).join("storage-created.json")
     }
 
+    /// The record that an assignment is fenced for good. Its name holds the assignment's
+    /// fingerprint, so a claim by another assignment only ever fences itself.
+    fn fence(&self, binding: &Binding) -> PathBuf {
+        self.journal(binding.machine_id)
+            .join(format!("fenced-{}.json", binding.fingerprint))
+    }
+
+    pub fn fenced(&self, binding: &Binding) -> Result<bool> {
+        exists(&self.fence(binding))
+    }
+
+    /// Needs no storage, so it also holds for a device that was never created.
+    pub fn record_fence(&self, binding: &Binding) -> Result<()> {
+        if self.fenced(binding)? {
+            return Ok(());
+        }
+        private_dir(&self.journals)?;
+        private_dir(&self.journal(binding.machine_id))?;
+        save(&self.fence(binding), &serde_json::json!({ "version": 1 }))
+    }
+
     /// Serializes every change to one assignment, across processes.
     pub fn lock(&self, machine_id: Uuid) -> Result<FileLock> {
+        self.lock_by(machine_id, &|path| {
+            FileLock::now(path, "Another operation is working on this device.")
+        })
+    }
+
+    fn lock_by(
+        &self,
+        machine_id: Uuid,
+        take: &dyn Fn(&Path) -> Result<FileLock>,
+    ) -> Result<FileLock> {
         private_dir(&self.journals)?;
         let journal = self.journal(machine_id);
-        private_dir(&journal)?;
-        FileLock::now(
-            &journal.join("assignment.lock"),
-            "Another operation is working on this device.",
-        )
+        let path = journal.join("assignment.lock");
+        for _ in 0..8 {
+            let lock = private_dir(&journal).and_then(|()| take(&path));
+            // `forget` may have moved the directory away at any point of this. A lock on a
+            // file that is no longer there excludes nobody.
+            match lock {
+                Ok(lock) if lock.is_at(&path)? => return Ok(lock),
+                Err(error) if error.code == Code::Busy || exists(&path)? => return Err(error),
+                _ => {}
+            }
+        }
+        refuse(Code::Busy, "This device's records are being dropped.")
+    }
+
+    /// Drops every record of one assignment. The caller holds its lock. The directory
+    /// leaves its name in one step, so whoever comes next starts with a new directory and
+    /// a new lock that nothing here touches any more.
+    pub fn forget(&self, machine_id: Uuid) -> Result<()> {
+        let failed = |error| io_error("Removal journals cannot be deleted", error);
+        let dropped = format!("{FORGOTTEN}{machine_id}-{}", Uuid::new_v4());
+        fs::rename(self.journal(machine_id), self.journals.join(dropped)).map_err(failed)?;
+        sync_dir(&self.journals).map_err(failed)?;
+        // What a crash leaves here is nobody's any more, and the next call takes it away.
+        for entry in fs::read_dir(&self.journals).map_err(failed)?.flatten() {
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .is_some_and(|name| name.starts_with(FORGOTTEN))
+            {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+        Ok(())
     }
 
     /// Finds storage without creating it and confirms that it is this assignment's.
@@ -541,6 +613,65 @@ mod tests {
         drop(held);
         assert!(layout.lock(id).is_ok());
         drop(copy);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_lock_on_records_that_were_dropped_is_not_a_lock() {
+        let root = temp();
+        let (layout, id) = (layout(&root), Uuid::new_v4());
+        let dropped = std::cell::Cell::new(false);
+        // The holder before this one drops the records just as the lock is taken.
+        let held = layout
+            .lock_by(id, &|path| {
+                let lock = FileLock::now(path, "busy")?;
+                if !dropped.replace(true) {
+                    layout.forget(id)?;
+                }
+                Ok(lock)
+            })
+            .unwrap();
+        assert!(held
+            .is_at(&layout.journal(id).join("assignment.lock"))
+            .unwrap());
+        assert_eq!(layout.lock(id).unwrap_err().code, Code::Busy);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn forgetting_never_touches_what_the_next_holder_made() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        let root = temp();
+        let (layout, id) = (layout(&root), Uuid::new_v4());
+        let (inside, rounds) = (AtomicBool::new(false), AtomicUsize::new(0));
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while rounds.load(SeqCst) < 100 {
+                        let held = match layout.lock(id) {
+                            Ok(held) => held,
+                            Err(error) if error.code == Code::Busy => continue,
+                            Err(error) => panic!("{error}"),
+                        };
+                        assert!(!inside.swap(true, SeqCst), "two holders");
+                        let mine = layout.journal(id).join("mine");
+                        fs::write(&mine, "").unwrap();
+                        std::thread::yield_now();
+                        assert!(mine.exists(), "an earlier holder deleted this record");
+                        inside.store(false, SeqCst);
+                        layout.forget(id).unwrap();
+                        rounds.fetch_add(1, SeqCst);
+                        drop(held);
+                    }
+                });
+            }
+        });
+        // What a crash left half deleted goes with the next one.
+        fs::create_dir(layout.journals.join(".forgotten-x")).unwrap();
+        let held = layout.lock(id).unwrap();
+        layout.forget(id).unwrap();
+        drop(held);
+        assert_eq!(fs::read_dir(&layout.journals).unwrap().count(), 0);
         fs::remove_dir_all(root).unwrap();
     }
 

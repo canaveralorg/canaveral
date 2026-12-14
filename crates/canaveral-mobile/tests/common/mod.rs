@@ -33,7 +33,15 @@ pub struct Process {
     pub alive: bool,
     pub supervisor: i32,
     pub child: i32,
+    /// The terms its supervisor accepted last. Only its own poll changes them.
+    pub revision: u64,
+    pub deadline: f64,
+    /// It decided to stop the device. It still holds its lock and has written nothing yet.
+    pub stopping: bool,
 }
+
+/// Something that happens while the host waits for one answer.
+type Hook = (String, Box<dyn FnOnce() + Send>);
 
 pub struct State {
     pub continuous: f64,
@@ -46,6 +54,7 @@ pub struct State {
     pub processes: BTreeMap<PathBuf, Process>,
     pub extra_lines: Vec<String>,
     pub busy_ports: BTreeSet<u16>,
+    pub hook: Option<Hook>,
     pub calls: Vec<Vec<String>>,
     pub environments: Vec<BTreeMap<String, String>>,
     pub next_pid: i32,
@@ -62,6 +71,7 @@ pub struct State {
     pub mappings: [String; 2],
     // iOS
     pub create: Tool,
+    pub delete: Tool,
     pub simulators: BTreeMap<PathBuf, Vec<Value>>,
     pub simctl_fails: bool,
     pub tree: TreeState,
@@ -116,6 +126,7 @@ impl World {
                 processes: BTreeMap::new(),
                 extra_lines: Vec::new(),
                 busy_ports: BTreeSet::new(),
+                hook: None,
                 calls: Vec::new(),
                 environments: Vec::new(),
                 next_pid: 100_000,
@@ -129,6 +140,7 @@ impl World {
                 canary_hits: 0,
                 mappings: [String::new(), String::new()],
                 create: Tool::Works,
+                delete: Tool::Works,
                 simulators: BTreeMap::new(),
                 simctl_fails: false,
                 tree: TreeState::Present,
@@ -152,36 +164,83 @@ impl World {
         self.root.join("j").join(machine_id.to_string()).join(file)
     }
 
+    /// Time passes and the supervisors keep up with it.
     pub fn advance(&self, seconds: f64) {
-        self.state().continuous += seconds;
+        self.enforce();
+        self.pass(seconds);
         self.enforce();
     }
 
-    /// One pass of every live supervisor over its authorization.
-    pub fn enforce(&self) {
+    /// Time passes between two polls: no supervisor has looked since.
+    pub fn pass(&self, seconds: f64) {
+        self.state().continuous += seconds;
+    }
+
+    /// Every live supervisor reads its authorization once, by the native rules. One that
+    /// decides to stop goes on holding its lock, and nothing on disk says so yet.
+    pub fn poll(&self) {
         let mut state = self.state();
         if !state.supervising {
             return;
         }
         let (now, session) = (state.continuous, state.session.clone());
-        let held: Vec<PathBuf> = state
-            .processes
-            .iter()
-            .filter(|(_, process)| process.held)
-            .map(|(storage, _)| storage.clone())
-            .collect();
-        for storage in held {
+        for (storage, process) in &mut state.processes {
+            if !process.held || process.stopping {
+                continue;
+            }
             let allowed = read(&storage.join("lease-authorization.json"));
             let record = read(&storage.join("lease-supervisor.json"));
-            let current = allowed["fenced"] == false
-                && allowed["leaseId"] == record["leaseId"]
-                && allowed["bootSessionID"] == *session
-                && allowed["deadline"]
-                    .as_f64()
-                    .is_some_and(|deadline| now < deadline);
-            if !current {
-                stop(&mut state, &storage, Some(true));
+            let (revision, deadline) = (allowed["revision"].as_u64(), allowed["deadline"].as_f64());
+            let (Some(revision), Some(deadline)) = (revision, deadline) else {
+                process.stopping = true;
+                continue;
+            };
+            if revision > process.revision && now < process.deadline {
+                (process.revision, process.deadline) = (revision, deadline);
+            } else if revision == process.revision {
+                process.deadline = process.deadline.min(deadline);
             }
+            process.stopping = allowed["fenced"] != false
+                || allowed["leaseId"] != record["leaseId"]
+                || allowed["bootSessionID"] != *session
+                || now >= process.deadline;
+            if !process.stopping {
+                enforced(storage, process);
+            }
+        }
+    }
+
+    /// One poll, and the end of every stop that it or an earlier one decided on.
+    pub fn enforce(&self) {
+        self.poll();
+        let mut state = self.state();
+        let stopping: Vec<PathBuf> = state
+            .processes
+            .iter()
+            .filter(|(_, process)| process.held && process.stopping)
+            .map(|(storage, _)| storage.clone())
+            .collect();
+        for storage in stopping {
+            stop(&mut state, &storage, Some(true));
+        }
+    }
+
+    /// Runs `then` once, right after the answer to the next call that contains `fragment`
+    /// is known and before the host gets it. `supervise` and `lease-status` are calls too.
+    pub fn during(&self, fragment: &str, then: impl FnOnce() + Send + 'static) {
+        self.state().hook = Some((fragment.into(), Box::new(then)));
+    }
+
+    fn meanwhile(&self, call: &str) {
+        let mut state = self.state();
+        let due = state
+            .hook
+            .as_ref()
+            .is_some_and(|(fragment, _)| call.contains(&**fragment));
+        let hook = if due { state.hook.take() } else { None };
+        drop(state);
+        if let Some((_, then)) = hook {
+            then();
         }
     }
 
@@ -216,6 +275,18 @@ impl World {
             device["state"] = json!(to);
         }
     }
+}
+
+/// What the supervisor states about the terms it accepted.
+fn enforced(storage: &Path, process: &Process) {
+    write(
+        &storage.join("lease-enforced.json"),
+        &json!({
+            "version": 1, "machineId": process.request["machineId"],
+            "leaseId": process.request["leaseId"], "bootId": process.request["bootId"],
+            "revision": process.revision, "deadline": process.deadline,
+        }),
+    );
 }
 
 /// Ends a supervisor; a receipt states whether its process group was proven absent.
@@ -278,21 +349,24 @@ impl Host for World {
         storage: &Path,
         request: &Value,
     ) -> std::result::Result<Supervised, LaunchFailure> {
+        self.meanwhile("supervise");
         let mut state = self.state();
+        let refused = Err(LaunchFailure {
+            exit: Some(SUPERVISOR_REFUSED),
+        });
         match state.launching {
             Launching::Works => {}
-            Launching::Refuses => {
-                return Err(LaunchFailure {
-                    exit: Some(SUPERVISOR_REFUSED),
-                })
-            }
+            Launching::Refuses => return refused,
             Launching::Vanishes => return Err(LaunchFailure { exit: None }),
         }
         // What the real supervisor checks before it spawns.
         let allowed = read(&storage.join("lease-authorization.json"));
         assert_eq!(allowed["bootId"], request["bootId"]);
         assert_eq!(allowed["leaseId"], request["leaseId"]);
-        assert!(allowed["deadline"].as_f64().unwrap() > state.continuous);
+        let deadline = allowed["deadline"].as_f64().unwrap();
+        if allowed["fenced"] != false || state.continuous >= deadline {
+            return refused;
+        }
         let (supervisor, child) = (state.next_pid, state.next_pid + 1);
         state.next_pid += 2;
         let record = json!({
@@ -310,16 +384,18 @@ impl Host for World {
             let serial = format!("emulator-{}", args[3]);
             state.adb.insert(serial, ("device".into(), args[1].into()));
         }
-        state.processes.insert(
-            storage.into(),
-            Process {
-                request: request.clone(),
-                held: true,
-                alive: true,
-                supervisor,
-                child,
-            },
-        );
+        let process = Process {
+            request: request.clone(),
+            held: true,
+            alive: true,
+            supervisor,
+            child,
+            revision: allowed["revision"].as_u64().unwrap(),
+            deadline,
+            stopping: false,
+        };
+        enforced(storage, &process);
+        state.processes.insert(storage.into(), process);
         Ok(Supervised {
             pid: child,
             supervisor_pid: supervisor,
@@ -344,6 +420,7 @@ impl Host for World {
             Some(_) => SupervisorState::Free,
             None => SupervisorState::Absent,
         };
+        self.meanwhile("lease-status");
         Ok(SupervisorStatus { clock, state })
     }
 
@@ -429,7 +506,7 @@ impl CommandRunner for World {
         state.environments.push(command.env.clone());
         let argv: Vec<&str> = command.argv.iter().map(String::as_str).collect();
         let name = Path::new(argv[0]).file_name().unwrap().to_str().unwrap();
-        match name {
+        let answer = match name {
             "avdmanager" => self.avdmanager(&state, &argv, command),
             "adb" => adb(&state, &argv[1..]),
             "xcrun" => simctl(&mut state, &argv[1..]),
@@ -443,7 +520,10 @@ impl CommandRunner for World {
                 answer(json!({ "udid": udid, "state": device["state"] }).to_string())
             }
             other => panic!("unexpected tool {other}"),
-        }
+        };
+        drop(state);
+        self.meanwhile(&argv.join(" "));
+        answer
     }
 }
 
@@ -569,8 +649,13 @@ fn simctl(state: &mut State, args: &[&str]) -> std::result::Result<CommandOutput
             answer(udid)
         }
         ["delete", udid] => {
+            // `simctl` takes `all` and `unavailable` here as well.
+            assert!(Uuid::try_parse(udid).is_ok(), "simctl delete {udid}");
             devices.retain(|device| device["udid"] != **udid);
-            answer("")
+            match state.delete {
+                Tool::Uncertain => Err(RunFailure::OutcomeUnknown),
+                _ => answer(""),
+            }
         }
         ["bootstatus", _] | ["listapps", _] | ["spawn", _, "launchctl", "print", "system"] => {
             answer("ok")

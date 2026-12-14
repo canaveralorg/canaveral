@@ -6,7 +6,9 @@ use common::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -39,10 +41,21 @@ fn config(world: &World) -> AndroidConfig {
     }
 }
 
+fn driver(world: &Arc<World>) -> AndroidDriver {
+    AndroidDriver::new(config(world), world.clone(), world.clone()).unwrap()
+}
+
 fn lab() -> Lab {
     let world = World::new();
-    let driver = AndroidDriver::new(config(&world), world.clone(), world.clone()).unwrap();
+    let driver = driver(&world);
     Lab { world, driver }
+}
+
+fn fenced(grant: Grant) -> Grant {
+    Grant {
+        fenced: true,
+        ..grant
+    }
 }
 
 fn machine(lease: Uuid) -> Machine {
@@ -80,6 +93,24 @@ impl Lab {
 
     fn file(&self, machine: &Machine, name: &str) -> PathBuf {
         self.world.storage(machine.machine_id).join(name)
+    }
+
+    fn refresh(&self, machine: &Machine, grant: Grant) -> Result<Option<Report>> {
+        self.driver.refresh(machine, Desired::Running, &|| grant)
+    }
+
+    /// Another thread of the host stops the device while it waits for `call`. Returns the
+    /// number of commands that had been sent by then.
+    fn stop_during(&self, call: &str, machine: &Machine) -> Arc<AtomicUsize> {
+        let (world, machine) = (self.world.clone(), machine.clone());
+        let sent = Arc::new(AtomicUsize::new(0));
+        let count = sent.clone();
+        self.world.during(call, move || {
+            let report = driver(&world).stop(&machine).unwrap();
+            assert!(report.fenced, "{}", report.detail);
+            count.store(world.state().calls.len(), Ordering::SeqCst);
+        });
+        sent
     }
 
     fn record(&self, machine: &Machine, name: &str) -> Value {
@@ -162,6 +193,7 @@ fn a_lease_boots_isolated_becomes_ready_and_leaves_nothing() {
 
     let report = lab.run(&mine, grant(lease, 1, 240.0)).unwrap();
     assert_eq!((report.phase, report.fenced), (Phase::Ready, false));
+    assert_eq!(report.isolation, IsolationClass::Isolated);
     assert_eq!(
         lab.record(&mine, "lease-isolation.json")["ports"],
         json!([5037, 5554, 5555, 8443, 40000])
@@ -209,12 +241,7 @@ fn offers_name_what_is_missing() {
 fn nothing_is_created_for_a_refused_launch() {
     let lab = lab();
     let (mine, lease) = leased();
-    let fenced = Grant {
-        fenced: true,
-        ..grant(lease, 1, 240.0)
-    };
     for (bad, expected) in [
-        (fenced, Code::LeaseEnded),
         (grant(lease, 1, 1.0), Code::LeaseEnded),
         (grant(Uuid::new_v4(), 1, 240.0), Code::Ownership),
         (grant(lease, 0, 240.0), Code::Ownership),
@@ -233,6 +260,10 @@ fn nothing_is_created_for_a_refused_launch() {
     assert_eq!(
         code(lab.run(&other, grant(lease, 1, 240.0))),
         Code::InvalidSpec
+    );
+    assert_eq!(
+        code(lab.run(&mine, fenced(grant(lease, 1, 240.0)))),
+        Code::LeaseEnded
     );
     assert!(!lab.world.root.join("d").exists());
     assert_eq!(lab.world.state().calls.len(), 0);
@@ -255,9 +286,13 @@ fn one_revision_only_shortens_and_a_newer_one_replaces() {
     assert_eq!(deadline(), 1059.75);
     let refresh = |grant: Grant| lab.driver.refresh(&mine, Desired::Running, &|| grant);
 
-    // A repeated revision changes nothing, however much time it claims.
+    // A repeated revision never adds time, however much it claims, but it can take some.
     refresh(grant(lease, 1, 600.0)).unwrap();
     assert_eq!(deadline(), 1059.75);
+    refresh(grant(lease, 1, 30.0)).unwrap();
+    assert_eq!(deadline(), 1029.75);
+    refresh(grant(lease, 1, 60.0)).unwrap();
+    assert_eq!(deadline(), 1029.75);
     refresh(grant(lease, 2, 120.0)).unwrap();
     assert_eq!(deadline(), 1119.75);
     assert_eq!(code(refresh(grant(lease, 1, 600.0))), Code::Ownership);
@@ -274,6 +309,70 @@ fn one_revision_only_shortens_and_a_newer_one_replaces() {
     let report = lab.run(&mine, grant(lease, 3, 600.0)).unwrap();
     assert_eq!((report.phase, report.fenced), (Phase::Failed, true));
     assert_eq!(lab.world.boots(), 1);
+}
+
+#[test]
+fn a_renewal_after_the_deadline_reopens_nothing() {
+    let lab = lab();
+    let (mine, lease) = leased();
+    lab.ready(&mine, grant(lease, 1, 60.0));
+    let before = lab.record(&mine, "lease-authorization.json");
+    // The deadline passes between two polls: the supervisor still holds its lock.
+    lab.world.pass(60.0);
+    assert_eq!(code(lab.driver.serial(&mine)), Code::LeaseEnded);
+    for _ in 0..2 {
+        assert_eq!(
+            code(lab.refresh(&mine, grant(lease, 2, 600.0))),
+            Code::LeaseEnded
+        );
+        assert_eq!(
+            code(lab.run(&mine, grant(lease, 2, 600.0))),
+            Code::LeaseEnded
+        );
+        assert_eq!(lab.record(&mine, "lease-authorization.json"), before);
+        assert_eq!(code(lab.driver.serial(&mine)), Code::LeaseEnded);
+        // Now it has decided to stop the device, and it still holds the lock.
+        lab.world.poll();
+    }
+    lab.world.enforce();
+    assert_eq!(code(lab.driver.serial(&mine)), Code::LeaseEnded);
+    lab.finish(&mine);
+}
+
+#[test]
+fn a_renewal_opens_nothing_until_the_supervisor_accepts_it() {
+    let lab = lab();
+    let (mine, lease) = leased();
+    lab.ready(&mine, grant(lease, 1, 60.0));
+    lab.world.pass(59.0);
+    // In time on disk, but the supervisor only looks after the old deadline.
+    assert_eq!(lab.refresh(&mine, grant(lease, 2, 600.0)).unwrap(), None);
+    assert!(lab.driver.serial(&mine).is_ok());
+    lab.world.pass(1.0);
+    for _ in 0..2 {
+        let unconfirmed = lab.driver.serial(&mine).unwrap_err();
+        assert!(unconfirmed.code == Code::ObservationUnavailable && unconfirmed.retryable());
+        let report = lab.run(&mine, grant(lease, 2, 600.0)).unwrap();
+        assert_eq!(report.phase, Phase::Starting);
+        lab.world.poll();
+    }
+    lab.world.enforce();
+    assert_eq!(code(lab.driver.serial(&mine)), Code::LeaseEnded);
+
+    // One that it does accept carries the device past the old deadline.
+    let (other, lease) = leased();
+    lab.ready(&other, grant(lease, 1, 60.0));
+    lab.refresh(&other, grant(lease, 2, 600.0)).unwrap();
+    lab.world.poll();
+    lab.world.pass(60.0);
+    assert!(lab.driver.serial(&other).is_ok());
+    // A statement about another launch is none about this one.
+    patch(
+        &lab.file(&other, "lease-enforced.json"),
+        "bootId",
+        json!(Uuid::new_v4()),
+    );
+    assert!(lab.driver.serial(&other).is_err());
 }
 
 #[test]
@@ -299,14 +398,7 @@ fn a_fence_is_final_and_needs_no_clock() {
     lab.ready(&mine, grant(lease, 1, 240.0));
     let deadline = lab.record(&mine, "lease-authorization.json")["deadline"].clone();
     lab.world.state().supervising = false;
-    let fenced = Grant {
-        fenced: true,
-        ..grant(lease, 1, 900.0)
-    };
-    let report = lab
-        .driver
-        .refresh(&mine, Desired::Running, &|| fenced)
-        .unwrap();
+    let report = lab.refresh(&mine, fenced(grant(lease, 1, 900.0))).unwrap();
     assert_eq!(report.unwrap().phase, Phase::Stopping);
     // Publishing the fence does not lengthen its own revision.
     let published = lab.record(&mine, "lease-authorization.json");
@@ -320,18 +412,204 @@ fn a_fence_is_final_and_needs_no_clock() {
     let published = lab.record(&mine, "lease-authorization.json");
     assert_eq!(
         (&published["fenced"], &published["revision"]),
-        (&json!(true), &json!(2))
+        (&json!(true), &json!(1))
     );
 
-    let (other, lease) = leased();
-    lab.ready(&other, grant(lease, 1, 240.0));
-    lab.world.state().clock_fails = true;
-    assert!(lab.driver.stop(&other).is_err());
-    assert_eq!(
-        lab.record(&other, "lease-authorization.json")["fenced"],
-        true
-    );
-    assert_eq!(code(lab.remove(&other)), Code::ObservationUnavailable);
+    type Fence = fn(&Lab, &Machine, Uuid);
+    let fences: [Fence; 4] = [
+        |lab, mine, _| assert!(lab.driver.stop(mine).is_err()),
+        |lab, mine, _| assert_eq!(code(lab.remove(mine)), Code::ObservationUnavailable),
+        // Neither a revision that is behind nor a time that makes no sense keeps it out.
+        |lab, mine, lease| {
+            let _ = lab.refresh(mine, fenced(grant(lease, 1, 0.0)));
+        },
+        |lab, mine, lease| {
+            let _ = lab.refresh(mine, fenced(grant(lease, 0, f64::NAN)));
+        },
+    ];
+    for (index, fence) in fences.into_iter().enumerate() {
+        let lab = lab_at(grant(Uuid::new_v4(), 2, 240.0));
+        let (lab, mine, lease) = lab;
+        lab.world.state().clock_fails = true;
+        fence(&lab, &mine, lease);
+        let published = lab.record(&mine, "lease-authorization.json");
+        assert_eq!(published["fenced"], true, "{index}");
+        lab.world.state().clock_fails = false;
+        assert_eq!(code(lab.driver.serial(&mine)), Code::LeaseEnded);
+    }
+}
+
+/// A device that is ready under the given grant.
+fn lab_at(now: Grant) -> (Lab, Machine, Uuid) {
+    let lab = lab();
+    let mine = machine(now.lease);
+    lab.ready(&mine, now);
+    (lab, mine, now.lease)
+}
+
+#[test]
+fn a_fence_before_anything_exists_is_final_too() {
+    type Fence = fn(&Lab, &Machine, Uuid);
+    let fences: [Fence; 3] = [
+        |lab, mine, _| {
+            let report = lab.driver.stop(mine).unwrap();
+            assert_eq!((report.phase, report.fenced), (Phase::Stopped, true));
+        },
+        |lab, mine, lease| {
+            let report = lab.refresh(mine, fenced(grant(lease, 1, 240.0))).unwrap();
+            assert!(report.unwrap().fenced);
+        },
+        |lab, mine, lease| {
+            let report = lab.run(mine, fenced(grant(lease, 1, 240.0)));
+            assert_eq!(code(report), Code::LeaseEnded);
+        },
+    ];
+    for fence in fences {
+        let lab = lab();
+        let (mine, lease) = leased();
+        fence(&lab, &mine, lease);
+        // A reconcile that was delayed still holds an older grant.
+        assert_eq!(
+            code(lab.run(&mine, grant(lease, 1, 240.0))),
+            Code::LeaseEnded
+        );
+        assert!(!lab.file(&mine, "").exists());
+        assert_eq!(lab.world.state().calls.len(), 0);
+        lab.remove(&mine).unwrap();
+        lab.driver.forget(&mine).unwrap();
+    }
+}
+
+#[test]
+fn a_fence_ends_a_launch_that_is_under_way() {
+    for (call, expected) in [
+        // Before the intent to launch, and after the first deadline is on disk.
+        ("create avd", Code::LeaseEnded),
+        ("supervise", Code::LaunchRefused),
+    ] {
+        for by_grant in [false, true] {
+            let lab = lab();
+            let (mine, lease) = leased();
+            if by_grant {
+                let (world, mine) = (lab.world.clone(), mine.clone());
+                lab.world.during(call, move || {
+                    let now = fenced(grant(lease, 1, 240.0));
+                    let report = driver(&world).refresh(&mine, Desired::Running, &|| now);
+                    assert!(report.unwrap().unwrap().fenced);
+                });
+            } else {
+                lab.stop_during(call, &mine);
+            }
+            let launched = lab.run(&mine, grant(lease, 1, 240.0));
+            assert_eq!(code(launched), expected, "{call} {by_grant}");
+            assert_eq!(lab.world.boots(), 0);
+            let again = lab.run(&mine, grant(lease, 2, 240.0));
+            assert!(again.map_or(true, |report| report.phase == Phase::Failed));
+            assert_eq!(lab.world.boots(), 0);
+            assert_eq!(lab.driver.stop(&mine).unwrap().phase, Phase::Stopped);
+            lab.finish(&mine);
+        }
+    }
+}
+
+#[test]
+fn a_fence_that_a_crash_cut_short_is_completed() {
+    let (lab, mine, lease) = lab_at(grant(Uuid::new_v4(), 1, 240.0));
+    lab.world.state().supervising = false;
+    lab.driver.stop(&mine).unwrap();
+    let authorization = lab.file(&mine, "lease-authorization.json");
+    for by_refresh in [false, true] {
+        // Only the first of its two records was written.
+        patch(&authorization, "fenced", json!(false));
+        assert_eq!(code(lab.driver.serial(&mine)), Code::LeaseEnded);
+        if by_refresh {
+            let report = lab.refresh(&mine, grant(lease, 2, 240.0)).unwrap();
+            assert!(report.unwrap().fenced);
+        } else {
+            let report = lab.run(&mine, grant(lease, 2, 240.0));
+            assert_eq!(code(report), Code::LeaseEnded);
+        }
+        assert_eq!(read(&authorization)["fenced"], true);
+    }
+}
+
+#[test]
+fn a_fence_that_is_half_recorded_already_ends_access() {
+    let (lab, mine, _) = lab_at(grant(Uuid::new_v4(), 1, 240.0));
+    lab.world.state().supervising = false;
+    lab.driver.stop(&mine).unwrap();
+    let marker = fs::read_dir(lab.world.journal(mine.machine_id, ""))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_str().unwrap().contains("/fenced-"))
+        .unwrap();
+    // Back to before the fence, whose first record arrives while the supervisor answers.
+    fs::remove_file(&marker).unwrap();
+    let authorization = lab.file(&mine, "lease-authorization.json");
+    patch(&authorization, "fenced", json!(false));
+    assert!(lab.driver.serial(&mine).is_ok());
+    // At the last look, after which nothing checks again.
+    let world = lab.world.clone();
+    lab.world.during("emu avd name", move || {
+        world.during("lease-status", move || write(&marker, &json!({})))
+    });
+    assert_eq!(code(lab.driver.serial(&mine)), Code::LeaseEnded);
+}
+
+#[test]
+fn only_this_leases_fence_counts_and_it_counts_without_a_clock() {
+    let (lab, mine, lease) = lab_at(grant(Uuid::new_v4(), 1, 240.0));
+    let foreign = fenced(grant(Uuid::new_v4(), 1, 240.0));
+    assert_eq!(code(lab.refresh(&mine, foreign)), Code::Ownership);
+    assert!(lab.driver.serial(&mine).is_ok());
+    // The fence arrives between the two looks at the grant, and the clock fails with it.
+    let world = lab.world.clone();
+    lab.world
+        .during("lease-status", move || world.state().clock_fails = true);
+    let report = lab.driver.refresh(&mine, Desired::Running, &|| {
+        let now = grant(lease, 1, 240.0);
+        let failing = lab.world.state().clock_fails;
+        if failing {
+            fenced(now)
+        } else {
+            now
+        }
+    });
+    assert!(report.unwrap().unwrap().fenced);
+    lab.world.state().clock_fails = false;
+    assert_eq!(code(lab.driver.serial(&mine)), Code::LeaseEnded);
+}
+
+#[test]
+fn a_fence_during_a_command_ends_what_the_command_was_for() {
+    // Access: the answer arrives after the fence, so it opens nothing.
+    for call in ["adb devices", "emu avd name", "lease-status"] {
+        let (lab, mine, _) = lab_at(grant(Uuid::new_v4(), 1, 240.0));
+        lab.stop_during(call, &mine);
+        assert_eq!(code(lab.driver.serial(&mine)), Code::LeaseEnded, "{call}");
+    }
+    // Readiness: no further command, and never ready.
+    for call in [
+        "adb devices",
+        "emu avd name",
+        "sys.boot_completed",
+        "pm path",
+        "ro.debuggable",
+        "canaveral-isolation",
+        "reverse --list",
+        "forward --list",
+    ] {
+        let lab = lab();
+        let (mine, lease) = leased();
+        lab.run(&mine, grant(lease, 1, 240.0)).unwrap();
+        let sent = lab.stop_during(call, &mine);
+        let report = lab.run(&mine, grant(lease, 1, 240.0));
+        assert_eq!(code(report), Code::LeaseEnded, "{call}");
+        let after = lab.world.state().calls.len() - sent.load(Ordering::SeqCst);
+        // `devices` and the name belong to one question, which is asked to the end.
+        assert_eq!(after, usize::from(call == "adb devices"), "{call}");
+        lab.finish(&mine);
+    }
 }
 
 #[test]
@@ -339,19 +617,17 @@ fn a_fence_does_not_wait_for_a_long_reconcile() {
     let lab = lab();
     let (mine, lease) = leased();
     lab.ready(&mine, grant(lease, 1, 240.0));
-    let fenced = Grant {
-        fenced: true,
-        ..grant(lease, 1, 240.0)
-    };
     let during = std::cell::Cell::new(false);
     // The grant is read while `reconcile` holds the assignment's lock.
     let report = lab.driver.reconcile(&mine, Desired::Running, &|| {
         if !during.replace(true) {
-            assert_eq!(code(lab.driver.stop(&mine)), Code::Busy);
+            let stopping = lab.driver.stop(&mine).unwrap();
+            assert_eq!((stopping.phase, stopping.fenced), (Phase::Stopping, true));
+            assert_eq!(
+                lab.record(&mine, "lease-authorization.json")["fenced"],
+                true
+            );
             assert_eq!(code(lab.remove(&mine)), Code::Busy);
-            lab.driver
-                .refresh(&mine, Desired::Running, &|| fenced)
-                .unwrap();
         }
         grant(lease, 1, 240.0)
     });
@@ -397,7 +673,7 @@ fn a_refresh_never_launches_and_never_recreates_storage() {
     assert_eq!(refresh(), None);
     assert_eq!(lab.record(&mine, "launch.json")["stopProven"], false);
     lab.finish(&mine);
-    assert_eq!(refresh(), None);
+    assert!(refresh().unwrap().fenced);
     assert!(!lab.file(&mine, "").exists());
 }
 
@@ -450,6 +726,7 @@ fn an_unconfirmed_launch_is_settled_by_the_process_list() {
     let storage = lab.world.storage(mine.machine_id);
     for trace in [
         format!("/sdk/emulator/qemu -avd {} -port 5554", mine.device_name()),
+        format!("/sdk/emulator/qemu @{} -port 5554", mine.device_name()),
         format!("/bin/helper lease-supervise {}", storage.display()),
     ] {
         lab.world.state().extra_lines = vec![trace];
@@ -495,15 +772,16 @@ fn an_unconfirmed_creation_is_never_repeated_and_is_removed_once_it_is_over() {
             assert_eq!(report.phase, Phase::Failed);
         }
         assert_eq!((lab.world.calls("create avd"), lab.world.boots()), (1, 0));
-        assert_eq!(lab.driver.stop(&mine).unwrap().phase, Phase::Stopped);
         // An avdmanager that still runs could write after the removal.
         let running = format!(
             "java AvdManagerCli create avd --name {}",
             mine.device_name()
         );
         lab.world.state().extra_lines = vec![running];
+        assert_eq!(lab.driver.stop(&mine).unwrap().phase, Phase::Stopping);
         assert_eq!(code(lab.remove(&mine)), Code::StopUnconfirmed);
         lab.world.state().extra_lines.clear();
+        assert_eq!(lab.driver.stop(&mine).unwrap().phase, Phase::Stopped);
         lab.remove(&mine).unwrap();
         lab.assert_gone(&mine);
     }
@@ -771,7 +1049,14 @@ fn a_device_is_never_handed_to_a_second_lease() {
     assert!(lab.driver.serial(&first).is_ok());
 
     lab.finish(&first);
-    assert_eq!(code(lab.run(&second, now)), Code::LeaseEnded);
+    // The removal on record is the first lease's, and only that one may drop it.
+    assert_eq!(code(lab.run(&second, now)), Code::Ownership);
+    assert_eq!(code(lab.driver.stop(&second)), Code::Ownership);
+    assert_eq!(code(lab.driver.forget(&second)), Code::Ownership);
+    assert!(lab
+        .world
+        .journal(first.machine_id, "deletion.json")
+        .exists());
     let (next, lease) = leased();
     lab.ready(&next, grant(lease, 1, 240.0));
     assert!(!lab.file(&next, "device.avd/data").exists());
@@ -803,7 +1088,6 @@ fn a_removal_resumes_after_a_crash_at_every_step() {
             lab.world.root.join(quarantine)
         };
         fs::rename(&aside, &target).unwrap();
-        use std::os::unix::fs::MetadataExt;
         let id = |path: &std::path::Path| {
             let found = fs::metadata(path).unwrap();
             json!(format!("{}/{}", found.dev(), found.ino()))
@@ -828,6 +1112,55 @@ fn a_removal_resumes_after_a_crash_at_every_step() {
         lab.assert_gone(&mine);
         assert_eq!(lab.world.boots(), 1);
     }
+}
+
+#[test]
+fn a_removal_journal_that_is_not_this_one_proves_nothing() {
+    for spoil in [
+        |path: &Path| fs::write(path, "").unwrap(),
+        |path: &Path| fs::write(path, r#"{"version":1,"#).unwrap(),
+        |path: &Path| fs::write(path, "{}").unwrap(),
+        |path: &Path| patch(path, "version", json!(2)),
+        |path: &Path| patch(path, "fingerprint", json!("x")),
+        |path: &Path| patch(path, "machineId", json!(Uuid::new_v4())),
+    ] {
+        let (lab, mine, lease) = lab_at(grant(Uuid::new_v4(), 1, 240.0));
+        let journal = lab.world.journal(mine.machine_id, "deletion.json");
+        // The journal that a removal of this device would have written.
+        let id = |path: &Path| {
+            let found = fs::metadata(path).unwrap();
+            json!(format!("{}/{}", found.dev(), found.ino()))
+        };
+        let owner = lab.record(&mine, "canaveral-owner.json");
+        write(
+            &journal,
+            &json!({
+                "version": 1, "request": Uuid::nil(), "machineId": mine.machine_id,
+                "fingerprint": owner["fingerprint"], "ended": "released", "state": "removing",
+                "storage": id(&lab.file(&mine, "")), "registration": id(&lab.ini(&mine)),
+            }),
+        );
+        spoil(&journal);
+        // The device still runs, and nobody calls it stopped or deletes anything.
+        assert!(lab.driver.stop(&mine).is_err());
+        assert!(lab.run(&mine, grant(lease, 1, 240.0)).is_err());
+        assert!(lab.remove(&mine).is_err());
+        assert!(lab.driver.forget(&mine).is_err());
+        assert!(journal.exists() && lab.ini(&mine).exists());
+        assert!(lab.file(&mine, "device.avd/config.ini").exists());
+        // The fence does not depend on it.
+        let published = lab.record(&mine, "lease-authorization.json");
+        assert_eq!(published["fenced"], true);
+    }
+}
+
+#[test]
+fn nothing_is_forgotten_when_storage_came_back() {
+    let (lab, mine, _) = lab_at(grant(Uuid::new_v4(), 1, 240.0));
+    lab.finish(&mine);
+    fs::create_dir(lab.world.storage(mine.machine_id)).unwrap();
+    assert_eq!(code(lab.driver.forget(&mine)), Code::StorageChanged);
+    assert!(lab.world.journal(mine.machine_id, "deletion.json").exists());
 }
 
 #[test]

@@ -1,9 +1,10 @@
 //! Removing a device's storage so that a crash at any point resumes, and never deletes
 //! something that was swapped in meanwhile.
 //!
-//! A journal outside the storage records which directory (by device and inode) is to go.
-//! The directory is first renamed to a quarantine name, then deleted. Every entry point
-//! that could create storage again finishes an open journal first.
+//! A journal outside the storage records which request removes which directory (by device
+//! and inode). Nothing is deleted before it is durable. Then the device tools delete what
+//! only they can, and the directory is renamed to a quarantine name and deleted. Every
+//! entry point that could create storage again finishes an open journal first.
 use crate::assignment::Ended;
 use crate::error::refuse;
 use crate::store::{exists, identity, read, remove_file, save, sync_dir, Binding, Layout};
@@ -41,7 +42,12 @@ pub struct Removal<'a> {
     pub registration: Option<PathBuf>,
 }
 
+/// Deletes what the device's own tools have to delete, inside the given storage. It is
+/// called again after a crash, so it must accept work that is already done.
+pub type Dispose<'a> = &'a dyn Fn(&Path) -> Result<()>;
+
 const DELETION: &str = "deletion.json";
+const VERSION: u8 = 1;
 
 impl Removal<'_> {
     fn file(&self, name: &str) -> PathBuf {
@@ -57,10 +63,27 @@ impl Removal<'_> {
         self.layout.storage.join(name)
     }
 
+    /// This assignment's own journal. One that is unreadable, of another version or of
+    /// another assignment proves nothing and permits nothing.
+    fn journal(&self) -> Result<Option<Journal>> {
+        let Some(journal) = read::<Journal>(&self.file(DELETION))? else {
+            return Ok(None);
+        };
+        if journal.version != VERSION
+            || journal.machine_id != self.binding.machine_id
+            || journal.fingerprint != self.binding.fingerprint
+        {
+            return refuse(
+                Code::Ownership,
+                "The removal journal is another assignment's or of an unknown version.",
+            );
+        }
+        Ok(Some(journal))
+    }
+
     /// Continues a removal that this request already journaled. True when it is finished.
-    pub fn resume(&self, request: Uuid) -> Result<bool> {
-        let path = self.file(DELETION);
-        let Some(journal) = read::<Journal>(&path)? else {
+    pub fn resume(&self, request: Uuid, dispose: Dispose) -> Result<bool> {
+        let Some(journal) = self.journal()? else {
             return Ok(false);
         };
         if journal.request != request {
@@ -69,13 +92,19 @@ impl Removal<'_> {
                 "Another request already removes this device.",
             );
         }
-        self.finish(&path, journal)?;
+        self.finish(journal, dispose)?;
         Ok(true)
     }
 
     /// Removes the storage. The caller has proven the stop and the ownership of everything
     /// in it. `present` is false when nothing was ever created.
-    pub fn remove(&self, request: Uuid, ended: Ended, present: bool) -> Result<()> {
+    pub fn remove(
+        &self,
+        request: Uuid,
+        ended: Ended,
+        present: bool,
+        dispose: Dispose,
+    ) -> Result<()> {
         if exists(&self.quarantine(request))? {
             return refuse(Code::StorageChanged, "The removal quarantine is occupied.");
         }
@@ -87,9 +116,8 @@ impl Removal<'_> {
                 "Device storage changed before its removal.",
             );
         }
-        let path = self.file(DELETION);
         let journal = Journal {
-            version: 1,
+            version: VERSION,
             request,
             machine_id: self.binding.machine_id,
             fingerprint: self.binding.fingerprint.clone(),
@@ -98,30 +126,22 @@ impl Removal<'_> {
             registration,
             state: State::Removing,
         };
-        save(&path, &journal)?;
-        self.finish(&path, journal)
+        save(&self.file(DELETION), &journal)?;
+        self.finish(journal, dispose)
     }
 
     /// A removal was started, so the device is proven stopped and must never boot again.
     pub fn begun(&self) -> Result<bool> {
-        exists(&self.file(DELETION))
+        Ok(self.journal()?.is_some())
     }
 
-    fn finish(&self, path: &Path, journal: Journal) -> Result<()> {
+    fn finish(&self, journal: Journal, dispose: Dispose) -> Result<()> {
         let changed = || {
             refuse(
                 Code::StorageChanged,
                 "Device storage changed during removal.",
             )
         };
-        if journal.machine_id != self.binding.machine_id
-            || journal.fingerprint != self.binding.fingerprint
-        {
-            return refuse(
-                Code::Ownership,
-                "The removal journal is another assignment's.",
-            );
-        }
         let storage = self.layout.device(journal.machine_id);
         let quarantine = self.quarantine(journal.request);
         let (remaining, staged) = (identity(&storage)?, identity(&quarantine)?);
@@ -153,6 +173,7 @@ impl Removal<'_> {
             )
         };
         if remaining.is_some() {
+            dispose(&storage)?;
             std::fs::rename(&storage, &quarantine).map_err(incomplete)?;
         }
         if let Some(registration) = &self.registration {
@@ -169,7 +190,7 @@ impl Removal<'_> {
         }
         self.layout.clear_materialized(journal.machine_id)?;
         save(
-            path,
+            &self.file(DELETION),
             &Journal {
                 state: State::Complete,
                 ..journal
@@ -177,14 +198,14 @@ impl Removal<'_> {
         )
     }
 
-    /// Drops the journals of a finished removal.
+    /// Drops the journals of a finished removal, after a last look that nothing came back.
     pub fn forget(&self) -> Result<()> {
-        let done = read::<Journal>(&self.file(DELETION))?
-            .is_some_and(|journal| journal.state == State::Complete);
-        if !done {
-            return refuse(Code::RemovalIncomplete, "This device is not removed yet.");
+        match self.journal()? {
+            Some(journal) if journal.state == State::Complete => {
+                self.finish(journal, &|_| Ok(()))?;
+                self.layout.forget(self.binding.machine_id)
+            }
+            _ => refuse(Code::RemovalIncomplete, "This device is not removed yet."),
         }
-        std::fs::remove_dir_all(self.layout.journal(self.binding.machine_id))
-            .map_err(|_| MobileError::new(Code::Storage, "Removal journals cannot be deleted."))
     }
 }

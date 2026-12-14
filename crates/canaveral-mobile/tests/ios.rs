@@ -6,7 +6,8 @@ use common::*;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -93,7 +94,37 @@ impl Lab {
     }
 
     fn phase(&self, machine: &Machine) -> Phase {
-        self.driver.stop(machine).unwrap().phase
+        let report = self.driver.stop(machine).unwrap();
+        // Every report of a simulator has to say what it shares.
+        assert_eq!(report.isolation, IsolationClass::SharedHost);
+        report.phase
+    }
+
+    fn refresh(&self, machine: &Machine, grant: Grant) -> Result<Option<Report>> {
+        self.driver.refresh(machine, Desired::Running, &|| grant)
+    }
+
+    /// Looks at a device that is quiet until that has lasted long enough.
+    fn settle(&self, machine: &Machine) {
+        for _ in 0..2 {
+            assert_eq!(self.phase(machine), Phase::Stopping);
+            self.world.advance(2.5);
+        }
+        assert_eq!(self.phase(machine), Phase::Stopped);
+    }
+
+    /// Another thread of the host stops the device while it waits for `call`. Returns the
+    /// number of commands that had been sent by then.
+    fn stop_during(&self, call: &str, machine: &Machine) -> Arc<AtomicUsize> {
+        let (world, machine) = (self.world.clone(), machine.clone());
+        let sent = Arc::new(AtomicUsize::new(0));
+        let count = sent.clone();
+        self.world.during(call, move || {
+            let report = driver(&world, true).stop(&machine).unwrap();
+            assert!(report.fenced, "{}", report.detail);
+            count.store(world.state().calls.len(), Ordering::SeqCst);
+        });
+        sent
     }
 
     /// The supervisor dies; the device it left is shut down and every process is gone.
@@ -159,7 +190,10 @@ fn a_lease_gets_its_own_device_set_and_leaves_nothing() {
     assert_eq!(waiting.phase, Phase::Starting);
     assert_eq!(code(lab.driver.target(&mine)), Code::CommandUnknown);
     lab.world.set_simulator_state(mine.machine_id, "Booted");
-    assert_eq!(lab.run(&mine, now).unwrap().phase, Phase::Ready);
+    let report = lab.run(&mine, now).unwrap();
+    assert_eq!(report.phase, Phase::Ready);
+    assert_eq!(report.isolation, IsolationClass::SharedHost);
+    assert_eq!(json!(report.isolation), "shared-host");
     let ready = lab.record(&mine, "lease-ready.json");
     assert_eq!(
         (&ready["isolation"], &ready["networkIsolation"]),
@@ -197,7 +231,11 @@ fn a_lease_needs_a_mac_and_the_operators_opt_in() {
         Code::NotOffered
     );
     let open = driver(&world, true);
-    assert_eq!(open.offers().unwrap()[0].missing, None);
+    let offer = &open.offers().unwrap()[0];
+    assert_eq!(
+        (offer.missing, offer.isolation),
+        (None, IsolationClass::SharedHost)
+    );
     world.state().platform = Platform::Linux;
     assert_eq!(code(open.offers()), Code::ToolUnavailable);
     assert_eq!(
@@ -216,6 +254,32 @@ fn a_withdrawn_opt_in_never_strands_a_lease() {
     assert_eq!(closed.stop(&mine).unwrap().phase, Phase::Stopping);
     lab.world.enforce();
     closed.remove(&mine, Uuid::nil(), Ended::Released).unwrap();
+}
+
+#[test]
+fn a_withdrawn_opt_in_closes_control_and_ends_renewal() {
+    let lab = lab();
+    let (mine, lease) = leased();
+    lab.ready(&mine, grant(lease, 1, 240.0));
+    let closed = driver(&lab.world, false);
+    let deadline = || lab.record(&mine, "lease-authorization.json")["deadline"].clone();
+    let refresh = |now: Grant| closed.refresh(&mine, Desired::Running, &|| now);
+    assert_eq!(code(closed.target(&mine)), Code::NotOffered);
+    let report = closed.reconcile(&mine, Desired::Running, &|| grant(lease, 2, 600.0));
+    assert_eq!(code(report), Code::NotOffered);
+    assert_eq!(code(refresh(grant(lease, 2, 600.0))), Code::NotOffered);
+    assert_eq!(deadline(), 1239.75);
+    // What takes time away still applies.
+    assert_eq!(code(refresh(grant(lease, 2, 100.0))), Code::NotOffered);
+    assert_eq!(deadline(), 1099.75);
+    // The operator can change their mind while the lease lasts.
+    assert!(lab.driver.target(&mine).is_ok());
+    let fenced = Grant {
+        fenced: true,
+        ..grant(lease, 2, 100.0)
+    };
+    assert!(refresh(fenced).unwrap().unwrap().fenced);
+    assert_eq!(code(lab.driver.target(&mine)), Code::LeaseEnded);
 }
 
 #[test]
@@ -280,10 +344,51 @@ fn an_unconfirmed_creation_is_never_repeated_and_is_removed() {
         }
         assert_eq!((lab.world.calls(" create "), lab.world.boots()), (1, 0));
         assert_eq!(lab.simulators(&mine), left);
+        // CoreSimulator can still be at work for a client that is gone, so the set has to
+        // stay as it is for a while, and no client may be left.
+        let client = format!(
+            "xcrun simctl --set {} create",
+            lab.file(&mine, "device-set").display()
+        );
+        for _ in 0..3 {
+            lab.world.state().extra_lines = vec![client.clone()];
+            assert_eq!(lab.phase(&mine), Phase::Stopping);
+            lab.world.state().extra_lines.clear();
+            assert_eq!(lab.phase(&mine), Phase::Stopping);
+            assert_eq!(code(lab.remove(&mine)), Code::StopUnconfirmed);
+            lab.world.advance(6.0);
+        }
         lab.remove(&mine).unwrap();
         assert_eq!(lab.simulators(&mine), 0);
         assert!(!lab.file(&mine, "").exists());
     }
+}
+
+#[test]
+fn a_stop_is_reported_only_with_the_proof_that_a_removal_needs() {
+    let lab = lab();
+    let (mine, lease) = leased();
+    // The simulator exists and its launch never got as far as a record.
+    lab.world.during(" create ", {
+        let world = lab.world.clone();
+        move || world.state().clock_fails = true
+    });
+    assert_eq!(
+        code(lab.run(&mine, grant(lease, 1, 240.0))),
+        Code::ObservationUnavailable
+    );
+    lab.world.state().clock_fails = false;
+    assert!(!lab.file(&mine, "launch.json").exists() && lab.simulators(&mine) == 1);
+    lab.world.set_simulator_state(mine.machine_id, "Booted");
+    assert_eq!(lab.phase(&mine), Phase::Stopping);
+    assert_eq!(code(lab.remove(&mine)), Code::StopUnconfirmed);
+    lab.world.set_simulator_state(mine.machine_id, "Shutdown");
+    lab.world.state().simctl_fails = true;
+    assert_eq!(lab.phase(&mine), Phase::Stopping);
+    assert_eq!(code(lab.remove(&mine)), Code::StopUnconfirmed);
+    lab.world.state().simctl_fails = false;
+    assert_eq!(lab.phase(&mine), Phase::Stopped);
+    lab.remove(&mine).unwrap();
 }
 
 #[test]
@@ -509,6 +614,79 @@ fn a_fence_reaches_a_lease_whose_host_cannot_answer() {
 }
 
 #[test]
+fn a_fence_before_the_launch_is_final_too() {
+    let lab = lab();
+    let (mine, lease) = leased();
+    assert_eq!(lab.phase(&mine), Phase::Stopped);
+    assert_eq!(
+        code(lab.run(&mine, grant(lease, 1, 240.0))),
+        Code::LeaseEnded
+    );
+    assert_eq!(lab.world.state().calls.len(), 0);
+    for (call, expected) in [
+        (" create ", Code::LeaseEnded),
+        ("supervise", Code::LaunchRefused),
+    ] {
+        let (mine, lease) = leased();
+        lab.stop_during(call, &mine);
+        assert_eq!(code(lab.run(&mine, grant(lease, 1, 240.0))), expected);
+        assert_eq!(lab.world.boots(), 0, "{call}");
+    }
+}
+
+#[test]
+fn a_fence_during_a_command_ends_what_the_command_was_for() {
+    for call in ["list devices", "lease-status"] {
+        let lab = lab();
+        let (mine, lease) = leased();
+        lab.ready(&mine, grant(lease, 1, 240.0));
+        lab.stop_during(call, &mine);
+        assert_eq!(code(lab.driver.target(&mine)), Code::LeaseEnded, "{call}");
+    }
+    for call in [
+        "list devices",
+        "bootstatus",
+        "listapps",
+        "launchctl",
+        "describe",
+    ] {
+        let lab = lab();
+        let (mine, lease) = leased();
+        lab.run(&mine, grant(lease, 1, 240.0)).unwrap();
+        lab.world.set_simulator_state(mine.machine_id, "Booted");
+        let sent = lab.stop_during(call, &mine);
+        let report = lab.run(&mine, grant(lease, 1, 240.0));
+        assert_eq!(code(report), Code::LeaseEnded, "{call}");
+        let after = lab.world.state().calls.len() - sent.load(Ordering::SeqCst);
+        assert_eq!(after, 0, "{call}");
+    }
+}
+
+#[test]
+fn a_renewal_the_supervisor_did_not_accept_opens_nothing() {
+    let lab = lab();
+    let (mine, lease) = leased();
+    lab.ready(&mine, grant(lease, 1, 60.0));
+    lab.world.pass(59.0);
+    assert_eq!(lab.refresh(&mine, grant(lease, 2, 600.0)).unwrap(), None);
+    lab.world.pass(1.0);
+    for _ in 0..2 {
+        assert!(lab.driver.target(&mine).is_err());
+        let report = lab.run(&mine, grant(lease, 2, 600.0)).unwrap();
+        assert_eq!(report.phase, Phase::Starting);
+        lab.world.poll();
+    }
+    let (mine, lease) = leased();
+    lab.ready(&mine, grant(lease, 1, 60.0));
+    lab.world.pass(60.0);
+    assert_eq!(
+        code(lab.refresh(&mine, grant(lease, 2, 600.0))),
+        Code::LeaseEnded
+    );
+    assert_eq!(code(lab.driver.target(&mine)), Code::LeaseEnded);
+}
+
+#[test]
 fn renewal_and_fence_follow_the_grant() {
     let lab = lab();
     let (mine, lease) = leased();
@@ -593,6 +771,142 @@ fn a_foreign_simulator_in_the_set_is_never_deleted() {
     assert!(set.exists());
     lab.world.state().simctl_fails = false;
     lab.remove(&mine).unwrap();
+}
+
+#[test]
+fn a_removal_is_on_record_before_anything_is_deleted() {
+    let (mine, lab) = lab_stopped();
+    let journal = lab.world.journal(mine.machine_id, "deletion.json");
+    assert_eq!(lab.phase(&mine), Phase::Stopped);
+    let on_record = journal.clone();
+    lab.world.during(" delete ", move || {
+        assert_eq!(read(&on_record)["request"], json!(Uuid::nil()));
+    });
+    // The simulator is deleted and the host never learns it.
+    lab.world.state().delete = Tool::Uncertain;
+    assert_eq!(code(lab.remove(&mine)), Code::RemovalIncomplete);
+    assert_eq!(lab.simulators(&mine), 0);
+    lab.world.state().delete = Tool::Works;
+    let other = lab.driver.remove(&mine, Uuid::new_v4(), Ended::Expired);
+    assert_eq!(code(other), Code::Ownership);
+    assert!(lab.file(&mine, "device-set").exists());
+    lab.remove(&mine).unwrap();
+    assert!(!lab.file(&mine, "").exists());
+    assert_eq!(lab.world.calls(" delete "), 1);
+}
+
+#[test]
+fn only_the_simulator_this_lease_created_is_deleted() {
+    type Change = fn(&Lab, &Machine, &mut Vec<Value>);
+    let changes: [Change; 10] = [
+        // The same name does not make it the same simulator.
+        |_, _, set| set[0]["udid"] = json!(Uuid::new_v4()),
+        |_, _, set| {
+            let mut twin = set[0].clone();
+            twin["udid"] = json!(Uuid::new_v4());
+            set.push(twin);
+        },
+        |_, _, set| set.push(set[0].clone()),
+        // Words that `simctl delete` understands.
+        |_, _, set| set[0]["udid"] = json!("all"),
+        |lab, mine, set| {
+            set[0]["udid"] = json!("all");
+            fs::remove_file(lab.file(mine, "simulator.json")).unwrap();
+        },
+        |_, _, set| set[0]["runtime"] = json!("com.apple.CoreSimulator.SimRuntime.iOS-26-0"),
+        |_, _, set| set[0]["dataPath"] = json!("/Users/someone/Library/Developer/x"),
+        |lab, mine, _| {
+            let receipt = lab.file(mine, "simulator.json");
+            patch(&receipt, "fingerprint", json!("x"));
+        },
+        |lab, mine, _| {
+            let receipt = lab.file(mine, "simulator.json");
+            patch(&receipt, "deviceSet", json!("/elsewhere"));
+        },
+        |lab, mine, _| {
+            for receipt in ["simulator.json", "create-started.json"] {
+                fs::remove_file(lab.file(mine, receipt)).unwrap();
+            }
+        },
+    ];
+    for (index, change) in changes.into_iter().enumerate() {
+        for resumed in [false, true] {
+            let (mine, lab) = lab_stopped();
+            assert_eq!(lab.phase(&mine), Phase::Stopped);
+            if resumed {
+                // Its own simulator's deletion failed, and then the set changed.
+                let set = lab.file(&mine, "device-set");
+                let own = lab.world.state().simulators[&set].clone();
+                lab.world.state().delete = Tool::Uncertain;
+                assert_eq!(code(lab.remove(&mine)), Code::RemovalIncomplete);
+                lab.world.state().delete = Tool::Works;
+                lab.world.state().simulators.insert(set, own);
+            }
+            let deleted = lab.world.calls(" delete ");
+            let set = lab.file(&mine, "device-set");
+            change(
+                &lab,
+                &mine,
+                lab.world.state().simulators.get_mut(&set).unwrap(),
+            );
+            let left = lab.simulators(&mine);
+            assert_eq!(code(lab.remove(&mine)), Code::Ownership, "{index}");
+            assert_eq!(lab.world.calls(" delete "), deleted, "{index}");
+            assert_eq!(lab.simulators(&mine), left);
+            assert!(set.exists());
+            let journal = lab.world.journal(mine.machine_id, "deletion.json");
+            assert_eq!(journal.exists(), resumed, "{index}");
+        }
+    }
+}
+
+#[test]
+fn an_unconfirmed_creation_removes_at_most_the_one_device_it_asked_for() {
+    for (other, expected) in [("second", 2), ("type", 1)] {
+        let lab = lab();
+        let (mine, lease) = leased();
+        lab.world.state().create = Tool::Uncertain;
+        lab.run(&mine, grant(lease, 1, 240.0)).unwrap();
+        let set = lab.file(&mine, "device-set");
+        {
+            let mut state = lab.world.state();
+            let devices = state.simulators.get_mut(&set).unwrap();
+            if other == "second" {
+                let mut twin = devices[0].clone();
+                twin["udid"] = json!(Uuid::new_v4());
+                devices.push(twin);
+            } else {
+                devices[0]["deviceTypeIdentifier"] = json!("other");
+            }
+        }
+        lab.settle(&mine);
+        assert_eq!(code(lab.remove(&mine)), Code::Ownership, "{other}");
+        assert_eq!(lab.simulators(&mine), expected);
+    }
+}
+
+#[test]
+fn a_device_set_that_is_not_a_private_directory_is_never_emptied() {
+    let replace: [fn(&Path, &Path); 2] = [
+        |set, elsewhere| {
+            fs::rename(set, elsewhere).unwrap();
+            std::os::unix::fs::symlink(elsewhere, set).unwrap();
+        },
+        |set, _| {
+            let open = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            fs::set_permissions(set, open).unwrap();
+        },
+    ];
+    for replace in replace {
+        let (mine, lab) = lab_stopped();
+        assert_eq!(lab.phase(&mine), Phase::Stopped);
+        replace(
+            &lab.file(&mine, "device-set"),
+            &lab.world.root.join("elsewhere"),
+        );
+        assert_eq!(code(lab.remove(&mine)), Code::Ownership);
+        assert_eq!(lab.world.calls(" delete "), 0);
+    }
 }
 
 #[test]
