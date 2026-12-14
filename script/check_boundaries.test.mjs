@@ -2,7 +2,9 @@ import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { coreDependencyViolations, daemonAssetViolations, daemonCommandViolations } from './check_boundaries.mjs';
+import {
+  coreDependencyViolations, daemonAssetViolations, daemonCommandViolations, sdkViolations,
+} from './check_boundaries.mjs';
 
 test('core boundaries reject indirect internal crates and daemon HTTP clients', () => {
   const dependency = (name, kind = null, features = []) => ({ name, kind, features });
@@ -49,6 +51,42 @@ test('core boundaries reject indirect internal crates and daemon HTTP clients', 
     'canaverald has an HTTP client dependency on reqwest',
     'canaverald has an HTTP client dependency on tokio-tungstenite',
   ]);
+});
+
+test('clients reach the API only through the SDK', () => {
+  const dependency = (name, kind = null, features = []) => ({ name, kind, features });
+  const packageInfo = (name, dependencies = []) => ({ id: name, name, dependencies });
+  const client = { metadata: { canaveral: { component: 'client' } } };
+  const cli = packageInfo('canaveral-cli', [dependency('canaveral-domain'), dependency('canaveral-sdk')]);
+  const sdk = { ...packageInfo('canaveral-sdk', [
+    dependency('reqwest'), dependency('tokio-tungstenite'),
+    dependency('canaveral-domain', 'dev'), dependency('canaveral-sdk', 'dev'),
+  ]), ...client };
+  const program = { ...packageInfo('future-program', [dependency('canaveral-sdk')]), ...client };
+  const packages = [cli, sdk, program, packageInfo('canaveral-domain'), packageInfo('reqwest'),
+    packageInfo('canaveral-container', [dependency('reqwest')])];
+  const metadata = { packages, workspace_members: packages.map(pkg => pkg.id).filter(id => id !== 'reqwest') };
+  const transport = 'use reqwest::Client;\nuse tokio_tungstenite::WebSocketStream;';
+  const sources = [
+    ['sdk/rust/src/transport/http.rs', transport],
+    ['sdk/rust/src/client.rs', '// reqwest stays in the transport.\nuse crate::transport::Transport;'],
+  ];
+  assert.deepEqual(sdkViolations(metadata, sources), []);
+
+  // A test that builds its own requests counts too.
+  cli.dependencies.push(dependency('reqwest', 'dev'), dependency('hyper-util', null, ['client-legacy']));
+  program.dependencies.push(dependency('tokio-tungstenite'));
+  sdk.dependencies.push(dependency('canaveral-domain'));
+  sources.push(['sdk/rust/src/watch.rs', transport]);
+  assert.deepEqual(sdkViolations(metadata, sources), [
+    'canaveral-cli depends on hyper-util instead of reaching the API through canaveral-sdk',
+    'canaveral-cli depends on reqwest instead of reaching the API through canaveral-sdk',
+    'canaveral-sdk depends on canaveral-domain',
+    'future-program depends on tokio-tungstenite instead of reaching the API through canaveral-sdk',
+    'sdk/rust/src/watch.rs uses an HTTP or WebSocket library outside sdk/rust/src/transport/http.rs',
+  ]);
+  metadata.workspace_members = ['canaveral-cli'];
+  assert.throws(() => sdkViolations(metadata, sources), /Missing core package canaveral-sdk/);
 });
 
 test('daemon boundary rejects API subcommands', () => {

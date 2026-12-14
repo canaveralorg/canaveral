@@ -1,43 +1,17 @@
 use super::{Api, Failure};
 use crate::local;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use canaveral_domain::{CredentialKind, JoinMaterial, NodeBudgets, NodeRoles, NodeTenancy};
+use canaveral_domain::{JoinMaterial, NodeBudgets, NodeRoles, NodeTenancy};
+use canaveral_sdk::{
+    compose_join_string, CredentialKind, JoinStringError, ListOptions, RemoveNodeOptions,
+};
 use clap::Subcommand;
-use serde::{de::DeserializeOwned, Serialize};
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
-
-#[derive(Serialize)]
-struct Offer {
-    #[serde(flatten)]
-    material: JoinMaterial,
-    token: String,
-}
-
-impl Offer {
-    fn encode(&self) -> Result<String, Failure> {
-        let endpoints = &self.material.endpoints;
-        if endpoints.is_empty()
-            || endpoints.len() > 16
-            || self.material.authorities.is_empty()
-            || endpoints
-                .iter()
-                .any(|addr| addr.port() == 0 || addr.ip().is_unspecified())
-            || CredentialKind::Join.verifier(&self.token).is_err()
-        {
-            return Err(local("invalid join string"));
-        }
-        let data = serde_json::to_vec(self).map_err(|_| local("could not encode join string"))?;
-        if data.len() > 128 * 1024 {
-            return Err(local("join string exceeds the size limit"));
-        }
-        Ok(format!("cnv1.{}", URL_SAFE_NO_PAD.encode(data)))
-    }
-}
 
 #[derive(Subcommand)]
 pub(super) enum Node {
@@ -130,24 +104,6 @@ pub(super) enum Token {
     },
 }
 
-fn page(path: &str, limit: Option<u16>, cursor: Option<&str>) -> Result<String, Failure> {
-    let query = serde_urlencoded::to_string(
-        [
-            ("limit", limit.map(|value| value.to_string())),
-            ("cursor", cursor.map(str::to_owned)),
-        ]
-        .into_iter()
-        .filter_map(|(name, value)| value.map(|value| (name, value)))
-        .collect::<Vec<_>>(),
-    )
-    .map_err(|_| local("invalid list parameters"))?;
-    Ok(if query.is_empty() {
-        path.to_owned()
-    } else {
-        format!("{path}?{query}")
-    })
-}
-
 fn load<T: DeserializeOwned>(path: &Path) -> Result<T, Failure> {
     let bytes =
         std::fs::read(path).map_err(|_| local("could not read node configuration input"))?;
@@ -156,23 +112,18 @@ fn load<T: DeserializeOwned>(path: &Path) -> Result<T, Failure> {
 
 impl Node {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
-        match self {
-            Self::ControlSet => api.get("/installation/control-set").await,
+        let client = &api.client;
+        let call = match self {
+            Self::ControlSet => client.get_control_set(),
             Self::Membership { request_file } => {
                 if api.operation_id.is_none() {
                     return Err(local("node membership requires --operation-id"));
                 }
-                api.put(
-                    "/installation/control-membership",
-                    load::<Value>(&request_file)?,
-                )
-                .await
+                client.manage_control_membership(load::<Value>(&request_file)?)
             }
-            Self::List { limit, cursor } => {
-                api.get(&page("/nodes", limit, cursor.as_deref())?).await
-            }
-            Self::Usage { node_id } => api.get(&format!("/nodes/{node_id}/usage")).await,
-            Self::Show { node_id } => api.get(&format!("/nodes/{node_id}")).await,
+            Self::List { limit, cursor } => client.list_nodes(ListOptions { cursor, limit }),
+            Self::Usage { node_id } => client.get_node_usage(node_id),
+            Self::Show { node_id } => client.get_node(node_id),
             Self::Update {
                 node_id,
                 version,
@@ -199,57 +150,54 @@ impl Node {
                         "specify a node name, roles file, budgets file or tenancy file",
                     ));
                 }
-                api.patch(&format!("/nodes/{node_id}"), version, Value::Object(patch))
-                    .await
+                client.edit_node(node_id, version, Value::Object(patch))
             }
             Self::Remove {
                 node_id,
                 version,
                 force,
-            } => {
-                api.delete(&format!("/nodes/{node_id}?force={force}"), version)
-                    .await
-            }
+            } => client.remove_node(node_id, version, RemoveNodeOptions { force }),
             Self::Identity {
                 node_id,
                 version,
                 mesh_public_key,
                 endpoint,
             } => {
-                api.patch(
-                    &format!("/nodes/{node_id}/identity"),
-                    version,
-                    json!({"meshPublicKey": mesh_public_key, "endpoints": endpoint}),
-                )
-                .await
+                let body = json!({"meshPublicKey": mesh_public_key, "endpoints": endpoint});
+                client.rotate_node_identity(node_id, version, body)
             }
-        }
+        };
+        api.send(call).await
     }
 }
 
 impl Defaults {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
-        let path = "/installation/node-defaults";
-        match self {
-            Self::Show => api.get(path).await,
-            Self::Update { version, roles_file, budgets_file } => api.patch(path, version, json!({
-                "roles": load::<NodeRoles>(&roles_file)?, "budgets": load::<NodeBudgets>(&budgets_file)?,
-            })).await,
-        }
+        let call = match self {
+            Self::Show => api.client.get_node_defaults(),
+            Self::Update {
+                version,
+                roles_file,
+                budgets_file,
+            } => {
+                let body = json!({
+                    "roles": load::<NodeRoles>(&roles_file)?,
+                    "budgets": load::<NodeBudgets>(&budgets_file)?,
+                });
+                api.client.set_node_defaults(version, body)
+            }
+        };
+        api.send(call).await
     }
 }
 
 impl Token {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
-        match self {
-            Self::Material => api.get("/installation/join-material").await,
-            Self::List { limit, cursor } => {
-                api.get(&page("/join-tokens", limit, cursor.as_deref())?)
-                    .await
-            }
-            Self::Revoke { id, version } => {
-                api.delete(&format!("/join-tokens/{id}"), version).await
-            }
+        let client = &api.client;
+        let call = match self {
+            Self::Material => client.get_join_material(),
+            Self::List { limit, cursor } => client.list_join_tokens(ListOptions { cursor, limit }),
+            Self::Revoke { id, version } => client.revoke_join_token(id, version),
             Self::Create {
                 id,
                 name,
@@ -257,71 +205,34 @@ impl Token {
                 roles_file,
                 endpoint,
             } => {
+                // The domain type also checks the authorities, so a string that a
+                // node would refuse is never shown.
+                let material = api.send(client.get_join_material()).await?;
                 let mut material: JoinMaterial =
-                    serde_json::from_value(api.get("/installation/join-material").await?)
-                        .map_err(|_| Failure::Network)?;
+                    serde_json::from_value(material).map_err(|_| Failure::Network)?;
                 if !endpoint.is_empty() {
                     material.endpoints = endpoint;
                 }
-                let offer = Offer {
-                    material,
-                    token: super::token(CredentialKind::Join)?,
-                };
-                let join_string = offer.encode()?;
+                let material =
+                    serde_json::from_value(json!(material)).map_err(|_| Failure::Network)?;
+                let token = super::token(CredentialKind::Join)?;
+                let join_string =
+                    compose_join_string(material, token.expose()).map_err(|error| {
+                        local(match error {
+                            JoinStringError::InvalidMaterial => "invalid join string",
+                            JoinStringError::TooLarge => "join string exceeds the size limit",
+                        })
+                    })?;
                 let roles = roles_file.as_deref().map(load::<NodeRoles>).transpose()?;
                 let id = id.unwrap_or_else(Uuid::new_v4);
-                let mut body = json!({"token": offer.token, "name": name, "roles": roles});
+                let mut body = json!({"token": token.expose(), "name": name, "roles": roles});
                 if let Some(ttl_seconds) = ttl_seconds {
                     body["ttlSeconds"] = json!(ttl_seconds);
                 }
-                let metadata = api.put(&format!("/join-tokens/{id}"), body).await?;
-                Ok(json!({"joinToken": metadata, "joinString": join_string}))
+                let metadata = api.send(client.create_join_token(id, body)).await?;
+                return Ok(json!({"joinToken": metadata, "joinString": join_string.expose()}));
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde::Deserialize;
-
-    #[test]
-    fn join_string_matches_shared_wire_golden() {
-        #[derive(Deserialize)]
-        struct Fixture {
-            offer: serde_json::Value,
-            encoded: String,
-            #[serde(default, rename = "invalidEndpoints")]
-            invalid_endpoints: Vec<String>,
-        }
-
-        let mut fixture: Fixture =
-            serde_json::from_str(include_str!("../../../../api/fixtures/join-string-v1.json"))
-                .unwrap();
-        let token = fixture
-            .offer
-            .as_object_mut()
-            .unwrap()
-            .remove("token")
-            .unwrap();
-        let offer = Offer {
-            material: serde_json::from_value(fixture.offer).unwrap(),
-            token: serde_json::from_value(token).unwrap(),
         };
-        assert_eq!(offer.encode().unwrap(), fixture.encoded);
-        for endpoint in fixture.invalid_endpoints {
-            let mut material = serde_json::to_value(&offer.material).unwrap();
-            material["endpoints"] = json!([endpoint]);
-            assert!(
-                serde_json::from_value::<JoinMaterial>(material).map_or(true, |material| Offer {
-                    material,
-                    token: offer.token.clone()
-                }
-                .encode()
-                .is_err()),
-                "accepted invalid endpoint {endpoint:?}"
-            );
-        }
+        api.send(call).await
     }
 }

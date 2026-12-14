@@ -1,4 +1,5 @@
-use super::{Api, Failure};
+use super::Failure;
+use canaveral_sdk::CanaveralClient;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -93,7 +94,9 @@ fn error(id: Value, code: i32, message: &'static str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-pub(super) async fn run(api: Api, options: Options) -> Result<(), Failure> {
+pub(super) use client::limits;
+
+pub(super) async fn run(api: CanaveralClient, options: Options) -> Result<(), Failure> {
     let client = Arc::new(client::Client::new(api, options)?);
     let (sender, receiver) = mpsc::channel(MAX_CALLS);
     std::thread::Builder::new()
