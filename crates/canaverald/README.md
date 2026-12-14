@@ -71,15 +71,13 @@ per minute. After 50 failed verifications across prefixes, the daemon
 paces subsequent verifications for that account at one every 1.2 seconds.
 Setup checks the credential before using its separate password hashing pool.
 
-## Dashboard deployment
+## Dashboard
 
-Deploy the dashboard as a separate web application. To use the API's
-existing browser session cookies, serve the dashboard and proxy `/api/v1`
-through a single HTTPS origin. Forward the original Host and Origin headers
-and support WebSocket upgrades. Use TLS from the gateway to the daemon as
-well as from the browser to the gateway. Set the daemon's `--origin` to the
-exact public HTTPS origin. A TLS-terminating gateway with a plaintext daemon
-upstream cannot carry browser cookie sessions.
+The web client and the TypeScript SDK were removed on 2026-12-15; a Rust and
+GPUI dashboard on the Rust SDK replaces them
+([D72 and D73](../../docs/architecture.md#decision-log)). The daemon serves no
+dashboard files. The [foundation contract](../../docs/core/foundation.md)
+describes the cookie sessions the API still offers to browsers.
 
 Remove the `dashboard` key from any existing daemon JSON configuration.
 The daemon reports `dashboard_config_removed` in JSON error output.

@@ -19,7 +19,7 @@ done > inputs/packages.tsv
 cut -f1 inputs/packages.tsv | sort > packages-archive.txt
 sort packages.txt > packages-installed.txt
 cmp packages-archive.txt packages-installed.txt
-for name in canaveral-guest-agent canaveral-bootstrap; do
+for name in canaveral-agent canaveral-bootstrap; do
   readelf -h -l "repo/target/aarch64-unknown-linux-musl/release/$name" > "$name.elf.txt"
   grep -q 'Type:.*EXEC' "$name.elf.txt"
   if grep -E 'INTERP|DYNAMIC' "$name.elf.txt"; then exit 1; fi

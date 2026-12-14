@@ -4,6 +4,7 @@
 set -u
 fail() { echo "canaveral-health: FAIL: $*" >/dev/console; exit 1; }
 
+# shellcheck source=/dev/null
 . /usr/lib/os-release
 [ -n "${IMAGE_VERSION:-}" ] || fail "no IMAGE_VERSION"
 findmnt -n -o OPTIONS / | grep -qw ro || fail "root is writable"

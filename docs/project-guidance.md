@@ -35,6 +35,7 @@ later fixes in the history up to commit `740d1e6d`.
 | [Swift package](../VirtualMachines/README.md) | Its helpers: [direct Linux boot](../VirtualMachines/Documentation/DirectBoot.md), [macOS guest helpers](../VirtualMachines/Documentation/MacGuestHelper.md) and [macOS desktop image](../VirtualMachines/Documentation/MacGuestImage.md) |
 | [Linux boot bundle](linux-boot-bundle.md) and [guest wire protocol](guest-wire.md) | The kept Rust guest agent's boot and wire formats |
 | [Canaveral OS](canaveral-os.md) | The node image |
+| [Desktop image](../tools/desktop-image/README.md), [browser image](../tools/browser-image/README.md) and [Linux guest builder](../tools/linux-guest-builder/README.md) | Building the Linux guest images |
 
 ## Working on the repository
 

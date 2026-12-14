@@ -32,16 +32,17 @@ rm -f mirror.port
 "$node_tool" "$RECIPE_DIR/verified-mirror.mjs" "$BUILD/inputs" "$BUILD/mirror.port" &
 mirror_pid=$!
 trap 'kill "$mirror_pid" 2>/dev/null || true; wait "$mirror_pid" 2>/dev/null || true; rm -rf "$apt_keys"; rm -f "$node_tool" mirror.port' EXIT
-for attempt in $(seq 1 100); do test ! -s mirror.port || break; kill -0 "$mirror_pid"; sleep 0.1; done
+for _ in $(seq 1 100); do test ! -s mirror.port || break; kill -0 "$mirror_pid"; sleep 0.1; done
 test -s mirror.port
 mirror="http://127.0.0.1:$(cat mirror.port)"
+# shellcheck disable=SC2016 # the hooks expand $1, the root directory
 mmdebstrap --mode=unshare --variant=minbase --architectures=arm64 --format=tar \
   --keyring="$apt_keys/pinned.gpg" --keyring="$apt_keys/empty" \
   --aptopt='Acquire::Check-Valid-Until "false"' \
   --include=bash,coreutils,git,ca-certificates,e2fsprogs,netcat-openbsd \
   --skip=essential/unlink --customize-hook='copy-out /var/cache/apt/archives '"$BUILD/inputs/debs" \
   --customize-hook="copy-in $BUILD/inputs/node-v24.11.0-linux-arm64.tar.xz /tmp/" \
-  --customize-hook="copy-in $BUILD/repo/target/aarch64-unknown-linux-musl/release/canaveral-guest-agent /sbin/" \
+  --customize-hook="copy-in $BUILD/repo/target/aarch64-unknown-linux-musl/release/canaveral-agent /sbin/" \
   --customize-hook="copy-in $BUILD/recipe/rootfs-customize.sh /tmp/" \
   --customize-hook='mkdir -p "$1/usr/local"; tar -xJf "$1/tmp/node-v24.11.0-linux-arm64.tar.xz" -C "$1/usr/local" --strip-components=1' \
   --customize-hook='chroot "$1" /bin/sh /tmp/rootfs-customize.sh' \

@@ -1,17 +1,16 @@
 #!/bin/sh
 # Canaveral OS dev loop, run from the Mac (or any host with limactl). Builds
-# canaverald on the host and drives the dev container inside the lab VM.
+# canaverald in the lab VM and runs it in the dev container there.
 # See docs/canaveral-os.md#dev-loop.
 #
 #   dev                 build canaverald and restart it in the dev container
 #   dev os              rebuild the dev image and reboot the container
 #   dev up | down       start or stop the dev container
 #   dev reset           stop the container and delete canaverald's dev state
-#   dev template        add a Debian cloud image as the linux-server template
-#   dev post PATH JSON  POST to a local API path
+#   dev status          canaverald's local status
+#   dev cli ARGS...     run the canaveral CLI against the local API
 #   dev sh CMD...       run a command in the container
 #   dev logs [N]        canaverald's journal
-#   dev api [PATH]      GET a local API path (default /v1/host)
 #   dev lab             create the lab VM, or update an existing one's packages
 #   dev vm              full lane: build releases 1-3 and run the A/B scenario
 set -eu
@@ -31,16 +30,9 @@ check_lab() {
 in_lab() { limactl shell "$lab" -- "$@"; }
 lab_dev() { check_lab; in_lab sh /src/tools/canaveral-os/lab/dev.sh "$@"; }
 
-build_canaverald() {
-  [ -d "$repo/coordination/node_modules" ] || npm --prefix "$repo/coordination" ci --ignore-scripts
-  # Incremental: about a second when little changed.
-  (cd "$repo/coordination" && npx tsc --incremental --tsBuildInfoFile dist/.tsbuildinfo)
-}
-
-cmd=${1:-canaverald}; [ $# -eq 0 ] || shift
+cmd=${1:-restart}; [ $# -eq 0 ] || shift
 case $cmd in
-canaverald) build_canaverald; lab_dev restart ;;
-os|up|down|reset|logs|api|post|image|template|sh) lab_dev "$cmd" "$@" ;;
+restart|build|os|up|down|reset|status|cli|logs|image|sh) lab_dev "$cmd" "$@" ;;
 lab)
   if limactl list -q 2>/dev/null | grep -qx "$lab"; then
     check_lab; "$here/lab/lab-vm.sh" provision
@@ -49,8 +41,9 @@ lab)
   fi ;;
 vm)
   check_lab
+  # shellcheck disable=SC2016 # expanded by the lab VM's shell
   in_lab sh -ec 'for v in 1 2; do sh /src/tools/canaveral-os/lab/build.sh $v >/dev/null; done
     sh /src/tools/canaveral-os/lab/build.sh 3 --broken >/dev/null
     sh /src/tools/canaveral-os/lab/scenario.sh' ;;
-*) sed -n '2,16p' "$0" >&2; exit 2 ;;
+*) sed -n '2,15p' "$0" >&2; exit 2 ;;
 esac
