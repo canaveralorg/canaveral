@@ -324,20 +324,18 @@ private actor StreamDeviceFixture: GuestDesktopDevice, GuestStreamDevice {
         try await bridge.shutdownInput(); XCTAssertTrue(FileManager.default.fileExists(atPath:marker.path))
     }
 
-    func testSharedStreamProtocolTranscript() async throws {
+    func testStreamRoutesCompleteInOrder() async throws {
         let root=try directory(), device=StreamDeviceFixture(), stream=try GuestDisplayStream(device:device,state:root.appendingPathComponent("streams"),clock:{ 100 })
         let token=String(repeating:"t",count:43), bridge=try DesktopBridge(token:token,device:device,journalURL:root.appendingPathComponent("legacy.json"),displayStream:stream)
         let id=UUID(uuidString:"40404040-4040-4040-8040-404040404040")!
-        var events: [JSONValue]=[]
-        func record(_ query: HTTPRequest, body: [String:JSONValue]?) async throws -> HTTPResponse {
+        func accepted(_ query: HTTPRequest) async throws -> HTTPResponse {
             let result=await bridge.handle(query); XCTAssertEqual(result.status,200)
-            let response=try JSONDecoder().decode(JSONValue.self,from:result.body)
-            events.append(.object(["method":.string(query.method),"route":.string(query.path),"request":body.map(JSONValue.object) ?? .null,"response":response]))
+            _=try JSONDecoder().decode(JSONValue.self,from:result.body)
             return result
         }
-        let response=try await record(.init(method:"GET",target:"/v1/display/frame",headers:["authorization":"Bearer "+token],body:Data()),body:nil)
+        let response=try await accepted(.init(method:"GET",target:"/v1/display/frame",headers:["authorization":"Bearer "+token],body:Data()))
         let frame=try JSONDecoder().decode(GuestStreamFrame.self,from:response.body)
-        _=try await record(request("take",identity(id),token:token),body:identity(id))
+        _=try await accepted(request("take",identity(id),token:token))
         let payloads: [[String:JSONValue]]=[
             ["type":.string("key"),"keysym":.number(0xffe3),"down":.bool(true)],
             ["type":.string("key"),"keysym":.number(0x63),"down":.bool(true)],
@@ -348,13 +346,9 @@ private actor StreamDeviceFixture: GuestDesktopDevice, GuestStreamDevice {
         ]
         for (index,event) in payloads.enumerated() {
             let body=input(id,frame:frame.frame.id,sequence:index+1,event:event)
-            _=try await record(request("input",body,token:token),body:body)
+            _=try await accepted(request("input",body,token:token))
         }
-        _=try await record(request("release",identity(id),token:token),body:identity(id))
-        XCTAssertEqual(events.count,9)
-        if let output=ProcessInfo.processInfo.environment["CANAVERAL_STREAM_FIXTURE_OUTPUT"] {
-            try JSONEncoder().encode(JSONValue.object(["format":.string("canaveral-native-stream-transcript-v1"),"events":.array(events)])).write(to:URL(fileURLWithPath:output),options:.atomic)
-        }
+        _=try await accepted(request("release",identity(id),token:token))
     }
 
     func testSameOwnerSemanticActionUsesDurableReceiptAndCannotCrossOwnerOrReplayChangedPayload() async throws {

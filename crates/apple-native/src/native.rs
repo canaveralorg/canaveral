@@ -1,7 +1,6 @@
 //! Descriptor-relative storage removal and birth-bound legacy process fencing.
 //! No VM is started. A signal is sent only by the explicit terminate command.
-//! Build for installation beside apple.js: rustc --edition=2024 -O apple-native.rs -o apple-native-helper
-//! The controller retains the removal journal; this helper never invents ownership or stop evidence.
+//! The caller retains the removal journal; this helper never invents ownership or stop evidence.
 #![deny(unsafe_op_in_unsafe_fn)]
 use std::{
     env,

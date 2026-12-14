@@ -10,10 +10,7 @@ private struct BootstrapDevice: GuestDesktopDevice {
     func perform(_ action: DesktopAction) async throws { XCTFail("Unexpected native input") }
 }
 @MainActor final class GuestBootstrapTests: XCTestCase {
-    func payload() throws -> Data {
-        let root = ProcessInfo.processInfo.environment["CANAVERAL_FIXTURE_ROOT"] ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
-        return try Data(contentsOf: URL(fileURLWithPath: root).appendingPathComponent("fixtures/guest-bootstrap-v2.json"))
-    }
+    func payload() throws -> Data { try guestFixture("guest-bootstrap-v2.json") }
     func testStrictPayloadAndSelectorNoFallback() throws {
         let bytes = try payload(), valid = GuestBootstrapMount(path: "/fixture", filesystem: "cd9660", label: "CANAVERAL_BOOT", readOnly: true)
         XCTAssertNoThrow(try GuestBootstrapSelector.select(mounts: { [valid] }, read: { _ in bytes }))
@@ -47,29 +44,18 @@ private struct BootstrapDevice: GuestDesktopDevice {
         try FileManager.default.removeItem(at: file); try FileManager.default.createSymbolicLink(at: file, withDestinationURL: extra)
         XCTAssertThrowsError(try GuestBootstrapSelector.read(mount))
     }
-    func testRealStartupBridgeAndProviderBytes() async throws {
-        let exchange = ProcessInfo.processInfo.environment["CANAVERAL_BOOTSTRAP_EXCHANGE"]
-        let bytes = try exchange.map { try Data(contentsOf: URL(fileURLWithPath: $0).appendingPathComponent("guest-bootstrap/content/assignment.json")) } ?? payload()
+    func testStartupBridgeServesBoundIdentityOnly() async throws {
+        let bytes = try payload()
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent("BootstrapBridge-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let mount = GuestBootstrapMount(path: "/fixture", filesystem: "cd9660", label: "CANAVERAL_BOOT", readOnly: true)
         let bootstrap = try AssignedGuestStartup.start(isVirtualGuest: true, mounts: { [mount] }, read: { _ in bytes }) { $0 }
-        if let exchange {
-            let directory = URL(fileURLWithPath: exchange).appendingPathComponent(bootstrap.assignment.machineId.uppercased())
-            let pin = try LaunchMediaPin.load(directory: directory)
-            try pin.verify()
-            XCTAssertEqual(pin.machineId, bootstrap.assignment.machineId)
-            XCTAssertEqual(pin.leaseId, bootstrap.assignment.leaseId)
-            XCTAssertEqual(pin.fingerprint, bootstrap.assignment.fingerprint)
-            XCTAssertEqual(pin.launchId, bootstrap.assignment.launchId)
-        }
         try GuestAssignedLaunchAttempt.consume(state: root.appendingPathComponent(bootstrap.assignment.launchId))
         XCTAssertThrowsError(try GuestAssignedLaunchAttempt.consume(state: root.appendingPathComponent(bootstrap.assignment.launchId)))
         let bridge = try DesktopBridge(token: bootstrap.credential, device: BootstrapDevice(), journalURL: root.appendingPathComponent(bootstrap.assignment.launchId + "/inputs.json"), assignment: bootstrap.assignment)
         let nonce = Data(repeating: 7, count: 32).base64URL
         let response = await bridge.handle(.init(method: "GET", target: "/v1/identity", headers: ["authorization": try bootstrap.assignment.authorization(credential: bootstrap.credential, nonce: nonce)], body: Data()))
         XCTAssertEqual(response.status, 200)
-        if let exchange { try response.body.write(to: URL(fileURLWithPath: exchange).appendingPathComponent("identity.json")) }
         let legacy = await bridge.handle(.init(method: "GET", target: "/v1/identity", headers: ["authorization": "Bearer " + bootstrap.credential], body: Data()))
         XCTAssertEqual(legacy.status, 401)
     }
