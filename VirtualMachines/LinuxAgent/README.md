@@ -111,11 +111,10 @@ does not establish native D-Bus/session or desktop acceptance.
 
 ## Portable checks
 
-From the repository root, with the coordination development dependencies installed:
+From the repository root:
 
 ```sh
 node --test crates/guest-agent/worker.test.ts VirtualMachines/GuestHelpers/linux_desktop.test.ts
-coordination/node_modules/.bin/tsc --noEmit --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --erasableSyntaxOnly --target ES2023 --module NodeNext --moduleResolution NodeNext --types node --typeRoots coordination/node_modules/@types --rewriteRelativeImportExtensions crates/guest-agent/worker.ts crates/guest-agent/worker.test.ts VirtualMachines/GuestHelpers/linux_desktop.ts VirtualMachines/GuestHelpers/linux_desktop.test.ts
 cargo test -p canaveral-guest-agent --lib --locked
 ```
 
@@ -123,5 +122,5 @@ These fixtures cover worker recovery, cancellation, file confinement, delivery,
 delegate concurrency, approval gates, stale frames and changed native targets.
 They do not establish EFI provisioning, Linux vsock transport, native X11 or
 AT-SPI behavior, process cleanup across escaped sessions, or VM ownership/release.
-The JavaScript namespace gate is `fixtures/guest-agent/namespace.mjs`; it remains
-a separately authorized Linux experiment and has not been run by these checks.
+The namespace experiment that drove `crates/guest-agent/examples/namespace-supervision.rs`
+left with release 0.9 and is at tag `v0.9.0` in `fixtures/guest-agent/namespace.mjs`.

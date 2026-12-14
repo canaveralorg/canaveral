@@ -89,9 +89,6 @@ private actor AccessibilityGuestFixture: GuestDesktopDevice {
         XCTAssertEqual(nodes[2]["parentId"] as? String,nodes[1]["id"] as? String)
         XCTAssertEqual(value.source,"macos-accessibility"); XCTAssertEqual(value.coordinateSpace,"screen-points")
         XCTAssertEqual(try JSONDecoder().decode(GuestAccessibilitySnapshot.self,from:data),value)
-        if let export=ProcessInfo.processInfo.environment["CANAVERAL_ACCESSIBILITY_FIXTURE_OUTPUT"] {
-            try data.write(to:URL(fileURLWithPath:export),options:.atomic)
-        }
     }
     func testNativeActionRevalidatesThenRetiresSnapshot() async throws {
         let backend=AccessibilityFixture(), tree=GuestAccessibilityTree(backend:backend)

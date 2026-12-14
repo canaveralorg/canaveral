@@ -1,5 +1,4 @@
 #[cfg(unix)]
-#[path = "../../../coordination/src/providers/apple-native.rs"]
 mod native;
 
 #[cfg(unix)]

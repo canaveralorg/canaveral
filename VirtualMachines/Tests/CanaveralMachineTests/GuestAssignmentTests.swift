@@ -13,8 +13,7 @@ private struct BindingDevice: GuestDesktopDevice {
 }
 @MainActor final class GuestAssignmentTests: XCTestCase {
     private func vector() throws -> [String:Any] {
-        let url=URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("fixtures/guest-binding-v2.json")
-        return try XCTUnwrap(JSONSerialization.jsonObject(with:Data(contentsOf:url)) as? [String:Any])
+        return try XCTUnwrap(JSONSerialization.jsonObject(with:guestFixture("guest-binding-v2.json")) as? [String:Any])
     }
     func testSharedGoldenVectorsAndStrictTuple() throws {
         let v=try vector(), raw=try XCTUnwrap(v["assignment"] as? [String:Any])
@@ -45,7 +44,6 @@ private struct BindingDevice: GuestDesktopDevice {
         let actual=try JSONSerialization.jsonObject(with:response.body) as! NSDictionary
         XCTAssertEqual(actual,v["response"] as! NSDictionary)
         XCTAssertLessThanOrEqual(response.body.count,4096)
-        if let output=ProcessInfo.processInfo.environment["CANAVERAL_IDENTITY_DTO"] { try response.body.write(to:URL(fileURLWithPath:output)) }
     }
     func testBoundCredentialShapePreservesLegacyCompatibility() throws {
         let v=try vector(), raw=v["assignment"] as! [String:Any]
@@ -83,8 +81,7 @@ private struct BindingDevice: GuestDesktopDevice {
         XCTAssertEqual(fields["nonce"] as? String,nonce)
         XCTAssertEqual(fields["proof"] as? String,try context.mac(credential:token,purpose:.identityResponse,nonce:nonce,incarnation:incarnation))
         let auth=try context.authorization(credential:token,incarnation:incarnation)
-        let historicalURL=URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("fixtures/guest-binding-v1.json")
-        let historical=try JSONSerialization.jsonObject(with:Data(contentsOf:historicalURL)) as! [String:Any]
+        let historical=try JSONSerialization.jsonObject(with:guestFixture("guest-binding-v1.json")) as! [String:Any]
         let oldHeaders=(historical["vectors"] as! [[String:String]]).map { $0["authorization"]! }
         var refusals=oldHeaders + ["Bearer "+token,identityAuth,"Canaveral-Binding-v2 " + String(repeating:"A",count:43),try context.authorization(credential:String(repeating:"x",count:32),incarnation:incarnation),try context.authorization(credential:token,incarnation:UUID().uuidString.lowercased())]
         for key in ["machineId","leaseId","fingerprint","launchId"] {
