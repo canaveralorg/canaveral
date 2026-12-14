@@ -138,6 +138,15 @@ test('main validation verifies the exact SHA and reads every latest-job page', a
   assert.deepEqual(await input.read(), { verified: false, reason: 'Queue validation data was inaccessible or incomplete.', queueRunUrl: '' });
 });
 
+test('main validation rejects a job ID repeated on a later page', async () => {
+  const input = mainFixture();
+  input.jobs.push(...Array.from({ length: 30 - input.jobs.length }, (_, i) => input.job(`matrix (${i})`, i + 20)));
+  input.jobs.push(input.jobs.at(-1));
+  assert.deepEqual(await input.read(), {
+    verified: false, reason: 'Queue validation data was inaccessible or incomplete.', queueRunUrl: '',
+  });
+});
+
 function partialRerun(input, gateStartedAt) {
   input.run.run_attempt = 2;
   input.run.run_started_at = '2026-12-10T16:16:51Z';

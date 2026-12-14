@@ -392,9 +392,10 @@ An exact SHA match establishes that the queue tested the whole tree and
 executed the workflow policy of the landed commit, including when a push
 contains several commits. A verified push links to that result.
 
-The workflow runs the full suite if evidence is missing, conflicting,
-pending, superseded, unsuccessful or unreadable. A direct push or a
-different squash or rebase SHA needs its own validation. The verifier
+A push without a queue result for its exact SHA runs full validation.
+This can happen on a direct push or when a squash or rebase lands a
+different SHA. Conflicting, pending, superseded, unsuccessful or
+unreadable evidence also triggers the full suite. The verifier
 reads the latest jobs in pages of 30 and allows ten seconds per API
 request and a minute overall, including retries. The verification job
 summary records the fallback reason.
@@ -404,10 +405,10 @@ To force a full run, dispatch **Validate Canaveral** on `main`. Set
 on every push and report what `enforce` mode would have done. To restore
 the original push trigger, revert this change.
 
-Shared validation caches are saved by jobs on `refs/heads/main`. These
-are the nightly `core-soak.yaml` validation, manual dispatches of
-`validate.yaml` on `main`, and full push runs during fallback or in
-shadow mode. Queue and PR validations save caches under their own refs.
+Only jobs on `refs/heads/main` save validation caches that queue and
+PR runs can share across refs. These are the nightly `core-soak.yaml`
+validation, manual dispatches of `validate.yaml` on `main`, and full
+push runs during fallback or in shadow mode.
 Runtime qualification writes its npm cache independently. GitHub evicts
 entries after seven days without access or to stay within the 10 GB
 repository limit. A candidate may run cold until a main-scoped run
