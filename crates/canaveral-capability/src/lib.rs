@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
 //! Target-independent capability wire types and validation.
+//!
+//! `api/openapi.yaml` defines the contract. These types are written by hand
+//! and `tests/api` fails when they drift from that definition.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -94,6 +97,14 @@ macro_rules! operations {
                         Operation::Unknown => Err(Error::CapabilityUnsupported),
                     },
                     None => Err(Error::InvalidRequest),
+                }
+            }
+
+            /// Decode and encode the arguments, to compare the types with the API.
+            pub fn roundtrip_arguments(&self) -> Option<Value> {
+                match self.operation {
+                    $($(Operation::$variant => serde_json::to_value(self.args::<$args>().ok()?).ok(),)+)+
+                    Operation::Unknown => None,
                 }
             }
         }

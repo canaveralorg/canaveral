@@ -119,9 +119,49 @@ paths:
     put:
       operationId: invokeCapability
       x-domain-binding: CapabilityHop::invoke
+      x-capability-results:
+        files.list: {$ref: '#/components/schemas/FilePage'}
+        files.stat: {$ref: '#/components/schemas/FileInfo'}
+        files.read: {$ref: '#/components/schemas/CapabilityByteRange'}
+        files.write: {$ref: '#/components/schemas/CapabilityWritten'}
+        files.upload: {oneOf: [{$ref: '#/components/schemas/TransferPosition'}, {$ref: '#/components/schemas/CapabilityEmpty'}]}
+        files.download: {oneOf: [{$ref: '#/components/schemas/TransferReady'}, {$ref: '#/components/schemas/CapabilityByteRange'}, {$ref: '#/components/schemas/CapabilityEmpty'}]}
+        files.delete: {$ref: '#/components/schemas/CapabilityEmpty'}
+        files.mkdir: {$ref: '#/components/schemas/CapabilityEmpty'}
+        terminal.open: {$ref: '#/components/schemas/TerminalId'}
+        terminal.attach: {$ref: '#/components/schemas/TerminalOutput'}
+        terminal.resize: {$ref: '#/components/schemas/CapabilityEmpty'}
+        terminal.write: {$ref: '#/components/schemas/CapabilityWritten'}
+        terminal.reconnect: {$ref: '#/components/schemas/TerminalOutput'}
+        terminal.close: {$ref: '#/components/schemas/CapabilityEmpty'}
+        commands.run: {$ref: '#/components/schemas/CommandId'}
+        commands.inspect: {$ref: '#/components/schemas/CommandStatus'}
+        commands.cancel: {$ref: '#/components/schemas/CapabilityEmpty'}
+        display.open: {$ref: '#/components/schemas/DisplayViewId'}
+        display.frames: {$ref: '#/components/schemas/CapabilityEmpty'}
+        display.close: {$ref: '#/components/schemas/CapabilityEmpty'}
+        input.pointer: {$ref: '#/components/schemas/CapabilityEmpty'}
+        input.keys: {$ref: '#/components/schemas/CapabilityEmpty'}
+        input.text: {$ref: '#/components/schemas/CapabilityEmpty'}
+        input.gestures: {$ref: '#/components/schemas/CapabilityEmpty'}
+        accessibility.tree: {$ref: '#/components/schemas/AccessibilityPage'}
+        accessibility.query: {$ref: '#/components/schemas/AccessibilityPage'}
+        accessibility.act: {$ref: '#/components/schemas/CapabilityEmpty'}
+        apps.install: {$ref: '#/components/schemas/AppId'}
+        apps.launch: {$ref: '#/components/schemas/CapabilityEmpty'}
+        apps.terminate: {$ref: '#/components/schemas/CapabilityEmpty'}
+        apps.list: {$ref: '#/components/schemas/AppPage'}
+        network.tunnel: {$ref: '#/components/schemas/CapabilityEmpty'}
+        network.forward: {$ref: '#/components/schemas/CapabilityEmpty'}
+        lifecycle.start: {$ref: '#/components/schemas/CapabilityEmpty'}
+        lifecycle.stop: {$ref: '#/components/schemas/CapabilityEmpty'}
+        lifecycle.restart: {$ref: '#/components/schemas/CapabilityEmpty'}
+        lifecycle.snapshot: {$ref: '#/components/schemas/LifecycleSnapshotId'}
+        lifecycle.restore: {$ref: '#/components/schemas/CapabilityEmpty'}
       summary: Invoke a target operation
       description: |
-        Use the capability contract's typed arguments and ordered mutation number. A retry uses
+        CapabilityRequest defines the typed arguments of each operation and x-capability-results its
+        result. Number mutations in order on their channel. A retry uses
         the original channel and mutation. A missing target file or handle returns capability_not_found.
         Lease authority failures use concealed not_found. Use the capability WebSocket for files.upload,
         files.download, commands.inspect, terminal.attach, terminal.reconnect and terminal.write.
@@ -161,7 +201,7 @@ paths:
             schema: {$ref: '#/components/schemas/CapabilityCall'}
       responses:
         "200":
-          description: The contract-specific JSON result.
+          description: The operation's result, as x-capability-results defines it.
           content:
             application/json:
               schema: {}
@@ -4902,21 +4942,547 @@ components:
     CapabilityOperation:
       type: string
       enum: [files.list, files.stat, files.read, files.write, files.upload, files.download, files.delete, files.mkdir, terminal.open, terminal.attach, terminal.resize, terminal.write, terminal.reconnect, terminal.close, commands.run, commands.inspect, commands.cancel, display.open, display.frames, display.close, input.pointer, input.keys, input.text, input.gestures, accessibility.tree, accessibility.query, accessibility.act, apps.install, apps.launch, apps.terminate, apps.list, network.tunnel, network.forward, lifecycle.start, lifecycle.stop, lifecycle.restart, lifecycle.snapshot, lifecycle.restore]
+    CapabilityRequest:
+      description: |
+        One call of the version 1 capability contract, identical for every kind of target. The
+        variants bind each operation to its arguments. x-capability-results on invokeCapability
+        binds it to its result. An operation the target does not advertise returns
+        capability_unsupported before dispatch. Advertised limits can be lower than the bounds here.
+      allOf:
+        - type: object
+          additionalProperties: false
+          required: [version, operation, arguments]
+          properties:
+            version: {const: 1}
+            operation: {$ref: '#/components/schemas/CapabilityOperation'}
+            mutation:
+              type: integer
+              minimum: 1
+              maximum: 18446744073709551615
+              description: |
+                Ordered mutation number on this channel. Omit it for files.list, files.stat,
+                files.read, the upload status step, the download read step, terminal.attach,
+                commands.inspect, display.frames, accessibility.tree, accessibility.query,
+                apps.list, Network and Lifecycle. Every other call requires it.
+            arguments: {}
+        - oneOf:
+            - {required: [arguments], properties: {operation: {const: files.list}, arguments: {$ref: '#/components/schemas/FileList'}}}
+            - {required: [arguments], properties: {operation: {const: files.stat}, arguments: {$ref: '#/components/schemas/FilePath'}}}
+            - {required: [arguments], properties: {operation: {const: files.read}, arguments: {$ref: '#/components/schemas/FileRead'}}}
+            - {required: [arguments], properties: {operation: {const: files.write}, arguments: {$ref: '#/components/schemas/FileWrite'}}}
+            - {required: [arguments], properties: {operation: {const: files.upload}, arguments: {$ref: '#/components/schemas/FileUpload'}}}
+            - {required: [arguments], properties: {operation: {const: files.download}, arguments: {$ref: '#/components/schemas/FileDownload'}}}
+            - {required: [arguments], properties: {operation: {const: files.delete}, arguments: {$ref: '#/components/schemas/FilePath'}}}
+            - {required: [arguments], properties: {operation: {const: files.mkdir}, arguments: {$ref: '#/components/schemas/FileMkdir'}}}
+            - {required: [arguments], properties: {operation: {const: terminal.open}, arguments: {$ref: '#/components/schemas/TerminalOpen'}}}
+            - {required: [arguments], properties: {operation: {const: terminal.attach}, arguments: {$ref: '#/components/schemas/TerminalRead'}}}
+            - {required: [arguments], properties: {operation: {const: terminal.resize}, arguments: {$ref: '#/components/schemas/TerminalResize'}}}
+            - {required: [arguments], properties: {operation: {const: terminal.write}, arguments: {$ref: '#/components/schemas/TerminalWrite'}}}
+            - {required: [arguments], properties: {operation: {const: terminal.reconnect}, arguments: {$ref: '#/components/schemas/TerminalRead'}}}
+            - {required: [arguments], properties: {operation: {const: terminal.close}, arguments: {$ref: '#/components/schemas/TerminalId'}}}
+            - {required: [arguments], properties: {operation: {const: commands.run}, arguments: {$ref: '#/components/schemas/CommandProcess'}}}
+            - {required: [arguments], properties: {operation: {const: commands.inspect}, arguments: {$ref: '#/components/schemas/CommandInspect'}}}
+            - {required: [arguments], properties: {operation: {const: commands.cancel}, arguments: {$ref: '#/components/schemas/CommandId'}}}
+            - {required: [arguments], properties: {operation: {const: display.open}, arguments: {$ref: '#/components/schemas/DisplayOpen'}}}
+            - {required: [arguments], properties: {operation: {const: display.frames}, arguments: {$ref: '#/components/schemas/DisplayFrames'}}}
+            - {required: [arguments], properties: {operation: {const: display.close}, arguments: {$ref: '#/components/schemas/DisplayViewId'}}}
+            - {required: [arguments], properties: {operation: {const: input.pointer}, arguments: {$ref: '#/components/schemas/InputPointer'}}}
+            - {required: [arguments], properties: {operation: {const: input.keys}, arguments: {$ref: '#/components/schemas/InputKeys'}}}
+            - {required: [arguments], properties: {operation: {const: input.text}, arguments: {$ref: '#/components/schemas/InputText'}}}
+            - {required: [arguments], properties: {operation: {const: input.gestures}, arguments: {$ref: '#/components/schemas/InputGestures'}}}
+            - {required: [arguments], properties: {operation: {const: accessibility.tree}, arguments: {$ref: '#/components/schemas/AccessibilityTree'}}}
+            - {required: [arguments], properties: {operation: {const: accessibility.query}, arguments: {$ref: '#/components/schemas/AccessibilityQuery'}}}
+            - {required: [arguments], properties: {operation: {const: accessibility.act}, arguments: {$ref: '#/components/schemas/AccessibilityAct'}}}
+            - {required: [arguments], properties: {operation: {const: apps.install}, arguments: {$ref: '#/components/schemas/AppInstall'}}}
+            - {required: [arguments], properties: {operation: {const: apps.launch}, arguments: {$ref: '#/components/schemas/AppId'}}}
+            - {required: [arguments], properties: {operation: {const: apps.terminate}, arguments: {$ref: '#/components/schemas/AppId'}}}
+            - {required: [arguments], properties: {operation: {const: apps.list}, arguments: {$ref: '#/components/schemas/AppList'}}}
+            - {required: [arguments], properties: {operation: {const: network.tunnel}, arguments: {$ref: '#/components/schemas/NetworkTunnel'}}}
+            - {required: [arguments], properties: {operation: {const: network.forward}, arguments: {$ref: '#/components/schemas/NetworkForward'}}}
+            - {required: [arguments], properties: {operation: {const: lifecycle.start}, arguments: {$ref: '#/components/schemas/CapabilityEmpty'}}}
+            - {required: [arguments], properties: {operation: {const: lifecycle.stop}, arguments: {$ref: '#/components/schemas/CapabilityEmpty'}}}
+            - {required: [arguments], properties: {operation: {const: lifecycle.restart}, arguments: {$ref: '#/components/schemas/CapabilityEmpty'}}}
+            - {required: [arguments], properties: {operation: {const: lifecycle.snapshot}, arguments: {$ref: '#/components/schemas/LifecycleSnapshot'}}}
+            - {required: [arguments], properties: {operation: {const: lifecycle.restore}, arguments: {$ref: '#/components/schemas/LifecycleSnapshotId'}}}
+    CapabilityError:
+      description: |
+        Stable errors of the capability contract. A refused call returns the matching problem
+        code. not_found becomes capability_not_found, and the other codes keep their name.
+        Treat an unrecognized code as a failed target.
+      type: string
+      enum: [capability_unsupported, invalid_request, invalid_path, not_found, permission_denied, conflict, limit_exceeded, integrity_mismatch, cursor_expired, cancelled, deadline_exceeded, io]
+    CapabilityEmpty:
+      type: object
+      additionalProperties: false
+    CapabilityHandle:
+      description: Nonzero identifier scoped to one target channel or, for transfers, commands and terminals, to one agent generation.
+      type: integer
+      minimum: 1
+      maximum: 18446744073709551615
+    CapabilityOffset:
+      description: Byte offset or cursor.
+      type: integer
+      minimum: 0
+      maximum: 18446744073709551615
+    CapabilityBytes:
+      description: Standard padded base64 of at most 32768 bytes.
+      type: string
+      contentEncoding: base64
+      maxLength: 43692
+      pattern: '^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$'
+    CapabilityPath:
+      description: |
+        Relative path below the workspace root, at most 4096 UTF-8 bytes with segments of at most
+        255 bytes. Segments cannot be empty, . or .. or start with .canaveral-. Windows targets
+        also refuse backslashes and colons. The empty path names the root for files.list and a
+        working directory only.
+      type: string
+      maxLength: 4096
+    CapabilityPageCursor:
+      description: Cursor of the previous page. Null or omitted for the first page.
+      type: [string, "null"]
+    CapabilityPageLimit:
+      description: Maximum entries in the page, up to the advertised list_entries.
+      type: integer
+      minimum: 1
+      maximum: 4294967295
+    CapabilityWritten:
+      type: object
+      additionalProperties: false
+      required: [bytes]
+      properties:
+        bytes: {type: integer, minimum: 0, maximum: 4294967295}
+    CapabilityByteRange:
+      type: object
+      additionalProperties: false
+      required: [offset, data, eof]
+      properties:
+        offset: {$ref: '#/components/schemas/CapabilityOffset'}
+        data: {$ref: '#/components/schemas/CapabilityBytes'}
+        eof: {type: boolean}
+    TransferManifest:
+      description: Length and lowercase SHA-256 digest of the complete content.
+      type: object
+      additionalProperties: false
+      required: [bytes, sha256]
+      properties:
+        bytes: {type: integer, minimum: 0, maximum: 18446744073709551615}
+        sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+    TransferId:
+      type: object
+      additionalProperties: false
+      required: [transfer]
+      properties:
+        transfer: {$ref: '#/components/schemas/CapabilityHandle'}
+    TransferPosition:
+      type: object
+      additionalProperties: false
+      required: [transfer, offset]
+      properties:
+        transfer: {$ref: '#/components/schemas/CapabilityHandle'}
+        offset: {$ref: '#/components/schemas/CapabilityOffset'}
+    TransferReady:
+      type: object
+      additionalProperties: false
+      required: [transfer, manifest]
+      properties:
+        transfer: {$ref: '#/components/schemas/CapabilityHandle'}
+        manifest: {$ref: '#/components/schemas/TransferManifest'}
+    FileMode:
+      description: POSIX permission bits, up to octal 0777.
+      type: integer
+      minimum: 0
+      maximum: 511
+    FilePath:
+      type: object
+      additionalProperties: false
+      required: [path]
+      properties:
+        path: {$ref: '#/components/schemas/CapabilityPath'}
+    FileList:
+      type: object
+      additionalProperties: false
+      required: [path, limit]
+      properties:
+        path: {$ref: '#/components/schemas/CapabilityPath'}
+        cursor: {$ref: '#/components/schemas/CapabilityPageCursor'}
+        limit: {$ref: '#/components/schemas/CapabilityPageLimit'}
+    FileInfo:
+      type: object
+      additionalProperties: false
+      required: [name, kind, bytes]
+      properties:
+        name: {type: string}
+        kind:
+          description: Symlinks, special files and multiply-linked regular files are other. Treat an unrecognized kind as other.
+          type: string
+          enum: [file, directory, other]
+        bytes: {type: integer, minimum: 0, maximum: 18446744073709551615}
+    FilePage:
+      type: object
+      additionalProperties: false
+      required: [entries, cursor, skipped]
+      properties:
+        entries:
+          description: Sorted by the UTF-8 bytes of the name.
+          type: array
+          items: {$ref: '#/components/schemas/FileInfo'}
+        cursor: {type: [string, "null"], description: Null on the last page.}
+        skipped: {type: integer, minimum: 0, maximum: 4294967295, description: Names without a wire representation.}
+    FileRead:
+      type: object
+      additionalProperties: false
+      required: [path, offset, limit]
+      properties:
+        path: {$ref: '#/components/schemas/CapabilityPath'}
+        offset: {$ref: '#/components/schemas/CapabilityOffset'}
+        limit: {type: integer, minimum: 1, maximum: 4294967295, description: 'Maximum bytes to return, up to the advertised chunk_bytes.'}
+    FileWrite:
+      type: object
+      additionalProperties: false
+      required: [path, data, replace, mode]
+      properties:
+        path: {$ref: '#/components/schemas/CapabilityPath'}
+        data: {$ref: '#/components/schemas/CapabilityBytes'}
+        replace: {type: boolean, description: False returns conflict when the destination exists.}
+        mode: {$ref: '#/components/schemas/FileMode'}
+    FileMkdir:
+      type: object
+      additionalProperties: false
+      required: [path, mode]
+      properties:
+        path: {$ref: '#/components/schemas/CapabilityPath'}
+        mode: {$ref: '#/components/schemas/FileMode'}
+    FileUpload:
+      description: |
+        One step of a resumable upload. Begin, chunk, status and finish return TransferPosition.
+        Abort returns an empty object. Finish verifies the manifest and publishes the file.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [step, path, manifest, replace, mode]
+          properties:
+            step: {const: begin}
+            path: {$ref: '#/components/schemas/CapabilityPath'}
+            manifest: {$ref: '#/components/schemas/TransferManifest'}
+            replace: {type: boolean, description: False returns conflict when the destination exists.}
+            mode: {$ref: '#/components/schemas/FileMode'}
+        - type: object
+          additionalProperties: false
+          required: [step, transfer, offset, data]
+          properties:
+            step: {const: chunk}
+            transfer: {$ref: '#/components/schemas/CapabilityHandle'}
+            offset: {$ref: '#/components/schemas/CapabilityOffset'}
+            data: {$ref: '#/components/schemas/CapabilityBytes'}
+        - type: object
+          additionalProperties: false
+          required: [step, transfer]
+          properties:
+            step: {enum: [status, finish, abort]}
+            transfer: {$ref: '#/components/schemas/CapabilityHandle'}
+    FileDownload:
+      description: |
+        One step of a resumable download. Open returns TransferReady, read returns
+        CapabilityByteRange and close returns an empty object. Verify the complete content
+        against the manifest before using it.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [step, path]
+          properties:
+            step: {const: open}
+            path: {$ref: '#/components/schemas/CapabilityPath'}
+        - type: object
+          additionalProperties: false
+          required: [step, transfer, offset, limit]
+          properties:
+            step: {const: read}
+            transfer: {$ref: '#/components/schemas/CapabilityHandle'}
+            offset: {$ref: '#/components/schemas/CapabilityOffset'}
+            limit: {type: integer, minimum: 1, maximum: 4294967295, description: 'Maximum bytes to return, up to the advertised chunk_bytes.'}
+        - type: object
+          additionalProperties: false
+          required: [step, transfer]
+          properties:
+            step: {const: close}
+            transfer: {$ref: '#/components/schemas/CapabilityHandle'}
+    CommandProcess:
+      description: |
+        Literal program start. No shell is added. Program and arguments together are at most
+        16384 bytes. Environment entries, environment bytes, stdin bytes and the timeout stay
+        within the advertised limits.
+      type: object
+      additionalProperties: false
+      required: [program, args, env, cwd, stdin, timeout_ms]
+      properties:
+        program: {type: string, description: Absolute path in the target.}
+        args: {type: array, maxItems: 128, items: {type: string}}
+        env: {type: object, additionalProperties: {type: string}}
+        cwd: {$ref: '#/components/schemas/CapabilityPath'}
+        stdin: {$ref: '#/components/schemas/CapabilityBytes'}
+        timeout_ms: {type: integer, minimum: 1, maximum: 4294967295}
+    CommandId:
+      type: object
+      additionalProperties: false
+      required: [command]
+      properties:
+        command: {$ref: '#/components/schemas/CapabilityHandle'}
+    CommandInspect:
+      description: Read status and output from independent stdout and stderr cursors.
+      type: object
+      additionalProperties: false
+      required: [command, stdout, stderr]
+      properties:
+        command: {$ref: '#/components/schemas/CapabilityHandle'}
+        stdout: {$ref: '#/components/schemas/CapabilityOffset'}
+        stderr: {$ref: '#/components/schemas/CapabilityOffset'}
+    CommandStatus:
+      type: object
+      additionalProperties: false
+      required: [state, code, signal, failure, stdout, stderr]
+      properties:
+        state: {type: string, enum: [running, exited, cancelled, timed_out, failed], description: Treat an unrecognized state as unknown.}
+        code: {type: [integer, "null"], minimum: -2147483648, maximum: 2147483647, description: Exit code of a normal exit.}
+        signal: {type: [integer, "null"], minimum: -2147483648, maximum: 2147483647, description: Signal that ended the process.}
+        failure:
+          anyOf:
+            - {$ref: '#/components/schemas/CapabilityError'}
+            - {type: "null"}
+        stdout: {$ref: '#/components/schemas/CapabilityByteRange'}
+        stderr: {$ref: '#/components/schemas/CapabilityByteRange'}
+    TerminalOpen:
+      description: The process stdin must be empty. Use terminal.write for input.
+      type: object
+      additionalProperties: false
+      required: [process, rows, cols]
+      properties:
+        process: {$ref: '#/components/schemas/CommandProcess'}
+        rows: {type: integer, minimum: 1, maximum: 65535}
+        cols: {type: integer, minimum: 1, maximum: 65535}
+    TerminalId:
+      type: object
+      additionalProperties: false
+      required: [session]
+      properties:
+        session: {$ref: '#/components/schemas/CapabilityHandle'}
+    TerminalRead:
+      type: object
+      additionalProperties: false
+      required: [session, cursor]
+      properties:
+        session: {$ref: '#/components/schemas/CapabilityHandle'}
+        cursor: {$ref: '#/components/schemas/CapabilityOffset'}
+    TerminalResize:
+      type: object
+      additionalProperties: false
+      required: [session, rows, cols]
+      properties:
+        session: {$ref: '#/components/schemas/CapabilityHandle'}
+        rows: {type: integer, minimum: 1, maximum: 65535}
+        cols: {type: integer, minimum: 1, maximum: 65535}
+    TerminalWrite:
+      type: object
+      additionalProperties: false
+      required: [session, data]
+      properties:
+        session: {$ref: '#/components/schemas/CapabilityHandle'}
+        data: {$ref: '#/components/schemas/CapabilityBytes'}
+    TerminalOutput:
+      type: object
+      additionalProperties: false
+      required: [earliest, output]
+      properties:
+        earliest:
+          description: Oldest retained output cursor. An older cursor returns cursor_expired.
+          type: integer
+          minimum: 0
+          maximum: 18446744073709551615
+        output: {$ref: '#/components/schemas/CapabilityByteRange'}
+    DisplayOpen:
+      description: A display larger than the requested size returns limit_exceeded.
+      type: object
+      additionalProperties: false
+      required: [max_width, max_height]
+      properties:
+        max_width: {type: integer, minimum: 1, maximum: 4294967295}
+        max_height: {type: integer, minimum: 1, maximum: 4294967295}
+    DisplayViewId:
+      type: object
+      additionalProperties: false
+      required: [view]
+      properties:
+        view: {$ref: '#/components/schemas/CapabilityHandle'}
+    DisplayFrames:
+      description: The cursor is the last completed frame sequence, or zero for a fresh view. Control identifies this subscription.
+      type: object
+      additionalProperties: false
+      required: [view, cursor, control]
+      properties:
+        view: {$ref: '#/components/schemas/CapabilityHandle'}
+        cursor: {type: integer, minimum: 0, maximum: 18446744073709551615}
+        control: {$ref: '#/components/schemas/CapabilityHandle'}
+    DisplayFrame:
+      description: Metadata of one complete image. Verify its bytes against the manifest before presenting it.
+      type: object
+      additionalProperties: false
+      required: [sequence, width, height, mime, manifest]
+      properties:
+        sequence: {type: integer, minimum: 1, maximum: 18446744073709551615}
+        width: {type: integer, minimum: 1, maximum: 1280}
+        height: {type: integer, minimum: 1, maximum: 1024}
+        mime: {const: image/png}
+        manifest:
+          type: object
+          additionalProperties: false
+          required: [bytes, sha256]
+          properties:
+            bytes: {type: integer, minimum: 1, maximum: 4194304}
+            sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+    InputPointer:
+      description: |
+        Position in display pixels. Button bits 0 to 2 hold left, middle and right. Bits 3 to 6
+        pulse scroll up, down, left and right. A position outside the display is refused.
+      type: object
+      additionalProperties: false
+      required: [x, y, buttons]
+      properties:
+        x: {type: integer, minimum: -2147483648, maximum: 2147483647}
+        y: {type: integer, minimum: -2147483648, maximum: 2147483647}
+        buttons: {type: integer, minimum: 0, maximum: 4294967295}
+    InputKeys:
+      type: object
+      additionalProperties: false
+      required: [codes, pressed]
+      properties:
+        codes: {type: array, items: {type: string}, description: 'DOM physical key codes, such as KeyA or Enter.'}
+        pressed: {type: boolean}
+    InputText:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: {type: string}
+    InputGestures:
+      type: object
+      additionalProperties: false
+      required: [points]
+      properties:
+        points:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [touch, x, y, time_ms]
+            properties:
+              touch: {type: integer, minimum: 0, maximum: 4294967295, description: Identifies one finger across points.}
+              x: {type: integer, minimum: -2147483648, maximum: 2147483647}
+              y: {type: integer, minimum: -2147483648, maximum: 2147483647}
+              time_ms: {type: integer, minimum: 0, maximum: 4294967295}
+    AccessibilityTree:
+      type: object
+      additionalProperties: false
+      required: [limit]
+      properties:
+        cursor: {$ref: '#/components/schemas/CapabilityPageCursor'}
+        limit: {$ref: '#/components/schemas/CapabilityPageLimit'}
+    AccessibilityQuery:
+      type: object
+      additionalProperties: false
+      required: [selector, limit]
+      properties:
+        selector: {type: string}
+        cursor: {$ref: '#/components/schemas/CapabilityPageCursor'}
+        limit: {$ref: '#/components/schemas/CapabilityPageLimit'}
+    AccessibilityAct:
+      type: object
+      additionalProperties: false
+      required: [node, action]
+      properties:
+        node: {type: string}
+        action: {type: string}
+    AccessibilityNode:
+      type: object
+      additionalProperties: false
+      required: [id, parent, role, name]
+      properties:
+        id: {type: string}
+        parent: {type: [string, "null"]}
+        role: {type: string}
+        name: {type: string}
+    AccessibilityPage:
+      type: object
+      additionalProperties: false
+      required: [entries, cursor, skipped]
+      properties:
+        entries: {type: array, items: {$ref: '#/components/schemas/AccessibilityNode'}}
+        cursor: {type: [string, "null"], description: Null on the last page.}
+        skipped: {type: integer, minimum: 0, maximum: 4294967295}
+    AppInstall:
+      description: Install the package at a workspace path. Put it there with files.upload first.
+      type: object
+      additionalProperties: false
+      required: [path]
+      properties:
+        path: {$ref: '#/components/schemas/CapabilityPath'}
+    AppId:
+      type: object
+      additionalProperties: false
+      required: [app]
+      properties:
+        app: {type: string}
+    AppList:
+      type: object
+      additionalProperties: false
+      required: [limit]
+      properties:
+        cursor: {$ref: '#/components/schemas/CapabilityPageCursor'}
+        limit: {$ref: '#/components/schemas/CapabilityPageLimit'}
+    AppPage:
+      type: object
+      additionalProperties: false
+      required: [entries, cursor, skipped]
+      properties:
+        entries: {type: array, items: {$ref: '#/components/schemas/AppId'}}
+        cursor: {type: [string, "null"], description: Null on the last page.}
+        skipped: {type: integer, minimum: 0, maximum: 4294967295}
+    NetworkTunnel:
+      description: The node allocates stream on the target channel. API clients send NetworkOpen instead.
+      type: object
+      additionalProperties: false
+      required: [port, stream]
+      properties:
+        port: {type: integer, minimum: 1, maximum: 65535}
+        stream: {$ref: '#/components/schemas/CapabilityHandle'}
+    NetworkForward:
+      description: The node allocates control on the target channel. API clients send NetworkOpen instead.
+      type: object
+      additionalProperties: false
+      required: [port, control]
+      properties:
+        port: {type: integer, minimum: 1, maximum: 65535}
+        control: {$ref: '#/components/schemas/CapabilityHandle'}
+    LifecycleSnapshot:
+      description: Reserved. lifecycle.snapshot returns capability_unsupported.
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: {type: string}
+    LifecycleSnapshotId:
+      description: Reserved. lifecycle.restore returns capability_unsupported.
+      type: object
+      additionalProperties: false
+      required: [snapshot]
+      properties:
+        snapshot: {type: string}
     CapabilityCall:
       type: object
       additionalProperties: false
       required: [channel, request]
       properties:
         channel: {$ref: '#/components/schemas/Id'}
-        request:
-          type: object
-          additionalProperties: false
-          required: [version, operation, arguments]
-          properties:
-            version: {const: 1}
-            operation: {$ref: '#/components/schemas/CapabilityOperation'}
-            mutation: {type: integer, minimum: 1, maximum: 18446744073709551615}
-            arguments: {type: object, description: Operation-specific arguments from the capability contract.}
+        request: {$ref: '#/components/schemas/CapabilityRequest'}
     CapabilityFrame:
       oneOf:
         - type: object
@@ -5004,14 +5570,7 @@ components:
           properties:
             version: {const: 1}
             operation: {const: display.frames}
-            arguments:
-              type: object
-              additionalProperties: false
-              required: [view, cursor, control]
-              properties:
-                view: {type: integer, minimum: 1, maximum: 18446744073709551615}
-                cursor: {type: integer, minimum: 0, maximum: 18446744073709551615}
-                control: {type: integer, minimum: 1, maximum: 18446744073709551615}
+            arguments: {$ref: '#/components/schemas/DisplayFrames'}
     DisplayControl:
       oneOf:
         - type: object
@@ -5050,22 +5609,7 @@ components:
           required: [type, frame]
           properties:
             type: {const: frame}
-            frame:
-              type: object
-              additionalProperties: false
-              required: [sequence, width, height, mime, manifest]
-              properties:
-                sequence: {type: integer, minimum: 1, maximum: 18446744073709551615}
-                width: {type: integer, minimum: 1, maximum: 1280}
-                height: {type: integer, minimum: 1, maximum: 1024}
-                mime: {const: image/png}
-                manifest:
-                  type: object
-                  additionalProperties: false
-                  required: [bytes, sha256]
-                  properties:
-                    bytes: {type: integer, minimum: 1, maximum: 4194304}
-                    sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+            frame: {$ref: '#/components/schemas/DisplayFrame'}
     NetworkOpen:
       type: object
       additionalProperties: false

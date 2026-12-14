@@ -65,7 +65,8 @@ export interface paths {
         get?: never;
         /**
          * Invoke a target operation
-         * @description Use the capability contract's typed arguments and ordered mutation number. A retry uses
+         * @description CapabilityRequest defines the typed arguments of each operation and x-capability-results its
+         *     result. Number mutations in order on their channel. A retry uses
          *     the original channel and mutation. A missing target file or handle returns capability_not_found.
          *     Lease authority failures use concealed not_found. Use the capability WebSocket for files.upload,
          *     files.download, commands.inspect, terminal.attach, terminal.reconnect and terminal.write.
@@ -1502,16 +1503,495 @@ export interface components {
         };
         /** @enum {string} */
         CapabilityOperation: "files.list" | "files.stat" | "files.read" | "files.write" | "files.upload" | "files.download" | "files.delete" | "files.mkdir" | "terminal.open" | "terminal.attach" | "terminal.resize" | "terminal.write" | "terminal.reconnect" | "terminal.close" | "commands.run" | "commands.inspect" | "commands.cancel" | "display.open" | "display.frames" | "display.close" | "input.pointer" | "input.keys" | "input.text" | "input.gestures" | "accessibility.tree" | "accessibility.query" | "accessibility.act" | "apps.install" | "apps.launch" | "apps.terminate" | "apps.list" | "network.tunnel" | "network.forward" | "lifecycle.start" | "lifecycle.stop" | "lifecycle.restart" | "lifecycle.snapshot" | "lifecycle.restore";
+        /**
+         * @description One call of the version 1 capability contract, identical for every kind of target. The
+         *     variants bind each operation to its arguments. x-capability-results on invokeCapability
+         *     binds it to its result. An operation the target does not advertise returns
+         *     capability_unsupported before dispatch. Advertised limits can be lower than the bounds here.
+         */
+        CapabilityRequest: {
+            /** @constant */
+            version: 1;
+            operation: components["schemas"]["CapabilityOperation"];
+            /**
+             * @description Ordered mutation number on this channel. Omit it for files.list, files.stat,
+             *     files.read, the upload status step, the download read step, terminal.attach,
+             *     commands.inspect, display.frames, accessibility.tree, accessibility.query,
+             *     apps.list, Network and Lifecycle. Every other call requires it.
+             */
+            mutation?: number;
+            arguments: unknown;
+        } & ({
+            /** @constant */
+            operation?: "files.list";
+            arguments: components["schemas"]["FileList"];
+        } | {
+            /** @constant */
+            operation?: "files.stat";
+            arguments: components["schemas"]["FilePath"];
+        } | {
+            /** @constant */
+            operation?: "files.read";
+            arguments: components["schemas"]["FileRead"];
+        } | {
+            /** @constant */
+            operation?: "files.write";
+            arguments: components["schemas"]["FileWrite"];
+        } | {
+            /** @constant */
+            operation?: "files.upload";
+            arguments: components["schemas"]["FileUpload"];
+        } | {
+            /** @constant */
+            operation?: "files.download";
+            arguments: components["schemas"]["FileDownload"];
+        } | {
+            /** @constant */
+            operation?: "files.delete";
+            arguments: components["schemas"]["FilePath"];
+        } | {
+            /** @constant */
+            operation?: "files.mkdir";
+            arguments: components["schemas"]["FileMkdir"];
+        } | {
+            /** @constant */
+            operation?: "terminal.open";
+            arguments: components["schemas"]["TerminalOpen"];
+        } | {
+            /** @constant */
+            operation?: "terminal.attach";
+            arguments: components["schemas"]["TerminalRead"];
+        } | {
+            /** @constant */
+            operation?: "terminal.resize";
+            arguments: components["schemas"]["TerminalResize"];
+        } | {
+            /** @constant */
+            operation?: "terminal.write";
+            arguments: components["schemas"]["TerminalWrite"];
+        } | {
+            /** @constant */
+            operation?: "terminal.reconnect";
+            arguments: components["schemas"]["TerminalRead"];
+        } | {
+            /** @constant */
+            operation?: "terminal.close";
+            arguments: components["schemas"]["TerminalId"];
+        } | {
+            /** @constant */
+            operation?: "commands.run";
+            arguments: components["schemas"]["CommandProcess"];
+        } | {
+            /** @constant */
+            operation?: "commands.inspect";
+            arguments: components["schemas"]["CommandInspect"];
+        } | {
+            /** @constant */
+            operation?: "commands.cancel";
+            arguments: components["schemas"]["CommandId"];
+        } | {
+            /** @constant */
+            operation?: "display.open";
+            arguments: components["schemas"]["DisplayOpen"];
+        } | {
+            /** @constant */
+            operation?: "display.frames";
+            arguments: components["schemas"]["DisplayFrames"];
+        } | {
+            /** @constant */
+            operation?: "display.close";
+            arguments: components["schemas"]["DisplayViewId"];
+        } | {
+            /** @constant */
+            operation?: "input.pointer";
+            arguments: components["schemas"]["InputPointer"];
+        } | {
+            /** @constant */
+            operation?: "input.keys";
+            arguments: components["schemas"]["InputKeys"];
+        } | {
+            /** @constant */
+            operation?: "input.text";
+            arguments: components["schemas"]["InputText"];
+        } | {
+            /** @constant */
+            operation?: "input.gestures";
+            arguments: components["schemas"]["InputGestures"];
+        } | {
+            /** @constant */
+            operation?: "accessibility.tree";
+            arguments: components["schemas"]["AccessibilityTree"];
+        } | {
+            /** @constant */
+            operation?: "accessibility.query";
+            arguments: components["schemas"]["AccessibilityQuery"];
+        } | {
+            /** @constant */
+            operation?: "accessibility.act";
+            arguments: components["schemas"]["AccessibilityAct"];
+        } | {
+            /** @constant */
+            operation?: "apps.install";
+            arguments: components["schemas"]["AppInstall"];
+        } | {
+            /** @constant */
+            operation?: "apps.launch";
+            arguments: components["schemas"]["AppId"];
+        } | {
+            /** @constant */
+            operation?: "apps.terminate";
+            arguments: components["schemas"]["AppId"];
+        } | {
+            /** @constant */
+            operation?: "apps.list";
+            arguments: components["schemas"]["AppList"];
+        } | {
+            /** @constant */
+            operation?: "network.tunnel";
+            arguments: components["schemas"]["NetworkTunnel"];
+        } | {
+            /** @constant */
+            operation?: "network.forward";
+            arguments: components["schemas"]["NetworkForward"];
+        } | {
+            /** @constant */
+            operation?: "lifecycle.start";
+            arguments: components["schemas"]["CapabilityEmpty"];
+        } | {
+            /** @constant */
+            operation?: "lifecycle.stop";
+            arguments: components["schemas"]["CapabilityEmpty"];
+        } | {
+            /** @constant */
+            operation?: "lifecycle.restart";
+            arguments: components["schemas"]["CapabilityEmpty"];
+        } | {
+            /** @constant */
+            operation?: "lifecycle.snapshot";
+            arguments: components["schemas"]["LifecycleSnapshot"];
+        } | {
+            /** @constant */
+            operation?: "lifecycle.restore";
+            arguments: components["schemas"]["LifecycleSnapshotId"];
+        });
+        /**
+         * @description Stable errors of the capability contract. A refused call returns the matching problem
+         *     code. not_found becomes capability_not_found, and the other codes keep their name.
+         *     Treat an unrecognized code as a failed target.
+         * @enum {string}
+         */
+        CapabilityError: "capability_unsupported" | "invalid_request" | "invalid_path" | "not_found" | "permission_denied" | "conflict" | "limit_exceeded" | "integrity_mismatch" | "cursor_expired" | "cancelled" | "deadline_exceeded" | "io";
+        CapabilityEmpty: Record<string, never>;
+        /** @description Nonzero identifier scoped to one target channel or, for transfers, commands and terminals, to one agent generation. */
+        CapabilityHandle: number;
+        /** @description Byte offset or cursor. */
+        CapabilityOffset: number;
+        /** @description Standard padded base64 of at most 32768 bytes. */
+        CapabilityBytes: string;
+        /**
+         * @description Relative path below the workspace root, at most 4096 UTF-8 bytes with segments of at most
+         *     255 bytes. Segments cannot be empty, . or .. or start with .canaveral-. Windows targets
+         *     also refuse backslashes and colons. The empty path names the root for files.list and a
+         *     working directory only.
+         */
+        CapabilityPath: string;
+        /** @description Cursor of the previous page. Null or omitted for the first page. */
+        CapabilityPageCursor: string | null;
+        /** @description Maximum entries in the page, up to the advertised list_entries. */
+        CapabilityPageLimit: number;
+        CapabilityWritten: {
+            bytes: number;
+        };
+        CapabilityByteRange: {
+            offset: components["schemas"]["CapabilityOffset"];
+            data: components["schemas"]["CapabilityBytes"];
+            eof: boolean;
+        };
+        /** @description Length and lowercase SHA-256 digest of the complete content. */
+        TransferManifest: {
+            bytes: number;
+            sha256: string;
+        };
+        TransferId: {
+            transfer: components["schemas"]["CapabilityHandle"];
+        };
+        TransferPosition: {
+            transfer: components["schemas"]["CapabilityHandle"];
+            offset: components["schemas"]["CapabilityOffset"];
+        };
+        TransferReady: {
+            transfer: components["schemas"]["CapabilityHandle"];
+            manifest: components["schemas"]["TransferManifest"];
+        };
+        /** @description POSIX permission bits, up to octal 0777. */
+        FileMode: number;
+        FilePath: {
+            path: components["schemas"]["CapabilityPath"];
+        };
+        FileList: {
+            path: components["schemas"]["CapabilityPath"];
+            cursor?: components["schemas"]["CapabilityPageCursor"];
+            limit: components["schemas"]["CapabilityPageLimit"];
+        };
+        FileInfo: {
+            name: string;
+            /**
+             * @description Symlinks, special files and multiply-linked regular files are other. Treat an unrecognized kind as other.
+             * @enum {string}
+             */
+            kind: "file" | "directory" | "other";
+            bytes: number;
+        };
+        FilePage: {
+            /** @description Sorted by the UTF-8 bytes of the name. */
+            entries: components["schemas"]["FileInfo"][];
+            /** @description Null on the last page. */
+            cursor: string | null;
+            /** @description Names without a wire representation. */
+            skipped: number;
+        };
+        FileRead: {
+            path: components["schemas"]["CapabilityPath"];
+            offset: components["schemas"]["CapabilityOffset"];
+            /** @description Maximum bytes to return, up to the advertised chunk_bytes. */
+            limit: number;
+        };
+        FileWrite: {
+            path: components["schemas"]["CapabilityPath"];
+            data: components["schemas"]["CapabilityBytes"];
+            /** @description False returns conflict when the destination exists. */
+            replace: boolean;
+            mode: components["schemas"]["FileMode"];
+        };
+        FileMkdir: {
+            path: components["schemas"]["CapabilityPath"];
+            mode: components["schemas"]["FileMode"];
+        };
+        /**
+         * @description One step of a resumable upload. Begin, chunk, status and finish return TransferPosition.
+         *     Abort returns an empty object. Finish verifies the manifest and publishes the file.
+         */
+        FileUpload: {
+            /** @constant */
+            step: "begin";
+            path: components["schemas"]["CapabilityPath"];
+            manifest: components["schemas"]["TransferManifest"];
+            /** @description False returns conflict when the destination exists. */
+            replace: boolean;
+            mode: components["schemas"]["FileMode"];
+        } | {
+            /** @constant */
+            step: "chunk";
+            transfer: components["schemas"]["CapabilityHandle"];
+            offset: components["schemas"]["CapabilityOffset"];
+            data: components["schemas"]["CapabilityBytes"];
+        } | {
+            /** @enum {unknown} */
+            step: "status" | "finish" | "abort";
+            transfer: components["schemas"]["CapabilityHandle"];
+        };
+        /**
+         * @description One step of a resumable download. Open returns TransferReady, read returns
+         *     CapabilityByteRange and close returns an empty object. Verify the complete content
+         *     against the manifest before using it.
+         */
+        FileDownload: {
+            /** @constant */
+            step: "open";
+            path: components["schemas"]["CapabilityPath"];
+        } | {
+            /** @constant */
+            step: "read";
+            transfer: components["schemas"]["CapabilityHandle"];
+            offset: components["schemas"]["CapabilityOffset"];
+            /** @description Maximum bytes to return, up to the advertised chunk_bytes. */
+            limit: number;
+        } | {
+            /** @constant */
+            step: "close";
+            transfer: components["schemas"]["CapabilityHandle"];
+        };
+        /**
+         * @description Literal program start. No shell is added. Program and arguments together are at most
+         *     16384 bytes. Environment entries, environment bytes, stdin bytes and the timeout stay
+         *     within the advertised limits.
+         */
+        CommandProcess: {
+            /** @description Absolute path in the target. */
+            program: string;
+            args: string[];
+            env: {
+                [key: string]: string;
+            };
+            cwd: components["schemas"]["CapabilityPath"];
+            stdin: components["schemas"]["CapabilityBytes"];
+            timeout_ms: number;
+        };
+        CommandId: {
+            command: components["schemas"]["CapabilityHandle"];
+        };
+        /** @description Read status and output from independent stdout and stderr cursors. */
+        CommandInspect: {
+            command: components["schemas"]["CapabilityHandle"];
+            stdout: components["schemas"]["CapabilityOffset"];
+            stderr: components["schemas"]["CapabilityOffset"];
+        };
+        CommandStatus: {
+            /**
+             * @description Treat an unrecognized state as unknown.
+             * @enum {string}
+             */
+            state: "running" | "exited" | "cancelled" | "timed_out" | "failed";
+            /** @description Exit code of a normal exit. */
+            code: number | null;
+            /** @description Signal that ended the process. */
+            signal: number | null;
+            failure: components["schemas"]["CapabilityError"] | null;
+            stdout: components["schemas"]["CapabilityByteRange"];
+            stderr: components["schemas"]["CapabilityByteRange"];
+        };
+        /** @description The process stdin must be empty. Use terminal.write for input. */
+        TerminalOpen: {
+            process: components["schemas"]["CommandProcess"];
+            rows: number;
+            cols: number;
+        };
+        TerminalId: {
+            session: components["schemas"]["CapabilityHandle"];
+        };
+        TerminalRead: {
+            session: components["schemas"]["CapabilityHandle"];
+            cursor: components["schemas"]["CapabilityOffset"];
+        };
+        TerminalResize: {
+            session: components["schemas"]["CapabilityHandle"];
+            rows: number;
+            cols: number;
+        };
+        TerminalWrite: {
+            session: components["schemas"]["CapabilityHandle"];
+            data: components["schemas"]["CapabilityBytes"];
+        };
+        TerminalOutput: {
+            /** @description Oldest retained output cursor. An older cursor returns cursor_expired. */
+            earliest: number;
+            output: components["schemas"]["CapabilityByteRange"];
+        };
+        /** @description A display larger than the requested size returns limit_exceeded. */
+        DisplayOpen: {
+            max_width: number;
+            max_height: number;
+        };
+        DisplayViewId: {
+            view: components["schemas"]["CapabilityHandle"];
+        };
+        /** @description The cursor is the last completed frame sequence, or zero for a fresh view. Control identifies this subscription. */
+        DisplayFrames: {
+            view: components["schemas"]["CapabilityHandle"];
+            cursor: number;
+            control: components["schemas"]["CapabilityHandle"];
+        };
+        /** @description Metadata of one complete image. Verify its bytes against the manifest before presenting it. */
+        DisplayFrame: {
+            sequence: number;
+            width: number;
+            height: number;
+            /** @constant */
+            mime: "image/png";
+            manifest: {
+                bytes: number;
+                sha256: string;
+            };
+        };
+        /**
+         * @description Position in display pixels. Button bits 0 to 2 hold left, middle and right. Bits 3 to 6
+         *     pulse scroll up, down, left and right. A position outside the display is refused.
+         */
+        InputPointer: {
+            x: number;
+            y: number;
+            buttons: number;
+        };
+        InputKeys: {
+            /** @description DOM physical key codes, such as KeyA or Enter. */
+            codes: string[];
+            pressed: boolean;
+        };
+        InputText: {
+            text: string;
+        };
+        InputGestures: {
+            points: {
+                /** @description Identifies one finger across points. */
+                touch: number;
+                x: number;
+                y: number;
+                time_ms: number;
+            }[];
+        };
+        AccessibilityTree: {
+            cursor?: components["schemas"]["CapabilityPageCursor"];
+            limit: components["schemas"]["CapabilityPageLimit"];
+        };
+        AccessibilityQuery: {
+            selector: string;
+            cursor?: components["schemas"]["CapabilityPageCursor"];
+            limit: components["schemas"]["CapabilityPageLimit"];
+        };
+        AccessibilityAct: {
+            node: string;
+            action: string;
+        };
+        AccessibilityNode: {
+            id: string;
+            parent: string | null;
+            role: string;
+            name: string;
+        };
+        AccessibilityPage: {
+            entries: components["schemas"]["AccessibilityNode"][];
+            /** @description Null on the last page. */
+            cursor: string | null;
+            skipped: number;
+        };
+        /** @description Install the package at a workspace path. Put it there with files.upload first. */
+        AppInstall: {
+            path: components["schemas"]["CapabilityPath"];
+        };
+        AppId: {
+            app: string;
+        };
+        AppList: {
+            cursor?: components["schemas"]["CapabilityPageCursor"];
+            limit: components["schemas"]["CapabilityPageLimit"];
+        };
+        AppPage: {
+            entries: components["schemas"]["AppId"][];
+            /** @description Null on the last page. */
+            cursor: string | null;
+            skipped: number;
+        };
+        /** @description The node allocates stream on the target channel. API clients send NetworkOpen instead. */
+        NetworkTunnel: {
+            port: number;
+            stream: components["schemas"]["CapabilityHandle"];
+        };
+        /** @description The node allocates control on the target channel. API clients send NetworkOpen instead. */
+        NetworkForward: {
+            port: number;
+            control: components["schemas"]["CapabilityHandle"];
+        };
+        /** @description Reserved. lifecycle.snapshot returns capability_unsupported. */
+        LifecycleSnapshot: {
+            name: string;
+        };
+        /** @description Reserved. lifecycle.restore returns capability_unsupported. */
+        LifecycleSnapshotId: {
+            snapshot: string;
+        };
         CapabilityCall: {
             channel: components["schemas"]["Id"];
-            request: {
-                /** @constant */
-                version: 1;
-                operation: components["schemas"]["CapabilityOperation"];
-                mutation?: number;
-                /** @description Operation-specific arguments from the capability contract. */
-                arguments: Record<string, never>;
-            };
+            request: components["schemas"]["CapabilityRequest"];
         };
         CapabilityFrame: {
             /** @constant */
@@ -1579,11 +2059,7 @@ export interface components {
                 version: 1;
                 /** @constant */
                 operation: "display.frames";
-                arguments: {
-                    view: number;
-                    cursor: number;
-                    control: number;
-                };
+                arguments: components["schemas"]["DisplayFrames"];
             };
         };
         DisplayControl: {
@@ -1610,17 +2086,7 @@ export interface components {
         } | {
             /** @constant */
             type: "frame";
-            frame: {
-                sequence: number;
-                width: number;
-                height: number;
-                /** @constant */
-                mime: "image/png";
-                manifest: {
-                    bytes: number;
-                    sha256: string;
-                };
-            };
+            frame: components["schemas"]["DisplayFrame"];
         };
         NetworkOpen: {
             channel: components["schemas"]["Id"];
@@ -3322,7 +3788,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The contract-specific JSON result. */
+            /** @description The operation's result, as x-capability-results defines it. */
             200: {
                 headers: {
                     [name: string]: unknown;
