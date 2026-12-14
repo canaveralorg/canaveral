@@ -104,11 +104,20 @@ The Linux capability job is bounded to 5 minutes. The
 `validate` job has 15 minutes, including compilation of test binaries to
 list their names. The jobs run in parallel.
 
-`swift-package` builds the whole `VirtualMachines/` package and runs the
-suites that have passed on hosted runners without a guest. `apple-helper`
-runs the helper's own suites. The job also packages the guest app with an
-ad-hoc signature, which uses no identity or entitlement and proves packaging
-only. No hosted job boots a macOS guest or signs with a real identity.
+`swift-package` builds the whole `VirtualMachines/` package and packages the
+guest app with an ad-hoc signature, which uses no identity or entitlement and
+proves packaging only. No hosted job boots a macOS guest or signs with a real
+identity. Swift tests run in CI only where they have already passed on hosted
+runners:
+
+| Swift suites | Hosted job |
+| --- | --- |
+| `ProtocolTests`, `SupervisorTests`, `WatchdogProcessTests` | `apple-helper` |
+| `DirectBootTests`, `DirectBootPumpTests`, `SerialConsoleTests`, `GuestAssignmentTests`, `GuestBootstrapTests`, `GuestTLSTests` | `swift-package` |
+| `CloudDiskTests`, `CommandTests`, `GuestAccessibilityTests`, `GuestDisplayInputTests`, `GuestDisplayStreamTests`, `GuestFilesTests`, `GuestInputStateJournalTests`, `GuestServiceLockTests`, `GuestShellsTests`, `LeaseExecutionTests`, `MachinesAndDesktopTests`, `MacOSRestoreTests`, `RestoreStreamingTests`, `ServerMachineTests`, `StorageLocationTests` | Not run in CI. Run `swift test --package-path VirtualMachines` on a Mac and say so in the pull request. |
+
+`tools` runs `npm run test:tools`, the image builder tests and the Linux
+desktop helper tests.
 
 The lease protocol model runs proofs, projections, mutations and witnesses
 in four required Linux jobs, each with a 15-minute bound. Each job
@@ -392,7 +401,7 @@ Keep job dependencies, cancellation, matrices and cleanup in GitHub Actions.
 Use package commands, Git, Cargo and Node's test runner directly.
 Keep custom code for Canaveral's dependency graph, gate rules and product
 assertions. To rerun a smoke test after building the relevant packages,
-run `node --test --test-name-pattern='^library ' script/smoke/build.test.mjs`
+run `node --test --test-name-pattern='^library ' script/core/build.smoke.mjs`
 with `library` or `foundation` as the prefix.
 
 ### Queue timing and caches

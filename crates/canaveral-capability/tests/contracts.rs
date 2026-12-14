@@ -1,3 +1,5 @@
+mod api;
+
 use canaveral_capability::*;
 use serde_json::{json, Value};
 

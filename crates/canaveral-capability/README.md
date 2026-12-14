@@ -1,7 +1,8 @@
 # canaveral-capability
 
 Versioned target contracts and validation for the nine capabilities and
-their 38 operations.
+their 38 operations. [`api/openapi.yaml`](../../api/openapi.yaml) defines the
+contract, and `tests/api` fails when these types drift from it.
 This library has no I/O or runtime dependency. Implement `Target` and expose
 the supported operations and limits through `Advertisement`. The async
 `conformance::Harness` can drive an adapter through any client transport;

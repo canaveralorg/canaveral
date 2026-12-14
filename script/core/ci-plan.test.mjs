@@ -56,10 +56,10 @@ for (const [label, paths, enabled, full, inputs] of [
   ['cache action changes run the full suite', ['.github/actions/cargo-cache/action.yaml'], [], true],
   ['area map changes run the full suite', ['script/core/ci-areas.json'], [], true],
   ['input discovery changes run the full suite', ['script/core/ci-discovery.mjs'], [], true],
-  ['smoke test changes select broad checks', ['script/smoke/build.test.mjs'], [], true],
+  ['smoke test changes select broad checks', ['script/core/build.smoke.mjs'], [], true],
   ['code owners run the full suite', ['.github/CODEOWNERS'], [], true],
   ['coverage checker changes run the full suite', ['script/core/check-coverage.mjs'], [], true],
-  ['member manifests select the workspace graph jobs', ['crates/canaveral-domain/Cargo.toml'], ['foundation', 'core', 'installer'], false],
+  ['member manifests select the workspace graph jobs', ['crates/canaveral-domain/Cargo.toml'], ['foundation', 'core', 'installer', 'tooling'], false],
   ['full event or failed comparison', null, [], true],
 ]) test(label, () => {
   const result = classify(paths, cargo, inputs);

@@ -1,8 +1,8 @@
 export const rustRuns = [
   {
     job: 'core/container',
-    command: 'cargo test -p canaveral-container --lib --locked',
-    targets: ['canaveral_container'],
+    command: 'cargo test -p canaveral-container --lib --test runtime_pins --locked',
+    targets: ['canaveral_container', 'runtime_pins'],
     platformJob: true,
   },
   {

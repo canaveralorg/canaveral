@@ -35,6 +35,28 @@ coverage:
           - coverage-checker::client and daemon status commands have separate coverage IDs
           - coverage-checker::Windows installer inventory never invokes Unix command discovery
   - capabilities:
+      - feature:container-runtime-pins
+    checks:
+      - job: core/container
+        tests: [runtime_pins::pins_name_containerd_then_runc_with_verifiable_release_assets]
+  - capabilities:
+      - feature:capability-api-contract-parity
+    checks:
+      - job: core/capability-agent
+        tests:
+          - contracts::api::operations_match_the_api
+          - contracts::api::arguments_match_the_api
+          - contracts::api::rust_refuses_paths_the_schema_cannot
+          - contracts::api::results_match_the_api
+          - contracts::api::enums_and_bounds_match_the_api
+      - job: core/capability-windows
+        tests:
+          - contracts::api::operations_match_the_api
+          - contracts::api::arguments_match_the_api
+          - contracts::api::rust_refuses_paths_the_schema_cannot
+          - contracts::api::results_match_the_api
+          - contracts::api::enums_and_bounds_match_the_api
+  - capabilities:
       - feature:bounded-container-output
       - feature:container-terminal-output-escaping
     checks:
@@ -4180,7 +4202,7 @@ coverage:
     checks:
       - job: core/tools
         commands:
-          - node --test script/githooks.test.mjs script/verify_linux_boot_inputs.test.mjs
+          - npm run test:tools
           - node --test tools/linux-guest-builder/*.test.mjs
           - node --test VirtualMachines/GuestHelpers/linux_desktop.test.ts
   - capabilities:

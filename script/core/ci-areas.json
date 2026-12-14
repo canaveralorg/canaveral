@@ -11,9 +11,7 @@
       "VirtualMachines/",
       "tools/macos-image/"
     ],
-    "mesh": [
-      "docs/core/mesh-fixtures/"
-    ],
+    "mesh": [],
     "linux-mesh-wire": [
       "script/core/linux-mesh-fixture.test.mjs",
       "script/test_mesh_linux.sh",
@@ -47,6 +45,10 @@
       "script/lab/"
     ],
     "tooling": [
+      "script/check_boundaries.mjs",
+      "script/check_boundaries.test.mjs",
+      "script/check_no_python.mjs",
+      "script/check_no_python.test.mjs",
       "script/githooks.mjs",
       "script/githooks.test.mjs",
       "script/verify_linux_boot_inputs.mjs",
@@ -159,7 +161,8 @@
     }
   },
   "workspaceGraph": [
-    "foundation"
+    "foundation",
+    "tooling"
   ],
   "jobs": {
     "core/foundation": [
@@ -319,9 +322,13 @@
     "crates/canaveral-vm/src/lib.rs",
     "crates/canaveral-vm/tests/apple-control-transitions.json",
     "crates/canaveral-vm/tests/macos-restore-spec.json",
+    "crates/canaverald/src/acme/transport.rs",
+    "crates/canaverald/src/local_cli.rs",
     "crates/canaverald/tests/mesh_linux_wire.rs",
     "dashboard/foundation/package-lock.json",
     "models/lease/check.sh",
+    "script/check_boundaries.test.mjs",
+    "script/check_no_python.test.mjs",
     "script/core/build-firecracker-fixture.sh",
     "script/core/check-linux.sh",
     "script/core/container-fixture.sh",
@@ -332,11 +339,9 @@
     "script/core/vitest-evidence-reporter.mjs",
     "script/core/web-evidence.mjs",
     "script/githooks.mjs",
-    "script/githooks.test.mjs",
     "script/lab/lab.test.mjs",
     "script/test_mesh_linux.sh",
     "script/test_mesh_macos.sh",
-    "script/verify_linux_boot_inputs.test.mjs",
     "sdk/typescript/package-lock.json",
     "tools/macos-image/build-guest-app.sh"
   ],

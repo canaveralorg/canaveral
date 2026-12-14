@@ -102,7 +102,7 @@ jobs:
         if: matrix.product != 'rust'
         env:
           PRODUCT: ${{ matrix.product }}
-        run: node --test --test-name-pattern="^$PRODUCT " script/smoke/build.test.mjs
+        run: node --test --test-name-pattern="^$PRODUCT " script/core/build.smoke.mjs
       - name: Test Rust CLI
         if: matrix.product == 'rust'
         run: cargo test --locked -p canaveral-cli --test client_binary

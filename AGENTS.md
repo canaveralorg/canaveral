@@ -4,8 +4,6 @@ Read the [architecture](docs/architecture.md) first. It defines what Canaveral i
 
 Before your first commit in a clone, run `npm run hooks`, and follow [commits and pull requests](CONTRIBUTING.md#commits-and-pull-requests) so every pull request stays one clean, conventional change.
 
-For changes to release 0.9 code, read [project guidance](docs/project-guidance.md) and the relevant technical contract. Keep implementation limits and native acceptance gaps explicit. Fixture coverage does not establish native runtime acceptance. Preserve isolation, scoped credentials, ownership checks and uncertain-operation recovery behavior. Run relevant portable checks; native experiments and deployment require operator authorization.
-
 Every core functional change extends the tests and the coverage map. See the
 [core testing guide](docs/core/testing.md).
 

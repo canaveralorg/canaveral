@@ -877,7 +877,7 @@ jobs:
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
       - run: cargo fmt -p canaveral-container --check
       - run: cargo clippy -p canaveral-container --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-container --lib --locked
+      - run: cargo test -p canaveral-container --lib --test runtime_pins --locked
       - run: node script/core/check-coverage.mjs --job core/container
 
   container-native:
@@ -1040,6 +1040,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24.11.0'
-      - run: node --test script/githooks.test.mjs script/verify_linux_boot_inputs.test.mjs
+      # The hook tests skip their workflow case without these two.
+      - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
+      - run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          go_path=$(go env GOPATH)
+          echo "$go_path/bin" >> "$GITHUB_PATH"
+      - run: npm run test:tools
       - run: node --test tools/linux-guest-builder/*.test.mjs
       - run: node --test VirtualMachines/GuestHelpers/linux_desktop.test.ts

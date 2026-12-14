@@ -14,6 +14,7 @@ over, what they were seen to do on a real Mac, and what only fixtures cover.
 | --- | --- | --- |
 | Driver | `crates/canaveral-vm/src/apple.rs` | Yes. `AppleDriver` implements `Driver`. |
 | VM helper | `CanaveralVMHelper` in `VirtualMachines/` | Yes, over helper protocol v1 and v2. The Swift and Rust tests read the same golden frames in `crates/canaveral-vm/tests/`. |
+| macOS guest helpers | `CanaveralGuest` and `CanaveralAssignedGuest` in `VirtualMachines/` | No. See [macOS guest helpers](../../VirtualMachines/Documentation/MacGuestHelper.md) and the [desktop image](../../VirtualMachines/Documentation/MacGuestImage.md). |
 | 0.9 VM runner | `CanaveralVMRunner` and the `CanaveralMachines` library in `VirtualMachines/` | No. It reads and writes files in a machine directory and has its own lease guard. |
 | Ownership helper | `crates/apple-native`, binary `apple-native-helper` | No. See [ownership helper](#ownership-helper). |
 
