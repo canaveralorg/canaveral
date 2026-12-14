@@ -23,6 +23,7 @@ jobs:
       queue-run-url: ${{ steps.queue.outputs.queue-run-url }}
       mode: ${{ steps.queue.outputs.mode }}
       refresh-caches: ${{ steps.caches.outputs.refresh }}
+      refresh-console-cache: ${{ steps.caches.outputs.refresh-console }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -46,14 +47,18 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
         run: |
-          if [[ -z "$BEFORE" ]] || ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- \
-            Cargo.lock Cargo.toml ':(glob)crates/**/Cargo.toml' rust-toolchain.toml .cargo \
-            models/lease/check.sh \
-            .github/actions/cargo-cache .github/workflows/main.yaml; then
-            echo 'refresh=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'refresh=false' >> "$GITHUB_OUTPUT"
-          fi
+          decide() {
+            local output=$1
+            shift
+            if [[ -z "$BEFORE" ]] || ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- "$@" .github/workflows/main.yaml; then
+              echo "$output=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$output=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          decide refresh Cargo.lock Cargo.toml ':(glob)crates/**/Cargo.toml' rust-toolchain.toml .cargo \
+            models/lease/check.sh .github/actions/cargo-cache
+          decide refresh-console apps/console/Cargo.lock apps/console/Cargo.toml apps/console/rust-toolchain.toml
       - name: Summarize verifier failure
         if: failure() || cancelled()
         run: |
@@ -78,3 +83,13 @@ jobs:
     uses: ./.github/workflows/core.yaml
     with:
       jobs: '{"foundation":true,"foundation-store":true,"vm-driver":true,"linux-mesh-wire":true,"installer-no-default":true,"lease-proofs":true}'
+  # The Console is another workspace with its own lockfile, so a change there
+  # rebuilds only its cache.
+  refresh-console-cache:
+    needs: verify
+    if: needs.verify.outputs.mode == 'enforce' && needs.verify.outputs.verified == 'true' && needs.verify.outputs.refresh-console-cache == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/core.yaml
+    with:
+      jobs: '{"console":true}'

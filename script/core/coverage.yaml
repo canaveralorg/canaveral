@@ -4217,6 +4217,62 @@ coverage:
           - bash tools/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent"
           - sudo env PATH="$RUNNER_TEMP/trial:$PATH" bash tools/image-trial/guest.sh
           - sudo grep -qx passed /root/trial/result
+  # The tests open no real window and read the accessibility tree, not a screen
+  # reader. The Console has no connection yet.
+  - capabilities:
+      - feature:console-window
+    checks:
+      - job: core/console
+        tests:
+          - window::opens_one_named_window
+          - window::opens_signed_out
+  - capabilities:
+      - feature:console-navigation
+    checks:
+      - job: core/console
+        tests:
+          - window::a_click_goes_to_a_screen
+          - window::back_and_forward_retrace_the_screens
+          - canaveral_console::model::history::tests::starts_with_nowhere_to_go
+          - canaveral_console::model::history::tests::back_and_forward_retrace_the_visits
+          - canaveral_console::model::history::tests::a_new_visit_drops_what_was_ahead
+          - canaveral_console::model::history::tests::visiting_the_current_screen_changes_nothing
+          - canaveral_console::model::route::tests::the_navigation_lists_no_screen_twice
+          - canaveral_console::model::route::tests::every_screen_has_its_own_name
+  - capabilities:
+      - feature:console-keyboard-and-accessibility
+    checks:
+      - job: core/console
+        tests:
+          - window::the_navigation_works_from_the_keyboard
+          - window::tab_follows_the_reading_order
+          - window::the_focus_survives_the_ends_of_the_history
+          - window::a_screen_reader_gets_every_screen
+  - capabilities:
+      - feature:console-theme
+    checks:
+      - job: core/console
+        tests:
+          - window::changing_the_appearance_keeps_the_place
+          - canaveral_console::kit::theme::tests::each_appearance_shows_its_own_palette
+          - canaveral_console::kit::theme::tests::every_system_appearance_has_a_palette
+          - canaveral_console::model::palette::tests::every_pair_meets_its_contrast_threshold
+          - canaveral_console::model::palette::tests::neutrals_are_warm_and_never_pure_black_or_white
+          - canaveral_console::model::palette::tests::surfaces_step_darker_in_light_and_lighter_in_dark
+  - capabilities:
+      - feature:console-states-what-is-not-built
+    checks:
+      - job: core/console
+        tests:
+          - canaveral_console::model::text::tests::the_signed_out_screen_says_there_is_no_connection
+          - canaveral_console::model::text::tests::every_other_screen_says_it_is_not_built
+  - capabilities:
+      - feature:console-layer-boundaries
+    checks:
+      - job: core/console
+        tests:
+          - boundaries::the_model_does_not_use_gpui
+          - boundaries::only_the_kit_module_names_the_component_library
   - capabilities:
       - feature:release-reproducible-packages
     checks:

@@ -636,6 +636,8 @@ test('core jobs from main run only when their own inputs change', () => {
   assert.deepEqual(jobsFor(['script/lab/lab']), ['lab-linux', 'lab-macos']);
   assert.deepEqual(jobsFor(['script/release/package.mjs']), ['tools']);
   assert.deepEqual(jobsFor(['tools/image-trial/guest.sh']), ['linux-agent', 'tools']);
+  // The Console is another workspace: nothing in the core reads it.
+  assert.deepEqual(jobsFor(['apps/console/src/main.rs', 'apps/console/Cargo.lock', 'apps/console/Cargo.toml']), ['console']);
   // Quarantine entries are read by every inventory, including the platform jobs.
   const quarantine = jobsFor(['script/core/quarantine.yaml']);
   for (const id of ['foundation', 'vm-driver', 'vm-linux', 'mesh-control', 'linux-mesh-wire', 'apple-helper']) assert.ok(quarantine.includes(id), id);

@@ -58,7 +58,7 @@ Lima guests on Apple silicon, including nested KVM when available.
 [Validate Canaveral](../../.github/workflows/validate.yaml) calls the
 [core workflow](../../.github/workflows/core.yaml) during full validation.
 `ci-required` requires every job below on every listed runner. A full run
-uses 60 runners: 55 for the core jobs, one smoke test and four for
+uses 61 runners: 56 for the core jobs, one smoke test and four for
 `detect`, `validate`, `workflow-lint` and the gate.
 
 | Area | Jobs in `core.yaml` | Runners |
@@ -79,6 +79,7 @@ uses 60 runners: 55 for the core jobs, one smoke test and four for
 | | `apple-helper`, `swift-package` | macOS 26 |
 | | `host-supervisor`, `boot-bundle`, `apple-native` | Linux, macOS |
 | Mobile drivers | `mobile-native` | Linux, macOS |
+| Canaveral Console | `console` | macOS 26 |
 | Mesh | `mesh-control` | Linux, macOS, Windows |
 | | `linux-mesh-wire` | Linux |
 | | `macos-mesh-wire` | macOS |
@@ -119,6 +120,13 @@ and writes its generation. It builds and boots no image: an image build
 downloads a Debian disk and packages, and these runners have no KVM, so the
 boot would run under software emulation. Run `tools/image-trial/boot.sh` on a
 built image for that.
+
+`console` checks formatting, runs Clippy and runs the tests of
+[Canaveral Console](console.md) in its own workspace and on its own toolchain.
+The tests open no window. A change under `apps/console/` selects only this job,
+and no core change selects it, because the Console uses no core crate yet.
+`cargo deny check` does not run there yet. Linux and Windows builds are
+unverified; a Linux leg first needs the system packages named in the job.
 
 The lease protocol model runs proofs, projections, mutations and witnesses
 in four required Linux jobs, each with a 15-minute bound. Each job
@@ -161,10 +169,12 @@ Then follow the case that applies:
 - **An app with its own Cargo workspace.** Give it an area whose `paths` row is
   its directory, such as `apps/<name>/`, and no `cargo` selector: the planner
   reads only the root workspace graph. Add the areas of the root crates it
-  uses to its job. Its job runs Cargo from that directory, where it may omit
+  uses to its job. For the Console, that is one entry: add the area of
+  `sdk/rust/` to `core/console` when it depends on the SDK. Its job runs Cargo from that directory, where it may omit
   `-p`, and must run its own format check, because `validate` formats only
   the root workspace. `cargo deny` in `foundation-store` does not read its
-  lockfile either.
+  lockfile either. A cache for it needs its own key and its own refresh job in
+  `main.yaml`. The `console` job is the example.
 - **A crate that is removed.** Delete its rows. Until a `cargo` selector without a
   package is gone, the planner selects every job, and the coverage checker
   fails on a job row without a job.
@@ -397,6 +407,7 @@ and CLI tests and the public CLI surfaces.
 | MCP, `validate` and soak repeat | Restore the default daemon cache. Cargo checks which artifacts match the current build. |
 | VM driver/Linux VM/Firecracker/Apple helper, mesh control/macOS mesh wire, host supervisor, capability agent/Windows contracts, storage local/image, boot bundle, Apple ownership helper, mobile drivers | Restore shared Cargo downloads by runner OS and architecture. On a main cache miss, the VM driver job fetches the full lockfile before saving, on all three systems. |
 | All four lease jobs and lease soak | Use one TLC key for the pinned upstream revision and the checksum-verifying script. Lease proofs writes the cache on main. |
+| Canaveral Console | Uses a cache of its own, keyed on the lockfile, manifest and toolchain in `apps/console/`. It holds the Console's Cargo downloads and compiled dependencies, about 0.6 GB compressed. |
 | Container runtime, project network and the ARM64 guest agent | Use no cache. |
 
 Budget up to 3 GB for macOS compiled outputs, 3.5 GB for Linux compiled
@@ -432,8 +443,12 @@ nothing on main, so the `refresh-caches` job in
   selection equal to the jobs with a save step.
 - A push that needs full validation skips it, because that run contains the
   same jobs.
+- `refresh-console-cache` does the same for the Console alone, when a file that
+  forms its key changed. A core lockfile change does not rebuild it, and a
+  Console lockfile change does not rebuild the core caches.
 
-A refresh uses 11 runners and about 80 runner minutes. GitHub evicts entries
+A core refresh uses 11 runners and about 80 runner minutes, and a Console
+refresh uses one runner. GitHub evicts entries
 after seven days without access or to stay within the repository limit. After
 an eviction, or after a build label or profile changes in `core.yaml`,
 dispatch **Verify main validation** on `main`. Until then a candidate can run
@@ -549,8 +564,8 @@ The new core figures are an estimate until the first full run replaces them.
 | Removed 0.9 jobs | −18 | −55.6 |
 | Added `boot-bundle`, `apple-native`, `mobile-native`, `swift-package` and `tools` | +8 | about +13 |
 | Removed web jobs: SDK and dashboard tests, browser acceptance and two smoke tests | −7 | −21.9 |
-| Added `linux-agent` | +1 | about +2 |
-| New core only | 60 | about 195 |
+| Added `linux-agent` and `console` | +2 | about +8 |
+| New core only | 61 | about 200 |
 
 The longest jobs set the time to merge. In that run they were the Linux mesh
 wire fixture (782 s), the macOS daemon job (737 s) and the macOS

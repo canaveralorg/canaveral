@@ -90,7 +90,8 @@ The licence policy is `apps/console/deny.toml`. It repeats the root policy and
 names each exception. [The notices](../../apps/console/NOTICES.md) list what the
 application must ship beyond the generated licence list.
 
-[Validation](testing.md#validation-is-suspended) does not cover the Console yet.
+The [`console` job](testing.md#full-validation-jobs) runs all of these on macOS
+except `cargo run` and `cargo deny check`.
 
 ## Plan
 

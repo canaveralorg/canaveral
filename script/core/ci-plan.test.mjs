@@ -42,6 +42,7 @@ for (const [label, paths, enabled, full, inputs] of [
   ['native helper', ['crates/mobile-native/src/lib.rs'], ['mobile-native'], false],
   ['release tooling', ['script/release/package.mjs'], ['release'], false],
   ['guest agent build and trial', ['tools/linux-agent/build.sh', 'tools/image-trial/guest.sh'], ['linux-agent', 'tooling'], false],
+  ['Console source, lockfile and toolchain', ['apps/console/src/main.rs', 'apps/console/Cargo.lock', 'apps/console/rust-toolchain.toml'], ['console'], false],
   ['unknown program', ['apps/who-knows/src/main.rs'], [], true],
   ['unknown input', ['new-input'], [], true],
   ['unknown crate', ['crates/who-knows/src/lib.rs'], [], true],

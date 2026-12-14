@@ -62,6 +62,9 @@
       "tools/linux-agent/",
       "tools/image-trial/"
     ],
+    "console": [
+      "apps/console/"
+    ],
     "storage": [],
     "container": [],
     "container-native": [
@@ -296,6 +299,9 @@
     "core/linux-agent": [
       "linux-agent",
       "capability"
+    ],
+    "core/console": [
+      "console"
     ]
   },
   "sharedInputs": [
@@ -304,6 +310,9 @@
     "VirtualMachines/GuestHelpers/linux_desktop.test.ts",
     "api/fixtures/join-string-v1.json",
     "api/openapi.yaml",
+    "apps/console/Cargo.lock",
+    "apps/console/Cargo.toml",
+    "apps/console/rust-toolchain.toml",
     "crates/canaveral-container/runtime-pins.json",
     "crates/canaveral-container/tests/support/registry.rs",
     "crates/canaveral-domain/tests/command_v2.json",

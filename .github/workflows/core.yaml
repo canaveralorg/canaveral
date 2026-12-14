@@ -895,3 +895,55 @@ jobs:
       - run: install -D -m 0755 /bin/true "$RUNNER_TEMP/trial/systemctl"
       - run: sudo env PATH="$RUNNER_TEMP/trial:$PATH" bash tools/image-trial/guest.sh
       - run: sudo grep -qx passed /root/trial/result
+
+  # Canaveral Console is its own workspace: rustup installs the toolchain that
+  # apps/console/rust-toolchain.toml pins. When the Console depends on the SDK,
+  # add the area of sdk/rust to core/console in script/core/ci-areas.json.
+  console:
+    if: inputs.jobs == '' || fromJSON(inputs.jobs)['console'] == true
+    name: Canaveral Console (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # A Linux leg goes here and in script/core/console.coverage.mjs. GPUI is
+        # unverified there and first needs fontconfig, freetype, xkbcommon, xcb,
+        # Wayland headers and a Vulkan loader installed.
+        os: [macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.11.0'
+      # The shared Cargo cache follows the root lockfile and toolchain. This one
+      # holds the Console's dependencies, not the Console's own build output.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: console-cache
+        env:
+          CACHE_PREFIX: console-v1-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('apps/console/rust-toolchain.toml', 'apps/console/Cargo.toml') }}-
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            apps/console/target/debug/build/*
+            !apps/console/target/debug/build/canaveral-console
+          key: ${{ env.CACHE_PREFIX }}${{ hashFiles('apps/console/Cargo.lock') }}
+          restore-keys: ${{ env.CACHE_PREFIX }}
+      - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
+      - run: cargo fmt --check
+        working-directory: apps/console
+      - run: cargo clippy --all-targets --locked -- -D warnings
+        working-directory: apps/console
+      - run: cargo test --locked
+        working-directory: apps/console
+      - run: node script/core/check-coverage.mjs --job core/console
+      - if: github.ref == 'refs/heads/main' && steps.console-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            apps/console/target/debug/build/*
+            !apps/console/target/debug/build/canaveral-console
+          key: ${{ steps.console-cache.outputs.cache-primary-key }}
