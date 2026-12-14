@@ -24,6 +24,12 @@ later fixes in the history up to commit `740d1e6d`.
 | [Volumes](core/storage.md) | Volume storage |
 | [Core testing](core/testing.md) and the [Linux lab](core/lab.md) | Checks, coverage and rehearsals |
 
+## Clients
+
+| Document | Covers |
+| --- | --- |
+| [Canaveral Console](core/console.md) | The native desktop application: rules, checks and plan |
+
 ## Virtual machines and guests
 
 | Document | Covers |
