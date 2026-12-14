@@ -5,7 +5,8 @@ recipe_dir=$(cd "$(dirname "$0")" && pwd)
 : "${OUTPUT:?new output directory required}"
 mkdir "$OUTPUT"
 cc -static -no-pie -Os "$recipe_dir/diagnostic-init.c" -o "$OUTPUT/diagnostic-init"
-if readelf -l "$OUTPUT/diagnostic-init" | grep -q INTERP; then exit 1; fi
+headers=$(readelf -l "$OUTPUT/diagnostic-init")
+if grep -q INTERP <<< "$headers"; then exit 1; fi
 mkdir -p "$OUTPUT/tree/dev" "$OUTPUT/tree/sys"
 cp "$OUTPUT/diagnostic-init" "$OUTPUT/tree/init"
 chmod 500 "$OUTPUT/tree/init"

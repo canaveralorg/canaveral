@@ -61,42 +61,36 @@ the guest. Existing cloud-init callback behavior is retained for other images.
 ## Linux desktop image
 
 `tools/desktop-image/` builds a credential-free ARM64 desktop base disk. It
-starts from the browser image's pinned Debian 13 genericcloud disk and Node
-24.11.0 archive and uses the same dated Debian package snapshot. It preinstalls
-every package the desktop preparation recipe lists (XFCE, xfce4-terminal,
-TigerVNC, D-Bus, AT-SPI, X11 utilities, scrot, OpenSSH and curl) with their
-recommendations, so the recipe's first-boot `apt-get install` installs nothing.
-Preparation still runs `apt-get update` against that snapshot, so the guest needs
-outbound HTTPS. The disk keeps the snapshot's package indexes for that update.
-It boots to `multi-user.target` without a display manager; the Canaveral desktop
-service starts its own Xtigervnc session on guest loopback.
+starts from the browser image's pinned Debian 13 genericcloud disk and uses the
+same dated Debian package snapshot. It preinstalls XFCE, xfce4-terminal,
+TigerVNC, D-Bus, AT-SPI, X11 utilities, scrot, OpenSSH and curl with their
+recommendations, and the Canaveral agent at `/usr/sbin/canaveral-agent`. The
+disk keeps the snapshot's package indexes. It boots to `multi-user.target`
+without a display manager.
 
-The image holds no account, SSH host key, machine ID, guest token or authorized
-key. The build fails if any of these remain. Each VM receives its `desktop`
-account, authorized key, pinned SSH host key and guest token from its own
-preparation seed. A portable test keeps the image's package list aligned with
-the recipe.
+The image holds no account, SSH host key, machine ID or authorized key. The
+build fails if any of these remain.
 
-The [desktop image workflow](../.github/workflows/desktop-image.yaml) builds two
-artifacts on a native ARM64 runner: `desktop-arm64.qcow2`, an uncompressed
-standalone QCOW2 that the Apple runner imports, and
-`desktop-guest-bundle-arm64.json`, the guest service bundle. The bundle's
-AT-SPI helper loads the guest's libatspi at run time, so both Rust helpers are
-glibc builds. Built on Ubuntu 24.04, they require glibc 2.39 or later; Debian 13
-ships 2.41. To build them yourself on ARM64 Linux, run as root
-`bash tools/desktop-image/build.sh desktop-arm64.qcow2`, then with the pinned
-Rust toolchain and Node 24 run
-`bash tools/desktop-image/build-guest-bundle.sh desktop-guest-bundle-arm64.json`.
-Verify both SHA-256 values before installing them on a host.
+Nothing in the image starts the agent or a desktop session yet. The agent needs
+a target identity, an unprivileged user and a workspace mount for each VM, and a
+channel that depends on the VM driver. The new core does not deliver these to a
+guest that boots its own disk.
 
-Run the local workspace with these artifacts and a signed Apple runner:
+Build both inputs on a disposable ARM64 Linux machine, from the checkout. The
+agent is a glibc build, so use a system whose glibc is not newer than Debian
+13's 2.41, with the Rust toolchain that `rust-toolchain.toml` pins and a C
+compiler. The image build needs root and the tools that `build.sh` checks for.
 
 ```sh
-node coordination/dist/src/cli.js local \
-  --linux-image /absolute/path/desktop-arm64.qcow2 \
-  --guest-helper-manifest /absolute/path/desktop-guest-bundle-arm64.json \
-  --apple-runner /absolute/path/CanaveralVMRunner
+bash tools/linux-agent/build.sh canaveral-agent
+sudo bash tools/desktop-image/build.sh desktop-arm64.qcow2 canaveral-agent
+sudo bash tools/image-trial/boot.sh desktop-arm64.qcow2 desktop
 ```
+
+The output is an uncompressed standalone QCOW2. Verify its SHA-256 value before
+installing it on a host. The trial boots the image on a throwaway overlay in
+QEMU and passes when the agent starts as an unprivileged user and announces its
+generation. It does not test a desktop session or a node's channel to the agent.
 
 ### Launch, use and delete a desktop from the dashboard
 
@@ -499,7 +493,3 @@ Closing simultaneous PTYs signals them as a batch and waits outside the session
 manager lock, so another terminal can continue reading and writing during the
 termination grace period. A process whose termination is uncertain remains in
 the closing registry for retry; it is not reported as successfully closed.
-
-## Guest service bundle prerequisites
-
-Prepared Linux bases must provide Node.js 24 or later at `/usr/local/bin/node`. Guest recipes verify that interpreter before service readiness; distribution `nodejs` packages are not used as an implicit version source. Build the TypeScript service bundle with `node script/build_guest_bundle.mjs`, supplying Linux ELF helpers for the target architecture. The private operator bundle supports up to 4096 files and 128 MiB; public preparation payload limits remain 100 files and 200 KB. Native AT-SPI requires a glibc-linked helper, libatspi, GLib/GObject and the desktop session bus.

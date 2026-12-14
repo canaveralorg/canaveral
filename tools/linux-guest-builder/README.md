@@ -3,9 +3,10 @@
 This recipe builds arm64 direct-boot inputs for Apple Virtualization. It does not
 qualify an image for production or run a lease. All pins are experimental operator
 choices. Keep `productionBuildReady`, production signature approval, and native
-acceptance false. Review the [bundle contract](../../docs/linux-boot-bundle.md),
-[wire contract](../../docs/guest-wire.md), and [satellite admission
-rules](../../crates/apple-satellite/README.md) before use.
+acceptance false. Review the [bundle contract](../../docs/linux-boot-bundle.md)
+before use. The root filesystem contains the agent from
+`crates/canaveral-agent` at `/sbin/canaveral-agent`, built from the selected
+source revision.
 
 ## Prerequisites and ancestry
 
@@ -169,7 +170,7 @@ ST-534 native integration requires `CONFIG_PROC_CHILDREN=y` for PID1 orphan
 supervision; tool probes and readiness alone did not exercise that interface.
 The recipe verifies the resolved built-in. `CONFIG_DEBUG_INFO_NONE=y` is the
 resolved Kconfig choice for builds without debug information. Native findings
-and still-open production gates are in the [evidence record](../../coordination/native-acceptance/README.md).
+came from the release 0.9 agent and do not carry over to this one.
 
 ST-534 review authenticated the exact existing Rust archives and erofs-utils
 source; all hashes matched the experimental pins, so installed artifacts were
@@ -260,8 +261,8 @@ loopback TCP, vsock and ext4 are built in, and virtio-net is explicitly disabled
 The build checks Linux 6.12.117's unconditional openat2 implementation and generic
 arm64 syscall-table entry; there is no openat2 Kconfig switch to enable.
 `productionBuildReady` stays false. Native acceptance must still build and verify
-the actual closure/probe, boot the v2 PID1 implementation, confirm no NIC and both
-vsock listeners, format/mount the separately reserved disk once, observe its
+the actual closure/probe, boot the PID1 implementation, confirm no NIC and the
+vsock listener, format/mount the separately reserved disk once, observe its
 serial/size, and test filesystem/VZ flush and independent data/control behavior.
 
 The native v2 build disables `CONFIG_NETDEVICES` explicitly. Kconfig omits
