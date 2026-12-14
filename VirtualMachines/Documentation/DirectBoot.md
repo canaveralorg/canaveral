@@ -36,7 +36,7 @@ Compilation, artifact verification and unprivileged Unix socketpair tests establ
 
 ## Authorized native diagnostics
 
-The [operator acceptance harness](../../coordination/native-acceptance/README.md) is
+The release 0.9 [operator acceptance harness](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/coordination/native-acceptance/README.md) is
 separate from ordinary tests. Its signed session probe compares configuration validation,
 invalid-kernel rejection and firmware-only VZ start/stop across execution contexts. These
 observations do not establish Linux boot or production-helper acceptance. The full harness
@@ -47,7 +47,7 @@ private run directory before closing the corresponding native gates.
 ST-534's 2026-11-12 operator-authorized arm64 diagnostic boot observed the actual
 20-hex launch-disk serial through Linux sysfs. The production helper now drains
 pending console bytes on close and persists a final transcript, including guests
-that stop before the periodic snapshot. See the [native evidence record](../../coordination/native-acceptance/README.md)
+that stop before the periodic snapshot. See the [native evidence record](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/coordination/native-acceptance/README.md)
 for the narrower full-lease results and remaining production gates.
 
 ## ST-535 direct boot v2 helper

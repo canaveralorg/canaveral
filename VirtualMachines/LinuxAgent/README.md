@@ -111,11 +111,10 @@ does not establish native D-Bus/session or desktop acceptance.
 
 ## Portable checks
 
-From the repository root, with the coordination development dependencies installed:
+From the repository root:
 
 ```sh
 node --test crates/guest-agent/worker.test.ts VirtualMachines/GuestHelpers/linux_desktop.test.ts
-coordination/node_modules/.bin/tsc --noEmit --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --erasableSyntaxOnly --target ES2023 --module NodeNext --moduleResolution NodeNext --types node --typeRoots coordination/node_modules/@types --rewriteRelativeImportExtensions crates/guest-agent/worker.ts crates/guest-agent/worker.test.ts VirtualMachines/GuestHelpers/linux_desktop.ts VirtualMachines/GuestHelpers/linux_desktop.test.ts
 cargo test -p canaveral-guest-agent --lib --locked
 ```
 
