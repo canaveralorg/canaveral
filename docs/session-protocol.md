@@ -1,6 +1,6 @@
 # Session control contract
 
-The packaged [session control schema](../canaveral/schemas/session-control.schema.json)
+The packaged [session control schema](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/canaveral/schemas/session-control.schema.json)
 describes implemented `canaveral-session-v1` JSON text messages. Load a fresh
 object without a controller connection or validator dependencies:
 

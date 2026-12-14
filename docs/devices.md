@@ -25,7 +25,7 @@ The adapter uses the SDK's classic `avdmanager` and `emulator` interfaces; newer
 Android CLI interfaces are not used. These interfaces are documented but deprecated
 upstream, so retain compatible installed SDK tools for this adapter.
 
-Copy [host-android.json](../examples/host-android.json), set absolute SDK/storage
+Copy [host-android.json](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/examples/host-android.json), set absolute SDK/storage
 paths and choose a profile installed in that SDK. The example image is ARM64;
 on AMD64 set `arch: amd64` and use an `x86_64` system image. Device reconciliation
 never installs or downloads a runtime, and neither does a lease or a machine
@@ -33,11 +33,11 @@ creation. Install system images before enrollment, or later through an explicit
 administrator [runtime operation](mobile-host-upkeep.md#runtimes-and-system-images);
 an Android install must acknowledge the SDK licences in that request.
 For supervised leases and warm targets use the separate
-[Android warm-pool example](../examples/host-android-warm-pool.json).
+[Android warm-pool example](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/examples/host-android-warm-pool.json).
 The host checks that the required tools and offered system-image directories exist.
 A host that leases emulators to applications needs more: the native lease helper, a
 user-build image and explicit lease declarations, optionally with port tunnels. See
-[host-android-leases.json](../examples/host-android-leases.json) and
+[host-android-leases.json](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/examples/host-android-leases.json) and
 [Android emulator leases](mobile-control.md#android-emulator-leases).
 
 For iOS, use a native Mac with full Xcode, its selected developer directory and
@@ -46,13 +46,13 @@ environment when that service uses a specific Xcode installation. This selects
 Xcode for the runner and its child tools without changing the system default.
 Install `idb` and `idb_companion`; the
 companion must be on the agent's PATH. Configure the idb executable in
-[host-ios.json](../examples/host-ios.json), or omit `idb` to resolve it on PATH.
+[host-ios.json](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/examples/host-ios.json), or omit `idb` to resolve it on PATH.
 That example also opts into [iOS simulator leases](mobile-control.md#ios-simulator-leases)
 with the explicit `shared-host` declaration. To offer owned simulators only, remove
 `idbCompanion`, `leaseClockHelper`, `leaseSupervisor`, `leaseProtocol` and `leaseImages`.
 Run the agent as the account that owns these simulators, with access to CoreSimulator.
 An iOS simulator build (`.app`) is required; an iPhone device build is incompatible.
-The runtime and device type in [ios-phone.json](../examples/templates/ios-phone.json)
+The runtime and device type in [ios-phone.json](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/examples/templates/ios-phone.json)
 are examples to replace with identifiers available in the installed Xcode.
 
 Each Android assignment creates an independent AVD under configured storage with a

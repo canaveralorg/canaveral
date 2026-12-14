@@ -22,7 +22,7 @@ checkout. Build TypeScript with `npm --prefix coordination run build` before run
 the examples. Client and worker must use matching Playwright major/minor versions.
 Browser installation, launch and native acceptance require operator authorization.
 
-[The worker example](../examples/browser_runtime.ts) starts an HTTP service on
+[The worker example](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/examples/browser_runtime.ts) starts an HTTP service on
 loopback port 9333 using `CANAVERAL_BROWSER_TOKEN` (at least 32 random characters)
 and `CANAVERAL_BROWSER_ORIGIN` (the externally reachable HTTP origin). Run it with
 `node examples/browser_runtime.ts` after provisioning the worker. In a deployed

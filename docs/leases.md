@@ -13,7 +13,7 @@ Android emulator host ([Android emulator leases](mobile-control.md#android-emula
 since 21 November 2026, a macOS host whose iOS lease images each declare the `shared-host`
 isolation class ([iOS simulator leases](mobile-control.md#ios-simulator-leases)); and since
 24 November 2026, a Linux 6.5+ libvirt host with the pinned lease helper and a headless x64
-BIOS Linux template ([libvirt supervision](libvirt-supervision.md)). Every other runtime
+BIOS Linux template ([libvirt supervision](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/libvirt-supervision.md)). Every other runtime
 still refuses the declaration. Fixture hosts explicitly opt into that
 protocol for lifecycle tests.
 
@@ -306,7 +306,7 @@ libvirt hosts accept libvirt selectors for BIOS lease templates. See the [eligib
 
 ### Owned lease cleanup
 
-Libvirt VM leases end through their [guardian and reconciler fence](libvirt-supervision.md):
+Libvirt VM leases end through their [guardian and reconciler fence](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/libvirt-supervision.md):
 release, expiry, daemon or guardian loss, a libvirtd restart and controller loss all
 finish in a destroyed transient domain and removed overlay with proof, or keep the
 reservation with cleanup blocked as `execution_pending`.
@@ -383,7 +383,7 @@ Twelve disposable fixtures cover this path, including real controller HTTP
 release, failed credential erasure, retained quota, retry acknowledgement and a
 new assignment. They launch no device or native provider. This is not teardown
 of an assignment that may have run. Libvirt lease teardown has its own fixtures and
-native acceptance; see [libvirt supervision](libvirt-supervision.md#evidence).
+native acceptance; see [libvirt supervision](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/libvirt-supervision.md#evidence).
 Windows host assignment locking remains unfinished.
 
 New Apple lease assignments persist a bound `preparing` journal before generating

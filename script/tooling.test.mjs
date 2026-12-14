@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, cpSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { MAX_BYTES,SECTIONS,compare,load,main,validate } from './check_retention.mjs';
-import { NAMESPACE,DEPLOYMENT,SOURCE,IMAGES,bundle,checkIdentity,draftRelease,Registry,registryFailure } from './publish_release.mjs';
-import { inspectArtifact } from './build_android_transfer.mjs';
 import { violations,scan } from './check_no_python.mjs';
 import { uniqueJSON } from './json.mjs';
 import { requiredCoreJobs, smokeTargets } from './core/ci-gate.mjs';
@@ -151,65 +149,6 @@ test('bounded evidence parser rejects duplicates, nonfinite numbers, symlinks an
  assert.deepEqual(uniqueJSON('{"a":[true,false,null,{"b":2}]}'),{a:[true,false,null,{b:2}]});
  assert.throws(()=>uniqueJSON('{"a":1,}'));assert.throws(()=>uniqueJSON('[1,]'));
 });
-const images=()=>Object.fromEntries(Object.entries(IMAGES).map(([stage,p],i)=>[stage,p+':0.1.0@sha256:'+String.fromCharCode(97+i).repeat(64)]));
-const helperDigests={amd64:'d'.repeat(64),arm64:'e'.repeat(64)};
-test('draft discovery requires one exact reviewed unfinished target',()=>{
- const release={id:1,tag_name:'v0.1.1',draft:true,target_commitish:'c'.repeat(40)};
- assert.equal(draftRelease([[],[release]],release.tag_name,release.target_commitish),release);
- for(const pages of [[],[[release,release]],[[{...release,draft:false}]],[[{...release,target_commitish:'d'.repeat(40)}]],[[{...release,tag_name:'v0.1.0'}]]]) assert.throws(()=>draftRelease(pages,release.tag_name,release.target_commitish));
-});
-test('release bundle preserves optional stage, protected storage and scoped pod permissions',t=>{
- const root=directory(t),metadata=bundle('0.1.0','c'.repeat(40),images(),helperDigests,root);
- assert.deepEqual(metadata.images,images());assert.equal(metadata.source,SOURCE);assert.deepEqual(readdirSync(root).sort(),['app-release.json','canaverald','dashboard','orchestrator']);
- for(const stage of ['orchestrator','dashboard']) for(const name of readdirSync(join(root,stage)).filter(n=>n.endsWith('.json'))) {
-  const value=JSON.parse(readFileSync(join(root,stage,name)));assert.equal(value.metadata.namespace,undefined);assert.ok(!['Secret','Namespace'].includes(value.kind));
-  if(value.kind==='Deployment') {
-   const pod=value.spec.template.spec;assert.equal(pod.automountServiceAccountToken,false);assert.equal(pod.containers[0].image,images()[stage]);for(const init of pod.initContainers??[])assert.equal(init.image,images()[stage]);
-   assert.equal(pod.securityContext.seccompProfile.type,'RuntimeDefault');assert.equal(pod.securityContext.runAsNonRoot,true);assert.equal(pod.containers[0].securityContext.allowPrivilegeEscalation,false);
-   if(stage==='dashboard')assert.ok(!pod.volumes?.some(v=>v.secret));
-  }
-  if(value.kind==='PersistentVolumeClaim')assert.equal(value.metadata.annotations['kustomize.toolkit.fluxcd.io/prune'],'disabled');
- }
-});
-test('release refuses mutable, wrong-package and wrong-version images plus occupied output',t=>{
- const root=directory(t);let i=0;
- for(const value of [{orchestrator:IMAGES.orchestrator+':latest',dashboard:images().dashboard},{...images(),dashboard:IMAGES.dashboard+':0.2.0@sha256:'+'b'.repeat(64)},{...images(),dashboard:images().orchestrator},{...images(),extra:images().dashboard}])assert.throws(()=>bundle('0.1.0','c'.repeat(40),value,helperDigests,join(root,String(i++))));
- writeFileSync(join(root,'unreviewed'),'');assert.throws(()=>bundle('0.1.0','c'.repeat(40),images(),helperDigests,root));
-});
-test('release rejects undeclared or symlinked deployment inputs',t=>{
- const root=directory(t);for(const stage of ['orchestrator','dashboard']) {const d=join(root,'deploy',stage);mkdirSync(d,{recursive:true});for(const name of readdirSync(new URL('../deploy/'+stage+'/',import.meta.url)))copyFileSync(new URL('../deploy/'+stage+'/'+name,import.meta.url),join(d,name));}
- cpSync(new URL('../deploy/kubernetes/canaverald/',import.meta.url),join(root,'deploy/kubernetes/canaverald'),{recursive:true});
- bundle('0.1.0','c'.repeat(40),images(),helperDigests,join(root,'reviewed'),root);
- writeFileSync(join(root,'deploy/dashboard/extra'),'unreviewed');assert.throws(()=>bundle('0.1.0','c'.repeat(40),images(),helperDigests,join(root,'out'),root));
-});
-test('publication identity checks source, version, revision, both architectures and Flux layer',()=>{
- const manifest={annotations:{'org.opencontainers.image.source':SOURCE,'org.opencontainers.image.version':'0.1.0','org.opencontainers.image.revision':'c'.repeat(40)},manifests:['amd64','arm64'].map(architecture=>({platform:{os:'linux',architecture}}))};
- checkIdentity(manifest,'0.1.0','c'.repeat(40));assert.throws(()=>checkIdentity(manifest,'0.1.0','d'.repeat(40)));
- for(const key of Object.keys(manifest.annotations)) {const changed=structuredClone(manifest);changed.annotations[key]='other';assert.throws(()=>checkIdentity(changed,'0.1.0','c'.repeat(40)));}
- assert.throws(()=>checkIdentity({...manifest,manifests:manifest.manifests.slice(0,1)},'0.1.0','c'.repeat(40)));
- const artifact={...manifest,layers:[{mediaType:'application/vnd.cncf.flux.content.v1.tar+gzip'}]};checkIdentity(artifact,'0.1.0','c'.repeat(40),true);
- assert.throws(()=>checkIdentity({...artifact,layers:[...artifact.layers,...artifact.layers]},'0.1.0','c'.repeat(40),true));
-});
-test('registry verifies content digests and refuses credential redirects',async t=>{
- const original=Registry.get;t.after(()=>Registry.get=original);const raw=Buffer.from('{"annotations":{}}'),digest='sha256:'+createHash('sha256').update(raw).digest('hex');
- Registry.get=async()=>[raw,new Headers({'Docker-Content-Digest':digest})];const registry=new Registry(IMAGES.orchestrator,'Bearer fixture');assert.deepEqual(await registry.manifest('0.1.0'),[{annotations:{}},digest]);
- Registry.get=async()=>[raw,new Headers({'Docker-Content-Digest':'sha256:'+'0'.repeat(64)})];await assert.rejects(registry.manifest('0.1.0'),/digest/);
- Registry.get=async()=>{const e=new Error();e.status=404;throw e;};assert.equal(await registry.manifest('0.1.0'),null);
- await assert.rejects(original('https://example.invalid/','Bearer fixture'),/origin/);
-});
-test('Android artifact inspection enforces ELF architecture and excludes injected fault paths',()=>{
- const raw=Buffer.alloc(64);Buffer.from([127,69,76,70,2,1]).copy(raw);raw.writeUInt16LE(183,18);
- assert.equal(inspectArtifact(raw,183).bytes,64);assert.throws(()=>inspectArtifact(raw,62));assert.throws(()=>inspectArtifact(raw.subarray(0,19),183));
- assert.throws(()=>inspectArtifact(Buffer.concat([raw,Buffer.from('CANAVERAL_TRANSFER_TEST_FAIL')]),183));
-});
-test('Android builder uses installed fixture compiler, validates both ABIs and emits checksums',t=>{
- const root=directory(t),system={darwin:'darwin',linux:'linux',win32:'windows'}[process.platform];
- assert.ok(system);const bin=join(root,'ndk/toolchains/llvm/prebuilt',system+'-x86_64','bin');mkdirSync(bin,{recursive:true});
- if(process.platform==='win32') {const r=spawnSync(process.execPath,['script/build_android_transfer.mjs','--ndk',root],{encoding:'utf8'});assert.equal(r.status,1);return;}
- const compiler=join(bin,'clang');writeFileSync(compiler,`#!/usr/bin/env node\nconst fs=require('node:fs');const a=process.argv.slice(2),b=Buffer.alloc(64);Buffer.from([127,69,76,70,2,1]).copy(b);b.writeUInt16LE(a.some(x=>x.includes('aarch64'))?183:62,18);fs.writeFileSync(a[a.indexOf('-o')+1],b);\n`);chmodSync(compiler,0o755);
- const out=join(root,'output with spaces'),r=spawnSync(process.execPath,['script/build_android_transfer.mjs','--ndk',join(root,'ndk'),'--output-dir',out],{encoding:'utf8'});assert.equal(r.status,0,r.stderr);
- const manifest=JSON.parse(readFileSync(join(out,'manifest.json')));assert.equal(manifest.minimumAPI,26);for(const [arch,machine]of[['arm64',183],['amd64',62]]) {const record=manifest.artifacts[arch];assert.deepEqual(inspectArtifact(readFileSync(join(out,record.file)),machine),{sha256:record.sha256,bytes:record.bytes});}
-});
 test('dependency scanner detects forbidden extensions, shebangs and embedded source without executing it',t=>{
  const interpreter=['py','thon'].join(''),extension=['.','py'].join('');
  assert.ok(violations('source'+extension,'').length);assert.ok(violations('source'+extension+'c','').length);assert.ok(violations('source'+extension+'o','').length);
@@ -243,25 +182,4 @@ test('native packaging breaks Cargo artifact hardlinks before owned runtime admi
   writeFileSync(source+'.cargo-artifact','changed build output');assert.deepEqual(readFileSync(installed),bytes);
   if(process.platform!=='win32')assert.equal(lstatSync(installed).mode&0o777,0o755);
  }
-});
-test('controller stages Secret credentials as private regular files',()=>{
- for(const [path,files] of [['../deploy/orchestrator/deployment.json',['admin.token','enrollment.token']]]) {
-  const pod=JSON.parse(readFileSync(new URL(path,import.meta.url))).spec.template.spec,[init]=pod.initContainers,main=pod.containers[0];
-  assert.equal(pod.securityContext.fsGroupChangePolicy,'OnRootMismatch');assert.equal(pod.initContainers.length,1);assert.equal(init.image,main.image);assert.deepEqual(init.securityContext,main.securityContext);
-  assert.deepEqual(init.command,['install','-m','0600','-t','/run/credentials',...files.map(f=>'/run/credential-source/'+f)]);
-  assert.ok(pod.volumes.some(v=>v.name==='credentials' && v.emptyDir?.medium==='Memory'));assert.ok(pod.volumes.some(v=>v.name==='credential-source' && v.secret));
-  assert.ok(main.volumeMounts.some(v=>v.name==='credentials' && v.mountPath==='/run/credentials' && v.readOnly));assert.ok(!main.volumeMounts.some(v=>v.name==='credential-source'));
- }
-});
-test('Kubernetes namespaces and release identities stay pinned',()=>{
- const namespaces=JSON.parse(readFileSync(new URL('../deploy/kubernetes/namespaces/namespaces.json',import.meta.url))).items;
- assert.ok(namespaces.every(n=>n.metadata.labels['pod-security.kubernetes.io/enforce']==='restricted'));
- assert.equal(SOURCE,'https://github.com/seventwo-studio/canaveral');assert.equal(NAMESPACE,'ghcr.io/seventwo-studio/canaveral');assert.deepEqual(IMAGES,{orchestrator:NAMESPACE+'/orchestrator',dashboard:NAMESPACE+'/dashboard',canaverald:NAMESPACE+'/canaverald'});assert.equal(DEPLOYMENT,NAMESPACE+'/deploy');
-});
-test('registry failures report status, path and registry codes without credentials',()=>{
- const url=new URL('https://ghcr.io/v2/seventwo-studio/canaveral/manifests/0.3.1?token=secret');
- const message=registryFailure(url,403,JSON.stringify({errors:[{code:'DENIED',message:'permission_denied: write_package'}]}));
- assert.equal(message,'Registry request failed: HTTP 403 for /v2/seventwo-studio/canaveral/manifests/0.3.1 (DENIED).');
- assert.ok(!message.includes('secret'));
- assert.equal(registryFailure(url,500,'not json'),'Registry request failed: HTTP 500 for /v2/seventwo-studio/canaveral/manifests/0.3.1.');
 });

@@ -35,8 +35,8 @@ A host runs warm devices only when its operator says so, with the host's own bou
 numbers in its offer as `warmPool`. It enforces them itself: a warm assignment for a
 template outside its `leaseImages`, on a host without the opt-in, or beyond `maxDevices`
 is never started and reports `error`, whatever the controller sent. See the
-[leased host example](../examples/host-android-warm-pool.json) and its
-[pinned template](../examples/templates/android-phone-leased.json).
+[leased host example](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/examples/host-android-warm-pool.json) and its
+[pinned template](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/examples/templates/android-phone-leased.json).
 
 ### Targets and headroom
 

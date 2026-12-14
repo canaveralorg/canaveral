@@ -84,7 +84,7 @@ Provider adapters perform their existing ownership and runtime/image validation.
 
 Libvirt lease eligibility comes from the pinned lease helper (`leaseHelper` and
 `leaseHelperSha256`) and the kernel's peer pidfd support, as described in
-[libvirt lease supervision](libvirt-supervision.md#helper-identity);
+[libvirt lease supervision](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/libvirt-supervision.md#helper-identity);
 `canaverald runtimes status` reports it. There is no separate deadline library to
 configure. The health report's `libvirt-lease-artifact` check predates the helper,
 receives no evidence and therefore only warns; it grants no consumer lease

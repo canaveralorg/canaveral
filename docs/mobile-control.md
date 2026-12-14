@@ -955,7 +955,7 @@ no route to the machine that runs the device, and the device host opens no inbou
 Tunnels are off unless both of these are set.
 
 - **Host.** The host configuration declares `"leaseTunnelProtocol": 1` beside its lease
-  settings ([example](../examples/host-android-leases.json)). It is refused without lease
+  settings ([example](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/examples/host-android-leases.json)). It is refused without lease
   execution, and when the Android storage path cannot hold a tunnel socket: a Unix socket
   address is at most 103 bytes on macOS and 107 on Linux, so the storage path may be at
   most 48 and 52 bytes there, and it must be printable ASCII without spaces. The host

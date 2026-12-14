@@ -8,7 +8,7 @@ Canaveral controller and use the same host inventory, scheduling, health and
 maintenance controls. Placement depends on each host's advertised capabilities,
 health, capacity and workload-specific eligibility. Native qualification of a
 runtime is a separate, recorded step (see [runtime qualification](runtime-qualification.md))
-and is not a placement input. On Kubernetes, [canaverald enrolls selected nodes](cluster-hosts.md)
+and is not a placement input. On Kubernetes, [canaverald enrolls selected nodes](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/cluster-hosts.md)
 as hosts and uses host libvirt for VMs.
 
 | Path | Onboarding | Update ownership |

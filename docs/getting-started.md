@@ -43,12 +43,12 @@ files. Run `init` once per data directory.
 - **macOS and Windows.** Run the Apple Virtualization or Hyper-V backend on
   the host OS. Android and iOS use their own installed tools. [Platform and runtime prerequisites](running.md#installation-and-target-boundaries)
 - **Local model inference.** Check the engine and host combination, then
-  provision a pinned engine and model. [Managed model runtimes](model-runtimes.md)
+  provision a pinned engine and model. [Managed model runtimes](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/model-runtimes.md)
 - **Kubernetes.** Run the controller with persistent storage and TLS, then
   enroll a daemon on selected Linux nodes. The VM profile needs host libvirtd,
   KVM and prepared storage. For a cluster whose nodes lack these prerequisites,
   run a native VM host on a separate Linux server and connect it over HTTPS.
-  [Controller deployment](self-hosting.md#kubernetes) · [Kubernetes hosts](cluster-hosts.md)
+  [Controller deployment](self-hosting.md#kubernetes) · [Kubernetes hosts](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/cluster-hosts.md)
 
 On a configured host, inspect its hardware, offers and runtime checks before
 enrollment.
@@ -64,7 +64,7 @@ Choose a version from [GitHub Releases](https://github.com/seventwo-studio/canav
 The release's `release.json` records the image and deployment digests. For a
 GitOps deployment, use the signed OCI deployment bundle, supply your own TLS,
 credentials and storage, and check that Flux reports both `SourceVerified=True`
-and `Ready=True` for the selected digest. [Release signature contract](../script/README.md#deployment-signature-contract)
+and `Ready=True` for the selected digest. [Release signature contract](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/script/README.md#deployment-signature-contract)
 
 If you already run Canaveral with KubeVirt, pin your current release before
 selecting a version that removes that provider. Plan guest cutover and recovery
