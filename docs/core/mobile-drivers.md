@@ -10,7 +10,7 @@ proven](#what-is-proven).
 | Crate | Role |
 | --- | --- |
 | `crates/canaveral-mobile` | The library. Decides what to create, launch, fence and remove. |
-| `crates/mobile-native` | The lease supervisor, unchanged. A small process per device that outlives the daemon and stops the device at its deadline. |
+| `crates/mobile-native` | The lease supervisor; its behaviour is unchanged. A small process per device that outlives the daemon and stops the device at its deadline. |
 
 The library is a separate crate so that the supervisor stays small. They share
 JSON files in the device's private storage and one request line, not Rust
@@ -70,13 +70,17 @@ seconds over three looks.
 
 | Part | Reason |
 | --- | --- |
-| Warm pools, baselines | Set aside by the owner (D33); snapshots replace baselines |
+| Warm pools, baselines | Warm pools stay out (D33); snapshots replace baselines. The supervisor still holds its unused warm-adoption code |
 | Recording, live view, port tunnels | Set aside by the owner (D33) |
 | Persistent and account-owned devices: restart, power operations, adoption | A mobile device is only an ephemeral environment |
-| Screen, input, accessibility, app install, files, shells | Capability adapters on top of a leased device. **Not ported yet** |
+| Screen, input, accessibility, apps, files, shells | Return together with the mobile drivers, as capability operations (D70). **Not ported yet** |
 | Installing runtimes and images, idle and storage upkeep | Host upkeep |
 | Queues, HTTP, SDK, CLI, dashboard, MCP | Replaced by the new control plane |
 | Physical devices | Out of scope |
+
+The reference for the 0.9 behaviour is tag `v0.9.0` plus commit `95ddff64`, the
+last one on `main` that still contains `coordination/`. Which area owns this
+crate is decided by the ownership map once it merges.
 
 ## What is proven
 
@@ -121,7 +125,7 @@ must not kill the supervisors (`KillMode=process` with systemd).
 
 ## The 0.9 tests
 
-Paths are under `coordination/test/` at commit `25976587`.
+Paths are under `coordination/test/` at commit `95ddff64`.
 
 Carried over, for the lease rules above:
 
@@ -138,7 +142,7 @@ Not carried over:
 | --- | --- |
 | `control/android-warm-{contention,lifetime,pool,recovery}`, `control/android-{baselines,baseline-safety}` | Warm pools and baselines |
 | `control/{android,ios,mobile}-video`, `control/mobile-video-{runner,sessions}`, `control/mobile-live`, `control/mobile-live-{android,leases,owned,views}`, `control/live-fixture`, `control/live-view-lease-end`, `control/lease-tunnels`, `control/mobile-native-interrupt` | Recording, live view and tunnels |
-| `control/mobile-{accessibility,screen,transfers}`, `control/android-artifact-install`, `control/ios-artifact`, `control/install-resolution`, `control/app-artifacts`, `control/app-artifact-runner`, `control/transfers`, `control/display-sessions`, `control/sessions`, `capabilities/**` | Capability adapters, not ported yet |
+| `control/mobile-{accessibility,screen,transfers}`, `control/android-artifact-install`, `control/ios-artifact`, `control/install-resolution`, `control/app-artifacts`, `control/app-artifact-runner`, `control/transfers`, `control/display-sessions`, `control/sessions`, `capabilities/**` | Capability operations, which return with the drivers (D70) |
 | `control/{runtime,idle,storage}-upkeep`, `control/upkeep-{cli,fixture}`, `control/cold-storage`, `control/pressure`, `control/maintenance-controller` | Host upkeep |
 | `control/devices`, `control/lifecycle`, `control/leases-fixture`, `control/machines`, `control/host-runner`, `control/templates`, `control/infrastructure`, `control/consumer-operations`, `host-modules/**`, `standalone-host/**`, `error-catalogue`, `consumer-client` | 0.9 control plane and host runner |
 | `control/cli`, `control/cli-local`, `control/sdk`, `control/sdk-files`, `sdk-capabilities`, `control/dashboard`, `control/dashboard-{desktop,terminals,video}`, `control/agent-{fixture,mcp,session}` | 0.9 clients |

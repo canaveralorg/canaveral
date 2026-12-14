@@ -1006,7 +1006,7 @@ up to commit `740d1e6d`.
 | **Port** | Dashboard (`dashboard/`) | Kept as the TypeScript client, reworked onto the new API. Its Node gateway (`coordination/src/dashboard.ts`) was deleted on 2026-12-14. |
 | **Deleted 2026-12-14** | TypeScript controller, host, CLI and tests (`coordination/`), with its `Dockerfile`, `compose.yaml` and scripts | Replaced by the Rust core; read for behaviour and edge cases |
 | **Deleted 2026-12-14** | Rust runner path (`crates/apple-satellite`, `runner-client`, `execution-core`) | Its job merges into the host role |
-| **Deleted 2026-12-14** | Model executor (`crates/model-execution`, except the `socket_owner` sources that `crates/mobile-native` compiles), libvirt guardian (`crates/libvirt-native`) | Useful logic for engine supervision and the KVM driver |
+| **Deleted 2026-12-14** | Model executor (`crates/model-execution`; its `socket_owner` sources moved to `crates/mobile-native`), libvirt guardian (`crates/libvirt-native`) | Useful logic for engine supervision and the KVM driver |
 | **Deleted 2026-12-14** | Host installer (`crates/host-installer`), signed update code | Useful logic for install and updates |
 | **Deleted 2026-12-14** | Windows guest worker (`coordination/src/guest/windows`) | No recorded run on real hardware; informs the agent's Windows build |
 | **Remove** | Node guest worker (`crates/guest-agent/worker.ts`) and `seven-agent` service (`VirtualMachines/LinuxAgent`) | Duplicates, leftovers or out of scope |
