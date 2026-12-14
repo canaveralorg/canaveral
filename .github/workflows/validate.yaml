@@ -562,8 +562,10 @@ jobs:
           CANAVERAL_TLS_DIRECTORY: ${{ runner.temp }}/ci-tls
           NODE_EXTRA_CA_CERTS: ${{ runner.temp }}/ci-tls/ca.crt
         run: |
-          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 --cacert "$NODE_EXTRA_CA_CERTS" https://127.0.0.1:8765/healthz
-          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 http://127.0.0.1:8766/healthz
+          # Docker can accept the connection before the service can complete TLS.
+          readiness=(--fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 --max-time 3 --retry-max-time 30)
+          curl "${readiness[@]}" --cacert "$NODE_EXTRA_CA_CERTS" https://127.0.0.1:8765/healthz
+          curl "${readiness[@]}" http://127.0.0.1:8766/healthz
           node --test --test-name-pattern='^deployment ' script/smoke/build.test.mjs
       - name: Remove disposable services and volumes
         if: always()
