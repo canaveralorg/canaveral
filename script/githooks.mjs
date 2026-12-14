@@ -37,7 +37,7 @@ const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
 const RUST_CONFIG = ['rust-toolchain.toml', 'rust-toolchain', 'rustfmt.toml', '.rustfmt.toml'];
 const ACTION_CONFIG = ['.github/actionlint.yaml', '.github/actionlint.yml'];
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/u;
-const DASHBOARD_FORMAT = /^dashboard\/(?:src\/.*\.(?:[cm]?[jt]sx?|css|scss|json|html|md|ya?ml)|(?:e2e\/)?[^/]+\.js|[^/]+\.json|index\.html)$/u;
+const RUST_SOURCE = /\.rs$/u;
 
 function git(root, args, options = {}) {
   return execFileSync('git', args, { cwd: root, env: gitEnv, encoding: 'utf8', maxBuffer: MAX_BUFFER, ...options });
@@ -114,11 +114,6 @@ function dependency(path) {
   }
 }
 
-function formatsFor(file) {
-  if (file.path.endsWith('.rs')) return 'rustfmt';
-  if (DASHBOARD_FORMAT.test(file.path)) return 'prettier';
-}
-
 async function changeProblems(root, { diff, head, warn }) {
   const merge = !head && existsSync(resolve(root, git(root, ['rev-parse', '--git-path', 'MERGE_HEAD']).trimEnd()));
   const env = head ? { ...gitEnv, GIT_ATTR_SOURCE: head } : gitEnv;
@@ -134,7 +129,7 @@ async function changeProblems(root, { diff, head, warn }) {
     const problems = [];
     const missing = (name, install) => {
       const problem = name + ' is required for these files. ' + install;
-      if (head || name === 'Prettier' || name === 'rustfmt') problems.push(problem);
+      if (head || name === 'rustfmt') problems.push(problem);
       else warn('pre-commit: skipping ' + name + '. ' + install);
     };
 
@@ -151,33 +146,24 @@ async function changeProblems(root, { diff, head, warn }) {
       return file.mode !== '120000';
     });
 
-    const formatterKinds = new Set(text.map(formatsFor));
-    const rustfmt = formatterKinds.has('rustfmt') ? findTool('rustfmt') : undefined;
-    const prettierPath = join(root, 'dashboard/node_modules/prettier/bin/prettier.cjs');
-    const prettier = formatterKinds.has('prettier') && existsSync(prettierPath) ? prettierPath : undefined;
-    if (formatterKinds.has('rustfmt') && !rustfmt) missing('rustfmt', 'Install Rust with the repository toolchain and rustfmt component.');
-    if (formatterKinds.has('prettier') && !prettier) missing('Prettier', 'Run npm --prefix dashboard ci.');
-    const original = !head && (rustfmt || prettier) && git(root, ['write-tree']).trim();
+    const rust = text.some(file => RUST_SOURCE.test(file.path));
+    const rustfmt = rust && findTool('rustfmt');
+    if (rust && !rustfmt) missing('rustfmt', 'Install Rust with the repository toolchain and rustfmt component.');
+    const original = !head && rustfmt && git(root, ['write-tree']).trim();
     if (rustfmt) checkout(root, directory, snapshot, RUST_CONFIG);
 
     const updates = new Map();
     const contents = new Map();
     for (const file of text) {
       const bytes = blob(root, file.id);
-      if (bytes.includes(0) && !formatsFor(file) && !/\.(?:json|ya?ml|toml)$/iu.test(file.path)) continue;
+      if (bytes.includes(0) && !/\.(?:rs|json|ya?ml|toml)$/iu.test(file.path)) continue;
       const source = bytes.toString('utf8');
       contents.set(file.path, source);
-      const format = formatsFor(file);
-      const command = format === 'rustfmt' ? rustfmt : prettier && format === 'prettier' && process.execPath;
-      if (!command) continue;
-      const args = format === 'rustfmt'
-        ? ['--edition', '2021', '--color', 'never', '--config', 'skip_children=true']
-        // The dashboard format script currently uses Prettier's defaults.
-        : [prettier, '--no-config', '--no-editorconfig', '--stdin-filepath', file.path];
-      const result = run(command, args, directory, source);
-      if (result.status !== 0) problems.push(file.path + ' could not be formatted with ' + format + ':\n' + result.stderr.trim());
+      if (!rustfmt || !RUST_SOURCE.test(file.path)) continue;
+      const result = run(rustfmt, ['--edition', '2021', '--color', 'never', '--config', 'skip_children=true'], directory, source);
+      if (result.status !== 0) problems.push(file.path + ' could not be formatted with rustfmt:\n' + result.stderr.trim());
       else if (result.stdout !== source) {
-        if (head) problems.push(file.path + ' is not ' + format + '-formatted.');
+        if (head) problems.push(file.path + ' is not rustfmt-formatted.');
         else {
           contents.set(file.path, result.stdout);
           updates.set(file.path, result.stdout);
