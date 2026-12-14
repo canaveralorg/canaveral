@@ -1505,35 +1505,21 @@ export interface components {
         CapabilityOperation: "files.list" | "files.stat" | "files.read" | "files.write" | "files.upload" | "files.download" | "files.delete" | "files.mkdir" | "terminal.open" | "terminal.attach" | "terminal.resize" | "terminal.write" | "terminal.reconnect" | "terminal.close" | "commands.run" | "commands.inspect" | "commands.cancel" | "display.open" | "display.frames" | "display.close" | "input.pointer" | "input.keys" | "input.text" | "input.gestures" | "accessibility.tree" | "accessibility.query" | "accessibility.act" | "apps.install" | "apps.launch" | "apps.terminate" | "apps.list" | "network.tunnel" | "network.forward" | "lifecycle.start" | "lifecycle.stop" | "lifecycle.restart" | "lifecycle.snapshot" | "lifecycle.restore";
         /**
          * @description One call of the version 1 capability contract, identical for every kind of target. The
-         *     variants bind each operation to its arguments. x-capability-results on invokeCapability
-         *     binds it to its result. An operation the target does not advertise returns
-         *     capability_unsupported before dispatch. Advertised limits can be lower than the bounds here.
+         *     variants bind each operation to its arguments and say whether it takes an ordered
+         *     mutation number. x-capability-results on invokeCapability binds it to its result. An
+         *     operation the target does not advertise returns capability_unsupported before dispatch.
+         *     Advertised and adapter limits can be lower than the bounds here.
          */
-        CapabilityRequest: {
+        CapabilityRequest: components["schemas"]["CapabilityNumberedRequest"] | components["schemas"]["CapabilityUnnumberedRequest"];
+        /** @description A call the target records under its mutation number, so that a retry returns the first reply. */
+        CapabilityNumberedRequest: {
             /** @constant */
             version: 1;
             operation: components["schemas"]["CapabilityOperation"];
-            /**
-             * @description Ordered mutation number on this channel. Omit it for files.list, files.stat,
-             *     files.read, the upload status step, the download read step, terminal.attach,
-             *     commands.inspect, display.frames, accessibility.tree, accessibility.query,
-             *     apps.list, Network and Lifecycle. Every other call requires it.
-             */
-            mutation?: number;
+            /** @description Increases with each new numbered call on the channel. A retry reuses it. */
+            mutation: number;
             arguments: unknown;
         } & ({
-            /** @constant */
-            operation?: "files.list";
-            arguments: components["schemas"]["FileList"];
-        } | {
-            /** @constant */
-            operation?: "files.stat";
-            arguments: components["schemas"]["FilePath"];
-        } | {
-            /** @constant */
-            operation?: "files.read";
-            arguments: components["schemas"]["FileRead"];
-        } | {
             /** @constant */
             operation?: "files.write";
             arguments: components["schemas"]["FileWrite"];
@@ -1559,10 +1545,6 @@ export interface components {
             arguments: components["schemas"]["TerminalOpen"];
         } | {
             /** @constant */
-            operation?: "terminal.attach";
-            arguments: components["schemas"]["TerminalRead"];
-        } | {
-            /** @constant */
             operation?: "terminal.resize";
             arguments: components["schemas"]["TerminalResize"];
         } | {
@@ -1583,20 +1565,12 @@ export interface components {
             arguments: components["schemas"]["CommandProcess"];
         } | {
             /** @constant */
-            operation?: "commands.inspect";
-            arguments: components["schemas"]["CommandInspect"];
-        } | {
-            /** @constant */
             operation?: "commands.cancel";
             arguments: components["schemas"]["CommandId"];
         } | {
             /** @constant */
             operation?: "display.open";
             arguments: components["schemas"]["DisplayOpen"];
-        } | {
-            /** @constant */
-            operation?: "display.frames";
-            arguments: components["schemas"]["DisplayFrames"];
         } | {
             /** @constant */
             operation?: "display.close";
@@ -1619,14 +1593,6 @@ export interface components {
             arguments: components["schemas"]["InputGestures"];
         } | {
             /** @constant */
-            operation?: "accessibility.tree";
-            arguments: components["schemas"]["AccessibilityTree"];
-        } | {
-            /** @constant */
-            operation?: "accessibility.query";
-            arguments: components["schemas"]["AccessibilityQuery"];
-        } | {
-            /** @constant */
             operation?: "accessibility.act";
             arguments: components["schemas"]["AccessibilityAct"];
         } | {
@@ -1641,6 +1607,53 @@ export interface components {
             /** @constant */
             operation?: "apps.terminate";
             arguments: components["schemas"]["AppId"];
+        });
+        /** @description A call that refuses a mutation number. Lifecycle changes use Operation-Id, and Network uses its stream. */
+        CapabilityUnnumberedRequest: {
+            /** @constant */
+            version: 1;
+            operation: components["schemas"]["CapabilityOperation"];
+            arguments: unknown;
+        } & ({
+            /** @constant */
+            operation?: "files.list";
+            arguments: components["schemas"]["FileList"];
+        } | {
+            /** @constant */
+            operation?: "files.stat";
+            arguments: components["schemas"]["FilePath"];
+        } | {
+            /** @constant */
+            operation?: "files.read";
+            arguments: components["schemas"]["FileRead"];
+        } | {
+            /** @constant */
+            operation?: "files.upload";
+            arguments: components["schemas"]["FileUploadStatus"];
+        } | {
+            /** @constant */
+            operation?: "files.download";
+            arguments: components["schemas"]["FileDownloadRead"];
+        } | {
+            /** @constant */
+            operation?: "terminal.attach";
+            arguments: components["schemas"]["TerminalRead"];
+        } | {
+            /** @constant */
+            operation?: "commands.inspect";
+            arguments: components["schemas"]["CommandInspect"];
+        } | {
+            /** @constant */
+            operation?: "display.frames";
+            arguments: components["schemas"]["DisplayFrames"];
+        } | {
+            /** @constant */
+            operation?: "accessibility.tree";
+            arguments: components["schemas"]["AccessibilityTree"];
+        } | {
+            /** @constant */
+            operation?: "accessibility.query";
+            arguments: components["schemas"]["AccessibilityQuery"];
         } | {
             /** @constant */
             operation?: "apps.list";
@@ -1686,15 +1699,18 @@ export interface components {
         CapabilityHandle: number;
         /** @description Byte offset or cursor. */
         CapabilityOffset: number;
-        /** @description Standard padded base64 of at most 32768 bytes. */
+        /** @description Standard padded base64 of at most 32768 bytes. 43692 characters without padding would be 32769 bytes. */
         CapabilityBytes: string;
         /**
-         * @description Relative path below the workspace root, at most 4096 UTF-8 bytes with segments of at most
-         *     255 bytes. Segments cannot be empty, . or .. or start with .canaveral-. Windows targets
-         *     also refuse backslashes and colons. The empty path names the root for files.list and a
-         *     working directory only.
+         * @description Relative path below the workspace root. Segments cannot be empty, . or .. or start with
+         *     .canaveral-. The path is at most 4096 bytes and a segment at most 255 bytes of UTF-8,
+         *     so a path with other than ASCII characters can be refused below the character counts
+         *     here. A path that breaks these rules returns invalid_path. Windows targets also refuse
+         *     backslashes and colons.
          */
         CapabilityPath: string;
+        /** @description A CapabilityPath, or the empty string for the workspace root. */
+        CapabilityDirectory: string;
         /** @description Cursor of the previous page. Null or omitted for the first page. */
         CapabilityPageCursor: string | null;
         /** @description Maximum entries in the page, up to the advertised list_entries. */
@@ -1729,7 +1745,7 @@ export interface components {
             path: components["schemas"]["CapabilityPath"];
         };
         FileList: {
-            path: components["schemas"]["CapabilityPath"];
+            path: components["schemas"]["CapabilityDirectory"];
             cursor?: components["schemas"]["CapabilityPageCursor"];
             limit: components["schemas"]["CapabilityPageLimit"];
         };
@@ -1768,8 +1784,8 @@ export interface components {
             mode: components["schemas"]["FileMode"];
         };
         /**
-         * @description One step of a resumable upload. Begin, chunk, status and finish return TransferPosition.
-         *     Abort returns an empty object. Finish verifies the manifest and publishes the file.
+         * @description One numbered step of a resumable upload. Finish verifies the manifest and publishes the
+         *     file. FileUploadStatus reads the confirmed offset.
          */
         FileUpload: {
             /** @constant */
@@ -1787,13 +1803,17 @@ export interface components {
             data: components["schemas"]["CapabilityBytes"];
         } | {
             /** @enum {unknown} */
-            step: "status" | "finish" | "abort";
+            step: "finish" | "abort";
+            transfer: components["schemas"]["CapabilityHandle"];
+        };
+        FileUploadStatus: {
+            /** @constant */
+            step: "status";
             transfer: components["schemas"]["CapabilityHandle"];
         };
         /**
-         * @description One step of a resumable download. Open returns TransferReady, read returns
-         *     CapabilityByteRange and close returns an empty object. Verify the complete content
-         *     against the manifest before using it.
+         * @description One numbered step of a resumable download. Open pins the content and returns its
+         *     manifest. Read it with FileDownloadRead and verify it against the manifest before use.
          */
         FileDownload: {
             /** @constant */
@@ -1801,15 +1821,16 @@ export interface components {
             path: components["schemas"]["CapabilityPath"];
         } | {
             /** @constant */
+            step: "close";
+            transfer: components["schemas"]["CapabilityHandle"];
+        };
+        FileDownloadRead: {
+            /** @constant */
             step: "read";
             transfer: components["schemas"]["CapabilityHandle"];
             offset: components["schemas"]["CapabilityOffset"];
             /** @description Maximum bytes to return, up to the advertised chunk_bytes. */
             limit: number;
-        } | {
-            /** @constant */
-            step: "close";
-            transfer: components["schemas"]["CapabilityHandle"];
         };
         /**
          * @description Literal program start. No shell is added. Program and arguments together are at most
@@ -1823,7 +1844,7 @@ export interface components {
             env: {
                 [key: string]: string;
             };
-            cwd: components["schemas"]["CapabilityPath"];
+            cwd: components["schemas"]["CapabilityDirectory"];
             stdin: components["schemas"]["CapabilityBytes"];
             timeout_ms: number;
         };
@@ -1877,7 +1898,7 @@ export interface components {
             earliest: number;
             output: components["schemas"]["CapabilityByteRange"];
         };
-        /** @description A display larger than the requested size returns limit_exceeded. */
+        /** @description A display larger than the requested size returns limit_exceeded. The RFB adapter refuses a request above 1280 by 1024. */
         DisplayOpen: {
             max_width: number;
             max_height: number;
@@ -1904,19 +1925,22 @@ export interface components {
             };
         };
         /**
-         * @description Position in display pixels. Button bits 0 to 2 hold left, middle and right. Bits 3 to 6
-         *     pulse scroll up, down, left and right. A position outside the display is refused.
+         * @description Position in display pixels. A position outside the display is refused. Button bits 0 to 2
+         *     hold left, middle and right. Bits 3 to 6 pulse scroll up, down, left and right. No other
+         *     bit is defined.
          */
         InputPointer: {
             x: number;
             y: number;
             buttons: number;
         };
+        /** @description Press or release keys. The adapter limits the number of codes and which it maps. The RFB adapter takes 32. */
         InputKeys: {
             /** @description DOM physical key codes, such as KeyA or Enter. */
             codes: string[];
             pressed: boolean;
         };
+        /** @description Type text. The adapter limits its length and characters. The RFB adapter takes 64 printable ASCII characters. */
         InputText: {
             text: string;
         };

@@ -9,8 +9,8 @@ new core. [Target capabilities](capabilities.md) describes how targets behave.
 | Part | Definition in `api/openapi.yaml` |
 | --- | --- |
 | Operation names | `CapabilityOperation` |
-| Request and the arguments of each operation | `CapabilityRequest` |
-| Result of each operation | `x-capability-results` on `invokeCapability` |
+| Request, arguments and mutation number of each operation | `CapabilityRequest` |
+| Result of each operation and transfer step | `x-capability-results` on `invokeCapability` |
 | Errors | `CapabilityError` |
 | Advertised operations and limits | `TargetCapabilities`, `NetworkLimits` |
 | Display and network streams | `DisplaySubscribe`, `DisplayControl`, `DisplayEvent`, `NetworkOpen`, `NetworkControl`, `NetworkEvent` |
@@ -26,9 +26,24 @@ cargo test -p canaveral-capability --locked
 cd sdk/typescript && npm run generate && npm run check:generated
 ```
 
-The adapter enforces some API bounds after decoding, such as a nonzero port.
-The test lists those. The private node-to-agent envelope (`Reply`, the channel
+Adapters enforce some API bounds after decoding, such as a nonzero port. The
+test names each one by operation and field. The private node-to-agent envelope (`Reply`, the channel
 frames and `managed_staging`) is not part of the API.
+
+## Limits the schema leaves to the target
+
+| Limit | Where it applies |
+| --- | --- |
+| Bytes of a path (4,096) and segment (255) in UTF-8 | Every target. The schema counts characters, so a longer non-ASCII path passes it and returns `invalid_path`. |
+| Backslashes and colons in a path | Windows targets refuse them. |
+| Advertised limits, such as `list_entries` and `timeout_ms` | The target's advertisement. |
+| 32 key codes per call, mapped codes only | [RFB adapter](capabilities.md#display-and-input) |
+| 64 printable ASCII characters per text call | RFB adapter |
+| A display request up to 1280 by 1024 | RFB adapter |
+
+An adapter can set a lower limit than the contract, and another adapter can
+allow more than RFB does. Pointer buttons stop at `0x7f` for every adapter,
+because the contract defines only those seven bits.
 
 ## What changed from release 0.9
 
@@ -42,7 +57,7 @@ operations the new core already serves.
 | Release 0.9 | Now | Difference |
 | --- | --- | --- |
 | `files` list, read, write, stat, delete | Same names | Paged by cursor instead of truncated. Reads and writes carry at most 32 KiB of data with an offset. Writes state `replace` and `mode`. Entries have `bytes` and no `modifiedAt`. Symlinks are reported as `other`. |
-| `files` transfer | `files.upload`, `files.download` | The `steps` model, with an intent of path, length, SHA-256 and `replace`. The `stream` mode and the durable transfer resource are gone. |
+| `files` transfer | `files.upload`, `files.download` | The `steps` model, with an intent of path, length, SHA-256 and `replace`. The `stream` mode and the durable transfer resource are gone. An unconfirmed publication returns `capability_publish_uncertain` (503) instead of `upload_publication_uncertain` (409) or a `publication_unknown` step receipt. Repeat the same request on the same channel with the same mutation number, as [managed file transfer routing](capabilities.md#managed-file-transfer-routing) describes. It returns the recorded outcome if the host has one and otherwise stays uncertain, without sending the publish again. |
 | `terminal` open and its session controls | `terminal.open`, `attach`, `resize`, `write`, `reconnect`, `close` | Each control is an operation. Output resumes from a byte cursor. Rows and columns go up to 65,535 instead of 500. |
 | `commands` run and cancel | `commands.run`, `inspect`, `cancel` | `run` returns a handle, and `inspect` reports state, exit code, signal and output. `argv` became `program` and `args`, with `env`, `cwd` and `stdin`. |
 | `display` view | `display.open`, `frames`, `close` | Verified PNG frames on credit instead of a raw RFB session. |
@@ -51,7 +66,7 @@ operations the new core already serves.
 | `accessibility` tree and act | `accessibility.tree`, `query`, `act` | Nodes have `id`, `parent`, `role` and `name`. Trees are paged. An action names a node and has no `snapshotId`. |
 | `apps` list, install, launch, terminate | Same names | `install` takes a workspace path instead of an artifact ID. List entries have only `app`. |
 | `lifecycle` start, stop | `lifecycle.start`, `stop`, `restart` | Each takes an `Operation-Id` and keeps a receipt. |
-| Error `capability_unsupported` | `CapabilityError` | Same refusal before dispatch. The other codes replace per-route status messages. |
+| Error `capability_unsupported` | `CapabilityError` | Same refusal before dispatch, with status 422 instead of 409. The other codes replace per-route status messages. |
 | Descriptor `version`, `operations`, `limits` | `TargetCapabilities.advertisement` | One flat set of limits for the target. |
 
 ### Not carried over

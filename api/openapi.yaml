@@ -124,8 +124,18 @@ paths:
         files.stat: {$ref: '#/components/schemas/FileInfo'}
         files.read: {$ref: '#/components/schemas/CapabilityByteRange'}
         files.write: {$ref: '#/components/schemas/CapabilityWritten'}
-        files.upload: {oneOf: [{$ref: '#/components/schemas/TransferPosition'}, {$ref: '#/components/schemas/CapabilityEmpty'}]}
-        files.download: {oneOf: [{$ref: '#/components/schemas/TransferReady'}, {$ref: '#/components/schemas/CapabilityByteRange'}, {$ref: '#/components/schemas/CapabilityEmpty'}]}
+        files.upload:
+          steps:
+            begin: {$ref: '#/components/schemas/TransferPosition'}
+            chunk: {$ref: '#/components/schemas/TransferPosition'}
+            status: {$ref: '#/components/schemas/TransferPosition'}
+            finish: {$ref: '#/components/schemas/TransferPosition'}
+            abort: {$ref: '#/components/schemas/CapabilityEmpty'}
+        files.download:
+          steps:
+            open: {$ref: '#/components/schemas/TransferReady'}
+            read: {$ref: '#/components/schemas/CapabilityByteRange'}
+            close: {$ref: '#/components/schemas/CapabilityEmpty'}
         files.delete: {$ref: '#/components/schemas/CapabilityEmpty'}
         files.mkdir: {$ref: '#/components/schemas/CapabilityEmpty'}
         terminal.open: {$ref: '#/components/schemas/TerminalId'}
@@ -4945,9 +4955,53 @@ components:
     CapabilityRequest:
       description: |
         One call of the version 1 capability contract, identical for every kind of target. The
-        variants bind each operation to its arguments. x-capability-results on invokeCapability
-        binds it to its result. An operation the target does not advertise returns
-        capability_unsupported before dispatch. Advertised limits can be lower than the bounds here.
+        variants bind each operation to its arguments and say whether it takes an ordered
+        mutation number. x-capability-results on invokeCapability binds it to its result. An
+        operation the target does not advertise returns capability_unsupported before dispatch.
+        Advertised and adapter limits can be lower than the bounds here.
+      oneOf:
+        - {$ref: '#/components/schemas/CapabilityNumberedRequest'}
+        - {$ref: '#/components/schemas/CapabilityUnnumberedRequest'}
+    CapabilityNumberedRequest:
+      description: A call the target records under its mutation number, so that a retry returns the first reply.
+      allOf:
+        - type: object
+          additionalProperties: false
+          required: [version, operation, mutation, arguments]
+          properties:
+            version: {const: 1}
+            operation: {$ref: '#/components/schemas/CapabilityOperation'}
+            mutation:
+              description: Increases with each new numbered call on the channel. A retry reuses it.
+              type: integer
+              minimum: 1
+              maximum: 18446744073709551615
+            arguments: {}
+        - oneOf:
+            - {required: [arguments], properties: {operation: {const: files.write}, arguments: {$ref: '#/components/schemas/FileWrite'}}}
+            - {required: [arguments], properties: {operation: {const: files.upload}, arguments: {$ref: '#/components/schemas/FileUpload'}}}
+            - {required: [arguments], properties: {operation: {const: files.download}, arguments: {$ref: '#/components/schemas/FileDownload'}}}
+            - {required: [arguments], properties: {operation: {const: files.delete}, arguments: {$ref: '#/components/schemas/FilePath'}}}
+            - {required: [arguments], properties: {operation: {const: files.mkdir}, arguments: {$ref: '#/components/schemas/FileMkdir'}}}
+            - {required: [arguments], properties: {operation: {const: terminal.open}, arguments: {$ref: '#/components/schemas/TerminalOpen'}}}
+            - {required: [arguments], properties: {operation: {const: terminal.resize}, arguments: {$ref: '#/components/schemas/TerminalResize'}}}
+            - {required: [arguments], properties: {operation: {const: terminal.write}, arguments: {$ref: '#/components/schemas/TerminalWrite'}}}
+            - {required: [arguments], properties: {operation: {const: terminal.reconnect}, arguments: {$ref: '#/components/schemas/TerminalRead'}}}
+            - {required: [arguments], properties: {operation: {const: terminal.close}, arguments: {$ref: '#/components/schemas/TerminalId'}}}
+            - {required: [arguments], properties: {operation: {const: commands.run}, arguments: {$ref: '#/components/schemas/CommandProcess'}}}
+            - {required: [arguments], properties: {operation: {const: commands.cancel}, arguments: {$ref: '#/components/schemas/CommandId'}}}
+            - {required: [arguments], properties: {operation: {const: display.open}, arguments: {$ref: '#/components/schemas/DisplayOpen'}}}
+            - {required: [arguments], properties: {operation: {const: display.close}, arguments: {$ref: '#/components/schemas/DisplayViewId'}}}
+            - {required: [arguments], properties: {operation: {const: input.pointer}, arguments: {$ref: '#/components/schemas/InputPointer'}}}
+            - {required: [arguments], properties: {operation: {const: input.keys}, arguments: {$ref: '#/components/schemas/InputKeys'}}}
+            - {required: [arguments], properties: {operation: {const: input.text}, arguments: {$ref: '#/components/schemas/InputText'}}}
+            - {required: [arguments], properties: {operation: {const: input.gestures}, arguments: {$ref: '#/components/schemas/InputGestures'}}}
+            - {required: [arguments], properties: {operation: {const: accessibility.act}, arguments: {$ref: '#/components/schemas/AccessibilityAct'}}}
+            - {required: [arguments], properties: {operation: {const: apps.install}, arguments: {$ref: '#/components/schemas/AppInstall'}}}
+            - {required: [arguments], properties: {operation: {const: apps.launch}, arguments: {$ref: '#/components/schemas/AppId'}}}
+            - {required: [arguments], properties: {operation: {const: apps.terminate}, arguments: {$ref: '#/components/schemas/AppId'}}}
+    CapabilityUnnumberedRequest:
+      description: A call that refuses a mutation number. Lifecycle changes use Operation-Id, and Network uses its stream.
       allOf:
         - type: object
           additionalProperties: false
@@ -4955,47 +5009,18 @@ components:
           properties:
             version: {const: 1}
             operation: {$ref: '#/components/schemas/CapabilityOperation'}
-            mutation:
-              type: integer
-              minimum: 1
-              maximum: 18446744073709551615
-              description: |
-                Ordered mutation number on this channel. Omit it for files.list, files.stat,
-                files.read, the upload status step, the download read step, terminal.attach,
-                commands.inspect, display.frames, accessibility.tree, accessibility.query,
-                apps.list, Network and Lifecycle. Every other call requires it.
             arguments: {}
         - oneOf:
             - {required: [arguments], properties: {operation: {const: files.list}, arguments: {$ref: '#/components/schemas/FileList'}}}
             - {required: [arguments], properties: {operation: {const: files.stat}, arguments: {$ref: '#/components/schemas/FilePath'}}}
             - {required: [arguments], properties: {operation: {const: files.read}, arguments: {$ref: '#/components/schemas/FileRead'}}}
-            - {required: [arguments], properties: {operation: {const: files.write}, arguments: {$ref: '#/components/schemas/FileWrite'}}}
-            - {required: [arguments], properties: {operation: {const: files.upload}, arguments: {$ref: '#/components/schemas/FileUpload'}}}
-            - {required: [arguments], properties: {operation: {const: files.download}, arguments: {$ref: '#/components/schemas/FileDownload'}}}
-            - {required: [arguments], properties: {operation: {const: files.delete}, arguments: {$ref: '#/components/schemas/FilePath'}}}
-            - {required: [arguments], properties: {operation: {const: files.mkdir}, arguments: {$ref: '#/components/schemas/FileMkdir'}}}
-            - {required: [arguments], properties: {operation: {const: terminal.open}, arguments: {$ref: '#/components/schemas/TerminalOpen'}}}
+            - {required: [arguments], properties: {operation: {const: files.upload}, arguments: {$ref: '#/components/schemas/FileUploadStatus'}}}
+            - {required: [arguments], properties: {operation: {const: files.download}, arguments: {$ref: '#/components/schemas/FileDownloadRead'}}}
             - {required: [arguments], properties: {operation: {const: terminal.attach}, arguments: {$ref: '#/components/schemas/TerminalRead'}}}
-            - {required: [arguments], properties: {operation: {const: terminal.resize}, arguments: {$ref: '#/components/schemas/TerminalResize'}}}
-            - {required: [arguments], properties: {operation: {const: terminal.write}, arguments: {$ref: '#/components/schemas/TerminalWrite'}}}
-            - {required: [arguments], properties: {operation: {const: terminal.reconnect}, arguments: {$ref: '#/components/schemas/TerminalRead'}}}
-            - {required: [arguments], properties: {operation: {const: terminal.close}, arguments: {$ref: '#/components/schemas/TerminalId'}}}
-            - {required: [arguments], properties: {operation: {const: commands.run}, arguments: {$ref: '#/components/schemas/CommandProcess'}}}
             - {required: [arguments], properties: {operation: {const: commands.inspect}, arguments: {$ref: '#/components/schemas/CommandInspect'}}}
-            - {required: [arguments], properties: {operation: {const: commands.cancel}, arguments: {$ref: '#/components/schemas/CommandId'}}}
-            - {required: [arguments], properties: {operation: {const: display.open}, arguments: {$ref: '#/components/schemas/DisplayOpen'}}}
             - {required: [arguments], properties: {operation: {const: display.frames}, arguments: {$ref: '#/components/schemas/DisplayFrames'}}}
-            - {required: [arguments], properties: {operation: {const: display.close}, arguments: {$ref: '#/components/schemas/DisplayViewId'}}}
-            - {required: [arguments], properties: {operation: {const: input.pointer}, arguments: {$ref: '#/components/schemas/InputPointer'}}}
-            - {required: [arguments], properties: {operation: {const: input.keys}, arguments: {$ref: '#/components/schemas/InputKeys'}}}
-            - {required: [arguments], properties: {operation: {const: input.text}, arguments: {$ref: '#/components/schemas/InputText'}}}
-            - {required: [arguments], properties: {operation: {const: input.gestures}, arguments: {$ref: '#/components/schemas/InputGestures'}}}
             - {required: [arguments], properties: {operation: {const: accessibility.tree}, arguments: {$ref: '#/components/schemas/AccessibilityTree'}}}
             - {required: [arguments], properties: {operation: {const: accessibility.query}, arguments: {$ref: '#/components/schemas/AccessibilityQuery'}}}
-            - {required: [arguments], properties: {operation: {const: accessibility.act}, arguments: {$ref: '#/components/schemas/AccessibilityAct'}}}
-            - {required: [arguments], properties: {operation: {const: apps.install}, arguments: {$ref: '#/components/schemas/AppInstall'}}}
-            - {required: [arguments], properties: {operation: {const: apps.launch}, arguments: {$ref: '#/components/schemas/AppId'}}}
-            - {required: [arguments], properties: {operation: {const: apps.terminate}, arguments: {$ref: '#/components/schemas/AppId'}}}
             - {required: [arguments], properties: {operation: {const: apps.list}, arguments: {$ref: '#/components/schemas/AppList'}}}
             - {required: [arguments], properties: {operation: {const: network.tunnel}, arguments: {$ref: '#/components/schemas/NetworkTunnel'}}}
             - {required: [arguments], properties: {operation: {const: network.forward}, arguments: {$ref: '#/components/schemas/NetworkForward'}}}
@@ -5025,19 +5050,29 @@ components:
       minimum: 0
       maximum: 18446744073709551615
     CapabilityBytes:
-      description: Standard padded base64 of at most 32768 bytes.
+      description: Standard padded base64 of at most 32768 bytes. 43692 characters without padding would be 32769 bytes.
       type: string
       contentEncoding: base64
       maxLength: 43692
+      anyOf:
+        - {type: string, maxLength: 43688}
+        - {type: string, pattern: '=$'}
       pattern: '^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$'
     CapabilityPath:
       description: |
-        Relative path below the workspace root, at most 4096 UTF-8 bytes with segments of at most
-        255 bytes. Segments cannot be empty, . or .. or start with .canaveral-. Windows targets
-        also refuse backslashes and colons. The empty path names the root for files.list and a
-        working directory only.
+        Relative path below the workspace root. Segments cannot be empty, . or .. or start with
+        .canaveral-. The path is at most 4096 bytes and a segment at most 255 bytes of UTF-8,
+        so a path with other than ASCII characters can be refused below the character counts
+        here. A path that breaks these rules returns invalid_path. Windows targets also refuse
+        backslashes and colons.
       type: string
       maxLength: 4096
+      pattern: '^(?!\.\.?(?:/|$)|\.canaveral-)[^/\x00]{1,255}(?:/(?!\.\.?(?:/|$)|\.canaveral-)[^/\x00]{1,255})*$'
+    CapabilityDirectory:
+      description: A CapabilityPath, or the empty string for the workspace root.
+      type: string
+      maxLength: 4096
+      pattern: '^(?:(?!\.\.?(?:/|$)|\.canaveral-)[^/\x00]{1,255}(?:/(?!\.\.?(?:/|$)|\.canaveral-)[^/\x00]{1,255})*)?$'
     CapabilityPageCursor:
       description: Cursor of the previous page. Null or omitted for the first page.
       type: [string, "null"]
@@ -5104,7 +5139,7 @@ components:
       additionalProperties: false
       required: [path, limit]
       properties:
-        path: {$ref: '#/components/schemas/CapabilityPath'}
+        path: {$ref: '#/components/schemas/CapabilityDirectory'}
         cursor: {$ref: '#/components/schemas/CapabilityPageCursor'}
         limit: {$ref: '#/components/schemas/CapabilityPageLimit'}
     FileInfo:
@@ -5155,8 +5190,8 @@ components:
         mode: {$ref: '#/components/schemas/FileMode'}
     FileUpload:
       description: |
-        One step of a resumable upload. Begin, chunk, status and finish return TransferPosition.
-        Abort returns an empty object. Finish verifies the manifest and publishes the file.
+        One numbered step of a resumable upload. Finish verifies the manifest and publishes the
+        file. FileUploadStatus reads the confirmed offset.
       oneOf:
         - type: object
           additionalProperties: false
@@ -5179,13 +5214,19 @@ components:
           additionalProperties: false
           required: [step, transfer]
           properties:
-            step: {enum: [status, finish, abort]}
+            step: {enum: [finish, abort]}
             transfer: {$ref: '#/components/schemas/CapabilityHandle'}
+    FileUploadStatus:
+      type: object
+      additionalProperties: false
+      required: [step, transfer]
+      properties:
+        step: {const: status}
+        transfer: {$ref: '#/components/schemas/CapabilityHandle'}
     FileDownload:
       description: |
-        One step of a resumable download. Open returns TransferReady, read returns
-        CapabilityByteRange and close returns an empty object. Verify the complete content
-        against the manifest before using it.
+        One numbered step of a resumable download. Open pins the content and returns its
+        manifest. Read it with FileDownloadRead and verify it against the manifest before use.
       oneOf:
         - type: object
           additionalProperties: false
@@ -5195,18 +5236,19 @@ components:
             path: {$ref: '#/components/schemas/CapabilityPath'}
         - type: object
           additionalProperties: false
-          required: [step, transfer, offset, limit]
-          properties:
-            step: {const: read}
-            transfer: {$ref: '#/components/schemas/CapabilityHandle'}
-            offset: {$ref: '#/components/schemas/CapabilityOffset'}
-            limit: {type: integer, minimum: 1, maximum: 4294967295, description: 'Maximum bytes to return, up to the advertised chunk_bytes.'}
-        - type: object
-          additionalProperties: false
           required: [step, transfer]
           properties:
             step: {const: close}
             transfer: {$ref: '#/components/schemas/CapabilityHandle'}
+    FileDownloadRead:
+      type: object
+      additionalProperties: false
+      required: [step, transfer, offset, limit]
+      properties:
+        step: {const: read}
+        transfer: {$ref: '#/components/schemas/CapabilityHandle'}
+        offset: {$ref: '#/components/schemas/CapabilityOffset'}
+        limit: {type: integer, minimum: 1, maximum: 4294967295, description: 'Maximum bytes to return, up to the advertised chunk_bytes.'}
     CommandProcess:
       description: |
         Literal program start. No shell is added. Program and arguments together are at most
@@ -5219,7 +5261,7 @@ components:
         program: {type: string, description: Absolute path in the target.}
         args: {type: array, maxItems: 128, items: {type: string}}
         env: {type: object, additionalProperties: {type: string}}
-        cwd: {$ref: '#/components/schemas/CapabilityPath'}
+        cwd: {$ref: '#/components/schemas/CapabilityDirectory'}
         stdin: {$ref: '#/components/schemas/CapabilityBytes'}
         timeout_ms: {type: integer, minimum: 1, maximum: 4294967295}
     CommandId:
@@ -5300,7 +5342,7 @@ components:
           maximum: 18446744073709551615
         output: {$ref: '#/components/schemas/CapabilityByteRange'}
     DisplayOpen:
-      description: A display larger than the requested size returns limit_exceeded.
+      description: A display larger than the requested size returns limit_exceeded. The RFB adapter refuses a request above 1280 by 1024.
       type: object
       additionalProperties: false
       required: [max_width, max_height]
@@ -5341,16 +5383,18 @@ components:
             sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
     InputPointer:
       description: |
-        Position in display pixels. Button bits 0 to 2 hold left, middle and right. Bits 3 to 6
-        pulse scroll up, down, left and right. A position outside the display is refused.
+        Position in display pixels. A position outside the display is refused. Button bits 0 to 2
+        hold left, middle and right. Bits 3 to 6 pulse scroll up, down, left and right. No other
+        bit is defined.
       type: object
       additionalProperties: false
       required: [x, y, buttons]
       properties:
-        x: {type: integer, minimum: -2147483648, maximum: 2147483647}
-        y: {type: integer, minimum: -2147483648, maximum: 2147483647}
-        buttons: {type: integer, minimum: 0, maximum: 4294967295}
+        x: {type: integer, minimum: 0, maximum: 2147483647}
+        y: {type: integer, minimum: 0, maximum: 2147483647}
+        buttons: {type: integer, minimum: 0, maximum: 127}
     InputKeys:
+      description: Press or release keys. The adapter limits the number of codes and which it maps. The RFB adapter takes 32.
       type: object
       additionalProperties: false
       required: [codes, pressed]
@@ -5358,6 +5402,7 @@ components:
         codes: {type: array, items: {type: string}, description: 'DOM physical key codes, such as KeyA or Enter.'}
         pressed: {type: boolean}
     InputText:
+      description: Type text. The adapter limits its length and characters. The RFB adapter takes 64 printable ASCII characters.
       type: object
       additionalProperties: false
       required: [text]

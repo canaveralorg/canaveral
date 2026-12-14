@@ -1,9 +1,190 @@
 //! `api/openapi.yaml` defines the capability contract. These tests fail when
 //! the Rust wire types drift from it in either direction.
+//!
+//! Every boundary case starts from a Rust value and tries the same values in
+//! every field, whatever the schema says about that field. The schema and the
+//! Rust types must agree on each one, except where a [`Rule`] names the exact
+//! operation, field and bound that only the API states.
 
 use canaveral_capability::*;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A bound the API states and Rust does not check while decoding.
+#[derive(Clone, Copy, Debug)]
+enum Rule {
+    AtLeast(u64),
+    AtMost(u64),
+    MostItems(usize),
+    /// Other text decodes: as `Unknown` for an enum, unchanged for a string.
+    Known(&'static [&'static str]),
+    /// An absent nullable field decodes as `None`.
+    Present,
+}
+use Rule::*;
+
+impl Rule {
+    /// Whether this rule refuses the value. `None` is an absent field.
+    fn refuses(self, value: Option<&Value>) -> bool {
+        match (self, value) {
+            (AtLeast(least), Some(Value::Number(value))) => {
+                value.as_u64().map_or(value.is_i64(), |value| value < least)
+            }
+            (AtMost(most), Some(value)) => value.as_u64().is_some_and(|value| value > most),
+            (MostItems(most), Some(Value::Array(items))) => items.len() > most,
+            (Known(known), Some(Value::String(text))) => !known.contains(&text.as_str()),
+            (Present, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Values on both sides of the bound.
+    fn edges(self) -> Vec<Value> {
+        match self {
+            AtLeast(bound) | AtMost(bound) => (bound.saturating_sub(1)..=bound + 1)
+                .map(Value::from)
+                .collect(),
+            MostItems(most) => vec![json!(vec!["a"; most]), json!(vec!["a"; most + 1])],
+            Known(known) => known.iter().map(|text| json!(text)).collect(),
+            Present => Vec::new(),
+        }
+    }
+}
+
+type Rules = &'static [(&'static str, &'static [(&'static str, Rule)])];
+
+/// Argument bounds that adapters check after decoding, by operation and step.
+const ARGUMENT_RULES: Rules = &[
+    ("files.list", &[("limit", AtLeast(1))]),
+    ("files.read", &[("limit", AtLeast(1))]),
+    ("files.write", &[("mode", AtMost(0o777))]),
+    ("files.mkdir", &[("mode", AtMost(0o777))]),
+    ("files.upload begin", &[("mode", AtMost(0o777))]),
+    ("files.upload chunk", &[("transfer", AtLeast(1))]),
+    ("files.upload status", &[("transfer", AtLeast(1))]),
+    ("files.upload finish", &[("transfer", AtLeast(1))]),
+    ("files.upload abort", &[("transfer", AtLeast(1))]),
+    (
+        "files.download read",
+        &[("transfer", AtLeast(1)), ("limit", AtLeast(1))],
+    ),
+    ("files.download close", &[("transfer", AtLeast(1))]),
+    (
+        "terminal.open",
+        &[
+            ("rows", AtLeast(1)),
+            ("cols", AtLeast(1)),
+            ("process.args", MostItems(128)),
+            ("process.timeout_ms", AtLeast(1)),
+        ],
+    ),
+    ("terminal.attach", &[("session", AtLeast(1))]),
+    (
+        "terminal.resize",
+        &[
+            ("session", AtLeast(1)),
+            ("rows", AtLeast(1)),
+            ("cols", AtLeast(1)),
+        ],
+    ),
+    ("terminal.write", &[("session", AtLeast(1))]),
+    ("terminal.reconnect", &[("session", AtLeast(1))]),
+    ("terminal.close", &[("session", AtLeast(1))]),
+    (
+        "commands.run",
+        &[("args", MostItems(128)), ("timeout_ms", AtLeast(1))],
+    ),
+    ("commands.inspect", &[("command", AtLeast(1))]),
+    ("commands.cancel", &[("command", AtLeast(1))]),
+    (
+        "display.open",
+        &[("max_width", AtLeast(1)), ("max_height", AtLeast(1))],
+    ),
+    (
+        "display.frames",
+        &[("view", AtLeast(1)), ("control", AtLeast(1))],
+    ),
+    ("display.close", &[("view", AtLeast(1))]),
+    (
+        "input.pointer",
+        &[
+            ("x", AtLeast(0)),
+            ("y", AtLeast(0)),
+            ("buttons", AtMost(0x7f)),
+        ],
+    ),
+    ("accessibility.tree", &[("limit", AtLeast(1))]),
+    ("accessibility.query", &[("limit", AtLeast(1))]),
+    ("apps.list", &[("limit", AtLeast(1))]),
+    (
+        "network.tunnel",
+        &[("port", AtLeast(1)), ("stream", AtLeast(1))],
+    ),
+    (
+        "network.forward",
+        &[("port", AtLeast(1)), ("control", AtLeast(1))],
+    ),
+];
+
+/// Result bounds that only the API states, by Rust record.
+const RESULT_RULES: Rules = &[
+    ("FileInfo", &[("kind", Known(FILE_KINDS))]),
+    (
+        "FilePage",
+        &[("cursor", Present), ("entries.0.kind", Known(FILE_KINDS))],
+    ),
+    ("TransferPosition", &[("transfer", AtLeast(1))]),
+    ("DownloadReady", &[("transfer", AtLeast(1))]),
+    ("CommandId", &[("command", AtLeast(1))]),
+    (
+        "CommandStatus",
+        &[
+            ("state", Known(PROCESS_STATES)),
+            ("failure", Known(ERRORS)),
+            ("code", Present),
+            ("signal", Present),
+            ("failure", Present),
+        ],
+    ),
+    ("TerminalId", &[("session", AtLeast(1))]),
+    ("ViewId", &[("view", AtLeast(1))]),
+    (
+        "DisplayFrame",
+        &[
+            ("sequence", AtLeast(1)),
+            ("width", AtLeast(1)),
+            ("width", AtMost(1280)),
+            ("height", AtLeast(1)),
+            ("height", AtMost(1024)),
+            ("mime", Known(&["image/png"])),
+            ("manifest.bytes", AtLeast(1)),
+            ("manifest.bytes", AtMost(4 * 1024 * 1024)),
+        ],
+    ),
+    ("AccessibilityNode", &[("parent", Present)]),
+    (
+        "AccessibilityPage",
+        &[("cursor", Present), ("entries.0.parent", Present)],
+    ),
+    ("AppPage", &[("cursor", Present)]),
+];
+
+const FILE_KINDS: &[&str] = &["file", "directory", "other"];
+const PROCESS_STATES: &[&str] = &["running", "exited", "cancelled", "timed_out", "failed"];
+const ERRORS: &[&str] = &[
+    "capability_unsupported",
+    "invalid_request",
+    "invalid_path",
+    "not_found",
+    "permission_denied",
+    "conflict",
+    "limit_exceeded",
+    "integrity_mismatch",
+    "cursor_expired",
+    "cancelled",
+    "deadline_exceeded",
+    "io",
+];
 
 /// Rust result record and the schema that defines it.
 const RESULTS: &[(&str, &str)] = &[
@@ -26,58 +207,6 @@ const RESULTS: &[(&str, &str)] = &[
     ("AppId", "AppId"),
     ("AppPage", "AppPage"),
     ("SnapshotId", "LifecycleSnapshotId"),
-];
-
-/// Argument values the API refuses and the Rust types decode, because the
-/// adapter checks them after decoding. The test fails when this list misses
-/// a difference or names one that is gone.
-const STRICTER_ARGUMENTS: &[&str] = &[
-    "args: too many",
-    "cols: below minimum",
-    "command: below minimum",
-    "control: below minimum",
-    "cwd: too long",
-    "limit: below minimum",
-    "max_height: below minimum",
-    "max_width: below minimum",
-    "mode: above maximum",
-    "path: too long",
-    "port: below minimum",
-    "rows: below minimum",
-    "session: below minimum",
-    "sha256: wrong pattern",
-    "step: unrecognized",
-    "stream: below minimum",
-    "timeout_ms: below minimum",
-    "transfer: below minimum",
-    "view: below minimum",
-];
-
-/// Result values the API never returns and the Rust types decode. Unrecognized
-/// enum values become `Unknown` and an absent nullable field becomes `None`.
-/// The consumer checks handles, digests and the size of a display frame.
-const STRICTER_RESULTS: &[&str] = &[
-    "bytes: above maximum",
-    "bytes: below minimum",
-    "code: missing",
-    "command: below minimum",
-    "cursor: missing",
-    "failure: missing",
-    "failure: unrecognized",
-    "height: above maximum",
-    "height: below minimum",
-    "kind: unrecognized",
-    "mime: unrecognized",
-    "parent: missing",
-    "sequence: below minimum",
-    "session: below minimum",
-    "sha256: wrong pattern",
-    "signal: missing",
-    "state: unrecognized",
-    "transfer: below minimum",
-    "view: below minimum",
-    "width: above maximum",
-    "width: below minimum",
 ];
 
 struct Api(Value);
@@ -109,178 +238,367 @@ impl Api {
             .unwrap()
     }
 
-    /// Operation name and its argument schema.
-    fn arguments(&self) -> Vec<(&str, &Value)> {
-        self.named("CapabilityRequest")["allOf"][1]["oneOf"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|variant| {
-                let properties = &variant["properties"];
-                (
-                    properties["operation"]["const"].as_str().unwrap(),
-                    &properties["arguments"],
-                )
-            })
-            .collect()
+    /// The argument object of each operation, or of each transfer step.
+    fn arguments(&self) -> BTreeMap<String, &Value> {
+        let mut arguments = BTreeMap::new();
+        for envelope in ["CapabilityNumberedRequest", "CapabilityUnnumberedRequest"] {
+            for variant in self.named(envelope)["allOf"][1]["oneOf"]
+                .as_array()
+                .unwrap()
+            {
+                let operation = variant["properties"]["operation"]["const"]
+                    .as_str()
+                    .unwrap();
+                let schema = self.resolve(&variant["properties"]["arguments"]);
+                let options = match schema["oneOf"].as_array() {
+                    Some(options) => options.iter().collect(),
+                    None => vec![schema],
+                };
+                for option in options {
+                    let step = &option["properties"]["step"];
+                    let steps = match step["enum"].as_array() {
+                        Some(steps) => steps.iter().collect(),
+                        None => vec![&step["const"]],
+                    };
+                    for step in steps {
+                        let call = label(operation, step.as_str());
+                        assert!(
+                            arguments.insert(call.clone(), option).is_none(),
+                            "two schemas for {call}"
+                        );
+                    }
+                }
+            }
+        }
+        arguments
     }
 
-    fn invoke(&self) -> &Value {
-        self.0["paths"]
+    /// The result schema of each operation, or of each transfer step.
+    fn results(&self) -> BTreeMap<String, &Value> {
+        let invoke = self.0["paths"]
             .as_object()
             .unwrap()
             .values()
             .map(|path| &path["put"])
             .find(|operation| operation["operationId"] == "invokeCapability")
-            .unwrap()
-    }
-
-    /// A value with every property present.
-    fn sample(&self, schema: &Value) -> Value {
-        let schema = self.resolve(schema);
-        for key in ["oneOf", "anyOf"] {
-            if let Some(options) = schema[key].as_array() {
-                return self.sample(&options[0]);
-            }
-        }
-        if let Some(value) = schema.get("const") {
-            return value.clone();
-        }
-        if let Some(values) = schema["enum"].as_array() {
-            return values[0].clone();
-        }
-        match kind(schema) {
-            "object" => Value::Object(match schema["properties"].as_object() {
-                Some(properties) => properties
+            .unwrap();
+        let results = invoke["x-capability-results"].as_object().unwrap();
+        results
+            .iter()
+            .flat_map(|(operation, result)| match result["steps"].as_object() {
+                Some(steps) => steps
                     .iter()
-                    .map(|(name, property)| (name.clone(), self.sample(property)))
+                    .map(|(step, result)| (label(operation, Some(step)), result))
                     .collect(),
-                None if schema["additionalProperties"].is_object() => {
-                    Map::from_iter([("key".into(), self.sample(&schema["additionalProperties"]))])
-                }
-                None => Map::new(),
-            }),
-            "array" => json!([self.sample(&schema["items"])]),
-            "integer" => schema["minimum"].clone(),
-            "boolean" => json!(true),
-            "string" => {
-                let validator = self.validator(schema);
-                [json!("example"), json!("YQ=="), json!("a".repeat(64))]
-                    .into_iter()
-                    .find(|value| validator.is_valid(value))
-                    .expect("no sample matches the string schema")
-            }
-            other => panic!("no sample for schema type {other:?}"),
-        }
+                None => vec![(label(operation, None), result)],
+            })
+            .collect()
     }
 
-    /// Valid and invalid values around every rule of a schema, labelled with
-    /// the innermost property they change.
-    fn probes(&self, name: &str, schema: &Value) -> Vec<(String, Value)> {
+    /// The path of every field the schema declares.
+    fn fields(&self, schema: &Value, path: &str, found: &mut BTreeSet<String>) {
         let schema = self.resolve(schema);
-        let mut probes = Vec::new();
-        let mut add = |probe: &str, value: Value| probes.push((format!("{name}: {probe}"), value));
-        for key in ["oneOf", "anyOf"] {
-            if let Some(options) = schema[key].as_array() {
-                return options
-                    .iter()
-                    .flat_map(|option| self.probes(name, option))
-                    .collect();
-            }
+        for (name, field) in schema["properties"].as_object().into_iter().flatten() {
+            let path = join(path, name);
+            self.fields(field, &path, found);
+            found.insert(path);
         }
-        if schema.get("const").is_some() || schema.get("enum").is_some() {
-            for value in schema["enum"].as_array().into_iter().flatten() {
-                add("declared", value.clone());
-            }
-            add("declared", self.sample(schema));
-            add("unrecognized", json!("unrecognized"));
-            return probes;
+        if schema["items"].is_object() {
+            self.fields(&schema["items"], &join(path, "0"), found);
         }
-        if schema["type"].is_array() {
-            add("null", Value::Null);
-        }
-        match kind(schema) {
-            "object" => {
-                let sample = self.sample(schema);
-                add("complete", sample.clone());
-                let mut extended = sample.clone();
-                extended["unexpected"] = json!(1);
-                add("extended", extended);
-                add("wrong type", json!("text"));
-                let fields: Vec<(String, &Value)> = match schema["properties"].as_object() {
-                    Some(properties) => properties
-                        .iter()
-                        .map(|(field, property)| (field.clone(), property))
-                        .collect(),
-                    None => vec![("key".into(), &schema["additionalProperties"])],
-                };
-                for (field, property) in fields {
-                    if !property.is_object() {
-                        continue;
-                    }
-                    let mut without = sample.clone();
-                    without.as_object_mut().unwrap().remove(&field);
-                    probes.push((format!("{field}: missing"), without));
-                    for (label, value) in self.probes(&field, property) {
-                        let mut changed = sample.clone();
-                        changed[&field] = value;
-                        probes.push((label, changed));
-                    }
-                }
-            }
-            "array" => {
-                add("empty", json!([]));
-                add("wrong type", json!("text"));
-                if let Some(most) = schema["maxItems"].as_u64() {
-                    let item = self.sample(&schema["items"]);
-                    add("too many", json!(vec![item; most as usize + 1]));
-                }
-                for (label, value) in self.probes(name, &schema["items"]) {
-                    probes.push((label, json!([value])));
-                }
-            }
-            "integer" => {
-                let (least, most) = (&schema["minimum"], &schema["maximum"]);
-                add("minimum", least.clone());
-                add("maximum", most.clone());
-                add("below minimum", json!(least.as_i64().unwrap() - 1));
-                // The next integer after a 64-bit bound has no JSON number type.
-                if let Some(next) = most.as_u64().unwrap().checked_add(1) {
-                    add("above maximum", json!(next));
-                }
-                add("wrong type", json!("1"));
-            }
-            "boolean" => add("wrong type", json!("true")),
-            "null" => add("null", Value::Null),
-            "string" => {
-                add("complete", self.sample(schema));
-                add("wrong type", json!(1));
-                if schema.get("pattern").is_some() {
-                    add("wrong pattern", json!("%%%"));
-                }
-                if let Some(most) = schema["maxLength"].as_u64() {
-                    add("too long", json!("A".repeat(most as usize + 4)));
-                }
-            }
-            other => panic!("no probes for schema type {other:?}"),
-        }
-        probes
     }
 }
 
-fn kind(schema: &Value) -> &str {
-    schema["type"]
-        .as_str()
-        .or_else(|| schema["type"][0].as_str())
-        .unwrap_or_default()
+fn label(operation: &str, step: Option<&str>) -> String {
+    step.map_or(operation.into(), |step| format!("{operation} {step}"))
 }
 
-fn operation(name: &str) -> Operation {
-    serde_json::from_value(json!(name)).unwrap()
+fn join(path: &str, name: &str) -> String {
+    if path.is_empty() {
+        name.into()
+    } else {
+        format!("{path}.{name}")
+    }
 }
 
-fn request(operation: Operation, arguments: Value) -> Request {
-    Request::new(operation, None, arguments).unwrap()
+/// One valid call for each operation and transfer step that Rust declares,
+/// with every field present and the mutation number Rust requires.
+fn calls() -> Vec<(String, Request)> {
+    let fixtures: Vec<Request> =
+        serde_json::from_str(include_str!("../fixtures/requests-v1.json")).unwrap();
+    let transfers: Value =
+        serde_json::from_str(include_str!("../fixtures/transfers-v1.json")).unwrap();
+    let mut calls = Vec::new();
+    for (fixture, operation) in fixtures.into_iter().zip(Operation::ALL) {
+        assert_eq!(fixture.operation, *operation);
+        let name = operation.wire_name().unwrap();
+        let declared = match operation {
+            Operation::FilesUpload => Some(("upload", Upload::STEPS)),
+            Operation::FilesDownload => Some(("download", Download::STEPS)),
+            _ => None,
+        };
+        let arguments: Vec<Value> = match declared {
+            Some((key, steps)) => {
+                let samples = transfers[key].as_array().unwrap();
+                let found: Vec<_> = samples.iter().map(|sample| &sample["step"]).collect();
+                assert_eq!(found, steps.iter().collect::<Vec<_>>());
+                let known = samples.iter().filter(|sample| sample["step"] != "unknown");
+                known.cloned().collect()
+            }
+            None => vec![fixture.arguments],
+        };
+        for mut arguments in arguments {
+            for pointer in ["/env", "/process/env"] {
+                if let Some(env) = arguments.pointer_mut(pointer) {
+                    *env = json!({"LANG": "C"});
+                }
+            }
+            let name = label(name, arguments["step"].as_str());
+            let mut call = Request::new(*operation, None, arguments).unwrap();
+            call.mutation = call.requires_mutation().unwrap().then_some(1);
+            // The sample names every Rust field: encoding adds none.
+            assert_eq!(
+                call.roundtrip_arguments().as_ref(),
+                Some(&call.arguments),
+                "{name}"
+            );
+            calls.push((name, call));
+        }
+    }
+    calls
+}
+
+/// Values tried in every field.
+fn battery() -> Vec<Value> {
+    let mut values = vec![json!(null), json!(true), json!([]), json!({}), json!([1])];
+    for bound in [
+        0,
+        u64::from(u8::MAX),
+        u64::from(u16::MAX),
+        i32::MAX as u64,
+        u64::from(u32::MAX),
+        i64::MAX as u64,
+    ] {
+        values.extend([json!(bound), json!(bound + 1)]);
+    }
+    values.extend([
+        json!(u64::MAX),
+        json!(-1),
+        json!(i32::MIN),
+        json!(i64::from(i32::MIN) - 1),
+    ]);
+    // Sixteen segments, the last of the given length.
+    let segments = |last: usize| {
+        format!(
+            "{}{}/{}",
+            format!("{}/", "s".repeat(255)).repeat(15),
+            "s".repeat(127),
+            "s".repeat(last)
+        )
+    };
+    let hex = "0123456789abcdef".repeat(4);
+    let text = [
+        // Paths, with the longest path and segment and one byte more.
+        "",
+        ".",
+        "..",
+        "...",
+        "../x",
+        "x/..",
+        "x/../y",
+        "./x",
+        "x/./y",
+        "/x",
+        "x/",
+        "x//y",
+        "..x",
+        "x/y",
+        ".canaveral-x",
+        "x/.canaveral-x",
+        ".canaveral",
+        "x\0y",
+        "x\ny",
+        "x\n",
+        "C:\\x",
+        "naïve/é",
+        // Base64, including non-canonical and missing padding.
+        "YQ==",
+        "YWI=",
+        "YWJj",
+        "YQ",
+        "YR==",
+        "YWJ=",
+        "Y===",
+        "YQ==YQ==",
+        "%%%",
+        "YWJj\n",
+    ];
+    values.extend(text.map(Value::from));
+    values.extend([
+        json!("s".repeat(255)),
+        json!("s".repeat(256)),
+        json!(segments(128)),
+        json!(segments(129)),
+        json!(hex),
+        json!(hex[1..]),
+        json!(hex.to_uppercase()),
+        json!(format!("{hex}0")),
+    ]);
+    // The longest data and up to four bytes more, with each padding.
+    for bytes in CHUNK_BYTES - 2..=CHUNK_BYTES + 4 {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        values.push(json!(STANDARD.encode(vec![0; bytes])));
+    }
+    values
+}
+
+/// Every variant of `sample` with one field removed, added or replaced.
+/// Each carries the path of the field and its value, or `None` when removed.
+fn cases(sample: &Value, values: &[Value], rules: &[(&str, Rule)]) -> Vec<Case> {
+    fn walk(
+        node: &Value,
+        path: &str,
+        values: &[Value],
+        rules: &[(&str, Rule)],
+        rebuild: &dyn Fn(Value) -> Value,
+        found: &mut Vec<Case>,
+    ) {
+        let edges = rules.iter().filter(|(field, _)| *field == path);
+        for value in edges
+            .flat_map(|(_, rule)| rule.edges())
+            .chain(values.iter().cloned())
+            // Serde also decodes a record from a positional array. No client may.
+            .filter(|value| !(node.is_object() && value.is_array()))
+        {
+            found.push((path.into(), Some(value.clone()), rebuild(value)));
+        }
+        let children: Vec<(String, &Value)> = match node {
+            Value::Object(fields) => {
+                let mut extended = node.clone();
+                extended["unexpected"] = json!(1);
+                let name = join(path, "unexpected");
+                found.push((name, Some(json!(1)), rebuild(extended)));
+                for field in fields.keys() {
+                    let mut without = node.clone();
+                    without.as_object_mut().unwrap().remove(field);
+                    found.push((join(path, field), None, rebuild(without)));
+                }
+                fields
+                    .iter()
+                    .map(|(name, child)| (name.clone(), child))
+                    .collect()
+            }
+            Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .map(|(index, child)| (index.to_string(), child))
+                .collect(),
+            _ => return,
+        };
+        for (name, child) in children {
+            let replace = |value: Value| {
+                let mut changed = node.clone();
+                match &mut changed {
+                    Value::Object(fields) => fields[&name] = value,
+                    Value::Array(items) => items[name.parse::<usize>().unwrap()] = value,
+                    _ => unreachable!("only containers have children"),
+                }
+                rebuild(changed)
+            };
+            walk(child, &join(path, &name), values, rules, &replace, found);
+        }
+    }
+    let mut found = Vec::new();
+    walk(sample, "", values, rules, &|value| value, &mut found);
+    found
+}
+type Case = (String, Option<Value>, Value);
+
+fn rules_for(rules: Rules, context: &str) -> &'static [(&'static str, Rule)] {
+    let found = rules.iter().find(|(name, _)| *name == context);
+    found.map_or(&[], |(_, rules)| rules)
+}
+
+/// The schema and Rust agree on every case, apart from the listed rules, and
+/// every listed rule is one the schema really states.
+fn compare(
+    context: &str,
+    sample: &Value,
+    rules: &[(&str, Rule)],
+    schema: impl Fn(&Value) -> bool,
+    rust: impl Fn(&Value) -> bool,
+) {
+    assert!(schema(sample) && rust(sample), "{context} sample");
+    let mut used = BTreeSet::new();
+    for (field, value, changed) in cases(sample, &battery(), rules) {
+        let refusing = rules
+            .iter()
+            .position(|(name, rule)| *name == field && rule.refuses(value.as_ref()));
+        let decodes = rust(&changed);
+        if decodes {
+            used.extend(refusing);
+        }
+        let mut shown = value.map_or("absent".into(), |value| value.to_string());
+        shown.truncate(
+            shown
+                .char_indices()
+                .nth(60)
+                .map_or(shown.len(), |(end, _)| end),
+        );
+        assert_eq!(
+            schema(&changed),
+            decodes && refusing.is_none(),
+            "{context} {field:?} = {shown}: the API (left) and Rust with its listed rules (right) disagree"
+        );
+    }
+    assert_eq!(used.len(), rules.len(), "{context} lists an unused rule");
+}
+
+/// What Rust accepts without an adapter: decoding, the mutation number, path
+/// rules and manifest digests.
+fn accepts(value: &Value) -> bool {
+    fn shared(operation: Operation, value: &Value) -> bool {
+        value
+            .as_object()
+            .into_iter()
+            .flatten()
+            .all(|(name, field)| {
+                let root = name == "cwd" || operation == Operation::FilesList;
+                match name.as_str() {
+                    "path" | "cwd" => path_parts_for(field.as_str().unwrap(), root, false).is_ok(),
+                    "manifest" => digest(field),
+                    "process" => shared(operation, field),
+                    _ => true,
+                }
+            })
+    }
+    let Ok(request) = serde_json::from_value::<Request>(value.clone()) else {
+        return false;
+    };
+    request.validate_arguments().is_ok()
+        && request.requires_mutation() == Ok(request.mutation.is_some_and(|id| id > 0))
+        && request.mutation != Some(0)
+        && shared(request.operation, &request.arguments)
+}
+
+fn digest(manifest: &Value) -> bool {
+    serde_json::from_value::<Manifest>(manifest.clone())
+        .is_ok_and(|manifest| manifest.validate(u64::MAX).is_ok())
+}
+
+/// The path of every field in a value, apart from the names in `env`.
+fn fields(value: &Value, path: &str, found: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(members) if !path.ends_with("env") => {
+            for (name, member) in members {
+                let path = join(path, name);
+                fields(member, &path, found);
+                found.insert(path);
+            }
+        }
+        Value::Array(items) if !items.is_empty() => fields(&items[0], &join(path, "0"), found),
+        _ => {}
+    }
 }
 
 fn names(values: &Value) -> Vec<&str> {
@@ -288,86 +606,58 @@ fn names(values: &Value) -> Vec<&str> {
     values.map(|value| value.as_str().unwrap()).collect()
 }
 
-/// An absent nullable field and an explicit null mean the same.
-fn without_nulls(value: &Value) -> Value {
-    let mut value = value.clone();
-    if let Some(fields) = value.as_object_mut() {
-        fields.retain(|_, field| !field.is_null());
-    }
-    value
-}
-
-/// Compare one schema with its Rust type. Every value the API allows must
-/// decode and encode unchanged. Returns the labels only the API refuses.
-fn compare(
-    api: &Api,
-    context: &str,
-    schema: &Value,
-    roundtrip: impl Fn(&Value) -> Option<Value>,
-) -> BTreeSet<String> {
-    let validator = api.validator(schema);
-    let mut stricter = BTreeSet::new();
-    for (label, value) in api.probes("value", schema) {
-        let decoded = roundtrip(&value);
-        if validator.is_valid(&value) {
-            let decoded = decoded.unwrap_or_else(|| panic!("{context} refuses {label}"));
-            assert_eq!(
-                without_nulls(&decoded),
-                without_nulls(&value),
-                "{context} changes {label}"
-            );
-        } else if decoded.is_some() {
-            stricter.insert(label);
-        }
-    }
-    let sample = api.sample(schema);
-    assert_eq!(
-        roundtrip(&sample).as_ref(),
-        Some(&sample),
-        "{context} has other fields"
-    );
-    stricter
-}
-
 #[test]
 fn operations_match_the_api() {
     let api = Api::load();
-    let all: Vec<_> = Operation::ALL
+    let all = Operation::ALL
         .iter()
-        .map(|operation| operation.wire_name().unwrap())
-        .collect();
-    assert_eq!(names(&api.named("CapabilityOperation")["enum"]), all);
-    let bound: Vec<_> = api.arguments().into_iter().map(|(name, _)| name).collect();
-    assert_eq!(bound, all);
-    let results = api.invoke()["x-capability-results"].as_object().unwrap();
+        .map(|operation| operation.wire_name().unwrap());
     assert_eq!(
-        results.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-        all.iter().copied().collect()
+        names(&api.named("CapabilityOperation")["enum"]),
+        all.collect::<Vec<_>>()
     );
+    let calls = calls();
+    let declared: BTreeSet<_> = calls.iter().map(|(name, _)| name.clone()).collect();
+    let arguments = api.arguments();
+    assert_eq!(arguments.keys().cloned().collect::<BTreeSet<_>>(), declared);
+    assert_eq!(api.results().into_keys().collect::<BTreeSet<_>>(), declared);
 
-    let version = &api.named("CapabilityRequest")["allOf"][0]["properties"]["version"]["const"];
-    assert_eq!(version, VERSION);
     let schema = api.validator(api.named("CapabilityRequest"));
-    let accepts = |value: &Value| {
-        serde_json::from_value::<Request>(value.clone())
-            .is_ok_and(|request| request.validate_arguments().is_ok())
-    };
-    for (name, arguments) in api.arguments() {
-        let call = json!({"version": 1, "operation": name, "mutation": 1, "arguments": api.sample(arguments)});
-        assert!(schema.is_valid(&call) && accepts(&call), "{name}");
+    for (name, call) in calls {
+        let (mut left, mut right) = (BTreeSet::new(), BTreeSet::new());
+        api.fields(arguments[&name], "", &mut left);
+        fields(&call.arguments, "", &mut right);
+        assert_eq!(left, right, "{name} fields");
+
+        let valid = serde_json::to_value(&call).unwrap();
         for (field, value) in [
-            ("version", json!(2)),
+            ("version", json!(VERSION + 1)),
             ("operation", json!("files.rename")),
-            ("mutation", json!(-1)),
-            ("arguments", json!({"unexpected": true})),
             ("unexpected", json!(1)),
+            ("mutation", json!(0)),
+            ("mutation", json!(-1)),
         ] {
-            let mut changed = call.clone();
+            let mut changed = valid.clone();
             changed[field] = value;
             assert!(
                 !schema.is_valid(&changed) && !accepts(&changed),
                 "{name} {field}"
             );
+        }
+        // A mutation number is either required or refused, never optional.
+        for present in [false, true] {
+            let mut changed = valid.clone();
+            changed.as_object_mut().unwrap().remove("mutation");
+            if present {
+                changed["mutation"] = json!(u64::MAX);
+            }
+            let expected = call.requires_mutation() == Ok(present);
+            assert_eq!(
+                schema.is_valid(&changed),
+                expected,
+                "{name} mutation {present}"
+            );
+            assert_eq!(accepts(&changed), expected, "{name} mutation {present}");
         }
     }
 }
@@ -375,16 +665,48 @@ fn operations_match_the_api() {
 #[test]
 fn arguments_match_the_api() {
     let api = Api::load();
-    let mut stricter = BTreeSet::new();
-    for (name, schema) in api.arguments() {
-        stricter.extend(compare(&api, name, schema, |value| {
-            request(operation(name), value.clone()).roundtrip_arguments()
-        }));
+    let schema = api.validator(api.named("CapabilityRequest"));
+    let calls = calls();
+    for (name, _) in ARGUMENT_RULES {
+        assert!(calls.iter().any(|(call, _)| call == name), "{name}");
     }
-    assert_eq!(
-        stricter.iter().map(String::as_str).collect::<Vec<_>>(),
-        STRICTER_ARGUMENTS
-    );
+    for (name, call) in calls {
+        let request = |arguments: &Value| {
+            let mut request = call.clone();
+            request.arguments = arguments.clone();
+            serde_json::to_value(request).unwrap()
+        };
+        compare(
+            &name,
+            &call.arguments,
+            rules_for(ARGUMENT_RULES, &name),
+            |arguments| schema.is_valid(&request(arguments)),
+            |arguments| accepts(&request(arguments)),
+        );
+    }
+}
+
+/// JSON Schema counts characters. These paths are within the character
+/// bounds, and only Rust can refuse them.
+#[test]
+fn path_byte_limits_stay_with_the_adapter() {
+    let api = Api::load();
+    for (schema, root) in [("CapabilityPath", false), ("CapabilityDirectory", true)] {
+        let schema = api.validator(api.named(schema));
+        let longest = format!("{}/", "é".repeat(127)).repeat(16);
+        let longest = &longest[..longest.len() - 1];
+        assert!(longest.len() <= MAX_PATH_BYTES);
+        for (path, fits) in [
+            ("é".repeat(127), true),
+            ("é".repeat(128), false),
+            (format!("{}/é", "é".repeat(127)), true),
+            (longest.to_owned(), true),
+            (format!("{longest}/{}", "é".repeat(9)), false),
+        ] {
+            assert!(schema.is_valid(&json!(path)), "{} bytes", path.len());
+            assert_eq!(path_parts_for(&path, root, false).is_ok(), fits);
+        }
+    }
 }
 
 #[test]
@@ -395,35 +717,49 @@ fn results_match_the_api() {
         RESULTS.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
         records
     );
-    let mut stricter = BTreeSet::new();
-    for (record, schema) in RESULTS {
-        stricter.extend(compare(&api, record, api.named(schema), |value| {
-            roundtrip_result_record(record, value)
-        }));
+    for (name, _) in RESULT_RULES {
+        assert!(records.contains(name), "{name}");
     }
-    assert_eq!(
-        stricter.iter().map(String::as_str).collect::<Vec<_>>(),
-        STRICTER_RESULTS
-    );
+    let samples: Map<String, Value> =
+        serde_json::from_str(include_str!("../fixtures/results-v1.json")).unwrap();
+    for (record, schema) in RESULTS {
+        let (sample, schema) = (&samples[*record], api.named(schema));
+        // The sample names every Rust field: encoding adds none.
+        assert_eq!(
+            roundtrip_result_record(record, sample).as_ref(),
+            Some(sample)
+        );
+        let (mut left, mut right) = (BTreeSet::new(), BTreeSet::new());
+        api.fields(schema, "", &mut left);
+        fields(sample, "", &mut right);
+        assert_eq!(left, right, "{record} fields");
 
-    // Each operation returns exactly the records the API binds to it. A
-    // transfer operation returns the union over its steps.
-    for (name, arguments) in api.arguments() {
-        let schema = api.validator(&api.invoke()["x-capability-results"][name]);
-        let valid = api.validator(arguments);
-        let validators: Vec<_> = api
-            .probes("value", arguments)
-            .into_iter()
-            .filter(|(_, value)| valid.is_valid(value))
-            .map(|(_, value)| {
-                request(operation(name), value).success_validator(ContractVersion::V1)
-            })
-            .collect();
-        for (record, result) in RESULTS {
-            let value = api.sample(api.named(result));
+        let validator = api.validator(schema);
+        compare(
+            record,
+            sample,
+            rules_for(RESULT_RULES, record),
+            |value| validator.is_valid(value),
+            |value| {
+                let manifest = if *record == "Manifest" {
+                    Some(value)
+                } else {
+                    value.get("manifest")
+                };
+                roundtrip_result_record(record, value).is_some() && manifest.is_none_or(digest)
+            },
+        );
+    }
+
+    // Each operation and transfer step returns the record the API names.
+    let results = api.results();
+    for (name, call) in calls() {
+        let schema = api.validator(results[&name]);
+        let validate = call.success_validator(ContractVersion::V1);
+        for (record, sample) in &samples {
             assert_eq!(
-                validators.iter().any(|accepts| accepts(&value)),
-                schema.is_valid(&value),
+                schema.is_valid(sample),
+                validate(sample),
                 "{name} returning {record}"
             );
         }
@@ -446,33 +782,25 @@ fn enums_and_bounds_match_the_api() {
     let errors = known!(Error: CapabilityUnsupported, InvalidRequest, InvalidPath, NotFound,
         PermissionDenied, Conflict, LimitExceeded, IntegrityMismatch, CursorExpired, Cancelled,
         DeadlineExceeded, Io);
+    let kinds = known!(FileKind: File, Directory, Other);
+    let states = known!(ProcessState: Running, Exited, Cancelled, TimedOut, Failed);
+    assert_eq!(names(&errors), ERRORS);
+    assert_eq!(names(&kinds), FILE_KINDS);
+    assert_eq!(names(&states), PROCESS_STATES);
     assert_eq!(api.named("CapabilityError")["enum"], errors);
+    assert_eq!(api.named("FileInfo")["properties"]["kind"]["enum"], kinds);
+    assert_eq!(
+        api.named("CommandStatus")["properties"]["state"]["enum"],
+        states
+    );
     let problems = names(&api.named("ErrorCode")["enum"]);
-    for error in names(&errors) {
-        let problem = match error {
+    for error in ERRORS {
+        let problem = match *error {
             "not_found" => "capability_not_found",
             other => other,
         };
         assert!(problems.contains(&problem), "{problem}");
     }
-    assert_eq!(
-        api.named("FileInfo")["properties"]["kind"]["enum"],
-        known!(FileKind: File, Directory, Other)
-    );
-    assert_eq!(
-        api.named("CommandStatus")["properties"]["state"]["enum"],
-        known!(ProcessState: Running, Exited, Cancelled, TimedOut, Failed)
-    );
-
-    assert_eq!(api.named("CapabilityPath")["maxLength"], MAX_PATH_BYTES);
-    assert_eq!(
-        api.named("CapabilityBytes")["maxLength"],
-        CHUNK_BYTES.div_ceil(3) * 4
-    );
-    let largest = serde_json::to_value(Bytes::new(vec![0; CHUNK_BYTES]).unwrap()).unwrap();
-    assert!(api
-        .validator(api.named("CapabilityBytes"))
-        .is_valid(&largest));
 
     let limits = Limits {
         network: Some(NetworkLimits::default()),
@@ -481,13 +809,12 @@ fn enums_and_bounds_match_the_api() {
     let limits = serde_json::to_value(limits).unwrap();
     let schema =
         &api.named("TargetCapabilities")["properties"]["advertisement"]["properties"]["limits"];
-    let fields = |value: &Value| -> BTreeSet<String> {
-        value.as_object().unwrap().keys().cloned().collect()
-    };
-    assert_eq!(fields(&schema["properties"]), fields(&limits));
+    let (mut left, mut right) = (BTreeSet::new(), BTreeSet::new());
+    api.fields(schema, "", &mut left);
+    fields(&limits, "", &mut right);
+    assert_eq!(left, right);
     assert!(api.validator(schema).is_valid(&limits));
     let network = &api.named("NetworkLimits")["properties"];
-    assert_eq!(fields(network), fields(&limits["network"]));
     for (name, value) in limits["network"].as_object().unwrap() {
         let bound = network[name]
             .get("maximum")
