@@ -996,9 +996,8 @@ cnv node update "$NODE2" --version "$version" --roles-file roles.json \
 On node 2, start a private containerd instance as root with the approved
 containerd and runc binaries. Install `ip`, `nsenter`, `nft` and `conntrack`.
 Use verified root-owned binaries from the
-[installer pins](../../crates/host-installer/src/pins.json). The standalone
-installer's generated unit uses umask 0077. The executor currently needs an
-engine that creates traversable snapshot directories, so use the private
+[runtime pins](../../crates/canaveral-container/runtime-pins.json). The
+executor currently needs an engine that creates traversable snapshot directories, so use the private
 unit below with umask 0022 and enclosing directories of mode 0700. Prepare a
 dedicated cgroup v2 subtree with CPU, memory and PID controllers, and mount
 a separate bounded filesystem for the image root. Choose an RFC1918 range that the node

@@ -18,8 +18,8 @@ no host sudo, security changes, services or signing identities are needed.
 
 Before downloading anything large, inspect every component of the build and
 installation paths with `stat`/`lstat`. Reject symlinks, foreign ownership, and
-writable ancestors unless root-owned and sticky. Both Rust `private::walk` and
-Swift `PinnedBootFile.verify` accept root/current-uid directories without group
+writable ancestors unless root-owned and sticky. The Swift
+`PinnedBootFile.verify` accepts root/current-uid directories without group
 or other write bits. A root-owned `/Users` at 0755 is accepted without sticky.
 The final directory should be current-uid 0700. `/tmp` is a symlink on macOS;
 use `/private/tmp` explicitly if choosing that location. `install.mjs` repeats
@@ -27,7 +27,7 @@ ancestry checks but assumes a trusted operator keeps entries stable throughout.
 
 Use a canonical path without spaces, outside the checkout. Examples below use
 `$HOME/.canaveral-native`; every build/output directory must be new. Do not reuse
-satellite runtime state or an existing VM. Limit concurrent work to this VM's
+an existing VM. Limit concurrent work to this VM's
 4 CPUs / 8 GiB / 40 GiB. Check free RAM and disk first.
 
 ## Build
@@ -136,9 +136,9 @@ satellite runtime state or an existing VM. Limit concurrent work to this VM's
    The initial host build linked only `libSystem`; no Homebrew runtime library is
    needed. Copy `mkfs/mkfs.erofs` into a private `bin` directory with exclusive
    creation, set mode **0500**, flush, `chflags uchg`, and pin its actual hash.
-   Boot data is 0400; the builder requires owner execute, so 0400 fails satellite
-   admission. Do not weaken that check. Test the exact satellite invocation with
-   an empty environment, a 0700 source directory and a 0400 `launch.json`:
+   Boot data is 0400; `mkfs.erofs` requires owner execute. It builds the
+   launch medium for each boot. Test that invocation with an empty environment, a
+   0700 source directory and a 0400 `launch.json`:
    `--quiet --all-root -b4096 -T 0 -U BOOT_ATTEMPT DESTINATION SOURCE`.
 8. Install with `node tools/linux-guest-builder/install.mjs "$WORK/bundle" "$DEST"`.
    Capture stdout to an external report. It exclusively creates private files,

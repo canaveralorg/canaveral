@@ -251,25 +251,3 @@ test('a missing formatter blocks local commits and CI for applicable paths', t =
   assert.equal(ci.status, 1);
   assert.match(ci.stderr, /Prettier is required/);
 });
-
-test('component lint follows the checked snapshot instead of unstaged imports', t => {
-  const { dir, git, cleanup } = repository();
-  t.after(cleanup);
-  copyFileSync(join(ROOT, 'script/check_boundaries.mjs'), join(dir, 'script/check_boundaries.mjs'));
-  writeFileSync(join(dir, 'script/boundary-allowlist.json'), '[]\n');
-  mkdirSync(join(dir, 'coordination/src/host'), { recursive: true });
-  mkdirSync(join(dir, 'coordination/src/control'), { recursive: true });
-  writeFileSync(join(dir, 'coordination/src/control/service.ts'), 'export const value = 42;\n');
-  const path = join(dir, 'coordination/src/host/service.ts');
-  writeFileSync(path, 'export const value = 0;\n');
-  git('add', 'coordination', 'script');
-  writeFileSync(path, 'import { value } from "../control/service.js";\n');
-  const good = git('commit', '-q', '-m', 'feat: add component services');
-  assert.equal(good.status, 0, good.stderr);
-  assert.equal(checkDiff(dir, 'HEAD^', 'HEAD').status, 0);
-  git('add', 'coordination');
-  assert.match(git('commit', '-q', '-m', 'feat: cross a component boundary').stderr, /New boundary crossing/);
-  assert.equal(git('commit', '-q', '--no-verify', '-m', 'feat: cross a component boundary').status, 0);
-  writeFileSync(path, 'export const value = 0;\n');
-  assert.match(checkDiff(dir, 'HEAD^', 'HEAD').stderr, /New boundary crossing/);
-});

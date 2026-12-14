@@ -1,8 +1,8 @@
 # Canaveral OS
 
-Prototype. Canaveral OS is the dedicated-node installation path from
-[host installation paths](host-installation-paths.md): an image-based Linux
-appliance whose OS, bundled runtime and updates Canaveral owns. canaverald
+Prototype. Canaveral OS is the dedicated-node route of
+[installation and updates](architecture.md#installation-and-updates): an
+image-based Linux appliance whose OS, bundled runtime and updates Canaveral owns. canaverald
 itself stays portable to any supported host; the OS only adds a guaranteed
 platform and control over boot, updates and configuration.
 
@@ -77,8 +77,8 @@ with a `SHA256SUMS` index:
    from userspace.
 
 The sysupdate timers Debian enables are disabled in the image: the controller
-decides when a node updates and reboots, after a drain, following the
-[rollout proposal](host-installation-paths.md#automatic-os-rollout-proposal).
+decides when a node updates and reboots, after a drain, as
+[the architecture](architecture.md#installation-and-updates) describes.
 
 ## Lab
 

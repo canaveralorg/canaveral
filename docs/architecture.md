@@ -3,8 +3,7 @@
 Status: accepted direction, 5 December 2026. This document defines what
 Canaveral is and how it should work. It is the target design, not a description
 of release 0.9. For the design of new work it wins over every other document
-in this repository. The existing contract documents remain the authority on
-how the 0.9 code behaves and on how to maintain it.
+in this repository. Release 0.9 and its contract documents are at tag `v0.9.0`.
 
 It was written from an interview with the project owner after a survey of the
 repository. Four kinds of statement appear and are kept apart:
@@ -989,25 +988,31 @@ separately from the daemon.
 ## Existing code
 
 The owner decided to start the core fresh in this repository and port what has
-proved itself, with no compatibility promise for 0.x (D19). Release 0.9 stays
-as it is until its replacement exists. This document removes nothing by
-itself.
+proved itself, with no compatibility promise for 0.x (D19). On 14 December
+2026 the owner decided that release 0.9 leaves `main` now instead of staying
+until its replacement exists. The kept parts are ported and the rest is
+deleted. The reference copy is tag `v0.9.0`, and logic still to be ported is
+read from there. Later fixes to the deleted code are in the history of `main`
+up to commit `740d1e6d`.
 
 | Disposition | What | Why |
 | --- | --- | --- |
 | **Port** | Swift virtualisation package (`VirtualMachines/`) | Booted Linux guests on real hardware; becomes the Apple VM driver's helper |
-| **Port** | Apple ownership helper (`crates/apple-native`, source in `coordination/src/providers/apple-native.rs`) | Used in the real-hardware Apple trials; becomes part of the Apple VM driver |
-| **Port** | Mobile lease supervisor (`crates/mobile-native`) and the Android and iOS logic in `coordination/src/providers/` | Leased real emulators and simulators; becomes the mobile drivers |
+| **Port** | Apple ownership helper (`crates/apple-native`) | Used in the real-hardware Apple trials; becomes part of the Apple VM driver |
+| **Port** | Mobile lease supervisor (`crates/mobile-native`) and, from the reference copy, the Android and iOS logic in `coordination/src/providers/` | Leased real emulators and simulators; becomes the mobile drivers |
 | **Port** | Rust guest agent and wire protocol (`crates/guest-agent`, `crates/guest-protocol`) | Ran in real Linux guests; becomes the base of the single agent |
 | **Port** | Image builders (`tools/`, `crates/boot-bundle`) and Canaveral OS (`tools/canaveral-os`) | Still needed; Canaveral OS becomes first-class |
-| **Port** | Capability contracts (`coordination/src/protocol/capabilities`) | The same idea, restated as part of the API |
-| **Port** | Dashboard (`dashboard/`) | Kept as the TypeScript client, reworked onto the new API. Its Node gateway (`coordination/src/dashboard.ts`) is retired. |
-| **Reference, then delete** | TypeScript controller, host, CLI and tests (`coordination/`) | Replaced by the Rust core; read for behaviour and edge cases |
-| **Reference, then delete** | Rust runner path (`crates/apple-satellite`, `runner-client`, `execution-core`) | Its job merges into the host role |
-| **Reference, then delete** | Model executor (`crates/model-execution`), host installer (`crates/host-installer`), libvirt guardian (`crates/libvirt-native`), signed update code | Useful logic for engine supervision, install, the KVM driver and updates |
-| **Reference, then delete** | Windows guest worker (`coordination/src/guest/windows`) | No recorded run on real hardware; informs the agent's Windows build |
-| **Remove** | Node guest worker and `seven-agent` service; both model job APIs (`/v1/jobs` and `/v1/model-jobs`); Hyper-V provider; Kubernetes node deployment; runner enrollment; the two-ledger mapping; legacy migration fixtures; the built dashboard copy in `canaveral/web` | Duplicates, leftovers or out of scope |
-| **Reference, not ported now** | Qualification records and tooling (`qualification/`, `script/qualification.mjs`); warm pools; recording, live view and tunnels; events, usage and alerts | Set aside by the owner in favour of working VMs, containers, simulators and browsers (D33). See the note below the table. |
+| **Port** | Capability contracts (`coordination/src/protocol/capabilities` in the reference copy) | The same idea, restated as part of the API |
+| **Port** | Dashboard (`dashboard/`) | Kept as the TypeScript client, reworked onto the new API. Its Node gateway (`coordination/src/dashboard.ts`) was deleted on 2026-12-14. |
+| **Deleted 2026-12-14** | TypeScript controller, host, CLI and tests (`coordination/`), with its `Dockerfile`, `compose.yaml` and scripts | Replaced by the Rust core; read for behaviour and edge cases |
+| **Deleted 2026-12-14** | Rust runner path (`crates/apple-satellite`, `runner-client`, `execution-core`) | Its job merges into the host role |
+| **Deleted 2026-12-14** | Model executor (`crates/model-execution`, except the `socket_owner` sources that `crates/mobile-native` compiles), libvirt guardian (`crates/libvirt-native`) | Useful logic for engine supervision and the KVM driver |
+| **Deleted 2026-12-14** | Host installer (`crates/host-installer`), signed update code | Useful logic for install and updates |
+| **Deleted 2026-12-14** | Windows guest worker (`coordination/src/guest/windows`) | No recorded run on real hardware; informs the agent's Windows build |
+| **Remove** | Node guest worker (`crates/guest-agent/worker.ts`) and `seven-agent` service (`VirtualMachines/LinuxAgent`) | Duplicates, leftovers or out of scope |
+| **Deleted 2026-12-14** | Both model job APIs (`/v1/jobs` and `/v1/model-jobs`); Hyper-V provider; runner enrollment; the two-ledger mapping; legacy migration fixtures (`fixtures/`) | Duplicates, leftovers or out of scope |
+| **Deleted 2026-12-14** | Kubernetes node deployment and the other manifests in `deploy/`; the built dashboard copy in `canaveral/web`, with the 0.9 schemas and Android transfer helper beside it; `examples/` | Duplicates, leftovers or out of scope |
+| **Deleted 2026-12-14, not ported now** | Qualification records and tooling (`qualification/`, `script/qualification.mjs`); warm pools; recording, live view and tunnels; events, usage and alerts | Set aside by the owner in favour of working VMs, containers, simulators and browsers (D33). See the note below the table. |
 | **Subsumed** | Cold storage, device baselines, private previews, dashboard builds | Become volume moves and backups, snapshots, routes and pipelines |
 
 D33 sets aside the four 0.9 features as built. It does not remove what the
@@ -1017,9 +1022,10 @@ snapshots as a storage operation, and real-hardware trials as the bar for
 "supported" all stand. Whether warm pools, recordings, usage figures and
 alerts return is asked again once every workload kind runs on real hardware.
 
-The roughly 80 contract documents under `docs/` describe 0.9. They stay as
-reference for the code they describe and are replaced area by area as the new
-core lands. They do not constrain the new design.
+The 0.9 contract documents directly under `docs/` were deleted on 2026-12-14
+and are in the reference copy. What they said about the kept macOS guest helpers
+moved to `VirtualMachines/Documentation/`. The documents for the kept boot bundle,
+guest wire protocol and Canaveral OS stay. None of them constrains the new design.
 
 ## Build order
 
@@ -1170,6 +1176,11 @@ it differed from the offered options.
 | D64 | HTTP-01 ingress acknowledgements | Version 2 of the ingress projection carries short-lived HTTP-01 grants for exact claim generations and order attempts. Acknowledge the installed projection revision on the authenticated refresh. The local control leader commits the all-node acknowledgement check before asking the authority to validate. Store the order and acknowledgement records in the unreleased 34/31 format step. |
 | D65 | Managed certificate wrapping key | The operator provisions one 32-byte random wrapping key outside the store and supplies it to each control node before promotion. Commit a write-once HMAC check tag and require the local key to match for account and leaf custody. Seal account and leaf keys with authenticated record identity. Deliver the leaf key to an advertised, unfenced ingress incarnation through the mutually authenticated ingress channel within its serving grant. Generate a new leaf key on renewal. Keep the wrapping key in a separate backup for control recovery. |
 | D66 | Managed certificate worker | Enable ordering through explicit acceptance of the selected ACME directory terms. Only the leader with the existing committed ingress clock dispatches authority requests. Use the certificate lifetime and retry bounds from D62. Expose certificate state, expiry, last attempt and named failure through hostname status. |
+| D67 | Release 0.9 leaves `main` (14 December 2026) | "We should have switched over fully." Release 0.9 is removed from `main` now instead of staying until its replacement exists. The kept parts are ported into the new core and the rest is deleted. The reference copy is tag `v0.9.0`; later fixes are in the history of `main` up to commit `740d1e6d`. See [existing code](#existing-code). |
+| D68 | Validation during the port (14 December 2026) | "Remove the CI if you need to get it done quickly and fix failing tests after." CI validation is suspended while 0.9 is removed and ported, then rebuilt for the new core only. Nothing runs on a schedule: "get the nightlies out, those are useless at our speed." Pull requests of this work merge when their local checks pass, and each names the tests it leaves failing. |
+| D69 | First release of the new core (14 December 2026) | Version `0.10.0`, with `0.10.0-rc.1` first. It ships `canaverald` and the CLI as archives for Linux x86-64, Linux arm64 and macOS on Apple silicon, with an install script, checksums, an SBOM and build provenance. Canaveral OS images and node self-update follow in a later release; D22 stands. Releases are signed keyless with Sigstore under the identity of the release workflow at the release tag. macOS binaries are signed with a Developer ID and notarised once the owner has added the credentials. Published releases are immutable. |
+| D70 | Mobile capability operations (14 December 2026) | The operations release 0.9 offered on leased emulators and simulators and D15's contract lacks (app uninstall, open-url, permission, logs and inspect-install; rotate and location; the raw view hierarchy) return as contract operations when the mobile drivers are bound to the core. See [capability contracts](core/capability-contracts.md#decided-for-later-changes). |
+| D71 | Accessibility contract version 2 (14 December 2026) | Accessibility nodes gain bounds, states and actions, and an action is checked against the snapshot it was read from, in a version 2 of the contract that lands before the first accessibility adapter. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
 | D50 | Client deployment boundary (9 December 2026) | "Things like the CLI, MCP or a dashboard app all use the same API, and there is a strict boundary where no CLI, MCP or dashboard code is attached to the Canaveral you deploy." See the [HTTPS dashboard deployment consequence](#implementation) and [open deployment choice](#open-decisions). |

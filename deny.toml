@@ -1,17 +1,11 @@
 [graph]
-# Audit the new core. The 0.9 roots retain their existing checks.
+# Audit the new core. The kept 0.9 crates are not audited yet.
 exclude = [
     "canaveral-apple-native",
-    "canaveral-apple-satellite",
     "canaveral-boot-bundle",
-    "canaveral-execution-core",
     "canaveral-guest-agent",
     "canaveral-guest-protocol",
-    "canaveral-host-installer",
-    "canaveral-libvirt-native",
     "canaveral-mobile-native",
-    "canaveral-model-execution",
-    "canaveral-runner-client",
 ]
 
 [advisories]

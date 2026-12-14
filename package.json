@@ -1,137 +1,17 @@
 {
   "name": "canaveral-machines",
   "version": "0.9.0",
-  "description": "Canaveral TypeScript controller, SDKs and native Rust execution tools",
+  "private": true,
+  "description": "Repository tooling for Canaveral; not published",
   "type": "module",
   "engines": {
     "node": ">=24.11.0"
   },
-  "bin": {
-    "canaveral": "coordination/dist/src/cli.js",
-    "canaverald": "coordination/dist/src/canaverald.js"
-  },
-  "exports": {
-    ".": {
-      "types": "./coordination/dist/src/sdk/consumer-client.d.ts",
-      "default": "./coordination/dist/src/sdk/consumer-client.js"
-    },
-    "./consumer-client": {
-      "types": "./coordination/dist/src/sdk/consumer-client.d.ts",
-      "default": "./coordination/dist/src/sdk/consumer-client.js"
-    },
-    "./contracts": {
-      "types": "./coordination/dist/src/contracts.d.ts",
-      "default": "./coordination/dist/src/contracts.js"
-    },
-    "./sdk": {
-      "types": "./coordination/dist/src/sdk/index.d.ts",
-      "default": "./coordination/dist/src/sdk/index.js"
-    },
-    "./terminal-sdk": {
-      "types": "./coordination/dist/src/sdk/terminal.d.ts",
-      "default": "./coordination/dist/src/sdk/terminal.js"
-    },
-    "./visual-sdk": {
-      "types": "./coordination/dist/src/sdk/visual.d.ts",
-      "default": "./coordination/dist/src/sdk/visual.js"
-    },
-    "./accessibility-sdk": {
-      "types": "./coordination/dist/src/sdk/accessibility.d.ts",
-      "default": "./coordination/dist/src/sdk/accessibility.js"
-    },
-    "./app-artifacts": {
-      "types": "./coordination/dist/src/sdk/app-artifacts.d.ts",
-      "default": "./coordination/dist/src/sdk/app-artifacts.js"
-    },
-    "./video-sdk": {
-      "types": "./coordination/dist/src/sdk/video.d.ts",
-      "default": "./coordination/dist/src/sdk/video.js"
-    },
-    "./tunnel-sdk": {
-      "types": "./coordination/dist/src/sdk/tunnel.d.ts",
-      "default": "./coordination/dist/src/sdk/tunnel.js"
-    },
-    "./browser-sdk": {
-      "types": "./coordination/dist/src/sdk/browser.d.ts",
-      "default": "./coordination/dist/src/sdk/browser.js"
-    },
-    "./browser-runtime": {
-      "types": "./coordination/dist/src/browser-runtime.d.ts",
-      "default": "./coordination/dist/src/browser-runtime.js"
-    },
-    "./sdk/capabilities": {
-      "types": "./coordination/dist/src/sdk/capabilities/index.d.ts",
-      "default": "./coordination/dist/src/sdk/capabilities/index.js"
-    },
-    "./sdk/capabilities/accessibility": {
-      "types": "./coordination/dist/src/sdk/capabilities/accessibility.d.ts",
-      "default": "./coordination/dist/src/sdk/capabilities/accessibility.js"
-    },
-    "./sdk/capabilities/apps": {
-      "types": "./coordination/dist/src/sdk/capabilities/apps.d.ts",
-      "default": "./coordination/dist/src/sdk/capabilities/apps.js"
-    },
-    "./sdk/capabilities/commands": {
-      "types": "./coordination/dist/src/sdk/capabilities/commands.d.ts",
-      "default": "./coordination/dist/src/sdk/capabilities/commands.js"
-    },
-    "./sdk/capabilities/display": {
-      "types": "./coordination/dist/src/sdk/capabilities/display.d.ts",
-      "default": "./coordination/dist/src/sdk/capabilities/display.js"
-    },
-    "./sdk/capabilities/files": {
-      "types": "./coordination/dist/src/sdk/capabilities/files.d.ts",
-      "default": "./coordination/dist/src/sdk/capabilities/files.js"
-    },
-    "./sdk/capabilities/input": {
-      "types": "./coordination/dist/src/sdk/capabilities/input.d.ts",
-      "default": "./coordination/dist/src/sdk/capabilities/input.js"
-    },
-    "./sdk/capabilities/lifecycle": {
-      "types": "./coordination/dist/src/sdk/capabilities/lifecycle.d.ts",
-      "default": "./coordination/dist/src/sdk/capabilities/lifecycle.js"
-    },
-    "./sdk/capabilities/network": {
-      "types": "./coordination/dist/src/sdk/capabilities/network.d.ts",
-      "default": "./coordination/dist/src/sdk/capabilities/network.js"
-    },
-    "./sdk/capabilities/terminal": {
-      "types": "./coordination/dist/src/sdk/capabilities/terminal.d.ts",
-      "default": "./coordination/dist/src/sdk/capabilities/terminal.js"
-    },
-    "./sdk/browser-core": {
-      "types": "./coordination/dist/src/sdk/browser-core.d.ts",
-      "default": "./coordination/dist/src/sdk/browser-core.js"
-    }
-  },
-  "files": [
-    "coordination/dist/src",
-    "canaveral/web",
-    "script/tasks.mjs",
-    "coordination/package.json",
-    "coordination/package-lock.json",
-    "dashboard/package.json",
-    "dashboard/package-lock.json",
-    "canaveral/schemas",
-    "native"
-  ],
   "scripts": {
-    "setup": "node script/tasks.mjs install",
     "hooks": "git config core.hooksPath .githooks",
-    "prepare": "node script/tasks.mjs prepare",
-    "build": "node script/tasks.mjs build",
-    "typecheck": "node script/tasks.mjs typecheck",
-    "test": "node script/tasks.mjs test",
     "test:tools": "node --test script/*.test.mjs",
     "check:no-python": "node script/check_no_python.mjs",
-    "check:boundaries": "node script/check_boundaries.mjs",
-    "check": "node script/tasks.mjs check",
-    "smoke": "node script/smoke.mjs",
-    "test:remote-tls": "node script/check_remote_tls.mjs",
-    "test:package": "node --test script/package_checks.test.mjs"
+    "check:boundaries": "node script/check_boundaries.mjs"
   },
-  "license": "MIT",
-  "dependencies": {
-    "playwright-core": "1.65.1"
-  }
+  "license": "MIT"
 }

@@ -9,7 +9,6 @@ private actor FilesDesktopFixture: GuestDesktopDevice {
 }
 
 @MainActor final class GuestFilesTests: XCTestCase {
-    private var transcript: [JSONValue]?
     private func directory() throws -> URL {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent("CanaveralFiles-\(UUID())")
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
@@ -27,7 +26,6 @@ private actor FilesDesktopFixture: GuestDesktopDevice {
     @discardableResult private func call(_ service: GuestFiles, _ route: String, _ object: [String:JSONValue]) async throws -> [String:JSONValue] {
         let response=try await service.handle(request(route,object)); XCTAssertEqual(response.status,200)
         let result=try XCTUnwrap(JSONDecoder().decode(JSONValue.self,from:response.body).object)
-        if transcript != nil { transcript!.append(.object(["route":.string("/v1/files/"+route),"request":.object(object),"response":.object(result)])) }
         return result
     }
     private func identity(_ id: UUID) -> [String:JSONValue] { ["id":.string(id.uuidString)] }
@@ -256,11 +254,10 @@ private actor FilesDesktopFixture: GuestDesktopDevice {
         let invalid=query; await rejected { _=try await files.handle(invalid) }
     }
 
-    func testSharedAdapterWireTranscript() async throws {
+    func testUploadAndDownloadRoutesCompleteInOrder() async throws {
         let root=try fixture(), files=try service(root)
         let upload=UUID(uuidString:"10101010-1010-4010-8010-101010101010")!, download=UUID(uuidString:"20202020-2020-4020-8020-202020202020")!
         let data=Data((0..<(GuestFiles.chunkBytes+37)).map { UInt8($0 % 251) })
-        transcript=[]
         try await begin(files,id:upload,size:data.count)
         try await write(files,id:upload,data:Data(data.prefix(GuestFiles.chunkBytes)))
         try await write(files,id:upload,data:Data(data.dropFirst(GuestFiles.chunkBytes)),offset:GuestFiles.chunkBytes)
@@ -272,11 +269,6 @@ private actor FilesDesktopFixture: GuestDesktopDevice {
         try await call(files,"download/chunk",["id":.string(download.uuidString),"offset":.number(Double(GuestFiles.chunkBytes))])
         try await call(files,"download/finish",identity(download))
         try await call(files,"download/verify",identity(download))
-        XCTAssertEqual(transcript?.count,11)
-        if let output=ProcessInfo.processInfo.environment["CANAVERAL_FILE_FIXTURE_OUTPUT"] {
-            try JSONEncoder().encode(JSONValue.object(["format":.string("canaveral-native-file-transcript-v1"),"events":.array(transcript!),"bytes":.number(Double(data.count)),"sha256":.string(hash(data))])).write(to:URL(fileURLWithPath:output),options:.atomic)
-        }
-        transcript=nil
     }
     func testRetargetedSymlinkCannotVerifyOldDownload() async throws {
         let root=try fixture(), files=try service(root), drive=root.appendingPathComponent("drive"), id=UUID()

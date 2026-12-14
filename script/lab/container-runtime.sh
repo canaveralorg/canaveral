@@ -3,7 +3,7 @@
 set -euo pipefail
 
 [[ $(uname -m) == aarch64 ]] || { printf '%s\n' 'The lab runtime requires ARM64 Linux.' >&2; exit 1; }
-pins=crates/host-installer/src/pins.json
+pins=crates/canaveral-container/runtime-pins.json
 # Check the synced source before downloading or installing anything.
 [[ -f $pins ]] || { printf 'The guest source lacks %s; sync a ref that has the ARM64 runtime pins.\n' "$pins" >&2; exit 1; }
 destination=/opt/canaveral-container-runtime
@@ -18,7 +18,7 @@ fetch_pin() {
   digest=$(jq -er '.sha256 | select(test("^[a-f0-9]{64}$"))' <<< "$pin")
   curl --proto '=https' --proto-redir '=https' --fail --location --retry 2 --max-time 120 \
     --output "$download/$name" "$url"
-  [[ $(wc -c < "$download/$name" | tr -d ' ') == "$bytes" ]]
+  test "$(wc -c < "$download/$name" | tr -d ' ')" = "$bytes"
   printf '%s  %s\n' "$digest" "$download/$name" | sha256sum --check
 }
 
