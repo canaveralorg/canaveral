@@ -85,7 +85,7 @@ Daemon command IDs use `daemon:`, and API client command IDs use `cli:`. The job
 | Capability ID | Hosted job | Example evidence |
 | --- | --- | --- |
 | `api:issueFirstOwnerSetup` | `core/foundation` | `http::tenant_matrix` |
-| `command:RefreshOperatorSetup` | `core/foundation` | `canaveral_store::tests::operator_setup_rotation_is_durable_and_single_use` |
+| `command:RefreshOperatorSetup` | `core/foundation-store` | `canaveral_store::tests::operator_setup_rotation_is_durable_and_single_use` |
 | `config-limit:watch_ping_seconds` | `core/foundation` | `durable::daemon_configuration_applies_transport_limits` |
 
 The checker derives API operations, SDK methods and error codes from OpenAPI and lifecycle
@@ -339,6 +339,46 @@ with `web`, `service`, `library` or `foundation` as the prefix.
 Release validation runs again for the tagged revision. After qualification,
 the publishing job checks out that SHA. The publisher checks local and
 remote tag identity and membership in main before building release artifacts.
+
+### Queue timing and caches
+
+The full gate requires every leg. The split runs independent suites concurrently
+on the same Linux and macOS matrix, with a final inventory check on each runner.
+The top-level compiled coverage audit still enumerates the domain, store, daemon
+and CLI tests and the public CLI surfaces.
+
+| Jobs | Work and cache |
+| --- | --- |
+| Foundation daemon and CLI (`foundation`), Foundation domain and store (`foundation-store`) | The daemon leg keeps the agent and CLI fixture builds, HTTP, seed, OpenSSH and Linux QEMU tests. The store leg runs domain/store with all features, formatting and the pinned dependency policy checks. Each writes its own compiled cache on main. |
+| Installer default daemon (`installer`), Installer feature-disabled daemon (`installer-no-default`) | Default installer fixtures use the daemon cache. The feature-disabled job builds its fixtures and saves a separate cache. Windows compatibility keeps both feature checks in its existing job and restores downloads. |
+| Linux mesh wire | Retains a compiled cache for its native feature set. |
+| Foundation browser, MCP, `validate` and soak repeat | Restore the default daemon cache. Cargo checks which artifacts match the current build. |
+| Rust execution, all four coordination shards, model/runner/Apple satellite conformance, VM driver/Linux VM/Firecracker/Apple helper, mesh control/macOS mesh wire, host supervisor, capability agent/Windows contracts, storage local/image | Restore the shared Cargo downloads for the runner OS and architecture. Rust execution populates these on main. |
+| Coordination shards, model/runner/Apple satellite conformance, dashboard, Foundation web and browser | Restore npm downloads by Node major, OS, architecture and lockfile. Coordination shard 1, dashboard and Foundation web are the main writers. Every job still installs its locked dependencies. |
+| All four lease jobs and lease soak | Use one TLC key for the pinned upstream revision and the checksum-verifying script. Lease proofs writes the cache on main. |
+
+Budget up to 3 GB for macOS compiled outputs, 3.5 GB for Linux compiled
+outputs, and 0.5 GB for Cargo/npm downloads and TLC, with 3 GB of headroom under
+the 10 GB repository limit. These are working-set targets for the current keys.
+Use Actions cache usage to check the totals after priming and during lockfile
+rotations, when GitHub can retain prior generations. Compiled caches retain
+dependency libraries, fingerprints and build-script outputs. Incremental state,
+standalone binaries and test executables stay local.
+
+Compiled compatibility keys include the runner image label and architecture,
+the Cargo profile and debuginfo settings, the build's feature group,
+`rust-toolchain.toml`, `Cargo.toml`, `crates/**/Cargo.toml`,
+`.cargo/config`, and `.cargo/config.toml`. A compatible older lockfile cache
+can seed the new exact `Cargo.lock` key. Cargo always validates and rebuilds
+artifacts as needed. Build or cache layout changes also require updating the
+feature group or cache version when they make prior outputs incompatible.
+
+Only successful writer jobs on `refs/heads/main` save misses. Once duplicate
+validation is skipped, a fallback full run, a lockfile or toolchain change, the
+nightly core soak's full validation, or a manual validation dispatch on main
+can warm the keys. A candidate may run cold before a main run repopulates an
+evicted key or a changed cache layout. Candidates and pull requests only
+restore. Cache state never changes which checks run.
 
 ### What the required check establishes
 

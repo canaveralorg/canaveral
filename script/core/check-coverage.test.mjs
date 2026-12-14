@@ -103,6 +103,19 @@ test('complete registry passes', () => {
   assert.doesNotThrow(() => checkRegistry(fixture()));
 });
 
+test('a local inventory check cannot be bypassed or moved before its suite', () => {
+  const data = fixture();
+  const job = data.core.jobs.foundation;
+  const check = { run: 'node script/core/check-coverage.mjs --job core/foundation' };
+  data.inventories['core/foundation'].localCheck = true;
+  job.steps.unshift(check);
+  assert.throws(() => checkRegistry(data), /inventory check must be the final step of core\/foundation/);
+  job.steps.push(job.steps.shift());
+  assert.doesNotThrow(() => checkRegistry(data));
+  check.if = "runner.os == 'Linux'";
+  assert.throws(() => checkRegistry(data), /absent or conditional in hosted job core\/foundation/);
+});
+
 test('pinned hosted evidence rejects omitted capabilities and unrelated tests', () => {
   const setup = fixture();
   const job = 'core/foundation';

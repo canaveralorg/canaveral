@@ -1,11 +1,13 @@
 const installer = 'crates/canaveral-install/src';
 const unix = 'core/installer';
+const unixNoDefault = 'core/installer-no-default';
 const windows = 'core/installer-windows';
 
 // The exact runners of each platform job. The checker compares them with the
 // workflow, so dropping a platform from the matrix fails coverage.
 export const runners = {
   [unix]: ['ubuntu-24.04', 'macos-15'],
+  [unixNoDefault]: ['ubuntu-24.04', 'macos-15'],
   [windows]: ['windows-2025'],
 };
 
@@ -15,6 +17,7 @@ export const rustRuns = [
     command: 'cargo test -p canaveral-install --all-features --locked',
     targets: ['canaveral_install'],
     platformJob: true,
+    localCheck: true,
   },
   {
     job: unix,
@@ -23,11 +26,12 @@ export const rustRuns = [
     platformJob: true,
   },
   {
-    job: unix,
+    job: unixNoDefault,
     command: 'cargo test -p canaverald --no-default-features --locked',
     targets: ['install_commands'],
     suffix: '-no-installer',
     platformJob: true,
+    localCheck: true,
   },
   {
     job: windows,

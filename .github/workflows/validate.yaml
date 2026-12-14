@@ -189,13 +189,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
+        id: cargo-cache
       - run: rustup show
       - name: Check native storage helper on ARM64 Linux
         if: runner.os == 'Linux'
@@ -209,6 +204,11 @@ jobs:
       # here rather than built and tested twice.
       - run: cargo clippy --workspace --exclude canaveral-domain --exclude canaveral-store --exclude canaverald --exclude canaveral-cli --exclude canaveral-vm --exclude canaveral-mesh --exclude canaveral-supervisor --exclude canaveral-capability --exclude canaveral-agent-protocol --exclude canaveral-agent --exclude canaveral-install --all-targets --locked -- -D warnings
       - run: cargo test --workspace --exclude canaveral-domain --exclude canaveral-store --exclude canaverald --exclude canaveral-cli --exclude canaveral-vm --exclude canaveral-mesh --exclude canaveral-supervisor --exclude canaveral-capability --exclude canaveral-agent-protocol --exclude canaveral-agent --exclude canaveral-install --locked
+      - uses: ./.github/actions/cargo-cache
+        with:
+          mode: save
+          download-key: ${{ steps.cargo-cache.outputs.download-key }}
+
   core:
     needs: detect
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['core'] == true)
@@ -232,14 +232,11 @@ jobs:
       - run: npm run check:no-python
       - run: npm run check:boundaries
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: ./.github/actions/cargo-cache
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: core-inventory-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          platform: ubuntu-24.04
+          build: daemon-default
       - run: node --test script/core/ci-plan.test.mjs script/core/ci-gate.test.mjs script/core/ci-integration.test.mjs
       - run: node --test script/core/check-coverage.test.mjs script/core/workflow-startup.test.mjs
       - id: core-coverage
@@ -317,8 +314,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
-          cache: npm
-          cache-dependency-path: dashboard/package-lock.json
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: npm-cache
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
+          key: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('dashboard/package-lock.json') }}
+          restore-keys: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-
       - run: npm ci --ignore-scripts
       - name: Verify the installed Playwright matches the browser image
         run: node -e "if (require('@playwright/test/package.json').version !== '1.64.1') throw new Error('Update the pinned Playwright CI image with the dependency')"
@@ -335,6 +336,12 @@ jobs:
           path: dashboard/test-results
           retention-days: 7
           if-no-files-found: ignore
+      - if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
+
   model-conformance:
     needs: detect
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base)) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['model-conformance'] == true)
@@ -347,15 +354,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
-          cache: npm
-          cache-dependency-path: coordination/package-lock.json
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-model-conformance
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
+          key: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('coordination/package-lock.json') }}
+          restore-keys: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-
+      - uses: ./.github/actions/cargo-cache
       - run: cargo build -p canaveral-model-execution --locked
       - name: Build disposable runtime fixture and locate compiler artifact
         env:
@@ -387,15 +391,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
-          cache: npm
-          cache-dependency-path: coordination/package-lock.json
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-runner-conformance
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
+          key: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('coordination/package-lock.json') }}
+          restore-keys: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-
+      - uses: ./.github/actions/cargo-cache
       - run: rustup show
       - run: cargo build -p canaveral-runner-client --bins --examples --locked
       - run: npm --prefix coordination ci --ignore-scripts && npm --prefix coordination run build
@@ -414,15 +415,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
-          cache: npm
-          cache-dependency-path: coordination/package-lock.json
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: rust-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-apple-satellite
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
+          key: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('coordination/package-lock.json') }}
+          restore-keys: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-
+      - uses: ./.github/actions/cargo-cache
       - run: rustup show
       - run: cargo build -p canaveral-apple-satellite -p canaveral-runner-client --bins --examples --locked
       - run: npm --prefix coordination ci --ignore-scripts && npm --prefix coordination run build

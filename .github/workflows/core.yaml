@@ -17,36 +17,25 @@ env:
 jobs:
   foundation:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['foundation'] == true
-    name: Foundation (${{ matrix.os }})
+    name: Foundation daemon and CLI (${{ matrix.os }})
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            deny-target: x86_64-unknown-linux-musl
-            deny-sha256: 98c56e6a408bfa5c3c60744b6015aaa6aa08f743fdeb88386d06fca035bb1786
-          - os: macos-15
-            deny-target: aarch64-apple-darwin
-            deny-sha256: aa23e2f32eaf0b92efb36de3fc925f3e1b841fdafcc555ddab43d4d146cec251
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: ./.github/actions/cargo-cache
+        id: cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: foundation-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-      - run: cargo fmt -p canaveral-domain -p canaveral-store -p canaverald -p canaveral-cli --check
-      - run: cargo clippy -p canaveral-domain -p canaveral-store --all-targets --all-features --locked -- -D warnings
+          platform: ${{ matrix.os }}
+          build: daemon-default
       - run: cargo clippy -p canaverald -p canaveral-cli --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-domain -p canaveral-store --all-features --locked
       - run: cargo build -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test --locked
       - run: cargo build -p canaveral-cli --locked
       - run: cargo test -p canaverald -p canaveral-cli --locked
@@ -66,6 +55,45 @@ jobs:
         run: cargo test -p canaverald --locked --test http display_qemu_software_smoke -- --nocapture
       - name: Probe unprivileged OpenSSH
         run: cargo test -p canaverald --locked --test http ssh_openssh_unprivileged_smoke -- --nocapture
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.11.0'
+      - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
+      - uses: ./.github/actions/cargo-cache
+        with:
+          mode: save
+          build-key: ${{ steps.cargo-cache.outputs.build-key }}
+      - run: node script/core/check-coverage.mjs --job core/foundation
+
+  foundation-store:
+    if: inputs.jobs == '' || fromJSON(inputs.jobs)['foundation-store'] == true
+    name: Foundation domain and store (${{ matrix.os }})
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            deny-target: x86_64-unknown-linux-musl
+            deny-sha256: 98c56e6a408bfa5c3c60744b6015aaa6aa08f743fdeb88386d06fca035bb1786
+          - os: macos-15
+            deny-target: aarch64-apple-darwin
+            deny-sha256: aa23e2f32eaf0b92efb36de3fc925f3e1b841fdafcc555ddab43d4d146cec251
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cargo-cache
+        id: cargo-cache
+        with:
+          platform: ${{ matrix.os }}
+          build: domain-store-all-features
+      - run: cargo fmt -p canaveral-domain -p canaveral-store -p canaverald -p canaveral-cli --check
+      - run: cargo clippy -p canaveral-domain -p canaveral-store --all-targets --all-features --locked -- -D warnings
+      - run: cargo test -p canaveral-domain -p canaveral-store --all-features --locked
       - name: Install checksum-pinned cargo-deny
         env:
           DENY_TARGET: ${{ matrix.deny-target }}
@@ -77,6 +105,15 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$release.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$release" >> "$GITHUB_PATH"
       - run: cargo deny --locked check advisories licenses
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.11.0'
+      - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
+      - uses: ./.github/actions/cargo-cache
+        with:
+          mode: save
+          build-key: ${{ steps.cargo-cache.outputs.build-key }}
+      - run: node script/core/check-coverage.mjs --job core/foundation-store
 
   linux-capabilities:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['linux-capabilities'] == true
@@ -103,13 +140,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: vm-driver-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
@@ -129,13 +160,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: vm-linux-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
@@ -182,13 +207,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: mesh-control-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
@@ -208,13 +227,11 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: ./.github/actions/cargo-cache
+        id: cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: linux-mesh-wire-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          platform: ubuntu-24.04
+          build: linux-mesh-wire
       - name: Install namespace test tools
         run: |
           sudo apt-get update
@@ -227,6 +244,10 @@ jobs:
       - run: bash script/test_mesh_linux.sh
       - run: cargo build -p canaveral-cli --locked
       - run: cargo test -p canaverald --locked --test mesh_linux_wire -- --ignored --nocapture
+      - uses: ./.github/actions/cargo-cache
+        with:
+          mode: save
+          build-key: ${{ steps.cargo-cache.outputs.build-key }}
       - run: node script/core/check-coverage.mjs --job core/linux-mesh-wire
 
   apple-helper:
@@ -239,13 +260,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: apple-helper-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
@@ -268,13 +283,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: host-supervisor-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
@@ -295,13 +304,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: macos-mesh-wire-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
@@ -318,13 +321,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: vm-firecracker-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
@@ -367,7 +364,7 @@ jobs:
 
   installer:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['installer'] == true
-    name: Installer (${{ matrix.os }})
+    name: Installer default daemon (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -381,23 +378,48 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: core-installer-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          platform: ${{ matrix.os }}
+          build: daemon-default
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
       - run: cargo fmt -p canaveral-install --check
       - run: cargo clippy -p canaveral-install --all-targets --all-features --locked -- -D warnings
       - run: cargo test -p canaveral-install --all-features --locked
       - run: cargo test -p canaverald --bin canaverald --test install_commands --test installer --locked
+      - run: node script/core/check-coverage.mjs --job core/installer
+
+  installer-no-default:
+    if: inputs.jobs == '' || fromJSON(inputs.jobs)['installer-no-default'] == true
+    name: Installer feature-disabled daemon (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.11.0'
+      - uses: ./.github/actions/cargo-cache
+        id: cargo-cache
+        with:
+          platform: ${{ matrix.os }}
+          build: daemon-no-default
+      - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
       - run: cargo clippy -p canaverald --all-targets --no-default-features --locked -- -D warnings
       - run: cargo build -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test --locked
       - run: cargo build -p canaveral-cli --locked
       - run: cargo test -p canaverald --no-default-features --locked
-      - run: node script/core/check-coverage.mjs --job core/installer
+      - uses: ./.github/actions/cargo-cache
+        with:
+          mode: save
+          build-key: ${{ steps.cargo-cache.outputs.build-key }}
+      - run: node script/core/check-coverage.mjs --job core/installer-no-default
 
   installer-windows:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['installer-windows'] == true
@@ -414,13 +436,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: core-installer-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
       - run: cargo clippy -p canaveral-install --all-targets --all-features --locked -- -D warnings
       - run: cargo test -p canaveral-install --all-features --locked
@@ -445,10 +461,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
-          cache: npm
-          cache-dependency-path: |
-            sdk/typescript/package-lock.json
-            dashboard/foundation/package-lock.json
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: npm-cache
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
+          key: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('sdk/typescript/package-lock.json', 'dashboard/foundation/package-lock.json') }}
+          restore-keys: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-
       # Evidence commands run as standalone steps so the coverage checker can
       # prove that nothing guards or masks them.
       # Bind coverage evidence to this job run: a fresh directory under the runner's
@@ -473,6 +491,11 @@ jobs:
       - run: npm --prefix dashboard/foundation run build
       - run: npm --prefix dashboard/foundation run size
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
+      - if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: node script/core/check-coverage.mjs --job core/foundation-web
         env:
           CANAVERAL_EVIDENCE_DIR: ${{ steps.evidence.outputs.dir }}
@@ -498,10 +521,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
-          cache: npm
-          cache-dependency-path: |
-            sdk/typescript/package-lock.json
-            dashboard/foundation/package-lock.json
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: npm-cache
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
+          key: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('sdk/typescript/package-lock.json', 'dashboard/foundation/package-lock.json') }}
+          restore-keys: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-
       # Bind coverage evidence to this job run: a fresh directory under the runner's
       # temporary directory and a nonce, passed to each test step and to the check.
       - id: evidence
@@ -523,6 +548,11 @@ jobs:
       - run: npm --prefix dashboard/foundation run size
       # Inventory this runner's own results: a skip here is not covered here.
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
+      - if: github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
+          key: ${{ steps.npm-cache.outputs.cache-primary-key }}
       - run: node script/core/check-coverage.mjs --job core/foundation-web-portable
         env:
           CANAVERAL_EVIDENCE_DIR: ${{ steps.evidence.outputs.dir }}
@@ -545,17 +575,15 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
-          cache: npm
-          cache-dependency-path: |
-            sdk/typescript/package-lock.json
-            dashboard/foundation/package-lock.json
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: foundation-browser-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/npm-cache' || '~/.npm' }}
+          key: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('sdk/typescript/package-lock.json', 'dashboard/foundation/package-lock.json') }}
+          restore-keys: ci-npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-
+      - uses: ./.github/actions/cargo-cache
+        with:
+          platform: ${{ matrix.os }}
+          build: daemon-default
       # Bind coverage evidence to this job run: a fresh directory under the runner's
       # temporary directory and a nonce, passed to each test step and to the check.
       - id: evidence
@@ -616,11 +644,17 @@ jobs:
         run: |
           revision=$(models/lease/check.sh tlc-revision)
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: tlc-cache
         with:
           path: models/lease/.cache
           key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('models/lease/check.sh') }}
       - run: models/lease/check.sh proofs
+      - if: github.ref == 'refs/heads/main' && steps.tlc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: models/lease/.cache
+          key: ${{ steps.tlc-cache.outputs.cache-primary-key }}
 
   lease-projection:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['lease-projection'] == true
@@ -642,7 +676,7 @@ jobs:
         run: |
           revision=$(models/lease/check.sh tlc-revision)
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: models/lease/.cache
           key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('models/lease/check.sh') }}
@@ -668,7 +702,7 @@ jobs:
         run: |
           revision=$(models/lease/check.sh tlc-revision)
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: models/lease/.cache
           key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('models/lease/check.sh') }}
@@ -694,7 +728,7 @@ jobs:
         run: |
           revision=$(models/lease/check.sh tlc-revision)
           printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: models/lease/.cache
           key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('models/lease/check.sh') }}
@@ -713,13 +747,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+      - uses: ./.github/actions/cargo-cache
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: mcp-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          platform: ${{ matrix.os }}
+          build: daemon-default
       - run: cargo build -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test --locked
       - run: cargo build -p canaveral-cli --locked
       - run: cargo test -p canaverald -p canaveral-cli --locked --bin canaveral --test http mcp_
@@ -737,12 +768,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: capability-agent-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - run: cargo fmt -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --check
       - run: cargo clippy -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --all-targets --locked -- -D warnings
       - run: cargo test -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --locked
@@ -757,12 +783,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            target
-          key: capability-windows-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - run: cargo fmt -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --check
       - run: cargo clippy -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --all-targets --locked -- -D warnings
       - run: cargo test -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --locked
@@ -782,13 +803,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: storage-local-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'
@@ -811,13 +826,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: storage-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - uses: ./.github/actions/cargo-cache
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.11.0'

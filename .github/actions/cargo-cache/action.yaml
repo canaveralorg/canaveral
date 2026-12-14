@@ -1,0 +1,74 @@
+name: CI Cargo cache
+description: Restore Cargo downloads and selected Cargo build outputs, with saves on main only
+inputs:
+  platform:
+    description: Hosted runner image label for a compiled cache
+    default: ''
+  build:
+    description: Name of the compatible set of Cargo commands and features
+    default: ''
+  mode:
+    description: Restore or save
+    default: restore
+  download-key:
+    description: Download key to save on a miss
+    default: ''
+  build-key:
+    description: Build key to save on a miss
+    default: ''
+outputs:
+  download-key:
+    description: Download key to save, empty on an exact hit
+    value: ${{ steps.downloads.outputs.cache-hit != 'true' && steps.downloads.outputs.cache-primary-key || '' }}
+  build-key:
+    description: Build key to save, empty on an exact hit
+    value: ${{ steps.build.outputs.cache-hit != 'true' && steps.build.outputs.cache-primary-key || '' }}
+runs:
+  using: composite
+  steps:
+    # Registry archives and Git object databases can be reused across lockfiles.
+    # Cargo checks registry hashes and uses the revisions from the current lock.
+    - name: Restore Cargo downloads
+      if: inputs.mode == 'restore'
+      id: downloads
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      env:
+        CACHE_PREFIX: cargo-downloads-v1-${{ runner.os }}-${{ runner.arch }}-
+      with:
+        path: &downloads |
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+        key: ${{ env.CACHE_PREFIX }}${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ env.CACHE_PREFIX }}
+    # Retain dependency libraries, fingerprints and build-script outputs.
+    # Test executables, incremental state and installed fixture binaries stay local.
+    - name: Restore Cargo build outputs
+      if: inputs.mode == 'restore' && inputs.build != ''
+      id: build
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+      env:
+        CACHE_PREFIX: cargo-build-v1-${{ inputs.platform }}-${{ runner.arch }}-${{ inputs.build }}-dev-test-${{ env.CARGO_PROFILE_DEV_DEBUG || 'default' }}-${{ env.CARGO_PROFILE_TEST_DEBUG || 'default' }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/**/Cargo.toml', '.cargo/config', '.cargo/config.toml') }}-
+      with:
+        path: &build |
+          target/debug/.fingerprint
+          target/debug/build
+          target/debug/deps/*.rlib
+          target/debug/deps/*.rmeta
+          target/debug/deps/*.dylib
+          target/debug/deps/*.so
+          target/debug/deps/*.dll
+          target/debug/deps/*.d
+        key: ${{ env.CACHE_PREFIX }}${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ env.CACHE_PREFIX }}
+    - name: Save Cargo downloads on main
+      if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && inputs.download-key != ''
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: *downloads
+        key: ${{ inputs.download-key }}
+    - name: Save Cargo build outputs on main
+      if: inputs.mode == 'save' && github.ref == 'refs/heads/main' && inputs.build-key != ''
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: *build
+        key: ${{ inputs.build-key }}

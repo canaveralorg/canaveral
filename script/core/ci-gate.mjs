@@ -14,7 +14,8 @@ export function matrices(impact, stage) {
   const service = full || areas.typescript || areas.sdk || areas['worker-smoke'] || areas.deployment || areas.images;
   const web = full || validate.dashboard;
   const foundation = full || core['foundation-web'] || core['foundation-browser'];
-  const rust = full || areas.core || areas.rust || core.foundation || core.mcp || core.installer || validate.rust;
+  const rust = full || areas.core || areas.rust || core.foundation || core['foundation-store'] || core.mcp
+    || core.installer || core['installer-no-default'] || validate.rust;
   const affected = {
     coordination: service, dashboard: web, 'sdk/typescript': foundation, 'dashboard/foundation': foundation,
     service, web, library: foundation, foundation, rust,
