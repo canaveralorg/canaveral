@@ -28,8 +28,11 @@ it. Three decisions bound the inventory:
    serves, not by the URL prefix.** `PUT .../leases/{leaseId}/key` sits under
    an ephemeral request but issues a credential, so Identity owns it.
 3. **Each owner's contract sits beside its implementation** at
-   `crates/canaveral-domain/src/<owner>/api.yaml`, with the owner name in
-   lowercase.
+   `crates/canaverald/src/api/<owner>/api.yaml`, with the owner name in
+   lowercase. Each directory contains its HTTP adapter in `mod.rs`. Move the
+   corresponding `api.rs` arms there, including the specialized capability,
+   hostname, output and watch handlers under Access, Network, Container
+   and Foundation respectively. Domain policy stays behind typed ports.
 4. **Foundation owns the API root.** Keep version, base URL, discovery
    and genuinely shared definitions in `api/root.yaml`. The Foundation
    fragment beside the watch implementation owns just the watch operation
@@ -44,15 +47,15 @@ it. Three decisions bound the inventory:
 
 | Owner | Covers | Target file | Paths | Operations | Components |
 | --- | --- | --- | ---: | ---: | ---: |
-| Identity | Accounts, sessions, setup credentials, organisations, projects, members, project keys, grant candidates, and the lease key credential | `crates/canaveral-domain/src/identity/api.yaml` | 19 | 34 | 59 |
-| Cluster | Installation, nodes, join tokens and material, control membership, defaults, placement and node usage | `crates/canaveral-domain/src/cluster/api.yaml` | 13 | 18 | 44 |
-| Environment | Ephemeral requests, leases, policy, ceiling and queue | `crates/canaveral-domain/src/environment/api.yaml` | 10 | 14 | 17 |
-| Compute | VMs | `crates/canaveral-domain/src/compute/api.yaml` | 3 | 6 | 6 |
-| Container | Services, their readiness and output | `crates/canaveral-domain/src/container/api.yaml` | 3 | 6 | 13 |
-| Network | All routes, hostnames, publication and ingress | `crates/canaveral-domain/src/network/api.yaml` | 12 | 25 | 19 |
-| Storage | Volumes and volume recovery | `crates/canaveral-domain/src/storage/api.yaml` | 5 | 8 | 12 |
-| Access | Target capabilities and their streams | `crates/canaveral-domain/src/access/api.yaml` | 3 | 3 | 14 |
-| Foundation | Watch (6), shared definitions (46) | `crates/canaveral-domain/src/foundation/api.yaml` and `api/root.yaml` | 1 | 1 | 52 |
+| Identity | Accounts, sessions, setup credentials, organisations, projects, members, project keys, grant candidates, and the lease key credential | `crates/canaverald/src/api/identity/api.yaml` | 19 | 34 | 59 |
+| Cluster | Installation, nodes, join tokens and material, control membership, defaults, placement and node usage | `crates/canaverald/src/api/cluster/api.yaml` | 13 | 18 | 44 |
+| Environment | Ephemeral requests, leases, policy, ceiling and queue | `crates/canaverald/src/api/environment/api.yaml` | 10 | 14 | 17 |
+| Compute | VMs | `crates/canaverald/src/api/compute/api.yaml` | 3 | 6 | 6 |
+| Container | Services, their readiness and output | `crates/canaverald/src/api/container/api.yaml` | 3 | 6 | 13 |
+| Network | All routes, hostnames, publication and ingress | `crates/canaverald/src/api/network/api.yaml` | 12 | 25 | 19 |
+| Storage | Volumes and volume recovery | `crates/canaverald/src/api/storage/api.yaml` | 5 | 8 | 12 |
+| Access | Target capabilities and their streams | `crates/canaverald/src/api/access/api.yaml` | 3 | 3 | 14 |
+| Foundation | Watch (6), shared definitions (46) | `crates/canaverald/src/api/foundation/api.yaml` and `api/root.yaml` | 1 | 1 | 52 |
 | **Total** | | | **69** | **115** | **236** |
 
 These are target locations. Today only the monolithic contract is editable.
@@ -363,14 +366,14 @@ every tool below reads it.
 | `sdk/typescript/scripts/docs.mjs` (`npm run docs:api`) | `api/openapi.yaml` | `build/api/` reference site (Swagger UI) | Refactor to read the bundled contract. |
 | `script/core/check-coverage.mjs` (`deriveCapabilities`) | `api/openapi.yaml` | Derives the `api:`, `error:` and `state:` capabilities for `script/core/coverage.yaml` | Refactor to read the bundled contract. |
 | `script/core/foundation-web.coverage.mjs` | `api/openapi.yaml` | Derives the `sdk-method:` capabilities | Refactor to read the bundled contract. |
-| `script/core/ci-areas.json` | Names `api/openapi.yaml` as a CI input | Selects the jobs a change runs | Refactor: match `api/` and every `crates/canaveral-domain/src/*/api.yaml`. |
+| `script/core/ci-areas.json` | Names `api/openapi.yaml` as a CI input | Selects the jobs a change runs | Refactor: match `api/` and every `crates/canaverald/src/api/*/api.yaml`. |
 | Rust tests: `canaveral-domain/tests/contract_lint.rs`, `canaverald/tests/http.rs`, `canaveral-domain/src/apply/cluster_tests.rs` | `include_str!("…/api/openapi.yaml")` | Nothing | Refactor to read the bundled contract. |
 
 Foundation owns offline assembly and CI input selection. Clients own SDK and reference generation. Foundation maintains the coverage and Rust conformance readers.
 
 The refactor adds one bundling step. It merges the root header with every
 owner file into one document for the generators above. It finds the owner
-files by globbing `crates/canaveral-domain/src/*/api.yaml`, so adding an owner
+files by globbing `crates/canaverald/src/api/*/api.yaml`, so adding an owner
 file needs no list edit. Emit api/openapi.yaml and equivalent JSON
 deterministically. Generate Rust wire types, validation, operation IDs,
 handler interfaces and route metadata, then both Rust and TypeScript SDKs
@@ -433,7 +436,7 @@ The counts must match the contract:
 ```sh
 yq '.paths | length' api/openapi.yaml                       # 69 paths
 yq '[.paths[] | to_entries[] | select(.value | has("operationId"))] | length' api/openapi.yaml   # 115 operations
-yq '[.components[] | length] | add' api/openapi.yaml        # 236 components
+yq '[.components[][]] | length' api/openapi.yaml        # 236 components
 ```
 
 Every `operationId` and every component name appears in exactly one table

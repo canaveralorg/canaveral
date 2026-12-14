@@ -29,16 +29,29 @@ the [public contract](api-ownership.md).
 | Container | Replica observation, stop proof and bounded ready endpoints | Environment, Access |
 | Environment | Current target, lease generation, deadline and allowed actions | Access |
 | Access | Capability session and operation result | None |
-| Foundation | IDs, versions, time values and errors | All eight |
+| Foundation primitives | IDs, versions, time values and errors | All eight |
 
-Imports run from left to right across both lines. No adjacent pair implies permission
-beyond the table.
+The order below runs from consumers to providers. Only the table grants
+imports. Foundation primitives are a leaf. The Foundation coordinator is
+part of composition and cannot be imported by any domain.
 
 ```text
 daemon composition and transaction coordinator
   > Access > Environment > {Compute, Container}
   > {Network, Storage} > Cluster > Identity > Foundation
 ```
+
+| Outer publisher | Contract and consumers | Permitted dependencies |
+| --- | --- | --- |
+| Foundation coordinator | Atomic apply, receipts, read views and change stream for daemon entry points | Domain ports and persistence port |
+| Host | Committed dispatch and recovered observations for composition | Execution, storage, network and cluster ports |
+| Lifecycle | Installation and repair results for local entry points | Service and filesystem adapters, version and format probes |
+| Clients | SDK bindings for CLI, MCP and dashboard | Public wire contract only |
+| Models, Pipelines | Roadmap only | No first-release edges |
+
+Composition binds Host and Lifecycle. Neither imports composition. The
+persistence adapter and host drivers implement ports without importing
+consumers. SDK generation reads assembled wire artifacts offline.
 
 * An owner's implementation depends on its own ports and allowed published
   interfaces. Each adapter depends on the port it implements. Provider
@@ -91,8 +104,13 @@ The same owner stages its indexes, change and deletion.
 | Network | HostnameReconcile | Route hostname index |
 | Execution owner by kind | Permanent, PermanentLive, PermanentReconcile, PermanentRuns | Permanent with VM → Compute, Service → Container, Route → Network |
 
-Resolve kind from the bound object or committed work, never from a caller's
-choice of writer. For shared scans the coordinator merges owner projections
+Each “execution owner by kind” row expands into three disjoint logical
+families. Only Compute can stage VM keys, only Container can stage service
+keys and only Network can stage route keys. This includes restart, runs,
+protection and reconcile indexes where applicable. Give each a typed view
+restricted to its kind. Reject a mismatched kind or missing binding. Derive
+kind from the bound object or committed work and preserve it on cleanup.
+The shared physical encoding stays private to persistence. For shared scans the coordinator merges owner projections
 in cursor order. A reference to a volume belongs to Storage even when a VM
 edit triggers it. Ingress permission is Network policy evaluated with an
 Identity grant. Identity issues lease credentials using a prepared Environment
@@ -142,8 +160,10 @@ the command result and corresponding query view.
 Each name is a `command:` or `query:` suffix from the
 [coverage map](../../script/core/coverage.yaml). “By kind” uses the
 execution-owner rule above. Foundation routes generic reads to owner views.
-Identity handles generic tenant deletion and requests dependent cleanup
-from the affected owners.
+Identity deletes only tenant records. For project deletion, composition
+supplies same-revision usage facts from Environment, Storage and Cluster.
+Reject nonempty projects with `ParentNotEmpty`. Only composition can
+coordinate cleanup intents and each affected owner deletes its own rows.
 
 | Handler | Mutations | Queries |
 | --- | --- | --- |
@@ -175,7 +195,7 @@ applies to the implementation, even where callers need narrower interfaces.
 | Access | guest-agent, guest-protocol | Refactor proven guest behaviour into the single agent, then retire older entry points |
 | Storage | boot-bundle | Reuse image construction and bootstrap inputs |
 | Compute | apple-native | Refactor ownership helper into the Apple driver |
-| Environment | mobile-native | Roadmap for mobile supervision |
+| Environment | mobile-native | Refactor into mobile drivers when Environment adds mobile execution |
 | Compute | libvirt-native | Retire after extracting relevant guardian behaviour for direct QEMU |
 | Host | apple-satellite, runner-client, execution-core | Retire runner path in favour of local host execution |
 | Lifecycle | host-installer | Retire after comparing pins and repair behaviour |
@@ -235,7 +255,9 @@ See [existing code](../architecture.md#existing-code) for D19 and D33.
 | Lifecycle | coordination/src/updates, control/updates, protocol update definitions, script/build_runtime_release.mjs and script/publish_release.mjs | Retire old delivery path after extracting signed verification, drain, health and rollback behaviour for node and engine updates |
 | Access | coordination/src/protocol/capabilities and guest/windows | Refactor contracts, use Windows behaviour as reference only |
 | Access | Node guest worker and seven-agent service | Retire |
-| Environment | Android and iOS providers, browser automation and warm pools | Roadmap, preserve mobile lease logic for adapters |
+| Environment | Android and iOS providers | Refactor proven lease logic into future mobile adapters |
+| Environment | Browser automation | Roadmap adapter for the browser workload kind |
+| Environment | Legacy warm pools | Roadmap under D33 |
 | Clients | dashboard/, sdk/typescript/ | Refactor onto the public API |
 | Clients | coordination/src/dashboard.ts, canaveral/web, legacy SDK and consumer schema | Retire gateway, embedded copy and 0.x client path |
 | Foundation | Remaining coordination/ controller, host, CLI, tests, runner enrolment, two-ledger mapping, migration fixtures, Kubernetes node deployment | Retire after consulting behaviour and failure cases |
@@ -251,7 +273,10 @@ See [existing code](../architecture.md#existing-code) for D19 and D33.
 
 Use [core testing](testing.md) and [coverage.yaml](../../script/core/coverage.yaml).
 Each family has one inventory maintainer below. That maintainer checks
-completeness. The owner of a behaviour supplies the tests. Prefixes include
+completeness, including job-to-test mappings. The owner of a behaviour
+supplies the tests. For feature and trait IDs, use the implementing module
+above. For cross-boundary traits use the publisher. Foundation owns the
+inventory mechanism and integration checks. Prefixes include
 all suffixes. Keep existing uncovered and unhosted cases visible.
 
 | Maintainer | Coverage families | Inventory under script/core (omit .coverage.mjs) |
