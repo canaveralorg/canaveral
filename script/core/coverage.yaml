@@ -27,13 +27,11 @@ coverage:
           - canaverald-bin::local_cli::tests::daemon_command_surface_is_local
           - canaverald-bin::local_cli::tests::command_paths_include_nested_and_flattened_commands
           - http::cli_end_to_end
-      - job: legacy-validation
+      - job: validate
         tests:
           - boundaries::core boundaries reject indirect internal crates and daemon HTTP clients
           - boundaries::daemon boundary rejects API subcommands
           - boundaries::boundary runner reports when cargo is missing
-      - job: validate
-        tests:
           - coverage-checker::client and daemon status commands have separate coverage IDs
           - coverage-checker::Windows installer inventory never invokes Unix command discovery
   - capabilities:
@@ -769,7 +767,7 @@ coverage:
       - job: core/foundation
         tests:
           - http::api_does_not_serve_dashboard_assets
-      - job: legacy-validation
+      - job: validate
         tests:
           - boundaries::daemon boundary rejects static asset serving and embedding
   - capabilities:
@@ -4061,8 +4059,10 @@ coverage:
     checks:
       - job: validate
         tests:
-          - ci-scoping::release validates the tag revision and requires it on main before publishing
           - ci-scoping::Cargo selection follows transitive, target-specific and development dependencies
+          - ci-scoping::documents, one crate and shared inputs select their own checks
+          - ci-scoping::a lockfile change selects the crates that use the changed package and the workspace checks
+          - ci-scoping::every core crate belongs to an area that a job covers
           - ci-scoping::unknown input
           - ci-scoping::input discovery requires explicit sharing for Rust, script, workflow and fixture reads
           - ci-scoping::input discovery reads every tracked source kind
@@ -4082,7 +4082,6 @@ coverage:
           - ci-scoping::a step's working directory reaches the npm scripts and shell scripts it runs
           - ci-scoping::the shell lexer separates commands from quoting, patterns and here-documents
           - ci-scoping::child_process calls are found by binding, not by name
-          - ci-scoping::a draft edit to a crate that a validation script tests selects that job
           - ci-scoping::planner changes run the full suite
           - ci-scoping::planner helper changes run the full suite
           - ci-scoping::gate source changes run the full suite
@@ -4091,7 +4090,7 @@ coverage:
           - ci-scoping::unknown core tools run the full suite
           - ci-scoping::code owners run the full suite
           - ci-scoping::core workflow changes run the full suite
-          - ci-scoping::reusable workflow changes run the full suite
+          - ci-scoping::cache action changes run the full suite
           - ci-scoping::area map changes run the full suite
           - ci-scoping::input discovery changes run the full suite
           - ci-scoping::smoke test changes select broad checks
@@ -4100,8 +4099,7 @@ coverage:
           - coverage-checker::a workflow job missing from the area map fails the check
           - ci-scoping::core jobs from main run only when their own inputs change
           - ci-scoping::lease models and lab harness select their own core jobs when present
-          - coverage-checker::optional core jobs must use their scope when present
-          - ci-scoping::standalone Linux probe and nightly soak scripts are scoped to their workflows
+          - ci-scoping::standalone Linux probe and soak scripts are scoped to their workflows
   - capabilities:
       - feature:ci-required-gate
     checks:
@@ -4109,7 +4107,6 @@ coverage:
         tests:
           - ci-scoping::unselected skips require a successful detector and cancellation cannot pass
           - ci-scoping::unexpected nested skip
-          - ci-scoping::missing proof
           - ci-scoping::missing coverage proof
           - ci-scoping::checked-in validation separates draft feedback and cannot skip the required gate
           - ci-scoping::the actual full gate ignores an undersized planner output and rejects skips
@@ -4119,24 +4116,73 @@ coverage:
           - coverage-checker::the permission check rejects a callee that exceeds any caller, at any depth
           - coverage-checker::action pins reject a truncated SHA before GitHub loads the workflow
           - coverage-checker::caller jobs reject step keys, missing inputs and wrong literal types
-          - ci-scoping::a reusable browser image job needs its completion proof
-          - ci-scoping::the workflow check rejects step skips, allowed failures and unproven reusable jobs
-          - ci-scoping::a full run requires requested remote TLS and the fixed core jobs
-          - ci-scoping::the full gate requires every core job in the area map, including main's newer jobs
-          - coverage-checker::no workflow runs on pull_request_target or workflow_run
+          - ci-scoping::the workflow check rejects step skips, allowed failures and other reusable workflows
+          - ci-scoping::a full run requires every fixed job and core job
+          - ci-scoping::the full gate requires every core job in the area map
+          - coverage-checker::no workflow runs on pull_request_target, workflow_run or a schedule
           - coverage-checker::main validation calls the full workflow unless enforce mode has a positive verification
           - ci-scoping::main validation verifies the exact SHA and reads every latest-job page
           - ci-scoping::main validation accepts carried successes when the queue gate ran again
           - ci-scoping::main validation retries a bounded number of API requests and hides error details
           - ci-scoping::main validation stops the current request and retries at the overall deadline
           - ci-scoping::main validation CLI writes the decision and effective mode to Actions
-          - "ci-scoping::the plan must keep the always-run jobs: shard missing from plan and results"
+          - "ci-scoping::the plan must keep the always-run jobs: validate missing from plan and results"
           - "ci-scoping::the plan must keep the always-run jobs: core flag missing from plan and results"
           - "ci-scoping::the plan must keep the always-run jobs: validate unselected and skipped"
           - "ci-scoping::the plan must keep the always-run jobs: workflow lint unselected and skipped"
           - "ci-scoping::the plan must keep the always-run jobs: empty core plan"
           - "ci-scoping::the plan must keep the always-run jobs: selected core job behind an unselected caller"
           - ci-scoping::a gate without an explicit draft flag applies the full rule
+  - capabilities:
+      - feature:ci-shared-cache-refresh
+    checks:
+      - job: validate
+        tests:
+          - coverage-checker::a verified main push refreshes the shared caches when one of their keys changed
+          - coverage-checker::one core job fetches the complete lockfile before saving a main download miss
+          - coverage-checker::the local Cargo cache action follows the required workflow policy
+  # Native helpers and tools without a derived capability surface. Each job must
+  # run these commands unconditionally.
+  - capabilities:
+      - feature:boot-bundle-crate
+    checks:
+      - job: core/boot-bundle
+        commands:
+          - cargo clippy -p canaveral-boot-bundle --all-targets --locked -- -D warnings
+          - cargo test -p canaveral-boot-bundle --locked
+  - capabilities:
+      - feature:apple-native-crate
+    checks:
+      - job: core/apple-native
+        commands:
+          - cargo clippy -p canaveral-apple-native --all-targets --locked -- -D warnings
+          - cargo test -p canaveral-apple-native --locked
+  - capabilities:
+      - feature:mobile-native-crates
+    checks:
+      - job: core/mobile-native
+        commands:
+          - cargo clippy -p 'canaveral-mobile-*' --all-targets --locked -- -D warnings
+          - cargo test -p 'canaveral-mobile-*' --locked
+  - capabilities:
+      - feature:swift-package-build
+      - feature:swift-package-hosted-suites
+    checks:
+      - job: core/swift-package
+        commands:
+          - swift build --package-path VirtualMachines --jobs 2
+          - swift test --package-path VirtualMachines --jobs 2 --filter 'DirectBoot|SerialConsoleTests|GuestAssignmentTests|GuestBootstrapTests|GuestTLSTests'
+          - bash tools/macos-image/build-guest-app.sh --adhoc "$RUNNER_TEMP/macos-guest"
+  - capabilities:
+      - feature:repository-hook-tests
+      - feature:linux-guest-builder-tests
+      - feature:linux-guest-desktop-helper-tests
+    checks:
+      - job: core/tools
+        commands:
+          - node --test script/githooks.test.mjs script/verify_linux_boot_inputs.test.mjs
+          - node --test tools/linux-guest-builder/*.test.mjs
+          - node --test VirtualMachines/GuestHelpers/linux_desktop.test.ts
   - capabilities:
       - feature:ci-current-base-gate
       - feature:ci-merge-queue-base-freshness
@@ -4166,7 +4212,7 @@ coverage:
           - ci-scoping::a carried run never carries another pull request's or an earlier base's run for the same commit
           - ci-scoping::the actual gate re-reads the pull request base on ready pull requests
           - ci-scoping::a finished run is judged by its jobs, not by an author-controlled title
-          - ci-scoping::the workflow check rejects step skips, allowed failures and unproven reusable jobs
+          - ci-scoping::the workflow check rejects step skips, allowed failures and other reusable workflows
   - capabilities:
       - feature:ci-ready-scoped-omissions
     checks:
@@ -8140,7 +8186,7 @@ coverage:
   - capabilities:
       - feature:interpreter-scanner-swift-imports
     checks:
-      - job: legacy-validation
+      - job: validate
         tests:
           - interpreter-scanner::dependency scanner distinguishes Swift imports from embedded interpreter source
   - capabilities:

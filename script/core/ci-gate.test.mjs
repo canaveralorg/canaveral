@@ -7,33 +7,31 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { carryCandidates, carryForward, carryTitle, carryVerdict, freshnessErrors, gateProof, proofVerdict, gateErrors, proofJobs, readFreshness, readMainValidation, requiredCoreJobs, requiredJobs, shards } from './ci-gate.mjs';
+import { carryCandidates, carryForward, carryTitle, carryVerdict, freshnessErrors, gateProof, proofVerdict, gateErrors, readFreshness, readMainValidation, requiredCoreJobs, requiredJobs } from './ci-gate.mjs';
 
 const success = outputs => ({ result: 'success', outputs });
 function fixture(scope = true) {
-  const plan = { validate: { validate: true, 'workflow-lint': true, core: scope, ...Object.fromEntries(shards.map(id => [id, scope])) }, core: { foundation: scope } };
+  const plan = { validate: { validate: true, 'workflow-lint': true, core: scope }, core: { foundation: scope } };
   const results = {
     detect: success(),
     validate: success({ 'core-coverage': 'true' }),
     'workflow-lint': success(),
     core: scope ? success({ results: JSON.stringify({ foundation: success() }) }) : { result: 'skipped' },
-    ...Object.fromEntries(shards.map(id => [id, scope ? success({ completed: 'true' }) : { result: 'skipped' }])),
   };
   return { plan, results };
 }
 
 for (const [label, change, expected] of [
   ['all selected proofs exist', () => {}, false],
-  ['selected shard skips', ({ results }) => { results[shards[0]].result = 'skipped'; }, true],
-  ['selected shard fails', ({ results }) => { results[shards[0]].result = 'failure'; }, true],
-  ['selected shard cancelled', ({ results }) => { results[shards[0]].result = 'cancelled'; }, true],
-  ['unselected job failure', ({ plan, results }) => { plan.validate[shards[0]] = false; results[shards[0]].result = 'failure'; }, true],
-  ['missing proof', ({ results }) => { delete results[shards[0]].outputs.completed; }, true],
+  ['selected job skips', ({ results }) => { results.core.result = 'skipped'; }, true],
+  ['selected job fails', ({ results }) => { results.core.result = 'failure'; }, true],
+  ['selected job cancelled', ({ results }) => { results.core.result = 'cancelled'; }, true],
+  ['unselected job failure', ({ results }) => { results.core.outputs.results = '{"foundation":{"result":"success"},"followup":{"result":"failure"}}'; }, true],
   ['missing coverage proof', ({ results }) => { delete results.validate.outputs['core-coverage']; }, true],
-  ['missing job', ({ results }) => { delete results[shards[0]]; }, true],
+  ['missing job', ({ results }) => { delete results['workflow-lint']; }, true],
   ['unknown job', ({ results }) => { results.extra = { result: 'skipped' }; }, true],
-  ['bad plan flag', ({ plan }) => { plan.validate[shards[0]] = 'false'; }, true],
-  ['missing selection', ({ plan }) => { delete plan.validate[shards[0]]; }, true],
+  ['bad plan flag', ({ plan }) => { plan.core.foundation = 'false'; }, true],
+  ['missing selection', ({ plan }) => { delete plan.core.foundation; plan.core.followup = true; }, true],
   ['detector fails', ({ results }) => { results.detect.result = 'failure'; }, true],
   ['detector cancelled', ({ results }) => { results.detect.result = 'cancelled'; }, true],
   ['unexpected nested skip', ({ results }) => { results.core.outputs.results = '{"foundation":{"result":"skipped"}}'; }, true],
@@ -59,16 +57,6 @@ test('a core job can skip while another core job succeeds', () => {
   plan.core.followup = false;
   results.core.outputs.results = '{"foundation":{"result":"success"},"followup":{"result":"skipped"}}';
   results.detect.outputs = { plan: JSON.stringify(plan) };
-  assert.deepEqual(gateErrors(results), []);
-});
-
-test('a reusable browser image job needs its completion proof', () => {
-  const { plan, results } = fixture();
-  plan.validate['browser-vm-image'] = true;
-  results['browser-vm-image'] = success({});
-  results.detect.outputs = { plan: JSON.stringify(plan) };
-  assert.deepEqual(gateErrors(results), ['browser-vm-image has no completion proof.']);
-  results['browser-vm-image'].outputs.completed = 'true';
   assert.deepEqual(gateErrors(results), []);
 });
 
@@ -373,17 +361,20 @@ function fullRun() {
   const results = Object.fromEntries(['detect', ...requiredJobs].map(id => [id, success({})]));
   results.core.outputs.results = JSON.stringify(Object.fromEntries(requiredCoreJobs.map(id => [id, success()])));
   results.validate.outputs['core-coverage'] = 'true';
-  for (const id of proofJobs) results[id].outputs.completed = 'true';
-  results['remote-tls-acceptance'] = { result: 'skipped' };
   return results;
 }
 
-test('a full run requires requested remote TLS and the fixed core jobs', () => {
+test('a full run requires every fixed job and core job', () => {
   const results = fullRun();
   assert.deepEqual(gateErrors(results, false, { full: true }), []);
-  assert.notDeepEqual(gateErrors(results, false, { full: true, tls: true }), []);
-  results['remote-tls-acceptance'] = success();
-  assert.deepEqual(gateErrors(results, false, { full: true, tls: true }), []);
+  for (const id of requiredJobs) {
+    for (const result of [undefined, 'skipped', 'failure', 'cancelled']) {
+      const incomplete = fullRun();
+      if (result) incomplete[id].result = result;
+      else delete incomplete[id];
+      assert.ok(gateErrors(incomplete, false, { full: true }).includes(`${id} did not succeed (${result ?? 'missing'}).`), id);
+    }
+  }
   for (const id of requiredCoreJobs) {
     const missing = fullRun();
     const reported = JSON.parse(missing.core.outputs.results);
@@ -393,8 +384,8 @@ test('a full run requires requested remote TLS and the fixed core jobs', () => {
   }
 });
 
-test('the full gate requires every core job in the area map, including main\'s newer jobs', () => {
-  for (const id of ['foundation', 'linux-capabilities', 'vm-driver', 'vm-linux', 'mesh-control', 'linux-mesh-wire', 'apple-helper', 'foundation-web', 'foundation-web-portable', 'foundation-browser', 'lease-proofs', 'lease-projection', 'lease-mutations', 'lease-witnesses']) {
+test('the full gate requires every core job in the area map', () => {
+  for (const id of ['foundation', 'vm-driver', 'linux-mesh-wire', 'apple-helper', 'foundation-web', 'lease-proofs', 'container', 'project-network', 'storage-local', 'storage-image', 'boot-bundle', 'apple-native', 'mobile-native', 'swift-package', 'tools']) {
     assert.ok(requiredCoreJobs.includes(id), id);
   }
   for (const result of ['failure', 'cancelled', 'skipped']) {
@@ -407,7 +398,7 @@ test('the full gate requires every core job in the area map, including main\'s n
 });
 
 for (const [label, change] of [
-  ['shard missing from plan and results', ({ plan, results }) => { delete plan.validate[shards[0]]; delete results[shards[0]]; }],
+  ['validate missing from plan and results', ({ plan, results }) => { delete plan.validate.validate; delete results.validate; }],
   ['core flag missing from plan and results', ({ plan, results }) => { delete plan.validate.core; plan.core.foundation = false; delete results.core; }],
   ['validate unselected and skipped', ({ plan, results }) => { plan.validate.validate = false; results.validate = { result: 'skipped' }; }],
   ['workflow lint unselected and skipped', ({ plan, results }) => { plan.validate['workflow-lint'] = false; results['workflow-lint'] = { result: 'skipped' }; }],

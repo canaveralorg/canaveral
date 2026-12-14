@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { changedCoverageJobs, changedLockPackages, changedMembers, packageKey, workflowJobs } from './ci-inputs.mjs';
 import { jobCommands } from './check-coverage.mjs';
-import { classify, commandScopeIssues, condition, config, declaredInputJobs, diffPaths, lexShell, lockAreas, pullRequestPlan, planJobs, planReady, processCalls, rustAreas } from './ci-plan.mjs';
+import { activeEvent, classify, commandScopeIssues, condition, config, declaredInputJobs, diffPaths, lexShell, lockAreas, pullRequestPlan, planJobs, planReady, processCalls, rustAreas } from './ci-plan.mjs';
 
 const cwd = '/repo';
 const packageAt = (name, source = null) => ({ id: name, name, version: '1', source, manifest_path: `/repo/crates/${name}/Cargo.toml` });
@@ -32,16 +32,15 @@ test('Cargo selection follows transitive, target-specific and development depend
 });
 
 const cargo = new Map([
-  ['crates/canaveral-domain/', new Set(['foundation', 'images'])],
-  ['crates/runner-client/', new Set(['rust', 'runner', 'models', 'satellite', 'images'])],
+  ['crates/canaveral-domain/', new Set(['foundation', 'installer'])],
+  ['crates/mobile-native/', new Set(['mobile-native'])],
 ]);
 for (const [label, paths, enabled, full, inputs] of [
   ['docs', ['docs/core/testing.md', 'crates/canaveral-domain/README.md'], [], false],
-  ['test-read docs', ['docs/events.md'], ['typescript'], false, new Map([['docs/events.md', ['coordination/test/error-catalogue.test.ts']]])],
-  ['core dependency', ['crates/canaveral-domain/src/lib.rs'], ['foundation', 'core', 'images'], false],
-  ['runner dependency', ['crates/runner-client/src/lib.rs'], ['rust', 'runner', 'models', 'satellite', 'images'], false],
-  ['dashboard', ['dashboard/src/app.tsx'], ['dashboard'], false],
-  ['migration fixtures', ['fixtures/migration/model-job.json'], ['typescript', 'rust'], false],
+  ['test-read docs', ['docs/core/mesh.md'], ['foundation-web'], false, new Map([['docs/core/mesh.md', ['dashboard/foundation/src/docs.test.ts']]])],
+  ['core dependency', ['crates/canaveral-domain/src/lib.rs'], ['foundation', 'core', 'installer'], false],
+  ['native helper', ['crates/mobile-native/src/lib.rs'], ['mobile-native'], false],
+  ['dashboard', ['dashboard/foundation/src/app.tsx'], ['foundation-web'], false],
   ['unknown input', ['new-input'], [], true],
   ['unknown crate', ['crates/who-knows/src/lib.rs'], [], true],
   ['toolchain', ['rust-toolchain.toml'], [], true],
@@ -54,13 +53,13 @@ for (const [label, paths, enabled, full, inputs] of [
   ['validate workflow', ['.github/workflows/validate.yaml'], [], true],
   ['main verification workflow is CI policy', ['.github/workflows/main.yaml'], [], true],
   ['core workflow changes run the full suite', ['.github/workflows/core.yaml'], [], true],
-  ['reusable workflow changes run the full suite', ['.github/workflows/coordination-shard.yaml'], [], true],
+  ['cache action changes run the full suite', ['.github/actions/cargo-cache/action.yaml'], [], true],
   ['area map changes run the full suite', ['script/core/ci-areas.json'], [], true],
   ['input discovery changes run the full suite', ['script/core/ci-discovery.mjs'], [], true],
   ['smoke test changes select broad checks', ['script/smoke/build.test.mjs'], [], true],
   ['code owners run the full suite', ['.github/CODEOWNERS'], [], true],
   ['coverage checker changes run the full suite', ['script/core/check-coverage.mjs'], [], true],
-  ['member manifests select the workspace graph jobs', ['crates/canaveral-domain/Cargo.toml'], ['foundation', 'core', 'images'], false],
+  ['member manifests select the workspace graph jobs', ['crates/canaveral-domain/Cargo.toml'], ['foundation', 'core', 'installer'], false],
   ['full event or failed comparison', null, [], true],
 ]) test(label, () => {
   const result = classify(paths, cargo, inputs);
@@ -69,45 +68,31 @@ for (const [label, paths, enabled, full, inputs] of [
   assert.deepEqual(selected.sort(), (full ? Object.keys(result.areas) : enabled).sort());
 });
 
-test('served dashboard assets select the controller shard and enter its fingerprint inputs', () => {
-  const validate = { jobs: { 'typescript-parallel-1': {}, 'typescript-parallel-2': {} } };
-  const core = { jobs: {} };
-  const path = 'canaveral/web/index.html';
-  const scope = classify([path], cargo);
-  const plan = planJobs(scope, validate, core);
-  assert.equal(scope.full, false);
-  assert.equal(plan.validate['typescript-parallel-1'], true);
-  assert.equal(plan.validate['typescript-parallel-2'], false);
-  assert.ok(declaredInputJobs(validate, core, cargo, new Map())(path).includes('typescript-parallel-1'));
-});
-
 test('checker helpers and tests select inventory jobs and no product-only jobs', () => {
   const validate = { jobs: {
     validate: { steps: [{ run: 'node --test script/core/check-coverage.test.mjs' },
       { run: "node script/core/check-coverage.mjs\necho checked" }] },
-    'legacy-validation': { steps: [{ run: 'node ./script/core/check-coverage.mjs' }] },
-    rust: { steps: [{ run: 'echo node script/core/check-coverage.mjs' }] },
     'workflow-lint': {},
   } };
   const core = { jobs: {
-    foundation: { steps: [{ run: 'node script/core/check-coverage.mjs --job core/foundation' }] },
+    foundation: { steps: [{ run: 'node ./script/core/check-coverage.mjs --job core/foundation' }] },
+    'storage-local': { steps: [{ run: 'echo node script/core/check-coverage.mjs' }] },
     'linux-capabilities': { steps: [{ run: 'bash script/core/check-linux.sh' }] },
   } };
   for (const file of ['check-coverage.test.mjs', 'vm.coverage.mjs', 'linux-mesh.coverage.mjs']) {
     const scope = classify(['script/core/' + file], cargo);
     assert.equal(scope.full, false, file);
     const plan = planJobs(scope, validate, core);
-    assert.deepEqual(plan.jobs, ['validate', 'legacy-validation', 'core/foundation'], file);
-    assert.deepEqual(plan.core, { foundation: true, 'linux-capabilities': false }, file);
-    assert.equal(plan.validate.rust, false, file);
+    assert.deepEqual(plan.jobs, ['validate', 'core/foundation'], file);
+    assert.deepEqual(plan.core, { foundation: true, 'storage-local': false, 'linux-capabilities': false }, file);
     assert.equal(plan.validate['workflow-lint'], true, file);
   }
-  const combined = planJobs(classify(['script/core/vm.coverage.mjs', 'fixtures/migration/model-job.json'], cargo), validate, core);
-  assert.equal(combined.validate.rust, true);
+  const combined = planJobs(classify(['script/core/vm.coverage.mjs', 'script/core/check-linux.sh'], cargo), validate, core);
+  assert.equal(combined.core['linux-capabilities'], true);
 });
 
 test('lease models and lab harness select their own core jobs when present', () => {
-  const validate = { jobs: { validate: {}, 'model-conformance': {}, rust: {} } };
+  const validate = { jobs: { validate: {} } };
   const core = { jobs: {
     'lease-proofs': {}, 'lease-projection': {}, 'lease-mutations': {},
     'lease-witnesses': {}, 'lab-linux': {}, 'lab-macos': {}, foundation: {},
@@ -121,13 +106,11 @@ test('lease models and lab harness select their own core jobs when present', () 
     assert.equal(scope.full, false, path);
     const plan = planJobs(scope, validate, core);
     assert.deepEqual(Object.keys(plan.core).filter(id => plan.core[id]), enabled, path);
-    assert.equal(plan.validate['model-conformance'], false, path);
-    assert.equal(plan.validate.rust, false, path);
   }
 });
 
-test('standalone Linux probe and nightly soak scripts are scoped to their workflows', () => {
-  const validate = { jobs: { validate: {}, rust: {} } };
+test('standalone Linux probe and soak scripts are scoped to their workflows', () => {
+  const validate = { jobs: { validate: {} } };
   const core = { jobs: { foundation: {}, 'linux-capabilities': {} } };
   for (const [file, area, probe] of [
     ['check-linux.sh', 'linux-capabilities', true],
@@ -138,7 +121,6 @@ test('standalone Linux probe and nightly soak scripts are scoped to their workfl
     assert.equal(scope.areas[area], true, file);
     const plan = planJobs(scope, validate, core);
     assert.deepEqual(plan.core, { foundation: false, 'linux-capabilities': probe }, file);
-    assert.equal(plan.validate.rust, false, file);
   }
 });
 
@@ -155,7 +137,9 @@ test('platform-specific harnesses select their consuming jobs and enter their in
     ['script/core/build-firecracker-fixture.sh', ['vm-firecracker']],
     ['script/core/run-firecracker-fixture.sh', ['vm-firecracker']],
     ['script/core/container-fixture.sh', ['container-native', 'host-executor-native']],
-    ['crates/host-installer/src/pins.json', ['container-native', 'host-executor-native']],
+    ['crates/canaveral-container/runtime-pins.json', ['container-native', 'host-executor-native', 'linux-capabilities']],
+    ['tools/macos-image/build-guest-app.sh', ['apple-helper', 'swift-package', 'tools']],
+    ['tools/linux-guest-builder/install.mjs', ['tools']],
   ]) {
     assert.deepEqual(selected([path]), jobs, path);
     const inputs = declaredInputJobs(validate, core, new Map(), new Map());
@@ -164,7 +148,7 @@ test('platform-specific harnesses select their consuming jobs and enter their in
 });
 
 test('the core wrapper uses the pull request plan on ready and draft runs', () => {
-  assert.equal(condition('core'), condition('browser-vm-image').replace("'browser-vm-image'", "'core'"));
+  assert.equal(condition('core'), `(${activeEvent}) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['core'] == true)`);
 });
 
 test('draft and ready plans use the complete tested diff', t => {
@@ -181,14 +165,14 @@ test('draft and ready plans use the complete tested diff', t => {
   };
   writeTree('.github/workflows/validate.yaml', 'jobs: {}');
   writeTree('docs/events.md', '# Events');
-  const base = git('commit-tree', writeTree('dashboard/src/document.ts', "export const document = 'docs/events.md';"), '-m', 'base');
+  const base = git('commit-tree', writeTree('dashboard/foundation/src/document.ts', "export const document = 'docs/events.md';"), '-m', 'base');
   const docs = writeTree('docs/core/ownership.md', '# Ownership');
   const docsHead = git('commit-tree', docs, '-p', base, '-m', 'docs');
-  const tools = writeTree('tools/browser-image/config', 'browser input');
+  const tools = writeTree('tools/linux-guest-builder/config', 'builder input');
   const first = git('commit-tree', tools, '-p', docsHead, '-m', 'first push');
-  const next = git('commit-tree', writeTree('dashboard/src/app.tsx', 'dashboard input'), '-p', first, '-m', 'second push');
-  const validate = { jobs: { validate: {}, 'workflow-lint': {}, 'browser-vm-image': {}, dashboard: {}, rust: {} } };
-  const core = { jobs: { foundation: { if: condition('core/foundation') } } };
+  const next = git('commit-tree', writeTree('dashboard/foundation/src/app.tsx', 'dashboard input'), '-p', first, '-m', 'second push');
+  const validate = { jobs: { validate: {}, 'workflow-lint': {}, core: {} } };
+  const core = { jobs: Object.fromEntries(['foundation', 'foundation-web', 'tools'].map(id => [id, { if: condition('core/' + id) }])) };
   const packages = [...new Set(Object.values(config.cargo).flatMap(selector => selector.packages ?? []))]
     .map(name => ({ ...packageAt(name), manifest_path: join(repo, 'crates', name, 'Cargo.toml'), targets: [] }));
   const newGraph = { directory: repo, metadata: { packages, workspace_members: packages.map(pkg => pkg.id),
@@ -200,35 +184,33 @@ test('draft and ready plans use the complete tested diff', t => {
     return planReady(repo, event, validate, core, { sha: tree, newGraph });
   };
   const merge = (head, tree = git('rev-parse', head + '^{tree}')) => git('commit-tree', tree, '-p', base, '-p', head, '-m', 'test merge');
-  const running = plan => Object.keys(plan.validate).filter(id => plan.validate[id]).sort();
-  const mandatory = ['validate', 'workflow-lint'];
+  const running = plan => Object.keys(plan.core).filter(id => plan.core[id]).sort();
   {
     const plan = ready(merge(docsHead), docsHead);
     assert.equal(plan.full, false, plan.reason);
-    assert.deepEqual(running(plan), mandatory);
-    assert.equal(plan.core.foundation, false);
+    assert.deepEqual(running(plan), []);
+    assert.deepEqual(plan.validate, { validate: true, 'workflow-lint': true, core: false });
   }
   const current = merge(next);
   const impact = ready(current, next);
-  assert.deepEqual(running(impact), ['browser-vm-image', 'dashboard', ...mandatory]);
+  assert.deepEqual(running(impact), ['foundation-web', 'tools']);
   for (const draft of [true, false]) {
     const plan = pullRequestPlan(impact, current, draft);
-    assert.deepEqual(plan.types, ['dashboard']);
-    assert.deepEqual(plan.smoke, draft ? [] : ['web']);
+    assert.deepEqual(plan.types, ['sdk/typescript', 'dashboard/foundation']);
+    assert.deepEqual(plan.smoke, draft ? [] : ['library', 'foundation']);
   }
   const unknownHead = git('commit-tree', writeTree('unknown.input', 'unknown'), '-p', next, '-m', 'unknown');
   {
     const plan = ready(merge(unknownHead), unknownHead);
     assert.equal(plan.full, true);
-    assert.equal(plan.validate.rust, true);
-    assert.equal(plan.core.foundation, true);
+    assert.deepEqual(running(plan), ['foundation', 'foundation-web', 'tools']);
   }
   git('read-tree', base);
   const readDoc = git('commit-tree', writeTree('docs/events.md', '# Updated events'), '-p', base, '-m', 'consumer input');
   {
     const plan = ready(merge(readDoc), readDoc);
     assert.equal(plan.full, false, plan.reason);
-    assert.deepEqual(running(plan), ['dashboard', ...mandatory]);
+    assert.deepEqual(running(plan), ['foundation-web']);
   }
 });
 
@@ -237,14 +219,12 @@ test('invalid ref input cannot become a Git option', () => {
 });
 
 test('an unscoped job in a merging core branch always runs', () => {
-  const validate = { jobs: { detect: {}, validate: {}, core: {}, 'ci-required': {}, 'browser-vm-image': {}, 'remote-tls-acceptance': {} } };
+  const validate = { jobs: { detect: {}, validate: {}, core: {}, 'ci-required': {} } };
   const core = { jobs: { foundation: {}, follower: {} } };
   const plan = planJobs(classify(['docs/core/testing.md'], cargo), validate, core);
   assert.deepEqual(plan.core, { foundation: false, follower: true });
   assert.equal(plan.validate.core, true);
   assert.equal(plan.validate.validate, true);
-  assert.equal(plan.validate['remote-tls-acceptance'], false);
-  assert.equal(planJobs(classify(null, cargo), validate, core, { tls: true }).validate['remote-tls-acceptance'], true);
 });
 
 test('Cargo.lock updates reach Rust roots and leave other job families alone', () => {
@@ -260,7 +240,7 @@ test('Cargo.lock updates reach Rust roots and leave other job families alone', (
       { id: name, dependencies: [] },
     ] },
   });
-  assert.deepEqual([...lockAreas(new Set([packageKey('old', '1')]), graph('added'), graph('old'))].sort(), ['foundation', 'rust', 'typescript']);
+  assert.deepEqual([...lockAreas(new Set([packageKey('old', '1')]), graph('added'), graph('old'))].sort(), ['foundation', 'mobile-native']);
 });
 
 test('membership-only edits are distinct from Cargo profile edits', () => {
@@ -282,7 +262,7 @@ test('coverage data selects jobs from changed capability rows', () => {
 });
 
 test('a workflow reading a changed input maps to its caller jobs', () => {
-  const validate = { jobs: { caller: { uses: './.github/workflows/shard.yaml' }, rust: {} } };
+  const validate = { jobs: { caller: { uses: './.github/workflows/shard.yaml' }, validate: {} } };
   const core = { jobs: { foundation: {}, future: {} } };
   assert.deepEqual(workflowJobs('.github/workflows/shard.yaml', validate, core), ['caller']);
   assert.deepEqual(workflowJobs('.github/workflows/core.yaml', validate, core), ['core/foundation', 'core/future']);
@@ -290,25 +270,25 @@ test('a workflow reading a changed input maps to its caller jobs', () => {
 
 test('a job running a workspace-wide or globbed command must have an area that covers what it reads', () => {
   const scopes = {
-    paths: { rust: [], mesh: [], foundation: [], images: [], tooling: ['script/tool.mjs'], docs: ['docs/'] },
+    paths: { mesh: [], foundation: [], mobile: [], tooling: ['script/githooks.mjs'], docs: ['docs/'] },
     cargo: {
-      rust: { workspaceExcept: ['canaveral-mesh'] },
       mesh: { packages: ['canaveral-mesh'] },
       foundation: { packages: ['canaveral-domain'] },
-      images: { workspaceExcept: [], binsOnly: true },
+      mobile: { packages: ['canaveral-mobile-native'], prefixes: ['canaveral-mobile-'] },
     },
     workspaceGraph: ['foundation'],
-    jobs: { rust: ['rust'], mesh: ['mesh'], foundation: ['foundation'], images: ['images'], tools: ['tooling'] },
+    jobs: { mesh: ['mesh'], foundation: ['foundation'], mobile: ['mobile'], tools: ['tooling'] },
   };
   const check = (commands, options = {}) => commandScopeIssues(commands, { scopes, ...options });
-  // The reported case: formatting every crate from a job whose area leaves one out.
-  assert.deepEqual(check({ rust: ['rustup show\ncargo fmt --all --check'] }),
-    ['Job rust runs workspace-wide `cargo fmt` but no area covers every workspace member it reads']);
-  assert.deepEqual(check({ rust: ['cargo fmt --all --check'] }, { always: ['rust'] }), []);
-  assert.deepEqual(check({ rust: ['cargo clippy --workspace --exclude canaveral-mesh --all-targets -- -D warnings'] }), []);
-  assert.equal(check({ rust: ['cargo test --workspace --locked'] }).length, 1);
-  assert.equal(check({ rust: ['CARGO_TERM_COLOR=always cargo build --locked'] }).length, 1, 'no package list reads the workspace');
-  assert.deepEqual(check({ rust: ['cargo check -p canaveral-store --target x'] }), []);
+  // No area reads every crate, so a scoped job cannot run over the workspace.
+  assert.deepEqual(check({ mesh: ['rustup show\ncargo fmt --all --check'] }),
+    ['Job mesh runs workspace-wide `cargo fmt` but no area covers every workspace member it reads']);
+  assert.deepEqual(check({ validate: ['cargo fmt --all --check'] }, { always: ['validate'] }), []);
+  assert.equal(check({ mesh: ['cargo test --workspace --exclude canaveral-store --locked'] }).length, 1);
+  assert.equal(check({ mesh: ['CARGO_TERM_COLOR=always cargo build --locked'] }).length, 1, 'no package list reads the workspace');
+  // A package glob is read by its prefix.
+  assert.deepEqual(check({ mobile: ["cargo test -p 'canaveral-mobile-*' --locked"] }), []);
+  assert.equal(check({ mesh: ["cargo test -p 'canaveral-mobile-*' --locked"] }).length, 1);
   assert.deepEqual(check({ mesh: ['cargo test -p canaveral-mesh && cargo test -p canaveral-store'] }),
     ['Job mesh runs `cargo test` on canaveral-store outside its areas']);
   assert.deepEqual(check({ mesh: ['cargo deny --locked check'] }),
@@ -317,41 +297,37 @@ test('a job running a workspace-wide or globbed command must have an area that c
   assert.deepEqual(check({ mesh: ['cargo metadata --locked --format-version 1'] }),
     ['Job mesh runs cargo metadata over the workspace graph but has no area in workspaceGraph']);
   assert.deepEqual(check({ foundation: ['cargo metadata --locked --format-version 1'] }), []);
-  // Binary-only areas cover `--workspace --bins` builds, as the Dockerfile runs, and nothing else.
-  assert.deepEqual(check({ images: ['docker buildx build .', 'FROM rust\nRUN cargo build --release --workspace --bins --locked'] }), []);
-  assert.equal(check({ images: ['RUN cargo build --release --workspace --locked'] }).length, 1);
-  assert.equal(check({ images: ['cargo fmt --all --check'] }).length, 1);
   // Globbed test runners, including root npm scripts, read every file they
   // match. Files are classified with the repository's area map; an
   // unclassified file selects the full suite and needs no area.
-  const tracked = ['script/publish_release.test.mjs', 'script/unclassified.test.mjs', 'script/nested/x.test.mjs'];
+  const tracked = ['script/githooks.test.mjs', 'script/unclassified.test.mjs', 'script/nested/x.test.mjs'];
   const scripts = { 'test:tools': 'node --test script/*.test.mjs' };
   assert.deepEqual(check({ tools: ['npm run test:tools'] }, { tracked, scripts }), []);
   assert.deepEqual(check({ mesh: ['npm run test:tools'] }, { tracked, scripts }),
-    ['Job mesh runs script/publish_release.test.mjs through script/*.test.mjs but no area of the job contains it (through package.json)']);
-  assert.deepEqual(check({ mesh: ['npm --prefix dashboard run test:tools'] }, { tracked, scripts }), []);
+    ['Job mesh runs script/githooks.test.mjs through script/*.test.mjs but no area of the job contains it (through package.json)']);
+  assert.deepEqual(check({ mesh: ['npm --prefix sdk/typescript run test:tools'] }, { tracked, scripts }), []);
 });
 
 test('the scope check follows the scripts a job runs into the Cargo commands they start', () => {
   const scopes = {
     paths: { mesh: [], guard: [], tooling: [] },
-    cargo: { mesh: { packages: ['canaveral-mesh'] }, guard: { packages: ['canaveral-execution-core'] } },
+    cargo: { mesh: { packages: ['canaveral-mesh'] }, guard: { packages: ['canaveral-domain'] } },
     jobs: { legacy: ['tooling'], guarded: ['tooling', 'guard'], mesh: ['mesh'] },
   };
   const sources = {
-    'fixtures/verify.mjs': "import { spawnSync } from 'node:child_process';\nspawnSync('cargo',['test','-p','canaveral-execution-core','--test','lease_guard'],{});",
+    'fixtures/verify.mjs': "import { spawnSync } from 'node:child_process';\nspawnSync('cargo',['test','-p','canaveral-domain','--test','contract_lint'],{});",
     'fixtures/dynamic.mjs': "spawn('cargo', command(args), { stdio: 'inherit' });",
-    'fixtures/shell-string.mjs': "execSync('cargo test -p canaveral-execution-core --locked');",
+    'fixtures/shell-string.mjs': "execSync('cargo test -p canaveral-domain --locked');",
     'fixtures/template.mjs': 'execSync(`cargo test -p ${name}`);',
     'fixtures/asserts.test.mjs': "assert.equal(program, 'cargo');",
     'script/mesh.sh': '#!/bin/sh\n# cargo test -p canaveral-store is only a comment\nartifacts=$(cargo test -p canaveral-mesh --no-run)\nbash script/inner.sh\n',
-    'script/inner.sh': 'cargo build -p canaveral-execution-core\n',
+    'script/inner.sh': 'cargo build -p canaveral-domain\n',
     'pkg/package.json': JSON.stringify({ scripts: { build: 'node ../fixtures/verify.mjs', test: 'node ../fixtures/verify.mjs --quick' } }),
     'script/core/check-coverage.mjs': "invoke('cargo', [...command.split(' ')]);",
   };
   const tracked = Object.keys(sources);
   const check = (commands, options = {}) => commandScopeIssues(commands, { scopes, tracked, read: path => sources[path], ...options });
-  const outside = via => `Job legacy runs \`cargo test\` on canaveral-execution-core outside its areas (through ${via})`;
+  const outside = via => `Job legacy runs \`cargo test\` on canaveral-domain outside its areas (through ${via})`;
   // The reported case: a Node script that tests one crate from a job without that crate's area.
   assert.deepEqual(check({ legacy: ['node fixtures/verify.mjs'] }), [outside('fixtures/verify.mjs')]);
   assert.deepEqual(check({ guarded: ['node fixtures/verify.mjs'] }), []);
@@ -364,9 +340,9 @@ test('the scope check follows the scripts a job runs into the Cargo commands the
   assert.deepEqual(check({ legacy: ['node --test fixtures/*.test.mjs'] }), []);
   // Shell scripts are read line by line, including command substitutions and the scripts they run.
   assert.deepEqual(check({ mesh: ['bash script/mesh.sh'] }),
-    ['Job mesh runs `cargo build` on canaveral-execution-core outside its areas (through script/inner.sh)']);
+    ['Job mesh runs `cargo build` on canaveral-domain outside its areas (through script/inner.sh)']);
   assert.deepEqual(check({ mesh: ['./script/inner.sh'] }),
-    ['Job mesh runs `cargo build` on canaveral-execution-core outside its areas (through script/inner.sh)']);
+    ['Job mesh runs `cargo build` on canaveral-domain outside its areas (through script/inner.sh)']);
   // Scripts resolve against the step's working directory, and package scripts expand there.
   assert.deepEqual(check({ legacy: ['cd pkg\nnode ../fixtures/verify.mjs'] }), [outside('fixtures/verify.mjs')]);
   for (const run of ['npm --prefix pkg run build', 'npm run build --prefix pkg', 'cd pkg\nnpm run build', 'cd pkg\nnpm test -- --x']) {
@@ -388,22 +364,22 @@ test('the scope check follows the scripts a job runs into the Cargo commands the
 test('the scope check reports what it cannot read unless a checked declaration covers it', () => {
   const scopes = {
     paths: { guard: [], tooling: [], mesh: [] },
-    cargo: { mesh: { packages: ['canaveral-mesh'] }, guard: { packages: ['canaveral-execution-core'] } },
+    cargo: { mesh: { packages: ['canaveral-mesh'] }, guard: { packages: ['canaveral-domain'] } },
     jobs: { legacy: ['tooling'], guarded: ['tooling', 'guard'] },
   };
   const sources = {
-    'fixtures/guard.mjs': "import { spawnSync } from 'node:child_process';\nspawnSync('cargo', ['test', '-p', 'canaveral-execution-core']);",
+    'fixtures/guard.mjs': "import { spawnSync } from 'node:child_process';\nspawnSync('cargo', ['test', '-p', 'canaveral-domain']);",
     'fixtures/indirect.mjs': "import { spawnSync } from 'node:child_process';\nconst tool = 'cargo';\nspawnSync(tool, args);",
     'fixtures/passed.mjs': "import { spawnSync } from 'node:child_process';\nexport const run = (execute = spawnSync) => execute(program, args);",
     'fixtures/namespace.mjs': "import * as cp from 'node:child_process';\ncp.execFileSync(process.execPath, ['fixtures/guard.mjs']);",
-    'fixtures/required.cjs': "const { execFile: run } = require('child_process');\nrun('bash', ['-c', 'cargo check -p canaveral-execution-core']);",
+    'fixtures/required.cjs': "const { execFile: run } = require('child_process');\nrun('bash', ['-c', 'cargo check -p canaveral-domain']);",
     'fixtures/promisified.mjs': "import { execFile } from 'node:child_process';\nimport { promisify } from 'node:util';\nconst exec = promisify(execFile);\nawait exec(name, []);",
     'fixtures/beside.mjs': "import { spawnSync } from 'node:child_process';\nimport { fileURLToPath } from 'node:url';\nspawnSync(process.execPath, [fileURLToPath(new URL('./guard.mjs', import.meta.url)), input]);\nspawnSync('/usr/bin/codesign', options);",
     'fixtures/both.mjs': "import { spawnSync } from 'node:child_process';\nspawnSync(tool, []);\nspawnSync('cargo', ['test', '-p', 'canaveral-mesh']);",
   };
   const tracked = Object.keys(sources);
   const check = (commands, options = {}) => commandScopeIssues(commands, { scopes, tracked, read: path => sources[path], ...options });
-  const outside = via => `Job legacy runs \`cargo test\` on canaveral-execution-core outside its areas (through ${via})`;
+  const outside = via => `Job legacy runs \`cargo test\` on canaveral-domain outside its areas (through ${via})`;
   // The reported cases: an opaque target, and a program held in a variable.
   assert.deepEqual(check({ legacy: ['script=fixtures/guard.mjs\nnode "$script"'] }),
     ['Job legacy runs "$script", which the scope check cannot resolve to a tracked file']);
@@ -418,7 +394,7 @@ test('the scope check reports what it cannot read unless a checked declaration c
   // Literal forms are read: namespaces, require, absolute and file-relative paths.
   assert.deepEqual(check({ legacy: ['node fixtures/namespace.mjs'] }), [outside('fixtures/guard.mjs')]);
   assert.deepEqual(check({ legacy: ['node fixtures/required.cjs'] }),
-    ['Job legacy runs `cargo check` on canaveral-execution-core outside its areas (through fixtures/required.cjs)']);
+    ['Job legacy runs `cargo check` on canaveral-domain outside its areas (through fixtures/required.cjs)']);
   assert.deepEqual(check({ legacy: ['node fixtures/promisified.mjs'] }),
     ['Job legacy starts a program the scope check cannot read (through fixtures/promisified.mjs)']);
   assert.deepEqual(check({ legacy: ['cd fixtures\nnode beside.mjs'] }), [outside('fixtures/guard.mjs')]);
@@ -448,24 +424,24 @@ test('the scope check reports what it cannot read unless a checked declaration c
     'Declared opaque script fixtures/missing.mjs is not a tracked file',
     'Declared opaque script fixtures/missing.mjs must reach a nonempty list of known areas',
     'Declared opaque script fixtures/missing.mjs needs a reason',
-    'Job mesh runs `cargo test` on canaveral-execution-core outside its areas (through fixtures/guard.mjs)',
+    'Job mesh runs `cargo test` on canaveral-domain outside its areas (through fixtures/guard.mjs)',
   ]);
 });
 
 test('a step\'s working directory reaches the npm scripts and shell scripts it runs', () => {
-  const scopes = { paths: { guard: [], tooling: [] }, cargo: { guard: { packages: ['canaveral-execution-core'] } }, jobs: { legacy: ['tooling'] } };
+  const scopes = { paths: { guard: [], tooling: [] }, cargo: { guard: { packages: ['canaveral-domain'] } }, jobs: { legacy: ['tooling'] } };
   const sources = {
     'pkg/package.json': JSON.stringify({ scripts: { prebuild: 'bash ../script/outer.sh', build: 'tsc', test: 'node ../fixtures/guard.mjs' } }),
-    'fixtures/guard.mjs': "import { spawnSync } from 'node:child_process';\nspawnSync('cargo', ['test', '-p', 'canaveral-execution-core']);",
+    'fixtures/guard.mjs': "import { spawnSync } from 'node:child_process';\nspawnSync('cargo', ['test', '-p', 'canaveral-domain']);",
     'script/outer.sh': 'node ../fixtures/guard.mjs\ncd ..\nbash script/inner.sh\n',
-    'script/inner.sh': 'cargo build -p canaveral-execution-core\n',
+    'script/inner.sh': 'cargo build -p canaveral-domain\n',
     'package.json': JSON.stringify({ scripts: { prepare: 'node fixtures/guard.mjs' } }),
   };
   const tracked = Object.keys(sources);
   const commands = (run, directory = 'pkg') => jobCommands({ jobs: { legacy: { steps: [{ 'working-directory': directory, run }] } } }, { jobs: {} }, {});
   const check = run => commandScopeIssues(commands(run), { scopes, tracked, read: path => sources[path], scripts: JSON.parse(sources['package.json']).scripts });
-  const guard = via => `Job legacy runs \`cargo test\` on canaveral-execution-core outside its areas (through ${via})`;
-  const inner = 'Job legacy runs `cargo build` on canaveral-execution-core outside its areas (through script/inner.sh)';
+  const guard = via => `Job legacy runs \`cargo test\` on canaveral-domain outside its areas (through ${via})`;
+  const inner = 'Job legacy runs `cargo build` on canaveral-domain outside its areas (through script/inner.sh)';
   // npm runs the package in the step's directory, with its pre and post scripts.
   assert.deepEqual(check('npm test'), [guard('fixtures/guard.mjs')]);
   assert.deepEqual(check('npm run build'), [guard('fixtures/guard.mjs'), inner]);

@@ -66,7 +66,7 @@ test('MCP tool inventory derives both plain and scoped tool definitions', () => 
 });
 
 function fixture() {
-  const command = 'cargo test --locked';
+  const command = 'cargo test -p canaveral-domain --locked';
   return {
     map: { coverage: [{ capabilities: ['api:list'], checks: [{ job: 'core/foundation', tests: ['http::verified'] }] }] },
     sources: { api: ['api:list'] },
@@ -88,8 +88,7 @@ function fixture() {
     },
     core: { on: { workflow_call: { outputs: { results: { value: coreResultsOutput } } } },
       jobs: { foundation: { if: condition('core/foundation'), steps: [{ run: command }] } } },
-    // The fixture area covers the whole Cargo workspace, as its commands read it.
-    scopes: { paths: { core: [] }, cargo: { core: { workspaceExcept: [] } }, jobs: { 'core/foundation': ['core'] } },
+    scopes: { paths: { core: [] }, cargo: { core: { packages: ['canaveral-domain'] } }, jobs: { 'core/foundation': ['core'] } },
   };
 }
 
@@ -300,16 +299,6 @@ test('scoped jobs must have at least one known area', () => {
   assert.throws(() => checkRegistry(data), /nonempty list of known areas/);
 });
 
-test('optional core jobs must use their scope when present', () => {
-  const data = fixture();
-  data.scopes.optionalJobs = { 'core/lab': ['core'] };
-  assert.doesNotThrow(() => checkRegistry(data));
-  data.core.jobs.lab = {};
-  assert.throws(() => checkRegistry(data), /Unsanctioned condition for job core\/lab/);
-  data.core.jobs.lab.if = condition('core/lab');
-  assert.doesNotThrow(() => checkRegistry(data));
-});
-
 test('a sibling job outside coverage must still be accounted for', () => {
   const data = fixture();
   data.validate.jobs.sibling = {};
@@ -459,17 +448,19 @@ test('platform inventory must run in its job and rejects missing tests there', (
   assert.doesNotThrow(() => checkRegistry({ ...data, selectedJob: 'core/foundation' }));
 });
 
-test('no workflow runs on pull_request_target or workflow_run', () => {
+test('no workflow runs on pull_request_target, workflow_run or a schedule', () => {
   assert.deepEqual(triggerIssues(repositoryWorkflows()), []);
   assert.deepEqual(triggerIssues({
     'a.yaml': { on: { pull_request_target: { types: ['opened'] } } },
     'b.yaml': { on: ['push', 'workflow_run'] },
     'c.yaml': { on: 'pull_request_target' },
     'd.yaml': { on: { pull_request: null, push: null } },
+    'e.yaml': { on: { schedule: [{ cron: '0 3 * * *' }], workflow_dispatch: null } },
   }), [
     'Workflow a.yaml must not run on pull_request_target',
     'Workflow b.yaml must not run on workflow_run',
     'Workflow c.yaml must not run on pull_request_target',
+    'Workflow e.yaml must not run on a schedule',
   ]);
 });
 

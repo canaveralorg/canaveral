@@ -9,11 +9,10 @@ const rustReaders = [
 ];
 const literalPath = /(?:^|[\s"'=([{])((?:\.\.?\/)*[\w.-][\w./-]*\/[\w.-][\w./-]*)(?=$|[\s"')\]},:;])/gm;
 // Every tracked Rust, JavaScript, TypeScript, shell and Swift source, every
-// workflow, Dockerfile and npm manifest is scanned, wherever it lives. The
-// planner's own directory is policy and selects the full set by itself; the
-// committed dashboard bundle is generated from dashboard/ and checked there.
-const sourceFile = /(?:\.(?:rs|mjs|cjs|js|jsx|ts|tsx|mts|cts|sh|swift)$|^\.github\/workflows\/.*\.ya?ml$|(?:^|\/)(?:Dockerfile|package\.json)$)/;
-const readsInputs = path => sourceFile.test(path) && !path.startsWith('script/core/') && !path.startsWith('canaveral/web/');
+// workflow and npm manifest is scanned, wherever it lives. The planner's own
+// directory is policy and selects the full set by itself.
+const sourceFile = /(?:\.(?:rs|mjs|cjs|js|jsx|ts|tsx|mts|cts|sh|swift)$|^\.github\/workflows\/.*\.ya?ml$|(?:^|\/)package\.json$)/;
+const readsInputs = path => sourceFile.test(path) && !path.startsWith('script/core/');
 
 function packageRoot(path) {
   return /^crates\/[^/]+\//.exec(path)?.[0];
@@ -51,9 +50,11 @@ export function repositoryInputs(cwd) {
   })));
 }
 
-export function undeclaredInputs(edges, declared) {
+// An input read from another area must be declared, unless `scoped` says that
+// the area map does not place the input or its reader (see scopedPath).
+export function undeclaredInputs(edges, declared, scoped = () => true) {
   return [...edges].flatMap(([target, sources]) => [...sources]
-    .filter(source => !declared.includes(target))
+    .filter(source => !declared.includes(target) && scoped(target) && scoped(source))
     .map(source => source + ' reads undeclared input ' + target)).sort();
 }
 

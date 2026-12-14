@@ -6,20 +6,16 @@ import { fileURLToPath } from 'node:url';
 
 // The same target sets drive the Actions matrices and the gate. Keep the
 // matrix values literal: they are never derived from user-supplied filenames.
-export const typeTargets = ['coordination', 'dashboard', 'sdk/typescript', 'dashboard/foundation'];
-export const smokeTargets = ['service', 'web', 'library', 'foundation', 'rust'];
+export const typeTargets = ['sdk/typescript', 'dashboard/foundation'];
+export const smokeTargets = ['library', 'foundation', 'rust'];
 
 export function matrices(impact, stage) {
-  const { validate, core, areas, full } = impact;
-  const service = full || areas.typescript || areas.sdk || areas['worker-smoke'] || areas.deployment || areas.images;
-  const web = full || validate.dashboard;
+  const { core, areas, full } = impact;
   const foundation = full || core['foundation-web'] || core['foundation-browser'];
-  const rust = full || areas.core || areas.rust || core.foundation || core['foundation-store'] || core.mcp
-    || core.installer || core['installer-no-default'] || validate.rust;
-  const affected = {
-    coordination: service, dashboard: web, 'sdk/typescript': foundation, 'dashboard/foundation': foundation,
-    service, web, library: foundation, foundation, rust,
-  };
+  const rust = full || areas.core || core.foundation || core['foundation-store'] || core.mcp
+    || core.installer || core['installer-no-default']
+    || core['boot-bundle'] || core['apple-native'] || core['mobile-native'];
+  const affected = { 'sdk/typescript': foundation, 'dashboard/foundation': foundation, library: foundation, foundation, rust };
   return {
     types: typeTargets.filter(id => affected[id]),
     smoke: stage === 'draft' ? [] : smokeTargets.filter(id => affected[id]),
@@ -54,31 +50,23 @@ export function stageErrors(results, { stage, sha, draft, pullRequest }) {
   return errors;
 }
 
-export const shards = Object.freeze(['typescript-parallel-1', 'typescript-parallel-2', 'typescript-timed-1', 'typescript-timed-2']);
-// Jobs that call a reusable workflow must also return the completion output of
-// its final step, so a skipped or truncated inner job cannot read as success.
-export const proofJobs = Object.freeze(['browser-vm-image', ...shards]);
 // The only step conditions a required job may use. Each runs a step on one
-// platform of a matrix, once per shard group, or as an extra the operator
-// requested; none can skip a test the job otherwise runs. Adding a form here
-// is a policy change that needs review.
+// platform of a matrix; none can skip a test the job otherwise runs. Adding a
+// form here is a policy change that needs review.
 export const stepConditions = Object.freeze([
   "runner.os == 'Linux'",
   "runner.os == 'macOS'",
-  "inputs.group == 'parallel' && startsWith(inputs.shard, '1/')",
-  'inputs.verify_guest == true',
-  "github.event_name == 'workflow_dispatch' && inputs.lease_helper_image != ''",
 ]);
 // Diagnostics may upload after a failure; they cannot turn it into success.
 export const failureUpload = 'failure()';
-export const requiredJobs = Object.freeze([
-  'browser-vm-image', ...shards, 'rust', 'core', 'validate', 'legacy-validation', 'dashboard',
-  'model-conformance', 'runner-conformance', 'apple-satellite-conformance', 'native-compile',
-  'remote-tls-acceptance', 'workflow-lint', 'container-images',
-]);
-// Each row declares the inputs of a job that may be omitted on a verified
-// merge tree. The core caller has no independent inputs. Its children decide
-// whether it must run. Validation, coverage and workflow lint are unconditional.
+// The top-level jobs a full run must succeed in, beside the type check and
+// smoke matrices that stageErrors checks. The core caller has no independent
+// inputs: its children decide whether it must run. Validation, coverage and
+// workflow lint are unconditional.
+export const requiredJobs = Object.freeze(['core', 'validate', 'workflow-lint']);
+// Each row of the area map declares the inputs of a core job that may be
+// omitted on a verified merge tree. A full run requires every row, so a job
+// that is missing or renamed in core.yaml fails the gate.
 const areas = JSON.parse(readFileSync(new URL('./ci-areas.json', import.meta.url), 'utf8'));
 export const readyScoped = Object.freeze(Object.keys(areas.jobs));
 export const requiredCoreJobs = Object.freeze(readyScoped
@@ -96,12 +84,12 @@ export function readyOmissions(plan, sha) {
     && (id.startsWith('core/') ? plan.core[id.slice(5)] : plan.validate[id]) === false);
 }
 
-export function gateErrors(results, cancelled = false, { full = false, tls = false, ready } = {}) {
+export function gateErrors(results, cancelled = false, { full = false, ready } = {}) {
   if (cancelled) return ['The validation run was cancelled.'];
   if (results?.detect?.result !== 'success') return ['Change detection did not succeed.'];
   const reportedCore = decode(results.core?.outputs?.results);
   const plan = full ? {
-    validate: Object.fromEntries(requiredJobs.map(id => [id, id !== 'remote-tls-acceptance' || tls])),
+    validate: Object.fromEntries(requiredJobs.map(id => [id, true])),
     core: Object.fromEntries([...new Set([...requiredCoreJobs, ...Object.keys(reportedCore ?? {})])].map(id => [id, true])),
   } : decode(results.detect.outputs?.plan);
   if (full && ready) {
@@ -112,7 +100,7 @@ export function gateErrors(results, cancelled = false, { full = false, tls = fal
     plan.validate.core = Object.values(plan.core).some(Boolean);
   }
   if (!object(plan?.validate) || !object(plan?.core)
-      || !['validate', 'workflow-lint', 'core', ...shards].every(id => Object.hasOwn(plan.validate, id))
+      || !requiredJobs.every(id => Object.hasOwn(plan.validate, id))
       || plan.validate.validate !== true || plan.validate['workflow-lint'] !== true
       || !Object.keys(plan.core).length || plan.validate.core !== Object.values(plan.core).some(value => value === true)) {
     return ['Missing or invalid job plan.'];
@@ -128,7 +116,6 @@ export function gateErrors(results, cancelled = false, { full = false, tls = fal
       const job = actual[id];
       if (job?.result === 'skipped' && expected[id] === false) continue;
       if (job?.result !== 'success') { errors.push(`${prefix}${id} did not succeed (${job?.result ?? 'missing'}).`); continue; }
-      if (!prefix && proofJobs.includes(id) && job.outputs?.completed !== 'true') errors.push(`${id} has no completion proof.`);
       if (!prefix && id === 'validate' && job.outputs?.['core-coverage'] !== 'true') errors.push('The core coverage check did not complete successfully.');
     }
   }
@@ -545,7 +532,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     delete results.typecheck;
   }
   errors.push(...gateErrors(results, process.env.RUN_CANCELLED === 'true', {
-    full: true, tls: process.env.TLS_REQUESTED === 'true', ready,
+    full: true, ready,
   }));
   if (ready && process.env.GITHUB_STEP_SUMMARY) {
     const omitted = readyOmissions(decode(results?.detect?.outputs?.plan), ready.sha);

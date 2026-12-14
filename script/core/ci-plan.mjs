@@ -48,7 +48,6 @@ export const gateEnv = Object.freeze({
 // Change detection plans every active pull request event: a draft gets its
 // scoped selection and a ready pull request its ready-scoped omissions.
 export const planEvent = "github.event_name == 'pull_request' && (" + activeEvent + ")";
-export const remoteCondition = "github.event_name == 'workflow_dispatch' && inputs.tls_controller_url != ''";
 // Drafts and ready pull requests pass the planned core flags. Every other
 // event passes the empty input, which selects every core job.
 export const coreJobsInput = "${{ github.event_name == 'pull_request' && toJSON(fromJSON(needs.detect.outputs.plan).core) || '' }}";
@@ -60,8 +59,7 @@ export const typeCondition = "needs.detect.outputs.types != ''";
 export const smokeCondition = "(!cancelled() && !failure() && needs.detect.outputs.smoke != '' && (github.event_name != 'pull_request' || (needs.validate.result == 'success' && needs.workflow-lint.result == 'success' && (needs.typecheck.result == 'success' || needs.typecheck.result == 'skipped'))))";
 export const condition = id => id === 'typecheck' ? typeCondition : id === 'smoke' ? smokeCondition : id.startsWith('core/')
   ? `inputs.jobs == '' || fromJSON(inputs.jobs)['${id.slice(5)}'] == true`
-  : id === 'remote-tls-acceptance' ? remoteCondition
-    : ['validate', 'workflow-lint'].includes(id) ? activeEvent
+  : ['validate', 'workflow-lint'].includes(id) ? activeEvent
       : `(${activeEvent}) && (github.event_name != 'pull_request' || fromJSON(needs.detect.outputs.plan).validate['${id}'] == true)`;
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -73,11 +71,9 @@ function rustDependencies(metadata, selectors, allowMissing = false) {
   const nodes = new Map(metadata.resolve.nodes.map(node => [node.id, node.dependencies]));
   const areas = new Map(metadata.packages.map(pkg => [pkg.id, new Set()]));
   for (const [area, selector] of Object.entries(selectors)) {
-    const roots = metadata.packages.filter(pkg => members.has(pkg.id) &&
-      (!selector.binsOnly || pkg.targets.some(target => target.kind.includes('bin'))) &&
-      (selector.workspaceExcept ? !selector.workspaceExcept.includes(pkg.name)
-        : selector.packages.includes(pkg.name) || selector.prefixes?.some(prefix => pkg.name.startsWith(prefix))));
-    for (const name of allowMissing || selector.optional ? [] : selector.packages ?? []) {
+    const roots = metadata.packages.filter(pkg => members.has(pkg.id)
+      && (selector.packages.includes(pkg.name) || selector.prefixes?.some(prefix => pkg.name.startsWith(prefix))));
+    for (const name of allowMissing ? [] : selector.packages) {
       if (!roots.some(pkg => pkg.name === name)) throw Error(`Missing Cargo root ${name} for ${area}`);
     }
     const pending = roots.map(pkg => pkg.id);
@@ -100,12 +96,10 @@ export function rustAreas(metadata, cwd, selectors = config.cargo, allowMissing 
     .map(pkg => [relative(cwd, dirname(pkg.manifest_path)).replaceAll('\\', '/') + '/', dependencies.get(pkg.id)]));
 }
 
-const cargoOnly = Object.fromEntries(Object.entries(config.cargo).filter(([area]) => area !== 'images'));
-
 export function lockAreas(packages, ...graphs) {
   const areas = new Set();
   for (const metadata of graphs) {
-    const dependencies = rustDependencies(metadata, cargoOnly, true);
+    const dependencies = rustDependencies(metadata, config.cargo, true);
     for (const pkg of metadata.packages) {
       if (packages.has(packageKey(pkg.name, pkg.version, pkg.source))) for (const area of dependencies.get(pkg.id)) areas.add(area);
     }
@@ -113,12 +107,11 @@ export function lockAreas(packages, ...graphs) {
   return areas;
 }
 
-const harnessPaths = [...config.paths['lease-model'], ...config.paths.lab];
-// Release image stages copy these trees. Build-time scanners can read a
-// document without its path appearing in application source.
-const imageInputTrees = ['coordination/', 'dashboard/', 'canaveral/schemas/'];
+// Harness and dashboard builds can read a document without its path appearing
+// in their source.
+const documentInputs = [...config.paths['lease-model'], ...config.paths.lab, 'dashboard/foundation/'];
 const markdown = path => (/^(?:docs\/.*|[^/]+)\.md$/i.test(path) || /(^|\/)README(?:\.[^/]+)?$/i.test(path))
-  && ![...harnessPaths, ...imageInputTrees].some(entry => matches(path, entry));
+  && !documentInputs.some(entry => matches(path, entry));
 
 const workflowFile = path => /^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(path);
 // A workflow that reads a changed input is a reader, not a change: its jobs
@@ -131,6 +124,18 @@ const refined = path => ['Cargo.lock', 'Cargo.toml', 'script/core/coverage.yaml'
 export const globalPath = path => path.startsWith('.github/') || path === 'script/core/check-coverage.mjs' ||
   path.startsWith('script/core/') && !coverageCheckerInput(path) && !Object.values(config.paths).flat().some(entry => matches(path, entry)) ||
   /^(?:package(?:-lock)?\.json|rust-toolchain(?:\.toml)?|\.cargo\/.*|\.nvmrc|\.node-version)$/.test(path);
+
+// Whether the area map places a path, judged without the Cargo graph. A change
+// to a path it does not place, or to an input such a path reads, selects the
+// full set, so neither needs a declaration in sharedInputs. A workflow counts
+// as placed: its readers are selected job by job.
+export const scopedPath = path => {
+  const directory = /^crates\/([^/]+)\//.exec(path)?.[1];
+  const named = name => Object.values(config.cargo).some(({ packages, prefixes }) => packages.includes(name)
+    || prefixes?.some(prefix => name.startsWith(prefix)));
+  return workflowFile(path) || directory && (named(directory) || named('canaveral-' + directory))
+    || Object.values(config.paths).flat().some(entry => matches(path, entry));
+};
 
 export function classify(paths, cargo, docInputs = new Map()) {
   const areas = Object.fromEntries(Object.keys(config.paths).map(area => [area, false]));
@@ -157,21 +162,19 @@ export function classify(paths, cargo, docInputs = new Map()) {
   return { areas, full: false, reason: 'classified diff' };
 }
 
-export function planJobs(scope, validate, core, { browser = false, tls = false } = {}) {
+export function planJobs(scope, validate, core) {
   const jobs = new Set(scope.jobs);
   if (scope.areas['coverage-checker'] && !scope.full) {
     for (const id of inventoryJobs(validate, core)) jobs.add(id);
   }
   const selected = id => {
-    const areas = config.jobs[id] ?? config.optionalJobs[id];
+    const areas = config.jobs[id];
     return jobs.has(id) || !areas || areas.some(area => scope.areas[area]);
   };
   const nested = Object.fromEntries(Object.keys(core.jobs).map(id => [id, selected(`core/${id}`)]));
   const top = Object.fromEntries(Object.keys(validate.jobs).filter(id => !['detect', 'ci-required', ...matrixJobs].includes(id))
     .map(id => [id, selected(id)]));
   top.core = Object.values(nested).some(Boolean);
-  top['browser-vm-image'] ||= browser;
-  top['remote-tls-acceptance'] = tls;
   return { ...scope, jobs: [...jobs], validate: top, core: nested };
 }
 
@@ -238,7 +241,7 @@ export function classifyCheckout(cwd, base, head, graphRoot = cwd, {
     const graphDirectory = newGraph?.directory ?? realpathSync(graphRoot);
     const paths = diffPaths(cwd, base, head, incremental);
     discovery ??= repositoryInputs(cwd);
-    const missing = undeclaredInputs(discovery, config.sharedInputs);
+    const missing = undeclaredInputs(discovery, config.sharedInputs, scopedPath);
     if (missing.length) throw Error(missing.join('\n'));
     const global = paths.find(globalPath);
     if (global) return classify([global], new Map());
@@ -250,7 +253,7 @@ export function classifyCheckout(cwd, base, head, graphRoot = cwd, {
       // A crate can embed its own README by relative path, as canaveral-store does.
       const needle = isReadme ? path.split('/').at(-1) : path;
       const search = isReadme && path.startsWith('crates/') ? [dirname(path)]
-        : ['coordination/test', 'crates', 'fixtures', ':(glob)script/*.mjs', 'tests', 'tools'];
+        : ['crates', 'dashboard/foundation', 'sdk', ':(glob)script/*.mjs', 'script/lab', 'tools', 'VirtualMachines'];
       const readers = [start, head].flatMap(revision => {
         try {
           return run(cwd, 'git', ['grep', '-n', '-F', '-e', needle, revision, '--', ...search])
@@ -298,13 +301,13 @@ export function classifyCheckout(cwd, base, head, graphRoot = cwd, {
           const format = text => /^version = (\d+)$/m.exec(text)?.[1];
           const affected = format(before) === format(after)
             ? lockAreas(changedLockPackages(before, after), graph(), previous().metadata)
-            : new Set(Object.keys(cargoOnly));
+            : new Set(Object.keys(config.cargo));
           for (const area of affected) scope.areas[area] = true;
         }
         if (paths.includes('Cargo.toml')) {
           const members = changedMembers(readAt(start, 'Cargo.toml'), readAt(head, 'Cargo.toml'));
           if (!members || [...members].some(member => /[*?\[]/.test(member))) {
-            for (const area of Object.keys(cargoOnly)) scope.areas[area] = true;
+            for (const area of Object.keys(config.cargo)) scope.areas[area] = true;
           } else if (members.size) {
             const old = previous();
             const mappings = [rustAreas(graph(), graphDirectory), rustAreas(old.metadata, old.directory, config.cargo, true)];
@@ -317,7 +320,7 @@ export function classifyCheckout(cwd, base, head, graphRoot = cwd, {
         }
       } catch (error) {
         console.error(`Cargo scope unavailable, selecting all Rust jobs: ${error.message}`);
-        for (const area of Object.keys(cargoOnly)) scope.areas[area] = true;
+        for (const area of Object.keys(config.cargo)) scope.areas[area] = true;
         scope.reason = 'Cargo graph unavailable, all Rust jobs selected';
       }
     }
@@ -368,7 +371,7 @@ function readyPlan(selected, reason, tested) {
   const flag = id => id.startsWith('core/') ? selected.core[id.slice(5)] : selected.validate[id];
   const omitted = selected.full || !tested ? [] : readyScoped.filter(id => flag(id) === false);
   const validate = Object.fromEntries(Object.keys(selected.validate)
-    .map(id => [id, id !== 'remote-tls-acceptance' && !omitted.includes(id)]));
+    .map(id => [id, !omitted.includes(id)]));
   const core = Object.fromEntries(Object.keys(selected.core).map(id => [id, !omitted.includes('core/' + id)]));
   validate.core = Object.values(core).some(Boolean);
   return {
@@ -380,14 +383,13 @@ function readyPlan(selected, reason, tested) {
 // A job is selected by its areas, so every file its commands read must fall
 // in one of them. Commands that read a whole workspace or a glob of files are
 // checked here: Cargo commands without a package list, cargo-deny, Cargo
-// package lists and `node --test` globs, including npm scripts and the RUN
-// lines of a Dockerfile that a job builds. Jobs that run on every event need
-// no area.
+// package lists and `node --test` globs, including npm scripts. No area reads
+// every crate, so only a job that runs on every event may start Cargo without
+// a package list. Those jobs need no area.
 //
-// A script a job runs can start Cargo itself, as
-// fixtures/migration/verify_lease_guard.mjs does for one crate's tests. With
-// `read`, the check follows what a job runs and fails closed: it reads a
-// fixed set of forms and reports everything else.
+// A script a job runs can start Cargo itself, as script/test_mesh_linux.sh
+// does for one crate's tests. With `read`, the check follows what a job runs
+// and fails closed: it reads a fixed set of forms and reports everything else.
 //
 // - Shell text (a step, a followed shell script, an npm script, `bash -c` or a
 //   here-document fed to bash), split by lexShell: each command's program must
@@ -874,10 +876,8 @@ export function commandScopeIssues(commands, { scopes = config, always = [], tra
       issues.push(`Declared opaque script ${path} must reach a nonempty list of known areas`);
     }
   }
-  const selectors = id => (scopes.jobs?.[id] ?? scopes.optionalJobs?.[id] ?? []).map(area => [area, scopes.cargo?.[area]]);
-  const covers = (selector, name) => selector && !selector.binsOnly && (selector.workspaceExcept
-    ? !selector.workspaceExcept.includes(name)
-    : selector.packages?.includes(name) || selector.prefixes?.some(prefix => name.startsWith(prefix)));
+  const selectors = id => (scopes.jobs?.[id] ?? []).map(area => [area, scopes.cargo?.[area]]);
+  const covers = (selector, name) => selector?.packages?.includes(name) || selector?.prefixes?.some(prefix => name.startsWith(prefix));
   const globPattern = pattern => new RegExp('^' + pattern.split('*').map(part => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*') + '$');
   const join = (cwd, path) => path.startsWith('\0') ? path.slice(1)
     : cwd === undefined ? undefined : posix.normalize(posix.join(cwd, path.replace(/^\.\//, '')));
@@ -913,16 +913,13 @@ export function commandScopeIssues(commands, { scopes = config, always = [], tra
       const values = flag => args.flatMap((token, index) => token === flag ? [args[index + 1]]
         : token.startsWith(flag + '=') ? [token.slice(flag.length + 1)] : []);
       const packages = [...values('-p'), ...values('--package')];
-      const excluded = values('--exclude');
       if (command === 'deny' || command === 'metadata') {
         if (!areas.some(([area]) => scopes.workspaceGraph?.includes(area))) {
           report(`Job ${id} runs cargo ${command} over the workspace graph but has no area in workspaceGraph`, via);
         }
       } else if (args.includes('--workspace') || args.includes('--all') || !packages.length) {
         // Without a package list, Cargo reads every workspace member.
-        const wide = areas.some(([, selector]) => selector?.workspaceExcept?.every(name => excluded.includes(name))
-          && (!selector.binsOnly || command !== 'fmt' && args.includes('--bins')));
-        if (!wide) report(`Job ${id} runs workspace-wide \`cargo ${command}\` but no area covers every workspace member it reads`, via);
+        report(`Job ${id} runs workspace-wide \`cargo ${command}\` but no area covers every workspace member it reads`, via);
       } else {
         for (const name of packages) {
           if (!areas.some(([, selector]) => covers(selector, name))) {
@@ -1137,9 +1134,7 @@ export function commandScopeIssues(commands, { scopes = config, always = [], tra
         for (const word of current) for (const sub of word.subs) run(sub, via, { cwd: state.cwd });
         let first = 0;
         while (first < current.length && !current[first].dynamic && /^(?:if|then|else|elif|do|while|until|!|\{|\}|time|fi|done)$/.test(current[first].raw)) first++;
-        let simple = current.slice(first);
-        // A Dockerfile's RUN instruction, with its options, runs the rest.
-        if (simple[0]?.raw === 'RUN') simple = simple.slice(1 + simple.slice(1).findIndex(word => !word.value.startsWith('--')));
+        const simple = current.slice(first);
         if (!simple.length) return;
         const keyword = simple[0].dynamic ? '' : simple[0].raw;
         if (keyword === 'case') {

@@ -20,18 +20,19 @@ config syntax, workflow lint and component boundaries. Install actionlint
 parsers or linters produce a local warning. CI requires the tools and checks
 the committed diff without rewriting it.
 
-Before you push, run the checks for what you changed. CI validation is
-[suspended](docs/core/testing.md#validation-is-suspended) during the core
-port, so these local checks are the only evidence a change has. Say in the
-pull request what you ran and what you did not.
+Before you push, run the checks for what you changed. CI runs the rest (see
+[the pipeline](docs/core/testing.md#the-pipeline)), so a full local run is
+rarely worth its time. Pull requests get only the fast checks: a crate's tests
+first run in the merge queue, so run them yourself.
 
 | You changed | Run |
 | --- | --- |
 | A Rust crate | `cargo clippy -p <crate> --all-targets --locked -- -D warnings` and `cargo test -p <crate> --locked` |
-| `coordination/` | `npm --prefix coordination run typecheck`, then the [focused tests](docs/getting-started.md#run-focused-coordination-tests) for that area |
-| `dashboard/` | `npm --prefix dashboard run typecheck`, `npm --prefix dashboard test`, then `npm --prefix dashboard run build` |
-| `script/` | `npm run test:tools` |
-| `script/core/` or `.github/workflows/` | `npm --prefix script/core ci`, `node --test script/core/*.test.mjs`, `node script/core/check-coverage.mjs` and `actionlint` |
+| `sdk/typescript/` | `npm --prefix sdk/typescript run typecheck` and `npm --prefix sdk/typescript test` |
+| `dashboard/foundation/` | `npm --prefix dashboard/foundation test`, then `npm --prefix dashboard/foundation run build` |
+| `VirtualMachines/` | `swift test --package-path VirtualMachines` |
+| `script/` | `node --test` with the test file beside the script |
+| `script/core/` or `.github/workflows/` | `npm --prefix script/core ci`, `node --test script/core/*.test.mjs`, `node script/core/check-coverage.mjs` and `actionlint -shellcheck=shellcheck` |
 | Documentation only | Nothing beyond the hooks |
 
 `npm run check` runs the repository checks together. These checks do not prove
@@ -65,11 +66,18 @@ and [reading `check:boundaries` failures](docs/component-boundaries.md#reading-c
 - **Never rewrite pushed history.** To update a branch, merge its base with a
   conventional message: `git merge origin/main -m "chore: merge main into <branch>"`.
   Git's default `Merge branch …` message fails the PR message check.
-- **Push when the focused checks pass, not after every commit.** While
-  validation is suspended, `ci-required` reports on every push and on the
-  merge queue candidate without building or testing anything. Do not use
+- **Push when the focused checks pass, not after every commit.** Work in a
+  draft pull request. Each push runs fast checks and reports `ci-draft`.
+  Marking it ready or pushing again while ready adds smoke tests of affected
+  builds. The merge queue requires full validation on its candidate. Editing the
+  title, body or labels other than `ci:full` reruns nothing; a carried run
+  reports the last validation result. Read a failed job's log before pushing a fix
+  or rerunning it; a flaky test is a bug to report, not a retry. Do not use
   `[skip ci]`: `ci-required` would never report and the pull request could
   not merge.
+- A push to `main` verifies the full queue result for the landed SHA.
+  See [main after the queue](docs/core/testing.md#main-after-the-queue)
+  for fallback rules and how to force a full run.
 - **Description.** Follow the template: what changed, wire changes (routes,
   fields, headers, error codes) and package export changes or "None"
   ([compatibility and versioning](docs/component-boundaries.md#compatibility-and-versioning)),
