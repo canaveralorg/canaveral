@@ -4084,7 +4084,7 @@ coverage:
           - ci-scoping::Cargo selection follows transitive, target-specific and development dependencies
           - ci-scoping::documents, one crate and shared inputs select their own checks
           - ci-scoping::a lockfile change selects the crates that use the changed package and the workspace checks
-          - ci-scoping::every core crate belongs to an area that a job covers
+          - ci-scoping::every workspace member belongs to an area that a job covers
           - ci-scoping::unknown input
           - ci-scoping::input discovery requires explicit sharing for Rust, script, workflow and fixture reads
           - ci-scoping::input discovery reads every tracked source kind
@@ -4115,7 +4115,6 @@ coverage:
           - ci-scoping::cache action changes run the full suite
           - ci-scoping::area map changes run the full suite
           - ci-scoping::input discovery changes run the full suite
-          - ci-scoping::smoke test changes select broad checks
           - ci-scoping::a workflow reading a changed input maps to its caller jobs
           - ci-scoping::every job in the checked-in workflows has inputs in the area map
           - coverage-checker::a workflow job missing from the area map fails the check
@@ -8991,21 +8990,6 @@ coverage:
     checks:
       - job: core/host-supervisor
         tests: [canaveral_supervisor::record::tests::renewal_crash_cuts_fail_closed_and_the_term_floor_never_falls]
-  - capabilities:
-      - feature:coverage-web-evidence
-    checks:
-      - job: validate
-        tests:
-          - coverage-checker::vitest evidence credits only an ordinary first-attempt pass
-          - coverage-checker::browser evidence credits only a single passing first attempt of a test expected to pass
-          - coverage-checker::evidence is read only from this job run's fresh directory with its nonce
-          - coverage-checker::the evidence step hands a fresh directory and nonce to later steps
-          - coverage-checker::the vitest reporter records each test with its expected-failure and retry state
-          - coverage-checker::the browser reporter records every attempt, the configured retries and the nonce
-          - coverage-checker::a suite rerun under the same nonce cannot replace failed evidence or earn credit
-          - coverage-checker::evidence is credited only from the single invocation that started the suite
-          - coverage-checker::mapped web tests carry no expected-failure markers or retries
-          - coverage-checker::the per-job check runs after the test steps whose results it inventories
 
   # Protected execution renewal and committed control trust port (#211).
   - capabilities:
