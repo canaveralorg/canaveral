@@ -29,7 +29,7 @@ pull request what you ran and what you did not.
 | --- | --- |
 | A Rust crate | `cargo clippy -p <crate> --all-targets --locked -- -D warnings` and `cargo test -p <crate> --locked` |
 | `coordination/` | `npm --prefix coordination run typecheck`, then the [focused tests](docs/getting-started.md#run-focused-coordination-tests) for that area |
-| `dashboard/` | `npm --prefix dashboard run typecheck`, `npm --prefix dashboard test`, then `npm --prefix dashboard run build` and commit `canaveral/web` with the source |
+| `dashboard/` | `npm --prefix dashboard run typecheck`, `npm --prefix dashboard test`, then `npm --prefix dashboard run build` |
 | `script/` | `npm run test:tools` |
 | `script/core/` or `.github/workflows/` | `npm --prefix script/core ci`, `node --test script/core/*.test.mjs`, `node script/core/check-coverage.mjs` and `actionlint` |
 | Documentation only | Nothing beyond the hooks |

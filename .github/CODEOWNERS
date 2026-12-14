@@ -1,7 +1,7 @@
-# Code owners for the CI trust boundary and release qualification inputs.
+# Code owners for the CI trust boundary.
 # GitHub enforces these owners only when the branch protection or ruleset
 # for the target branch requires review from Code Owners. See
-# docs/core/testing.md and docs/runtime-qualification.md.
+# docs/core/testing.md.
 
 # CI workflows, actions, scope map, coverage map and gate tooling.
 /.github/CODEOWNERS @lucasilverentand
@@ -17,8 +17,5 @@
 /rust-toolchain.toml @lucasilverentand
 /deny.toml @lucasilverentand
 
-# Runtime qualification records, tool and generated pin tables.
-/qualification/ @lucasilverentand
-/script/qualification*.mjs @lucasilverentand
-/crates/model-execution/src/runtime-qualified.json @lucasilverentand
-/coordination/src/host-runtimes/qualified-pins.ts @lucasilverentand
+# Container runtime release assets the fixtures download and verify.
+/crates/canaveral-container/runtime-pins.json @lucasilverentand

@@ -32,5 +32,6 @@ let package = Package(
         .testTarget(name: "CanaveralVMHelperTests", dependencies: [
             "CanaveralVMHelper", "CanaveralVMHelperCore", "CanaveralVMWatchdogFixture"
         ]),
-        .testTarget(name: "CanaveralMachineTests", dependencies: ["CanaveralVMCore", "CanaveralMachines"])
+        .testTarget(name: "CanaveralMachineTests", dependencies: ["CanaveralVMCore", "CanaveralMachines"],
+                    exclude: ["Fixtures"])
     ])

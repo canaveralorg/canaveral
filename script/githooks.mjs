@@ -34,8 +34,6 @@ export function commitMessageProblem(message) {
 
 const MAX_BUFFER = 32 * 1024 * 1024;
 const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
-const BOUNDARY_CHECKER = 'script/check_boundaries.mjs';
-const BOUNDARY_ALLOWLIST = 'script/boundary-allowlist.json';
 const RUST_CONFIG = ['rust-toolchain.toml', 'rust-toolchain', 'rustfmt.toml', '.rustfmt.toml'];
 const ACTION_CONFIG = ['.github/actionlint.yaml', '.github/actionlint.yml'];
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/u;
@@ -235,17 +233,6 @@ async function changeProblems(root, { diff, head, warn }) {
       checkout(root, directory, snapshot, ['.github/workflows', ...ACTION_CONFIG, ':(glob)**/action.yml', ':(glob)**/action.yaml']);
       const result = run(actionlint, ['-shellcheck=', '-pyflakes=', ...workflows.map(file => file.path)], directory);
       if (result.status !== 0) problems.push('actionlint:\n' + (result.stdout + result.stderr).trim());
-    }
-
-    const checker = join(root, BOUNDARY_CHECKER);
-    if (existsSync(checker) && changed.some(({ path }) => path.startsWith('coordination/src/') || path === BOUNDARY_ALLOWLIST || path === BOUNDARY_CHECKER)) {
-      checkout(root, directory, snapshot, ['coordination/src', BOUNDARY_ALLOWLIST]);
-      const { crossings, check } = await import(pathToFileURL(checker).href);
-      const chains = new Map();
-      const found = crossings(join(directory, 'coordination/src'), chains);
-      const { added, stale } = check(found, JSON.parse(readFileSync(join(directory, BOUNDARY_ALLOWLIST), 'utf8')));
-      for (const edge of added) problems.push('New boundary crossing: ' + edge + ' (via ' + chains.get(edge).join(' > ') + ')');
-      for (const edge of stale) problems.push('Resolved boundary crossing still allowlisted: ' + edge);
     }
 
     if (!problems.length && entries.length) {

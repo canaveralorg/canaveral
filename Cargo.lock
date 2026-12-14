@@ -457,22 +457,6 @@ name = "canaveral-apple-native"
 version = "0.1.0"
 
 [[package]]
-name = "canaveral-apple-satellite"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "canaveral-guest-protocol",
- "canaveral-runner-client",
- "getrandom 0.3.4",
- "libc",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "uuid",
-]
-
-[[package]]
 name = "canaveral-boot-bundle"
 version = "0.1.0"
 dependencies = [
@@ -489,8 +473,10 @@ name = "canaveral-capability"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "jsonschema",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "sha2 0.10.9",
 ]
 
@@ -558,29 +544,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "canaveral-execution-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "canaveral-host-installer"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "tempfile",
-]
-
-[[package]]
 name = "canaveral-image-cache"
 version = "0.1.0"
 dependencies = [
@@ -607,15 +570,6 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "uuid",
-]
-
-[[package]]
-name = "canaveral-libvirt-native"
-version = "0.1.0"
-dependencies = [
- "libc",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -646,48 +600,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "canaveral-model-execution"
-version = "0.1.0"
-dependencies = [
- "canaveral-execution-core",
- "canaveral-runner-client",
- "cc",
- "flate2",
- "getrandom 0.3.4",
- "libc",
- "reqwest",
- "ruzstd",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tar",
- "tempfile",
- "uuid",
- "zip",
-]
-
-[[package]]
 name = "canaveral-network"
 version = "0.1.0"
 dependencies = [
  "canaveral-mesh",
  "rusqlite",
  "rustix",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "uuid",
-]
-
-[[package]]
-name = "canaveral-runner-client"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "getrandom 0.3.4",
- "libc",
- "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1892,7 +1810,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots",
 ]
 
 [[package]]
@@ -3163,9 +3080,7 @@ checksum = "eddd3ca559203180a307f12d114c268abf583f59b03cb906fd0b3ff8646c1147"
 dependencies = [
  "base64 0.22.1",
  "bytes",
- "futures-channel",
  "futures-core",
- "futures-util",
  "http",
  "http-body",
  "http-body-util",
@@ -3192,7 +3107,6 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
- "webpki-roots",
 ]
 
 [[package]]
@@ -3457,12 +3371,6 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
-
-[[package]]
-name = "ruzstd"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
 
 [[package]]
 name = "ryu"
@@ -4249,12 +4157,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "typed-path"
-version = "0.12.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54ec2755506471f54baf5e4bb5499d8e510cc1caf271270e778a736bd2d7336c"
-
-[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4518,15 +4420,6 @@ name = "webpki-root-certs"
 version = "1.0.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
-dependencies = [
- "rustls-pki-types",
-]
-
-[[package]]
-name = "webpki-roots"
-version = "1.0.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171"
 dependencies = [
  "rustls-pki-types",
 ]
@@ -4940,19 +4833,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
-]
-
-[[package]]
-name = "zip"
-version = "8.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d04a6b5381502aa6087c94c669499eb1602eb9c5e8198e534de571f7154809b"
-dependencies = [
- "crc32fast",
- "flate2",
- "indexmap",
- "memchr",
- "typed-path",
 ]
 
 [[package]]
