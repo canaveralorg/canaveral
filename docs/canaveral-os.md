@@ -108,78 +108,69 @@ The dev loop is for iterating on canaverald and on the OS userspace together,
 without rebuilding disk images or rebooting VMs. It runs the image's `dev`
 profile as a `systemd-nspawn` container inside the lab VM:
 
-- canaverald runs from the source checkout, which is bind-mounted read-only at
-  `/src`, in [standalone mode](standalone-host.md) with an owner-only local API.
-- The container creates its own `/dev/kvm` and `/dev/vhost-net` nodes, so
-  canaverald's libvirt module can boot real VMs. Bind-mounting the lab's nodes
-  is not safe: the image's `static-nodes-permissions.conf` chgrps `/dev/kvm`
-  to the container's `kvm` group, which changed the shared node's group in the
-  lab VM and locked the VM lane out of KVM.
+- The lab VM builds `canaverald` and the `canaveral` CLI from the source
+  checkout, which is mounted read-only at `/src`. The Rust toolchain that
+  `rust-toolchain.toml` pins, the Cargo cache and the build output stay on the
+  lab disk.
+- The two binaries are bind-mounted read-only at `/usr/lib/canaveral-core`,
+  where the installer puts them on other Linux hosts. The image's root is
+  read-only, so nothing runs `canaverald install` here. The dev unit repeats
+  the service account, hardening and paths of the unit the installer writes.
 - The image stays read-only under a throwaway overlay (`--volatile=overlay`).
-  canaverald state and VM disks are bind mounts on the lab disk.
+  canaverald's state and the CLI session are bind mounts on the lab disk.
+- canaverald runs with its default roles: it owns the API and state and
+  reports the inventory of its host. The container has no `/dev/kvm` and no
+  Canaveral hypervisor package, so it starts no VM. If a later version needs
+  KVM, do not bind-mount the lab's nodes: the image's
+  `static-nodes-permissions.conf` chgrps `/dev/kvm` to the container's `kvm`
+  group, which changed the shared node's group in the lab VM and locked the VM
+  lane out of KVM.
 
-The `dev` profile (`tools/canaveral-os/mkosi.profiles/dev/`) adds the
-following to the product image. It is never shipped.
-
-- **Packages:** libvirt, QEMU and its firmware and ROMs, `swtpm`, and debug
-  tools.
-- **Node.js 24.11.0:** the same pinned and checksummed release the guest
-  builder uses.
-- **Units:** `canaverald-dev.service`, plus a unit that starts libvirt's
-  default network.
-- **VM storage:** the group and directory required by
-  [libvirt VM storage](running.md#libvirt-vm-storage).
+The `dev` profile (`tools/canaveral-os/mkosi.profiles/dev/`) adds debug tools,
+`canaverald-dev.service`, its configuration and its service account to the
+product image. It is never shipped.
 
 From the Mac, with the lab VM created once (`tools/canaveral-os/dev lab`, which
 also updates an existing lab's packages). The wrapper refuses a lab VM that
-mounts a different checkout at `/src`. The local API credential stays inside
-the container as a mode 0600 header file, and API paths are checked before
-they reach the container.
+mounts a different checkout at `/src`.
 
 ```sh
-tools/canaveral-os/dev                # build canaverald, restart it, print /v1/host
+tools/canaveral-os/dev                # build canaverald, restart it, print its status
 tools/canaveral-os/dev os             # rebuild the dev image and reboot the container
+tools/canaveral-os/dev status         # canaverald's local status
 tools/canaveral-os/dev logs           # canaverald's journal
-tools/canaveral-os/dev api /v1/host/modules
-tools/canaveral-os/dev template       # add a Debian 13 arm64 cloud image template
-tools/canaveral-os/dev post /v1/machines '{"id":"<uuid>","name":"vm","templateId":"linux-server"}'
-tools/canaveral-os/dev sh virsh -c qemu:///system list
-tools/canaveral-os/dev reset          # stop, delete dev state and VM disks
+tools/canaveral-os/dev sh CMD...      # run a command in the container
+tools/canaveral-os/dev cli ARGS...    # run the canaveral CLI against the local API
+tools/canaveral-os/dev reset          # stop, delete canaverald's state and the CLI session
 tools/canaveral-os/dev vm             # full lane: build releases 1-3, run the A/B scenario
+```
+
+The API needs an operator account. To create one on a new state directory:
+
+```sh
+tools/canaveral-os/dev sh install -m 0600 \
+  /var/lib/canaveral-core/operator-setup.token /root/setup.token
+tools/canaveral-os/dev cli setup --display-name Operator --credential-file /root/setup.token
 ```
 
 Changes to the kernel, initrd, partitions, boot or updates still need the full
 VM lane. The container has no slots, and it masks the `/var` and ESP mounts
 and the health probe.
 
-Measured on 3 December 2026, on the same Mac and lab VM as the evidence below:
+The dev loop with the Rust canaverald has not been run yet. The release 0.9
+dev loop surfaced these findings on 3 December 2026, which still apply to the
+image:
 
-| Change | Command | Time to a running result |
-| --- | --- | --- |
-| canaverald source | `dev` | 7 s: incremental `tsc` on the Mac, daemon restart, local API answers. The new build was confirmed in the running container. |
-| OS userspace: units, config, presets | `dev os` | 4 to 9 s: mkosi reuses its cached package tree |
-| OS packages | `dev os` | About 30 s with cached packages, about 90 s cold |
-| First dev image | `dev up` | About 35 s |
-| Full A/B scenario | `dev vm` | About 10 minutes |
-
-In the container, canaverald's libvirt module reported `ready`. A
-`POST /v1/machines` with the Debian template had the VM `running` within 5 to
-6 s, under KVM nested inside the lab VM. The dev loop surfaced these findings:
-
-- **Debian package scripts enable libvirt's TCP and TLS sockets.** The base
-  image now disables them in `mkosi.finalize` and in its preset. The preset
-  matters because a first boot with a writable `/etc` reapplies presets.
+- **Debian package scripts enable libvirt's TCP and TLS sockets.** The image
+  no longer contains libvirt. A package that enables a network listener needs
+  an entry in `mkosi.finalize` and in the preset. The preset matters because a
+  first boot with a writable `/etc` reapplies presets.
 - **mkosi does not install Debian `Recommends`.** QEMU needed `ipxe-qemu` for
   its virtio network ROM. The product image must list every runtime
   dependency.
-- **canaverald on Linux, standalone (not native acceptance):** a graceful
-  `lifecycle/stop` of the Debian cloud guest stayed `stopping` for more than 4
-  minutes. Local libvirt machines offer only `start` and `stop`, not `delete`.
-  Both are for the pending Linux trial of the standalone host.
 
-The dev container runs canaverald as root with KVM access. It
-does not test the service account, the systemd hardening or the product
-image's boot, so it is not acceptance evidence.
+The dev container does not test the installer or the product image's boot, so
+it is not acceptance evidence.
 
 ## Evidence
 
@@ -209,9 +200,9 @@ None of the following is implemented or verified:
 - **Extensions:** no `systemd-sysext` images, so no GPU drivers, kubelet or
   debug extension, and no per-node selection.
 - **canaverald:** not in the product image; only the dev profile runs it, from
-  a source checkout. Debian 13 ships Node.js 20 and canaverald needs Node.js
-  24, so the product image will need Canaveral's managed runtime. The health
-  probe checks the slot layout only; workload, KVM and GPU probes are open.
+  a source checkout. The installer writes to `/usr/lib`, which is read-only
+  here, so the image build must place the binaries, unit and service account.
+  The health probe checks the slot layout only; workload, KVM and GPU probes are open.
 - **Controller:** no controller-driven rollout, drain, commit after
   reconciliation or admission fence. Updates are started by hand in the lab.
 - **Installer:** no installer or disk confirmation; the lab copies the built
