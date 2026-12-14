@@ -151,6 +151,7 @@ The API needs an operator account. To create one on a new state directory:
 tools/canaveral-os/dev sh install -m 0600 \
   /var/lib/canaveral-core/operator-setup.token /root/setup.token
 tools/canaveral-os/dev cli setup --display-name Operator --credential-file /root/setup.token
+tools/canaveral-os/dev cli login ACCOUNT_ID    # the id that setup printed
 ```
 
 Changes to the kernel, initrd, partitions, boot or updates still need the full
