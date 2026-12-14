@@ -34,16 +34,16 @@ frames and `managed_staging`) is not part of the API.
 
 | Limit | Where it applies |
 | --- | --- |
-| Bytes of a path (4,096) and segment (255) in UTF-8 | Every target. The schema counts characters, so a longer non-ASCII path passes it and returns `invalid_path`. |
-| Backslashes and colons in a path | Windows targets refuse them. |
+| Bytes of a path (4,096) and segment (255) in UTF-8 | Every target. The schema counts characters, so a longer non-ASCII path can match it and still return `invalid_path`. |
+| Backslashes and colons in a path, including drive prefixes | Windows targets refuse them. Other targets treat them as part of a name. |
 | Advertised limits, such as `list_entries` and `timeout_ms` | The target's advertisement. |
 | 32 key codes per call, mapped codes only | [RFB adapter](capabilities.md#display-and-input) |
 | 64 printable ASCII characters per text call | RFB adapter |
 | A display request up to 1280 by 1024 | RFB adapter |
+| Pointer buttons up to 127 and coordinates inside the display | RFB adapter |
 
 An adapter can set a lower limit than the contract, and another adapter can
-allow more than RFB does. Pointer buttons stop at `0x7f` for every adapter,
-because the contract defines only those seven bits.
+allow more than RFB does.
 
 ## What changed from release 0.9
 

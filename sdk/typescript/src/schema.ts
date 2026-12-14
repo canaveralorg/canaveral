@@ -1608,11 +1608,12 @@ export interface components {
             operation?: "apps.terminate";
             arguments: components["schemas"]["AppId"];
         });
-        /** @description A call that refuses a mutation number. Lifecycle changes use Operation-Id, and Network uses its stream. */
+        /** @description A call that refuses a mutation number. Omit mutation or send null. Lifecycle changes use Operation-Id, and Network uses its stream. */
         CapabilityUnnumberedRequest: {
             /** @constant */
             version: 1;
             operation: components["schemas"]["CapabilityOperation"];
+            mutation?: null;
             arguments: unknown;
         } & ({
             /** @constant */
@@ -1703,13 +1704,18 @@ export interface components {
         CapabilityBytes: string;
         /**
          * @description Relative path below the workspace root. Segments cannot be empty, . or .. or start with
-         *     .canaveral-. The path is at most 4096 bytes and a segment at most 255 bytes of UTF-8,
-         *     so a path with other than ASCII characters can be refused below the character counts
-         *     here. A path that breaks these rules returns invalid_path. Windows targets also refuse
-         *     backslashes and colons.
+         *     .canaveral-. The server enforces two limits in UTF-8 bytes that this schema can only
+         *     bound in characters: 4096 bytes for the path and 255 bytes for a segment. A path with
+         *     other than ASCII characters can therefore match this schema and still return
+         *     invalid_path. Windows targets also refuse backslashes and colons, including drive
+         *     prefixes. On other targets those are ordinary characters in a name.
          */
         CapabilityPath: string;
-        /** @description A CapabilityPath, or the empty string for the workspace root. */
+        /**
+         * @description A CapabilityPath, or the empty string for the workspace root. The server enforces the same
+         *     limits in UTF-8 bytes, which this schema can only bound in characters: 4096 bytes for the
+         *     path and 255 bytes for a segment.
+         */
         CapabilityDirectory: string;
         /** @description Cursor of the previous page. Null or omitted for the first page. */
         CapabilityPageCursor: string | null;
@@ -1926,8 +1932,8 @@ export interface components {
         };
         /**
          * @description Position in display pixels. A position outside the display is refused. Button bits 0 to 2
-         *     hold left, middle and right. Bits 3 to 6 pulse scroll up, down, left and right. No other
-         *     bit is defined.
+         *     hold left, middle and right. Bits 3 to 6 pulse scroll up, down, left and right. The RFB
+         *     adapter refuses negative coordinates and buttons above 127.
          */
         InputPointer: {
             x: number;

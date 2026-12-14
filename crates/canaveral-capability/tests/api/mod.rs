@@ -4,13 +4,14 @@
 //! Every boundary case starts from a Rust value and tries the same values in
 //! every field, whatever the schema says about that field. The schema and the
 //! Rust types must agree on each one, except where a [`Rule`] names the exact
-//! operation, field and bound that only the API states.
+//! operation, field and bound that only one side states.
 
 use canaveral_capability::*;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// A bound the API states and Rust does not check while decoding.
+/// A bound that only one side states. The API states all but the last, and
+/// Rust does not check those while decoding.
 #[derive(Clone, Copy, Debug)]
 enum Rule {
     AtLeast(u64),
@@ -20,6 +21,8 @@ enum Rule {
     Known(&'static [&'static str]),
     /// An absent nullable field decodes as `None`.
     Present,
+    /// Rust counts the UTF-8 bytes of a path. JSON Schema counts characters.
+    PathBytes,
 }
 use Rule::*;
 
@@ -34,6 +37,15 @@ impl Rule {
             (MostItems(most), Some(Value::Array(items))) => items.len() > most,
             (Known(known), Some(Value::String(text))) => !known.contains(&text.as_str()),
             (Present, None) => true,
+            (PathBytes, Some(Value::String(path))) => {
+                let within = |count: fn(&str) -> usize| {
+                    count(path) <= MAX_PATH_BYTES
+                        && path
+                            .split('/')
+                            .all(|part| count(part) <= MAX_COMPONENT_BYTES)
+                };
+                within(|text| text.chars().count()) && !within(str::len)
+            }
             _ => false,
         }
     }
@@ -47,19 +59,45 @@ impl Rule {
             MostItems(most) => vec![json!(vec!["a"; most]), json!(vec!["a"; most + 1])],
             Known(known) => known.iter().map(|text| json!(text)).collect(),
             Present => Vec::new(),
+            PathBytes => {
+                let segment = "é".repeat(127);
+                // Fifteen full segments and their separators take 3,825 bytes.
+                let full = format!("{segment}/").repeat(15);
+                vec![
+                    json!(segment),
+                    json!(format!("{segment}x")),
+                    json!(format!("{segment}é")),
+                    json!(format!("{full}{segment}/{}", "x".repeat(16))),
+                    json!(format!("{full}{segment}/{}", "x".repeat(17))),
+                ]
+            }
         }
     }
 }
 
 type Rules = &'static [(&'static str, &'static [(&'static str, Rule)])];
 
-/// Argument bounds that adapters check after decoding, by operation and step.
+/// Argument bounds that only one side states, by operation and step. Adapters
+/// check those of the API after decoding.
 const ARGUMENT_RULES: Rules = &[
-    ("files.list", &[("limit", AtLeast(1))]),
-    ("files.read", &[("limit", AtLeast(1))]),
-    ("files.write", &[("mode", AtMost(0o777))]),
-    ("files.mkdir", &[("mode", AtMost(0o777))]),
-    ("files.upload begin", &[("mode", AtMost(0o777))]),
+    ("files.list", &[("path", PathBytes), ("limit", AtLeast(1))]),
+    ("files.stat", &[("path", PathBytes)]),
+    ("files.delete", &[("path", PathBytes)]),
+    ("files.download open", &[("path", PathBytes)]),
+    ("apps.install", &[("path", PathBytes)]),
+    ("files.read", &[("path", PathBytes), ("limit", AtLeast(1))]),
+    (
+        "files.write",
+        &[("path", PathBytes), ("mode", AtMost(0o777))],
+    ),
+    (
+        "files.mkdir",
+        &[("path", PathBytes), ("mode", AtMost(0o777))],
+    ),
+    (
+        "files.upload begin",
+        &[("path", PathBytes), ("mode", AtMost(0o777))],
+    ),
     ("files.upload chunk", &[("transfer", AtLeast(1))]),
     ("files.upload status", &[("transfer", AtLeast(1))]),
     ("files.upload finish", &[("transfer", AtLeast(1))]),
@@ -74,6 +112,7 @@ const ARGUMENT_RULES: Rules = &[
         &[
             ("rows", AtLeast(1)),
             ("cols", AtLeast(1)),
+            ("process.cwd", PathBytes),
             ("process.args", MostItems(128)),
             ("process.timeout_ms", AtLeast(1)),
         ],
@@ -92,7 +131,11 @@ const ARGUMENT_RULES: Rules = &[
     ("terminal.close", &[("session", AtLeast(1))]),
     (
         "commands.run",
-        &[("args", MostItems(128)), ("timeout_ms", AtLeast(1))],
+        &[
+            ("cwd", PathBytes),
+            ("args", MostItems(128)),
+            ("timeout_ms", AtLeast(1)),
+        ],
     ),
     ("commands.inspect", &[("command", AtLeast(1))]),
     ("commands.cancel", &[("command", AtLeast(1))]),
@@ -105,14 +148,6 @@ const ARGUMENT_RULES: Rules = &[
         &[("view", AtLeast(1)), ("control", AtLeast(1))],
     ),
     ("display.close", &[("view", AtLeast(1))]),
-    (
-        "input.pointer",
-        &[
-            ("x", AtLeast(0)),
-            ("y", AtLeast(0)),
-            ("buttons", AtMost(0x7f)),
-        ],
-    ),
     ("accessibility.tree", &[("limit", AtLeast(1))]),
     ("accessibility.query", &[("limit", AtLeast(1))]),
     ("apps.list", &[("limit", AtLeast(1))]),
@@ -520,7 +555,7 @@ fn rules_for(rules: Rules, context: &str) -> &'static [(&'static str, Rule)] {
 }
 
 /// The schema and Rust agree on every case, apart from the listed rules, and
-/// every listed rule is one the schema really states.
+/// every listed rule is one that its side really states.
 fn compare(
     context: &str,
     sample: &Value,
@@ -535,7 +570,11 @@ fn compare(
             .iter()
             .position(|(name, rule)| *name == field && rule.refuses(value.as_ref()));
         let decodes = rust(&changed);
-        if decodes {
+        let counted = refusing.is_some_and(|index| matches!(rules[index].1, PathBytes));
+        if counted {
+            assert!(!decodes, "{context} {field:?}: Rust accepts too many bytes");
+        }
+        if decodes || counted {
             used.extend(refusing);
         }
         let mut shown = value.map_or("absent".into(), |value| value.to_string());
@@ -547,7 +586,7 @@ fn compare(
         );
         assert_eq!(
             schema(&changed),
-            decodes && refusing.is_none(),
+            counted || (decodes && refusing.is_none()),
             "{context} {field:?} = {shown}: the API (left) and Rust with its listed rules (right) disagree"
         );
     }
@@ -584,6 +623,14 @@ fn accepts(value: &Value) -> bool {
 fn digest(manifest: &Value) -> bool {
     serde_json::from_value::<Manifest>(manifest.clone())
         .is_ok_and(|manifest| manifest.validate(u64::MAX).is_ok())
+}
+
+/// Whether the manifest in a result record, if it has one, is valid.
+fn digests(record: &str, value: &Value) -> bool {
+    match record {
+        "Manifest" => digest(value),
+        _ => value.get("manifest").is_none_or(digest),
+    }
 }
 
 /// The path of every field in a value, apart from the names in `env`.
@@ -623,6 +670,8 @@ fn operations_match_the_api() {
     assert_eq!(api.results().into_keys().collect::<BTreeSet<_>>(), declared);
 
     let schema = api.validator(api.named("CapabilityRequest"));
+    let envelopes = ["CapabilityNumberedRequest", "CapabilityUnnumberedRequest"]
+        .map(|name| api.validator(api.named(name)));
     for (name, call) in calls {
         let (mut left, mut right) = (BTreeSet::new(), BTreeSet::new());
         api.fields(arguments[&name], "", &mut left);
@@ -644,20 +693,24 @@ fn operations_match_the_api() {
                 "{name} {field}"
             );
         }
-        // A mutation number is either required or refused, never optional.
-        for present in [false, true] {
+        // A call either requires a number or refuses one. Null means absent.
+        let numbered = call.requires_mutation().unwrap();
+        for (mutation, expected) in [
+            (None, !numbered),
+            (Some(json!(null)), !numbered),
+            (Some(json!(1)), numbered),
+            (Some(json!(u64::MAX)), numbered),
+        ] {
             let mut changed = valid.clone();
             changed.as_object_mut().unwrap().remove("mutation");
-            if present {
-                changed["mutation"] = json!(u64::MAX);
+            let shown = format!("{name} mutation {mutation:?}");
+            if let Some(mutation) = mutation {
+                changed["mutation"] = mutation;
             }
-            let expected = call.requires_mutation() == Ok(present);
-            assert_eq!(
-                schema.is_valid(&changed),
-                expected,
-                "{name} mutation {present}"
-            );
-            assert_eq!(accepts(&changed), expected, "{name} mutation {present}");
+            assert_eq!(schema.is_valid(&changed), expected, "{shown}");
+            assert_eq!(accepts(&changed), expected, "{shown}");
+            let branches = envelopes.iter().filter(|branch| branch.is_valid(&changed));
+            assert_eq!(branches.count(), usize::from(expected), "{shown}");
         }
     }
 }
@@ -686,25 +739,26 @@ fn arguments_match_the_api() {
     }
 }
 
-/// JSON Schema counts characters. These paths are within the character
-/// bounds, and only Rust can refuse them.
+/// A schema cannot count bytes or know the platform of a target. The server
+/// refuses these paths, which both path schemas accept.
 #[test]
-fn path_byte_limits_stay_with_the_adapter() {
+fn rust_refuses_paths_the_schema_cannot() {
     let api = Api::load();
-    for (schema, root) in [("CapabilityPath", false), ("CapabilityDirectory", true)] {
-        let schema = api.validator(api.named(schema));
-        let longest = format!("{}/", "é".repeat(127)).repeat(16);
-        let longest = &longest[..longest.len() - 1];
-        assert!(longest.len() <= MAX_PATH_BYTES);
-        for (path, fits) in [
-            ("é".repeat(127), true),
-            ("é".repeat(128), false),
-            (format!("{}/é", "é".repeat(127)), true),
-            (longest.to_owned(), true),
-            (format!("{longest}/{}", "é".repeat(9)), false),
-        ] {
-            assert!(schema.is_valid(&json!(path)), "{} bytes", path.len());
-            assert_eq!(path_parts_for(&path, root, false).is_ok(), fits);
+    let segment = "é".repeat(128);
+    assert!(segment.chars().count() <= 255 && segment.len() > MAX_COMPONENT_BYTES);
+    for (name, root) in [("CapabilityPath", false), ("CapabilityDirectory", true)] {
+        let schema = api.validator(api.named(name));
+        assert!(schema.is_valid(&json!(segment)), "{name}");
+        for windows in [false, true] {
+            let parsed = path_parts_for(&segment, root, windows);
+            assert_eq!(parsed, Err(Error::InvalidPath), "{name}");
+        }
+        // A drive prefix is an ordinary name on Linux and macOS.
+        for path in ["C:", "C:/x", "C:\\x", "x:y", "x\\y"] {
+            assert!(schema.is_valid(&json!(path)), "{name} {path}");
+            assert!(path_parts_for(path, root, false).is_ok(), "{name} {path}");
+            let windows = path_parts_for(path, root, true);
+            assert_eq!(windows, Err(Error::InvalidPath), "{name} {path}");
         }
     }
 }
@@ -740,18 +794,12 @@ fn results_match_the_api() {
             sample,
             rules_for(RESULT_RULES, record),
             |value| validator.is_valid(value),
-            |value| {
-                let manifest = if *record == "Manifest" {
-                    Some(value)
-                } else {
-                    value.get("manifest")
-                };
-                roundtrip_result_record(record, value).is_some() && manifest.is_none_or(digest)
-            },
+            |value| roundtrip_result_record(record, value).is_some() && digests(record, value),
         );
     }
 
-    // Each operation and transfer step returns the record the API names.
+    // Each operation and transfer step returns the record the API names, with
+    // the same bounds.
     let results = api.results();
     for (name, call) in calls() {
         let schema = api.validator(results[&name]);
@@ -762,7 +810,18 @@ fn results_match_the_api() {
                 validate(sample),
                 "{name} returning {record}"
             );
+            if validate(sample) {
+                compare(
+                    &format!("{name} returning {record}"),
+                    sample,
+                    rules_for(RESULT_RULES, record),
+                    |value| schema.is_valid(value),
+                    |value| validate(value) && digests(record, value),
+                );
+            }
         }
+        let returned = samples.values().filter(|sample| validate(sample));
+        assert_eq!(returned.count(), 1, "{name}");
     }
 }
 
