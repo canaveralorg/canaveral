@@ -34,7 +34,7 @@ JSON. The canonical form uses sorted keys and no whitespace.
 
 | Backend | Identity | Suite | Promotable scope |
 | --- | --- | --- | --- |
-| llama.cpp | Catalog version, archive URL and SHA-256, tree SHA-256 and executor package digest from [`runtime-pins.json`](../crates/model-execution/src/runtime-pins.json) | Model acceptance | `cpu-generation` with `cpu` |
+| llama.cpp | Catalog version, archive URL and SHA-256, tree SHA-256 and executor package digest from [`runtime-pins.json`](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/crates/model-execution/src/runtime-pins.json) | Model acceptance | `cpu-generation` with `cpu` |
 | containerd | Every installer asset's name, version, URL, size and SHA-256 from [`pins.json`](../crates/host-installer/src/pins.json) | Host acceptance | `root-lifecycle` with `none` |
 | libvirt | Detected `virsh` version | Host acceptance | Blocked: `vm_components_unbound` |
 | Apple Virtualization | Detected macOS version | Host acceptance | Blocked: `vm_components_unbound` |
@@ -189,7 +189,7 @@ qualification changes. See the CODEOWNERS entries below.
 `sync` writes the same table twice. Both copies are generated files. Do not
 edit them.
 
-- [`runtime-qualified.json`](../crates/model-execution/src/runtime-qualified.json)
+- [`runtime-qualified.json`](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/crates/model-execution/src/runtime-qualified.json)
   is compiled into `canaveral-model-execution`. The executor reports
   `qualified: true` for a llama.cpp pin only when an entry matches the pin's
   full identity, the compiled target's OS and architecture, `cpu` and

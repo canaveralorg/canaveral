@@ -989,9 +989,12 @@ separately from the daemon.
 ## Existing code
 
 The owner decided to start the core fresh in this repository and port what has
-proved itself, with no compatibility promise for 0.x (D19). Release 0.9 stays
-as it is until its replacement exists. This document removes nothing by
-itself.
+proved itself, with no compatibility promise for 0.x (D19). On 14 December
+2026 the owner decided that release 0.9 leaves `main` now instead of staying
+until its replacement exists. The kept parts are ported and the rest is
+deleted. The reference copy is tag `v0.9.0`, and logic still to be ported is
+read from there. Later fixes to the deleted code are in the history of `main`
+up to commit `740d1e6d`.
 
 | Disposition | What | Why |
 | --- | --- | --- |
@@ -1003,10 +1006,12 @@ itself.
 | **Port** | Capability contracts (`coordination/src/protocol/capabilities`) | The same idea, restated as part of the API |
 | **Port** | Dashboard (`dashboard/`) | Kept as the TypeScript client, reworked onto the new API. Its Node gateway (`coordination/src/dashboard.ts`) is retired. |
 | **Reference, then delete** | TypeScript controller, host, CLI and tests (`coordination/`) | Replaced by the Rust core; read for behaviour and edge cases |
-| **Reference, then delete** | Rust runner path (`crates/apple-satellite`, `runner-client`, `execution-core`) | Its job merges into the host role |
-| **Reference, then delete** | Model executor (`crates/model-execution`), host installer (`crates/host-installer`), libvirt guardian (`crates/libvirt-native`), signed update code | Useful logic for engine supervision, install, the KVM driver and updates |
+| **Deleted 2026-12-14** | Rust runner path (`crates/apple-satellite`, `runner-client`, `execution-core`) | Its job merges into the host role |
+| **Deleted 2026-12-14** | Model executor (`crates/model-execution`, except the `socket_owner` sources that `crates/mobile-native` compiles), libvirt guardian (`crates/libvirt-native`) | Useful logic for engine supervision and the KVM driver |
+| **Reference, then delete** | Host installer (`crates/host-installer`), signed update code | Useful logic for install and updates |
 | **Reference, then delete** | Windows guest worker (`coordination/src/guest/windows`) | No recorded run on real hardware; informs the agent's Windows build |
-| **Remove** | Node guest worker and `seven-agent` service; both model job APIs (`/v1/jobs` and `/v1/model-jobs`); Hyper-V provider; Kubernetes node deployment; runner enrollment; the two-ledger mapping; legacy migration fixtures; the built dashboard copy in `canaveral/web` | Duplicates, leftovers or out of scope |
+| **Remove** | Node guest worker and `seven-agent` service; both model job APIs (`/v1/jobs` and `/v1/model-jobs`); Hyper-V provider; runner enrollment; the two-ledger mapping; legacy migration fixtures | Duplicates, leftovers or out of scope |
+| **Deleted 2026-12-14** | Kubernetes node deployment and the other manifests in `deploy/`; the built dashboard copy in `canaveral/web`, with the 0.9 schemas and Android transfer helper beside it; `examples/` | Duplicates, leftovers or out of scope |
 | **Reference, not ported now** | Qualification records and tooling (`qualification/`, `script/qualification.mjs`); warm pools; recording, live view and tunnels; events, usage and alerts | Set aside by the owner in favour of working VMs, containers, simulators and browsers (D33). See the note below the table. |
 | **Subsumed** | Cold storage, device baselines, private previews, dashboard builds | Become volume moves and backups, snapshots, routes and pipelines |
 
@@ -1017,9 +1022,9 @@ snapshots as a storage operation, and real-hardware trials as the bar for
 "supported" all stand. Whether warm pools, recordings, usage figures and
 alerts return is asked again once every workload kind runs on real hardware.
 
-The roughly 80 contract documents under `docs/` describe 0.9. They stay as
-reference for the code they describe and are replaced area by area as the new
-core lands. They do not constrain the new design.
+The remaining contract documents directly under `docs/` describe 0.9. They
+stay as reference for the code they describe and are replaced area by area as
+the new core lands. They do not constrain the new design.
 
 ## Build order
 

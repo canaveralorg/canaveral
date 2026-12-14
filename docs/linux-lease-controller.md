@@ -105,7 +105,7 @@ the bound runner reports positive stop, storage removal and guest-credential
 erasure. If the binding was revoked or superseded, the view shows `runtimeState:
 unknown` and cleanup reason `recovery`, and the reservation stays held. There is no
 automatic failover or reassignment. The Apple satellite supports explicit
-[held-work reconciliation](../crates/apple-satellite/README.md#explicit-held-work-reconciliation-st-588)
+[held-work reconciliation](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/crates/apple-satellite/README.md#explicit-held-work-reconciliation-st-588)
 for prospective launches with ownership proof, using these same report routes
 and the original valid binding. It adds no controller/admin force-release route;
 legacy proof gaps and revoked/cross-generation bindings stay held.
@@ -244,7 +244,7 @@ adapter and require separate fixture and native acceptance. The
 [command operation contract](linux-command-operations.md) defines the implemented
 TypeScript command ledger and runner wire, without native execution acceptance.
 
-The [Rust Apple satellite](../crates/apple-satellite/README.md) implements this wire
+The [Rust Apple satellite](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/crates/apple-satellite/README.md) implements this wire
 for `appleVirtualization`. `fixtures/apple-satellite/public-api.mjs` drives it
 against this controller over TLS with a fake native helper; that is fixture
 evidence, not VM or native acceptance.

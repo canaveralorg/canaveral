@@ -10,7 +10,7 @@ supervised macOS host accepts iOS selectors that each declare the `shared-host` 
 class; see [iOS simulator leases](mobile-control.md#ios-simulator-leases). Since 2026-11-24 a
 Linux 6.5+ libvirt host with the pinned lease helper accepts `runtime: "libvirt"` selectors
 that name a headless x64 BIOS Linux template without TPM, secure boot or guest access; see
-[libvirt supervision](libvirt-supervision.md#eligibility). An older kernel refuses them with
+[libvirt supervision](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/libvirt-supervision.md#eligibility). An older kernel refuses them with
 `libvirt_lease_kernel_unsupported`.
 
 An installed image is not automatically eligible for consumer execution. A host

@@ -15,7 +15,7 @@ Run the controller in Docker and replace its image through your external deploym
 
 Canaveral provides a TypeScript controller, outbound TypeScript hosts, Rust execution components and an optional web dashboard for machine and local-model execution. The controller stores ownership, placements and capacity reservations in SQLite. Hosts advertise installed templates, pull assignments and report state. Lost hosts remain unknown; their machines are never silently duplicated.
 
-[Managed model runtimes](docs/model-runtimes.md) provide host-matched runtime
+[Managed model runtimes](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/model-runtimes.md) provide host-matched runtime
 packages and execution adapters for Ollama, llama.cpp, vLLM and MLX-LM. Canaveral
 owns runtime provisioning and processes; users do not install a separate engine
 or attach an existing service. Portable protocol/provisioning coverage remains

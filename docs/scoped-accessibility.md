@@ -27,7 +27,7 @@ and depth 30. The transport does not silently drop nodes or properties. It refus
 snapshots exceeding 6 MiB as a whole; this is an inspection response envelope,
 not a drive/file-size limit. `maxSnapshotBytes` can choose a smaller client budget.
 
-The [snapshot schema](../canaveral/schemas/accessibility-snapshot.schema.json) uses
+The [snapshot schema](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/canaveral/schemas/accessibility-snapshot.schema.json) uses
 [JSON Schema 2020-12](https://json-schema.org/draft/2020-12/schema). The SDK also
 requires unique node IDs, parents preceding children and consistent depths.
 Bounds must be finite with nonnegative dimensions, or null. Malformed snapshots,

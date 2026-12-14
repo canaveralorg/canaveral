@@ -131,7 +131,7 @@ session generation. A successful recording first stages its saved cleanup
 proof with `{generation, cleaned: true, prepareFinish: true}`; the broker
 accepts the cleanup proof when authorizing the finish control and keeps the
 session available for acknowledgement and the final receipt. See the
-[capture recovery schema](../canaveral/schemas/capture-recovery.schema.json)
+[capture recovery schema](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/canaveral/schemas/capture-recovery.schema.json)
 and the [operator procedure](mobile-control.md#live-capture-reservations-and-cleanup-proof).
 
 Persist the controller database, credentials, host identities and template disks separately from disposable processes. Back up the SQLite database consistently with normal SQLite backup tooling. A fresh database is a new controller, not a discovery/import of arbitrary existing VMs. Do not point multiple controllers at the same host state or restore only the database while reusing conflicting identities.

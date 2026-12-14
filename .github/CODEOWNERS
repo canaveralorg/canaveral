@@ -20,5 +20,4 @@
 # Runtime qualification records, tool and generated pin tables.
 /qualification/ @lucasilverentand
 /script/qualification*.mjs @lucasilverentand
-/crates/model-execution/src/runtime-qualified.json @lucasilverentand
 /coordination/src/host-runtimes/qualified-pins.ts @lucasilverentand

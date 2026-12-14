@@ -87,8 +87,6 @@ test('actual emitted npm and signed release trees close imports and ship helper 
   if (process.platform !== 'win32') run(process.execPath, ['smoke.mjs'], expanded);
   installerHelp(expanded);
   assert.match(run(process.execPath, [join(expanded, manifest.bin.canaveral), '--help'], root), /Canaveral/);
-  // Source examples intentionally import emitted SDKs; --help performs no requests.
-  assert.match(run(process.execPath, ['examples/lease_lifecycle.ts', '--help']), /Acquire, inspect and release/);
 });
 
 test('guest module/resource closure imports with schemas from the assembled filesystem', async t => {

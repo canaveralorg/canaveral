@@ -4,7 +4,7 @@ Canaveral host runners execute local model workloads alongside machine assignmen
 
 ## Configure a runner
 
-Copy [host-inference.json](../examples/host-inference.json) into a private local
+Copy [host-inference.json](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/examples/host-inference.json) into a private local
 configuration. Replace both paths, the model ID and the placeholder digest with an
 already installed local model's exact tag and SHA-256 digest. Ollama's `api/tags`
 inventory supplies the digest; prefix a bare hash with `sha256:` in the configuration.

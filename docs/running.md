@@ -54,8 +54,8 @@ Customize the service example for the host. Set the controller URL and paths,
 and run the daemon under a non-root account that owns the private host
 configuration and persistent state.
 
-- On Linux, set `User=` in the [systemd unit](../deploy/systemd/canaverald.service). Install the unit, then run `systemctl daemon-reload` and `systemctl start canaverald.service`.
-- On macOS, set `UserName` in the [LaunchDaemon plist](../deploy/launchd/com.canaveral.canaverald.plist). Install it under `/Library/LaunchDaemons`, then run `launchctl bootstrap system /Library/LaunchDaemons/com.canaveral.canaverald.plist` and `launchctl kickstart system/com.canaveral.canaverald`.
+- On Linux, set `User=` in the [systemd unit](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/deploy/systemd/canaverald.service). Install the unit, then run `systemctl daemon-reload` and `systemctl start canaverald.service`.
+- On macOS, set `UserName` in the [LaunchDaemon plist](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/deploy/launchd/com.canaveral.canaverald.plist). Install it under `/Library/LaunchDaemons`, then run `launchctl bootstrap system /Library/LaunchDaemons/com.canaveral.canaverald.plist` and `launchctl kickstart system/com.canaveral.canaverald`.
 
 After enrollment, remove `CANAVERAL_ENROLLMENT_TOKEN_FILE` from the service
 definition. Reload the unit or re-bootstrap the plist and restart with the
@@ -130,7 +130,7 @@ UEFI and TPM state provisioning is not natively qualified.
 ### Libvirt VM leases
 
 Consumer VM leases on a libvirt host run as transient domains under a per-lease
-guardian; see [libvirt supervision](libvirt-supervision.md). They need Linux 6.5
+guardian; see [libvirt supervision](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/libvirt-supervision.md). They need Linux 6.5
 or later, the VM storage above, a non-root daemon account and the released lease
 helper installed root-owned:
 
@@ -176,7 +176,7 @@ the daemon exits, so stopping or restarting the service always ends its leases.
 Under systemd's default `OOMPolicy=stop`, a kernel OOM kill of any process in
 the unit, a guardian included, stops the service and so fences every lease.
 Kubernetes pods never receive `CAP_KILL`; see
-[libvirt supervision](libvirt-supervision.md#kubernetes) for that gap.
+[libvirt supervision](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/libvirt-supervision.md#kubernetes) for that gap.
 
 ### Cold storage on Apple hosts
 

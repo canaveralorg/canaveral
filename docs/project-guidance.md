@@ -7,11 +7,6 @@ area as the new core lands.
 
 These documents define the TypeScript controller, `canaverald` host daemon and SDK, Rust execution components and native bridge contracts. Node.js 24 or later is required for the controller and host. No Python runtime is required by Canaveral services. Swift and C platform bridges remain intentional native dependencies. Native acceptance, provider binding and recovery limits remain explicit; a portable fixture or successful build does not establish platform parity.
 
-Optional Python-based model engines require Canaveral-managed hermetic runtime
-packages with their interpreter and dependencies. They add no user-installed
-interpreter dependency to the controller, host or SDK; see
-[managed model runtimes](model-runtimes.md).
-
 - [access transport](access-transport.md)
 - [alerts](alerts.md) (Slack and signed webhook destinations, durable at-least-once delivery; fixture-covered)
 - [user accounts and personal API tokens](accounts-and-tokens.md)
@@ -40,8 +35,6 @@ interpreter dependency to the controller, host or SDK; see
 - [image registry](image-registry.md)
 - [images](images.md)
 - [inference](inference.md)
-- [Managed model runtimes](model-runtimes.md) (bundled and Canaveral-managed engines; host compatibility and native qualification)
-- [Rust model execution](rust-model-execution.md)
 - [model-job wire contract](model-job-contract.md)
 - [TypeScript model-job controller slice](model-controller.md)
 - [TypeScript Linux lease controller slice](linux-lease-controller.md)
@@ -55,7 +48,6 @@ interpreter dependency to the controller, host or SDK; see
 - [leases](leases.md)
 - [durable waiting requests](requests.md)
 - [libvirt resource ownership](libvirt-resource-ownership.md)
-- [libvirt supervision](libvirt-supervision.md)
 - [macos desktop image](macos-desktop-image.md) (operator-supplied image, guest bundle and identity check)
 - [macos display input](macos-display-input.md)
 - [macos guest access](macos-guest-access.md)
@@ -68,11 +60,8 @@ interpreter dependency to the controller, host or SDK; see
 - [Getting started](getting-started.md) (source quickstart, installation and contributing)
 - [managed runtime updates](runtime-updates.md) (Unix offline bootstrap, generated service definitions, separate component receipts and operator acceptance; no automatic service installation)
 - [runner enrollment](runner-enrollment.md)
-- [Rust runner identity client](../crates/runner-client/README.md)
-- [Rust Apple satellite](../crates/apple-satellite/README.md)
 - [scoped accessibility](scoped-accessibility.md)
 - [self hosting](self-hosting.md)
-- [Kubernetes hosts](cluster-hosts.md) (node-local canaverald deployment and acceptance limits)
 - [simlock parity](simlock-parity.md) (comparison, scope and decisions accepted on 21 November 2026, and where each area is delivered)
 - [session protocol](session-protocol.md)
 - [templates](templates.md)
