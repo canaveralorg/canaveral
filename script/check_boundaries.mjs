@@ -98,7 +98,7 @@ export function daemonAssetViolations(pkg, sourceFiles) {
     }
   }
   const assetPath = /\.(?:html?|js|css)$|(?:^|\/)dashboard(?:\.rs|\/)/i;
-  const staticServing = /\b(?:ServeDir|ServeFile|Html|include_dir|CANAVERAL_DASHBOARD_DIST|embedded_digest)\b|text\/html|dashboard\/(?:foundation\/)?dist/;
+  const staticServing = /\b(?:ServeDir|ServeFile|Html|include_dir|embedded_digest)\b|text\/html/;
   const embedsBytes = /\binclude_bytes\s*!/;
   const embedsText = /\binclude_str\s*!\s*\([^;]*?(?:\bOUT_DIR\b|\.(?:html?|js|css|zip|tar|gz|tgz|bz2|xz|zst|br|7z|pak|bundle)")/;
   for (const [file, source] of sourceFiles) {

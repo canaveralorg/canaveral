@@ -12,6 +12,4 @@ secrets/
 host.json
 node_modules/
 target/
-dashboard/test-results/
-dashboard/playwright-report/
 *.pyo

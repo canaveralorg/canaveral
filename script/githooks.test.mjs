@@ -213,41 +213,48 @@ test('YAML syntax and actionlint run on the workflow snapshot', {
   assert.match(checkDiff(dir, 'HEAD^', 'HEAD').stderr, /actionlint:/);
 });
 
-const prettierModules = process.env.CANAVERAL_HOOK_TEST_NODE_MODULES ?? join(ROOT, 'dashboard/node_modules');
-test('dashboard Prettier formats before validation and publishes only passing changes', {
-  skip: !existsSync(join(prettierModules, 'prettier/bin/prettier.cjs')) && 'install the dashboard dependencies',
+test('a commit that fails validation leaves the staged Rust blob unformatted', {
+  skip: spawnSync('rustfmt', ['--version']).status !== 0 && 'rustfmt is not installed',
 }, t => {
   const { dir, git, cleanup } = repository();
   t.after(cleanup);
-  mkdirSync(join(dir, 'dashboard/src'), { recursive: true });
-  symlinkSync(prettierModules, join(dir, 'dashboard/node_modules'), 'dir');
-  const file = 'dashboard/src/example.ts';
-  writeFileSync(join(dir, file), 'const  example={a:1}\n');
+  writeFileSync(join(dir, 'lib.rs'), 'fn  main( ){}\n');
   writeFileSync(join(dir, 'broken.json'), '{broken}\n');
-  git('add', file, 'broken.json');
-  const rejected = git('commit', '-q', '-m', 'chore: add dashboard example');
+  git('add', 'lib.rs', 'broken.json');
+  const rejected = git('commit', '-q', '-m', 'feat: add rust');
   assert.match(rejected.stderr, /broken\.json: invalid JSON/);
-  assert.equal(git('show', ':' + file).stdout, 'const  example={a:1}\n');
+  assert.equal(git('show', ':lib.rs').stdout, 'fn  main( ){}\n');
 
   git('rm', '--cached', 'broken.json');
-  const accepted = git('commit', '-q', '-m', 'chore: add dashboard example');
+  const accepted = git('commit', '-q', '-m', 'feat: add rust');
   assert.equal(accepted.status, 0, accepted.stderr);
-  assert.equal(git('show', 'HEAD:' + file).stdout, 'const example = { a: 1 };\n');
-  assert.equal(readFileSync(join(dir, file), 'utf8'), 'const  example={a:1}\n');
-  assert.equal(checkDiff(dir, 'HEAD^', 'HEAD').status, 0);
+  assert.equal(git('show', 'HEAD:lib.rs').stdout, 'fn main() {}\n');
 });
 
-test('a missing formatter blocks local commits and CI for applicable paths', t => {
+test('a missing rustfmt blocks local commits and CI for Rust sources only', t => {
   const { dir, git, cleanup } = repository();
   t.after(cleanup);
-  mkdirSync(join(dir, 'dashboard/src'), { recursive: true });
-  writeFileSync(join(dir, 'dashboard/src/example.ts'), 'export const example = 1;\n');
-  git('add', 'dashboard');
-  const local = git('commit', '-q', '-m', 'chore: add dashboard example');
+  // Only git and node are on this PATH, and the empty home has no ~/.cargo/bin.
+  const bin = mkdtempSync(join(tmpdir(), 'canaveral-githooks-bin-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  const gitPath = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  symlinkSync(gitPath, join(bin, 'git'));
+  symlinkSync(process.execPath, join(bin, 'node'));
+  const options = { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: bin, HOME: bin } };
+  const hook = (...args) => spawnSync(process.execPath, ['script/githooks.mjs', ...args], options);
+
+  writeFileSync(join(dir, 'example.mjs'), 'const  example={a:1}\n');
+  git('add', 'example.mjs');
+  const script = hook('pre-commit');
+  assert.equal(script.status, 0, script.stderr);
+
+  writeFileSync(join(dir, 'lib.rs'), 'fn main() {}\n');
+  git('add', 'lib.rs');
+  const local = hook('pre-commit');
   assert.equal(local.status, 1, local.stderr);
-  assert.match(local.stderr, /Prettier is required/);
+  assert.match(local.stderr, /rustfmt is required/);
   assert.equal(git('commit', '-q', '--no-verify', '-m', 'chore: bypass hook').status, 0);
-  const ci = checkDiff(dir, 'HEAD^', 'HEAD');
+  const ci = hook('check-diff', 'HEAD^', 'HEAD');
   assert.equal(ci.status, 1);
-  assert.match(ci.stderr, /Prettier is required/);
+  assert.match(ci.stderr, /rustfmt is required/);
 });
