@@ -51,7 +51,9 @@ strangers to depend on once they are declared stable.
 2. **One daemon per node.** Roles and budgets determine what a node does.
    One daemon binary contains both roles (D9).
 3. **The core is the API.** The CLI, MCP server, dashboard and other clients
-   ship separately and use the same public API (D14, D50).
+   ship separately and use the same public API (D14, D50). They reach it
+   through one SDK, written in Rust, and none of them builds its own requests
+   (D72).
 4. **Orchestrate, do not reinvent.** Canaveral owns the experience: one API,
    placement, lifecycle, credentials, backup and failover decisions. Data paths
    are proven open-source engines that Canaveral installs and supervises behind
@@ -105,12 +107,12 @@ resource) are 0.9 terms and are not part of this design.
 ## System shape
 
 ```text
- Separately deployed clients (all use the one API)
+ Separately deployed clients (all reach the one API through the one SDK)
  ┌───────────┬─────────┬──────────┬─────────────┬───────────────────┬──────────┐
- │ Dashboard │   CLI   │   MCP    │   SDK       │ Terraform, GitOps │ CI hooks │
+ │ Console   │   CLI   │   MCP    │ Your code   │ Terraform, GitOps │ CI hooks │
  └─────┬─────┴────┬────┴────┬─────┴──────┬──────┴─────────┬─────────┴────┬─────┘
-       └──────────┴─────────┴──── API ───┴────────────────┴──────────────┘
-                                   │
+       └──────────┴─────────┴──── SDK ───┴────────────────┴──────────────┘
+                                   │ API
  ┌─────────────────────────────────┼────────────────────────────────────────────┐
  │ canaverald on every node        │                                            │
  │                                                                              │
@@ -916,15 +918,30 @@ resource-oriented: every kind of resource is created, read, changed, listed,
 watched and deleted the same way, and streams (terminals, display, logs,
 events) use one streaming transport. The API is HTTP and JSON described by
 OpenAPI, with WebSocket for streams (A6). The API description is the contract
-from which the SDK and reference documentation are generated.
+against which the SDK is checked and from which the reference documentation
+is generated.
+
+There is one SDK, written in Rust (`sdk/rust`, D72). Every first-party client
+reaches the API only through it: the Console, the CLI, the MCP server and the
+Terraform provider. No client builds its own HTTP or WebSocket requests, so
+transport, credentials, retries, errors and streams behave the same
+everywhere, and an operation a client needs is added to the SDK first. The
+operation identifier in the API description is the common name of a method.
+An SDK for another language is a binding over the Rust SDK, not a second
+implementation.
+
+The dashboard is the Console: a native application written in Rust with GPUI
+(D73). Where this document says "dashboard", it means the Console. Programs a
+person or agent runs live under `apps/`, the SDK under `sdk/`, and the daemon
+and its libraries under `crates/` (D74).
 
 | Client | Language | Notes |
 | --- | --- | --- |
-| **Dashboard** | TypeScript | A web application that talks only to the API. Covers both buckets, storage, nodes and budgets, the queue, live screens, pipelines (the block editor) and administration. |
-| **SDK** | TypeScript first | Generated from the API description, with hand-written helpers for streams. |
-| **CLI** | Rust, separate program (D50) | `canaveral`, for operators, scripts and CI. |
-| **MCP server** | Rust, separate program (D50) | Lets coding agents request and drive environments through the public API. |
-| **Terraform provider** | Go | Terraform's plugin framework is Go; this is the one component outside Rust, Swift and TypeScript. |
+| **Console** | Rust and GPUI (D73) | `apps/console`, shown as Canaveral Console. A native desktop application that talks only to the API, through the SDK. Its supported platforms are set when it is built and run on each (principle 8). Covers both buckets, storage, nodes and budgets, the queue, live screens, pipelines (the block editor) and administration. |
+| **SDK** | Rust (D72) | `sdk/rust`. Checked against the API description, with helpers for streams. The only way a first-party client reaches the API. |
+| **CLI** | Rust, separate program (D50) | `apps/cli`. `canaveral`, for operators, scripts and CI. Built on the SDK. |
+| **MCP server** | Rust, separate program (D50) | Lets coding agents request and drive environments through the public API. Built on the SDK; it ships inside the `canaveral` program today. |
+| **Terraform provider** | Rust (D72) | Built on the SDK and speaks Terraform's plugin protocol directly. Terraform's own plugin framework is Go, so the protocol layer is ours and the provider is tested against the real `terraform` program. |
 
 ## Implementation
 
@@ -940,12 +957,14 @@ from which the SDK and reference documentation are generated.
   and of the existing package that has booted real guests. A helper process
   the Apple VM driver supervises.
 - **Guest agent**: Rust, one codebase, built for Linux, macOS and Windows.
-- **Everything visual**: TypeScript. Deploy the dashboard separately from the
-  daemon (D50). Daemon-side embedding and static asset serving are removed.
-  An HTTPS browser UI on a single node needs a gateway that serves dashboard
-  files and forwards the API over TLS to the daemon. The daemon requires its
-  configured origin scheme to match the listener scheme and sets Secure on
-  session cookies only when the listener uses TLS.
+- **Everything visual**: Rust with GPUI, in the Console (D73). It is a native
+  application that ships separately from the daemon (D50) and reaches the API
+  through the SDK like every other client. The daemon embeds and serves no
+  interface. There is no web client: the TypeScript dashboard and SDK were
+  removed on 15 December 2026, before the Console existed, so until its first
+  screens land the CLI and the MCP server are the clients. The daemon still
+  requires its configured origin scheme to match the listener scheme and sets
+  Secure on session cookies only when the listener uses TLS.
 - **Third-party engines** are separate processes that Canaveral downloads at
   pinned, verified versions and supervises. They are not linked into the
   binary.
@@ -1003,7 +1022,7 @@ up to commit `740d1e6d`.
 | **Port** | Rust guest agent and wire protocol (`crates/guest-agent`, `crates/guest-protocol`) | Ran in real Linux guests; becomes the base of the single agent |
 | **Port** | Image builders (`tools/`, `crates/boot-bundle`) and Canaveral OS (`tools/canaveral-os`) | Still needed; Canaveral OS becomes first-class |
 | **Port** | Capability contracts (`coordination/src/protocol/capabilities` in the reference copy) | The same idea, restated as part of the API |
-| **Port** | Dashboard (`dashboard/`) | Kept as the TypeScript client, reworked onto the new API. Its Node gateway (`coordination/src/dashboard.ts`) was deleted on 2026-12-14. |
+| **Deleted 2026-12-15** | Dashboard (`dashboard/`) and the TypeScript SDK (`sdk/typescript`) | First kept as the TypeScript client on the new API, then removed by D73. The Console in `apps/console` replaces the dashboard and the Rust SDK in `sdk/rust` replaces the SDK. Its Node gateway (`coordination/src/dashboard.ts`) was deleted on 2026-12-14. The last commit with both is `703904fc`. |
 | **Deleted 2026-12-14** | TypeScript controller, host, CLI and tests (`coordination/`), with its `Dockerfile`, `compose.yaml` and scripts | Replaced by the Rust core; read for behaviour and edge cases |
 | **Deleted 2026-12-14** | Rust runner path (`crates/apple-satellite`, `runner-client`, `execution-core`) | Its job merges into the host role |
 | **Deleted 2026-12-14** | Model executor (`crates/model-execution`, except the `socket_owner` sources that `crates/mobile-native` compiles), libvirt guardian (`crates/libvirt-native`) | Useful logic for engine supervision and the KVM driver |
@@ -1089,13 +1108,15 @@ so each stays a first candidate until its phase's trial passes.
 New questions are added here with a recommendation. Work does not build on
 an open question until it is settled.
 
-**Dashboard deployment (D50).** The recommended option is a same-origin
-HTTPS gateway that re-encrypts API traffic to the daemon and forwards Host,
-Origin and WebSocket upgrades. Terminating TLS at the gateway and forwarding
-plaintext cannot support browser cookie sessions with the current origin and
-cookie rules. Serving the dashboard on a distinct origin would require
-credentialed CORS and explicit browser-origin policy, plus cookie changes for
-cross-site deployments. That API design remains open.
+**Dashboard deployment (D50).** Closed by D73: the Console is a native
+application, so no gateway serves dashboard files and no browser-origin policy
+is needed for it. If a browser client returns, the question returns with it:
+the recommended option was a same-origin HTTPS gateway that re-encrypts API
+traffic to the daemon and forwards Host, Origin and WebSocket upgrades.
+
+**Console in a browser (D73).** Whether the Console can also run in a browser
+depends on what GPUI supports and is not decided. The recommendation is to
+ship the native application first and not to plan on browser access.
 
 The earlier numbers are retired and not reused: O1 became D33, O4, O5, O7 and
 O15 became D24 to D32, and the rest became A1 to A11 as listed above.
@@ -1124,7 +1145,7 @@ it differed from the offered options.
 | D11 | Tenancy | Multiple organisations in one installation, isolated from each other. |
 | D12 | Configuration | Imperative and declarative on one model, "with support for gitops and terraform provider". |
 | D13 | Capacity | Central budgets per node for each bucket, plus preemption of ephemeral environments marked preemptible. |
-| D14 | Language | "Rust core single binary, remove anything that is not the api and make the dashboard and all the visual stuff typescript that connects into the core." |
+| D14 | Language | "Rust core single binary, remove anything that is not the api and make the dashboard and all the visual stuff typescript that connects into the core." The TypeScript part is superseded by D72 and D73: the visual client and the SDK are Rust. |
 | D15 | Guest access | One agent and one contract per capability, with a standard-protocol fallback for images without the agent. |
 | D16 | Exposure | Built-in ingress plus tunnel providers. |
 | D17 | Requests | Free-form within quota. |
@@ -1181,6 +1202,9 @@ it differed from the offered options.
 | D69 | First release of the new core (14 December 2026) | Version `0.10.0`, with `0.10.0-rc.1` first. It ships `canaverald` and the CLI as archives for Linux x86-64, Linux arm64 and macOS on Apple silicon, with an install script, checksums, an SBOM and build provenance. Canaveral OS images and node self-update follow in a later release; D22 stands. Releases are signed keyless with Sigstore under the identity of the release workflow at the release tag. macOS binaries are signed with a Developer ID and notarised once the owner has added the credentials. Published releases are immutable. |
 | D70 | Mobile capability operations (14 December 2026) | The operations release 0.9 offered on leased emulators and simulators and D15's contract lacks (app uninstall, open-url, permission, logs and inspect-install; rotate and location; the raw view hierarchy) return as contract operations when the mobile drivers are bound to the core. See [capability contracts](core/capability-contracts.md#decided-for-later-changes). |
 | D71 | Accessibility contract version 2 (14 December 2026) | Accessibility nodes gain bounds, states and actions, and an action is checked against the snapshot it was read from, in a version 2 of the contract that lands before the first accessibility adapter. |
+| D72 | One SDK for every client (15 December 2026) | "I want a single SDK to be what all the apps (dashboard, CLI, MCP, Terraform, etc.) go through." "Most SDKs should use Rust." There is one SDK, written in Rust at `sdk/rust`, and no first-party client builds its own requests. The first wording named Rust and TypeScript; the same day the owner removed the TypeScript SDK ("perhaps we can leave the TypeScript SDK for now, remove it"). An SDK for another language is a binding over the Rust SDK, not a second implementation. The Terraform provider is written in Rust on the SDK and speaks Terraform's plugin protocol directly, which replaces the Go provider of the first design; no Go remains in the project. See [clients and the API](#clients-and-the-api). |
+| D73 | The Console replaces the web dashboard (15 December 2026) | "Dashboard should become full Rust + GPUI", "using that same Rust SDK". The dashboard is a native application written in Rust with GPUI, named Canaveral Console. The TypeScript web dashboard and the TypeScript SDK are deleted now, before the Console exists ("delete both now"), as release 0.9 was in D67; the last commit with both is `703904fc`. This supersedes the TypeScript part of D14 and closes the open dashboard deployment question of D50. Browser access to the dashboard ends with this change; whether the Console can run in a browser is an [open decision](#open-decisions). |
+| D74 | Repository layout (15 December 2026) | "Create proper folders in the repo, so `apps/cli`, `apps/dash`." Programs a person or agent runs live under `apps/`: the CLI at `apps/cli` and the Console at `apps/console` (the owner chose the name Console). The SDK lives under `sdk/`. The daemon and its libraries stay under `crates/`. Package and binary names do not change with the move. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
 | D50 | Client deployment boundary (9 December 2026) | "Things like the CLI, MCP or a dashboard app all use the same API, and there is a strict boundary where no CLI, MCP or dashboard code is attached to the Canaveral you deploy." See the [HTTPS dashboard deployment consequence](#implementation) and [open deployment choice](#open-decisions). |
