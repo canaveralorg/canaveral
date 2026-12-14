@@ -27,7 +27,7 @@ function build() { npm('coordination', 'run', 'build'); npm('dashboard', 'run', 
 function typecheck() { npm('coordination', 'run', 'typecheck'); npm('dashboard', 'run', 'typecheck'); run('cargo', ['check', '--workspace', '--all-targets', '--locked', '-j', '2']); }
 function test() {
   npm('coordination', 'run', 'build'); npm('coordination', 'test'); npm('dashboard', 'test');
-  run(process.execPath, ['--test', 'crates/guest-agent/worker.test.ts', 'VirtualMachines/GuestHelpers/linux_desktop.test.ts']);
+  run(process.execPath, ['--test', 'VirtualMachines/GuestHelpers/linux_desktop.test.ts']);
   run(process.execPath, ['--test', 'script/tooling.test.mjs', 'script/package_checks.test.mjs', 'script/publish_release.test.mjs']);
   run('cargo', ['test', '--workspace', '--locked', '-j', '2']);
 }

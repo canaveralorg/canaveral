@@ -265,7 +265,7 @@ SSH host key pin. See [Apple provider custody](../coordination/src/providers/app
 [native runner files](../VirtualMachines/Apps/VMRunner/Runner.swift),
 [native status and lock](../VirtualMachines/Sources/CanaveralMachines/Runtime.swift),
 [host preparation](../coordination/src/host.ts) and
-[guest SSH pinning](../coordination/src/guest/access.ts).
+guest SSH pinning (release 0.9, `coordination/src/guest/access.ts`).
 
 Validate the file set in the host adapter in addition to generic format
 validation. Reuse assignment and storage fingerprints and verify native UUID,

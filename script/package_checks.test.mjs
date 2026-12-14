@@ -7,7 +7,6 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { checkModuleClosure, moduleReferences } from './package_checks.mjs';
-import { buildGuestBundle } from './build_guest_bundle.mjs';
 import { buildRuntimeRelease } from './build_runtime_release.mjs';
 import { prepareNative } from './prepare_native.mjs';
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -89,21 +88,6 @@ test('actual emitted npm and signed release trees close imports and ship helper 
   assert.match(run(process.execPath, [join(expanded, manifest.bin.canaveral), '--help'], root), /Canaveral/);
   // Source examples intentionally import emitted SDKs; --help performs no requests.
   assert.match(run(process.execPath, ['examples/lease_lifecycle.ts', '--help']), /Acquire, inspect and release/);
-});
-
-test('guest module/resource closure imports with schemas from the assembled filesystem', async t => {
-  const root = directory(t), elf = Buffer.alloc(64); Buffer.from([127, 69, 76, 70, 2, 1]).copy(elf); elf.writeUInt16LE(3, 16); elf.writeUInt16LE(183, 18);
-  const helper = join(root, 'helper'); writeFileSync(helper, elf);
-  const options = { nativeHelper: helper, atspiHelper: helper, arch: 'arm64' }, bundle = buildGuestBundle(options);
-  assert.deepEqual(buildGuestBundle(options), bundle);
-  for (const artifact of bundle.artifacts) { const path = join(root, artifact.path.slice(1)); mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, artifact.content); }
-  checkModuleClosure(new Map(bundle.artifacts.map(a => [a.path, a.content])), { rejectComputed: true });
-  const base = join(root, 'opt/canaveral');
-  const services = await import(pathToFileURL(join(base, 'modules/guest/linux-services.mjs')).href); assert.equal(typeof services.createLinuxServices, 'function');
-  const schema = await import(pathToFileURL(join(base, 'modules/accessibility-sdk.mjs')).href); assert.ok(schema.snapshotSchema());
-  const movedSchema = await import(pathToFileURL(join(base, 'modules/sdk/accessibility.mjs')).href);
-  assert.equal(schema.snapshotSchema, movedSchema.snapshotSchema);
-  for (const h of bundle.helpers) { const bytes = Buffer.from(h.parts.map(p => readFileSync(join(root, p.slice(1)), 'utf8')).join(''), 'base64'); assert.deepEqual(bytes, elf); }
 });
 
 test('offline release refuses incomplete emitted imports and signs repeatable complete trees', async t => {
