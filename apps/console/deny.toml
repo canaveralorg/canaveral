@@ -5,6 +5,34 @@
 
 [advisories]
 unused-ignored-advisory = "deny"
+# These report that a package is unmaintained, not that it has a known
+# vulnerability. None is a dependency of ours, so each goes when GPUI or GPUI
+# Kit stops using it. A vulnerability gets an identifier of its own, so these
+# do not hide one.
+ignore = [
+    # 2026-12-15, owner decision. paste: unmaintained, no known vulnerability,
+    # and reached only through GPUI Kit's `gpui-component`. It is a macro that
+    # runs while compiling. Remove this ignore when a GPUI Kit release drops it.
+    # https://rustsec.org/advisories/RUSTSEC-2024-0436.html
+    "RUSTSEC-2024-0436",
+    # 2026-12-15, owner decision. ttf-parser: unmaintained, no known
+    # vulnerability, and reached only through GPUI, which reads fonts with
+    # it. The Console loads no font of its own or from the network. Remove this
+    # ignore when a GPUI release replaces it.
+    # https://rustsec.org/advisories/RUSTSEC-2026-0192.html
+    "RUSTSEC-2026-0192",
+    # 2026-12-15, owner decision. zvariant, zbus_names and zvariant_derive:
+    # unmaintained because zbus 6 contains them, no known vulnerability, and
+    # reached only through zbus 5, which GPUI uses on Linux for accessibility
+    # and desktop portals. Remove these ignores when GPUI's dependencies are all
+    # on zbus 6.
+    # https://rustsec.org/advisories/RUSTSEC-2026-0370.html
+    "RUSTSEC-2026-0370",
+    # https://rustsec.org/advisories/RUSTSEC-2026-0371.html
+    "RUSTSEC-2026-0371",
+    # https://rustsec.org/advisories/RUSTSEC-2026-0372.html
+    "RUSTSEC-2026-0372",
+]
 
 [licenses]
 allow = ["MIT", "MIT-0", "Apache-2.0", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0"]
