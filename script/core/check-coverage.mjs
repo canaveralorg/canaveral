@@ -30,7 +30,7 @@ const packages = await Promise.all(readdirSync(new URL('.', import.meta.url))
   .map(name => import(new URL(name, import.meta.url))));
 const store = 'crates/canaveral-store/src';
 const replication = `${store}/replication`;
-const rustRuns = [
+export const rustRuns = [
   {
     job: foundationStore,
     command: 'cargo test -p canaveral-domain -p canaveral-store --all-features --locked',

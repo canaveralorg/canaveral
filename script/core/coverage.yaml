@@ -6806,7 +6806,7 @@ coverage:
       - query:BulkLease
       - feature:bulk-capability-lease-refusals-and-public-concealment
     checks:
-      - job: core/foundation
+      - job: core/foundation-store
         tests:
           # Includes owner access loss and stale credential generations.
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::lease_verifier_requires_live_parents_node_and_notice
