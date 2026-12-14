@@ -27,6 +27,7 @@ test('coordination shards cover each suite once, including suites without durati
   assert.equal(shards.length, 2 * CI_SHARD_COUNT);
   assert.ok(shards.every(shard => shard.files.length > 0 && shard.milliseconds > 0));
   const assigned = shards.flatMap(shard => shard.files);
+  assert.ok(plan.timed.some(shard => shard.files.includes('dist/test/control/dashboard-desktop.test.js')));
   assert.equal(new Set(assigned).size, assigned.length);
   assert.deepEqual(assigned.sort(), [...files].sort());
  }
