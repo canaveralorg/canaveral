@@ -19,6 +19,7 @@ const readYaml = path => parse(read(path));
 
 const caller = 'core';
 const foundation = 'core/foundation';
+const foundationStore = 'core/foundation-store';
 const leaseModes = ['proofs', 'projection', 'mutations', 'witnesses'];
 const leaseJobs = leaseModes.map(mode => `core/lease-${mode}`);
 const domain = 'crates/canaveral-domain/src';
@@ -29,17 +30,19 @@ const packages = await Promise.all(readdirSync(new URL('.', import.meta.url))
   .map(name => import(new URL(name, import.meta.url))));
 const store = 'crates/canaveral-store/src';
 const replication = `${store}/replication`;
-const rustRuns = [
+export const rustRuns = [
   {
-    job: foundation,
+    job: foundationStore,
     command: 'cargo test -p canaveral-domain -p canaveral-store --all-features --locked',
     targets: ['canaveral_domain', 'canaveral_store', 'contract_lint', 'command_roundtrip'],
+    localCheck: true,
   },
   {
     job: foundation,
     command: 'cargo test -p canaverald -p canaveral-cli --locked',
     targets: ['canaverald', 'canaverald-bin', 'canaveral-bin', 'client_binary', 'http', 'durable'],
     collectCli: true,
+    localCheck: true,
   },
   ...packages.flatMap(pkg => pkg.rustRuns ?? []),
 ];
@@ -75,6 +78,8 @@ const swiftRuns = packages.flatMap(pkg => pkg.swiftRuns ?? []);
 const webRuns = packages.flatMap(pkg => (pkg.webRuns ?? []).flatMap(({ jobs, ...run }) =>
   jobs.map(job => ({ ...run, job }))));
 export const registeredRunners = Object.assign({
+  [foundation]: ['ubuntu-24.04', 'macos-15'],
+  [foundationStore]: ['ubuntu-24.04', 'macos-15'],
 }, ...packages.map(pkg => pkg.runners ?? {}));
 
 export function checkRunners(core, runners) {
@@ -82,11 +87,13 @@ export function checkRunners(core, runners) {
   for (const [job, expected] of Object.entries(runners)) {
     const spec = core.jobs?.[job.slice(`${caller}/`.length)];
     const matrix = spec?.strategy?.matrix;
-    const actual = matrix ? matrix.os : [spec?.['runs-on']];
+    const dimension = matrix && Object.keys(matrix).length === 1 ? Object.keys(matrix)[0] : undefined;
+    const actual = !matrix ? [spec?.['runs-on']] : dimension === 'os' ? matrix.os
+      : dimension === 'include' && Array.isArray(matrix.include) ? matrix.include.map(entry => entry.os) : undefined;
     const exact = Array.isArray(actual) && actual.length === expected.length
       && expected.every(runner => actual.includes(runner));
     if (!job.startsWith(`${caller}/`) || !spec || !exact
-        || (matrix && (Object.keys(matrix).some(key => key !== 'os') || spec['runs-on'] !== '${{ matrix.os }}'))) {
+        || (matrix && spec['runs-on'] !== '${{ matrix.os }}')) {
       issues.push(`Hosted job ${job} must run on exactly ${expected.join(', ')}`);
     }
   }
@@ -261,6 +268,23 @@ const fullCondition = "github.event_name != 'pull_request' || contains(github.ev
 const detectStepConditions = [planEvent, draftFeedback + " && github.event.action != 'ready_for_review'", "github.event_name != 'pull_request'"];
 const gateStepConditions = ['always() && !cancelled() && ' + draftFeedback, proofUpload.if, 'cancelled()'];
 const proofStep = 'echo \'completed=true\' >> "$GITHUB_OUTPUT"';
+const cargoCache = './.github/actions/cargo-cache';
+const cacheSave = 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830';
+
+function isMainCargoPrefetch(step, job) {
+  const cwd = step['working-directory'] ?? job.defaults?.run?.['working-directory'];
+  return (!cwd || cwd === '.') && step.run === 'cargo fetch --locked'
+    && expression(step.if) === "github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.download-key != ''";
+}
+
+function isMainCacheSave(step, condition, previous) {
+  if (step.uses !== cacheSave) return false;
+  const restore = previous.find(candidate => candidate.uses === cacheSave.replace('/save@', '/restore@')
+    && candidate.id && step.with?.key === '${{ steps.' + candidate.id + '.outputs.cache-primary-key }}');
+  if (!restore || restore.with?.path !== step.with?.path) return false;
+  const miss = "github.ref == 'refs/heads/main' && steps." + restore.id + ".outputs.cache-hit != 'true'";
+  return condition === miss || condition === miss + " && inputs.group == 'parallel' && startsWith(inputs.shard, '1/')";
+}
 
 // Every step of a required job either runs or carries a sanctioned condition,
 // and none may fail without failing its job.
@@ -271,7 +295,9 @@ function stepIssues(label, job, allowed = stepConditions) {
     if (Object.hasOwn(step, 'continue-on-error')) issues.push(`${name} is allowed to fail`);
     if (step.if === undefined) continue;
     const test = expression(step.if);
-    if (label === 'Job validate' && test === fullCondition && step.uses?.startsWith('actions/cache@')) continue;
+    if (label === 'Job validate' && test === fullCondition && step.uses === cargoCache) continue;
+    if (label === 'Job rust' && isMainCargoPrefetch(step, job)) continue;
+    if (isMainCacheSave(step, test, job.steps.slice(0, index))) continue;
     if (label === 'Job container-images' && test === 'always()' && step.run === "docker compose --profile '*' down --volumes --remove-orphans") continue;
     if (test === failureUpload && /^actions\/upload-artifact@/.test(step.uses ?? '')) continue;
     if (!allowed.includes(test)) issues.push(`Unsanctioned step condition in ${name}`);
@@ -330,8 +356,11 @@ export function repositoryFiles() {
 // it, so the scope check resolves the scripts and npm packages it runs from
 // there.
 export function jobCommands(validate, core, called, dockerfile = '') {
-  const runs = job => (job.steps ?? []).flatMap(step => {
+  const runs = (job, id) => (job.steps ?? []).flatMap(step => {
     if (typeof step.run !== 'string') return [];
+    // The full-lockfile prefetch runs only on main. It does not expand the
+    // Rust execution job's inputs for pull requests.
+    if (id === 'rust' && isMainCargoPrefetch(step, job)) return [];
     const directory = step['working-directory'] ?? job.defaults?.run?.['working-directory'];
     const text = directory ? `cd ${directory}\n` + step.run : step.run;
     return /\bdocker (?:(?:buildx )?build \.|compose .* build\b)/.test(text) ? [text, dockerfile] : [text];
@@ -340,7 +369,7 @@ export function jobCommands(validate, core, called, dockerfile = '') {
   for (const [id, job] of Object.entries(validate.jobs)) {
     const file = workflowFile(job.uses);
     const inner = file && file !== 'core.yaml' ? Object.values(called[file]?.jobs ?? {}) : [];
-    commands[id] = [...runs(job), ...inner.flatMap(runs)];
+    commands[id] = [...runs(job, id), ...inner.flatMap(callee => runs(callee))];
   }
   for (const [id, job] of Object.entries(core.jobs)) commands['core/' + id] = runs(job);
   return commands;
@@ -465,7 +494,7 @@ export function checkRegistry({ map, sources, inventories, validate, core, selec
   for (const [job, suite] of Object.entries(inventories)) {
     const expected = suite.commands.map(command => typeof command === 'string' ? { command, cwd: '.' } : command);
     const check = `node script/core/check-coverage.mjs --job ${job}`;
-    const inScope = suite.deferred && (!selectedJob || job === selectedJob);
+    const inScope = (suite.deferred || suite.localCheck) && (!selectedJob || job === selectedJob);
     if (inScope) expected.push({ command: check, cwd: '.' });
     if (!expected.every(({ command, cwd }) => runsIn(workflows[job], command, cwd))) {
       issues.push(`A test command is absent or conditional in hosted job ${job}`);
@@ -475,6 +504,10 @@ export function checkRegistry({ map, sources, inventories, validate, core, selec
         job: workflows[job], label: job, commands: suite.evidence, check,
         positions: (command, cwd) => stepPositions(workflows[job], command, cwd),
       }));
+    }
+    if (inScope && suite.localCheck
+        && stepPositions(workflows[job], check).at(-1) !== (workflows[job]?.steps?.length ?? 0) - 1) {
+      issues.push(`The inventory check must be the final step of ${job}`);
     }
   }
   const checkJob = job => {
@@ -752,8 +785,8 @@ async function main() {
   const cli = { daemon: new Set(), commands: new Set(), installerFlags: new Set() };
   for (const [runs, inventoryFor] of [[rustRuns, rustInventory], [nodeRuns, nodeInventory], [swiftRuns, swiftInventory], [webRuns, webRunInventory]]) {
     for (const spec of runs) {
-      const { job, command, cwd = '.', platformJob = false } = spec;
-      const suite = inventories[job] ??= { commands: [], tests: new Set(), deferred: platformJob };
+      const { job, command, cwd = '.', platformJob = false, localCheck = false } = spec;
+      const suite = inventories[job] ??= { commands: [], tests: new Set(), deferred: platformJob, localCheck };
       suite.commands.push({ command, cwd });
       if (spec.results) (suite.evidence ??= []).push({ command, cwd });
       if (sourceOnly) continue;
@@ -770,7 +803,8 @@ async function main() {
     ? invoke('models/lease/check.sh', ['inventory'])
     : undefined));
   const quarantine = readYaml('script/core/quarantine.yaml');
-  const relevant = ({ job }) => selectedJob ? job === selectedJob || (!job && selectedJob === foundation) : !job;
+  const relevant = ({ job }) => selectedJob ? job === selectedJob || (!job && selectedJob === foundation)
+    : !job || inventories[job]?.deferred === false;
   if (!sourceOnly) checkSkippedTests({
     quarantine: quarantine.quarantine.filter(relevant),
     extended: quarantine.extended.filter(relevant),

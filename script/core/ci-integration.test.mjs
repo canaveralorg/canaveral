@@ -656,7 +656,7 @@ test('core jobs from main run only when their own inputs change', () => {
   };
   assert.deepEqual(selectedCore(['crates/canaveral-vm/src/lib.rs']), ['apple-helper', 'linux-capabilities', 'vm-driver', 'vm-firecracker', 'vm-linux']);
   assert.deepEqual(selectedCore(['script/core/build-firecracker-fixture.sh']), ['vm-firecracker']);
-  assert.deepEqual(selectedCore(['crates/canaveral-capability/src/lib.rs']), ['capability-agent', 'capability-windows', 'foundation', 'installer', 'linux-capabilities', 'mcp']);
+  assert.deepEqual(selectedCore(['crates/canaveral-capability/src/lib.rs']), ['capability-agent', 'capability-windows', 'foundation', 'foundation-store', 'installer', 'installer-no-default', 'linux-capabilities', 'mcp']);
   assert.deepEqual(selectedCore(['crates/canaveral-mesh/src/relay.rs']), ['linux-capabilities', 'linux-mesh-wire', 'macos-mesh-wire', 'mesh-control']);
   assert.deepEqual(selectedCore(['script/test_mesh_linux.sh']), ['linux-mesh-wire']);
   assert.deepEqual(selectedCore(['script/core/linux-mesh-fixture.test.mjs']), ['linux-mesh-wire']);
@@ -928,7 +928,7 @@ test('ready-scoped jobs read only inputs inside their areas', () => {
     assert.equal(runs[0].id, 'tlc', id);
     assert.match(runs[0].run, /models\/lease\/check\.sh tlc-revision/, id);
     assert.equal(runs[1].run, `models/lease/check.sh ${id.slice('core/lease-'.length)}`, id);
-    const cache = steps.find(step => step.uses?.startsWith('actions/cache@'));
+    const cache = steps.find(step => step.uses?.startsWith('actions/cache/restore@'));
     assert.match(cache?.with.key, /steps\.tlc\.outputs\.revision/, id);
     assert.match(cache?.with.key, /hashFiles\('models\/lease\/check\.sh'\)/, id);
   }

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import {
   assertFixtureRequiresSetup, checkRegistry, checkRunners, checkSkippedTests, configLimits, deriveCapabilities, leaseInventories,
-  parseLeaseInventory, registeredRunners, replicationCapabilities, repositoryWorkflows, rustInventory, rustMembers,
+  parseLeaseInventory, registeredRunners, replicationCapabilities, repositoryWorkflows, rustInventory, rustMembers, rustRuns,
   selectRustTests, swiftTestNames, triggerIssues, webInventory, workloadCapabilities,
 } from './check-coverage.mjs';
 import { sdkCapabilities, webTestSources } from './foundation-web.coverage.mjs';
@@ -101,6 +101,32 @@ function addCoreJob(data, id, job) {
 
 test('complete registry passes', () => {
   assert.doesNotThrow(() => checkRegistry(fixture()));
+});
+
+test('a local inventory check cannot be bypassed or moved before its suite', () => {
+  const data = fixture();
+  const job = data.core.jobs.foundation;
+  const check = { run: 'node script/core/check-coverage.mjs --job core/foundation' };
+  data.inventories['core/foundation'].localCheck = true;
+  job.steps.unshift(check);
+  assert.throws(() => checkRegistry(data), /inventory check must be the final step of core\/foundation/);
+  job.steps.push(job.steps.shift());
+  assert.doesNotThrow(() => checkRegistry(data));
+  check.if = "runner.os == 'Linux'";
+  assert.throws(() => checkRegistry(data), /absent or conditional in hosted job core\/foundation/);
+});
+
+test('all references to split Rust suites point to a job that runs their target', () => {
+  const jobs = ['core/foundation', 'core/foundation-store', 'core/installer', 'core/installer-no-default'];
+  const map = parse(readFileSync(new URL('./coverage.yaml', import.meta.url), 'utf8'));
+  const targets = new Map(jobs.map(job => [job, new Set(rustRuns.filter(run => run.job === job)
+    .flatMap(run => run.targets.map(target => target + (run.suffix ?? ''))))]));
+  for (const { checks } of map.coverage) {
+    for (const { job, tests = [] } of checks) {
+      if (!targets.has(job)) continue;
+      for (const name of tests) assert.ok(targets.get(job).has(name.split('::', 1)[0]), `${job} does not run ${name}`);
+    }
+  }
 });
 
 test('pinned hosted evidence rejects omitted capabilities and unrelated tests', () => {
