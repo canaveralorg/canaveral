@@ -1,5 +1,7 @@
 # Third-party notices
 
+Canaveral Console has [its own notices](apps/console/NOTICES.md).
+
 ## Container runtime fixtures
 
 The container fixtures and the lab download Linux executables from the upstream releases of

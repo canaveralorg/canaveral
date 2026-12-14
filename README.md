@@ -36,6 +36,7 @@ dashboard on the Rust SDK replaces them
 | Path | Contains |
 | --- | --- |
 | `crates/` | The daemon `canaverald`, the `canaveral` command line client, the drivers and the guest agent |
+| `apps/console/` | [Canaveral Console](docs/core/console.md), the native desktop application, in its own workspace |
 | `VirtualMachines/` | The Swift package for Apple's Virtualization framework |
 | `api/` | The API description |
 | `models/` | The lease protocol model |
