@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod cli;
-mod private_file;
 
 use clap::Parser;
 use cli::{Args, Failure, Output};

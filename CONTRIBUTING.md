@@ -10,9 +10,9 @@ area.
 Run `npm run setup` in a source checkout to install dependencies and Git
 hooks. Use `npm run hooks` to install just the hooks. The commit message hook
 checks the PR message rules. Pre-commit formats staged Rust sources with
-rustfmt, and a missing rustfmt blocks those commits. Formatting updates the
-index and preserves local edits, so review both `git diff --cached` and
-`git diff` after formatting.
+rustfmt, using the toolchain and edition of the workspace each file is in, and a
+missing rustfmt blocks those commits. Formatting updates the index and preserves
+local edits, so review both `git diff --cached` and `git diff` after formatting.
 
 The hook checks whitespace, conflict markers, file size, Python sources,
 config syntax, workflow lint and component boundaries. Install actionlint

@@ -53,46 +53,37 @@ pub(super) enum Command {
 
 impl Command {
     pub(super) async fn run(self, api: &Api, org: Uuid, project: Uuid) -> Result<Value, Failure> {
-        let base = format!("/organisations/{org}/projects/{project}/volumes");
-        match self {
+        let client = &api.client;
+        let call = match self {
             Self::Create { id, spec } => {
                 let spec: VolumeSpec = serde_json::from_value(permanent::read_spec(&spec)?)
                     .map_err(|_| crate::local("invalid volume spec"))?;
-                api.put(&format!("{base}/{id}"), json!(spec)).await
+                client.create_volume(org, project, id, json!(spec))
             }
-            Self::List(page) => page.get(api, &base).await,
-            Self::Show { id } => api.get(&format!("{base}/{id}")).await,
+            Self::List(page) => client.list_volumes(org, project, page.into()),
+            Self::Show { id } => client.get_volume(org, project, id),
             Self::Grow {
                 id,
                 version,
                 size_bytes,
             } => {
-                api.patch(
-                    &format!("{base}/{id}"),
-                    version,
-                    json!({"sizeBytes": size_bytes}),
-                )
-                .await
+                let body = json!({"sizeBytes": size_bytes});
+                client.grow_volume(org, project, id, version, body)
             }
-            Self::Delete { id, version } => api.delete(&format!("{base}/{id}"), version).await,
-            Self::Recovery { id } => api.get(&format!("{base}/{id}/recovery")).await,
+            Self::Delete { id, version } => client.delete_volume(org, project, id, version),
+            Self::Recovery { id } => client.get_volume_recovery(org, project, id),
             Self::ClearHold { id, copy_id, epoch } => {
-                api.put(
-                    &format!("{base}/{id}/clear-hold"),
-                    json!({"copyId": copy_id, "epoch": epoch}),
-                )
-                .await
+                let body = json!({"copyId": copy_id, "epoch": epoch});
+                client.clear_volume_hold(org, project, id, body)
             }
             Self::DiscardCopy { id, copy_id, epoch } => {
-                api.put(
-                    &format!("{base}/{id}/discard-copy"),
-                    json!({"copyId": copy_id, "epoch": epoch}),
-                )
-                .await
+                let body = json!({"copyId": copy_id, "epoch": epoch});
+                client.discard_volume_copy(org, project, id, body)
             }
             Self::Watch { cursor } => {
-                permanent::watch(api, "volume", org, project, cursor.as_deref()).await
+                return permanent::watch(api, "volume", org, project, cursor).await
             }
-        }
+        };
+        api.send(call).await
     }
 }

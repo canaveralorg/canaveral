@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // The rules that seventwo-studio/.github's pr-message action applies to every
@@ -34,7 +34,8 @@ export function commitMessageProblem(message) {
 
 const MAX_BUFFER = 32 * 1024 * 1024;
 const gitEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
-const RUST_CONFIG = ['rust-toolchain.toml', 'rust-toolchain', 'rustfmt.toml', '.rustfmt.toml'];
+const RUST_CONFIG = ['Cargo.toml', 'rust-toolchain.toml', 'rust-toolchain', 'rustfmt.toml', '.rustfmt.toml']
+  .map(name => ':(glob)**/' + name);
 const ACTION_CONFIG = ['.github/actionlint.yaml', '.github/actionlint.yml'];
 const WORKFLOW = /^\.github\/workflows\/[^/]+\.ya?ml$/u;
 const RUST_SOURCE = /\.rs$/u;
@@ -105,6 +106,22 @@ function run(command, args, directory, input) {
   return result;
 }
 
+// The Cargo workspace a source belongs to, from the manifests in the snapshot.
+// Running rustfmt there makes rustup and rustfmt read that workspace's files.
+function rustWorkspace(directory, path) {
+  let folder = path;
+  do {
+    folder = posix.dirname(folder);
+    const manifest = join(directory, folder, 'Cargo.toml');
+    const source = existsSync(manifest) ? readFileSync(manifest, 'utf8') : '';
+    if (/^\[workspace\]/mu.test(source)) {
+      const edition = /^edition\s*=\s*"(\d{4})"/mu.exec(source)?.[1];
+      return { cwd: join(directory, folder), edition: edition ?? '2021' };
+    }
+  } while (folder !== '.');
+  return { cwd: directory, edition: '2021' };
+}
+
 function dependency(path) {
   const require = createRequire(path);
   try {
@@ -160,7 +177,8 @@ async function changeProblems(root, { diff, head, warn }) {
       const source = bytes.toString('utf8');
       contents.set(file.path, source);
       if (!rustfmt || !RUST_SOURCE.test(file.path)) continue;
-      const result = run(rustfmt, ['--edition', '2021', '--color', 'never', '--config', 'skip_children=true'], directory, source);
+      const { cwd, edition } = rustWorkspace(directory, file.path);
+      const result = run(rustfmt, ['--edition', edition, '--color', 'never', '--config', 'skip_children=true'], cwd, source);
       if (result.status !== 0) problems.push(file.path + ' could not be formatted with rustfmt:\n' + result.stderr.trim());
       else if (result.stdout !== source) {
         if (head) problems.push(file.path + ' is not rustfmt-formatted.');

@@ -1,13 +1,14 @@
 # Canaveral CLI
 
 `canaveral` manages a running installation through the [public API](../../api/openapi.yaml).
+Every command and the MCP server reach it through the [SDK](../../docs/core/sdk.md).
 
 The CLI and MCP tools currently support Linux and macOS. Their private file handling requires Unix permissions.
 
 ## Run locally
 
 Build the client with `cargo build -p canaveral-cli --locked`. For a local
-installation, [start the daemon](../canaverald/README.md#run-locally) first.
+installation, [start the daemon](../../crates/canaverald/README.md#run-locally) first.
 
 ```sh
 canaveral setup --credential-file /path/printed/by/serve --display-name "Local operator"
@@ -27,7 +28,8 @@ As an operator, use `org replace-setup <organisation-id>` while `ownerSetup`
 is `pending`. The command invalidates the previous credential and prints
 the new one once in `setupCredential`. As an organisation owner, pass the
 pending member ID as the second argument to replace that member's setup.
-A session file belongs to the exact API origin that issued it.
+A session file belongs to the exact API origin that issued it. Without
+`--session-file`, the CLI shares its sign-in with the other first-party programs.
 
 `org` manages organisations and pending first-owner setup. `member
 --organisation UUID` manages organisation members and lists setup audit

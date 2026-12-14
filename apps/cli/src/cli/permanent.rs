@@ -1,15 +1,11 @@
 use super::{resources::Page, Api, Failure};
-use canaveral_domain::{ErrorCode, PermanentManager, PermanentSpec};
+use canaveral_domain::{PermanentManager, PermanentSpec};
+use canaveral_sdk::{Call, ServiceOptions, ServiceOutput, WatchKind, WatchScope};
 use clap::{Subcommand, ValueEnum};
-use futures_util::StreamExt;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
-use tokio_tungstenite::{
-    tungstenite::{
-        handshake::{client::generate_key, derive_accept_key},
-        protocol::{Message, Role, WebSocketConfig},
-    },
-    WebSocketStream,
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -28,6 +24,17 @@ impl Kind {
             Self::Route => "route",
         }
     }
+}
+
+/// Each kind of resource has operations of its own.
+macro_rules! of_kind {
+    ($kind:expr, $client:expr, $vm:ident, $service:ident, $route:ident, $arguments:tt) => {
+        match $kind {
+            Kind::Vm => $client.$vm $arguments,
+            Kind::Service => $client.$service $arguments,
+            Kind::Route => $client.$route $arguments,
+        }
+    };
 }
 
 #[derive(Subcommand)]
@@ -98,25 +105,55 @@ impl Command {
         project: Uuid,
         kind: Kind,
     ) -> Result<Value, Failure> {
-        let base = format!("/organisations/{org}/projects/{project}/{}s", kind.name());
+        let client = &api.client;
+        let service = |id, output| {
+            let output = Some(output);
+            client.get_service(org, project, id, ServiceOptions { output })
+        };
+        let manage = |id, version, manager: PermanentManager| -> Call {
+            let body = json!({"manager": manager});
+            of_kind!(
+                kind,
+                client,
+                manage_vm,
+                manage_service,
+                manage_route,
+                (org, project, id, version, body)
+            )
+        };
         let list = matches!(&self, Self::List(_));
-        let response = match self {
+        let call = match self {
             Self::Create { id, spec } => {
                 let value = read_spec(&spec)?;
                 PermanentSpec::decode_write(value.clone()).map_err(Failure::Api)?;
-                api.put(&format!("{base}/{id}"), json!({"spec": value}))
-                    .await
+                let body = json!({"spec": value});
+                of_kind!(
+                    kind,
+                    client,
+                    create_vm,
+                    create_service,
+                    create_route,
+                    (org, project, id, body)
+                )
             }
-            Self::List(page) => page.get(api, &base).await,
-            Self::Show { id } if matches!(kind, Kind::Service) => {
-                api.get(&format!("{base}/{id}?output=last_exit")).await
-            }
-            Self::Show { id } => api.get(&format!("{base}/{id}")).await,
+            Self::List(page) => of_kind!(
+                kind,
+                client,
+                list_vms,
+                list_services,
+                list_routes,
+                (org, project, page.into())
+            ),
+            Self::Show { id } => match kind {
+                Kind::Vm => client.get_vm(org, project, id),
+                Kind::Service => service(id, ServiceOutput::LastExit),
+                Kind::Route => client.get_route(org, project, id),
+            },
             Self::Logs { id } => {
                 if !matches!(kind, Kind::Service) {
                     return Err(crate::local("logs are available for services"));
                 }
-                let response = api.get(&format!("{base}/{id}?output=running")).await?;
+                let response = api.send(service(id, ServiceOutput::Running)).await?;
                 validate_output(&response)?;
                 validate_resource(&response, "service")?;
                 let logs = response
@@ -125,33 +162,34 @@ impl Command {
                     .ok_or(Failure::Network)?;
                 return Ok(logs.clone());
             }
-
             Self::Edit { id, version, spec } => {
-                api.patch(
-                    &format!("{base}/{id}"),
-                    version,
-                    json!({"spec": read_spec(&spec)?}),
+                let body = json!({"spec": read_spec(&spec)?});
+                of_kind!(
+                    kind,
+                    client,
+                    edit_vm,
+                    edit_service,
+                    edit_route,
+                    (org, project, id, version, body)
                 )
-                .await
             }
-            Self::Delete { id, version } => api.delete(&format!("{base}/{id}"), version).await,
+            Self::Delete { id, version } => {
+                of_kind!(
+                    kind,
+                    client,
+                    delete_vm,
+                    delete_service,
+                    delete_route,
+                    (org, project, id, version)
+                )
+            }
             Self::Adopt { id, version, stack } => {
-                manage(
-                    api,
-                    &base,
-                    id,
-                    version,
-                    PermanentManager::Stack { id: stack },
-                )
-                .await
+                manage(id, version, PermanentManager::Stack { id: stack })
             }
-            Self::Release { id, version } => {
-                manage(api, &base, id, version, PermanentManager::Direct).await
-            }
-            Self::Watch { cursor } => {
-                return watch(api, kind.name(), org, project, cursor.as_deref()).await
-            }
-        }?;
+            Self::Release { id, version } => manage(id, version, PermanentManager::Direct),
+            Self::Watch { cursor } => return watch(api, kind.name(), org, project, cursor).await,
+        };
+        let response = api.send(call).await?;
         validate_response(&response, kind, list)?;
         if matches!(kind, Kind::Service) {
             validate_output(&response)?;
@@ -160,104 +198,39 @@ impl Command {
     }
 }
 
-async fn manage(
-    api: &Api,
-    base: &str,
-    id: Uuid,
-    version: u64,
-    manager: PermanentManager,
-) -> Result<Value, Failure> {
-    api.call(
-        reqwest::Method::PUT,
-        &format!("{base}/{id}/management"),
-        Some(json!({"manager": manager})),
-        Some(version),
-        true,
-    )
-    .await
-}
-
+/// The next change of this kind or checkpoint.
 pub(super) async fn watch(
     api: &Api,
     kind: &str,
-    org: Uuid,
-    project: Uuid,
-    cursor: Option<&str>,
+    organisation_id: Uuid,
+    project_id: Uuid,
+    cursor: Option<String>,
 ) -> Result<Value, Failure> {
-    const PROTOCOL: &str = "canaveral.watch.v1";
-    let key = generate_key();
-    let mut request = api
-        .http
-        .get(format!("{}/api/v1/watch", api.base))
-        .version(reqwest::Version::HTTP_11)
-        .query(&[
-            ("scope", "project"),
-            ("organisationId", &org.to_string()),
-            ("projectId", &project.to_string()),
-        ])
-        .bearer_auth(api.session()?.token)
-        .header("Connection", "upgrade")
-        .header("Upgrade", "websocket")
-        .header("Sec-WebSocket-Version", "13")
-        .header("Sec-WebSocket-Key", &key)
-        .header("Sec-WebSocket-Protocol", PROTOCOL);
-    if let Some(cursor) = cursor {
-        request = request.query(&[("cursor", cursor)]);
-    }
-    let response = request.send().await.map_err(|_| Failure::Network)?;
-    if response.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {
-        #[derive(serde::Deserialize)]
-        struct Refusal {
-            code: ErrorCode,
-        }
-        let problem = response
-            .json::<Refusal>()
-            .await
-            .map_err(|_| Failure::Network)?;
-        return Err(Failure::Api(problem.code));
-    }
-    let header = |name| {
-        response
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
+    let scope = WatchScope::Project {
+        organisation_id,
+        project_id,
     };
-    if header("sec-websocket-accept") != Some(derive_accept_key(key.as_bytes()).as_str())
-        || header("sec-websocket-protocol") != Some(PROTOCOL)
-        || !header("upgrade").is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
-        || !header("connection").is_some_and(|value| {
-            value
-                .split(',')
-                .any(|part| part.trim().eq_ignore_ascii_case("upgrade"))
-        })
-    {
-        return Err(Failure::Network);
-    }
-    let transport = response.upgrade().await.map_err(|_| Failure::Network)?;
-    let config = WebSocketConfig::default()
-        .max_message_size(Some(128 * 1024))
-        .max_frame_size(Some(128 * 1024));
-    let mut stream = WebSocketStream::from_raw_socket(transport, Role::Client, Some(config)).await;
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while let Some(message) = stream.next().await {
-            if let Message::Text(text) = message.map_err(|_| Failure::Network)? {
-                let value: Value = serde_json::from_str(&text).map_err(|_| Failure::Network)?;
-                if value["type"] == "checkpoint" || value["subject"]["kind"] == kind {
-                    if value["type"] == "upsert" {
-                        validate_resource(&value["resource"], kind)?;
-                    }
-                    if !value["cursor"].is_string() {
-                        return Err(Failure::Network);
-                    }
-                    let _ = stream.close(None).await;
-                    return Ok(value);
+    let client = api.client.with_credentials(api.session()?);
+    let mut watch = client
+        .watch_once(scope, cursor)
+        .await
+        .map_err(|error| super::refusal(&error).map_or(Failure::Network, Failure::Api))?;
+    let next = async {
+        while let Some(message) = watch.next().await {
+            let message = message.map_err(|_| Failure::Network)?;
+            let matches = message.subject.is_some_and(|subject| subject.kind == kind);
+            if message.kind == WatchKind::Checkpoint || matches {
+                if message.kind == WatchKind::Upsert {
+                    validate_resource(&message.body["resource"], kind)?;
                 }
+                return Ok(message.body);
             }
         }
         Err(Failure::Network)
-    })
-    .await
-    .map_err(|_| Failure::Network)?
+    };
+    tokio::time::timeout(Duration::from_secs(10), next)
+        .await
+        .map_err(|_| Failure::Network)?
 }
 
 fn validate_resource(value: &Value, kind: &str) -> Result<(), Failure> {
@@ -604,7 +577,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let api = Api::open(
             format!("http://{address}").parse().unwrap(),
-            directory.path().join("session"),
+            canaveral_sdk::stored::SessionStore::new(directory.path().join("session")),
             None,
             None,
         )
@@ -612,7 +585,7 @@ mod tests {
         let token = canaveral_domain::CredentialKind::Session
             .generate()
             .unwrap();
-        api.save_session(&token).unwrap();
+        api.store.save(api.client.origin(), &token).unwrap();
         let before = Command::Show { id }
             .run(&api, id, id, Kind::Vm)
             .await

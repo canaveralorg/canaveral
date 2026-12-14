@@ -130,6 +130,40 @@ test('the installed hook formats the staged Rust blob and preserves unstaged edi
   assert.equal(git('status', '--porcelain').stdout, '');
 });
 
+test('a Rust source is formatted with the toolchain and edition of its own workspace', t => {
+  const { dir, git, cleanup } = repository();
+  t.after(cleanup);
+  // Stands in for rustup's rustfmt, which picks the toolchain from the folder.
+  const bin = mkdtempSync(join(tmpdir(), 'canaveral-githooks-bin-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  writeFileSync(join(bin, 'rustfmt'), '#!/bin/sh\ncat >/dev/null\necho "// $2 $(cat rust-toolchain.toml)"\n', { mode: 0o755 });
+  const hook = (...args) => spawnSync(process.execPath, ['script/githooks.mjs', ...args], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH },
+  });
+  const write = (path, content) => {
+    mkdirSync(join(dir, path, '..'), { recursive: true });
+    writeFileSync(join(dir, path), content);
+  };
+  write('Cargo.toml', '[workspace]\nexclude = ["apps/console"]\n\n[workspace.package]\nedition = "2021"\n');
+  write('rust-toolchain.toml', '# core\n');
+  write('crates/core/Cargo.toml', '[package]\nname = "core"\nedition.workspace = true\n');
+  write('crates/core/src/lib.rs', 'fn core() {}\n');
+  write('apps/console/Cargo.toml', '[workspace]\n\n[package]\nname = "console"\nedition = "2024"\n');
+  write('apps/console/rust-toolchain.toml', '# console\n');
+  write('apps/console/src/deep/mod.rs', 'fn console() {}\n');
+  git('add', '.');
+  // The staged workspace counts, not an unstaged edit of it.
+  write('apps/console/rust-toolchain.toml', '# unstaged\n');
+
+  const local = hook('pre-commit');
+  assert.equal(local.status, 0, local.stderr);
+  assert.equal(git('show', ':crates/core/src/lib.rs').stdout, '// 2021 # core\n');
+  assert.equal(git('show', ':apps/console/src/deep/mod.rs').stdout, '// 2024 # console\n');
+  assert.equal(git('commit', '-q', '--no-verify', '-m', 'feat: add workspaces').status, 0);
+  const ci = hook('check-diff', 'HEAD^', 'HEAD');
+  assert.equal(ci.status, 0, ci.stderr);
+});
+
 test('config syntax uses staged and commit blobs and a rename checks its destination', t => {
   const { dir, git, cleanup } = repository();
   t.after(cleanup);

@@ -2,8 +2,8 @@ use super::{permanent, Api, Failure};
 use canaveral_domain::{
     HostnameLimits, IngressBind, IngressLimits, IngressPortRange, SharedWebListeners,
 };
+use canaveral_sdk::{Call, CanaveralClient};
 use clap::{Args, Subcommand};
-use reqwest::Method;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,15 +18,6 @@ pub(super) struct Scope {
     organisation: Uuid,
     #[arg(long)]
     project: Uuid,
-}
-
-impl Scope {
-    fn path(&self) -> String {
-        format!(
-            "/organisations/{}/projects/{}",
-            self.organisation, self.project
-        )
-    }
 }
 
 #[derive(Subcommand)]
@@ -185,33 +176,6 @@ fn bind(value: &str) -> Result<(Uuid, IpAddr), String> {
     ))
 }
 
-struct Request {
-    method: Method,
-    path: String,
-    body: Option<Value>,
-    version: Option<u64>,
-}
-
-impl Request {
-    fn get(path: String) -> Self {
-        Self {
-            method: Method::GET,
-            path,
-            body: None,
-            version: None,
-        }
-    }
-
-    fn put(path: String, body: Value) -> Self {
-        Self {
-            method: Method::PUT,
-            path,
-            body: Some(body),
-            version: None,
-        }
-    }
-}
-
 impl Command {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
         let txt = matches!(
@@ -221,16 +185,7 @@ impl Command {
                 ..
             }
         );
-        let request = self.request()?;
-        let value = api
-            .call(
-                request.method,
-                &request.path,
-                request.body,
-                request.version,
-                true,
-            )
-            .await?;
+        let value = api.send(self.call(&api.client)?).await?;
         if txt {
             Ok(json!({ "name": value["txtName"], "type": "TXT", "value": value["txtValue"] }))
         } else {
@@ -238,53 +193,50 @@ impl Command {
         }
     }
 
-    fn request(self) -> Result<Request, Failure> {
+    fn call(self, client: &CanaveralClient) -> Result<Call, Failure> {
         match self {
-            Self::Operator { command } => command.request(),
-            Self::Project { scope, command } => Ok(command.request(&scope)),
+            Self::Operator { command } => command.call(client),
+            Self::Project { scope, command } => Ok(command.call(client, &scope)),
         }
     }
 }
 
 impl Operator {
-    fn request(self) -> Result<Request, Failure> {
-        const LIMITS: &str = "/installation/ingress-limits";
+    fn call(self, client: &CanaveralClient) -> Result<Call, Failure> {
         Ok(match self {
-            Self::HostnameLimits => Request::get("/installation/hostname-limits".into()),
+            Self::HostnameLimits => client.get_hostname_limits(),
             Self::SetHostnameLimits { settings } => {
                 let body = permanent::read_spec(&settings)?;
                 serde_json::from_value::<HostnameLimits>(body.clone())
                     .map_err(|_| super::local("invalid hostname limits document"))?;
-                Request::put("/installation/hostname-limits".into(), body)
+                client.set_hostname_limits(body)
             }
-            Self::SharedWebListeners { node } => {
-                Request::get(format!("/nodes/{node}/shared-web-listeners"))
-            }
+            Self::SharedWebListeners { node } => client.get_shared_web_listeners(node),
             Self::SetSharedWebListeners {
                 node,
                 addresses,
                 ports,
-            } => Request::put(
-                format!("/nodes/{node}/shared-web-listeners"),
-                json!(SharedWebListeners { addresses, ports }),
-            ),
-            Self::Limits => Request::get(LIMITS.into()),
+            } => {
+                let body = json!(SharedWebListeners { addresses, ports });
+                client.set_shared_web_listeners(node, body)
+            }
+            Self::Limits => client.get_ingress_limits(),
             Self::SetLimits { settings } => {
                 let body = permanent::read_spec(&settings)?;
                 serde_json::from_value::<IngressLimits>(body.clone())
                     .map_err(|_| super::local("invalid ingress limits document"))?;
-                Request::put(LIMITS.into(), body)
+                client.set_ingress_limits(body)
             }
-            Self::Addresses { node } => Request::get(format!("/nodes/{node}/ingress-addresses")),
-            Self::SetAddresses { node, addresses } => Request::put(
-                format!("/nodes/{node}/ingress-addresses"),
-                json!({ "addresses": addresses }),
-            ),
+            Self::Addresses { node } => client.get_ingress_addresses(node),
+            Self::SetAddresses { node, addresses } => {
+                client.set_ingress_addresses(node, json!({ "addresses": addresses }))
+            }
             Self::Delegation { scope } => {
-                Request::get(format!("{}/ingress-delegation", scope.path()))
+                client.get_ingress_delegation(scope.organisation, scope.project)
             }
-            Self::SetDelegation { scope, ranges } => Request::put(
-                format!("{}/ingress-delegation", scope.path()),
+            Self::SetDelegation { scope, ranges } => client.set_ingress_delegation(
+                scope.organisation,
+                scope.project,
                 json!({ "ranges": ranges }),
             ),
         })
@@ -292,18 +244,17 @@ impl Operator {
 }
 
 impl Project {
-    fn request(self, scope: &Scope) -> Request {
-        let base = scope.path();
-        let permission = |member| format!("{base}/members/{member}/ingress-permission");
-        let publication = |route| format!("{base}/routes/{route}/publication");
+    fn call(self, client: &CanaveralClient, scope: &Scope) -> Call {
+        let (org, project) = (scope.organisation, scope.project);
+        let permit = |member, allowed: bool| {
+            client.set_ingress_permission(org, project, member, json!({ "allowed": allowed }))
+        };
         match self {
-            Self::Hostname(command) => command.request(scope),
-            Self::Permission { member } => Request::get(permission(member)),
-            Self::Grant { member } => Request::put(permission(member), json!({ "allowed": true })),
-            Self::Revoke { member } => {
-                Request::put(permission(member), json!({ "allowed": false }))
-            }
-            Self::Show { route } => Request::get(publication(route)),
+            Self::Hostname(command) => command.call(client, scope),
+            Self::Permission { member } => client.get_ingress_permission(org, project, member),
+            Self::Grant { member } => permit(member, true),
+            Self::Revoke { member } => permit(member, false),
+            Self::Show { route } => client.get_ingress_publication(org, project, route),
             Self::Publish {
                 route,
                 generation,
@@ -320,46 +271,37 @@ impl Project {
                         addresses: addresses.into_iter().collect(),
                     })
                     .collect();
-                Request::put(
-                    publication(route),
-                    json!({ "routeGeneration": generation, "binds": binds }),
-                )
+                let body = json!({ "routeGeneration": generation, "binds": binds });
+                client.publish_ingress(org, project, route, body)
             }
-            Self::Withdraw { route, generation } => Request {
-                method: Method::DELETE,
-                path: publication(route),
-                body: None,
-                version: Some(generation),
-            },
+            Self::Withdraw { route, generation } => {
+                client.withdraw_ingress(org, project, route, generation)
+            }
         }
     }
 }
 
 impl Hostname {
-    fn request(self, scope: &Scope) -> Request {
-        let path = |route| format!("{}/routes/{route}/hostname", scope.path());
+    fn call(self, client: &CanaveralClient, scope: &Scope) -> Call {
+        let (org, project) = (scope.organisation, scope.project);
         match self {
             Self::Claim {
                 route,
                 generation,
                 nodes,
-            } => Request::put(
-                path(route),
-                json!({ "routeGeneration": generation, "nodes": nodes }),
-            ),
-            Self::Txt { route } | Self::Status { route } => Request::get(path(route)),
-            Self::Verify { route, generation } => Request {
-                method: Method::POST,
-                path: format!("{}/verification", path(route)),
-                body: None,
-                version: Some(generation),
-            },
-            Self::Withdraw { route, generation } => Request {
-                method: Method::DELETE,
-                path: path(route),
-                body: None,
-                version: Some(generation),
-            },
+            } => {
+                let body = json!({ "routeGeneration": generation, "nodes": nodes });
+                client.claim_hostname(org, project, route, body)
+            }
+            Self::Txt { route } | Self::Status { route } => {
+                client.get_hostname(org, project, route)
+            }
+            Self::Verify { route, generation } => {
+                client.verify_hostname(org, project, route, generation)
+            }
+            Self::Withdraw { route, generation } => {
+                client.withdraw_hostname(org, project, route, generation)
+            }
         }
     }
 }
@@ -369,6 +311,13 @@ mod tests {
     use super::*;
     use clap::Parser;
 
+    struct Request {
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+        version: Option<u64>,
+    }
+
     fn parse(arguments: &[&str]) -> Request {
         let options = super::super::Args::try_parse_from(
             std::iter::once("canaveral").chain(arguments.iter().copied()),
@@ -377,7 +326,15 @@ mod tests {
         let super::super::Operation::Ingress { command } = options.command else {
             panic!("expected an ingress client command");
         };
-        command.request().unwrap()
+        let url = "http://127.0.0.1:1".parse().unwrap();
+        let client = super::super::connect(url, None, |_| {}).unwrap();
+        let call = command.call(&client).unwrap();
+        Request {
+            method: call.route().method,
+            path: call.path().to_owned(),
+            body: call.json_body().cloned(),
+            version: call.expected_version(),
+        }
     }
 
     #[test]
@@ -401,24 +358,24 @@ mod tests {
             parse(&prefix)
         };
         let claim = project_command(vec!["claim", route, "--generation", "7", "--node", node]);
-        assert_eq!((claim.method, claim.path), (Method::PUT, base.clone()));
+        assert_eq!((claim.method, claim.path), ("PUT", base.clone()));
         assert_eq!(
             claim.body,
             Some(json!({"routeGeneration":7,"nodes":[node]}))
         );
         for verb in ["txt", "status"] {
             let request = project_command(vec![verb, route]);
-            assert_eq!((request.method, request.path), (Method::GET, base.clone()));
+            assert_eq!((request.method, request.path), ("GET", base.clone()));
         }
         let verify = project_command(vec!["verify", route, "--generation", "8"]);
         assert_eq!(
             (verify.method, verify.path, verify.version),
-            (Method::POST, format!("{base}/verification"), Some(8))
+            ("POST", format!("{base}/verification"), Some(8))
         );
         let withdraw = project_command(vec!["withdraw", route, "--generation", "8"]);
         assert_eq!(
             (withdraw.method, withdraw.path, withdraw.version),
-            (Method::DELETE, base, Some(8))
+            ("DELETE", base, Some(8))
         );
         let reserve = parse(&[
             "ingress",
@@ -432,7 +389,7 @@ mod tests {
         ]);
         assert_eq!(
             (reserve.method, reserve.path),
-            (Method::PUT, format!("/nodes/{node}/shared-web-listeners"))
+            ("PUT", format!("/nodes/{node}/shared-web-listeners"))
         );
         assert_eq!(
             reserve.body,
@@ -443,7 +400,7 @@ mod tests {
             if verb == "shared-web-listeners" {
                 command.push(node);
             }
-            assert_eq!(parse(&command).method, Method::GET);
+            assert_eq!(parse(&command).method, "GET");
         }
     }
 
@@ -473,7 +430,7 @@ mod tests {
         let limits = parse(&["ingress", "operator", "limits"]);
         assert_eq!(
             (limits.method, limits.path.as_str()),
-            (Method::GET, "/installation/ingress-limits")
+            ("GET", "/installation/ingress-limits")
         );
         let addresses = parse(&[
             "ingress",
@@ -485,7 +442,7 @@ mod tests {
         ]);
         assert_eq!(
             (addresses.method, addresses.path),
-            (Method::PUT, format!("/nodes/{node}/ingress-addresses"))
+            ("PUT", format!("/nodes/{node}/ingress-addresses"))
         );
         assert_eq!(addresses.body, Some(json!({"addresses":["192.0.2.1"]})));
         let delegation = parse(&[
@@ -501,7 +458,7 @@ mod tests {
         ]);
         assert_eq!(
             (delegation.method, delegation.path),
-            (Method::PUT, format!("{base}/ingress-delegation"))
+            ("PUT", format!("{base}/ingress-delegation"))
         );
         assert_eq!(
             delegation.body,
@@ -521,10 +478,7 @@ mod tests {
         ]);
         assert_eq!(
             (grant.method, grant.path),
-            (
-                Method::PUT,
-                format!("{base}/members/{node}/ingress-permission")
-            )
+            ("PUT", format!("{base}/members/{node}/ingress-permission"))
         );
         assert_eq!(grant.body, Some(json!({"allowed":true})));
         let publication = format!("{base}/routes/{route}/publication");
@@ -548,10 +502,7 @@ mod tests {
             "--bind",
             &format!("{route}@192.0.2.3"),
         ]);
-        assert_eq!(
-            (request.method, request.path),
-            (Method::PUT, publication.clone())
-        );
+        assert_eq!((request.method, request.path), ("PUT", publication.clone()));
         assert_eq!(
             request.body,
             Some(
@@ -573,7 +524,7 @@ mod tests {
         ]);
         assert_eq!(
             (withdraw.method, withdraw.path, withdraw.version),
-            (Method::DELETE, publication, Some(8))
+            ("DELETE", publication, Some(8))
         );
     }
 }

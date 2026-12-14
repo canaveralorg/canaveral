@@ -1,5 +1,6 @@
 use super::client::{Client, Problem, Target};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use canaveral_sdk::ListOptions;
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 use tokio::time::{sleep, timeout, Instant};
@@ -390,23 +391,21 @@ fn take_id(args: &mut Map<String, Value>, key: &str) -> Option<Uuid> {
 }
 
 async fn environment(client: &Client, name: &str, mut args: Map<String, Value>) -> ToolValue {
+    let (api, organisation, project) = (&client.api, client.organisation, client.project);
     if name == "environment_list" {
-        let query: Vec<_> = args
-            .iter()
-            .map(|(key, value)| {
-                (
-                    key.clone(),
-                    value
-                        .as_str()
-                        .map_or_else(|| value.to_string(), str::to_owned),
-                )
-            })
-            .collect();
-        return client.project("", None, None, &query).await;
+        let read_limit = args.get("limit").and_then(Value::as_u64);
+        let options = ListOptions {
+            cursor: args
+                .get("cursor")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            limit: read_limit.map(|limit| limit as u16),
+        };
+        let call = api.list_ephemeral(organisation, project, options);
+        return client.environment(call, None).await;
     }
     let request = take_id(&mut args, "requestId").expect("validated request ID");
     let operation = take_id(&mut args, "operationId");
-    let path = format!("/{request}");
     match name {
         "environment_status" => client.status(request).await,
         "environment_wait" => {
@@ -425,30 +424,20 @@ async fn environment(client: &Client, name: &str, mut args: Map<String, Value>) 
             .unwrap_or_else(|_| Err(Problem::local("wait_timeout")))
         }
         "environment_request" => {
-            client
-                .project(&path, operation, Some(&Value::Object(args)), &[])
-                .await
+            let call = api.submit_ephemeral(organisation, project, request, args.into());
+            client.environment(call, operation).await
         }
         "environment_renew" => {
-            client
-                .project(
-                    &format!("{path}/renew"),
-                    operation,
-                    Some(&Value::Object(args)),
-                    &[],
-                )
-                .await
+            let call = api.renew_ephemeral(organisation, project, request, args.into());
+            client.environment(call, operation).await
         }
         "environment_release" | "environment_cancel" => {
-            let action = name.strip_prefix("environment_").unwrap();
-            let ended = client
-                .project(
-                    &format!("{path}/{action}"),
-                    operation,
-                    Some(&Value::Object(args)),
-                    &[],
-                )
-                .await?;
+            let call = if name == "environment_release" {
+                api.release_ephemeral(organisation, project, request, args.into())
+            } else {
+                api.cancel_ephemeral(organisation, project, request, args.into())
+            };
+            let ended = client.environment(call, operation).await?;
             client.forget(request, &ended).await;
             Ok(ended)
         }
