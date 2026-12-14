@@ -4184,8 +4184,8 @@ coverage:
     checks:
       - job: core/mobile-native
         commands:
-          - cargo clippy -p 'canaveral-mobile-*' --all-targets --locked -- -D warnings
-          - cargo test -p 'canaveral-mobile-*' --locked
+          - cargo clippy -p 'canaveral-mobile*' --all-targets --locked -- -D warnings
+          - cargo test -p 'canaveral-mobile*' --locked
   - capabilities:
       - feature:swift-package-build
       - feature:swift-package-hosted-suites

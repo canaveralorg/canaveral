@@ -1001,11 +1001,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cargo-cache
-      # The glob covers every canaveral-mobile-* workspace member. cargo fmt
+      # The glob covers every canaveral-mobile* workspace member. cargo fmt
       # takes no glob, so the validate job formats the others.
       - run: cargo fmt -p canaveral-mobile-native --check
-      - run: cargo clippy -p 'canaveral-mobile-*' --all-targets --locked -- -D warnings
-      - run: cargo test -p 'canaveral-mobile-*' --locked
+      - run: cargo clippy -p 'canaveral-mobile*' --all-targets --locked -- -D warnings
+      - run: cargo test -p 'canaveral-mobile*' --locked
 
   swift-package:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['swift-package'] == true

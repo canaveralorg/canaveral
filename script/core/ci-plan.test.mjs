@@ -274,7 +274,7 @@ test('a job running a workspace-wide or globbed command must have an area that c
     cargo: {
       mesh: { packages: ['canaveral-mesh'] },
       foundation: { packages: ['canaveral-domain'] },
-      mobile: { packages: ['canaveral-mobile-native'], prefixes: ['canaveral-mobile-'] },
+      mobile: { packages: ['canaveral-mobile-native'], prefixes: ['canaveral-mobile'] },
     },
     workspaceGraph: ['foundation'],
     jobs: { mesh: ['mesh'], foundation: ['foundation'], mobile: ['mobile'], tools: ['tooling'] },
@@ -287,8 +287,8 @@ test('a job running a workspace-wide or globbed command must have an area that c
   assert.equal(check({ mesh: ['cargo test --workspace --exclude canaveral-store --locked'] }).length, 1);
   assert.equal(check({ mesh: ['CARGO_TERM_COLOR=always cargo build --locked'] }).length, 1, 'no package list reads the workspace');
   // A package glob is read by its prefix.
-  assert.deepEqual(check({ mobile: ["cargo test -p 'canaveral-mobile-*' --locked"] }), []);
-  assert.equal(check({ mesh: ["cargo test -p 'canaveral-mobile-*' --locked"] }).length, 1);
+  assert.deepEqual(check({ mobile: ["cargo test -p 'canaveral-mobile*' --locked"] }), []);
+  assert.equal(check({ mesh: ["cargo test -p 'canaveral-mobile*' --locked"] }).length, 1);
   assert.deepEqual(check({ mesh: ['cargo test -p canaveral-mesh && cargo test -p canaveral-store'] }),
     ['Job mesh runs `cargo test` on canaveral-store outside its areas']);
   assert.deepEqual(check({ mesh: ['cargo deny --locked check'] }),
