@@ -15,7 +15,7 @@ cargo build -p canaverald --locked
 canaverald serve
 ```
 
-Use the [Canaveral CLI](../canaveral-cli/README.md) to redeem the setup
+Use the [Canaveral CLI](../../apps/cli/README.md) to redeem the setup
 credential and manage resources through the API.
 
 ## Configure the daemon
