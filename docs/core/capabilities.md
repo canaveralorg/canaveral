@@ -2,6 +2,8 @@
 
 A target publishes `Advertisement { version, operations, limits }`. Guests,
 driver adapters and standard-protocol fallbacks use the same contract (D15).
+The API defines it. [Capability contract definitions](capability-contracts.md)
+lists the schemas and the differences from release 0.9.
 Version 1 defines 38 operations across nine capabilities: the operations the
 [architecture](../architecture.md#reaching-into-a-target) names, plus
 `files.mkdir`. The initial agent advertises the 17 Files, Commands and

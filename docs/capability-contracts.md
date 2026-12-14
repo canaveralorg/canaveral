@@ -1,5 +1,9 @@
 # Capability contracts
 
+> **Release 0.9 only.** For the new core, the API defines the capability
+> contract. See [capability contract definitions](core/capability-contracts.md)
+> for where each part lives and what was not carried over.
+
 Status: proposed (1 December 2026). This is the stage 4 contract of the
 [component boundaries](component-boundaries.md) plan. Nothing in this document is
 implemented yet. Every existing route, limit and error code it cites is
