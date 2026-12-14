@@ -436,6 +436,8 @@
   },
   "optionalJobs": {},
   "sharedInputs": [
+    "script/ci-smoke.mjs",
+    "script/githooks.mjs",
     "crates/canaverald/src/acme/transport.rs",
     "crates/canaverald/src/local_cli.rs",
     ".githooks/commit-msg",
@@ -746,6 +748,18 @@
         "foundation"
       ],
       "reason": "Runs, through sudo env and unshare --net sh -ec, the canaverald test binary that its literal Cargo command builds, with the fixture path in the environment. It starts no other Cargo command."
+    },
+    "script/githooks.test.mjs": {
+      "areas": [
+        "tooling"
+      ],
+      "reason": "Runs the hook against a disposable Git repository with its own index, using a dynamically chosen working directory. No Cargo builds run."
+    },
+    "script/ci-smoke.mjs": {
+      "areas": [
+        "images"
+      ],
+      "reason": "The image probe invokes Docker and OpenSSL with a generated container name and disposable TLS files. It does not execute Cargo."
     }
   }
 }

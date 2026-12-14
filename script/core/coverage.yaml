@@ -4009,6 +4009,9 @@ coverage:
     checks:
       - job: validate
         tests:
+          - ci-scoping::PR stages select affected builds and defer every expensive suite to the queue
+          - ci-scoping::queue rejects incomplete results and cannot use a PR stage or a stale plan
+          - ci-scoping::release validates the tag revision and requires it on main before publishing
           - ci-scoping::Cargo selection follows transitive, target-specific and development dependencies
           - ci-scoping::unknown input
           - ci-scoping::input discovery requires explicit sharing for Rust, script, workflow and fixture reads

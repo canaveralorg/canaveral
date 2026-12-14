@@ -1,3 +1,4 @@
+import { stageErrors } from './ci-stages.mjs';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -174,7 +175,7 @@ function repositoryReader({ api, token, repository, request, delays }) {
   };
 }
 
-export async function readFreshness({ api, token, repository, sha, pr, ref, request = fetch, delays = [500, 1500] }) {
+export async function readFreshness({ api, token, repository, sha, pr, ref, requireQueue = false, request = fetch, delays = [500, 1500] }) {
   if (!api || !token || !/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') || !/^[\da-f]{40}$/i.test(sha ?? '')
       || !/^[1-9]\d*$/.test(String(pr ?? ''))) return {};
   const get = repositoryReader({ api, token, repository, request, delays });
@@ -186,7 +187,7 @@ export async function readFreshness({ api, token, repository, sha, pr, ref, requ
     const parents = Array.isArray(commit?.parents) ? commit.parents.map(parent => parent?.sha) : [];
     const tested = { parents: parents.length, base: parents[0], head: parents[1], ref };
     const current = { ref: branch, head: pull?.head?.sha, base: tip?.object?.sha };
-    if (branch && branch === ref && current.base !== tested.base) {
+    if (branch && branch === ref && (requireQueue || current.base !== tested.base)) {
       try {
         const path = 'rules/branches/' + encodeURIComponent(branch);
         for (let page = 1; ; page++) {
@@ -388,18 +389,26 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(errors.length ? 1 : 0);
   }
   const results = decode(process.env.RESULTS);
-  const full = process.env.DRAFT_FEEDBACK !== 'true';
-  // BASE_CHECK marks a ready pull request, the one full event that may omit
-  // ready-scoped jobs its plan found unaffected.
-  const ready = full && process.env.BASE_CHECK === 'true' ? { sha: process.env.GITHUB_SHA } : undefined;
-  const errors = gateErrors(results, process.env.RUN_CANCELLED === 'true', {
+  const draft = process.env.DRAFT_FEEDBACK === 'true';
+  const stage = process.env.CI_STAGE;
+  const full = !!stage || !draft;
+  const scoped = stage === 'ready' || stage === 'draft';
+  const ready = scoped || (!stage && full && process.env.BASE_CHECK === 'true') ? { sha: process.env.GITHUB_SHA } : undefined;
+  const errors = stage ? stageErrors(results, {
+    stage, draft, sha: process.env.GITHUB_SHA, pullRequest: process.env.GITHUB_EVENT_NAME === 'pull_request',
+  }) : [];
+  if (stage) {
+    delete results.smoke;
+    delete results.typecheck;
+  }
+  errors.push(...gateErrors(results, process.env.RUN_CANCELLED === 'true', {
     full, tls: process.env.TLS_REQUESTED === 'true', requireCheckpoint: !full, ready,
-  });
+  }));
   if (ready && process.env.GITHUB_STEP_SUMMARY) {
     const omitted = readyOmissions(decode(results?.detect?.outputs?.plan), ready.sha);
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
-      '## Ready validation',
-      '- Omitted as unaffected by the merge tree: ' + (omitted.join(', ') || 'none'),
+      '## ' + (draft ? 'Draft' : 'Ready') + ' validation',
+      '- Deferred to full validation: ' + (omitted.join(', ') || 'none'),
       '- Every other required job must succeed.',
       '',
     ].join('\n'));
@@ -426,9 +435,10 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (process.env.BASE_CHECK === 'true') {
     const { tested, current } = await readFreshness({
       api: process.env.GITHUB_API_URL, token: process.env.GATE_TOKEN, repository: process.env.GITHUB_REPOSITORY,
-      sha: process.env.GITHUB_SHA, pr: process.env.PR_NUMBER, ref: process.env.GITHUB_BASE_REF,
+      sha: process.env.GITHUB_SHA, pr: process.env.PR_NUMBER, ref: process.env.GITHUB_BASE_REF, requireQueue: scoped,
     });
     errors.push(...freshnessErrors(tested, current));
+    if (scoped && !current?.mergeQueue) errors.push('Merge queue unavailable. Add ci:full to validate this candidate before merging.');
     if (current?.mergeQueue === true) {
       console.log('The merge queue revalidates against the current base.');
     }

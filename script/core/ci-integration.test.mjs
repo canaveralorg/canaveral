@@ -1,3 +1,4 @@
+import { smokeTargets, typeTargets } from './ci-stages.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -13,7 +14,7 @@ import { carryTitle, gateErrors, proofJobs, readyOmissions, readyScoped, require
 import { carryJobs, chooseMode, fingerprintJobs } from './ci-history.mjs';
 import {
   activeEvent, classify, classifyCheckout, comparisonAncestry, condition, config, coreJobsInput, diffPaths, draftFeedback,
-  gateName, planDraft, planEvent, planJobs, planReady, rustAreas,
+  gateName, planDraft, planEvent, planJobs, planReady, pullRequestPlan, rustAreas,
 } from './ci-plan.mjs';
 
 const selected = ({ validate }) => Object.keys(validate).filter(id => validate[id]).sort();
@@ -205,19 +206,14 @@ test('checked-in validation separates draft feedback and cannot skip the require
   assert.deepEqual(validate.on.merge_group.types, ['checks_requested']);
   assert.equal(validate.on.pull_request.types.includes('unlabeled'), false);
   assert.equal(validate.concurrency['cancel-in-progress'], "$" + "{{ github.event_name == 'pull_request' }}");
-  assert.deepEqual(gate.needs.toSorted(), ['detect', ...requiredJobs].sort());
+  assert.deepEqual(gate.needs.toSorted(), ['detect', 'typecheck', 'smoke', ...requiredJobs].sort());
   assert.equal(gate.if, '$' + '{{ always() }}');
   assert.equal(gate.name, gateName);
   assert.equal(core.on.workflow_call.inputs.jobs.default, '');
   assert.equal(validate.jobs.core.with.jobs, coreJobsInput);
   const detector = validate.jobs.detect;
   assert.equal(detector.steps.find(step => step.id === 'scope').if, planEvent);
-  const selected = detector.steps.find(step => step.with?.path === 'ci-selected.json');
-  const final = gate.steps.find(step => step.with?.path === 'ci-state.json');
-  assert.match(selected.uses, /^actions\/upload-artifact@/);
-  assert.match(final.uses, /^actions\/upload-artifact@/);
-  assert.equal(selected.if, draftFeedback + " && github.event.action != 'ready_for_review'");
-  assert.equal(final.if, 'always() && !cancelled() && ' + draftFeedback);
+  assert.equal(detector.outputs.stage, '${{ steps.scope.outputs.stage }}');
   assert.equal(gate.steps.find(step => step.if === 'cancelled()').run, 'exit 1');
   for (const id of requiredJobs.filter(id => !['validate', 'workflow-lint'].includes(id))) {
     assert.equal(validate.jobs[id].needs, 'detect');
@@ -438,6 +434,16 @@ test('the actual gate re-reads the pull request base on ready pull requests', as
   // The ready gate records whose run this is for later carried runs.
   assert.deepEqual(JSON.parse(readFileSync(join(gateDirectory, 'ci-required-proof.json'), 'utf8')), {
     version: 1, repository: 'owner/repo', pr: 7, run: 41, attempt: 2, head: tested.head, baseRef: 'main', baseSha: tested.base, passed: true });
+  const staged = { ...env, CI_STAGE: 'ready', GITHUB_EVENT_NAME: 'pull_request',
+    RESULTS: stagedResults(pullRequestPlan(planJobs(classify(null, new Map()), workflows.validate, workflows.core), tested.merge, false)) };
+  assert.match((await runGate(staged)).output, /Merge queue unavailable/);
+  live.rules = [{ type: 'merge_queue' }];
+  const accepted = await runGate(staged);
+  assert.equal(accepted.status, 0, accepted.output);
+  const failed = JSON.parse(staged.RESULTS);
+  failed.smoke.result = 'failure';
+  assert.equal((await runGate({ ...staged, RESULTS: JSON.stringify(failed) })).status, 1);
+  live.rules = [];
   // A ready run may omit a ready-scoped job only with a plan for this merge
   // commit. Push and merge group runs (no BASE_CHECK) omit nothing.
   const omitting = tree => {
@@ -563,7 +569,7 @@ test('unchanged-input events neither cancel the full run nor leave the head with
     assert.equal(group, context.github.event_name === 'pull_request' ? `validate-7-${active ? 'run' : 'unchanged'}` : 'validate-99', label);
     if (context.github.event.pull_request?.draft) continue;
     for (const [id, job] of Object.entries(validate.jobs)) {
-      if (['detect', 'ci-required', 'remote-tls-acceptance'].includes(id)) continue;
+      if (['detect', 'typecheck', 'smoke', 'ci-required', 'remote-tls-acceptance'].includes(id)) continue;
       assert.equal(!!evaluate(job.if, context), active, `${label}: ${id}`);
     }
   }
@@ -730,7 +736,7 @@ test('only a pull request draft gate writes its checkpoint', t => {
 
 test('every job in the checked-in workflows has inputs in the area map', () => {
   const { validate, core } = workflows;
-  const fixed = ['detect', 'ci-required', 'core', 'validate', 'workflow-lint', 'remote-tls-acceptance'];
+  const fixed = ['detect', 'typecheck', 'smoke', 'ci-required', 'core', 'validate', 'workflow-lint', 'remote-tls-acceptance'];
   for (const id of Object.keys(validate.jobs).filter(id => !fixed.includes(id))) assert.ok(Object.hasOwn(config.jobs, id), id);
   for (const id of Object.keys(core.jobs)) assert.ok(Object.hasOwn(config.jobs, 'core/' + id), 'core/' + id);
   for (const id of ['core/linux-mesh-wire', 'core/apple-helper', 'core/lease-proofs', 'core/lease-witnesses']) {
@@ -1063,4 +1069,66 @@ test('ready-scoped jobs read only inputs inside their areas', () => {
     assert.match(cache?.with.key, /steps\.tlc\.outputs\.revision/, id);
     assert.match(cache?.with.key, /hashFiles\('models\/lease\/check\.sh'\)/, id);
   }
+});
+
+function stagedResults(plan) {
+  const results = plan ? readyResults(plan) : fullResults();
+  results.validate.outputs.inventory = plan ? 'sources' : 'full';
+  for (const [key, job, entries] of [['types', 'typecheck', plan?.types ?? []], ['smoke', 'smoke', plan?.smoke ?? smokeTargets]]) {
+    results[job] = { result: entries.length ? 'success' : 'skipped' };
+    if (entries.length) results.detect.outputs[key] = JSON.stringify(entries);
+  }
+  return JSON.stringify(results);
+}
+
+test('PR stages select affected builds and defer every expensive suite to the queue', () => {
+  const plan = (paths, draft = false) => pullRequestPlan(
+    planJobs(classify(paths, new Map()), workflows.validate, workflows.core), '3'.repeat(40), draft);
+  const docs = plan(['docs/overview.md']);
+  assert.deepEqual(docs.smoke, []);
+  assert.deepEqual(docs.types, []);
+  assert.deepEqual(selected(docs), ['validate', 'workflow-lint']);
+  assert.deepEqual(plan(['dashboard/src/app.ts']).smoke, ['web']);
+  assert.ok(plan(['sdk/typescript/src/index.ts']).smoke.includes('library'));
+  assert.deepEqual(plan(null, true).smoke, []);
+  assert.deepEqual(plan(null, true).types, typeTargets);
+  assert.deepEqual(plan(['.github/workflows/validate.yaml']).smoke, smokeTargets);
+  assert.ok(workflows.validate.jobs.detect.outputs.smoke.includes(JSON.stringify(smokeTargets)));
+});
+
+test('queue rejects incomplete results and cannot use a PR stage or a stale plan', async () => {
+  const sha = '3'.repeat(40);
+  const impact = planJobs(classify(null, new Map()), workflows.validate, workflows.core);
+  const check = (stage, results, event, revision = sha) => runGate({
+    CI_STAGE: stage, RESULTS: results, GITHUB_EVENT_NAME: event, BASE_CHECK: 'false',
+    DRAFT_FEEDBACK: String(stage === 'draft'), GITHUB_SHA: revision,
+  });
+  const draft = stagedResults(pullRequestPlan(impact, sha, true));
+  assert.equal((await check('draft', draft, 'pull_request')).status, 0);
+  assert.equal((await check('draft', draft, 'pull_request', '4'.repeat(40))).status, 1);
+  const ready = stagedResults(pullRequestPlan(impact, sha, false));
+  assert.equal((await check('ready', ready, 'merge_group')).status, 1);
+  assert.equal((await check('full', ready, 'merge_group')).status, 1);
+  const full = stagedResults();
+  assert.equal((await check('full', full, 'merge_group')).status, 0);
+  for (const mutate of [
+    r => { r.smoke.result = 'skipped'; },
+    r => { r.core.result = 'failure'; },
+    r => { r.validate.outputs.inventory = 'sources'; },
+    r => { r.detect.outputs.smoke = '["service"]'; },
+  ]) {
+    const results = JSON.parse(full);
+    mutate(results);
+    assert.equal((await check('full', JSON.stringify(results), 'merge_group')).status, 1);
+  }
+});
+
+test('release validates the tag revision and requires it on main before publishing', () => {
+  const { validation, qualification, release } = workflow('release').jobs;
+  assert.equal(validation.uses, './.github/workflows/validate.yaml');
+  assert.equal(qualification.needs, 'validation');
+  assert.equal(release.needs, 'qualification');
+  assert.equal(release.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.ref, '${{ github.sha }}');
+  const source = readFileSync(join(root, 'script/publish_release.mjs'), 'utf8');
+  assert.match(source, /'merge-base','--is-ancestor',revision,'origin\/main'[\s\S]*releaseIdentity\(tag,configured,lock,revision,.*process.env.GITHUB_SHA/);
 });
