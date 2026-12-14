@@ -11,7 +11,7 @@ publish = false
 
 [dependencies]
 # GPUI Kit pins GPUI exactly. Keep its default backend, the official GPUI: the
-# optional `gpui-fast` is a fork. Only `src/kit.rs` may name this crate's
+# optional `gpui-fast` is a fork. Only `src/kit/` may name this crate's
 # components.
 gpui-kit = "~1.0"
 

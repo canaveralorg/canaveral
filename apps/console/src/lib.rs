@@ -3,22 +3,14 @@
 //! The Console reaches the API only through the Rust SDK. See
 //! `docs/core/console.md`.
 
-use gpui_kit::{
-    div, px, size, App, AppContext as _, Context, IntoElement, Render, TitlebarOptions, Window,
-    WindowOptions,
-};
+pub mod kit;
+pub mod model;
+pub mod shell;
 
-/// The name people see.
-pub const APP_NAME: &str = "Canaveral Console";
+use gpui_kit::{px, size, App, TitlebarOptions, WindowOptions};
 
-/// The content of the application's window.
-pub struct Shell;
-
-impl Render for Shell {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
+use model::text::APP_NAME;
+use shell::Shell;
 
 /// Opens the platform, shows the window and runs until the application quits.
 pub fn run() {
@@ -33,7 +25,7 @@ pub fn run() {
                 }
             })
             .detach();
-            let window = gpui_kit::open_window(window_options(), cx, |_, cx| cx.new(|_| Shell));
+            let window = gpui_kit::open_window(window_options(), cx, Shell::build);
             cx.spawn(async move |cx| {
                 // Without its window the application has nothing to show and no
                 // way to be closed.
@@ -49,7 +41,8 @@ pub fn run() {
 
 /// Prepares the application. Call it once, before opening a window.
 pub fn init(cx: &mut App) {
-    gpui_kit::init(cx);
+    kit::init(cx);
+    shell::init(cx);
 }
 
 /// How the application's window opens.

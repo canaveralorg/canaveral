@@ -1,0 +1,8 @@
+//! Routes, view state and wording. Nothing here depends on GPUI, so it can be
+//! tested, and reused, without a window.
+
+pub mod history;
+pub mod palette;
+pub mod route;
+pub mod session;
+pub mod text;
