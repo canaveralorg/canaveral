@@ -4279,10 +4279,10 @@ coverage:
   # The image trial's agent check, without an image or a guest. It proves that
   # the shipped binary starts as an unprivileged user on its own mount and
   # writes its generation, not that a built image boots.
-  # The one guest agent (#282). core/capability-agent lists these on x86-64
-  # Linux, and core/linux-agent on ARM64 Linux, where the guests run. The
-  # listener test that a started command inherits no connection exists only on
-  # Linux.
+  # The one guest agent (#282). core/capability-agent lists these wherever the
+  # central check runs, and core/linux-agent on ARM64 Linux, where the guests
+  # run. The listener test that a started command inherits no connection exists
+  # only on Linux, so only the Linux job names it.
   - capabilities:
       - feature:guest-boot-manifest
     checks:
@@ -4327,7 +4327,6 @@ coverage:
           - canaveral_agent::listener::tests::a_stale_generation_opens_no_channel
           - canaveral_agent::listener::tests::guest_connections_held_open_leave_room_for_the_host
           - canaveral_agent::listener::tests::only_the_host_opens_channels_and_it_can_reconnect
-          - canaveral_agent::listener::tests::a_command_started_during_an_accept_inherits_no_connection
       - job: core/linux-agent
         tests:
           - canaveral_agent::listener::tests::a_stale_generation_opens_no_channel
