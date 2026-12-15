@@ -11473,6 +11473,72 @@
         }
       ]
     },
+    "/openapi.json": {
+      "get": {
+        "description": "Returns this document: the OpenAPI contract that the answering daemon was built with, byte for byte as `canaverald --openapi` prints it. The document describes the build, not the node: it is the same on every node that runs the same build, whatever that node's configuration, roles or state.\n\nOnly a signed-in caller may read it, under the same rule as getMe. A request without a valid session receives 401.",
+        "operationId": "getOpenApi",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            },
+            "description": "The OpenAPI 3.1 document of this build."
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Problem405"
+          },
+          "408": {
+            "$ref": "#/components/responses/Problem408"
+          },
+          "500": {
+            "$ref": "#/components/responses/Problem500"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem503"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          },
+          {
+            "sessionBearer": []
+          }
+        ],
+        "summary": "Read the API contract of this build",
+        "x-authorization": [
+          {
+            "action": "read_me",
+            "actors": [
+              "operator",
+              "organisation_owner",
+              "project_owner",
+              "member",
+              "viewer",
+              "foreign_organisation_owner"
+            ],
+            "scope": "visible"
+          }
+        ],
+        "x-domain-binding": "Static::OpenApi"
+      }
+    },
     "/organisations": {
       "get": {
         "operationId": "listOrganisations",

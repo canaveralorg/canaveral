@@ -1893,6 +1893,47 @@ async fn openapi_conformance() {
     server.stop().await;
 }
 
+/// `GET /openapi.json` answers a signed-in caller with the contract of this
+/// build, byte for byte as generated, and refuses every other caller.
+#[tokio::test]
+async fn discovery_serves_the_contract_to_signed_in_callers() {
+    let f = Fixture::build().await;
+    let server = f.serve().await;
+    let generated = include_str!("../../../api/openapi.json");
+    assert_eq!(canaverald::openapi::OPENAPI_JSON, generated);
+    for actor in [
+        "operator",
+        "organisation_owner",
+        "viewer",
+        "foreign_organisation_owner",
+    ] {
+        let reply = server
+            .send(Method::GET, "/openapi.json", f.auth(actor), None, None)
+            .await;
+        reply.assert_status(200);
+        assert_eq!(reply.headers["content-type"], "application/json", "{actor}");
+        assert_eq!(reply.bytes, generated.as_bytes(), "{actor}");
+    }
+    let operation = contract()["paths"]["/openapi.json"]["get"].clone();
+    assert_eq!(operation["operationId"], "getOpenApi");
+    assert!(operation.get("security").is_some_and(|security| security
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|scheme| scheme.as_object().is_some_and(|scheme| !scheme.is_empty()))));
+    for (actor, code) in [
+        ("unauthenticated", ErrorCode::Unauthenticated),
+        ("revoked_session", ErrorCode::Unauthenticated),
+        ("project_key", ErrorCode::Forbidden),
+    ] {
+        server
+            .send(Method::GET, "/openapi.json", f.auth(actor), None, None)
+            .await
+            .code(code);
+    }
+    server.stop().await;
+}
+
 #[tokio::test]
 async fn adapter_rejections_match_openapi() {
     let f = Fixture::build().await;

@@ -7,7 +7,7 @@ reader, test and client finds the contract without running anything.
 | File | Role |
 | --- | --- |
 | [`api/root.yaml`](../../api/root.yaml) | Source. Foundation's root: the version, the server prefix and the shared definitions (identifiers, versions, timestamps, cursors, `ErrorCode`, `Problem` and the shared problem responses, the shared parameters and headers, and the `Permanent*` envelopes). It holds no path. |
-| `api/<owner>.yaml` | Source. An owner's fragment, with only `paths` and `components`: `access`, `cluster`, `compute`, `container`, `environment`, `foundation` (`GET /watch` and the `Watch*` schemas), `identity`, `network` and `storage`. |
+| `api/<owner>.yaml` | Source. An owner's fragment, with only `paths` and `components`: `access`, `cluster`, `compute`, `container`, `environment`, `foundation` (`GET /watch`, `GET /openapi.json` and the `Watch*` schemas), `identity`, `network` and `storage`. |
 | [`api/openapi.yaml`](../../api/openapi.yaml) | Generated. The contract in YAML, for people and for the tests that read it. |
 | [`api/openapi.json`](../../api/openapi.json) | Generated. The same document in JSON: the canonical machine copy for clients and code generators. `canaverald --openapi` prints it. |
 | `crates/canaveral-api/src/generated/types.rs` | Generated. The server's wire types, one per component schema, and their checks. |
@@ -105,6 +105,24 @@ The emitter refuses a pattern the `regex` crate cannot compile unless the
 crate's validator implements it by name, as it does for the capability path
 patterns. The daemon does not use the crate yet, and the SDK keeps its own
 tolerant types.
+
+## Discovery
+
+A running daemon serves the contract it was built with at
+`GET /api/v1/openapi.json` (operation `getOpenApi`): the bytes of the
+`api/openapi.json` embedded in the build, as `canaverald --openapi` prints
+them, with `Content-Type: application/json`. The document describes the
+build, not the node: every node that runs the same build answers with the
+same bytes, whatever its configuration, roles or state.
+
+Only a signed-in caller may read it. The daemon checks the request as it
+checks `getMe` (action `read_me`): a valid session of any role passes, a
+request without one gets 401 `unauthenticated`, and a project or lease key
+gets 403 `forbidden`. The route sits behind the same request timeouts and
+connection limits as every other route. A client that must know the contract
+before it signs in uses the copy shipped with it, or `canaverald --openapi`
+on the host. The SDK calls it with `get_open_api`; see
+[the SDK guide](sdk.md#reading-the-contract-from-a-daemon).
 
 ## Related
 

@@ -249,7 +249,7 @@ fn build_list() -> Vec<Value> {
             &[
                 ("x", integer(0, 1280), true),
                 ("y", integer(0, 1024), true),
-                ("buttons", integer(0, 255), true),
+                ("buttons", integer(0, 127), true),
             ],
             true,
         ),
@@ -672,5 +672,24 @@ fn consume_string(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) {
         if matches!(c, '\u{7}' | '\u{9c}') || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_pointer_buttons_stay_within_the_display_adapter() {
+        let pointer = list()
+            .iter()
+            .find(|tool| tool["name"] == "input_pointer")
+            .unwrap();
+        let buttons = &pointer["inputSchema"]["properties"]["buttons"];
+        // The RFB adapter refuses a pointer event with a button mask above 0x7f.
+        assert!(valid(buttons, &json!(0)));
+        assert!(valid(buttons, &json!(0x7f)));
+        assert!(!valid(buttons, &json!(0x80)));
+        assert!(!valid(buttons, &json!(255)));
     }
 }

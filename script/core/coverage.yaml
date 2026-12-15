@@ -372,6 +372,7 @@ coverage:
       - api:listGrantCandidates
       - api:getMe
       - api:editMe
+      - api:getOpenApi
       - api:redeemSetup
       - api:signIn
       - api:signOut
@@ -381,6 +382,7 @@ coverage:
         tests:
           - http::openapi_conformance
           - http::tenant_matrix
+          - http::discovery_serves_the_contract_to_signed_in_callers
       - job: core/foundation-store
         tests:
           - contract_lint::contract_lint

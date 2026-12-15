@@ -14,7 +14,7 @@ use axum::{
 };
 use canaveral_sdk::{
     generate_credential, ApiOrigin, ApiResponse, Call, CanaveralClient, ClientOptions,
-    CredentialKind, Credentials, Error, ListOptions, ServiceOptions, Uuid, WatchScope,
+    CredentialKind, Credentials, Error, GetServiceOptions, ListOptions, Uuid, WatchScope,
 };
 use replay::{Replay, State};
 use serde_json::{json, Value};
@@ -125,7 +125,7 @@ fn call(client: &CanaveralClient, exchange: &Value) -> Option<Call> {
         "deleteProjectKey" => client.delete_project_key(id[0], id[1], id[2], version?),
         "createService" => client.create_service(id[0], id[1], id[2], body()),
         "editService" => client.edit_service(id[0], id[1], id[2], version?, body()),
-        "getService" => client.get_service(id[0], id[1], id[2], ServiceOptions::default()),
+        "getService" => client.get_service(id[0], id[1], id[2], GetServiceOptions::default()),
         "getEphemeral" => client.get_ephemeral(id[0], id[1], id[2]),
         other => panic!("the SDK test has no call for {other}"),
     };

@@ -156,7 +156,7 @@ impl Node {
                 node_id,
                 version,
                 force,
-            } => client.remove_node(node_id, version, RemoveNodeOptions { force }),
+            } => client.remove_node(node_id, version, RemoveNodeOptions { force: Some(force) }),
             Self::Identity {
                 node_id,
                 version,

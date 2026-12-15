@@ -256,11 +256,29 @@ The crate `canaveral-sdk-codegen` (`sdk/codegen`) writes
 
 - `routes.rs`: one route per operation (method, path, query parameters,
   whether it takes `If-Match` and a body) and the table that `routes()`
-  returns. Each method of the client names its route, and the compiler checks
-  that the method's signature matches it, so a contract change that adds a
-  version, a body, a query parameter or a path parameter stops the build until
-  the method follows. Method signatures and the hand-written helpers (watches,
-  pages, capability sessions) stay hand-written.
+  returns.
+- `operations.rs`: one method of `CanaveralClient` per operation, named after
+  its `operationId` in snake case (`getOpenApi` is `get_open_api`). Its
+  arguments are the path parameters in the order of the path template, each a
+  `Uuid`; then `version` when the operation takes `If-Match`; then the query
+  options; then the JSON body as a `serde_json::Value`. The doc comment is the
+  operation's summary and its request line. The compiler also checks each
+  signature against its route.
+- `options.rs`: the query options. An operation whose only query parameters
+  are the shared `ListCursor` and `Limit` takes `ListOptions`; any other
+  operation with query parameters takes its own `<OperationId>Options`, one
+  field per parameter in snake case. A required parameter is a plain field and
+  an optional one an `Option`, except an array, which is a `Vec` that is left
+  out when empty. An ID is a `Uuid`, an integer whose maximum fits a `u16` a
+  `u16` and any other integer a `u64`. A string enum is the component's type
+  when the parameter refers to one, and otherwise an enum of its own named
+  `<OperationId><Parameter>`, with the same `Unknown(String)` fallback as the
+  wire types. Options derive `Default` unless a required field is an enum.
+- The operations that answer over WebSocket (`watchResources`,
+  `streamCapabilities`) and the one whose path names a capability rather than
+  an ID (`invokeCapability`) get no generated method: `watch`,
+  `watch_once`, `capability_session` and `invoke_capability` build them by
+  hand, as do the helpers for pages.
 - `error_codes.rs`: `ErrorCode`, one variant per code of the contract's
   `ErrorCode`, sorted.
 - `types.rs`: the wire types, public as `canaveral_sdk::types`.
@@ -299,6 +317,36 @@ same check.
   a `u64`, any other integer an `i64`, a number an `f64`, and a schema without
   a type `serde_json::Value`. The contract has no `date-time` field. Lengths,
   patterns and bounds are the server's to check.
+
+### Names that changed when the methods were generated
+
+Every method kept its name and arguments. Four option types took the name the
+rule above gives them; the old names stay as deprecated aliases of the new
+types, so code that uses them still builds with a warning:
+
+| Before | Now |
+| --- | --- |
+| `ServiceOptions` | `GetServiceOptions` |
+| `ServiceOutput` | `GetServiceOutput` |
+| `PlacementOptions` | `ExplainPlacementOptions` |
+| `GrantCandidateOptions` | `ListGrantCandidatesOptions` |
+
+Some fields changed type with the rule and have no alias:
+`RemoveNodeOptions::force` is an `Option<bool>` (it was a `bool`);
+`GetServiceOutput` is a string enum with an `Unknown` variant and is no
+longer `Copy`; in `ExplainPlacementOptions`, `role` is a `types::HostRoleV1`,
+`bucket` an `ExplainPlacementBucket` and `workload_kind` an
+`Option<ExplainPlacementWorkloadKind>` (they were strings), and the type no
+longer implements `Default`.
+
+### Reading the contract from a daemon
+
+`get_open_api` calls `GET /api/v1/openapi.json`. A daemon answers a signed-in
+caller with the contract it was built with, byte for byte the
+`api/openapi.json` of its build: the same document as `canaverald --openapi`.
+It describes the build, not the node. Without a valid session the daemon
+answers 401, and a project or lease key gets 403. See
+[the API contract guide](api-contract.md#discovery).
 
 `cargo test -p canaveral-sdk --test types` decodes every example in the
 contract and every body of the first-release exchange corpus
@@ -375,6 +423,7 @@ To write the table after a change, run the test with `CANAVERAL_UPDATE_DOCS=1`.
 | `getNode` | `GET /nodes/{nodeId}` | `get_node` |
 | `getNodeDefaults` | `GET /installation/node-defaults` | `get_node_defaults` |
 | `getNodeUsage` | `GET /nodes/{nodeId}/usage` | `get_node_usage` |
+| `getOpenApi` | `GET /openapi.json` | `get_open_api` |
 | `getOrganisation` | `GET /organisations/{organisationId}` | `get_organisation` |
 | `getOrganisationEphemeralCeiling` | `GET /organisations/{organisationId}/ephemeral-ceiling` | `get_organisation_ephemeral_ceiling` |
 | `getOrganisationEphemeralPolicy` | `GET /organisations/{organisationId}/ephemeral-policy` | `get_organisation_ephemeral_policy` |

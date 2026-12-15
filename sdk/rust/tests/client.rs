@@ -776,3 +776,39 @@ async fn a_display_refuses_an_image_that_its_manifest_does_not_describe() {
     let error = capture(|server| server.close(1000)).await;
     assert!(matches!(error, Err(Error::InvalidResponse(_))));
 }
+
+/// The option types keep, as deprecated aliases, the names they had before
+/// the methods were generated from the contract.
+#[test]
+#[allow(deprecated)]
+fn renamed_option_types_keep_their_old_names() {
+    use canaveral_sdk::{
+        ExplainPlacementOptions, GetServiceOptions, GetServiceOutput, GrantCandidateOptions,
+        ListGrantCandidatesOptions, PlacementOptions, ServiceOptions, ServiceOutput,
+    };
+    let service: ServiceOptions = GetServiceOptions {
+        output: Some(ServiceOutput::Running),
+    };
+    assert_eq!(service.output, Some(GetServiceOutput::Running));
+    let candidates: GrantCandidateOptions = ListGrantCandidatesOptions::default();
+    assert_eq!(candidates.organisation_id, Uuid::nil());
+    let placement: Option<PlacementOptions> = None::<ExplainPlacementOptions>;
+    assert!(placement.is_none());
+}
+
+/// `get_open_api` reads the contract that the daemon was built with.
+#[tokio::test]
+async fn the_daemon_contract_is_read_with_get_open_api() {
+    let api = FakeApi::new();
+    let contract: Value = serde_json::from_str(include_str!("../../../api/openapi.json")).unwrap();
+    api.reply("getOpenApi", FakeResponse::new(200, contract.clone()));
+    let response = client(&api).get_open_api().await.unwrap();
+    assert_eq!(response.data, contract);
+    let document: canaveral_sdk::types::GetOpenApiResponse = response.decode().unwrap();
+    assert!(document.contains_key("paths"));
+    let request = &api.requests()[0];
+    assert_eq!(request.operation, "getOpenApi");
+    assert_eq!(request.path, "/openapi.json");
+    assert!(request.query.is_empty());
+    assert_eq!(request.operation_id, None);
+}

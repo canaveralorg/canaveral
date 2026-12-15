@@ -319,6 +319,16 @@ pub(crate) const GET_NODE_USAGE: Route = Route {
     body: false,
 };
 
+/// `getOpenApi`: `GET /openapi.json`
+pub(crate) const GET_OPEN_API: Route = Route {
+    operation_id: "getOpenApi",
+    method: "GET",
+    path: "/openapi.json",
+    query: &[],
+    versioned: false,
+    body: false,
+};
+
 /// `listOrganisations`: `GET /organisations`
 pub(crate) const LIST_ORGANISATIONS: Route = Route {
     operation_id: "listOrganisations",
@@ -1192,6 +1202,7 @@ pub(crate) const ROUTES: &[Route] = &[
     GET_SHARED_WEB_LISTENERS,
     SET_SHARED_WEB_LISTENERS,
     GET_NODE_USAGE,
+    GET_OPEN_API,
     LIST_ORGANISATIONS,
     GET_ORGANISATION,
     CREATE_ORGANISATION,
@@ -1277,124 +1288,3 @@ pub(crate) const ROUTES: &[Route] = &[
     LIST_GRANT_CANDIDATES,
     WATCH_RESOURCES,
 ];
-
-/// The documentation line of the method that calls a route, by the route's
-/// constant.
-macro_rules! route_doc {
-    (SIGN_OUT) => { "`signOut`: `DELETE /auth/sessions/current`" };
-    (SIGN_IN) => { "`signIn`: `PUT /auth/sessions/{sessionId}`" };
-    (REDEEM_SETUP) => { "`redeemSetup`: `PUT /auth/setup`" };
-    (GET_EPHEMERAL_QUEUE) => { "`getEphemeralQueue`: `GET /ephemeral-queue`" };
-    (GET_INSTALLATION) => { "`getInstallation`: `GET /installation`" };
-    (EDIT_INSTALLATION) => { "`editInstallation`: `PATCH /installation`" };
-    (MANAGE_CONTROL_MEMBERSHIP) => { "`manageControlMembership`: `PUT /installation/control-membership`" };
-    (GET_CONTROL_SET) => { "`getControlSet`: `GET /installation/control-set`" };
-    (GET_INSTALLATION_DIAGNOSTICS) => { "`getInstallationDiagnostics`: `GET /installation/diagnostics`" };
-    (GET_HOSTNAME_LIMITS) => { "`getHostnameLimits`: `GET /installation/hostname-limits`" };
-    (SET_HOSTNAME_LIMITS) => { "`setHostnameLimits`: `PUT /installation/hostname-limits`" };
-    (GET_INGRESS_LIMITS) => { "`getIngressLimits`: `GET /installation/ingress-limits`" };
-    (SET_INGRESS_LIMITS) => { "`setIngressLimits`: `PUT /installation/ingress-limits`" };
-    (GET_JOIN_MATERIAL) => { "`getJoinMaterial`: `GET /installation/join-material`" };
-    (GET_NODE_DEFAULTS) => { "`getNodeDefaults`: `GET /installation/node-defaults`" };
-    (SET_NODE_DEFAULTS) => { "`setNodeDefaults`: `PATCH /installation/node-defaults`" };
-    (LIST_JOIN_TOKENS) => { "`listJoinTokens`: `GET /join-tokens`" };
-    (CREATE_JOIN_TOKEN) => { "`createJoinToken`: `PUT /join-tokens/{joinTokenId}`" };
-    (REVOKE_JOIN_TOKEN) => { "`revokeJoinToken`: `DELETE /join-tokens/{joinTokenId}`" };
-    (GET_ME) => { "`getMe`: `GET /me`" };
-    (EDIT_ME) => { "`editMe`: `PATCH /me`" };
-    (LIST_NODES) => { "`listNodes`: `GET /nodes`" };
-    (GET_NODE) => { "`getNode`: `GET /nodes/{nodeId}`" };
-    (EDIT_NODE) => { "`editNode`: `PATCH /nodes/{nodeId}`" };
-    (REMOVE_NODE) => { "`removeNode`: `DELETE /nodes/{nodeId}`" };
-    (ROTATE_NODE_IDENTITY) => { "`rotateNodeIdentity`: `PATCH /nodes/{nodeId}/identity`" };
-    (GET_INGRESS_ADDRESSES) => { "`getIngressAddresses`: `GET /nodes/{nodeId}/ingress-addresses`" };
-    (SET_INGRESS_ADDRESSES) => { "`setIngressAddresses`: `PUT /nodes/{nodeId}/ingress-addresses`" };
-    (GET_SHARED_WEB_LISTENERS) => { "`getSharedWebListeners`: `GET /nodes/{nodeId}/shared-web-listeners`" };
-    (SET_SHARED_WEB_LISTENERS) => { "`setSharedWebListeners`: `PUT /nodes/{nodeId}/shared-web-listeners`" };
-    (GET_NODE_USAGE) => { "`getNodeUsage`: `GET /nodes/{nodeId}/usage`" };
-    (LIST_ORGANISATIONS) => { "`listOrganisations`: `GET /organisations`" };
-    (GET_ORGANISATION) => { "`getOrganisation`: `GET /organisations/{organisationId}`" };
-    (CREATE_ORGANISATION) => { "`createOrganisation`: `PUT /organisations/{organisationId}`" };
-    (EDIT_ORGANISATION) => { "`editOrganisation`: `PATCH /organisations/{organisationId}`" };
-    (GET_ORGANISATION_EPHEMERAL_CEILING) => { "`getOrganisationEphemeralCeiling`: `GET /organisations/{organisationId}/ephemeral-ceiling`" };
-    (SET_ORGANISATION_EPHEMERAL_CEILING) => { "`setOrganisationEphemeralCeiling`: `PUT /organisations/{organisationId}/ephemeral-ceiling`" };
-    (GET_ORGANISATION_EPHEMERAL_POLICY) => { "`getOrganisationEphemeralPolicy`: `GET /organisations/{organisationId}/ephemeral-policy`" };
-    (SET_ORGANISATION_EPHEMERAL_POLICY) => { "`setOrganisationEphemeralPolicy`: `PUT /organisations/{organisationId}/ephemeral-policy`" };
-    (ISSUE_FIRST_OWNER_SETUP) => { "`issueFirstOwnerSetup`: `PUT /organisations/{organisationId}/first-owner-setup`" };
-    (LIST_ORGANISATION_MEMBERS) => { "`listOrganisationMembers`: `GET /organisations/{organisationId}/members`" };
-    (GET_ORGANISATION_MEMBER) => { "`getOrganisationMember`: `GET /organisations/{organisationId}/members/{organisationMemberId}`" };
-    (CREATE_ORGANISATION_MEMBER) => { "`createOrganisationMember`: `PUT /organisations/{organisationId}/members/{organisationMemberId}`" };
-    (EDIT_ORGANISATION_MEMBER) => { "`editOrganisationMember`: `PATCH /organisations/{organisationId}/members/{organisationMemberId}`" };
-    (DELETE_ORGANISATION_MEMBER) => { "`deleteOrganisationMember`: `DELETE /organisations/{organisationId}/members/{organisationMemberId}`" };
-    (LIST_PROJECTS) => { "`listProjects`: `GET /organisations/{organisationId}/projects`" };
-    (GET_PROJECT) => { "`getProject`: `GET /organisations/{organisationId}/projects/{projectId}`" };
-    (CREATE_PROJECT) => { "`createProject`: `PUT /organisations/{organisationId}/projects/{projectId}`" };
-    (EDIT_PROJECT) => { "`editProject`: `PATCH /organisations/{organisationId}/projects/{projectId}`" };
-    (DELETE_PROJECT) => { "`deleteProject`: `DELETE /organisations/{organisationId}/projects/{projectId}`" };
-    (GET_PROJECT_EPHEMERAL_POLICY) => { "`getProjectEphemeralPolicy`: `GET /organisations/{organisationId}/projects/{projectId}/ephemeral-policy`" };
-    (SET_PROJECT_EPHEMERAL_POLICY) => { "`setProjectEphemeralPolicy`: `PUT /organisations/{organisationId}/projects/{projectId}/ephemeral-policy`" };
-    (LIST_EPHEMERAL) => { "`listEphemeral`: `GET /organisations/{organisationId}/projects/{projectId}/ephemeral-requests`" };
-    (GET_EPHEMERAL) => { "`getEphemeral`: `GET /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}`" };
-    (SUBMIT_EPHEMERAL) => { "`submitEphemeral`: `PUT /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}`" };
-    (CANCEL_EPHEMERAL) => { "`cancelEphemeral`: `PUT /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/cancel`" };
-    (GET_CAPABILITIES) => { "`getCapabilities`: `GET /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/capabilities`" };
-    (INVOKE_CAPABILITY) => { "`invokeCapability`: `PUT /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/capabilities/{capabilityOperation}`" };
-    (STREAM_CAPABILITIES) => { "`streamCapabilities`: `GET /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/capability-stream`" };
-    (ISSUE_LEASE_KEY) => { "`issueLeaseKey`: `PUT /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/key`" };
-    (EXPLAIN_EPHEMERAL) => { "`explainEphemeral`: `GET /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/placement`" };
-    (RELEASE_EPHEMERAL) => { "`releaseEphemeral`: `PUT /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/release`" };
-    (RENEW_EPHEMERAL) => { "`renewEphemeral`: `PUT /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/renew`" };
-    (GET_INGRESS_DELEGATION) => { "`getIngressDelegation`: `GET /organisations/{organisationId}/projects/{projectId}/ingress-delegation`" };
-    (SET_INGRESS_DELEGATION) => { "`setIngressDelegation`: `PUT /organisations/{organisationId}/projects/{projectId}/ingress-delegation`" };
-    (LIST_PROJECT_KEYS) => { "`listProjectKeys`: `GET /organisations/{organisationId}/projects/{projectId}/keys`" };
-    (GET_PROJECT_KEY) => { "`getProjectKey`: `GET /organisations/{organisationId}/projects/{projectId}/keys/{keyId}`" };
-    (CREATE_PROJECT_KEY) => { "`createProjectKey`: `PUT /organisations/{organisationId}/projects/{projectId}/keys/{keyId}`" };
-    (DELETE_PROJECT_KEY) => { "`deleteProjectKey`: `DELETE /organisations/{organisationId}/projects/{projectId}/keys/{keyId}`" };
-    (LIST_PROJECT_MEMBERS) => { "`listProjectMembers`: `GET /organisations/{organisationId}/projects/{projectId}/members`" };
-    (GET_PROJECT_MEMBER) => { "`getProjectMember`: `GET /organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}`" };
-    (CREATE_PROJECT_MEMBER) => { "`createProjectMember`: `PUT /organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}`" };
-    (EDIT_PROJECT_MEMBER) => { "`editProjectMember`: `PATCH /organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}`" };
-    (DELETE_PROJECT_MEMBER) => { "`deleteProjectMember`: `DELETE /organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}`" };
-    (GET_INGRESS_PERMISSION) => { "`getIngressPermission`: `GET /organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}/ingress-permission`" };
-    (SET_INGRESS_PERMISSION) => { "`setIngressPermission`: `PUT /organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}/ingress-permission`" };
-    (LIST_ROUTES) => { "`listRoutes`: `GET /organisations/{organisationId}/projects/{projectId}/routes`" };
-    (GET_ROUTE) => { "`getRoute`: `GET /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}`" };
-    (CREATE_ROUTE) => { "`createRoute`: `PUT /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}`" };
-    (EDIT_ROUTE) => { "`editRoute`: `PATCH /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}`" };
-    (DELETE_ROUTE) => { "`deleteRoute`: `DELETE /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}`" };
-    (GET_HOSTNAME) => { "`getHostname`: `GET /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname`" };
-    (CLAIM_HOSTNAME) => { "`claimHostname`: `PUT /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname`" };
-    (WITHDRAW_HOSTNAME) => { "`withdrawHostname`: `DELETE /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname`" };
-    (VERIFY_HOSTNAME) => { "`verifyHostname`: `POST /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname/verification`" };
-    (MANAGE_ROUTE) => { "`manageRoute`: `PUT /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/management`" };
-    (GET_INGRESS_PUBLICATION) => { "`getIngressPublication`: `GET /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/publication`" };
-    (PUBLISH_INGRESS) => { "`publishIngress`: `PUT /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/publication`" };
-    (WITHDRAW_INGRESS) => { "`withdrawIngress`: `DELETE /organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/publication`" };
-    (LIST_SERVICES) => { "`listServices`: `GET /organisations/{organisationId}/projects/{projectId}/services`" };
-    (GET_SERVICE) => { "`getService`: `GET /organisations/{organisationId}/projects/{projectId}/services/{resourceId}`" };
-    (CREATE_SERVICE) => { "`createService`: `PUT /organisations/{organisationId}/projects/{projectId}/services/{resourceId}`" };
-    (EDIT_SERVICE) => { "`editService`: `PATCH /organisations/{organisationId}/projects/{projectId}/services/{resourceId}`" };
-    (DELETE_SERVICE) => { "`deleteService`: `DELETE /organisations/{organisationId}/projects/{projectId}/services/{resourceId}`" };
-    (MANAGE_SERVICE) => { "`manageService`: `PUT /organisations/{organisationId}/projects/{projectId}/services/{resourceId}/management`" };
-    (LIST_VMS) => { "`listVms`: `GET /organisations/{organisationId}/projects/{projectId}/vms`" };
-    (GET_VM) => { "`getVm`: `GET /organisations/{organisationId}/projects/{projectId}/vms/{resourceId}`" };
-    (CREATE_VM) => { "`createVm`: `PUT /organisations/{organisationId}/projects/{projectId}/vms/{resourceId}`" };
-    (EDIT_VM) => { "`editVm`: `PATCH /organisations/{organisationId}/projects/{projectId}/vms/{resourceId}`" };
-    (DELETE_VM) => { "`deleteVm`: `DELETE /organisations/{organisationId}/projects/{projectId}/vms/{resourceId}`" };
-    (MANAGE_VM) => { "`manageVm`: `PUT /organisations/{organisationId}/projects/{projectId}/vms/{resourceId}/management`" };
-    (LIST_VOLUMES) => { "`listVolumes`: `GET /organisations/{organisationId}/projects/{projectId}/volumes`" };
-    (GET_VOLUME) => { "`getVolume`: `GET /organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}`" };
-    (CREATE_VOLUME) => { "`createVolume`: `PUT /organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}`" };
-    (GROW_VOLUME) => { "`growVolume`: `PATCH /organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}`" };
-    (DELETE_VOLUME) => { "`deleteVolume`: `DELETE /organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}`" };
-    (CLEAR_VOLUME_HOLD) => { "`clearVolumeHold`: `PUT /organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}/clear-hold`" };
-    (DISCARD_VOLUME_COPY) => { "`discardVolumeCopy`: `PUT /organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}/discard-copy`" };
-    (GET_VOLUME_RECOVERY) => { "`getVolumeRecovery`: `GET /organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}/recovery`" };
-    (LIST_SETUP_AUDIT) => { "`listSetupAudit`: `GET /organisations/{organisationId}/setup-credentials`" };
-    (GET_SETUP_AUDIT) => { "`getSetupAudit`: `GET /organisations/{organisationId}/setup-credentials/{setupId}`" };
-    (ISSUE_SETUP_CREDENTIAL) => { "`issueSetupCredential`: `PUT /organisations/{organisationId}/setup-credentials/{setupId}`" };
-    (EXPLAIN_PLACEMENT) => { "`explainPlacement`: `GET /placement`" };
-    (LIST_GRANT_CANDIDATES) => { "`listGrantCandidates`: `GET /projects/{projectId}/grant-candidates`" };
-    (WATCH_RESOURCES) => { "`watchResources`: `GET /watch`" };
-}
-pub(crate) use route_doc;

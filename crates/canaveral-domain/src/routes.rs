@@ -333,6 +333,14 @@ route!(
 );
 route!(GET_ME, "GET", "/me", "getMe", "QueryKind::Me", [ReadMe]);
 route!(
+    GET_OPEN_API,
+    "GET",
+    "/openapi.json",
+    "getOpenApi",
+    "Static::OpenApi",
+    [ReadMe]
+);
+route!(
     EDIT_ME,
     "PATCH",
     "/me",
@@ -994,6 +1002,7 @@ pub const HTTP_ROUTES: &[HttpRoute] = &[
     CREATE_PROJECT_KEY,
     DELETE_PROJECT_KEY,
     GET_ME,
+    GET_OPEN_API,
     EDIT_ME,
     REDEEM_SETUP,
     SIGN_IN,

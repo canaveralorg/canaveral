@@ -6,5 +6,7 @@
 //! Code generated from the API contract.
 
 pub(crate) mod error_codes;
+pub(crate) mod operations;
+pub(crate) mod options;
 pub(crate) mod routes;
 pub mod types;

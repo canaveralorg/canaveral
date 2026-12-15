@@ -243,7 +243,7 @@ const KEYWORDS: [&str; 39] = [
     "unsafe", "use", "where", "while", "yield",
 ];
 
-fn snake(text: &str) -> String {
+pub(crate) fn snake(text: &str) -> String {
     let mut out = String::new();
     let chars: Vec<char> = text.chars().collect();
     for (index, &ch) in chars.iter().enumerate() {
@@ -663,7 +663,7 @@ fn integer(schema: &Value) -> Ty {
     }
 }
 
-fn render_enum(out: &mut String, name: &str, values: &[String]) {
+pub(crate) fn render_enum(out: &mut String, name: &str, values: &[String]) {
     let mut used = BTreeSet::from(["Unknown".to_owned()]);
     let _ = writeln!(out, "string_enum! {{\n    {name} {{");
     for value in values {

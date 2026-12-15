@@ -192,6 +192,7 @@ enum Endpoint {
     Keys,
     Key,
     Me,
+    OpenApi,
     Setup,
     Login,
     Logout,
@@ -332,6 +333,7 @@ routes! {
     GET "/projects/{projectId}/grant-candidates" => GrantCandidates,
     GET "/me" => Me,
     PATCH "/me" => Me,
+    GET "/openapi.json" => OpenApi,
     PUT "/auth/setup" => Setup,
     PUT "/auth/sessions/{sessionId}" => Login,
     DELETE "/auth/sessions/current" => Logout,
@@ -1061,6 +1063,17 @@ async fn get<S: Store>(
         Endpoint::Installation => QueryKind::Get(Subject::Installation),
         Endpoint::NodeDefaults => QueryKind::NodeDefaults,
         Endpoint::Me => QueryKind::Me,
+        Endpoint::OpenApi => {
+            // The contract of this build, for the callers that may read their
+            // own account: the same check as getMe, whose answer is dropped.
+            state.read(actor, QueryKind::Me).await?;
+            let mut response = crate::openapi::OPENAPI_JSON.into_response();
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            );
+            return Ok(response);
+        }
         Endpoint::VolumeRecovery => QueryKind::VolumeRecovery {
             object: endpoint.object(ids)?,
         },

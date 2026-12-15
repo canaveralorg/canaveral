@@ -1,6 +1,6 @@
 use super::{resources::Page, Api, Failure};
 use canaveral_domain::{PermanentManager, PermanentSpec};
-use canaveral_sdk::{Call, ServiceOptions, ServiceOutput, WatchKind, WatchScope};
+use canaveral_sdk::{Call, GetServiceOptions, GetServiceOutput, WatchKind, WatchScope};
 use clap::{Subcommand, ValueEnum};
 use serde_json::{json, Value};
 use std::{
@@ -108,7 +108,7 @@ impl Command {
         let client = &api.client;
         let service = |id, output| {
             let output = Some(output);
-            client.get_service(org, project, id, ServiceOptions { output })
+            client.get_service(org, project, id, GetServiceOptions { output })
         };
         let manage = |id, version, manager: PermanentManager| -> Call {
             let body = json!({"manager": manager});
@@ -125,7 +125,8 @@ impl Command {
         let call = match self {
             Self::Create { id, spec } => {
                 let value = read_spec(&spec)?;
-                PermanentSpec::decode_write(value.clone()).map_err(Failure::Api)?;
+                PermanentSpec::decode_write(value.clone())
+                    .map_err(|code| Failure::Api(canaveral_domain::Problem::from(code).into()))?;
                 let body = json!({"spec": value});
                 of_kind!(
                     kind,
@@ -146,14 +147,14 @@ impl Command {
             ),
             Self::Show { id } => match kind {
                 Kind::Vm => client.get_vm(org, project, id),
-                Kind::Service => service(id, ServiceOutput::LastExit),
+                Kind::Service => service(id, GetServiceOutput::LastExit),
                 Kind::Route => client.get_route(org, project, id),
             },
             Self::Logs { id } => {
                 if !matches!(kind, Kind::Service) {
                     return Err(crate::local("logs are available for services"));
                 }
-                let response = api.send(service(id, ServiceOutput::Running)).await?;
+                let response = api.send(service(id, GetServiceOutput::Running)).await?;
                 validate_output(&response)?;
                 validate_resource(&response, "service")?;
                 let logs = response

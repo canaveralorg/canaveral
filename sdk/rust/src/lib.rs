@@ -35,6 +35,7 @@ pub use credentials::{
 pub use decode::Decoded;
 pub use error::{ApiError, Error, InvalidResponseError, Problem, TransportError};
 pub use error_code::ErrorCode;
+pub use generated::options::*;
 /// The wire types of the API, generated from its contract. See the SDK guide,
 /// `docs/core/sdk.md`.
 pub use generated::types;
@@ -45,9 +46,9 @@ pub use mutation::{
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use operations::sample_id;
+#[allow(deprecated)]
 pub use operations::{
-    routes, GrantCandidateOptions, ListOptions, PlacementOptions, RemoveNodeOptions, Route,
-    ServiceOptions, ServiceOutput,
+    routes, GrantCandidateOptions, PlacementOptions, Route, ServiceOptions, ServiceOutput,
 };
 pub use pages::{collect_pages, pages, Collected, Page};
 pub use secret::Secret;

@@ -58,21 +58,20 @@ it. Three decisions bound the inventory:
 | Network | All routes, hostnames, publication and ingress | [`api/network.yaml`](../../api/network.yaml) | 12 | 25 | 19 |
 | Storage | Volumes and volume recovery | [`api/storage.yaml`](../../api/storage.yaml) | 5 | 8 | 12 |
 | Access | Target capabilities, their streams and the capability operation schemas | [`api/access.yaml`](../../api/access.yaml) | 3 | 3 | 75 |
-| Foundation | Watch (6), shared definitions (46) | [`api/foundation.yaml`](../../api/foundation.yaml) and [`api/root.yaml`](../../api/root.yaml) | 1 | 1 | 52 |
-| **Total** | | | **69** | **115** | **297** |
+| Foundation | Watch (6), contract discovery, shared definitions (46) | [`api/foundation.yaml`](../../api/foundation.yaml) and [`api/root.yaml`](../../api/root.yaml) | 2 | 2 | 52 |
+| **Total** | | | **70** | **116** | **297** |
 
 Each owner edits only its fragment. `api/openapi.yaml` and
 `api/openapi.json` are generated and never edited by hand.
 
 ## Current state
 
-The generated `api/openapi.yaml` is one 13,027-line document. It holds 69
-paths and 115 operations (each with an `operationId`), and 297 components:
+The generated `api/openapi.yaml` is one 13,072-line document. It holds 70
+paths and 116 operations (each with an `operationId`), and 297 components:
 258 schemas, 20 responses, 12 parameters, 3 headers and 4 security schemes.
 It has no tags and no owner marking; the fragment a definition comes from is
-its owner. The base path is `/api/v1`. The planned
-`GET /api/v1/openapi.json`, for signed-in callers only, is not in the
-contract yet; when it lands, `getOpenApi` belongs to Foundation.
+its owner. The base path is `/api/v1`. `GET /api/v1/openapi.json`
+(`getOpenApi`), for signed-in callers only, belongs to Foundation.
 
 ## Operations
 
@@ -262,10 +261,11 @@ Notes on boundaries that the URL does not show:
 
 ### Foundation
 
-1 path, 1 operation.
+2 paths, 2 operations.
 
 | Method | Path | Operation ID |
 | --- | --- | --- |
+| GET | `/openapi.json` | `getOpenApi` |
 | GET | `/watch` | `watchResources` |
 
 ## Components
@@ -393,8 +393,8 @@ method, path or operation ID by hand.
 
 | Duplicate declaration | What it repeats | Disposition |
 | --- | --- | --- |
-| `crates/canaveral-domain/src/routes.rs`: 115 `route!` entries behind `HTTP_ROUTES` | Method, path template, operation ID, domain binding and actions for each operation | Remove. The contract keeps `x-domain-binding` and `x-authorization` beside each operation, and the owner's handler binds to the operation ID. `contract_lint.rs` today checks the table against the contract only because both exist. |
-| `crates/canaverald/src/api.rs`: the `routes!` macro (115 entries, `API_ROUTES`), the `Endpoint` enum and the central `dispatch` | Method and path of each operation | Remove the path literals and the central list. Each owner registers its own handlers by operation ID. |
+| `crates/canaveral-domain/src/routes.rs`: 116 `route!` entries behind `HTTP_ROUTES` | Method, path template, operation ID, domain binding and actions for each operation | Remove. The contract keeps `x-domain-binding` and `x-authorization` beside each operation, and the owner's handler binds to the operation ID. `contract_lint.rs` today checks the table against the contract only because both exist. |
+| `crates/canaverald/src/api.rs`: the `routes!` macro (116 entries, `API_ROUTES`), the `Endpoint` enum and the central `dispatch` | Method and path of each operation | Remove the path literals and the central list. Each owner registers its own handlers by operation ID. |
 | `sdk/rust/src/operations.rs`: one hand-written method signature per operation | Which operations the SDK exposes and what each takes; the routes come from the generated table and the compiler checks each signature against it | Generate the methods too (CVRL-106) and keep the hand-written helpers. |
 | `x-domain-binding` and `x-authorization` in the fragments against `routes.rs` | Binding and authorization of each operation | Keep the contract copy, remove the `routes.rs` copy (first row). |
 | Rust wire shapes in `canaveral-domain/src/model.rs`, resource modules and `canaverald/src/api/input.rs` | Public fields, enum spellings, errors and request constraints | Generate public types and expressible validation into `canaveral-api`. Keep explicit conversions to private records, domain checks and persisted codecs. |
@@ -440,8 +440,8 @@ part. The generator already fails if two sources define a path or component.
 The counts must match the contract:
 
 ```sh
-yq '.paths | length' api/openapi.yaml                       # 69 paths
-yq '[.paths[] | to_entries[] | select(.value | has("operationId"))] | length' api/openapi.yaml   # 115 operations
+yq '.paths | length' api/openapi.yaml                       # 70 paths
+yq '[.paths[] | to_entries[] | select(.value | has("operationId"))] | length' api/openapi.yaml   # 116 operations
 yq '[.components[][]] | length' api/openapi.yaml        # 297 components
 ```
 

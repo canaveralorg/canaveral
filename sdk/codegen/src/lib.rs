@@ -5,7 +5,9 @@
 //! - `sdk/rust/src/generated/error_codes.rs`: the `ErrorCode` enum.
 //! - `sdk/rust/src/generated/types.rs`: one wire type per component schema and
 //!   per inline request or response body. See [`types`].
-//! - `sdk/rust/src/generated/mod.rs`: declares the three.
+//! - `sdk/rust/src/generated/operations.rs` and `options.rs`: one method per
+//!   operation and the query options it takes. See [`methods`].
+//! - `sdk/rust/src/generated/mod.rs`: declares the others.
 //!
 //! The SDK does not depend on this crate (D72): the output is committed, and
 //! `canaveral-sdk-codegen --check` fails when it is stale.
@@ -16,6 +18,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+pub mod methods;
 mod types;
 
 /// The contract, relative to the repository.
@@ -50,7 +53,7 @@ impl fmt::Display for GenError {
 
 impl std::error::Error for GenError {}
 
-fn error(message: impl Into<String>) -> GenError {
+pub(crate) fn error(message: impl Into<String>) -> GenError {
     GenError(message.into())
 }
 
@@ -61,11 +64,14 @@ pub fn generate(contract_yaml: &str) -> Result<Vec<(PathBuf, String)>, GenError>
         .map_err(|e| error(format!("{CONTRACT} is not valid YAML: {e}")))?;
     let operations = operations(&contract)?;
     let dir = PathBuf::from(OUTPUT_DIR);
+    let (methods, options) = methods::methods(&contract, &operations)?;
     Ok(vec![
         (dir.join("mod.rs"), module()),
         (dir.join("routes.rs"), routes(&operations)),
         (dir.join("error_codes.rs"), error_codes(&contract)?),
         (dir.join("types.rs"), types::types(&contract, &operations)?),
+        (dir.join("operations.rs"), methods),
+        (dir.join("options.rs"), options),
     ])
 }
 
@@ -78,12 +84,16 @@ pub struct Operation {
     pub path: String,
     pub query: Vec<String>,
     pub versioned: bool,
+    /// The parameters of the path item and the operation, in that order, as
+    /// written and with references followed.
+    pub raw_parameters: Vec<Value>,
+    pub parameters: Vec<Value>,
     /// The operation as the contract describes it.
     pub described: Value,
 }
 
 /// Follows a local `$ref` of the contract.
-fn resolve<'a>(contract: &'a Value, value: &'a Value) -> Result<&'a Value, GenError> {
+pub(crate) fn resolve<'a>(contract: &'a Value, value: &'a Value) -> Result<&'a Value, GenError> {
     match value.get("$ref").and_then(Value::as_str) {
         None => Ok(value),
         Some(reference) => {
@@ -118,6 +128,7 @@ pub fn operations(contract: &Value) -> Result<Vec<Operation>, GenError> {
                 return Err(error(format!("the operationId {id} repeats")));
             }
             let mut parameters = Vec::new();
+            let mut raw_parameters = Vec::new();
             for holder in [item, operation] {
                 for parameter in holder
                     .get("parameters")
@@ -125,6 +136,7 @@ pub fn operations(contract: &Value) -> Result<Vec<Operation>, GenError> {
                     .into_iter()
                     .flatten()
                 {
+                    raw_parameters.push(parameter.clone());
                     parameters.push(resolve(contract, parameter)?);
                 }
             }
@@ -142,6 +154,8 @@ pub fn operations(contract: &Value) -> Result<Vec<Operation>, GenError> {
                 path: path.clone(),
                 query: named("query"),
                 versioned: named("header").iter().any(|name| name == "If-Match"),
+                raw_parameters,
+                parameters: parameters.into_iter().cloned().collect(),
                 described: operation.clone(),
             });
         }
@@ -181,6 +195,8 @@ fn module() -> String {
 //! Code generated from the API contract.
 
 pub(crate) mod error_codes;
+pub(crate) mod operations;
+pub(crate) mod options;
 pub(crate) mod routes;
 pub mod types;
 ",
@@ -233,26 +249,7 @@ pub(crate) const {constant}: Route = Route {{
     for operation in operations {
         let _ = writeln!(out, "    {},", constant(&operation.id));
     }
-    out.push_str(
-        "];
-
-/// The documentation line of the method that calls a route, by the route's
-/// constant.
-macro_rules! route_doc {
-",
-    );
-    for operation in operations {
-        let _ = writeln!(
-            out,
-            "    ({}) => {{ {:?} }};",
-            constant(&operation.id),
-            format!(
-                "`{}`: `{} {}`",
-                operation.id, operation.method, operation.path
-            )
-        );
-    }
-    out.push_str("}\npub(crate) use route_doc;\n");
+    out.push_str("];\n");
     out
 }
 

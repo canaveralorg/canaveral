@@ -2998,6 +2998,8 @@ impl Fits for FirstOwnerSetupPut {
     }
 }
 
+pub type GetOpenApiResponse = std::collections::BTreeMap<String, serde_json::Value>;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GrantCandidate {
     #[serde(rename = "displayName")]
@@ -7507,6 +7509,7 @@ pub fn round_trip(
         "FileUploadVariant3Step" => again::<FileUploadVariant3Step>(value),
         "FileWrite" => again::<FileWrite>(value),
         "FirstOwnerSetupPut" => again::<FirstOwnerSetupPut>(value),
+        "GetOpenApiResponse" => again::<GetOpenApiResponse>(value),
         "GrantCandidate" => again::<GrantCandidate>(value),
         "GrantCandidatePage" => again::<GrantCandidatePage>(value),
         "GrowVolumeResponse" => again::<GrowVolumeResponse>(value),

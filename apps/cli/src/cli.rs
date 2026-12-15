@@ -1,5 +1,4 @@
 use crate::local;
-use canaveral_domain::ErrorCode;
 use canaveral_sdk::{
     generate_credential, setup_account_id,
     stored::{
@@ -7,7 +6,7 @@ use canaveral_sdk::{
         StoreError,
     },
     ApiOrigin, Call, CanaveralClient, ClientOptions, ConfigError, CredentialKind, Credentials,
-    Error, ListOptions, Secret, UncertainReason, Url,
+    Error, ErrorCode, ListOptions, Secret, UncertainReason, Url,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
@@ -161,11 +160,75 @@ enum Operation {
     },
 }
 
+/// A refusal as the API reported it, or as the CLI reports one that it found
+/// before it sent the request.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Refusal {
+    pub code: ErrorCode,
+    /// The HTTP status of the refusal.
+    pub status: u16,
+    /// The problem's title, as the API sent it.
+    pub title: String,
+    /// JSON Pointer to the invalid field.
+    pub field: Option<String>,
+}
+
+impl Refusal {
+    fn local(code: ErrorCode, status: u16, title: &str) -> Self {
+        Self {
+            code,
+            status,
+            title: title.to_owned(),
+            field: None,
+        }
+    }
+
+    /// The problem that `canaveral auth` reports without a stored session.
+    pub fn unauthenticated() -> Self {
+        Self::local(ErrorCode::Unauthenticated, 401, "Authentication required")
+    }
+
+    fn invalid_credentials() -> Self {
+        Self::local(ErrorCode::InvalidCredentials, 401, "Invalid credentials")
+    }
+
+    fn json(&self) -> Value {
+        let mut problem = json!({
+            "type": format!("urn:canaveral:problem:{}", self.code),
+            "title": self.title,
+            "status": self.status,
+            "code": self.code.as_str(),
+        });
+        if let Some(field) = &self.field {
+            problem["field"] = json!(field);
+        }
+        problem
+    }
+}
+
+/// A problem that the CLI checks locally with the API's own rules.
+impl From<canaveral_domain::Problem> for Refusal {
+    fn from(problem: canaveral_domain::Problem) -> Self {
+        Self {
+            code: problem.code.code().into(),
+            status: problem.status,
+            title: problem.title.to_owned(),
+            field: problem.field.map(str::to_owned),
+        }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{} ({})", self.title, self.code)
+    }
+}
+
 #[derive(Debug)]
 pub enum Failure {
-    Api(ErrorCode),
+    Api(Refusal),
     CurrentVersion {
-        code: ErrorCode,
+        refusal: Refusal,
         version: u64,
     },
     ControlLeader(std::net::SocketAddr),
@@ -176,7 +239,7 @@ pub enum Failure {
     Uncertain {
         operation_id: Option<Uuid>,
         status: Option<u16>,
-        code: Option<ErrorCode>,
+        refusal: Option<Refusal>,
     },
 }
 
@@ -186,7 +249,7 @@ impl Failure {
             Self::Local(_) => 2,
             Self::Network | Self::ControlLeader(_) => 7,
             Self::Uncertain { .. } => 8,
-            Self::Api(code) | Self::CurrentVersion { code, .. } => match code.status() {
+            Self::Api(refusal) | Self::CurrentVersion { refusal, .. } => match refusal.status {
                 401 | 403 => 3,
                 404 | 410 => 4,
                 409 | 412 | 428 => 5,
@@ -199,9 +262,9 @@ impl Failure {
 
     pub fn json(&self) -> Value {
         match self {
-            Self::Api(code) => json!(canaveral_domain::Problem::from(*code)),
-            Self::CurrentVersion { code, version } => {
-                let mut problem = json!(canaveral_domain::Problem::from(*code));
+            Self::Api(refusal) => refusal.json(),
+            Self::CurrentVersion { refusal, version } => {
+                let mut problem = refusal.json();
                 problem["etag"] = json!(format!("\"{version}\""));
                 problem
             }
@@ -212,10 +275,10 @@ impl Failure {
             Self::Uncertain {
                 operation_id,
                 status,
-                code,
+                refusal,
             } => json!({
                 "code": "outcome_unknown", "title": self.to_string(), "operationId": operation_id,
-                "status": status, "apiCode": code.map(|code| code.code()),
+                "status": status, "apiCode": refusal.as_ref().map(|refusal| refusal.code.as_str()),
             }),
             _ => json!({"code": "local_error", "title": self.to_string()}),
         }
@@ -225,13 +288,10 @@ impl Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Api(code) => write!(out, "{} ({})", code.title(), code.code()),
-            Self::CurrentVersion { code, version } => write!(
-                out,
-                "{} ({}). Current ETag: \"{version}\"",
-                code.title(),
-                code.code()
-            ),
+            Self::Api(refusal) => refusal.fmt(out),
+            Self::CurrentVersion { refusal, version } => {
+                write!(out, "{refusal}. Current ETag: \"{version}\"")
+            }
             Self::ControlLeader(address) => write!(
                 out,
                 "Retry on control leader {address} (control_leader_required)"
@@ -241,12 +301,10 @@ impl fmt::Display for Failure {
             Self::Uncertain {
                 operation_id,
                 status,
-                code,
+                refusal,
             } => {
-                match (code, status) {
-                    (Some(code), _) => {
-                        write!(out, "Canaveral answered {} ({})", code.title(), code.code())?
-                    }
+                match (refusal, status) {
+                    (Some(refusal), _) => write!(out, "Canaveral answered {refusal}")?,
                     (None, Some(status)) => write!(out, "Canaveral answered with status {status}")?,
                     (None, None) => out.write_str("Canaveral did not answer")?,
                 }
@@ -279,7 +337,7 @@ impl From<ConfigError> for Failure {
 impl From<StoreError> for Failure {
     fn from(error: StoreError) -> Self {
         Self::Local(match error {
-            StoreError::NotSignedIn => return Self::Api(ErrorCode::Unauthenticated),
+            StoreError::NotSignedIn => return Self::Api(Refusal::unauthenticated()),
             StoreError::UnreadableSession => "could not read user-only session file",
             StoreError::InvalidSession => "invalid session file",
             StoreError::WrongOrigin => "session file is invalid for this API origin",
@@ -301,9 +359,23 @@ impl From<StoreError> for Failure {
     }
 }
 
-/// The API's stable code, if this version knows it.
-fn refusal(error: &Error) -> Option<ErrorCode> {
-    serde_json::from_value(json!(error.code()?.as_str())).ok()
+/// The API's refusal, if this version knows its stable code.
+fn refusal(error: &Error) -> Option<Refusal> {
+    let reply = error.api_error()?;
+    let code = reply.problem.code.clone();
+    if matches!(code, ErrorCode::Unknown(_)) {
+        return None;
+    }
+    Some(Refusal {
+        status: error.status().unwrap_or(reply.status),
+        title: reply
+            .problem
+            .title
+            .clone()
+            .unwrap_or_else(|| code.to_string()),
+        field: reply.problem.field.clone(),
+        code,
+    })
 }
 
 impl From<Error> for Failure {
@@ -317,19 +389,19 @@ impl From<Error> for Failure {
                     // Sign-in, setup and sign-out cannot be repeated with their ID.
                     operation_id: uncertain.operation_id.filter(|_| uncertain.can_retry()),
                     status: uncertain.cause.status(),
-                    code: refusal(&error),
+                    refusal: refusal(&error),
                 };
             }
         }
-        let (Some(code), Some(reply)) = (refusal(&error), error.api_error()) else {
+        let (Some(refusal), Some(reply)) = (refusal(&error), error.api_error()) else {
             return Self::Network;
         };
         match (reply.status, reply.version, reply.leader) {
-            (412, Some(version), _) => Self::CurrentVersion { code, version },
-            (_, _, Some(leader)) if code == ErrorCode::ControlLeaderRequired => {
+            (412, Some(version), _) => Self::CurrentVersion { refusal, version },
+            (_, _, Some(leader)) if refusal.code == ErrorCode::ControlLeaderRequired => {
                 Self::ControlLeader(leader)
             }
-            _ => Self::Api(code),
+            _ => Self::Api(refusal),
         }
     }
 }
@@ -492,7 +564,7 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
         } => {
             let credential = secret(credential_file.as_deref(), "Setup credential: ")?;
             let account_id = setup_account_id(credential.expose())
-                .map_err(|_| Failure::Api(ErrorCode::InvalidCredentials))?;
+                .map_err(|_| Failure::Api(Refusal::invalid_credentials()))?;
             let result = if accept {
                 let body = json!({"token": credential.expose()});
                 api.send(client.redeem_setup(body)).await
@@ -506,7 +578,10 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
                 if matches!(
                     result,
                     Err(Failure::Network
-                        | Failure::Api(ErrorCode::Unavailable)
+                        | Failure::Api(Refusal {
+                            code: ErrorCode::Unavailable,
+                            ..
+                        })
                         | Failure::Uncertain { .. })
                 ) {
                     eprintln!("Setup status is uncertain. Login ID: {account_id}");
@@ -550,12 +625,19 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
         }
         Operation::Logout => {
             let session = match api.session() {
-                Err(Failure::Api(ErrorCode::Unauthenticated)) => return Ok(Some(json!({}))),
+                Err(Failure::Api(Refusal {
+                    code: ErrorCode::Unauthenticated,
+                    ..
+                })) => return Ok(Some(json!({}))),
                 session => session?,
             };
             let sign_out = client.sign_out().credentials(session.clone());
             match api.send_signed_out(sign_out).await {
-                Ok(_) | Err(Failure::Api(ErrorCode::Unauthenticated)) => {
+                Ok(_)
+                | Err(Failure::Api(Refusal {
+                    code: ErrorCode::Unauthenticated,
+                    ..
+                })) => {
                     // Another program may have signed in again meanwhile.
                     api.store.forget(&session)?;
                     json!({})

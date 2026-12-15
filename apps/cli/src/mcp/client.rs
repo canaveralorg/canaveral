@@ -471,7 +471,7 @@ impl Target<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use canaveral_domain::ErrorCode;
+    use canaveral_sdk::ErrorCode;
     use canaveral_sdk::{ApiError, ApiOrigin, InvalidResponseError};
 
     #[tokio::test]
@@ -504,7 +504,7 @@ mod tests {
         };
         // The API returns this same code for lifecycle calls during an active
         // preemption notice and for other capabilities when a lease has ended.
-        let ended = Problem::local(ErrorCode::CapabilityLeaseEnded.code());
+        let ended = Problem::local(ErrorCode::CapabilityLeaseEnded.as_str());
         for lifecycle in [true, false] {
             let result = target
                 .evict_if_ended::<()>(Err(ended.clone()), lifecycle)
@@ -517,12 +517,19 @@ mod tests {
     #[test]
     fn mcp_preserves_stable_api_errors() {
         let operation = Uuid::from_u128(1);
-        for code in ErrorCode::ALL {
+        // Every code with every status that a refusal can carry.
+        let statuses = [
+            400, 401, 403, 404, 408, 409, 410, 412, 428, 429, 500, 502, 503,
+        ];
+        for (code, status) in ErrorCode::KNOWN
+            .iter()
+            .flat_map(|code| statuses.map(|status| (code, status)))
+        {
             let error = || {
                 Error::Api(Box::new(ApiError {
-                    status: code.status(),
+                    status,
                     problem: canaveral_sdk::Problem {
-                        code: code.code().into(),
+                        code: code.clone(),
                         title: None,
                         field: None,
                         detail: Some("arbitrary remote details".into()),
@@ -533,19 +540,19 @@ mod tests {
                 }))
             };
             let refusal = Problem::from_error(error(), None);
-            assert_eq!(refusal.code, code.code());
-            assert_eq!(refusal.status, Some(code.status()));
+            assert_eq!(refusal.code, code.as_str());
+            assert_eq!(refusal.status, Some(status));
             assert_eq!(refusal.retry_after, Some(2));
 
             let refusal = Problem::from_error(error(), Some(operation));
             // A host key change stops an SSH call before it authenticates.
-            let definite = *code == ErrorCode::CapabilitySshHostKeyChanged;
-            if matches!(code.status(), 408 | 500..=599) && !definite {
+            let definite = *code == ErrorCode::SshHostKeyChanged;
+            if matches!(status, 408 | 500..=599) && !definite {
                 assert_eq!(refusal.code, "outcome_unknown");
-                assert_eq!(refusal.api_code.as_deref(), Some(code.code()));
+                assert_eq!(refusal.api_code.as_deref(), Some(code.as_str()));
                 assert_eq!(refusal.retry_after, None);
             } else {
-                assert_eq!(refusal.code, code.code());
+                assert_eq!(refusal.code, code.as_str());
             }
             assert_eq!(refusal.operation_id, Some(operation));
         }
