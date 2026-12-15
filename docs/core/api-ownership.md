@@ -398,7 +398,7 @@ method, path or operation ID by hand.
 | `sdk/rust/src/operations.rs`: one hand-written method signature per operation | Which operations the SDK exposes and what each takes; the routes come from the generated table and the compiler checks each signature against it | Generate the methods too (CVRL-106) and keep the hand-written helpers. |
 | `x-domain-binding` and `x-authorization` in the fragments against `routes.rs` | Binding and authorization of each operation | Keep the contract copy, remove the `routes.rs` copy (first row). |
 | Rust wire shapes in `canaveral-domain/src/model.rs`, resource modules and `canaverald/src/api/input.rs` | Public fields, enum spellings, errors and request constraints | Generate public types and expressible validation into `canaveral-api`. Keep explicit conversions to private records, domain checks and persisted codecs. |
-| Operation paths in `apply/mutation.rs` and action mappings in `identity/policy.rs` | Route binding and policy inputs | Consume generated operation metadata. Keep Identity policy decisions. |
+| Operation paths in `apply/mutation.rs` and action mappings in `policy.rs` of `canaveral-domain-identity` | Route binding and policy inputs | Consume generated operation metadata. Keep Identity policy decisions. |
 | Path literals left in `apps/cli/src/cli/*.rs` | Paths of operations the CLI calls | Replace with SDK calls. |
 
 Derived copies are not duplicates and stay: `api/openapi.yaml`,

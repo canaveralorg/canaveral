@@ -892,13 +892,13 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_domain::identity::credentials::tests::passwords_use_salted_argon2id
+          - canaveral_domain_identity::credentials::tests::passwords_use_salted_argon2id
   - capabilities:
       - feature:credential-formats
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_domain::identity::credentials::tests::credentials_have_canonical_encoding_and_separate_namespaces
+          - canaveral_domain_identity::credentials::tests::credentials_have_canonical_encoding_and_separate_namespaces
   - capabilities:
       - feature:credential-redaction
     checks:
@@ -2644,8 +2644,8 @@ coverage:
           - canaveral_domain::apply::identity::tests::project_membership_is_only_a_persons_own_grant
           - canaveral_domain::apply::identity::tests::receipt_principals_name_people_by_account
           - canaveral_domain::apply::identity::tests::identity_answers_account_write_only_and_operator_queries
-          - canaveral_domain::identity::policy::tests::operator_decision_is_the_hidden_session_decision
-          - canaveral_domain::identity::policy::tests::operator_decision_admits_only_operators_to_cluster_actions
+          - canaveral_domain_identity::policy::tests::operator_decision_is_the_hidden_session_decision
+          - canaveral_domain_identity::policy::tests::operator_decision_admits_only_operators_to_cluster_actions
   - capabilities:
       - state:NodeState.joining
       - state:NodeState.active
@@ -8952,7 +8952,7 @@ coverage:
       - feature:local-volume-replay-and-compaction
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::operation_replay_and_compaction_are_durable]
+        tests: [canaveral_volume::local::tests::operation_replay_and_compaction_are_durable]
   - capabilities:
       - volume-operation:attach
       - volume-operation:detach
@@ -8968,14 +8968,14 @@ coverage:
       - feature:local-volume-writer-handoff
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::writer_handoff_preserves_data_and_requires_stop_proof]
+        tests: [canaveral_volume::local::tests::writer_handoff_preserves_data_and_requires_stop_proof]
   - capabilities:
       - volume-exposure:Path
       - volume-attachment:path
       - feature:local-volume-path-exposure-requires-stop-proof
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::path_exposure_detach_requires_a_stop_proof]
+        tests: [canaveral_volume::local::tests::path_exposure_detach_requires_a_stop_proof]
   - capabilities:
       - volume-operation:open
       - volume-operation:recover
@@ -8992,7 +8992,7 @@ coverage:
       - feature:local-volume-sparse-charge
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::sparse_usage_tracks_physical_blocks_and_grow_preserves_bytes]
+        tests: [canaveral_volume::local::tests::sparse_usage_tracks_physical_blocks_and_grow_preserves_bytes]
   - capabilities:
       - volume-state:Deleted
       - volume-refusal:Interrupted
@@ -9000,108 +9000,108 @@ coverage:
       - feature:local-volume-journal-ordering
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::crash_at_each_publication_boundary]
+        tests: [canaveral_volume::local::tests::crash_at_each_publication_boundary]
   - capabilities:
       - feature:local-volume-flush-before-effect
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::every_operation_flushes_before_its_effect]
+        tests: [canaveral_volume::local::tests::every_operation_flushes_before_its_effect]
   - capabilities:
       - feature:local-volume-disk-full-headroom
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::disk_full_allows_detach_and_delete_and_restores_headroom]
+        tests: [canaveral_volume::local::tests::disk_full_allows_detach_and_delete_and_restores_headroom]
   - capabilities:
       - feature:local-volume-writeback-failure
     checks:
       - job: core/storage-local
         tests:
-          - canaveral_storage::local::tests::detach_writeback_errors_leave_the_copy_held
-          - canaveral_storage::local::tests::checkpoint_flush_errors_abort_publication_before_effect
+          - canaveral_volume::local::tests::detach_writeback_errors_leave_the_copy_held
+          - canaveral_volume::local::tests::checkpoint_flush_errors_abort_publication_before_effect
   - capabilities:
       - feature:local-volume-read-only-observe
     checks:
       - job: core/storage-local
         tests:
-          - canaveral_storage::local::tests::every_operation_flushes_before_its_effect
-          - canaveral_storage::local::tests::observe_leaves_pending_journal_for_recovery
+          - canaveral_volume::local::tests::every_operation_flushes_before_its_effect
+          - canaveral_volume::local::tests::observe_leaves_pending_journal_for_recovery
   - capabilities:
       - feature:local-volume-provision-nonce-recovery
     checks:
       - job: core/storage-local
         tests:
-          - canaveral_storage::local::tests::crash_at_each_publication_boundary
-          - canaveral_storage::local::tests::failed_provision_cleans_up_only_the_inode_it_created
-          - canaveral_storage::local::tests::provision_recovery_refuses_a_replacement_without_the_intent_nonce
+          - canaveral_volume::local::tests::crash_at_each_publication_boundary
+          - canaveral_volume::local::tests::failed_provision_cleans_up_only_the_inode_it_created
+          - canaveral_volume::local::tests::provision_recovery_refuses_a_replacement_without_the_intent_nonce
   - capabilities:
       - feature:local-volume-trusted-ancestors
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::rejects_writable_ancestors_on_open_and_on_existing_engine]
+        tests: [canaveral_volume::local::tests::rejects_writable_ancestors_on_open_and_on_existing_engine]
   - capabilities:
       - volume-error:JournalBehind
       - feature:local-volume-journal-watermark
     checks:
       - job: core/storage-local
         tests:
-          - canaveral_storage::local::tests::older_checkpoint_is_refused
-          - canaveral_storage::local::tests::missing_journal_on_an_initialised_root_refuses
+          - canaveral_volume::local::tests::older_checkpoint_is_refused
+          - canaveral_volume::local::tests::missing_journal_on_an_initialised_root_refuses
   - capabilities:
       - volume-state:JournalBehind
       - volume-refusal:JournalBehind
       - feature:local-volume-data-file-fence
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::volume_marker_holds_when_journal_and_watermark_roll_back]
+        tests: [canaveral_volume::local::tests::volume_marker_holds_when_journal_and_watermark_roll_back]
   - capabilities:
       - volume-floor:unplaced
       - volume-floor:committed
       - feature:local-volume-committed-floors
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::committed_floors_refuse_a_consistent_restore]
+        tests: [canaveral_volume::local::tests::committed_floors_refuse_a_consistent_restore]
   - capabilities:
       - feature:local-volume-fresh-attach-epoch
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::attach_must_raise_the_epoch]
+        tests: [canaveral_volume::local::tests::attach_must_raise_the_epoch]
   - capabilities:
       - feature:local-volume-issued-floors
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::outcomes_issue_the_floor_to_commit]
+        tests: [canaveral_volume::local::tests::outcomes_issue_the_floor_to_commit]
   - capabilities:
       - volume-confinement:OtherUser
       - volume-confinement:Sandbox
       - feature:local-volume-declared-confinement
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::confinement_is_recorded_and_never_exposes_the_path]
+        tests: [canaveral_volume::local::tests::confinement_is_recorded_and_never_exposes_the_path]
   - capabilities:
       - feature:local-volume-records-block-empty-start
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::removed_journal_and_watermark_do_not_start_the_root_empty]
+        tests: [canaveral_volume::local::tests::removed_journal_and_watermark_do_not_start_the_root_empty]
   - capabilities:
       - volume-error:UnsupportedFilesystem
       - feature:local-volume-filesystem-check
     checks:
       - job: core/storage-local
         tests:
-          - canaveral_storage::local::tests::unsupported_filesystems_are_refused
-          - canaveral_storage::local::tests::filesystem_classifier_uses_recorded_values
+          - canaveral_volume::local::tests::unsupported_filesystems_are_refused
+          - canaveral_volume::local::tests::filesystem_classifier_uses_recorded_values
   - capabilities:
       - volume-state:OwnershipMismatch
       - volume-refusal:Ownership
       - feature:local-volume-marker
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::ownership_substitutions_are_refused]
+        tests: [canaveral_volume::local::tests::ownership_substitutions_are_refused]
   - capabilities:
       - feature:local-volume-no-follow
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::volume_open_never_follows_a_swapped_symlink]
+        tests: [canaveral_volume::local::tests::volume_open_never_follows_a_swapped_symlink]
   - capabilities:
       - volume-state:Unowned
       - volume-state:Missing
@@ -9109,7 +9109,7 @@ coverage:
       - volume-outcome:Refused
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::unowned_and_missing_are_distinct_and_never_adopted]
+        tests: [canaveral_volume::local::tests::unowned_and_missing_are_distinct_and_never_adopted]
   - capabilities:
       - volume-error:InvalidLimits
       - volume-error:InvalidId
@@ -9122,66 +9122,66 @@ coverage:
       - volume-refusal:Capacity
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::limits_and_private_root_are_enforced]
+        tests: [canaveral_volume::local::tests::limits_and_private_root_are_enforced]
   - capabilities:
       - volume-error:Journal
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::corrupt_journal_is_never_reinitialized]
+        tests: [canaveral_volume::local::tests::corrupt_journal_is_never_reinitialized]
   - capabilities:
       - volume-error:DirectoryLimit
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::directory_scan_is_bounded]
+        tests: [canaveral_volume::local::tests::directory_scan_is_bounded]
   - capabilities:
       - feature:local-volume-directory-reservation
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::provision_keeps_the_root_recoverable_at_the_directory_limit]
+        tests: [canaveral_volume::local::tests::provision_keeps_the_root_recoverable_at_the_directory_limit]
   - capabilities:
       - feature:local-volume-staging-cleanup
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::recovery_removes_only_staging_files_it_can_prove]
+        tests: [canaveral_volume::local::tests::recovery_removes_only_staging_files_it_can_prove]
   - capabilities:
       - feature:local-volume-staging-marker-failure-cleanup
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::failed_staging_marker_removes_the_staging_file]
+        tests: [canaveral_volume::local::tests::failed_staging_marker_removes_the_staging_file]
   - capabilities:
       - volume-error:Busy
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::transaction_contention_refuses_without_changing_the_journal]
+        tests: [canaveral_volume::local::tests::transaction_contention_refuses_without_changing_the_journal]
   - capabilities:
       - feature:local-volume-explicit-lock-release
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::released_locks_do_not_wait_for_inherited_descriptors]
+        tests: [canaveral_volume::local::tests::released_locks_do_not_wait_for_inherited_descriptors]
   - capabilities:
       - feature:local-volume-pinned-root-lock
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::replaced_lock_file_cannot_split_the_root]
+        tests: [canaveral_volume::local::tests::replaced_lock_file_cannot_split_the_root]
   - capabilities:
       - volume-refusal:Existing
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::durable_provision_binding_reports_a_missing_file]
+        tests: [canaveral_volume::local::tests::durable_provision_binding_reports_a_missing_file]
   - capabilities:
       - feature:local-volume-delete-intent
     checks:
       - job: core/storage-local
         tests:
-          - canaveral_storage::local::tests::published_delete_rechecks_marker_and_identity_after_a_crash
-          - canaveral_storage::local::tests::delete_requires_the_owner_marker
-          - canaveral_storage::local::tests::delete_detects_a_name_swapped_before_unlink
+          - canaveral_volume::local::tests::published_delete_rechecks_marker_and_identity_after_a_crash
+          - canaveral_volume::local::tests::delete_requires_the_owner_marker
+          - canaveral_volume::local::tests::delete_detects_a_name_swapped_before_unlink
   - capabilities:
       - volume-refusal:AttachmentRequired
       - volume-attachment:identity
     checks:
       - job: core/storage-local
-        tests: [canaveral_storage::local::tests::detach_requires_the_original_capability]
+        tests: [canaveral_volume::local::tests::detach_requires_the_original_capability]
 
   - capabilities:
       - container-operation:create

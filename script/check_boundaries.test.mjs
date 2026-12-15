@@ -95,6 +95,37 @@ test('the CLI links no workspace crate but the SDK outside its tests', () => {
     ['canaveral-cli depends on canaveral-store']);
 });
 
+test('the CLI reaches an owner crate only behind the domain', () => {
+  const edge = (pkg, ...kinds) => ({ pkg, dep_kinds: (kinds.length ? kinds : [null]).map(kind => ({ kind })) });
+  const node = (id, deps = []) => ({ id, deps });
+  const owner = 'canaveral-domain-foundation';
+  const names = ['canaverald', 'canaveral-cli', 'canaveral-sdk', 'canaveral-domain', 'canaveral-api', owner];
+  const metadata = cli => ({
+    workspace_members: names,
+    packages: names.map(name => ({
+      id: name, name, dependencies: [],
+      ...(name === owner ? { metadata: { canaveral: { component: 'owner' } } } : {}),
+    })),
+    resolve: { nodes: [
+      node('canaverald'), node('canaveral-cli', cli), node('canaveral-sdk'),
+      node('canaveral-domain', [edge('canaveral-api'), edge(owner)]), node('canaveral-api'), node(owner),
+    ] },
+  });
+  // The domain's own owner crates come with a test's link to the domain.
+  assert.deepEqual(coreDependencyViolations(metadata([
+    edge('canaveral-sdk'), edge('canaveral-domain', 'dev'),
+  ])), []);
+  // A direct link to an owner crate is refused, in a build or a test.
+  for (const kind of [null, 'dev']) {
+    assert.deepEqual(coreDependencyViolations(metadata([
+      edge('canaveral-sdk'), edge(owner, kind), edge('canaveral-domain', 'dev'),
+    ])), [`canaveral-cli depends on ${owner}`], String(kind));
+    assert.deepEqual(coreDependencyViolations(metadata([
+      edge('canaveral-sdk'), edge('canaveral-domain', 'dev'), edge(owner, kind),
+    ])), [`canaveral-cli depends on ${owner}`], String(kind));
+  }
+});
+
 test('clients reach the API only through the SDK', () => {
   const dependency = (name, kind = null, features = []) => ({ name, kind, features });
   const packageInfo = (name, dependencies = []) => ({ id: name, name, dependencies });

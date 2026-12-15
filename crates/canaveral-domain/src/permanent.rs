@@ -3,27 +3,10 @@ use crate::{
     NodeTenancy, Object, PlacementRequest, ProjectScope, Resources, ServiceSpec, Timestamp,
     Version, VmSpec, WorkloadKind, MAX_SERVICE_CONTAINERS, MAX_SERVICE_REPLICAS,
 };
+pub use canaveral_domain_foundation::PermanentKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use uuid::Uuid;
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermanentKind {
-    Vm,
-    Service,
-    Route,
-}
-
-impl PermanentKind {
-    pub const fn path(self) -> &'static str {
-        match self {
-            Self::Vm => "vms",
-            Self::Service => "services",
-            Self::Route => "routes",
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

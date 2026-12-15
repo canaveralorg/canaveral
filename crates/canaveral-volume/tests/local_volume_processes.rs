@@ -3,7 +3,7 @@
 //! descriptor-sensitive unit tests depend on unrelated tests' timing.
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
-use canaveral_storage::{
+use canaveral_volume::{
     Confinement, ConsumerId, CopyId, Exposure, Floors, Identity, Limits, LocalVolumes, Outcome,
     ProofId, Refusal, Request, StopAttestation, VolumeId, VolumeState,
 };
@@ -175,6 +175,6 @@ fn darwin_acl_cannot_override_private_mode() {
     );
     assert!(matches!(
         engine.recover(NO),
-        Err(canaveral_storage::Error::PrivateRoot)
+        Err(canaveral_volume::Error::PrivateRoot)
     ));
 }

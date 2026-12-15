@@ -38,6 +38,13 @@ crate except another contract. `npm run check:boundaries` rejects a manifest
 without a component, a component without a manifest, an edge its kind does not
 allow and a cycle between components.
 
+An owner crate lifted out of the domain, such as
+`crates/canaveral-domain-foundation`, is a `library` component that names its
+owner, and its manifest also sets `component = "owner"` and `owner` under
+`[package.metadata.canaveral]`. The domain re-exports it, so the CLI's tests
+may reach it behind their link to `canaveral-domain`; the CLI may not declare
+one itself.
+
 ## Startup names no policy
 
 `crates/canaverald/src/transport.rs`, `config.rs`, `config/compose.rs`,

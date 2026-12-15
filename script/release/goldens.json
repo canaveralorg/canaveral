@@ -53,7 +53,7 @@
     },
     {
       "name": "volume-cnvol03-payload",
-      "path": "crates/canaveral-storage/tests/fixtures/volume-journal-cnvol03.json",
+      "path": "crates/canaveral-volume/tests/fixtures/volume-journal-cnvol03.json",
       "sha256": "6cc4c5bcfc2c50cfc4317ba6ab8f8f55ff7cbd8be6f3222fa98dfac3dff221be"
     },
     {
@@ -93,7 +93,7 @@
     },
     {
       "name": "volume-cnvol03-header",
-      "path": "crates/canaveral-storage/src/local.rs",
+      "path": "crates/canaveral-volume/src/local.rs",
       "marker": "volume-cnvol03-header",
       "sha256": "2ba779c8c00d134e0f43bc552ab479fce8023d7a8be2f16fad29f32ddd4877d5"
     }

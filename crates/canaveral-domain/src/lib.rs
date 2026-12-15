@@ -12,7 +12,6 @@ mod environment;
 mod hostname;
 mod hostname_keys;
 mod hostname_order;
-mod identity;
 mod ingress;
 mod lease_scope;
 mod model;
@@ -31,6 +30,7 @@ pub use apply::{
 // The record layout is public only as `canaveral_domain::persistence::*`.
 // Domain modules keep their crate-root paths.
 pub(crate) use apply::{Reader, Record, RecordKey, Transaction};
+pub use canaveral_domain_identity::*;
 pub use cluster::*;
 pub use compute::{VmBoot, VmSpec};
 pub use container::*;
@@ -38,7 +38,6 @@ pub use environment::*;
 pub use hostname::*;
 pub use hostname_keys::*;
 pub use hostname_order::*;
-pub use identity::*;
 pub use ingress::*;
 pub use lease_scope::*;
 pub use model::*;

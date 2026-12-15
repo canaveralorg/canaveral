@@ -1,5 +1,5 @@
 [package]
-name = "canaveral-storage"
+name = "canaveral-volume"
 version.workspace = true
 edition.workspace = true
 license = "MIT"

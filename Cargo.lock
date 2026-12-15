@@ -560,18 +560,42 @@ dependencies = [
 name = "canaveral-domain"
 version = "0.10.0-rc.1"
 dependencies = [
- "argon2",
  "base64 0.22.1",
  "canaveral-api",
+ "canaveral-domain-foundation",
+ "canaveral-domain-identity",
  "getrandom 0.4.3",
  "idna",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.10.9",
- "subtle",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "canaveral-domain-foundation"
+version = "0.10.0-rc.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+]
+
+[[package]]
+name = "canaveral-domain-identity"
+version = "0.10.0-rc.1"
+dependencies = [
+ "argon2",
+ "base64 0.22.1",
+ "canaveral-domain-foundation",
+ "getrandom 0.4.3",
+ "serde",
+ "sha2 0.10.9",
+ "subtle",
+ "uuid",
 ]
 
 [[package]]
@@ -695,18 +719,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "canaveral-storage"
-version = "0.10.0-rc.1"
-dependencies = [
- "rustix",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "uuid",
-]
-
-[[package]]
 name = "canaveral-store"
 version = "0.10.0-rc.1"
 dependencies = [
@@ -752,6 +764,18 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "subtle",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
+name = "canaveral-volume"
+version = "0.10.0-rc.1"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "uuid",
 ]

@@ -3,7 +3,8 @@
 // makes no API calls, declares only local commands and serves no static assets.
 // Every client reaches the API through the SDK, the CLI links no workspace crate
 // but the SDK (its tests may also link the domain, to check a copy against the
-// original), and the SDK links none. No client but the SDK's
+// original, and the owner crates the domain links), and the SDK links none.
+// No client but the SDK's
 // transport opens a connection, and neither does the Console, a workspace of
 // its own.
 //
@@ -30,6 +31,10 @@ const clientWorkspaceDependencies = new Set([sdk]);
 // domain reads its routes from the contract crate, so a test that links the
 // domain links `canaveral-api` behind it.
 const clientTestDependencies = new Set(['canaveral-domain', 'canaveral-api']);
+// The domain re-exports the owner crates lifted out of it. A client may reach
+// one only behind the domain, never through a declaration of its own.
+const domain = 'canaveral-domain';
+const isOwner = pkg => pkg.metadata?.canaveral?.component === 'owner';
 const isClient = pkg => pkg.metadata?.canaveral?.component === 'client'
   || /(?:^|[-_])(?:cli|client|mcp|dashboard)(?:$|[-_])/.test(pkg.name);
 const httpClients = new Set(['reqwest', 'ureq', 'isahc', 'curl', 'awc', 'tokio-tungstenite']);
@@ -55,26 +60,29 @@ export function coreDependencyViolations(metadata, sources = []) {
     if (!pkg) throw new Error(`Missing core package ${name}`);
     const seen = new Set();
     const devOnly = dependency => dependency.dep_kinds.every(({ kind }) => kind === 'dev');
-    function visit(id, testOnly = false) {
+    const direct = new Set(graph.get(pkg.id).map(dependency => dependency.pkg));
+    function visit(id, testOnly = false, behindDomain = false) {
       if (seen.has(id)) return;
       seen.add(id);
+      const dependency = packages.get(id);
       if (id !== pkg.id && members.has(id)) {
-        const dependency = packages.get(id);
         const allowed = name === client
           ? clientWorkspaceDependencies.has(dependency.name)
             || (testOnly && clientTestDependencies.has(dependency.name))
+            || (behindDomain && isOwner(dependency) && !direct.has(id))
           : !isClient(dependency);
         if (!allowed) violations.add(`${name} depends on ${dependency.name}`);
       }
+      const behind = behindDomain || (id !== pkg.id && dependency?.name === domain);
       // Cargo does not include transitive development dependencies in a build.
-      for (const dependency of graph.get(id)) {
-        if (!devOnly(dependency)) visit(dependency.pkg, testOnly);
+      for (const next of graph.get(id)) {
+        if (!devOnly(next)) visit(next.pkg, testOnly, behind);
       }
       // The root's own development dependencies come last, so that a crate
       // that a build also reaches is judged as part of the build.
       if (id === pkg.id) {
-        for (const dependency of graph.get(id)) {
-          if (devOnly(dependency)) visit(dependency.pkg, true);
+        for (const next of graph.get(id)) {
+          if (devOnly(next)) visit(next.pkg, true);
         }
       }
     }

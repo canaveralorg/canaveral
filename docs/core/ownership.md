@@ -193,8 +193,8 @@ issue that splits it.
 
 | Owner | Current source and responsibility |
 | --- | --- |
-| Foundation | lib composition, persistence (the record layout's one public path), store ports and memory adapter, testing, boundary_fixtures, wire watch envelopes, routes, apply dispatch, settle, replay, relative time, generic get/list/scan, apply/maintenance receipts and change retention |
-| Identity | identity (credentials and role policy), apply/identity (session, setup and tenant handlers, identification and watch access), apply/mutation tenant CRUD, apply/identity/lease_key credential checks |
+| Foundation | the `canaveral-domain-foundation` crate (IDs, versions, time values and errors), lib composition, persistence (the record layout's one public path), store ports and memory adapter, testing, boundary_fixtures, wire watch envelopes, routes, apply dispatch, settle, replay, relative time, generic get/list/scan, apply/maintenance receipts and change retention |
+| Identity | the `canaveral-domain-identity` crate (resources, credentials and role policy), apply/identity (session, setup and tenant handlers, identification and watch access), apply/mutation tenant CRUD, apply/identity/lease_key credential checks |
 | Cluster | cluster (capacity, consensus, control, host_contact, node, placement, protected execution and relay), the alias modules lease, host_contact and scheduler until CVRL-95 S10 removes them, apply/mutation/cluster enrolment, inventory and assignments, installation bootstrap and edits in apply/mutation, placement explanation in apply |
 | Environment | environment, lease_scope, apply/environment queue, preemption, expiry and cleanup, its typed record view (apply/environment/records), the lease facts and liveness rule that Identity's lease-key checks read (`lease_facts`, `live_lease`) |
 | Compute | compute (the VM spec and its validation), apply/compute (the committed VM work a protected lease binds to, the VM exit restart decision and the `VmView` port that alone stages a VM's runs, restart and protection records) and the VM transitions apply/permanent routes to it. Cluster's protected admission asks it through the binding facts that composition passes from apply/execution |
@@ -242,6 +242,8 @@ tag `v0.9.0` keeps them.
 | Owner | Member directory | Kind | Disposition |
 | --- | --- | --- | --- |
 | Mixed | `crates/canaveral-domain` (split above) | library | Refactor |
+| Foundation | `crates/canaveral-domain-foundation` (IDs, versions, time values and errors, lifted out of the domain and re-exported by it; links no workspace crate) | library | Reuse; the first owner crate |
+| Identity | `crates/canaveral-domain-identity` (Identity resources, credentials and role policy, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
 | Foundation | `crates/canaveral-store` (SQLite with Raft and snapshots) | persistence | Refactor |
 | Mixed | `crates/canaverald` (composition below) | daemon | Refactor |
 | None (contract) | `crates/canaveral-api` (the server's generated wire types) | contract | Reuse; generated, never edited |
@@ -254,7 +256,7 @@ tag `v0.9.0` keeps them.
 | Compute | `crates/canaveral-vm`, `crates/canaveral-supervisor` | library | Reuse drivers and supervisor behind permits |
 | Compute | `crates/apple-native` | library | Refactor ownership helper into the Apple driver; kept until a real-hardware Apple trial |
 | Container | `crates/canaveral-container` | library | Reuse containerd, registry transport, unpack, task recovery and output |
-| Storage | `crates/canaveral-storage`, `crates/canaveral-image-cache` | library | Reuse disk and image custody |
+| Storage | `crates/canaveral-volume`, `crates/canaveral-image-cache` | library | Reuse disk and image custody |
 | None (tool) | `crates/boot-bundle` (an image tool for Storage: boot bundle construction and bootstrap inputs, outside the daemon's link closure) | tool | Reuse |
 | Network | `crates/canaveral-mesh`, `crates/canaveral-network` | library | Reuse mesh, attachment and resolver adapters |
 | Access | `crates/canaveral-capability`, `crates/canaveral-agent`, `crates/canaveral-agent-protocol` | library | Reuse capability bounds, guest and wire implementation |

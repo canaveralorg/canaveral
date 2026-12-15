@@ -1,0 +1,23 @@
+[package]
+name = "canaveral-domain-identity"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish = false
+description = "Identity owner of the Canaveral domain: its resources, credentials and role policy"
+
+# An owner crate. It links only canaveral-domain-foundation. See
+# docs/core/ownership.md and script/check_boundaries.mjs.
+[package.metadata.canaveral]
+component = "owner"
+owner = "identity"
+
+[dependencies]
+argon2 = { version = "0.5.3", features = ["zeroize"] }
+base64 = "0.22.1"
+canaveral-domain-foundation = { path = "../canaveral-domain-foundation" }
+getrandom = "0.4"
+serde.workspace = true
+sha2 = "0.10.9"
+subtle = "2.6.1"
+uuid.workspace = true

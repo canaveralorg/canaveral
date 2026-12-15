@@ -1,0 +1,21 @@
+[package]
+name = "canaveral-domain-foundation"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish = false
+description = "Foundation primitives of the Canaveral domain: IDs, versions, time values and errors"
+
+# The leaf owner crate. It links no other workspace crate. See
+# docs/core/ownership.md and script/check_boundaries.mjs.
+[package.metadata.canaveral]
+component = "owner"
+owner = "foundation"
+
+[dependencies]
+serde.workspace = true
+sha2 = "0.10.9"
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

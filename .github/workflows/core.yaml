@@ -102,9 +102,9 @@ jobs:
         with:
           platform: ${{ matrix.os }}
           build: domain-store-all-features
-      - run: cargo fmt -p canaveral-domain -p canaveral-store -p canaverald -p canaveral-cli -p canaveral-api-gen -p canaveral-api --check
-      - run: cargo clippy -p canaveral-domain -p canaveral-store --all-targets --all-features --locked -- -D warnings
-      - run: cargo test -p canaveral-domain -p canaveral-store --all-features --locked
+      - run: cargo fmt -p canaveral-domain -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-store -p canaverald -p canaveral-cli -p canaveral-api-gen -p canaveral-api --check
+      - run: cargo clippy -p canaveral-domain -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-store --all-targets --all-features --locked -- -D warnings
+      - run: cargo test -p canaveral-domain -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-store --all-features --locked
       - name: Install checksum-pinned cargo-deny
         env:
           DENY_TARGET: ${{ matrix.deny-target }}
@@ -647,9 +647,9 @@ jobs:
         with:
           node-version: '24.11.0'
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
-      - run: cargo fmt -p canaveral-storage --check
-      - run: cargo clippy -p canaveral-storage --all-targets --locked -- -D warnings
-      - run: cargo test -p canaveral-storage --locked
+      - run: cargo fmt -p canaveral-volume --check
+      - run: cargo clippy -p canaveral-volume --all-targets --locked -- -D warnings
+      - run: cargo test -p canaveral-volume --locked
       - run: node script/core/check-coverage.mjs --job core/storage-local
 
   storage-image:

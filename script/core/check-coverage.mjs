@@ -27,8 +27,8 @@ const replication = `${store}/replication`;
 export const rustRuns = [
   {
     job: foundationStore,
-    command: 'cargo test -p canaveral-domain -p canaveral-store --all-features --locked',
-    targets: ['canaveral_domain', 'canaveral_store', 'contract_lint', 'command_roundtrip'],
+    command: 'cargo test -p canaveral-domain -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-store --all-features --locked',
+    targets: ['canaveral_domain', 'canaveral_domain_foundation', 'canaveral_domain_identity', 'canaveral_store', 'contract_lint', 'command_roundtrip'],
     localCheck: true,
   },
   {

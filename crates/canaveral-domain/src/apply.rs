@@ -536,51 +536,15 @@ fn obj(collection: Collection, id: Uuid) -> Object {
     Object { collection, id }
 }
 
-impl Collection {
-    pub fn organisation(self) -> Option<Uuid> {
-        match self {
-            Self::Nodes
-            | Self::VolumeEngineFloors { .. }
-            | Self::PermanentReconcile
-            | Self::HostnameReconcile
-            | Self::PermanentRuns { .. }
-            | Self::Organisations
-            | Self::JoinTokens
-            | Self::EphemeralWaiting
-            | Self::EphemeralHoldDeadline
-            | Self::EphemeralTerminal
-            | Self::EphemeralRank { .. }
-            | Self::EphemeralShapes { .. }
-            | Self::EphemeralShapeQueue { .. }
-            | Self::EphemeralPriority { .. } => None,
-            Self::OrganisationMembers { organisation_id }
-            | Self::Projects { organisation_id }
-            | Self::SetupCredentials { organisation_id } => Some(organisation_id),
-            Self::ProjectMembers { project }
-            | Self::ProjectKeys { project }
-            | Self::Permanent { project, .. }
-            | Self::PermanentLive { project, .. }
-            | Self::Volumes { project }
-            | Self::LiveVolumes { project }
-            | Self::VolumeReferences { project, .. }
-            | Self::Ephemeral { project } => Some(project.organisation_id),
-        }
-    }
+/// Authorisation facts of a Foundation collection. `Collection` lives in
+/// `canaveral-domain-foundation`, so the checks are an extension trait.
+trait CollectionAccess {
+    fn target(self) -> Target;
+    fn read_action(self) -> Action;
+    fn list_action(self) -> Action;
+}
 
-    pub fn project(self) -> Option<ProjectScope> {
-        match self {
-            Self::ProjectMembers { project }
-            | Self::ProjectKeys { project }
-            | Self::Permanent { project, .. }
-            | Self::PermanentLive { project, .. }
-            | Self::Volumes { project }
-            | Self::LiveVolumes { project }
-            | Self::VolumeReferences { project, .. }
-            | Self::Ephemeral { project } => Some(project),
-            _ => None,
-        }
-    }
-
+impl CollectionAccess for Collection {
     fn target(self) -> Target {
         if let Some(project) = self.project() {
             Target::Project(project)

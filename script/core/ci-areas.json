@@ -76,8 +76,8 @@
       "crates/canaveral-image-cache/tests/fixtures/image-journal-cnvimg02.json",
       "crates/canaveral-mesh/src/journal.rs",
       "crates/canaveral-mesh/tests/fixtures/mesh-revision-cmr2.json",
-      "crates/canaveral-storage/src/local.rs",
-      "crates/canaveral-storage/tests/fixtures/volume-journal-cnvol03.json",
+      "crates/canaveral-volume/src/local.rs",
+      "crates/canaveral-volume/tests/fixtures/volume-journal-cnvol03.json",
       "crates/canaveral-store/src/replication/wire.rs",
       "crates/canaveral-store/src/tests/first-release-log.json",
       "crates/canaveral-store/src/tests/first-release-records.jsonl",
@@ -155,6 +155,8 @@
         "canaveral-api",
         "canaveral-api-gen",
         "canaveral-domain",
+        "canaveral-domain-foundation",
+        "canaveral-domain-identity",
         "canaveral-store",
         "canaveral-cli",
         "canaverald"
@@ -167,7 +169,7 @@
     },
     "storage": {
       "packages": [
-        "canaveral-storage"
+        "canaveral-volume"
       ]
     },
     "container": {

@@ -13,6 +13,11 @@ OS name and version, virtualisation capability and timestamped health when
 available. The [OpenAPI description](../../api/openapi.yaml)
 defines the wire format.
 
+The Foundation primitives (IDs, versions, time values, `Fingerprint`, `Cursor`,
+`ErrorCode` and `Problem`) live in
+[`canaveral-domain-foundation`](../../crates/canaveral-domain-foundation/README.md),
+which `canaveral-domain` re-exports at its crate root.
+
 The web client and the TypeScript SDK were removed on 2026-12-15. The
 [Console](console.md) replaces the web client and the [Rust SDK](sdk.md)
 replaces the TypeScript SDK ([D72 and D73](../architecture.md#decision-log)).

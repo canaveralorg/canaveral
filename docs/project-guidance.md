@@ -22,7 +22,7 @@ later fixes in the history up to commit `740d1e6d`.
 | [Permanent resources](core/permanent.md) and [containers](core/containers.md) | Declared resources and container replicas |
 | [Ephemeral queue and leases](core/ephemeral.md) | Requests, quotas and leases |
 | [Capabilities](core/capabilities.md), [capability contracts](core/capability-contracts.md), the [capability crate](../crates/canaveral-capability/README.md) and [MCP](core/mcp.md) | Reaching into a target, where each operation is defined, and the MCP server |
-| [Volumes](core/storage.md) and [local volumes](../crates/canaveral-storage/README.md) | Volume storage and the host engine that keeps each copy |
+| [Volumes](core/storage.md) and [local volumes](../crates/canaveral-volume/README.md) | Volume storage and the host engine that keeps each copy |
 | [Image cache](../crates/canaveral-image-cache/README.md) | Staging and verifying image revisions on a host |
 | [SDK](core/sdk.md) and the [Rust SDK](../sdk/rust/README.md) | The one client of the API: errors, retries, watches, streams and every operation |
 | [Core testing](core/testing.md), the [Linux lab](core/lab.md) and the [cluster rehearsal](../script/lab/cluster.md) | Checks, coverage and rehearsals |

@@ -1,12 +1,12 @@
 export const rustRuns = [{
   job: 'core/storage-local',
-  command: 'cargo test -p canaveral-storage --locked',
-  targets: ['canaveral_storage', 'local_volume_processes'],
+  command: 'cargo test -p canaveral-volume --locked',
+  targets: ['canaveral_volume', 'local_volume_processes'],
   platformJob: true,
 }];
 
 export function derive(add, rustMembers) {
-  const local = 'crates/canaveral-storage/src/local.rs';
+  const local = 'crates/canaveral-volume/src/local.rs';
   for (const [kind, type] of [
     ['volume-state', 'VolumeState'],
     ['volume-outcome', 'Outcome'],

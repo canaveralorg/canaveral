@@ -106,7 +106,7 @@ function metadata(cwd, names = roots, retiredDep = false) {
 test('Git planner reads both lock and member graphs and widens on graph errors', t => {
   const { cwd, commit } = repo(t);
   const entry = name => '[[package]]\nname = "' + name + '"\nversion = "1"\n';
-  const file = (extra = '') => '[workspace]\nmembers = ["crates/canaveral-storage"' + extra + ']\n';
+  const file = (extra = '') => '[workspace]\nmembers = ["crates/canaveral-volume"' + extra + ']\n';
   const start = commit({ 'Cargo.lock': entry('kept') + entry('retired-dependency'), 'Cargo.toml': file(', "crates/retired-member"') });
   const lock = commit({ 'Cargo.lock': entry('kept'), 'Cargo.toml': file(', "crates/retired-member"') }, start);
   const member = commit({ 'Cargo.lock': entry('kept') + entry('retired-dependency'), 'Cargo.toml': file() }, start);
@@ -989,14 +989,14 @@ test('queue rejects incomplete results and cannot use a PR stage or a stale plan
 // Three changes against the real tracked tree: what each runs on a pull
 // request, and what the area map selects for it in full validation.
 test('documents, one crate and shared inputs select their own checks', () => {
-  const cargo = new Map([['crates/canaveral-storage/', new Set(['storage'])]]);
+  const cargo = new Map([['crates/canaveral-volume/', new Set(['storage'])]]);
   const impact = paths => planJobs(classify(paths, cargo), workflows.validate, workflows.core);
   const stage = (paths, draft) => pullRequestPlan(impact(paths), '3'.repeat(40), draft);
   for (const draft of [true, false]) {
     const docs = stage(['docs/architecture.md', 'CONTRIBUTING.md'], draft);
     assert.deepEqual([selected(docs), docs.smoke], [['validate', 'workflow-lint'], []]);
     assert.deepEqual(selectedCore(docs.impact), []);
-    const crate = stage(['crates/canaveral-storage/src/lib.rs'], draft);
+    const crate = stage(['crates/canaveral-volume/src/lib.rs'], draft);
     assert.deepEqual([selected(crate), crate.smoke], [['validate', 'workflow-lint'], draft ? [] : ['rust']]);
     assert.deepEqual(selectedCore(crate.impact), ['storage-local']);
     for (const path of ['rust-toolchain.toml', '.github/workflows/core.yaml', 'script/core/ci-areas.json']) {

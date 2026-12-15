@@ -1,5 +1,6 @@
 use crate::{ErrorCode, NodeBudgets, NodeTenancy, PlacementHold, Timestamp, Version};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+pub use canaveral_domain_foundation::NodeActor;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -12,13 +13,6 @@ use x509_parser::parse_x509_certificate;
 pub const DEFAULT_JOIN_TTL_SECONDS: u32 = 900;
 pub const MIN_JOIN_TTL_SECONDS: u32 = 60;
 pub const MAX_JOIN_TTL_SECONDS: u32 = 86_400;
-
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NodeActor {
-    pub node_id: Uuid,
-    pub incarnation: u64,
-}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
