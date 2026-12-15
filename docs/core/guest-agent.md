@@ -133,7 +133,8 @@ to keep the privileges to switch users, to signal processes of the other user,
 and to create, read and replace files owned by it, while it now starts with
 none and refuses to run as anyone but the one configured user. The same agent
 also runs where a supervisor gives it a single user. Nobody has decided whether
-the gain is worth a privileged agent.
+the gain is worth a privileged agent; the question is listed under [open
+decisions](../architecture.md#open-decisions).
 
 ## Release 0.9 agent
 
@@ -164,3 +165,4 @@ table lists what they did that this agent did not, and what became of it.
 | Accessibility tree over AT-SPI on Linux | Not ported | No agent offers Accessibility yet. The reader needs a dynamically linked glibc build and a desktop session, which the static agent does not have. Start from `v0.9.0` when the capability is added |
 | Node worker, `seven-agent` service and its cloud-init provisioning | Dropped | One agent in Rust serves every platform |
 | Linux namespace supervision fixture | Dropped | It drove the removed supervisor. A guest boot replaces it as evidence |
+| Node X11 and AT-SPI desktop bridge (`VirtualMachines/GuestHelpers`) | Dropped | Read it at `v0.9.0` when Accessibility is added |

@@ -90,8 +90,8 @@ management, node records and placement previews.
 
 Each node holds at most 1,024 ordinary reservations: every reservation that
 is not a failover claim, preemptible or not. Failover claims do not count
-toward that number and are never refused for lack of a slot (owner decision,
-10 December 2026). The operator node resource advertises the number as
+toward that number and are never refused for lack of a slot (D75, owner
+decision, 10 December 2026). The operator node resource advertises the number as
 `cluster.reservationLimit`. Past it, placement and `Assign` return
 `reservation_limit_exceeded` for an ordinary reservation and leave the ledger
 unchanged.
@@ -209,8 +209,8 @@ and windows keep their foundation values.
 
 ### Failover reserve admission
 
-Decided by the owner on 10 December 2026: only preemptible environments may
-occupy the failover reserve. Non-preemptible ephemeral usage is capped at the
+Decided by the owner on 10 December 2026 (D76): only preemptible environments
+may occupy the failover reserve. Non-preemptible ephemeral usage is capped at the
 ephemeral budget minus the reserve; a request beyond that cap is refused at
 admission with the dimension's `insufficient_*` code, and the ephemeral
 queue, which is outside this package, keeps it waiting. Preemptible
@@ -236,9 +236,11 @@ the budgets or add usage, so they cannot break the cap.
 
 ### Open placement decisions
 
-Borrowed charges stay on the ledger until release. The architecture leaves
-open whether to transfer an existing charge back to permanent budget when
-space frees up. It also leaves open whether to spread replicas automatically.
+Borrowed charges stay on the ledger until release. Whether to transfer an
+existing charge back to permanent budget when space frees up is an [open
+decision](../architecture.md#open-decisions), and so is whether placement
+should spread replicas beyond what [replica
+placement](containers.md#replica-placement) does for one service.
 Placement keeps its deterministic order and explicit exclusion list.
 
 ## Certificate authority custody

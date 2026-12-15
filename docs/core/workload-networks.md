@@ -109,14 +109,14 @@ any such rule, so that change cannot land unnoticed.
 | To the node | Permit UDP and TCP DNS to the assigned project gateway port from its own bridge. Per-source meters drop UDP queries over 32 a second, new TCP connections over 4 a second (burst 8) and a third open TCP connection before the resolver sees them. Drop other local traffic, including control listeners. |
 | Between projects | Drop routed and bridged traffic across project boundaries. |
 | Over the mesh | Match the WireGuard interface and the project prefix in both directions. On receipt, the raw prerouting guard admits only sources in the project's own /20 outside the local slice, towards the local slice; host addresses and other projects' sources are dropped before routing. The local bridge still requires the live attachment address and MAC. |
-| External egress | Default to `Egress::None`. `Egress::Outbound` can use the configured uplink with NAT. It excludes private, loopback, link-local, carrier NAT, benchmark, multicast and configured node, mesh and control addresses. Return traffic must be tracked and use the same uplink. The product default belongs to the owner. |
+| External egress | Default to `Egress::None`. `Egress::Outbound` can use the configured uplink with NAT. It excludes private, loopback, link-local, carrier NAT, benchmark, multicast and configured node, mesh and control addresses. Return traffic must be tracked and use the same uplink. The product default belongs to the owner ([open decision](../architecture.md#open-decisions)). |
 | IPv6 and other Ethernet types | Drop at the bridge guard. This adapter assigns IPv4 addresses. Every project link (bridge, host port and workload side, in both modes) has kernel IPv6 address generation off before it comes up, so it holds no fe80:: address or route. In routed mode such a route through a port would be a path around the mesh gate, which the worker refuses. |
 
 Placement does not consider egress. The host executor attaches every
 workload with `Egress::None`, and the service specification has no egress
 requirement to place against. Adding one, with a host egress capability and
-a placement reason for hosts without it, is an owner decision and a format
-change.
+a placement reason for hosts without it, is an [open owner
+decision](../architecture.md#open-decisions) and a format change.
 
 Configure the denied list with all additional node, mesh and control-plane
 destinations reachable through the uplink. The threat model includes malformed

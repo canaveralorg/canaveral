@@ -4,17 +4,9 @@ Projects own VMs, services and routes. The API records desired state and
 host observations. A successful write commits intent. The local reconciliation interface can drive an injected engine. Media and
 secret resolution, actual engines and ingress are separate packages.
 
-## Owner decisions, 6 December 2026
-
-- **D36.** Asked what one replica means for a service with several
-  containers, the owner answered “The whole service”. One replica places
-  and reserves all its containers together on one node. Declare a separate
-  service to scale a container independently.
-- **D37.** Asked what to do when a health check keeps failing while the
-  container is running, the owner answered “Stop sending traffic only”.
-  A failed check marks the replica unready. The engine considers restarting
-  only after a container exits, following its `always`, `on_failure` or
-  `never` policy with bounded backoff.
+D36 (a replica is the whole service, so a container that scales on its own is
+a separate service) and D37 (a failing health check only stops traffic) are in
+the [decision log](../architecture.md#decision-log).
 
 ## Desired state and API
 

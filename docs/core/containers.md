@@ -354,7 +354,8 @@ three of these hold:
   garbage collection cannot remove it in between.
 
 Such a launch would cost roughly the registry round trips. The skip is not
-built; it waits for the owner's decision.
+built; it waits for the owner's decision, listed under [open
+decisions](../architecture.md#open-decisions).
 
 ## Replica placement
 
@@ -829,7 +830,8 @@ therefore returns only after one accepted running report and then
 `success_threshold` accepted passing probe reports. A replica without a
 health check returns with the running report. The option not taken would
 credit a fresh passing probe that arrives together with the first
-post-lapse running sample. The lead has put this question to the owner.
+post-lapse running sample. The lead has put this question to the owner; it
+is listed under [open decisions](../architecture.md#open-decisions).
 
 Lease heartbeats have a separate allowance of 36 requests per node in
 five seconds. A normal round against the single voter uses two requests,

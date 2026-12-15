@@ -17,11 +17,12 @@ repository. Four kinds of statement appear and are kept apart:
   [adopted defaults](#adopted-defaults) as A1 to A11 and cited where it is
   used. Work may build on a default; the owner can overturn one without
   reopening a decision.
-- **Open**: not decided. Listed under [open decisions](#open-decisions) with a
-  recommendation. Do not build on an open point as if it were settled.
+- **Open**: not decided. Listed under [open decisions](#open-decisions) with
+  the lead's recommendation, or "No recommendation yet" when there is none. Do
+  not build on an open point as if it were settled.
 
-Nothing in this document is implemented in the new form yet. The
-[existing code](#existing-code) section says what carries over.
+Each contract document in `docs/core` says what is implemented; the
+[existing code](#existing-code) section says what carried over from 0.9.
 
 ## What Canaveral is
 
@@ -243,11 +244,11 @@ Canaveral layers three mechanisms:
    it or run out of lease.
 3. **Self-stop.** A failover-protected workload runs under a small supervisor
    process, separate from the daemon, that stops the workload when the node's
-   lease runs out (D31). Release 0.9 supervises leased devices this way. The
-   stop is a forced power-off that completes within a fixed time, not a
-   graceful shutdown. Before a machine sleeps, its supervisors pause the
-   protected workloads, and after waking they resume them only once the lease
-   has been checked.
+   lease runs out (D31). Release 0.9 supervised leased devices this way, and
+   `crates/mobile-native` still does. The stop is a forced power-off that
+   completes within a fixed time, not a graceful shutdown. Before a machine
+   sleeps, its supervisors pause the protected workloads, and after waking
+   they resume them only once the lease has been checked.
 
 A replacement starts only after storage and network exclusion are confirmed.
 
@@ -684,8 +685,8 @@ memory.
   a stated part of a node's ephemeral budget, which is what preemptible
   environments make room for. Without a reserve, a failover needs free
   permanent budget on the target node. Only preemptible environments may
-  occupy the reserve, so a failover is never blocked until a non-preemptible
-  environment's deadline.
+  occupy the reserve (D76), so a failover is never blocked until a
+  non-preemptible environment's deadline.
 
 CPU architecture is a hard placement constraint: a workload runs only on a
 node whose architecture matches its image. GPU and unified memory are
@@ -961,8 +962,7 @@ and its libraries under `crates/` (D74).
   application that ships separately from the daemon (D50) and reaches the API
   through the SDK like every other client. The daemon embeds and serves no
   interface. There is no web client: the TypeScript dashboard and SDK were
-  removed on 15 December 2026, before the Console existed, so until its first
-  screens land the CLI and the MCP server are the clients. The daemon still
+  removed on 15 December 2026, before the Console existed. The daemon still
   requires its configured origin scheme to match the listener scheme and sets
   Secure on session cookies only when the listener uses TLS.
 - **Third-party engines** are separate processes that Canaveral downloads at
@@ -1018,11 +1018,11 @@ up to commit `740d1e6d`.
 | --- | --- | --- |
 | **Port** | Swift virtualisation package (`VirtualMachines/`) | Booted Linux guests on real hardware; becomes the Apple VM driver's helper |
 | **Port** | Apple ownership helper (`crates/apple-native`) | Used in the real-hardware Apple trials; becomes part of the Apple VM driver |
-| **Port** | Mobile lease supervisor (`crates/mobile-native`) and, from the reference copy, the Android and iOS logic in `coordination/src/providers/` | Leased real emulators and simulators; becomes the mobile drivers |
+| **Ported** | Mobile lease supervisor (`crates/mobile-native`) and the Android and iOS lease logic from `coordination/src/providers/`, now `crates/canaveral-mobile` | No real lease has run through it, the daemon does not call it yet, and the device capability operations are not ported (D70); see [mobile drivers](core/mobile-drivers.md) |
 | **Ported** | Rust guest agent and wire protocol (`crates/guest-agent`, `crates/guest-protocol`) | Ran in real Linux guests. Its vsock channel, Linux boot and workspace disk checks moved into `crates/canaveral-agent` and `crates/canaveral-agent-protocol`, which have not booted a guest yet. [What was ported and dropped](core/guest-agent.md#release-09-agent) |
 | **Port** | Image builders (`tools/`, `crates/boot-bundle`) and Canaveral OS (`tools/canaveral-os`) | Still needed; Canaveral OS becomes first-class |
-| **Port** | Capability contracts (`coordination/src/protocol/capabilities` in the reference copy) | The same idea, restated as part of the API |
-| **Deleted 2026-12-15** | Dashboard (`dashboard/`) and the TypeScript SDK (`sdk/typescript`) | First kept as the TypeScript client on the new API, then removed by D73. The Console in `apps/console` replaces the dashboard and the Rust SDK in `sdk/rust` replaces the SDK. Its Node gateway (`coordination/src/dashboard.ts`) was deleted on 2026-12-14. The last commit with both is `703904fc`. |
+| **Ported** | Capability contracts (`coordination/src/protocol/capabilities` in the reference copy) | The same idea, restated as part of the API: the contract is now in `api/openapi.yaml` (`96d0422a`, #271). See [capability contracts](core/capability-contracts.md) |
+| **Deleted 2026-12-15** | Dashboard (`dashboard/`) and the TypeScript SDK (`sdk/typescript`) | First kept as the TypeScript client on the new API, then removed by D73. The Console in `apps/console` replaces the dashboard and the Rust SDK in `sdk/rust` replaces the SDK. Its Node gateway (`coordination/src/dashboard.ts`) was deleted on 2026-12-14. The last commit with both is `16062282`. |
 | **Deleted 2026-12-14** | TypeScript controller, host, CLI and tests (`coordination/`), with its `Dockerfile`, `compose.yaml` and scripts | Replaced by the Rust core; read for behaviour and edge cases |
 | **Deleted 2026-12-14** | Rust runner path (`crates/apple-satellite`, `runner-client`, `execution-core`) | Its job merges into the host role |
 | **Deleted 2026-12-14** | Model executor (`crates/model-execution`; its `socket_owner` sources moved to `crates/mobile-native`), libvirt guardian (`crates/libvirt-native`) | Useful logic for engine supervision and the KVM driver |
@@ -1043,8 +1043,9 @@ alerts return is asked again once every workload kind runs on real hardware.
 
 The 0.9 contract documents directly under `docs/` were deleted on 2026-12-14
 and are in the reference copy. What they said about the kept macOS guest helpers
-moved to `VirtualMachines/Documentation/`. The documents for the kept boot bundle and
-Canaveral OS stay. None of them constrains the new design.
+moved to `VirtualMachines/Documentation/`. The documents for the kept boot
+bundle and Canaveral OS were rewritten for the new core and are contracts of
+it, like those in `docs/core`.
 
 ## Build order
 
@@ -1105,8 +1106,9 @@ so each stays a first candidate until its phase's trial passes.
 
 ## Open decisions
 
-New questions are added here with a recommendation. Work does not build on
-an open question until it is settled.
+New questions are added here with the lead's recommendation, or "No
+recommendation yet" when there is none. Work does not build on an open
+question until it is settled.
 
 **Dashboard deployment (D50).** Closed by D73: the Console is a native
 application, so no gateway serves dashboard files and no browser-origin policy
@@ -1134,6 +1136,46 @@ project administrators that is audited, with control left to the submitter.
 No live screen, terminal or log view is built in the Console before this is
 settled.
 
+**Full image pull on every launch.** A container launch pulls, scans and
+imports its images in full even when containerd already holds them, which
+cost about 10 s for `nginx` in lab runs. A launch could skip the transfer
+only under the three conditions listed in
+[containers](core/containers.md#registry-resolution-and-pull): the manifest and
+config fetched again by digest, a durable local acceptance record and a
+containerd lease held until create. No recommendation yet. The skip is not
+built.
+
+**Probe count after a control cut.** After a control cut longer than the
+observation deadline, control resets a health-checked replica's probe count,
+so its name returns only after a running report and `success_threshold`
+passing probe reports. The option not taken credits a fresh passing probe that
+arrives with the first running sample after the cut. No recommendation yet.
+See [containers](core/containers.md#service-readiness-timing).
+
+**Egress default and placement on egress.** The network adapter defaults to
+no external egress and can offer `Egress::Outbound` through the uplink, but
+the host executor attaches every workload with no egress. The owner sets the
+product default. Placement does not consider egress: adding an egress
+requirement to the service specification, with a host egress capability and a
+placement reason for hosts without it, is a format change. No recommendation
+yet. See [workload networks](core/workload-networks.md#linux-data-path).
+
+**A separate user for agent commands.** Commands in a guest run as the agent's
+own user, so they can signal it and lower its resource limits. A separate user
+would stop that, but the agent would need privileges to switch users and to
+manage that user's processes and files, while it now starts with none. No
+recommendation yet. See [guest
+agent](core/guest-agent.md#what-a-command-can-do-to-the-agent).
+
+**Borrowed charges and replica spreading.** A permanent failover that borrows
+from the failover reserve keeps that charge until release. Whether to move it
+back to the permanent budget when space frees up is not decided. Service
+replica placement already prefers the host with the fewest replicas of the
+same service, which only orders the candidates; whether placement should
+spread further, across services or by moving running replicas, is not
+decided. No recommendation yet for either. See
+[cluster](core/cluster.md#open-placement-decisions).
+
 The earlier numbers are retired and not reused: O1 became D33, O4, O5, O7 and
 O15 became D24 to D32, and the rest became A1 to A11 as listed above.
 
@@ -1142,9 +1184,11 @@ O15 became D24 to D32, and the rest became A1 to A11 as listed above.
 Decisions from the owner interviews of 5 December 2026. D1 to D23 come from
 the first interview, D24 to D32 from the second, which settled the four
 decisions that blocked the cluster phase, and D33 from the third. The owner
-settled D34, D35, D36 and D37 on 6 December 2026 and D38 to D42 and D44 on
-9 December 2026. Quoted text is the owner's own wording where
-it differed from the offered options.
+settled D34, D35, D36 and D37 on 6 December 2026, D38 to D60 on 9 December
+2026, D75 and D76 on 10 December, D67 to D71 on 14 December and D72 to D74 on
+15 December. D61 to D66 were taken by the lead as recommended and await owner
+confirmation. Quoted text is the owner's own wording where it differed from
+the offered options.
 
 | # | Topic | Decision |
 | --- | --- | --- |
@@ -1197,6 +1241,7 @@ it differed from the offered options.
 | D47 | Ingress backend access (9 December 2026) | Control reserves an attachment on a committed routed project slice for the ingress node. It counts against the node's eight-project limit. Expiring authority allows access to the published service's exact replica permits and named backend port. |
 | D48 | Ingress balancing and withdrawal (9 December 2026) | Rotate new connections over ready, reachable replicas and close each withdrawn replica's existing connections. Stop at the ingress node's lease deadline independently of daemon progress and apply missed revocations before resuming. Release claims after exact acknowledgement bound to node incarnation and claim generation once the listener and connections are closed, or after confirmed fencing and the listener deadline. API deletion or expiry alone releases no claim. |
 | D49 | Ingress budgets (9 December 2026) | By default allow 16 published routes and 1,024 concurrent connections per project, 64 listeners and 8,192 concurrent connections per ingress node, and bound projection refreshes. The operator can adjust these limits. Refusals name the exhausted limit. The lead interprets the project cap as installation-wide. Commit equal shares across each project’s ingress nodes, and give the lowest node ID the remainder. During changes, retained nodes continue at the smaller of the old and new shares. New nodes wait for incompatible grants to expire. A reduced project cap takes effect after outstanding grants fit the new split. |
+| D50 | Client deployment boundary (9 December 2026) | "Things like the CLI, MCP or a dashboard app all use the same API, and there is a strict boundary where no CLI, MCP or dashboard code is attached to the Canaveral you deploy." See [clients and the API](#clients-and-the-api). The dashboard deployment question was closed by D73 (see [open decisions](#open-decisions)). |
 | D51 | Ingress formats (9 December 2026) | On integration use SQLite schema and state 49, Raft format 46, snapshot magic `CNVSNP41`, frame magic `CNVU` and TLS ALPN `canaveral-store/29`. Refuse incompatible formats in both directions. Version and authenticate the ingress projection separately. Advance the network checkpoint only if its persisted intents change. |
 | D52 | TCP ingress lifetimes (9 December 2026) | Admit new connections for up to three seconds after a fresh projection. Existing connections can continue to the earlier of the node lease or grant deadline less the 11-second margin. Withdrawn backends stop immediately. Require at least four refreshes per node per five seconds. The operator sets a connection idle timeout of 1 through 86,400 seconds, with a default of 60 seconds. Per-route idle timeout control remains an open owner decision. |
 | D53 | Hostname proof (9 December 2026) | A project proves control of an exact hostname with a DNS TXT value at `_canaveral.<hostname>` bound to the installation, project, name and claim generation. Pending claims use project capacity. The first accepted proof makes the name exclusive. Recheck DNS before every new certificate order, including renewal. Transfer requires confirmed withdrawal and proof observed after that withdrawal. |
@@ -1219,8 +1264,9 @@ it differed from the offered options.
 | D70 | Mobile capability operations (14 December 2026) | The operations release 0.9 offered on leased emulators and simulators and D15's contract lacks (app uninstall, open-url, permission, logs and inspect-install; rotate and location; the raw view hierarchy) return as contract operations when the mobile drivers are bound to the core. See [capability contracts](core/capability-contracts.md#decided-for-later-changes). |
 | D71 | Accessibility contract version 2 (14 December 2026) | Accessibility nodes gain bounds, states and actions, and an action is checked against the snapshot it was read from, in a version 2 of the contract that lands before the first accessibility adapter. |
 | D72 | One SDK for every client (15 December 2026) | "I want a single SDK to be what all the apps (dashboard, CLI, MCP, Terraform, etc.) go through." "Most SDKs should use Rust." There is one SDK, written in Rust at `sdk/rust`, and no first-party client builds its own requests. The first wording named Rust and TypeScript; the same day the owner removed the TypeScript SDK ("perhaps we can leave the TypeScript SDK for now, remove it"). An SDK for another language is a binding over the Rust SDK, not a second implementation. The Terraform provider is written in Rust on the SDK and speaks Terraform's plugin protocol directly, which replaces the Go provider of the first design; no Go remains in the project. See [clients and the API](#clients-and-the-api). |
-| D73 | The Console replaces the web dashboard (15 December 2026) | "Dashboard should become full Rust + GPUI", "using that same Rust SDK". The dashboard is a native application written in Rust with GPUI, named Canaveral Console. The TypeScript web dashboard and the TypeScript SDK are deleted now, before the Console exists ("delete both now"), as release 0.9 was in D67; the last commit with both is `703904fc`. This supersedes the TypeScript part of D14 and closes the open dashboard deployment question of D50. Browser access to the dashboard ends with this change; whether the Console can run in a browser is an [open decision](#open-decisions). |
+| D73 | The Console replaces the web dashboard (15 December 2026) | "Dashboard should become full Rust + GPUI", "using that same Rust SDK". The dashboard is a native application written in Rust with GPUI, named Canaveral Console. The TypeScript web dashboard and the TypeScript SDK are deleted now, before the Console exists ("delete both now"), as release 0.9 was in D67; the last commit with both is `16062282`. This supersedes the TypeScript part of D14 and closes the open dashboard deployment question of D50. Browser access to the dashboard ends with this change; whether the Console can run in a browser is an [open decision](#open-decisions). |
 | D74 | Repository layout (15 December 2026) | "Create proper folders in the repo, so `apps/cli`, `apps/dash`." Programs a person or agent runs live under `apps/`: the CLI at `apps/cli` and the Console at `apps/console` (the owner chose the name Console). The SDK lives under `sdk/`. The daemon and its libraries stay under `crates/`. Package and binary names do not change with the move. |
+| D75 | Reservations per node (10 December 2026) | Each node holds at most 1,024 ordinary reservations: every reservation that is not a failover claim, preemptible or not. Failover claims do not count toward that number and are never refused for lack of a slot. See the [capacity ledger](core/cluster.md#capacity-ledger). |
+| D76 | Failover reserve occupancy (10 December 2026) | Only preemptible environments may occupy the failover reserve. Non-preemptible ephemeral usage is capped at the ephemeral budget minus the reserve, because such an environment keeps its allocation until its deadline and would otherwise block a failover until then. See [failover reserve admission](core/cluster.md#failover-reserve-admission). |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
-| D50 | Client deployment boundary (9 December 2026) | "Things like the CLI, MCP or a dashboard app all use the same API, and there is a strict boundary where no CLI, MCP or dashboard code is attached to the Canaveral you deploy." See the [HTTPS dashboard deployment consequence](#implementation) and [open deployment choice](#open-decisions). |
