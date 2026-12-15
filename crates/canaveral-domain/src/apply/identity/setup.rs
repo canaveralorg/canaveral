@@ -14,13 +14,13 @@ pub(in crate::apply) fn prepare(
     match &command.mutation {
         Mutation::RefreshOperatorSetup { setup } => {
             if !matches!(
-                reader.get(&RecordKey::BootstrapSetup)?,
-                Some(Record::PendingSetup(_))
+                records::get(reader, BootstrapSetupKey)?,
+                Some(BootstrapRow::Pending(_))
             ) {
                 return Err(ErrorCode::Forbidden.into());
             }
             expiry(at, setup.expires_at, MAX_SETUP_LIFETIME)?;
-            if reader.get(&RecordKey::Setup(setup.verifier))?.is_some() {
+            if records::contains(reader, SetupKey::new(setup.verifier))? {
                 return Err(ErrorCode::AlreadyExists.into());
             }
             let mut plan = Plan::new(Applied::Empty);
@@ -139,8 +139,8 @@ pub(super) fn add_setup(
         .ok_or(StoreError::Corrupt)?;
     let audit = obj(Collection::SetupCredentials { organisation_id }, setup.id);
     free(reader, audit)?;
-    let key = RecordKey::Setup(setup.verifier);
-    if reader.get(&key)?.is_some() {
+    let key = SetupKey::new(setup.verifier);
+    if records::contains(reader, key)? {
         return Err(ErrorCode::AlreadyExists.into());
     }
     plan.upsert(
@@ -158,35 +158,35 @@ pub(super) fn add_setup(
             version: 1,
         }),
     );
-    plan.put(
+    records::stage(
+        plan,
         key,
-        Record::Setup(SetupRecord {
+        SetupRecord {
             expires_at: setup.expires_at,
             member: Some(member),
             audit: Some(audit),
             redeemed: false,
-        }),
+        },
     );
-    plan.put(
-        RecordKey::PendingSetup(member),
-        Record::PendingSetup(setup.verifier),
-    );
+    records::stage(plan, PendingSetupKey::new(member), setup.verifier);
     Ok(())
 }
 
 pub(in crate::apply) fn put_bootstrap_setup(plan: &mut Plan, setup: &SetupGrant) {
-    plan.put(
-        RecordKey::Setup(setup.verifier),
-        Record::Setup(SetupRecord {
+    records::stage(
+        plan,
+        SetupKey::new(setup.verifier),
+        SetupRecord {
             expires_at: setup.expires_at,
             member: None,
             audit: None,
             redeemed: false,
-        }),
+        },
     );
-    plan.put(
-        RecordKey::BootstrapSetup,
-        Record::PendingSetup(setup.verifier),
+    records::stage(
+        plan,
+        BootstrapSetupKey,
+        BootstrapRow::Pending(setup.verifier),
     );
 }
 
@@ -198,8 +198,8 @@ fn redeem(
     new_account: Option<(&str, &PasswordHash)>,
 ) -> Decision<Plan> {
     let subject = Subject::Account(id);
-    let key = RecordKey::Setup(verifier);
-    let Some(Record::Setup(mut setup)) = reader.get(&key)? else {
+    let key = SetupKey::new(verifier);
+    let Some(mut setup) = records::get(reader, key)? else {
         return Err(StoreError::Corrupt.into());
     };
     setup.redeemed = true;
@@ -219,7 +219,7 @@ fn redeem(
                 version: 1,
             }),
         );
-        plan.put(RecordKey::Password(id), Record::Password(password.clone()));
+        records::stage(&mut plan, PasswordKey::new(id), password.clone());
         plan
     } else {
         let Some(account @ Resource::Account(_)) = resource(reader, subject)? else {
@@ -244,7 +244,7 @@ fn redeem(
                 .push((subject, Change::OwnerSetupCompleted { organisation: org }));
         }
         link_membership(reader, &mut plan, member, &mut membership, id)?;
-        plan.put(RecordKey::PendingSetup(member), Record::Pruned);
+        records::stage_prune(&mut plan, PendingSetupKey::new(member));
         plan.upsert(
             Subject::Object(member),
             bumped(Resource::OrganisationMember(membership))?,
@@ -256,9 +256,9 @@ fn redeem(
         entry.redeemed_at = Some(at);
         plan.upsert(Subject::Object(audit), bumped(Resource::SetupAudit(entry))?);
     } else {
-        plan.put(RecordKey::BootstrapSetup, Record::Tombstone);
+        records::stage(&mut plan, BootstrapSetupKey, BootstrapRow::Redeemed);
     }
-    plan.put(key, Record::Setup(setup));
+    records::stage(&mut plan, key, setup);
     Ok(plan)
 }
 
@@ -269,18 +269,15 @@ pub(super) fn link_membership(
     member: &mut OrganisationMember,
     account: Uuid,
 ) -> Decision<()> {
-    let key = RecordKey::OrganisationGrant(member.organisation_id, account);
-    if grant(reader, key.clone())?.is_some() {
+    let key = OrganisationGrantKey::new(member.organisation_id, account);
+    if grant(reader, key)?.is_some() {
         return Err(ErrorCode::AlreadyExists.into());
     }
     let mut memberships = membership_objects(reader, account)?;
     memberships.push(object);
     memberships.sort_unstable();
     member.account_id = Some(account);
-    plan.put(key, Record::Grant(object));
-    plan.put(
-        RecordKey::AccountMemberships(account),
-        Record::Memberships(memberships),
-    );
+    records::stage(plan, key, GrantRow::Grant(object));
+    records::stage(plan, MembershipsKey::new(account), memberships);
     Ok(())
 }

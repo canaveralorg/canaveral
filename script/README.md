@@ -83,6 +83,27 @@ From now on, a change that adds, removes or renames a mapped module edits its
 own `modules` line in the same pull request, and a change that moves a module behind
 its peers' roots marks it `converted`.
 
+## Record families
+
+`recordFamilies` maps a `RecordKey` variant to the module that owns it; today
+it lists Identity's fifteen families, owned by
+`canaveral-domain::apply::identity`. Outside its tests, a non-test file in
+`crates/canaveral-domain/src` names a family only when the module map gives
+the file's module to the family's owner: Identity's families appear only in
+`src/identity*` and `src/apply/identity*`. A `RecordKey::Session` path, a
+`use` group such as `RecordKey::{Session, Setup}` and a `use RecordKey as K;`
+alias all count. `persistence.rs`, the file that defines `enum RecordKey`,
+`tests.rs`, `*_tests.rs` and `tests/` are exempt, and `canaveral-store` is
+the persistence component, out of scope. Peers use Identity's `Grant`,
+`authorize`, `project_membership` and queries instead.
+
+`recordFamilyExceptions` lists, one line per file and family
+(`"<path> <Family>": "<issue>"`), the files that still name a family, each
+with the issue that removes it. Today only `apply/scope.rs`, which classifies
+every key for the ownership ratchet, does. Like `persistenceAccessExceptions`,
+the list only shrinks: an exception whose file no longer names its family
+fails the check. A later owner adds its own families to `recordFamilies`.
+
 The file is sorted with one entry per line, and a test holds it to that form.
 A change adds or removes only the lines for the components, exceptions or
 modules it creates, removes or fixes, and edits no other line.

@@ -125,5 +125,39 @@
   "persistenceAccessExceptions": {
     "crates/canaverald/src/control_membership.rs": "CVRL-92 S5-S8",
     "crates/canaverald/src/control_renewal.rs": "CVRL-95"
+  },
+  "recordFamilies": {
+    "AccountMemberships": "canaveral-domain::apply::identity",
+    "BootstrapSetup": "canaveral-domain::apply::identity",
+    "LeaseCredential": "canaveral-domain::apply::identity",
+    "MembershipRevision": "canaveral-domain::apply::identity",
+    "OrganisationGrant": "canaveral-domain::apply::identity",
+    "OrganisationRevision": "canaveral-domain::apply::identity",
+    "OrganisationWatchRevision": "canaveral-domain::apply::identity",
+    "Password": "canaveral-domain::apply::identity",
+    "PendingSetup": "canaveral-domain::apply::identity",
+    "ProjectGrant": "canaveral-domain::apply::identity",
+    "ProjectKey": "canaveral-domain::apply::identity",
+    "ProjectWatchRevision": "canaveral-domain::apply::identity",
+    "Session": "canaveral-domain::apply::identity",
+    "SessionId": "canaveral-domain::apply::identity",
+    "Setup": "canaveral-domain::apply::identity"
+  },
+  "recordFamilyExceptions": {
+    "crates/canaveral-domain/src/apply/scope.rs AccountMemberships": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs BootstrapSetup": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs LeaseCredential": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs MembershipRevision": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs OrganisationGrant": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs OrganisationRevision": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs OrganisationWatchRevision": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs Password": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs PendingSetup": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs ProjectGrant": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs ProjectKey": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs ProjectWatchRevision": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs Session": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs SessionId": "CVRL-92",
+    "crates/canaveral-domain/src/apply/scope.rs Setup": "CVRL-92"
   }
 }

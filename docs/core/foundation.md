@@ -227,6 +227,15 @@ credentials through `PUT /organisations/{organisationId}/setup-credentials/{setu
 The API isolates organisations from each other and from the operator role.
 Someone with root on the node can access its state and bypass that isolation.
 
+Identity owns the records behind these decisions: grants, passwords,
+memberships and their revisions, sessions, setup credentials, project-key
+bindings and lease credentials (the `recordFamilies` of
+`script/boundaries.json`). It reads and stages them only through its owner
+view. Other owners never name them: they ask Identity for a `Grant` through
+`authorize`, for the caller's `project_membership`, or use Identity's other
+queries, and the boundary check fails a file that names one of these record
+families outside Identity.
+
 ## Credentials
 
 | Credential | Format and storage |

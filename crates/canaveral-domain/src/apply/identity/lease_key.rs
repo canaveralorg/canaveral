@@ -1,3 +1,4 @@
+use super::records::{self, LeaseCredentialKey};
 use crate::apply::*;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -72,11 +73,7 @@ fn object(scope: LeaseScope) -> Object {
 }
 
 fn credential(reader: &impl Reader, object: Object) -> Decision<LeaseCredential> {
-    match reader.get(&RecordKey::LeaseCredential(object))? {
-        Some(Record::LeaseCredential(value)) => Ok(value),
-        None | Some(Record::Pruned) => Err(ErrorCode::NotFound.into()),
-        _ => Err(StoreError::Corrupt.into()),
-    }
+    records::get(reader, LeaseCredentialKey::new(object))?.ok_or_else(|| ErrorCode::NotFound.into())
 }
 
 pub(in crate::apply) fn register(
@@ -86,19 +83,20 @@ pub(in crate::apply) fn register(
     generation: u64,
 ) {
     if let Some(owner) = Owner::of(identity) {
-        plan.put(
-            RecordKey::LeaseCredential(object),
-            Record::LeaseCredential(LeaseCredential {
+        records::stage(
+            plan,
+            LeaseCredentialKey::new(object),
+            LeaseCredential {
                 owner,
                 generation,
                 issued: None,
-            }),
+            },
         );
     }
 }
 
 pub(in crate::apply) fn remove(plan: &mut Plan, object: Object) {
-    plan.put(RecordKey::LeaseCredential(object), Record::Pruned);
+    records::stage_prune(plan, LeaseCredentialKey::new(object));
 }
 
 pub(in crate::apply) fn previous(
@@ -160,9 +158,10 @@ pub(in crate::apply) fn issue(
         verifier,
     });
     let mut plan = Plan::new(Applied::Empty);
-    plan.put(
-        RecordKey::LeaseCredential(object(scope)),
-        Record::LeaseCredential(credential),
+    records::stage(
+        &mut plan,
+        LeaseCredentialKey::new(object(scope)),
+        credential,
     );
     Ok(plan)
 }

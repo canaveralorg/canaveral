@@ -160,7 +160,6 @@ use Reason::{Composed, Legacy};
 /// handler, key owner and variant. Shrink it; never grow it without a reason.
 #[rustfmt::skip]
 pub(crate) const LEGACY_FOREIGN_WRITES: &[ForeignWrite] = &[
-    row(C, I, "lease_credential", Legacy("CVRL-95")),
     row(C, E, "ephemeral_assignment", Legacy("CVRL-95")),
     row(C, E, "ephemeral_hold", Legacy("CVRL-95")),
     row(C, E, "ephemeral_usage", Legacy("CVRL-95")),
@@ -180,7 +179,6 @@ pub(crate) const LEGACY_FOREIGN_WRITES: &[ForeignWrite] = &[
     row(C, N, "project_network_slots", Legacy("CVRL-95")),
     row(C, N, "subject", Legacy("CVRL-95")),
     row(C, X, "subject", Legacy("CVRL-95")),
-    row(E, I, "lease_credential", Legacy("CVRL-101")),
     row(E, C, "assignment_node", Legacy("CVRL-101")),
     row(E, C, "assignment_revision", Legacy("CVRL-101")),
     row(E, C, "capacity_ledger", Legacy("CVRL-101")),
@@ -217,15 +215,6 @@ pub(crate) const LEGACY_FOREIGN_WRITES: &[ForeignWrite] = &[
     row(N, Ct, "remote_progress", Legacy("CVRL-99")),
     row(N, Ct, "service_health", Legacy("CVRL-99")),
     row(Co, F, "maintenance", Composed),
-    row(Co, I, "account_memberships", Composed),
-    row(Co, I, "bootstrap_setup", Composed),
-    row(Co, I, "membership_revision", Composed),
-    row(Co, I, "organisation_grant", Composed),
-    row(Co, I, "organisation_watch_revision", Composed),
-    row(Co, I, "pending_setup", Composed),
-    row(Co, I, "project_grant", Composed),
-    row(Co, I, "project_watch_revision", Composed),
-    row(Co, I, "setup", Composed),
     row(Co, I, "subject", Composed),
     row(Co, C, "subject", Composed),
     row(Co, E, "ephemeral_history", Composed),

@@ -10,6 +10,9 @@ pub(super) use cluster::{
     newly_fences, node_defaults, node_ledger, remove_node, reserve, set_placement_hold, unassign,
     write_ledger, PlacementHolds,
 };
+// Cluster's reservation port for Environment, with `current_node`,
+// `assignment_reserved` and `compose::cluster`'s assignment handoff.
+pub(super) use cluster::{could_ever_place, expect_ledger_revision, placement_nodes};
 // Only `compose::cluster` calls Cluster's own command handler.
 pub(super) use cluster::prepare as cluster_commands;
 // Cluster's handlers still find objects through Identity's tenant lookup.
@@ -22,10 +25,25 @@ pub(super) struct Access {
     pub path: String,
 }
 
+/// A lease generation Environment publishes in a plan. Environment alone
+/// advances a request's generation; composition hands each event to
+/// Identity, which stages the request's `LeaseCredential` from it, so neither
+/// owner imports the other.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::apply) enum LeaseGeneration {
+    /// A waiting request was submitted at `generation`.
+    Started { object: Object, generation: u64 },
+    /// The request left the waiting and running states.
+    Ended { object: Object },
+}
+
 pub(super) struct Plan {
     pub outcome: Applied,
     pub writes: Vec<(RecordKey, Record)>,
     pub events: Vec<(Subject, Change)>,
+    /// Lease generations Environment published, in emission order.
+    /// Composition applies them after the writes.
+    pub lease_generations: Vec<LeaseGeneration>,
     /// Keys staged through an owner's typed port. The ownership check in
     /// test builds accepts them without an inventory row.
     #[cfg(any(test, feature = "testing"))]
@@ -38,9 +56,16 @@ impl Plan {
             outcome,
             writes: Vec::new(),
             events: Vec::new(),
+            lease_generations: Vec::new(),
             #[cfg(any(test, feature = "testing"))]
             ported: Vec::new(),
         }
+    }
+
+    /// Publishes a lease generation event for composition to hand to
+    /// Identity.
+    pub(super) fn lease_generation(&mut self, event: LeaseGeneration) {
+        self.lease_generations.push(event);
     }
 
     pub(super) fn get(

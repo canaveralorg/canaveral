@@ -98,7 +98,9 @@ pub(in crate::apply) fn read_policy(
         EphemeralScope::Organisation { .. } => GET_ORG_EPHEMERAL_POLICY,
         EphemeralScope::Project { .. } => GET_PROJECT_EPHEMERAL_POLICY,
     };
-    check(reader, identity, route.action(), target(scope))?;
+    // The grant is bound to `reader`, the snapshot the reads below use.
+    let _grant: identity::Grant<'_> =
+        identity::authorize(reader, identity, route.action(), target(scope))?;
     existing_scope(reader, scope)?;
     Ok(View::EphemeralPolicy(policy(reader, scope)?))
 }

@@ -1197,4 +1197,120 @@ mod tests {
         assert_ne!(allocations[0].2, allocations[1].2);
         assert_ne!(allocations[0].3, allocations[1].3);
     }
+
+    /// `check_publish` composes Identity's policy check, the caller's
+    /// project membership and the D46 rule. The same composition over a
+    /// scripted Identity gives the same codes in the same order, so Network
+    /// depends on Identity's decisions only, never on its records.
+    #[test]
+    fn publication_decides_on_a_scripted_identity() {
+        use crate::apply::identity::grant::GrantActor;
+        use crate::apply::identity::testing::FakeGrants;
+        let project = ProjectScope {
+            organisation_id: Uuid::from_u128(1),
+            project_id: Uuid::from_u128(2),
+        };
+        let member = |id: u128, role| ProjectMember {
+            id: Uuid::from_u128(id),
+            project,
+            organisation_member_id: Uuid::from_u128(id + 100),
+            display_name: None,
+            role,
+            created_at: 1,
+            version: 1,
+        };
+        let person = |id: u128| Identity::Person {
+            account: Uuid::from_u128(id),
+            operator: false,
+        };
+        let fake = FakeGrants::new(Box::new(|actor, action, _| match (actor, action) {
+            (GrantActor::Account { id, .. }, Action::PublishIngress)
+                if id != Uuid::from_u128(13) =>
+            {
+                Ok(())
+            }
+            (GrantActor::Internal, Action::PublishIngress) => Ok(()),
+            _ => Err(ErrorCode::NotFound),
+        }))
+        .with_member(Uuid::from_u128(11), member(21, ProjectRole::Owner))
+        .with_member(Uuid::from_u128(12), member(22, ProjectRole::Member));
+        let decide = |identity: Identity, permitted: bool, withdrawing: bool| {
+            let grant =
+                fake.authorize(identity, Action::PublishIngress, Target::Project(project))?;
+            assert_eq!(grant.action(), Action::PublishIngress);
+            let (object, value) = fake.project_membership(identity, project)?;
+            ports::may_publish(
+                &ports::Publisher {
+                    project,
+                    member: object,
+                    role: value.role,
+                },
+                permitted,
+                withdrawing,
+            )
+        };
+        let code = |decision: Decision<()>| match decision {
+            Ok(()) => None,
+            Err(Failure::Rejected(code)) => Some(code),
+            Err(Failure::Store(error)) => panic!("store error {error:?}"),
+        };
+        let cases = [
+            (
+                "owner withdraws without permission",
+                person(11),
+                false,
+                true,
+                None,
+            ),
+            (
+                "owner publishes without permission",
+                person(11),
+                false,
+                false,
+                Some(ErrorCode::Forbidden),
+            ),
+            (
+                "member publishes with permission",
+                person(12),
+                true,
+                false,
+                None,
+            ),
+            (
+                "member withdraws without permission",
+                person(12),
+                false,
+                true,
+                Some(ErrorCode::Forbidden),
+            ),
+            (
+                "the policy refuses before membership",
+                person(13),
+                true,
+                false,
+                Some(ErrorCode::NotFound),
+            ),
+            (
+                "a person without a membership",
+                person(14),
+                true,
+                false,
+                Some(ErrorCode::NotFound),
+            ),
+            (
+                "a caller that is not a person",
+                Identity::Internal,
+                true,
+                false,
+                Some(ErrorCode::Forbidden),
+            ),
+        ];
+        for (name, identity, permitted, withdrawing, expected) in cases {
+            assert_eq!(
+                code(decide(identity, permitted, withdrawing)),
+                expected,
+                "{name}"
+            );
+        }
+    }
 }

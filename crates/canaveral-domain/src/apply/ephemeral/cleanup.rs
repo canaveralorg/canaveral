@@ -84,7 +84,23 @@ pub(in crate::apply) fn record_terminal(
     tx.put(terminal_key(position), Record::EphemeralObject(object))
 }
 
-pub(in crate::apply) fn maintain(tx: &mut impl Transaction, at: Timestamp) -> StorageResult<()> {
+/// Runs the maintenance sweep and returns the lease generations it ended,
+/// in emission order, for composition to hand to Identity in the same
+/// transaction.
+pub(in crate::apply) fn maintain(
+    tx: &mut impl Transaction,
+    at: Timestamp,
+) -> StorageResult<Vec<LeaseGeneration>> {
+    let mut ended = Vec::new();
+    sweep(tx, at, &mut ended)?;
+    Ok(ended)
+}
+
+fn sweep(
+    tx: &mut impl Transaction,
+    at: Timestamp,
+    ended: &mut Vec<LeaseGeneration>,
+) -> StorageResult<()> {
     for (entry, row) in tx.objects(Collection::EphemeralHoldDeadline, None, SWEEP_BATCH)? {
         if at < (entry.id.as_u128() >> 64) as u64 {
             break;
@@ -100,7 +116,7 @@ pub(in crate::apply) fn maintain(tx: &mut impl Transaction, at: Timestamp) -> St
         };
         let mut plan = Plan::new(Applied::Empty);
         withdraw_hold(&mut plan, tx, reference.node, hold).map_err(projection_failure)?;
-        commit_maintenance(tx, plan, at)?;
+        commit_maintenance(tx, plan, at, ended)?;
     }
     for (entry, row) in tx.objects(Collection::EphemeralTerminal, None, SWEEP_BATCH)? {
         let position = entry.id;
@@ -192,7 +208,7 @@ pub(in crate::apply) fn maintain(tx: &mut impl Transaction, at: Timestamp) -> St
             value.state = new_state;
             value.refusal = refusal;
             put_request(&mut plan, *value).map_err(projection_failure)?;
-            commit_maintenance(tx, plan, at)?;
+            commit_maintenance(tx, plan, at, ended)?;
         } else {
             // Backfill waiting rows from before the fit index existed, using
             // the same bounded sweep and primary FIFO order as expiry.
@@ -209,7 +225,7 @@ pub(in crate::apply) fn maintain(tx: &mut impl Transaction, at: Timestamp) -> St
             if !indexed {
                 let mut plan = Plan::new(Applied::Empty);
                 index_shape(&mut plan, tx, &value, true).map_err(projection_failure)?;
-                commit_maintenance(tx, plan, at)?;
+                commit_maintenance(tx, plan, at, ended)?;
             }
         }
     }
@@ -218,7 +234,13 @@ pub(in crate::apply) fn maintain(tx: &mut impl Transaction, at: Timestamp) -> St
     tx.put(RecordKey::EphemeralQueue, Record::EphemeralQueue(state))
 }
 
-fn commit_maintenance(tx: &mut impl Transaction, plan: Plan, at: Timestamp) -> StorageResult<()> {
+fn commit_maintenance(
+    tx: &mut impl Transaction,
+    plan: Plan,
+    at: Timestamp,
+    ended: &mut Vec<LeaseGeneration>,
+) -> StorageResult<()> {
+    ended.extend(plan.lease_generations);
     for (key, value) in plan.writes {
         tx.put(key, value)?;
     }

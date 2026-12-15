@@ -47,7 +47,7 @@ pub(super) fn put_request(plan: &mut Plan, request: EphemeralRequest) -> Decisio
     request.version = request.version.checked_add(1).ok_or(StoreError::Corrupt)?;
     let object = request_object(request.project, request.id);
     if request.state != EphemeralState::Waiting && !request.state.running() {
-        lease_key::remove(plan, object);
+        plan.lease_generation(LeaseGeneration::Ended { object });
     }
     let subject = Subject::Object(object);
     let resource = Resource::Ephemeral(Box::new(request));
@@ -352,7 +352,10 @@ pub(in crate::apply) fn prepare(
             };
             queue.sequence = queue.sequence.checked_add(1).ok_or(StoreError::Corrupt)?;
             if state == EphemeralState::Waiting {
-                lease_key::register(&mut plan, object, identity, value.generation);
+                plan.lease_generation(LeaseGeneration::Started {
+                    object,
+                    generation: value.generation,
+                });
                 index_shape(&mut plan, reader, &value, true)?;
                 queue.waiting = queue.waiting.checked_add(1).ok_or(StoreError::Corrupt)?;
                 for (key, scope) in EphemeralScope::for_project(*project)

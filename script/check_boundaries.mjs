@@ -695,6 +695,88 @@ export function networkPeerViolations(files) {
   return violations;
 }
 
+// Record families: `recordFamilies` maps a RecordKey variant to the module
+// that owns it, and only that owner's files in the domain name it.
+const domainSource = 'crates/canaveral-domain/src/';
+const familyIssue = /^CVRL-\d+$/;
+const pathRoots = ['crate', 'super', 'self', 'canaveral_domain'];
+
+/** The RecordKey variants a Rust source names, in paths, `use` groups and aliases. */
+export function recordFamilyNames(source) {
+  const named = new Set(rustPaths(source, 'RecordKey').map(path => path.split('::')[0]));
+  for (const root of pathRoots) {
+    for (const path of rustPaths(source, root)) {
+      const segments = path.split('::');
+      const at = segments.indexOf('RecordKey');
+      if (at !== -1 && at + 1 < segments.length) named.add(segments[at + 1]);
+    }
+  }
+  return named;
+}
+
+/** The repository path prefixes of a domain module key, its file and its directory. */
+const modulePaths = key => {
+  const [crate, ...segments] = key.split('::');
+  if (crate !== 'canaveral-domain' || !segments.length) return [];
+  const base = `${domainSource}${segments.join('/')}`;
+  return [`${base}.rs`, `${base}/`];
+};
+
+/**
+ * Record family violations in the domain crate. A family is named outside
+ * its owner's files, the domain modules the module map gives to the owner of
+ * the family's module, unless `recordFamilyExceptions` lists the file and
+ * family (`"<path> <Family>": "<issue>"`). Tests, persistence.rs and the
+ * file that defines `enum RecordKey` are exempt. An exception whose file no
+ * longer names its family is stale, so the list only shrinks. `files` maps
+ * repository paths to sources.
+ */
+export function recordFamilyViolations(files, registry) {
+  const families = registry.recordFamilies ?? {};
+  const exceptions = registry.recordFamilyExceptions ?? {};
+  const modules = registry.modules ?? {};
+  const violations = [];
+  const ownerOf = key => {
+    const entry = parseModuleEntry(modules[key]);
+    return typeof entry === 'object' && entry.owners.length === 1 ? entry.owners[0] : null;
+  };
+  const ownerFiles = new Map();
+  for (const [family, module] of Object.entries(families).sort()) {
+    const owner = ownerOf(module);
+    if (!owner) {
+      violations.push(`record family ${family} names ${module}, which is not a module with one owner`);
+      continue;
+    }
+    const prefixes = Object.keys(modules)
+      .filter(key => {
+        const entry = parseModuleEntry(modules[key]);
+        return typeof entry === 'object' && entry.status !== 'alias'
+          && entry.owners.length === 1 && entry.owners[0] === owner;
+      })
+      .flatMap(modulePaths);
+    ownerFiles.set(family, prefixes);
+  }
+  const named = new Set();
+  for (const [path, source] of [...files].sort(([a], [b]) => a.localeCompare(b))) {
+    if (!path.startsWith(domainSource) || isTestSource(path) || /_tests\//.test(path)
+      || path === `${domainSource}persistence.rs` || /\benum\s+RecordKey\b/.test(rustCode(source))) continue;
+    for (const family of [...recordFamilyNames(withoutTests(source))].sort()) {
+      const prefixes = ownerFiles.get(family);
+      if (!prefixes || prefixes.some(prefix => path === prefix || path.startsWith(prefix))) continue;
+      const key = `${path} ${family}`;
+      named.add(key);
+      if (!(key in exceptions)) {
+        violations.push(`${path} names the record family RecordKey::${family}, which ${families[family]} owns`);
+      }
+    }
+  }
+  for (const [key, issue] of Object.entries(exceptions).sort()) {
+    if (!named.has(key)) violations.push(`${key} is a stale record family exception (${issue})`);
+    if (!familyIssue.test(issue)) violations.push(`${key} has an exception without an issue ID`);
+  }
+  return violations.sort();
+}
+
 /** The module map as a table, one module per line, for `--report`. */
 export function moduleReport(modules) {
   const rows = Object.entries(modules ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => {
@@ -752,6 +834,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const modules = [
     ...moduleMapViolations(moduleSources, registry.modules),
     ...networkPeerViolations(moduleSources),
+    ...recordFamilyViolations(moduleSources, registry),
   ];
   // The module map needs no cargo: print it with its violations and stop.
   if (process.argv.includes('--report')) {

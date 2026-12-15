@@ -96,15 +96,9 @@ pub(super) fn objects(
     }
 }
 
+/// Nodes and their ledgers, through Cluster's reservation port.
 pub(super) fn nodes(reader: &impl Reader) -> Decision<Nodes> {
-    let mut result = Vec::new();
-    objects(reader, Collection::Nodes, |object, row| {
-        if let Record::Resource(Resource::Node(node)) = row {
-            result.push((node, mutation::node_ledger(reader, object.id)?));
-        }
-        Ok(false)
-    })?;
-    Ok(result)
+    mutation::placement_nodes(reader)
 }
 
 fn placements(nodes: &Nodes) -> Vec<PlacementNode<'_>> {
@@ -114,28 +108,10 @@ fn placements(nodes: &Nodes) -> Vec<PlacementNode<'_>> {
         .collect()
 }
 
+/// Whether the request could ever be placed, through Cluster's reservation
+/// port.
 pub(super) fn ever_fits(reader: &impl Reader, spec: &PlacementRequest) -> Decision<bool> {
-    objects(reader, Collection::Nodes, |_, row| {
-        let Record::Resource(Resource::Node(mut node)) = row else {
-            return Ok(false);
-        };
-        if node.cluster.state == NodeState::Removed {
-            return Ok(false);
-        }
-        node.cluster.state = NodeState::Active;
-        node.cluster.placement = PlacementHold::default();
-        Ok(matches!(
-            place(PlacementSnapshot {
-                request: spec,
-                assignment_reserved: false,
-                nodes: &[PlacementNode {
-                    node: &node,
-                    ledger: &CapacityLedger::default()
-                }]
-            }),
-            PlacementDecision::Place { .. }
-        ))
-    })
+    mutation::could_ever_place(reader, spec)
 }
 
 pub(super) struct ScopeState {
@@ -573,7 +549,8 @@ pub(in crate::apply) fn explain(
     project: ProjectScope,
     id: Uuid,
 ) -> Decision<View> {
-    check(
+    // The grant is bound to `reader`, the snapshot the reads below use.
+    let _grant: identity::Grant<'_> = identity::authorize(
         reader,
         identity,
         Action::ReadEphemeral,

@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import {
   consolePackage, consoleViolations, coreDependencyViolations, daemonAssetViolations,
   daemonCommandViolations, declaredModules, formatRegistry, kinds, moduleMapViolations, moduleReport,
-  networkPeerViolations, parseModuleEntry, persistenceAccessViolations, recordAccessViolations, registryViolations, rustPaths,
+  networkPeerViolations, parseModuleEntry, persistenceAccessViolations, recordAccessViolations, recordFamilyNames,
+  recordFamilyViolations, registryViolations, rustPaths,
   sdkViolations,
 } from './check_boundaries.mjs';
 
@@ -584,4 +585,83 @@ test('the committed module map and persistence exceptions are well formed', () =
   }
   assert.equal('recordAccessExceptions' in registry, false);
   for (const issue of Object.values(registry.persistenceAccessExceptions)) assert.match(issue, /^CVRL-\d+/);
+});
+
+const familyRegistry = () => ({
+  modules: {
+    'canaveral-domain::apply::identity': 'identity converted',
+    'canaveral-domain::apply::network': 'network converted',
+    'canaveral-domain::identity': 'identity converted',
+  },
+  recordFamilies: {
+    LeaseCredential: 'canaveral-domain::apply::identity',
+    Session: 'canaveral-domain::apply::identity',
+    Setup: 'canaveral-domain::apply::identity',
+  },
+  recordFamilyExceptions: {},
+});
+
+test('a record family is named only in its owner\'s files', () => {
+  const files = new Map([
+    ['crates/canaveral-domain/src/apply/network/hostname.rs',
+      'fn f(r: &dyn Reader) { r.get(&RecordKey::Session(v)); }'],
+    ['crates/canaveral-domain/src/apply/identity.rs', 'fn f() { RecordKey::Session(v); }'],
+    ['crates/canaveral-domain/src/apply/identity/session.rs', 'fn f() { RecordKey::Setup(v); }'],
+    ['crates/canaveral-domain/src/identity/credentials.rs', 'fn f() { RecordKey::Session(v); }'],
+    // Peers use Identity's decisions and queries, never its records.
+    ['crates/canaveral-domain/src/apply/network/ports.rs',
+      'fn f(g: identity::Grant<\'_>) { identity::project_membership(r, i, p); identity::authorize(r, i, a, t); }'],
+    // Tests, persistence and the definition of RecordKey are exempt.
+    ['crates/canaveral-domain/src/apply/network_tests.rs', 'fn f() { RecordKey::Session(v); }'],
+    ['crates/canaveral-domain/src/apply/remote_service_tests/x.rs', 'fn f() { RecordKey::Session(v); }'],
+    ['crates/canaveral-domain/src/persistence.rs', 'fn f() { RecordKey::Session(v); }'],
+    ['crates/canaveral-domain/src/apply.rs', 'pub enum RecordKey { Session(Verifier) }\nfn f() { RecordKey::Setup(v); }'],
+    ['crates/canaveral-domain/src/apply/network/ingress.rs',
+      'fn f() {}\n#[cfg(test)]\nmod tests { fn g() { RecordKey::Session(v); } }'],
+    // A family nobody registered is out of scope.
+    ['crates/canaveral-domain/src/apply/network/budget.rs', 'fn f() { RecordKey::IngressBudget(p); }'],
+    ['crates/canaverald/src/api.rs', 'fn f() { RecordKey::Session(v); }'],
+  ]);
+  assert.deepEqual(recordFamilyViolations(files, familyRegistry()), [
+    'crates/canaveral-domain/src/apply/network/hostname.rs names the record family RecordKey::Session, which canaveral-domain::apply::identity owns',
+  ]);
+});
+
+test('record family imports through use groups and aliases are caught', () => {
+  assert.deepEqual([...recordFamilyNames('use RecordKey::{Session, Setup as S};')].sort(), ['Session', 'Setup']);
+  assert.deepEqual([...recordFamilyNames('use crate::apply::RecordKey::{self, LeaseCredential};')],
+    ['LeaseCredential']);
+  assert.deepEqual([...recordFamilyNames('use super::RecordKey as K;\nfn f() { K::Setup(v); }')].sort(), ['Setup']);
+  assert.deepEqual([...recordFamilyNames('// RecordKey::Session\nfn f() { "RecordKey::Setup"; }')], []);
+  const files = new Map([
+    ['crates/canaveral-domain/src/apply/network.rs', 'use crate::RecordKey::{Session, Subject};'],
+    ['crates/canaveral-domain/src/apply/storage.rs', 'use RecordKey as K;\nfn f() { K::Setup(v); }'],
+  ]);
+  assert.deepEqual(recordFamilyViolations(files, familyRegistry()), [
+    'crates/canaveral-domain/src/apply/network.rs names the record family RecordKey::Session, which canaveral-domain::apply::identity owns',
+    'crates/canaveral-domain/src/apply/storage.rs names the record family RecordKey::Setup, which canaveral-domain::apply::identity owns',
+  ]);
+});
+
+test('a stale or unnumbered record family exception fails', () => {
+  const registry = familyRegistry();
+  registry.recordFamilyExceptions = {
+    'crates/canaveral-domain/src/apply/scope.rs Session': 'CVRL-92',
+    'crates/canaveral-domain/src/apply/scope.rs Setup': 'CVRL-92',
+    'crates/canaveral-domain/src/apply/storage.rs Session': 'later',
+  };
+  const files = new Map([
+    ['crates/canaveral-domain/src/apply/scope.rs', 'fn f() { RecordKey::Session(v); }'],
+    ['crates/canaveral-domain/src/apply/storage.rs', 'fn f() { RecordKey::Session(v); }'],
+  ]);
+  assert.deepEqual(recordFamilyViolations(files, registry), [
+    'crates/canaveral-domain/src/apply/scope.rs Setup is a stale record family exception (CVRL-92)',
+    'crates/canaveral-domain/src/apply/storage.rs Session has an exception without an issue ID',
+  ]);
+  registry.recordFamilies.Session = 'canaveral-domain::apply::missing';
+  assert.ok(recordFamilyViolations(files, registry)
+    .includes('record family Session names canaveral-domain::apply::missing, which is not a module with one owner'));
+  const committed = JSON.parse(readFileSync(new URL('./boundaries.json', import.meta.url), 'utf8'));
+  for (const issue of Object.values(committed.recordFamilyExceptions)) assert.match(issue, /^CVRL-\d+$/);
+  for (const module of Object.values(committed.recordFamilies)) assert.ok(module in committed.modules, module);
 });

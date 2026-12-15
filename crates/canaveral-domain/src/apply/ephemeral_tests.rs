@@ -1774,7 +1774,7 @@ fn queue_deadline_covers_two_pre_issuance_ticks() {
     tick(&mut tx, 22, 1, 1);
     assert_eq!(choose(&tx, 23).unwrap().request_id, defaulted);
     // Finish the bounded sweep at the same still-committed time.
-    ephemeral::maintain(&mut tx, 23).unwrap();
+    maintain_environment(&mut tx, 23).unwrap();
 
     assert!(
         matches!(read_ephemeral(&tx, owner, PROJECT, requested), Ok(View::Resource(Resource::Ephemeral(value))) if value.state == EphemeralState::DeadlinePassed)
@@ -1984,11 +1984,11 @@ fn ephemeral_preemption_is_scoped_minimal_and_cancellable() {
         .allows(&tx, HOST.node_id, 10, id(99), &placement_request())
         .unwrap());
     let mut overdue = tx.clone();
-    ephemeral::maintain(&mut overdue, 79).unwrap();
+    maintain_environment(&mut overdue, 79).unwrap();
     assert!(!ephemeral::Holds
         .allows(&overdue, HOST.node_id, 79, id(99), &placement_request())
         .unwrap());
-    ephemeral::maintain(&mut overdue, 80).unwrap();
+    maintain_environment(&mut overdue, 80).unwrap();
     assert!(ephemeral::Holds
         .allows(&overdue, HOST.node_id, 80, id(99), &placement_request())
         .unwrap());
@@ -2225,9 +2225,9 @@ fn ephemeral_terminal_history_has_a_count_and_time_limit() {
         Err(ErrorCode::NotFound)
     );
     assert!(read_ephemeral(&tx, owner, PROJECT, id(1025)).is_ok());
-    ephemeral::maintain(&mut tx, 86_419).unwrap();
+    maintain_environment(&mut tx, 86_419).unwrap();
     assert!(read_ephemeral(&tx, owner, PROJECT, id(2)).is_ok());
-    ephemeral::maintain(&mut tx, 86_420).unwrap();
+    maintain_environment(&mut tx, 86_420).unwrap();
     assert_eq!(
         read_ephemeral(&tx, owner, PROJECT, id(2)),
         Err(ErrorCode::NotFound)
@@ -3533,7 +3533,7 @@ fn ephemeral_admission_treats_the_reservation_limit_as_no_room() {
     );
     assert_eq!(choose(&tx, 10), None);
     let at = maintenance::clock(&tx).unwrap().at;
-    ephemeral::maintain(&mut tx, at + 1).unwrap();
+    maintain_environment(&mut tx, at + 1).unwrap();
     let View::Resource(Resource::Ephemeral(waiting)) =
         read_ephemeral(&tx, owner, PROJECT, id(2)).unwrap()
     else {
@@ -5743,4 +5743,254 @@ fn tenant_quota_fact_matches_policy_and_usage() {
             2
         );
     }
+}
+
+/// Environment binds its admission and a failover hold to a ledger revision
+/// only through Cluster's reservation port; a revision another assignment
+/// moved is refused with the same codes, and the refused admission writes
+/// nothing.
+#[test]
+fn ephemeral_admission_binds_the_ledger_revision_through_the_port() {
+    let (mut tx, _, owner, _) = world();
+    state(
+        send(&mut tx, owner, 1, 10, submit(PROJECT, id(611), spec(100))),
+        EphemeralState::Waiting,
+    );
+    let expected = choose(&tx, 11).unwrap();
+    assert_eq!(expected.node, HOST);
+    let before = ledger_revision(&tx);
+    assert_eq!(expected.expected_revision, before);
+    let assigned = send(
+        &mut tx,
+        CONTROL_ACTOR,
+        2,
+        11,
+        Mutation::Assign {
+            node: HOST,
+            expected_revision: before,
+            workload_id: id(911),
+            request: PlacementRequest {
+                resources: cpu(10),
+                ..placement_request()
+            },
+            slot: None,
+        },
+    );
+    assert!(!matches!(assigned, Applied::Rejected(_)), "{assigned:?}");
+    assert_ne!(ledger_revision(&tx), before);
+    let bounds = tx.change_bounds().unwrap();
+    assert_eq!(
+        send(
+            &mut tx,
+            CONTROL_ACTOR,
+            3,
+            12,
+            Mutation::AdmitEphemeral {
+                expected,
+                lease_id: id(711),
+            },
+        ),
+        Applied::Rejected(ErrorCode::EphemeralAdmissionChanged)
+    );
+    assert_eq!(tx.change_bounds().unwrap(), bounds);
+    assert_eq!(
+        request_state(&tx, PROJECT, id(611)).state,
+        EphemeralState::Waiting
+    );
+    let Mutation::NoticeEphemeralPreemption {
+        trigger:
+            EphemeralPreemption::Failover {
+                node,
+                request,
+                workload_id,
+                ..
+            },
+    } = failover_on_host(&tx, 912, 50)
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        send(
+            &mut tx,
+            CONTROL_ACTOR,
+            4,
+            12,
+            Mutation::NoticeEphemeralPreemption {
+                trigger: EphemeralPreemption::Failover {
+                    node,
+                    request,
+                    workload_id,
+                    expected_revision: before,
+                },
+            },
+        ),
+        Applied::Rejected(ErrorCode::VersionConflict)
+    );
+    assert_eq!(tx.change_bounds().unwrap(), bounds);
+}
+
+/// Environment publishes lease generations and Identity stages the lease
+/// credential from them through composition, in the same commit. The rows
+/// each step leaves are the ones the same sequence left before the handoff,
+/// recorded below from the commit before it.
+#[test]
+fn ephemeral_generation_events_stage_lease_credentials_in_the_same_commit() {
+    let (mut tx, _, _, _) = world();
+    let key_id = id(10_301);
+    let key = obj(Collection::ProjectKeys { project: PROJECT }, key_id);
+    put_resource(
+        &mut tx,
+        Subject::Object(key),
+        Resource::ProjectKey(ProjectKey {
+            id: key_id,
+            project: PROJECT,
+            name: "Lease key".into(),
+            actions: vec![KeyAction::ProjectRead, KeyAction::EphemeralUse],
+            created_at: 1,
+            version: 1,
+        }),
+    );
+    tx.put(RecordKey::ProjectKey(verifier(66)), Record::Grant(key))
+        .unwrap();
+    let actor = Actor::ProjectKey(verifier(66));
+    let credential = |tx: &MemoryTransaction, request_id: Uuid| {
+        tx.get(&RecordKey::LeaseCredential(obj(
+            Collection::Ephemeral { project: PROJECT },
+            request_id,
+        )))
+        .unwrap()
+        .map(|record| serde_json::to_string(&record).unwrap())
+    };
+    let cancel = |request_id| Mutation::CancelEphemeral {
+        project: PROJECT,
+        request_id,
+        generation: LIVE,
+    };
+    let mut seen = Vec::new();
+
+    // A project-key submission: Environment's own plan publishes the
+    // generation and stages no credential; the commit stages it.
+    let first = id(10_401);
+    let mut submitted = command(actor, 1, None, submit(PROJECT, first, spec(10)));
+    submitted.at = 10;
+    let plan = ephemeral::prepare(&tx, identify(&tx, actor, 10).unwrap(), &submitted)
+        .ok()
+        .unwrap();
+    assert_eq!(
+        plan.lease_generations,
+        [LeaseGeneration::Started {
+            object: obj(Collection::Ephemeral { project: PROJECT }, first),
+            generation: 1,
+        }]
+    );
+    assert!(!plan
+        .writes
+        .iter()
+        .any(|(key, _)| matches!(key, RecordKey::LeaseCredential(_))));
+    state(
+        send(&mut tx, actor, 1, 10, submit(PROJECT, first, spec(10))),
+        EphemeralState::Waiting,
+    );
+    seen.push(credential(&tx, first));
+
+    // A cancel prunes it.
+    state(
+        send(&mut tx, actor, 2, 11, cancel(first)),
+        EphemeralState::Cancelled,
+    );
+    seen.push(credential(&tx, first));
+
+    // The maintenance sweep's expiry prunes it.
+    let short = id(10_402);
+    let at = now(&tx);
+    state(
+        send(
+            &mut tx,
+            actor,
+            3,
+            at,
+            submit(
+                PROJECT,
+                short,
+                EphemeralSpec {
+                    queue_deadline: at + 20,
+                    ..spec(10)
+                },
+            ),
+        ),
+        EphemeralState::Waiting,
+    );
+    seen.push(credential(&tx, short));
+    tick_until(&mut tx, at + 21);
+    assert_eq!(
+        request_state(&tx, PROJECT, short).state,
+        EphemeralState::DeadlinePassed
+    );
+    seen.push(credential(&tx, short));
+
+    // Fencing the node destroys an admitted lease and prunes it.
+    let fenced = id(10_403);
+    let at = now(&tx);
+    state(
+        send(&mut tx, actor, 4, at, submit(PROJECT, fenced, spec(10))),
+        EphemeralState::Waiting,
+    );
+    admit_live(&mut tx, 5, at, id(10_503));
+    seen.push(credential(&tx, fenced));
+    let revision = ledger_revision(&tx);
+    assert!(matches!(
+        send(
+            &mut tx,
+            CONTROL_ACTOR,
+            6,
+            at,
+            Mutation::SetPlacementHold {
+                node: HOST,
+                expected_revision: revision,
+                hold: PlacementHold {
+                    fenced: true,
+                    draining: false,
+                },
+            },
+        ),
+        Applied::Recorded { .. }
+    ));
+    assert_eq!(
+        request_state(&tx, PROJECT, fenced).state,
+        EphemeralState::Destroyed
+    );
+    seen.push(credential(&tx, fenced));
+
+    // Resubmitting the first request ID, once its history is gone,
+    // registers the next generation.
+    evict_history(&mut tx, PROJECT, at);
+    state(
+        send(&mut tx, actor, 7, at, submit(PROJECT, first, spec(10))),
+        EphemeralState::Waiting,
+    );
+    seen.push(credential(&tx, first));
+
+    let digest = Fingerprint::of(
+        &serde_json::to_vec(&tx.domain_rows().into_iter().collect::<Vec<_>>()).unwrap(),
+    )
+    .bytes()
+    .iter()
+    .map(|byte| format!("{byte:02x}"))
+    .collect::<String>();
+    let issued = |generation: u64| {
+        Some(format!(
+            "{{\"kind\":\"lease_credential\",\"value\":{{\"owner\":{{\"kind\":\"project_key\",\
+             \"id\":{}}},\"generation\":{generation},\"issued\":null}}}}",
+            serde_json::to_string(&key).unwrap()
+        ))
+    };
+    assert_eq!(
+        seen,
+        [issued(1), None, issued(2), None, issued(3), None, issued(4)]
+    );
+    // Every stored domain row, as the commit before the handoff left them.
+    assert_eq!(
+        digest,
+        "272fd9b7a89ba419968bce728508b2545178db75e14f72d4afbfe866d5f0cb00"
+    );
 }

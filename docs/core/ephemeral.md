@@ -439,10 +439,22 @@ Environment is the only writer of every `Ephemeral*` record family: the
 request records and their waiting, priority, rank, shape, terminal and
 history indexes, the queue, service, usage, generation and refusal rows, the
 holds and their indexes, `EphemeralAssignment`, `EphemeralPolicy` and
-`EphemeralCeiling`. Identity writes `LeaseCredential`. Environment asks it
-to register the credential, with the generation Environment assigned, when a
-request is submitted, and to remove it when the request leaves the waiting
-and running states. Identity issues the key itself.
+`EphemeralCeiling`. Identity writes `LeaseCredential`.
+
+Environment alone advances a request's generation and publishes it as a
+lease generation event in its plan (`LeaseGeneration`, part of Foundation's
+`Plan` vocabulary, so neither owner imports the other): `Started` when a
+waiting request is submitted and `Ended` when the request leaves the waiting
+and running states, including when Cluster fences its lease. Composition
+hands each event, in emission order and with the command's identity, to
+Identity's `lease_key::register` or `lease_key::remove`, which stage the
+credential after the handler's own writes in the same transaction. The
+maintenance sweep returns the `Ended` events it produced, and composition
+prunes their credentials in the same transaction; a `Started` event from the
+sweep is corruption. Identity issues the key itself.
+
+Environment's reads check the caller through Identity's `authorize`, and the
+returned `Grant` is bound to the snapshot Environment then reads.
 
 Shared quota handoff: Environment keeps the ceiling, the policies and
 ephemeral held usage. Composition passes the permanent owners (Compute and
@@ -452,10 +464,22 @@ owners read limits and held usage only through it and write only
 
 Handoffs to Cluster:
 
-- `ephemeral_assign` and `ephemeral_unassign`: Environment has Cluster
-  reserve an admitted lease's capacity on the chosen node, and release it
-  when the lease ends. Cluster reads `EphemeralAssignment`, keyed by lease
-  ID, but never writes it.
+- The reservation port, in the "Reservation port for Environment" section
+  of `apply/mutation/cluster.rs`, is the only way Environment reaches
+  Cluster's records. `placement_nodes` lists every node with its capacity
+  ledger for admission and victim selection, and `could_ever_place` says
+  whether a request could ever fit an empty node. `assignment_reserved` and
+  `expect_ledger_revision` let a failover hold refuse a workload that is
+  already placed and bind the ledger revision it was planned at
+  (`VersionConflict` when it moved). `current_node` checks a node's
+  incarnation. Environment never names `CapacityLedger`, `AssignmentNode` or
+  the node collection itself.
+- `ephemeral_assign` and `ephemeral_unassign`, in `apply/compose/cluster.rs`:
+  Environment has Cluster reserve an admitted lease's capacity on the chosen
+  node, at the ledger revision the admission was planned at, and release it
+  when the lease ends. Both return plans that commit with Environment's own
+  writes. Cluster reads `EphemeralAssignment`, keyed by lease ID, but never
+  writes it.
 - Holds: Cluster defines the `PlacementHolds` port and Environment
   implements it (`Holds`); composition passes it in. An assignment on a held
   node asks the port for the hold, which allows only the command the hold

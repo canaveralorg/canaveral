@@ -124,7 +124,7 @@ fn plan(
             bump_access(
                 reader,
                 &mut plan,
-                RecordKey::OrganisationRevision(*organisation_id),
+                OrganisationRevisionKey::new(*organisation_id),
             )?;
             Ok(plan)
         }
@@ -195,7 +195,7 @@ fn plan(
                 bump_access(
                     reader,
                     &mut plan,
-                    RecordKey::OrganisationWatchRevision(*organisation_id, account),
+                    OrganisationWatchRevisionKey::new(*organisation_id, account),
                 )?;
             }
             Ok(plan)
@@ -211,7 +211,7 @@ fn plan(
             free(reader, object)?;
             let Some(Resource::OrganisationMember(owner)) = grant(
                 reader,
-                RecordKey::OrganisationGrant(project.organisation_id, person(identity)?),
+                OrganisationGrantKey::new(project.organisation_id, person(identity)?),
             )?
             else {
                 return Err(StoreError::Corrupt.into());
@@ -273,7 +273,7 @@ fn plan(
             free(reader, object)?;
             if grant(
                 reader,
-                RecordKey::ProjectGrant(*project, *organisation_member_id),
+                ProjectGrantKey::new(*project, *organisation_member_id),
             )?
             .is_some()
             {
@@ -287,7 +287,7 @@ fn plan(
                 bump_access(
                     reader,
                     &mut plan,
-                    RecordKey::OrganisationWatchRevision(project.organisation_id, account),
+                    OrganisationWatchRevisionKey::new(project.organisation_id, account),
                 )?;
             }
             Ok(plan)
@@ -339,8 +339,8 @@ fn plan(
             required(reader, project_object(*project))?;
             let object = obj(Collection::ProjectKeys { project: *project }, *key_id);
             free(reader, object)?;
-            let binding = RecordKey::ProjectKey(*verifier);
-            if reader.get(&binding)?.is_some() {
+            let binding = ProjectKeyKey::new(*verifier);
+            if records::contains(reader, binding)? {
                 return Err(ErrorCode::AlreadyExists.into());
             }
             let mut plan = Plan::returning(
@@ -354,7 +354,7 @@ fn plan(
                     version: 1,
                 }),
             );
-            plan.put(binding, Record::Grant(object));
+            records::stage(&mut plan, binding, GrantRow::Grant(object));
             Ok(plan)
         }
         Mutation::Delete { object } => delete(reader, *object, version, emptiness, effects),
@@ -434,14 +434,18 @@ fn new_project_member(
     }
 }
 
-fn bump_access(reader: &impl Reader, plan: &mut Plan, key: RecordKey) -> Decision<()> {
+fn bump_access<K: scope::OwnedKey<Value = Cursor>>(
+    reader: &impl Reader,
+    plan: &mut Plan,
+    key: K,
+) -> Decision<()> {
     let next = reader
         .change_bounds()?
         .1
          .0
         .checked_add(1)
         .ok_or(StoreError::Corrupt)?;
-    plan.put(key, Record::AccessRevision(Cursor(next)));
+    records::stage(plan, key, Cursor(next));
     Ok(())
 }
 
@@ -467,13 +471,9 @@ fn touch_project_member(
     bump_access(
         reader,
         plan,
-        RecordKey::OrganisationWatchRevision(project.organisation_id, account),
+        OrganisationWatchRevisionKey::new(project.organisation_id, account),
     )?;
-    bump_access(
-        reader,
-        plan,
-        RecordKey::ProjectWatchRevision(account, project),
-    )
+    bump_access(reader, plan, ProjectWatchRevisionKey::new(account, project))
 }
 
 fn put_project_member(plan: &mut Plan, value: ProjectMember) {
@@ -483,9 +483,10 @@ fn put_project_member(plan: &mut Plan, value: ProjectMember) {
         },
         value.id,
     );
-    plan.put(
-        RecordKey::ProjectGrant(value.project, value.organisation_member_id),
-        Record::Grant(object),
+    records::stage(
+        plan,
+        ProjectGrantKey::new(value.project, value.organisation_member_id),
+        GrantRow::Grant(object),
     );
     plan.upsert(Subject::Object(object), Resource::ProjectMember(value));
 }
@@ -573,28 +574,26 @@ fn delete(
                     organisation_id: member.organisation_id,
                     project_id: project.id,
                 };
-                Ok(grant(reader, RecordKey::ProjectGrant(scope, member.id))?.is_some())
+                Ok(grant(reader, ProjectGrantKey::new(scope, member.id))?.is_some())
             })? {
                 return Err(ErrorCode::ParentNotEmpty.into());
             }
             if let Some(account) = member.account_id {
-                plan.put(
-                    RecordKey::OrganisationGrant(member.organisation_id, account),
-                    Record::Tombstone,
+                records::stage(
+                    &mut plan,
+                    OrganisationGrantKey::new(member.organisation_id, account),
+                    GrantRow::Tombstone,
                 );
                 let mut memberships = membership_objects(reader, account)?;
                 memberships.retain(|member| *member != object);
-                plan.put(
-                    RecordKey::AccountMemberships(account),
-                    Record::Memberships(memberships),
-                );
+                records::stage(&mut plan, MembershipsKey::new(account), memberships);
                 bump_access(
                     reader,
                     &mut plan,
-                    RecordKey::MembershipRevision(member.organisation_id, account),
+                    MembershipRevisionKey::new(member.organisation_id, account),
                 )?;
             }
-            plan.put(RecordKey::PendingSetup(object), Record::Pruned);
+            records::stage_prune(&mut plan, PendingSetupKey::new(object));
             change_org_count(
                 &mut plan,
                 live_organisation(reader, member.organisation_id)?,
@@ -638,9 +637,10 @@ fn delete(
                 return Err(ErrorCode::ParentNotEmpty.into());
             }
             if let Some((owner, organisation_member_id, version)) = sole_owner {
-                plan.put(
-                    RecordKey::ProjectGrant(scope, organisation_member_id),
-                    Record::Tombstone,
+                records::stage(
+                    &mut plan,
+                    ProjectGrantKey::new(scope, organisation_member_id),
+                    GrantRow::Tombstone,
                 );
                 touch_project_member(reader, &mut plan, scope, organisation_member_id)?;
                 effects.removed_members.push(owner);
@@ -657,9 +657,10 @@ fn delete(
         Resource::ProjectMember(member) => {
             effects.removed_members.push(object);
             other_project_owner(reader, object, &member)?;
-            plan.put(
-                RecordKey::ProjectGrant(member.project, member.organisation_member_id),
-                Record::Tombstone,
+            records::stage(
+                &mut plan,
+                ProjectGrantKey::new(member.project, member.organisation_member_id),
+                GrantRow::Tombstone,
             );
             touch_project_member(
                 reader,

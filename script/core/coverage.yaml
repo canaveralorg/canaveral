@@ -993,6 +993,8 @@ coverage:
           - canaveral_domain::apply::scope::tests::check_plan_accepts_compatible_writes
           - canaveral_domain::apply::scope::tests::check_plan_accepts_a_listed_foreign_write
           - canaveral_domain::apply::scope::tests::check_plan_rejects_an_unlisted_foreign_write
+          - canaveral_domain::apply::identity::tests::identity_staged_writes_keep_their_order
+          - canaveral_domain::apply::network::ingress::tests::publication_decides_on_a_scripted_identity
   - capabilities:
       - feature:protected-execution-port
     checks:
@@ -4636,6 +4638,9 @@ coverage:
           - boundaries::Network files stay out of Container and Cluster internals
           - boundaries::the module report lists every module with its status and owners
           - boundaries::the committed module map and persistence exceptions are well formed
+          - boundaries::a record family is named only in its owner's files
+          - boundaries::record family imports through use groups and aliases are caught
+          - boundaries::a stale or unnumbered record family exception fails
   - capabilities:
       - feature:boot-bundle-crate
     checks:
@@ -5963,6 +5968,7 @@ coverage:
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_destroy_after_fence_releases_capacity_once
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_preemption_and_fencing_are_atomic
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_generated_commands_track_quota_and_capacity
+          - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_admission_binds_the_ledger_revision_through_the_port
           - command_roundtrip::command_roundtrip
   - capabilities:
       - error:ephemeral_quota
@@ -6650,6 +6656,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::lease_verifier_requires_live_parents_node_and_notice
+          - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_generation_events_stage_lease_credentials_in_the_same_commit
   - capabilities:
       - feature:capability-claim-retry
     checks:

@@ -2101,3 +2101,94 @@ fn identity_answers_account_write_only_and_operator_queries() {
     assert!(!key(true).write_only());
     assert_eq!(key(false).account(), None);
 }
+
+/// Identity stages the writes of a project delete and of a setup redeem in
+/// the order it used before its records moved behind its owner view. The
+/// expected key sequences and digests were recorded on the commit before.
+#[test]
+fn identity_staged_writes_keep_their_order() {
+    let world = world();
+    let tx = &world.tx;
+    let staged = |actor: Actor, version: Option<Version>, mutation: Mutation| {
+        let command = command(actor, 900, version, mutation);
+        let identity = identify(tx, actor, command.at).unwrap();
+        let plan = prepare(tx, identity, &command).ok().unwrap();
+        let kinds = plan
+            .writes
+            .iter()
+            .map(|(key, _)| {
+                serde_json::to_value(key).unwrap()["kind"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        let digest = Fingerprint::of(&serde_json::to_vec(&plan.writes).unwrap())
+            .bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        (kinds, digest)
+    };
+    let delete = staged(
+        world.actor(Who::Owner),
+        Some(version_of(tx, project_object(EMPTY_PROJECT))),
+        Mutation::Delete {
+            object: project_object(EMPTY_PROJECT),
+        },
+    );
+    let setup = grant(6).verifier;
+    let redeem = staged(
+        Actor::Setup(setup),
+        None,
+        Mutation::RedeemSetup {
+            account_id: setup.setup_account_id(),
+            display_name: "Pending member".into(),
+            password: password(),
+        },
+    );
+    let owned = |kinds: &[&str]| {
+        kinds
+            .iter()
+            .map(|kind| kind.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        delete,
+        (
+            owned(&[
+                "project_grant",
+                "organisation_watch_revision",
+                "project_watch_revision",
+                "subject",
+                "subject",
+                "subject",
+                "ingress_permission",
+                "ingress_delegation",
+                "ingress_budget",
+                "ephemeral_history",
+                "ephemeral_refusals",
+                "ephemeral_usage",
+                "ephemeral_policy",
+                "ephemeral_service",
+            ]),
+            "58d6fb66969d3642cf9ecb834b81ec23463a8c85a67ab82a6e4bac90fd4583a6".to_owned()
+        )
+    );
+    assert_eq!(
+        redeem,
+        (
+            owned(&[
+                "subject",
+                "password",
+                "organisation_grant",
+                "account_memberships",
+                "pending_setup",
+                "subject",
+                "subject",
+                "setup",
+            ]),
+            "81ddc69a0a9aae48d454a83610363ae0e5cc6abf0f7099d30d7d1d7893856cc5".to_owned()
+        )
+    );
+}

@@ -41,9 +41,9 @@ pub(in crate::apply) fn prepare(
             {
                 return Err(ErrorCode::InvalidCredentials.into());
             }
-            let key = RecordKey::Session(*verifier);
-            let index = RecordKey::SessionId(*account_id, *session_id);
-            if reader.get(&key)?.is_some() || reader.get(&index)?.is_some() {
+            let key = SessionKey::new(*verifier);
+            let index = SessionIdKey::new(*account_id, *session_id);
+            if records::contains(reader, key)? || records::contains(reader, index)? {
                 return Err(ErrorCode::AlreadyExists.into());
             }
             let session = Session {
@@ -53,28 +53,30 @@ pub(in crate::apply) fn prepare(
                 expires_at: *expires_at,
             };
             let mut plan = Plan::new(Applied::Session(session.clone()));
-            plan.put(
+            records::stage(
+                &mut plan,
                 key,
-                Record::Session {
+                SessionRow {
                     session,
                     revoked: false,
                 },
             );
-            plan.put(index, Record::Tombstone);
+            records::stage(&mut plan, index, ());
             Ok(plan)
         }
         Mutation::SignOut => {
             let Actor::Session(verifier) = command.actor else {
                 return Err(StoreError::Corrupt.into());
             };
-            let key = RecordKey::Session(verifier);
-            let Some(Record::Session { session, .. }) = reader.get(&key)? else {
+            let key = SessionKey::new(verifier);
+            let Some(SessionRow { session, .. }) = records::get(reader, key)? else {
                 return Err(StoreError::Corrupt.into());
             };
             let mut plan = Plan::new(Applied::Empty);
-            plan.put(
+            records::stage(
+                &mut plan,
                 key,
-                Record::Session {
+                SessionRow {
                     session,
                     revoked: true,
                 },
@@ -118,10 +120,9 @@ fn refresh_member_rows(reader: &impl Reader, plan: &mut Plan, account: Uuid) -> 
                     organisation_id,
                     project_id: project.id,
                 };
-                match reader.get(&RecordKey::ProjectGrant(scope, object.id))? {
-                    Some(Record::Grant(grant)) => upsert(plan, grant, required(reader, grant)?)?,
-                    None | Some(Record::Tombstone) => {}
-                    _ => return Err(StoreError::Corrupt.into()),
+                match records::get(reader, ProjectGrantKey::new(scope, object.id))? {
+                    Some(GrantRow::Grant(grant)) => upsert(plan, grant, required(reader, grant)?)?,
+                    None | Some(GrantRow::Tombstone) => {}
                 }
                 Ok(false)
             },

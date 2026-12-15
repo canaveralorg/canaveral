@@ -28,11 +28,11 @@ mod storage;
 pub use maintenance::{
     Maintenance, PruneTarget, ReceiptQueue, PRUNE_LIMIT, RECEIPT_QUOTA, RECEIPT_REPLAY_WINDOW,
 };
-use mutation::{mutation_access, prepare, Plan};
+use mutation::{mutation_access, prepare, LeaseGeneration, Plan};
 // Identity's names stay reachable under `apply` so sibling modules keep compiling
 // unchanged.
 pub use identity::validate_setup_note;
-use identity::{check, check_watch, identify, project_member_name, setup_usable, Identity, Target};
+use identity::{check, check_watch, identify, project_member_name, Identity, Target};
 
 pub fn ingress_limits(reader: &impl Reader) -> StorageResult<IngressLimits> {
     network::limits(reader)
@@ -697,8 +697,39 @@ pub(crate) fn assert_invariants(tx: &crate::store::MemoryTransaction, after: &dy
 pub(crate) fn advance_fixture_clock(tx: &mut impl Transaction, at: Timestamp) -> StorageResult<()> {
     let at = at.max(maintenance::clock(tx)?.at);
     maintenance::advance(tx, at)?;
-    ephemeral::maintain(tx, at)?;
+    maintain_environment(tx, at)?;
     network::maintain(tx, at)
+}
+
+/// Runs Environment's maintenance sweep and hands the lease generations it
+/// ended to Identity, which prunes their credentials in the same
+/// transaction. Maintenance never starts a generation.
+fn maintain_environment(tx: &mut impl Transaction, at: Timestamp) -> StorageResult<()> {
+    let mut plan = Plan::new(Applied::Empty);
+    for event in ephemeral::maintain(tx, at)? {
+        match event {
+            LeaseGeneration::Ended { object } => lease_key::remove(&mut plan, object),
+            LeaseGeneration::Started { .. } => return Err(StoreError::Corrupt),
+        }
+    }
+    for (key, row) in plan.writes {
+        tx.put(key, row)?;
+    }
+    Ok(())
+}
+
+/// Hands the lease generations Environment published in `plan` to Identity,
+/// which stages each credential after the handler's own writes, in emission
+/// order, for the command's `identity`.
+fn hand_lease_generations(plan: &mut Plan, identity: Identity) {
+    for event in std::mem::take(&mut plan.lease_generations) {
+        match event {
+            LeaseGeneration::Started { object, generation } => {
+                lease_key::register(plan, object, identity, generation)
+            }
+            LeaseGeneration::Ended { object } => lease_key::remove(plan, object),
+        }
+    }
 }
 
 pub fn apply(
@@ -723,7 +754,7 @@ pub fn apply(
             {
                 let next = at.saturating_add(u64::from(elapsed_seconds));
                 maintenance::advance(tx, next)?;
-                ephemeral::maintain(tx, next)?;
+                maintain_environment(tx, next)?;
                 network::maintain(tx, next)?;
             }
             Applied::Empty
@@ -942,7 +973,7 @@ fn apply_command(tx: &mut impl Transaction, command: &CommandV2) -> Decision<Out
     ephemeral::bind(tx, identity, &command.mutation)?;
     let (normalised, expiry) = relative_time(tx, command)?;
     let command = normalised.as_ref().unwrap_or(command);
-    let plan = match binding_replay {
+    let mut plan = match binding_replay {
         Some(Outcome::V1(applied)) => Plan::new(applied),
         None => match prepare(tx, identity, command) {
             Ok(plan) => plan,
@@ -958,6 +989,7 @@ fn apply_command(tx: &mut impl Transaction, command: &CommandV2) -> Decision<Out
             Err(error) => return Err(error),
         },
     };
+    hand_lease_generations(&mut plan, identity);
     #[cfg(any(test, feature = "testing"))]
     scope::check_plan(&command.mutation, &plan.writes, &plan.ported);
     let changed = !plan.writes.is_empty() || !plan.events.is_empty();
@@ -984,30 +1016,8 @@ fn apply_command(tx: &mut impl Transaction, command: &CommandV2) -> Decision<Out
                     generation: *generation,
                 });
             }
-            (
-                RecordKey::Setup(verifier),
-                Record::Setup(SetupRecord {
-                    redeemed: false, ..
-                }),
-            ) => {
-                prune_targets.push(PruneTarget::Setup {
-                    verifier: *verifier,
-                });
-            }
-            (
-                RecordKey::Session(verifier),
-                Record::Session {
-                    session,
-                    revoked: false,
-                },
-            ) => {
-                prune_targets.push(PruneTarget::Session {
-                    verifier: *verifier,
-                    account_id: session.account_id,
-                    session_id: session.id,
-                });
-            }
-            _ => {}
+            // Identity's setup credentials and sessions expire.
+            (key, row) => prune_targets.extend(identity::prune_target(key, row)),
         }
         tx.put(key, row)?;
     }
@@ -1510,12 +1520,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
                 return Err(ErrorCode::NotFound.into());
             };
             let setup_active = if let Some(verifier) = setup {
-                match reader.get(&RecordKey::Setup(verifier))? {
-                    Some(Record::Setup(setup)) if setup.member.is_none() => {
-                        setup_usable(reader, verifier, &setup, at)?
-                    }
-                    _ => false,
-                }
+                identity::bootstrap_setup_active(reader, verifier, at)?
             } else {
                 false
             };

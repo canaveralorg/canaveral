@@ -987,6 +987,93 @@ pub(in crate::apply) fn write_ledger(
     Ok(plan)
 }
 
+// Reservation port for Environment.
+//
+// Environment reads placement capacity and binds its admission to a ledger
+// revision only through the functions below, `current_node` and
+// `assignment_reserved`, and takes and releases its reservations through
+// `compose::cluster`'s `ephemeral_assign` and `ephemeral_unassign`, so it
+// never names a Cluster record itself. The plan an assignment or release
+// returns is written in the same transaction as Environment's own writes.
+
+/// Nodes read per page while scanning for placement.
+const NODE_PAGE: usize = 512;
+
+/// Visits every node in ID order, a page at a time, until `visit` returns
+/// true; returns whether it did.
+fn scan_nodes(
+    reader: &impl Reader,
+    mut visit: impl FnMut(Object, Record) -> Decision<bool>,
+) -> Decision<bool> {
+    let mut after = None;
+    loop {
+        let rows = reader.objects(Collection::Nodes, after, NODE_PAGE)?;
+        let done = rows.len() < NODE_PAGE;
+        for (object, row) in rows {
+            after = Some(object.id);
+            if visit(object, row)? {
+                return Ok(true);
+            }
+        }
+        if done {
+            return Ok(false);
+        }
+    }
+}
+
+/// Every node with its capacity ledger, in node ID order.
+pub(in crate::apply) fn placement_nodes(
+    reader: &impl Reader,
+) -> Decision<Vec<(Node, CapacityLedger)>> {
+    let mut result = Vec::new();
+    scan_nodes(reader, |object, row| {
+        if let Record::Resource(Resource::Node(node)) = row {
+            result.push((node, node_ledger(reader, object.id)?));
+        }
+        Ok(false)
+    })?;
+    Ok(result)
+}
+
+/// Whether `request` could be placed on some node that is not removed, were
+/// that node active, unheld and empty.
+pub(in crate::apply) fn could_ever_place(
+    reader: &impl Reader,
+    request: &PlacementRequest,
+) -> Decision<bool> {
+    scan_nodes(reader, |_, row| {
+        let Record::Resource(Resource::Node(mut node)) = row else {
+            return Ok(false);
+        };
+        if node.cluster.state == NodeState::Removed {
+            return Ok(false);
+        }
+        node.cluster.state = NodeState::Active;
+        node.cluster.placement = PlacementHold::default();
+        Ok(matches!(
+            place(PlacementSnapshot {
+                request,
+                assignment_reserved: false,
+                nodes: &[PlacementNode {
+                    node: &node,
+                    ledger: &CapacityLedger::default()
+                }]
+            }),
+            PlacementDecision::Place { .. }
+        ))
+    })
+}
+
+/// Refuses unless `node_id`'s ledger is at `expected`: `VersionConflict`
+/// when it has moved on.
+pub(in crate::apply) fn expect_ledger_revision(
+    reader: &impl Reader,
+    node_id: Uuid,
+    expected: Version,
+) -> Decision<()> {
+    super::expect_version(node_ledger(reader, node_id)?.revision, Some(expected))
+}
+
 /// Whether `hold` newly fences `node`: a terminal fact, admitted whatever
 /// any receipt budget holds. A refused or unknown node does not.
 pub(in crate::apply) fn newly_fences(

@@ -29,6 +29,20 @@ pub(in crate::apply) struct Grant<'r> {
     _snapshot: PhantomData<&'r ()>,
 }
 
+#[cfg(any(test, feature = "testing"))]
+impl Grant<'_> {
+    /// A grant a scripted Identity decided, for other owners' tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(in crate::apply) fn scripted(actor: GrantActor, action: Action, target: Target) -> Self {
+        Self {
+            actor,
+            action,
+            target,
+            _snapshot: PhantomData,
+        }
+    }
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 impl Grant<'_> {
     pub(in crate::apply) fn actor(&self) -> GrantActor {
@@ -162,12 +176,12 @@ pub(in crate::apply) fn authorize<'r>(
                     .is_some_and(|org| org.state == OrganisationState::Active)
                 {
                     if let Some(Resource::OrganisationMember(member)) =
-                        grant(reader, RecordKey::OrganisationGrant(org_id, account))?
+                        grant(reader, OrganisationGrantKey::new(org_id, account))?
                     {
                         organisation_role = Some(member.role);
                         if let Some(project) = project {
                             if let Some(Resource::ProjectMember(grant)) =
-                                grant(reader, RecordKey::ProjectGrant(project, member.id))?
+                                grant(reader, ProjectGrantKey::new(project, member.id))?
                             {
                                 project_role = Some(grant.role);
                             }
@@ -261,12 +275,13 @@ pub(in crate::apply) fn project_membership(
     };
     let Some(Resource::OrganisationMember(member)) = grant(
         reader,
-        RecordKey::OrganisationGrant(project.organisation_id, account),
+        OrganisationGrantKey::new(project.organisation_id, account),
     )?
     else {
         return Err(ErrorCode::NotFound.into());
     };
-    let Some(Record::Grant(object)) = reader.get(&RecordKey::ProjectGrant(project, member.id))?
+    let Some(GrantRow::Grant(object)) =
+        records::get(reader, ProjectGrantKey::new(project, member.id))?
     else {
         return Err(ErrorCode::NotFound.into());
     };

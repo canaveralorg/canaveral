@@ -209,23 +209,8 @@ fn prune(tx: &mut impl Transaction, target: PruneTarget) -> StorageResult<()> {
             verifier,
             account_id,
             session_id,
-        } => {
-            tx.put(RecordKey::Session(verifier), Record::Pruned)?;
-            tx.put(RecordKey::SessionId(account_id, session_id), Record::Pruned)?;
-        }
-        PruneTarget::Setup { verifier } => {
-            let key = RecordKey::Setup(verifier);
-            let Some(Record::Setup(setup)) = tx.get(&key)? else {
-                return Err(StoreError::Corrupt);
-            };
-            if let Some(member) = setup.member {
-                let pending = RecordKey::PendingSetup(member);
-                if tx.get(&pending)? == Some(Record::PendingSetup(verifier)) {
-                    tx.put(pending, Record::Pruned)?;
-                }
-            }
-            tx.put(key, Record::Pruned)?;
-        }
+        } => identity::prune_session(tx, verifier, account_id, session_id)?,
+        PruneTarget::Setup { verifier } => identity::prune_setup(tx, verifier)?,
     }
     Ok(())
 }

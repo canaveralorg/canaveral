@@ -57,10 +57,7 @@ pub(super) fn victims(
             expected_revision,
         } => {
             mutation::current_node(reader, *node)?;
-            if reader
-                .get(&RecordKey::AssignmentNode(*workload_id))?
-                .is_some()
-            {
+            if mutation::assignment_reserved(reader, *workload_id)? {
                 return Err(ErrorCode::AssignmentAlreadyReserved.into());
             }
             request.validate()?;
@@ -76,10 +73,7 @@ pub(super) fn victims(
             {
                 return Ok(Selection::Held(node.node_id, Box::new(hold)));
             }
-            mutation::expect_version(
-                mutation::node_ledger(reader, node.node_id)?.revision,
-                Some(*expected_revision),
-            )?;
+            mutation::expect_ledger_revision(reader, node.node_id, *expected_revision)?;
             (request.clone(), None, Some(node.node_id))
         }
     };

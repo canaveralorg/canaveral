@@ -5,10 +5,24 @@ use super::*;
 
 pub(super) mod grant;
 pub(in crate::apply) mod lease_key;
-// The queries other owners use instead of reading Identity's records.
-pub(super) use grant::{
-    organisation_active, project_member_role, project_membership, require_project,
+mod prune;
+mod records;
+#[cfg(any(test, feature = "testing"))]
+pub(super) mod testing;
+// Identity's own record keys; only Identity builds them.
+use records::{
+    BootstrapRow, BootstrapSetupKey, GrantRow, MembershipRevisionKey, MembershipsKey,
+    OrganisationGrantKey, OrganisationRevisionKey, OrganisationWatchRevisionKey, PasswordKey,
+    PendingSetupKey, ProjectGrantKey, ProjectKeyKey, ProjectWatchRevisionKey, SessionIdKey,
+    SessionKey, SessionRow, SetupKey,
 };
+// The queries other owners use instead of reading Identity's records.
+// Pruning Identity's expired records, for the receipt sweep and the
+// coordinator.
+pub(super) use grant::{
+    authorize, organisation_active, project_member_role, project_membership, require_project, Grant,
+};
+pub(super) use prune::{bootstrap_setup_active, prune_session, prune_setup, prune_target};
 pub(super) mod session;
 pub(super) mod setup;
 pub(super) mod tenant;
@@ -83,11 +97,13 @@ impl Target {
     }
 }
 
-pub(super) fn grant(reader: &impl Reader, key: RecordKey) -> StorageResult<Option<Resource>> {
-    match reader.get(&key)? {
-        Some(Record::Grant(object)) => object_resource(reader, object),
-        None | Some(Record::Tombstone) => Ok(None),
-        _ => Err(StoreError::Corrupt),
+pub(super) fn grant<K: scope::OwnedKey<Value = GrantRow>>(
+    reader: &impl Reader,
+    key: K,
+) -> StorageResult<Option<Resource>> {
+    match records::get(reader, key)? {
+        Some(GrantRow::Grant(object)) => object_resource(reader, object),
+        None | Some(GrantRow::Tombstone) => Ok(None),
     }
 }
 
@@ -101,7 +117,9 @@ pub(super) fn setup_usable(
         return Ok(false);
     }
     let Some(member) = setup.member else {
-        return Ok(reader.get(&RecordKey::BootstrapSetup)? == Some(Record::PendingSetup(verifier)));
+        return Ok(
+            records::get(reader, BootstrapSetupKey)? == Some(BootstrapRow::Pending(verifier))
+        );
     };
     let Some(Resource::OrganisationMember(value)) = object_resource(reader, member)? else {
         return Ok(false);
@@ -111,7 +129,7 @@ pub(super) fn setup_usable(
     };
     Ok(value.account_id.is_none()
         && org.state == OrganisationState::Active
-        && reader.get(&RecordKey::PendingSetup(member))? == Some(Record::PendingSetup(verifier)))
+        && records::get(reader, PendingSetupKey::new(member))? == Some(verifier))
 }
 
 pub(super) fn identify(
@@ -125,15 +143,14 @@ pub(super) fn identify(
         Actor::Join(verifier) => Identity::Join(verifier),
         Actor::Internal => Identity::Internal,
         Actor::Setup(verifier) => {
-            let usable = match reader.get(&RecordKey::Setup(verifier))? {
-                Some(Record::Setup(setup)) => setup_usable(reader, verifier, &setup, at)?,
+            let usable = match records::get(reader, SetupKey::new(verifier))? {
+                Some(setup) => setup_usable(reader, verifier, &setup, at)?,
                 None => false,
-                _ => return Err(StoreError::Corrupt),
             };
             Identity::Setup { verifier, usable }
         }
-        Actor::Session(verifier) => match reader.get(&RecordKey::Session(verifier))? {
-            Some(Record::Session {
+        Actor::Session(verifier) => match records::get(reader, SessionKey::new(verifier))? {
+            Some(SessionRow {
                 session,
                 revoked: false,
             }) if at < session.expires_at => {
@@ -145,11 +162,10 @@ pub(super) fn identify(
                     _ => return Err(StoreError::Corrupt),
                 }
             }
-            Some(Record::Session { .. }) | None => Identity::Revoked,
-            _ => return Err(StoreError::Corrupt),
+            Some(SessionRow { .. }) | None => Identity::Revoked,
         },
-        Actor::ProjectKey(verifier) => match reader.get(&RecordKey::ProjectKey(verifier))? {
-            Some(Record::Grant(object)) => match object_resource(reader, object)? {
+        Actor::ProjectKey(verifier) => match records::get(reader, ProjectKeyKey::new(verifier))? {
+            Some(GrantRow::Grant(object)) => match object_resource(reader, object)? {
                 Some(Resource::ProjectKey(key)) => {
                     let active = organisation(reader, key.project.organisation_id)?
                         .is_some_and(|org| org.state == OrganisationState::Active)
@@ -168,8 +184,7 @@ pub(super) fn identify(
                 None => Identity::Revoked,
                 _ => return Err(StoreError::Corrupt),
             },
-            Some(Record::Tombstone) | None => Identity::Revoked,
-            _ => return Err(StoreError::Corrupt),
+            Some(GrantRow::Tombstone) | None => Identity::Revoked,
         },
     })
 }
@@ -178,11 +193,7 @@ pub(super) fn membership_objects(
     reader: &impl Reader,
     account: Uuid,
 ) -> StorageResult<Vec<Object>> {
-    match reader.get(&RecordKey::AccountMemberships(account))? {
-        None => Ok(Vec::new()),
-        Some(Record::Memberships(objects)) => Ok(objects),
-        _ => Err(StoreError::Corrupt),
-    }
+    Ok(records::get(reader, MembershipsKey::new(account))?.unwrap_or_default())
 }
 
 pub(super) fn account_name(reader: &impl Reader, id: Uuid) -> StorageResult<String> {
@@ -329,26 +340,23 @@ pub(super) fn check_watch(
     }
     let (membership_revision, scope_revision) = match (identity, scope) {
         (Identity::Person { account, .. }, WatchScope::Organisation { organisation_id }) => (
+            access_revision(reader, MembershipRevisionKey::new(organisation_id, account))?,
             access_revision(
                 reader,
-                RecordKey::MembershipRevision(organisation_id, account),
-            )?,
-            access_revision(
-                reader,
-                RecordKey::OrganisationWatchRevision(organisation_id, account),
+                OrganisationWatchRevisionKey::new(organisation_id, account),
             )?,
         ),
         (Identity::Person { account, .. }, WatchScope::Project { project }) => (
             access_revision(
                 reader,
-                RecordKey::MembershipRevision(project.organisation_id, account),
+                MembershipRevisionKey::new(project.organisation_id, account),
             )?,
-            access_revision(reader, RecordKey::ProjectWatchRevision(account, project))?,
+            access_revision(reader, ProjectWatchRevisionKey::new(account, project))?,
         ),
         _ => (Cursor::default(), Cursor::default()),
     };
     let organisation_revision = match target.scopes().0 {
-        Some(id) => access_revision(reader, RecordKey::OrganisationRevision(id))?,
+        Some(id) => access_revision(reader, OrganisationRevisionKey::new(id))?,
         None => Cursor::default(),
     };
     Ok(WatchGrant {
@@ -358,12 +366,11 @@ pub(super) fn check_watch(
     })
 }
 
-pub(super) fn access_revision(reader: &impl Reader, key: RecordKey) -> StorageResult<Cursor> {
-    match reader.get(&key)? {
-        None => Ok(Cursor::default()),
-        Some(Record::AccessRevision(revision)) => Ok(revision),
-        _ => Err(StoreError::Corrupt),
-    }
+pub(super) fn access_revision<K: scope::OwnedKey<Value = Cursor>>(
+    reader: &impl Reader,
+    key: K,
+) -> StorageResult<Cursor> {
+    Ok(records::get(reader, key)?.unwrap_or_default())
 }
 
 /// Identity's own admission: a setup credential is usable only by the caller
@@ -372,7 +379,7 @@ pub(super) fn guard(tx: &impl Reader, identity: Identity, command: &CommandV2) -
     match command.mutation {
         Mutation::AcceptSetup { verifier } => {
             if !matches!(identity, Identity::Person { .. })
-                || !matches!(tx.get(&RecordKey::Setup(verifier))?, Some(Record::Setup(ref setup))
+                || !matches!(records::get(tx, SetupKey::new(verifier))?, Some(ref setup)
                     if setup.member.is_some() && setup_usable(tx, verifier, setup, command.at)?)
             {
                 return Err(ErrorCode::InvalidCredentials.into());
@@ -420,15 +427,13 @@ pub(super) fn read(
             check(reader, identity, Action::Internal, Target::Public)?;
             match (
                 resource(reader, Subject::Account(account_id))?,
-                reader.get(&RecordKey::Password(account_id))?,
+                records::get(reader, PasswordKey::new(account_id))?,
             ) {
-                (Some(Resource::Account(account)), Some(Record::Password(password))) => {
-                    View::Login {
-                        account_id,
-                        version: account.version,
-                        password,
-                    }
-                }
+                (Some(Resource::Account(account)), Some(password)) => View::Login {
+                    account_id,
+                    version: account.version,
+                    password,
+                },
                 (None, None) => return Err(ErrorCode::InvalidCredentials.into()),
                 _ => return Err(StoreError::Corrupt.into()),
             }
@@ -438,8 +443,7 @@ pub(super) fn read(
             let Actor::Session(verifier) = actor else {
                 return Err(StoreError::Corrupt.into());
             };
-            let Some(Record::Session { session, .. }) =
-                reader.get(&RecordKey::Session(verifier))?
+            let Some(SessionRow { session, .. }) = records::get(reader, SessionKey::new(verifier))?
             else {
                 return Err(StoreError::Corrupt.into());
             };

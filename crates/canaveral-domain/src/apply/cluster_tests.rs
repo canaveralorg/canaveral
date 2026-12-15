@@ -5207,7 +5207,12 @@ const COMPOSE_PROJECT: ProjectScope = ProjectScope {
 /// The staged plan of `command`, prepared without applying it.
 fn staged(tx: &MemoryTransaction, command: &CommandV2) -> Plan {
     let identity = identify(tx, command.actor, command.at).unwrap();
-    prepare(tx, identity, command).unwrap_or_else(|_| panic!("{:?} was refused", command.mutation))
+    let mut plan = prepare(tx, identity, command)
+        .unwrap_or_else(|_| panic!("{:?} was refused", command.mutation));
+    // As the coordinator does, hand Environment's lease generations to
+    // Identity, which stages their credentials after the handler's writes.
+    hand_lease_generations(&mut plan, identity);
+    plan
 }
 
 /// The kinds of the staged keys in order, and an FNV-1a digest of the whole
@@ -5457,7 +5462,6 @@ fn compose_fence_stages_the_parent_commit_sequence() {
                 "IngressFenceEntry",
                 "IngressFenceQueue",
                 "EphemeralAssignment",
-                "LeaseCredential",
                 "Subject",
                 "AssignmentRevision",
                 "PermanentReservation",
@@ -5467,10 +5471,15 @@ fn compose_fence_stages_the_parent_commit_sequence() {
                 "AssignmentNode",
                 "EphemeralUsage",
                 "EphemeralUsage",
+                // Identity stages the fenced lease's credential from
+                // Environment's generation event after the handler's writes
+                // (CVRL-101); the parent commit staged it after
+                // EphemeralAssignment. The stored rows are the same.
+                "LeaseCredential",
             ]
             .map(String::from)
             .to_vec(),
-            5_197_492_010_575_518_909,
+            8_015_586_834_740_004_699,
         )
     );
 }
