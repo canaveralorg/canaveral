@@ -303,3 +303,42 @@ pub(in crate::apply) mod testing {
         RecoveryAuditKey::new(actor, operation_id, object, action, at).record_key()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// This file's own source, so the test can pin the visibility that seals
+    /// Storage's keys: a `compile_fail` doctest runs outside the crate and
+    /// cannot try to build a key from another module of this crate.
+    const SOURCE: &str = include_str!("keys.rs");
+
+    #[test]
+    fn sealed_keys_are_built_inside_storage_only() {
+        let constructor = concat!("fn ", "new(");
+        let constructors: Vec<&str> = SOURCE
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains(constructor) && !line.contains('"'))
+            .collect();
+        // The `sealed!` macro's constructor and the recovery audit key's.
+        assert_eq!(constructors.len(), 2, "{constructors:?}");
+        for line in constructors {
+            assert!(
+                line.starts_with(concat!("pub(in crate::apply::storage) ", "fn new(")),
+                "a Storage key constructor is visible outside Storage: {line}"
+            );
+        }
+
+        let lines: Vec<&str> = SOURCE.lines().map(str::trim).collect();
+        // The macro's newtype field stays private, so the tuple constructor
+        // is no back door.
+        assert!(lines.contains(&"pub struct $name($inner);"));
+        // The recovery audit key's fields stay private.
+        for field in ["actor", "operation_id", "object", "action", "at"] {
+            assert!(!lines
+                .iter()
+                .any(|line| line.starts_with("pub") && line.contains(&format!(" {field}: "))));
+        }
+        // ExecutionVolumes is one of the sealed newtypes.
+        assert!(lines.contains(&"ExecutionVolumesKey(Version)"));
+    }
+}

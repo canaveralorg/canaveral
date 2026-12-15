@@ -63,9 +63,24 @@
 //! decode a stored key through the persistence facade and read its value,
 //! but cannot build one.
 //!
+//! These fixtures guard the seal as another crate sees it. The first only
+//! shows that the variant's payload is a key type, not a bare version: it
+//! would still fail with a public constructor. The second shows that the key
+//! type has no public path, so another crate cannot reach its constructor at
+//! all. Inside this crate the seal is the constructor's
+//! `pub(in crate::apply::storage)` visibility and the newtypes' private
+//! fields, which `compile_fail` cannot reach; the unit test
+//! `apply::storage::keys::tests::sealed_keys_are_built_inside_storage_only`
+//! pins those instead.
+//!
 //! ```compile_fail
 //! use canaveral_domain::persistence::RecordKey;
 //! let key = RecordKey::ExecutionVolumes(1);
+//! ```
+//!
+//! ```compile_fail
+//! use canaveral_domain::persistence::{ExecutionVolumesKey, RecordKey};
+//! let key = RecordKey::ExecutionVolumes(ExecutionVolumesKey::new(1));
 //! ```
 //!
 //! ```
