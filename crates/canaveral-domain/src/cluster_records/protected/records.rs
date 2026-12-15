@@ -1,7 +1,7 @@
 //! The keys of Cluster's protected-execution records.
 //!
 //! Only Cluster can build these keys: each newtype's field is private and its
-//! constructor is visible inside `crate::cluster` only, so a handler of any
+//! constructor is visible inside `crate::cluster_records` only, so a handler of any
 //! other owner cannot name a protected record, in this crate or another one.
 //! The serde form is transparent, so the stored bytes, primary keys and
 //! snapshot order are those of the inner value.
@@ -51,7 +51,7 @@ pub struct PermitId(Version);
 pub struct ContactId(Uuid);
 
 impl AdmissionId {
-    pub(in crate::cluster) fn new(execution_generation: Uuid) -> Self {
+    pub(in crate::cluster_records) fn new(execution_generation: Uuid) -> Self {
         Self(execution_generation)
     }
 
@@ -62,7 +62,7 @@ impl AdmissionId {
 }
 
 impl PermitId {
-    pub(in crate::cluster) fn new(permit_id: Version) -> Self {
+    pub(in crate::cluster_records) fn new(permit_id: Version) -> Self {
         Self(permit_id)
     }
 
@@ -73,7 +73,7 @@ impl PermitId {
 }
 
 impl ContactId {
-    pub(in crate::cluster) fn new(node_id: Uuid) -> Self {
+    pub(in crate::cluster_records) fn new(node_id: Uuid) -> Self {
         Self(node_id)
     }
 

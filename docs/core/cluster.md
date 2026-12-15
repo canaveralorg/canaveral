@@ -1,5 +1,11 @@
 # Cluster domain contract
 
+Cluster's contract (node identity and roles, capacity ledgers, placement,
+protected-execution lease types, the execution permit and host contact) lives
+in the `canaveral-domain-cluster` crate, which links only Foundation;
+`canaveral-domain` re-exports it and keeps the records and the checks that
+read them in its `cluster_records` adapter.
+
 The first node still creates an installation and starts active with control
 intent. Phase 1 stores records for more than one node. The daemon supplies its
 own node ID from the store's local identity marker to `LocalNode { node_id }`.

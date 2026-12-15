@@ -197,9 +197,9 @@ fn credential_matches(record: &LeaseCredential, scope: LeaseScope, verifier: Ver
 /// The node a lease runs on, as the key check needs it: `NotFound` when the
 /// node no longer serves the incarnation the lease holds.
 ///
-/// Cluster seam: a later Cluster view replaces the `current_node` call.
+/// Cluster seam: the node is read through Cluster's view.
 fn node_serves(reader: &impl Reader, node: NodeActor) -> Decision<Node> {
-    match mutation::current_node(reader, node) {
+    match mutation::cluster_view::node_at(reader, node) {
         Err(Failure::Rejected(_)) => Err(ErrorCode::NotFound.into()),
         result => result,
     }
@@ -243,7 +243,7 @@ pub(in crate::apply) fn check_bulk(
     verifier: Verifier,
 ) -> Decision<Result<Timestamp, BulkLeaseRefusal>> {
     use BulkLeaseRefusal::*;
-    let control = match mutation::current_node(reader, control) {
+    let control = match mutation::cluster_view::node_at(reader, control) {
         Ok(node) => node,
         Err(Failure::Rejected(_)) => return Ok(Err(ControlAuthorityRevoked)),
         Err(error) => return Err(error),
@@ -285,7 +285,7 @@ pub(in crate::apply) fn check_bulk(
     if lease.node.incarnation != target.node.incarnation {
         return Ok(Err(StaleIncarnation));
     }
-    let node = match mutation::current_node(reader, target.node) {
+    let node = match mutation::cluster_view::node_at(reader, target.node) {
         Ok(node) => node,
         Err(Failure::Rejected(_)) => return Ok(Err(StaleIncarnation)),
         Err(error) => return Err(error),

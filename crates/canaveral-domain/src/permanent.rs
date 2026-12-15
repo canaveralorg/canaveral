@@ -1,9 +1,11 @@
 use crate::{
-    Bucket, EphemeralCapacity, ErrorCode, Fingerprint, HostPlatform, HostRole, Node, NodeActor,
-    NodeTenancy, Object, PlacementRequest, ProjectScope, Resources, ServiceSpec, Timestamp,
-    Version, VmSpec, WorkloadKind, MAX_SERVICE_CONTAINERS, MAX_SERVICE_REPLICAS,
+    Bucket, EphemeralCapacity, ErrorCode, HostPlatform, HostRole, Node, NodeActor, NodeTenancy,
+    Object, PlacementRequest, ProjectScope, Resources, ServiceSpec, Timestamp, Version, VmSpec,
+    WorkloadKind, MAX_SERVICE_CONTAINERS, MAX_SERVICE_REPLICAS,
 };
 pub use canaveral_domain_foundation::PermanentKind;
+// Cluster's execution-permit contract, at its pre-move paths.
+pub use crate::cluster::{PermanentProtection, PermanentWork, ReportPermit};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -292,31 +294,6 @@ impl PlacementBlockReason {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermanentProtection {
-    #[default]
-    Local,
-    FailoverProtected,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PermanentWork {
-    pub object: Object,
-    pub replica: u16,
-    pub permit: ReportPermit,
-}
-
-impl PermanentWork {
-    pub fn node(self) -> crate::NodeActor {
-        self.permit.node
-    }
-    pub fn generation(self) -> Version {
-        self.permit.generation
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermanentHold {
@@ -454,16 +431,6 @@ pub struct PermanentReconcileItem {
     pub object: Object,
     pub replicas: u16,
     pub retiring: Option<u16>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReportPermit {
-    pub id: Version,
-    pub reservation_revision: Option<Version>,
-    pub protection: PermanentProtection,
-    pub node: NodeActor,
-    pub generation: Version,
 }
 
 /// The permanent replica slot a placement is for. A permanent `Assign` names
@@ -720,22 +687,6 @@ impl PermanentSpec {
         }
         Ok(())
     }
-}
-
-/// Stable reservation identity for one project resource and replica slot.
-/// The reconciler reuses the slot across desired generations. The ID is a
-/// version 8 UUID, so apply can recognise a slot identity and refuse an
-/// `Assign` that reserves one without naming its live slot.
-pub fn permanent_assignment(object: Object, replica: u16) -> Uuid {
-    // All fields in Object and the slot are infallibly JSON serializable.
-    let bytes = serde_json::to_vec(&("permanent-replica-v1", object, replica))
-        .expect("reservation identity");
-    uuid::Builder::from_custom_bytes(
-        Fingerprint::of(&bytes).bytes()[..16]
-            .try_into()
-            .expect("fixed length"),
-    )
-    .into_uuid()
 }
 
 /// Whether `workload_id` has the shape of a permanent slot identity.

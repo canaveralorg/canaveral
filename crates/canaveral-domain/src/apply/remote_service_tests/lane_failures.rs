@@ -604,7 +604,9 @@ fn remote_reserve_with_a_lost_reply_never_charges_twice() {
     else {
         panic!("no placement");
     };
-    let ledger = |tx: &MemoryTransaction| mutation::node_ledger(tx, node.node_id).unwrap();
+    let ledger = |tx: &MemoryTransaction| {
+        mutation::cluster_view::ledger(&OwnerView::reader(tx), node.node_id).unwrap()
+    };
     let before = ledger(&tx);
     let reserve = RemotePlacement::Reserve {
         object,

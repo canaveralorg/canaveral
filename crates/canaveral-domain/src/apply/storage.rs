@@ -63,7 +63,7 @@ fn host(reader: &impl Reader, identity: Identity) -> Decision<NodeActor> {
     let Identity::Node(actor) = identity else {
         return Err(ErrorCode::VolumeReportAuthority.into());
     };
-    let node = mutation::current_node(reader, actor).map_err(|error| match error {
+    let node = mutation::cluster_view::node_at(reader, actor).map_err(|error| match error {
         Failure::Rejected(_) => Failure::Rejected(ErrorCode::VolumeReportAuthority),
         other => other,
     })?;
@@ -565,7 +565,7 @@ pub(super) fn requirements(
         {
             return blocked(ErrorCode::VolumeNotReady);
         }
-        match mutation::current_node(reader, copy.node) {
+        match mutation::cluster_view::node_at(reader, copy.node) {
             Ok(node) if candidate(&ClusterReservations::reading(reader), &node, &row).is_ok() => {}
             Ok(_) | Err(Failure::Rejected(_)) => return blocked(ErrorCode::VolumeNotReady),
             Err(error) => return Err(error),
@@ -777,7 +777,7 @@ pub(super) fn prepare(
                 return Err(ErrorCode::AlreadyExists.into());
             }
             let cluster = ClusterReservations::new(reader, command.at);
-            let node = mutation::current_node(reader, node)?;
+            let node = mutation::cluster_view::node_at(reader, node)?;
             candidate(&cluster, &node, &value)?;
             let ledger_revision = cluster.ledger(node.id)?.ledger.revision;
             mutation::expect_version(ledger_revision, Some(expected_ledger))?;
@@ -1014,7 +1014,7 @@ pub(super) fn prepare(
 }
 
 fn live_copy_node(reader: &impl Reader, copy: VolumeCopy) -> Decision<Node> {
-    mutation::current_node(reader, copy.node).map_err(|error| match error {
+    mutation::cluster_view::node_at(reader, copy.node).map_err(|error| match error {
         Failure::Rejected(_) => ErrorCode::VolumeNotReady.into(),
         other => other,
     })

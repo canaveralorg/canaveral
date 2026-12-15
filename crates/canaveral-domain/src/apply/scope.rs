@@ -635,7 +635,7 @@ mod tests {
         assert_eq!(key_owner(&RecordKey::Maintenance), Owner::Foundation);
         assert_eq!(key_owner(&RecordKey::BootstrapSetup), Owner::Identity);
         assert_eq!(
-            key_owner(&crate::cluster::protected::records::testing::permit_key(1)),
+            key_owner(&crate::cluster_records::protected::records::testing::permit_key(1)),
             Owner::Cluster
         );
         assert_eq!(
@@ -828,7 +828,8 @@ mod tests {
 
     #[test]
     fn check_plan_accepts_a_write_staged_through_a_port() {
-        let key = crate::cluster::protected::records::testing::admission_key(Uuid::from_u128(10));
+        let key =
+            crate::cluster_records::protected::records::testing::admission_key(Uuid::from_u128(10));
         let service = permanent(PermanentKind::Service);
         check_plan(
             &Mutation::DeletePermanent { object: service },
@@ -841,7 +842,7 @@ mod tests {
     /// against the memory backend. canaveral-store repeats them on SQLite.
     mod protected_execution {
         use crate::apply::cluster_tests::{fixture, AT, HOST};
-        use crate::cluster::protected::records::testing::{admission_key, contact_key};
+        use crate::cluster_records::protected::records::testing::{admission_key, contact_key};
         use crate::store::MemoryTransaction;
         use crate::testing::compute::{vm_object, VmExecutionPlan};
         use crate::testing::{fail_stage_after, ProtectedSequence};
@@ -888,9 +889,12 @@ mod tests {
                 step(&mut tx, command);
             }
             step(&mut tx, plan.create());
-            let revision = crate::apply::mutation::node_ledger(&tx, HOST.node_id)
-                .unwrap()
-                .revision;
+            let revision = crate::apply::mutation::cluster_view::ledger(
+                &crate::apply::OwnerView::reader(&tx),
+                HOST.node_id,
+            )
+            .unwrap()
+            .revision;
             step(&mut tx, plan.assign(revision));
             let Applied::PermanentPermit(permit) = step(&mut tx, plan.permit()) else {
                 panic!("no VM permit");
@@ -997,8 +1001,8 @@ mod tests {
                 assert_eq!(tx.change_bounds(), once.change_bounds(), "{command:?}");
             }
             let ledger = ledger(&tx);
-            assert!(ledger.retired);
-            assert!(ledger.last.is_some());
+            assert!(ledger.retired());
+            assert!(ledger.renewed());
         }
     }
 }

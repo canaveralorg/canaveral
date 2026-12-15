@@ -226,7 +226,7 @@ impl PublicNodeIdentity {
         (key != [0; 32]).then_some(endpoint)
     }
 
-    pub(crate) fn unchanged_non_mesh_endpoints(&self, before: &Self) -> bool {
+    pub fn unchanged_non_mesh_endpoints(&self, before: &Self) -> bool {
         let is_non_mesh = |endpoint: &&String| !endpoint.starts_with(MESH_ENDPOINT_PREFIX);
         self.endpoints
             .iter()

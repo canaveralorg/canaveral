@@ -1059,9 +1059,9 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::scope::tests::check_plan_accepts_a_write_staged_through_a_port
-          - canaveral_domain::cluster::protected::records::tests::owner_view_reads_staged_writes_over_the_reader
-          - canaveral_domain::cluster::protected::records::tests::owner_view_refuses_a_record_of_another_type
-          - canaveral_domain::cluster::protected::records::tests::sealed_keys_keep_the_inner_encoding_and_order
+          - canaveral_domain::cluster_records::protected::records::tests::owner_view_reads_staged_writes_over_the_reader
+          - canaveral_domain::cluster_records::protected::records::tests::owner_view_refuses_a_record_of_another_type
+          - canaveral_domain::cluster_records::protected::records::tests::sealed_keys_keep_the_inner_encoding_and_order
           - canaveral_domain::apply::cluster_tests::protected_execution_port_keeps_the_write_order
           - canaveral_domain::persistence::tests::record_key_encoding_is_stable
   - capabilities:
@@ -1262,7 +1262,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::learner_eligibility_and_control_node_writes_share_the_membership_order
-          - canaveral_domain::cluster::control::tests::cluster_control_learner_needs_an_active_control_row_and_its_pin
+          - canaveral_domain_cluster::control::tests::cluster_control_learner_needs_an_active_control_row_and_its_pin
   - capabilities:
       - trait:ConsensusGate.allow_node_relay
       - feature:forwarded-node-actor-provenance
@@ -1272,7 +1272,7 @@ coverage:
         tests:
           - canaveral_store::replication::tests::forwarded_node_actors_require_self_or_an_explicit_committed_voter_relay
           - canaveral_store::replication::tests::committed_voter_can_still_forward_a_replicated_session_verifier
-          - canaveral_domain::cluster::relay::tests::cluster_relay_control_gate_takes_only_the_hosts_own_reports
+          - canaveral_domain::cluster_records::relay::tests::cluster_relay_control_gate_takes_only_the_hosts_own_reports
   - capabilities:
       - trait:ConsensusGate.requires_single_voter
       - feature:assigned-index-single-voter-command
@@ -1287,8 +1287,8 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::revoked_raft_learner_fences_domain_removal_and_reenrolment_until_departure
-          - canaveral_domain::cluster::consensus::tests::cluster_consensus_member_writes_keep_the_incarnation_and_the_row
-          - canaveral_domain::cluster::control::tests::cluster_control_authority_loss_covers_state_role_and_ca
+          - canaveral_domain_cluster::consensus::tests::cluster_consensus_member_writes_keep_the_incarnation_and_the_row
+          - canaveral_domain_cluster::control::tests::cluster_control_authority_loss_covers_state_role_and_ca
   - capabilities:
       - feature:tls-prebound-listener
     checks:
@@ -1548,9 +1548,9 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::tls_processes::control_membership_sigkill_preserves_atomic_trust
-          - canaveral_domain::cluster::control::tests::cluster_control_effect_version_is_pinned
-          - canaveral_domain::cluster::control::tests::cluster_control_removal_clears_the_role_and_records_the_change
-          - canaveral_domain::cluster::control::tests::cluster_control_removal_ignores_absent_and_refuses_corrupt_rows
+          - canaveral_domain_cluster::control::tests::cluster_control_effect_version_is_pinned
+          - canaveral_domain::cluster_records::control::tests::cluster_control_removal_clears_the_role_and_records_the_change
+          - canaveral_domain::cluster_records::control::tests::cluster_control_removal_ignores_absent_and_refuses_corrupt_rows
           - canaveral_store::replication::tests::replica_refuses_membership_with_a_different_domain_effect_version
   - capabilities:
       - trait:Transport.apply_trust
@@ -1746,9 +1746,9 @@ coverage:
         tests:
           - canaveral_store::replication::admission::tests::every_forwarded_mutation_has_a_rule_and_its_denials
           - canaveral_store::replication::admission::tests::only_a_voter_relays_a_non_member_report
-          - canaveral_domain::cluster::relay::tests::cluster_relay_binds_node_commands_to_the_sender
-          - canaveral_domain::cluster::relay::tests::cluster_relay_unwraps_one_relative_lifetime
-          - canaveral_domain::cluster::relay::tests::cluster_relay_needs_a_voter_for_everything_but_own_node
+          - canaveral_domain::cluster_records::relay::tests::cluster_relay_binds_node_commands_to_the_sender
+          - canaveral_domain::cluster_records::relay::tests::cluster_relay_unwraps_one_relative_lifetime
+          - canaveral_domain::cluster_records::relay::tests::cluster_relay_needs_a_voter_for_everything_but_own_node
           - canaveral_store::replication::tests::peer_cannot_propose_node_authority_for_another_node
           - canaveral_store::replication::tests::forwarded_control_authority_needs_a_committed_voter
           - canaveral_store::replication::tests::learner_refuses_what_needs_a_voter_before_forwarding
@@ -2765,8 +2765,8 @@ coverage:
           - canaveral_domain::apply::cluster_tests::a_committed_fence_returns_its_exclusion_evidence
           - canaveral_domain::apply::cluster_tests::unfencing_waits_for_the_ingress_fact
           - canaveral_domain::apply::cluster_tests::assignment_is_deterministic_exhausts_and_refuses_a_concurrent_reservation
-          - canaveral_domain::cluster::placement::tests::admit_reserves_the_request_when_every_fact_allows_it
-          - canaveral_domain::cluster::placement::tests::admit_refuses_in_the_fixed_order
+          - canaveral_domain_cluster::placement::tests::admit_reserves_the_request_when_every_fact_allows_it
+          - canaveral_domain_cluster::placement::tests::admit_refuses_in_the_fixed_order
           - canaveral_store::tests::plan_placement_loads_full_sqlite_snapshot
           - command_roundtrip::command_roundtrip
   - capabilities:
@@ -2790,13 +2790,13 @@ coverage:
         tests:
           - canaveral_domain::apply::cluster_tests::preemptible_capacity_is_reported_without_evicting
           - canaveral_domain::apply::cluster_tests::failover_prefers_free_permanent_budget_and_never_uses_occupied_ephemeral_space
-          - canaveral_domain::cluster::placement::tests::only_preemptible_environments_occupy_the_failover_reserve
+          - canaveral_domain_cluster::placement::tests::only_preemptible_environments_occupy_the_failover_reserve
   - capabilities:
       - feature:failover-reserve-preemptible-only
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_domain::cluster::placement::tests::only_preemptible_environments_occupy_the_failover_reserve
+          - canaveral_domain_cluster::placement::tests::only_preemptible_environments_occupy_the_failover_reserve
           - canaveral_domain::apply::cluster_tests::only_preemptible_environments_may_occupy_the_failover_reserve
           - canaveral_domain::apply::cluster_tests::generated_cluster_commands_preserve_capacity
   - capabilities:
@@ -2857,9 +2857,9 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::tests::snapshot_install_checks_the_ordinary_reservation_limit_by_provenance
-          - canaveral_domain::cluster::capacity::tests::stored_ledger_accepts_the_limit_and_exempts_failover_claims
-          - canaveral_domain::cluster::capacity::tests::stored_ledger_over_the_limit_is_refused
-          - canaveral_domain::cluster::capacity::tests::stored_ledger_with_an_invalid_reservation_is_refused
+          - canaveral_domain_cluster::capacity::tests::stored_ledger_accepts_the_limit_and_exempts_failover_claims
+          - canaveral_domain_cluster::capacity::tests::stored_ledger_over_the_limit_is_refused
+          - canaveral_domain_cluster::capacity::tests::stored_ledger_with_an_invalid_reservation_is_refused
           - canaveral_domain::apply::cluster_tests::ordinary_reservations_stop_at_the_limit_and_failover_claims_are_exempt
           - canaveral_domain::apply::cluster_tests::fencing_completes_on_a_ledger_past_the_limit
   - capabilities:
@@ -8387,9 +8387,9 @@ coverage:
           - canaverald::reconcile::compute::tests::an_exit_restarts_in_place_only_when_the_domain_reports_it_due
       - job: core/foundation-store
         tests:
-          - canaveral_domain::cluster::standing::tests::execution_standing_reads_each_watermark_and_the_node_standing
-          - canaveral_domain::cluster::standing::tests::slot_reservation_reads_the_reservation_and_its_revision
-          - canaveral_domain::cluster::standing::tests::container_admission_retirement_needs_a_live_admission
+          - canaveral_domain::cluster_records::standing::tests::execution_standing_reads_each_watermark_and_the_node_standing
+          - canaveral_domain::cluster_records::standing::tests::slot_reservation_reads_the_reservation_and_its_revision
+          - canaveral_domain::cluster_records::standing::tests::container_admission_retirement_needs_a_live_admission
 
   - capabilities:
       - feature:compute-vm-spec-translation
@@ -8532,7 +8532,7 @@ coverage:
           - canaverald::compute::vm_driver::tests::protected_work_is_refused_before_the_driver_starts_it
       - job: core/foundation-store
         tests:
-          - canaveral_domain::cluster::protected::tests::admission_asks_the_binding_fact_once
+          - canaveral_domain::cluster_records::protected::tests::admission_asks_the_binding_fact_once
           - canaveral_domain::apply::compute::compute_tests::current_vm_work_is_admitted
 
   - capabilities:
@@ -10429,7 +10429,7 @@ coverage:
           - canaveral_domain::apply::compute::compute_tests::a_permit_for_another_replica_or_vm_is_refused
           - canaveral_domain::apply::compute::compute_tests::a_service_behind_the_workload_is_refused
           - canaveral_domain::apply::compute::compute_tests::renewal_after_a_vm_edit_is_refused
-          - canaveral_domain::cluster::protected::tests::admission_asks_the_binding_fact_once
+          - canaveral_domain::cluster_records::protected::tests::admission_asks_the_binding_fact_once
           - command_roundtrip::command_roundtrip
           - canaveral_store::tests::snapshot_install_preserves_renewal_identity_and_retirement
           - canaveral_domain::apply::scope::tests::protected_execution::rejection_after_early_stage_commits_nothing
@@ -10957,7 +10957,7 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_domain::cluster::placement::tests::spread_count_orders_only_placeable_candidates
+          - canaveral_domain_cluster::placement::tests::spread_count_orders_only_placeable_candidates
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::three_replicas_spread_over_three_hosts
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::three_replicas_on_two_hosts_land_two_and_one
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::spreading_never_chooses_an_ineligible_host

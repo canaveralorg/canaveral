@@ -1,6 +1,6 @@
 use super::*;
 
-mod view;
+pub(in crate::apply) mod view;
 
 // Ports Cluster consumes.
 
@@ -82,9 +82,8 @@ fn read_node(reader: &impl Reader, id: Uuid) -> Decision<Node> {
     }
 }
 
-/// Peers still read nodes here; Cluster and the coordinator read
-/// [`view::node_at`], the coordinator through `ports::ClusterFacts`.
-pub(in crate::apply) fn current_node(reader: &impl Reader, node: NodeActor) -> Decision<Node> {
+/// Cluster's handlers read nodes here; peers read [`view::node_at`].
+fn current_node(reader: &impl Reader, node: NodeActor) -> Decision<Node> {
     view::node_at(reader, node)
 }
 
@@ -96,11 +95,8 @@ pub(in crate::apply) fn node_defaults(reader: &impl Reader) -> StorageResult<Nod
     }
 }
 
-/// Peers still read ledgers here; Cluster reads [`view::ledger`].
-pub(in crate::apply) fn node_ledger(
-    reader: &impl Reader,
-    id: Uuid,
-) -> StorageResult<CapacityLedger> {
+/// Cluster's handlers read ledgers here; peers read [`view::ledger`].
+fn node_ledger(reader: &impl Reader, id: Uuid) -> StorageResult<CapacityLedger> {
     view::ledger(&crate::apply::scope::OwnerView::reader(reader), id)
 }
 
@@ -502,13 +498,15 @@ pub(in crate::apply) fn prepare(
             previous_revision,
             inventory,
         } => {
-            let contact = crate::cluster::host_contact::observe(
+            let contact = crate::cluster_records::host_contact::observe(
                 &super::super::scope::OwnerView::reader(reader),
                 *node,
                 Some((*previous_revision, *received_at)),
             )??;
             let mut plan = report_inventory(reader, node.node_id, inventory, at)?;
-            plan.stage(crate::cluster::protected::stage_host_contact(contact));
+            plan.stage(crate::cluster_records::protected::stage_host_contact(
+                contact,
+            ));
             Ok(plan)
         }
         Mutation::ReportInventory {
@@ -566,7 +564,7 @@ pub(in crate::apply) fn prepare(
                 // organisation land beside them, so the operator drains first.
                 if *tenancy == NodeTenancy::Shared
                     && ledger.reservations.values().any(|request| {
-                        crate::cluster::placement::runs_direct(request.role, request.workload_kind)
+                        crate::cluster::runs_direct(request.role, request.workload_kind)
                     })
                 {
                     return Err(ErrorCode::NodeHasDirectReservations.into());
@@ -978,11 +976,7 @@ fn protected_execution(reader: &impl Reader, command: &CommandV2) -> Decision<Pl
     Ok(plan)
 }
 
-pub(in crate::apply) fn write_ledger(
-    mut value: Node,
-    ledger: CapacityLedger,
-    at: Timestamp,
-) -> Decision<Plan> {
+fn write_ledger(mut value: Node, ledger: CapacityLedger, at: Timestamp) -> Decision<Plan> {
     let id = value.id;
     value.cluster.ledger_revision = ledger.revision;
     value.cluster.over_committed =
@@ -993,6 +987,21 @@ pub(in crate::apply) fn write_ledger(
         Record::CapacityLedger(ledger),
     );
     Ok(plan)
+}
+
+/// Bumps the capacity ledger revision of `node` and rewrites its record, in
+/// that order. Returns the plan and the new revision.
+pub(in crate::apply) fn bump_ledger(
+    reader: &impl Reader,
+    node: NodeActor,
+    at: Timestamp,
+) -> Decision<(Plan, Version)> {
+    let host = current_node(reader, node)?;
+    let mut ledger = node_ledger(reader, node.node_id)?;
+    ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
+    let revision = ledger.revision;
+    let plan = write_ledger(host, ledger, at)?;
+    Ok((plan, revision))
 }
 
 // Reservation port for Environment.
@@ -1197,7 +1206,7 @@ pub(in crate::apply) fn reserve(
     at: Timestamp,
 ) -> Decision<Plan> {
     let reservation =
-        crate::cluster::placement::admit_assignment(&value, &ledger, workload_id, request, facts)?;
+        crate::cluster::admit_assignment(&value, &ledger, workload_id, request, facts)?;
     ledger.reserve(&value, expected_revision, reservation)?;
     let node_id = value.id;
     let revision = ledger.revision;

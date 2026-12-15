@@ -39,7 +39,7 @@ pub enum NodeTenancy {
 }
 
 impl NodeTenancy {
-    pub(crate) fn permits(self, organisation: Option<Uuid>, workload: WorkloadKind) -> bool {
+    pub fn permits(self, organisation: Option<Uuid>, workload: WorkloadKind) -> bool {
         match self {
             Self::Shared => workload != WorkloadKind::IosSimulator,
             Self::Dedicated { organisation_id } => organisation == Some(organisation_id),
@@ -52,7 +52,7 @@ impl NodeTenancy {
 /// dedicated to the workload's organisation: no shared node ever holds one.
 /// Ephemeral placements never run direct containers, since every ephemeral
 /// kind maps to a VM, device or browser role.
-pub(crate) fn runs_direct(role: HostRole, workload: WorkloadKind) -> bool {
+pub fn runs_direct(role: HostRole, workload: WorkloadKind) -> bool {
     role == HostRole::Container && workload == WorkloadKind::General
 }
 
@@ -75,7 +75,7 @@ pub struct PlacementRequest {
 }
 
 impl PlacementRequest {
-    pub(crate) fn validate(&self) -> Result<(), ErrorCode> {
+    pub fn validate(&self) -> Result<(), ErrorCode> {
         if self.architecture.is_empty()
             || self.architecture.len() > 64
             || !self
@@ -171,9 +171,7 @@ pub fn place(snapshot: PlacementSnapshot<'_>) -> PlacementDecision {
     )
 }
 
-pub(crate) fn summarize(
-    nodes: impl Iterator<Item = NodePlacementExplanation>,
-) -> PlacementDecision {
+pub fn summarize(nodes: impl Iterator<Item = NodePlacementExplanation>) -> PlacementDecision {
     summarize_spread(nodes.map(|node| (node, 0)))
 }
 
@@ -181,7 +179,7 @@ pub(crate) fn summarize(
 /// already holds the fewest replicas of the same service. The count only
 /// orders candidates that can already take the replica; it never makes a
 /// refused node placeable. Equal counts keep the existing order.
-pub(crate) fn summarize_spread(
+pub fn summarize_spread(
     nodes: impl Iterator<Item = (NodePlacementExplanation, u16)>,
 ) -> PlacementDecision {
     let mut best = None;
@@ -207,7 +205,7 @@ pub(crate) fn summarize_spread(
         .unwrap_or(PlacementDecision::blocked(ErrorCode::NoEligibleNode))
 }
 
-pub(crate) fn explain_node(
+pub fn explain_node(
     request: &PlacementRequest,
     candidate: PlacementNode<'_>,
 ) -> NodePlacementExplanation {
@@ -230,7 +228,7 @@ pub(crate) fn explain_node(
     NodePlacementExplanation { node, decision }
 }
 
-pub(crate) fn allocation(
+pub fn allocation(
     request: &PlacementRequest,
     candidate: PlacementNode<'_>,
 ) -> Result<Resources, AdmissionRefusal> {
@@ -437,7 +435,7 @@ pub fn admit_assignment(
 }
 
 impl PlacementDecision {
-    pub(crate) fn blocked(reason: ErrorCode) -> Self {
+    pub fn blocked(reason: ErrorCode) -> Self {
         Self::Blocked {
             reason,
             preemption: None,
@@ -458,7 +456,7 @@ fn refusal_depth(reason: ErrorCode) -> u8 {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct AdmissionRefusal {
+pub struct AdmissionRefusal {
     pub reason: ErrorCode,
     pub preemption: Option<Resources>,
 }

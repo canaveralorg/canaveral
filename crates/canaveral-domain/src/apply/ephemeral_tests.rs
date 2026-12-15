@@ -444,7 +444,7 @@ fn ephemeral_lifecycle_quota_policy_and_deduplication() {
         lease_id,
     };
     assert_eq!(
-        mutation::node_ledger(&tx, HOST.node_id)
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
             .unwrap()
             .reservations
             .len(),
@@ -458,10 +458,12 @@ fn ephemeral_lifecycle_quota_policy_and_deduplication() {
         send(&mut tx, HOST_ACTOR, 16, 132, destroy),
         Applied::Rejected(ErrorCode::EphemeralTransition)
     );
-    assert!(mutation::node_ledger(&tx, HOST.node_id)
-        .unwrap()
-        .reservations
-        .is_empty());
+    assert!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+            .unwrap()
+            .reservations
+            .is_empty()
+    );
     assert_eq!(
         environment::usage(&tx, EphemeralScope::Project { project: PROJECT }).unwrap(),
         EphemeralUsage::default()
@@ -605,7 +607,12 @@ fn ephemeral_preemption_and_fencing_are_atomic() {
             EphemeralPreemption::Failover {
                 node: HOST,
                 workload_id: id(900),
-                expected_revision: mutation::node_ledger(&tx, HOST.node_id).unwrap().revision,
+                expected_revision: mutation::cluster_view::ledger(
+                    &OwnerView::reader(&tx),
+                    HOST.node_id,
+                )
+                .unwrap()
+                .revision,
                 request: PlacementRequest {
                     failover: true,
                     resources: cpu(350),
@@ -710,7 +717,7 @@ fn ephemeral_preemption_and_fencing_are_atomic() {
             EphemeralState::Preempted,
         );
         assert_eq!(
-            mutation::node_ledger(&tx, HOST.node_id)
+            mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
                 .unwrap()
                 .reservations
                 .len(),
@@ -745,7 +752,7 @@ fn ephemeral_preemption_and_fencing_are_atomic() {
             ),
             EphemeralState::Released,
         );
-        let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+        let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
         assert_eq!(ledger.reservations.len(), 2);
         assert!(matches!(
             send(
@@ -1111,7 +1118,9 @@ fn run_generated(seed: u64, turns: u64) {
             }
             6 => {
                 let target = [HOST, SECOND][rng.next(2) as usize];
-                let ledger = mutation::node_ledger(&tx, target.node_id).unwrap();
+                let ledger =
+                    mutation::cluster_view::ledger(&OwnerView::reader(&tx), target.node_id)
+                        .unwrap();
                 (
                     CONTROL_ACTOR,
                     Mutation::SetPlacementHold {
@@ -1132,9 +1141,12 @@ fn run_generated(seed: u64, turns: u64) {
                         trigger: EphemeralPreemption::Failover {
                             node: target,
                             workload_id: request_id,
-                            expected_revision: mutation::node_ledger(&tx, target.node_id)
-                                .unwrap()
-                                .revision,
+                            expected_revision: mutation::cluster_view::ledger(
+                                &OwnerView::reader(&tx),
+                                target.node_id,
+                            )
+                            .unwrap()
+                            .revision,
                             request: PlacementRequest {
                                 failover: true,
                                 resources: cpu(250),
@@ -1339,7 +1351,8 @@ fn run_generated(seed: u64, turns: u64) {
             }
         }
         for node in [HOST, SECOND] {
-            let ledger = mutation::node_ledger(&tx, node.node_id).unwrap();
+            let ledger =
+                mutation::cluster_view::ledger(&OwnerView::reader(&tx), node.node_id).unwrap();
             for (id, reservation) in ledger.reservations {
                 assert_eq!(
                     held.remove(&id),
@@ -2095,10 +2108,12 @@ fn ephemeral_ceiling_stranded_wait_and_host_failure() {
         crashed.lease.unwrap().ended_as,
         Some(EphemeralState::Failed)
     );
-    assert!(mutation::node_ledger(&tx, HOST.node_id)
-        .unwrap()
-        .reservations
-        .is_empty());
+    assert!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+            .unwrap()
+            .reservations
+            .is_empty()
+    );
 }
 
 #[test]
@@ -3465,7 +3480,7 @@ fn ephemeral_fencing_writes_each_scope_once() {
         op += 1;
         admit_one(&mut tx, op, 10);
     }
-    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert_eq!(ledger.reservations.len(), 24);
     let fence = command(
         CONTROL_ACTOR,
@@ -3536,7 +3551,9 @@ fn ephemeral_admission_treats_the_reservation_limit_as_no_room() {
         unreachable!()
     };
     assert_eq!(waiting.state, EphemeralState::Waiting);
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert_eq!(
         run(
             &mut tx,
@@ -3633,7 +3650,9 @@ fn ephemeral_withdrawn_hold_leaves_a_successor_notice() {
     let failover = EphemeralPreemption::Failover {
         node: held,
         workload_id: id(900),
-        expected_revision: mutation::node_ledger(&tx, held.node_id).unwrap().revision,
+        expected_revision: mutation::cluster_view::ledger(&OwnerView::reader(&tx), held.node_id)
+            .unwrap()
+            .revision,
         request: PlacementRequest {
             failover: true,
             resources: cpu(350),
@@ -3807,7 +3826,10 @@ fn ephemeral_expired_hold_sweep_keeps_a_replacement_index() {
     for n in 0..32u128 {
         op += 1;
         let node = node_of(100 + n);
-        let expected_revision = mutation::node_ledger(&tx, node.node_id).unwrap().revision;
+        let expected_revision =
+            mutation::cluster_view::ledger(&OwnerView::reader(&tx), node.node_id)
+                .unwrap()
+                .revision;
         let outcome = send(
             &mut tx,
             CONTROL_ACTOR,
@@ -3980,7 +4002,9 @@ fn failover_on_host(tx: &impl Reader, workload: u128, cpu_count: u64) -> Mutatio
         trigger: EphemeralPreemption::Failover {
             node: HOST,
             workload_id: id(workload),
-            expected_revision: mutation::node_ledger(tx, HOST.node_id).unwrap().revision,
+            expected_revision: mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+                .unwrap()
+                .revision,
             request: PlacementRequest {
                 failover: true,
                 resources: cpu(cpu_count),
@@ -4273,7 +4297,9 @@ fn two_victims(tx: &mut MemoryTransaction, owner: Actor) -> [Uuid; 2] {
 }
 
 fn ledger_revision(tx: &impl Reader) -> Version {
-    mutation::node_ledger(tx, HOST.node_id).unwrap().revision
+    mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+        .unwrap()
+        .revision
 }
 
 /// Moves the committed clock to `at` without running the ephemeral sweep,
@@ -5273,7 +5299,9 @@ fn capacity_returns_commit_whatever_every_node_budget_holds() {
         );
     }
     // A failover hold notices lease 3, and a plain reservation stands.
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         send(
             &mut tx,
@@ -5296,7 +5324,9 @@ fn capacity_returns_commit_whatever_every_node_budget_holds() {
     let trigger = EphemeralPreemption::Failover {
         node: HOST,
         workload_id: id(900),
-        expected_revision: mutation::node_ledger(&tx, HOST.node_id).unwrap().revision,
+        expected_revision: mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+            .unwrap()
+            .revision,
         request: PlacementRequest {
             failover: true,
             resources: cpu(340),
@@ -5401,7 +5431,9 @@ fn capacity_returns_commit_whatever_every_node_budget_holds() {
         Applied::Empty
     );
     assert_eq!(recorded_hold_id(&tx, HOST.node_id), None);
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         send(
             &mut tx,
@@ -5417,7 +5449,7 @@ fn capacity_returns_commit_whatever_every_node_budget_holds() {
         Applied::Recorded { .. }
     ));
     // Only lease 3 still holds capacity and quota.
-    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert_eq!(
         ledger.reservations.keys().copied().collect::<Vec<_>>(),
         [id(13)]
@@ -5443,7 +5475,7 @@ fn capacity_returns_commit_whatever_every_node_budget_holds() {
 fn charged(tx: &impl Reader) -> ([EphemeralUsage; 2], usize) {
     let usage =
         EphemeralScope::for_project(PROJECT).map(|scope| environment::usage(tx, scope).unwrap());
-    let reservations = mutation::node_ledger(tx, HOST.node_id)
+    let reservations = mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
         .unwrap()
         .reservations
         .len();
@@ -5566,7 +5598,9 @@ fn ephemeral_destroy_after_fence_releases_capacity_once() {
     let (usage, reservations) = charged(&tx);
     assert_eq!(reservations, 2);
     assert!(usage.iter().all(|usage| usage.held.count == 2));
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         send(
             &mut tx,

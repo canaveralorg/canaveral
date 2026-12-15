@@ -1,11 +1,11 @@
 use crate::{
     Account, Actor, ControlCaIssuer, EphemeralAdmission, EphemeralPolicy, EphemeralPreemption,
-    EphemeralRequest, EphemeralScope, EphemeralSpec, JoinToken, KeyAction, LeaseScope, NodeActor,
-    NodeBudgets, NodeCluster, NodeDefaults, NodeRoles, NodeTenancy, Organisation,
-    OrganisationMember, OrganisationRole, OrganisationState, PasswordHash, PermanentManager,
-    PermanentResource, PermanentSpec, PlacementHold, PlacementRequest, Project, ProjectKey,
-    ProjectMember, ProjectRole, PublicControlCa, PublicNodeIdentity, ReplicaReport, Session,
-    SetupAudit, SetupGrant, Verifier,
+    EphemeralRequest, EphemeralScope, EphemeralSpec, Installation, JoinToken, KeyAction,
+    LeaseScope, Node, NodeActor, NodeBudgets, NodeDefaults, NodeInventory, NodeRoles, NodeTenancy,
+    Organisation, OrganisationMember, OrganisationRole, OrganisationState, PasswordHash,
+    PermanentManager, PermanentResource, PermanentSpec, PlacementHold, PlacementRequest, Project,
+    ProjectKey, ProjectMember, ProjectRole, PublicControlCa, PublicNodeIdentity, ReplicaReport,
+    Session, SetupAudit, SetupGrant, Verifier,
 };
 pub use canaveral_domain_foundation::{
     issuer_deadline, Collection, ErrorCode, Fingerprint, Object, Problem, ProjectScope, Timestamp,
@@ -13,85 +13,6 @@ pub use canaveral_domain_foundation::{
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HostPlatform {
-    Macos,
-    Linux,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NodeInventory {
-    pub platform: HostPlatform,
-    pub architecture: String,
-    pub logical_cpus: u32,
-    pub memory_bytes: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gpu_memory_bytes: Option<u64>,
-    pub reported_at: Timestamp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disk: Option<DiskInventory>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub os_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub os_version: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub virtualisation: Option<VirtualisationInventory>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub health: Option<NodeHealth>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DiskInventory {
-    pub total_bytes: u64,
-    pub available_bytes: u64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VirtualisationInventory {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kvm: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub apple_virtualization: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nested: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub windows_uefi: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub windows_vtpm: Option<bool>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NodeHealth {
-    pub healthy: bool,
-    pub reported_at: Timestamp,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Installation {
-    pub id: Uuid,
-    pub name: String,
-    pub created_at: Timestamp,
-    pub version: Version,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Node {
-    pub id: Uuid,
-    pub name: String,
-    pub created_at: Timestamp,
-    pub version: Version,
-    pub inventory: NodeInventory,
-    #[serde(default)]
-    pub cluster: Box<NodeCluster>,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]

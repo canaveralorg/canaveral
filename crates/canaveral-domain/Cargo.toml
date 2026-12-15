@@ -6,11 +6,12 @@ license = "MIT"
 publish = false
 
 [features]
-testing = []
+testing = ["canaveral-domain-cluster/testing"]
 
 [dependencies]
 base64 = "0.22.1"
 canaveral-api = { path = "../canaveral-api" }
+canaveral-domain-cluster = { path = "../canaveral-domain-cluster" }
 canaveral-domain-foundation = { path = "../canaveral-domain-foundation" }
 canaveral-domain-identity = { path = "../canaveral-domain-identity" }
 getrandom = "0.4"
@@ -22,4 +23,6 @@ uuid.workspace = true
 x509-parser = "0.18.1"
 
 [dev-dependencies]
+# The domain's own tests use Cluster's test-only helpers.
+canaveral-domain-cluster = { path = "../canaveral-domain-cluster", features = ["testing"] }
 serde_yaml_ng = "0.10"

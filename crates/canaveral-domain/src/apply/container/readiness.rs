@@ -304,7 +304,7 @@ pub(in crate::apply) fn endpoints(
     let Identity::Node(actor) = identity else {
         return Err(ErrorCode::Unauthenticated.into());
     };
-    let node = mutation::current_node(reader, actor)?;
+    let node = mutation::cluster_view::node_at(reader, actor)?;
     if node.cluster.state != NodeState::Active {
         return Err(ErrorCode::Forbidden.into());
     }
@@ -384,7 +384,7 @@ fn ready_replica(
     let Some(permit) = report_permit(reader, object, replica)? else {
         return Ok(None);
     };
-    match mutation::current_node(reader, permit.node) {
+    match mutation::cluster_view::node_at(reader, permit.node) {
         Ok(_) => {}
         Err(Failure::Rejected(_)) => return Ok(None),
         Err(error) => return Err(error),
@@ -493,8 +493,10 @@ fn with_host(
 ) -> Decision<ReadyReplica> {
     let project = object.collection.project().ok_or(StoreError::Corrupt)?;
     // ready_replica has already accepted this node as current.
-    let host_eligible =
-        super::placement::eligible(&mutation::current_node(reader, work.node())?, project);
+    let host_eligible = super::placement::eligible(
+        &mutation::cluster_view::node_at(reader, work.node())?,
+        project,
+    );
     Ok(ReadyReplica {
         replica,
         work,

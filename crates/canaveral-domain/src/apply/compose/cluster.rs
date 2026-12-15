@@ -78,7 +78,7 @@ pub(in crate::apply) fn prepare(
             if needs.node.is_some_and(|required| required != *node) {
                 return Err(ErrorCode::VolumeNotReady.into());
             }
-            let target = mutation::current_node(reader, *node)?;
+            let target = mutation::cluster_view::node_at(reader, *node)?;
             let request = resource
                 .spec
                 .placement_for(resource.project, &target)

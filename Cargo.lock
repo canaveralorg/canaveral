@@ -562,6 +562,7 @@ version = "0.10.0-rc.1"
 dependencies = [
  "base64 0.22.1",
  "canaveral-api",
+ "canaveral-domain-cluster",
  "canaveral-domain-foundation",
  "canaveral-domain-identity",
  "getrandom 0.4.3",
@@ -569,6 +570,19 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2 0.10.9",
+ "uuid",
+ "x509-parser",
+]
+
+[[package]]
+name = "canaveral-domain-cluster"
+version = "0.10.0-rc.1"
+dependencies = [
+ "base64 0.22.1",
+ "canaveral-domain-foundation",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
  "uuid",
  "x509-parser",

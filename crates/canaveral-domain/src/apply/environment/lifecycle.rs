@@ -93,7 +93,7 @@ pub(in crate::apply) fn guard(
             let Identity::Node(actor) = identity else {
                 return Err(ErrorCode::Unauthenticated.into());
             };
-            let node = mutation::current_node(reader, actor)?;
+            let node = mutation::cluster_view::node_at(reader, actor)?;
             if node.cluster.state != NodeState::Active {
                 return Err(ErrorCode::Forbidden.into());
             }
@@ -514,7 +514,7 @@ pub(in crate::apply) fn prepare(
             workload_id,
             hold_id,
         } => {
-            mutation::current_node(reader, *node)?;
+            mutation::cluster_view::node_at(reader, *node)?;
             let reference = HoldRef {
                 node: node.node_id,
                 hold: *hold_id,

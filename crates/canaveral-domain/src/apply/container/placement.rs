@@ -98,7 +98,7 @@ fn choose(
             candidates.push((explanation, held.get(&node.id).copied().unwrap_or(0)));
         }
     }
-    Ok(scheduler::summarize_spread(candidates.into_iter()))
+    Ok(crate::cluster::summarize_spread(candidates.into_iter()))
 }
 
 fn nodes(reader: &impl Reader) -> StorageResult<Vec<Node>> {
@@ -198,8 +198,8 @@ pub(in crate::apply) fn host_verdict(
     if !holds.allows(reader, node.id, clock, assignment, &request)? {
         return Ok(HostVerdict::Refused(CapacityHeld));
     }
-    let ledger = mutation::node_ledger(reader, node.id)?;
-    Ok(HostVerdict::Candidate(scheduler::explain_node(
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(reader), node.id)?;
+    Ok(HostVerdict::Candidate(crate::cluster::explain_node(
         &request,
         PlacementNode {
             node,
@@ -356,7 +356,7 @@ fn fits_when_empty(value: &PermanentResource, node: &Node) -> Decision<bool> {
         .placement_for(value.project, node)
         .ok_or(StoreError::Corrupt)?;
     let empty = CapacityLedger::default();
-    Ok(scheduler::allocation(
+    Ok(crate::cluster::allocation(
         &request,
         PlacementNode {
             node,
@@ -472,7 +472,7 @@ pub(in crate::apply) fn placement(
 }
 
 fn standing(reader: &impl Reader, node: NodeActor) -> Decision<Node> {
-    let node = mutation::current_node(reader, node)?;
+    let node = mutation::cluster_view::node_at(reader, node)?;
     if node.cluster.state != NodeState::Active || node.cluster.placement.fenced {
         return Err(ErrorCode::PermanentReportAuthority.into());
     }
@@ -869,7 +869,10 @@ pub(in crate::apply) fn prepare(
                 return Err(ErrorCode::PermanentBusy.into());
             }
             if let Some(reservation) = reservation {
-                let ledger = mutation::node_ledger(reader, reservation.node.node_id)?;
+                let ledger = mutation::cluster_view::ledger(
+                    &OwnerView::reader(reader),
+                    reservation.node.node_id,
+                )?;
                 return mutation::prepare(
                     reader,
                     identity,
@@ -927,7 +930,7 @@ pub(in crate::apply) fn prepare(
             generation,
             retirement,
         } => {
-            mutation::current_node(reader, node)?;
+            mutation::cluster_view::node_at(reader, node)?;
             project_network::acknowledge_address_release(
                 &mut plan, reader, project, node, generation, retirement,
             )?;
@@ -937,7 +940,7 @@ pub(in crate::apply) fn prepare(
             node,
             generation,
         } => {
-            mutation::current_node(reader, node)?;
+            mutation::cluster_view::node_at(reader, node)?;
             project_network::acknowledge_release(&mut plan, reader, project, node, generation)?;
         }
         Report { .. } => unreachable!(),
@@ -952,7 +955,7 @@ fn retire_admission(
     reader: &impl Reader,
     work: PermanentWork,
 ) -> StorageResult<()> {
-    if let Some(staged) = crate::cluster::container_admission_retirement(reader, work)? {
+    if let Some(staged) = crate::cluster_records::container_admission_retirement(reader, work)? {
         plan.stage(staged);
     }
     Ok(())
@@ -978,7 +981,7 @@ fn report(
     // after committed retirement cannot decide this replica's restart policy.
     let next = if previous != Some(next)
         && matches!(next.result, RemoteResult::Exited { .. })
-        && crate::cluster::retired_container_execution(reader, work)?.is_some()
+        && crate::cluster_records::retired_container_execution(reader, work)?.is_some()
     {
         RemoteProgress {
             result: RemoteResult::Absent,
@@ -1002,7 +1005,7 @@ fn report(
     let superseded = work.generation() < view.resource.generation;
     if view.permit != Some(work.permit)
         || work.generation() > view.resource.generation
-        || crate::cluster::execution_standing(reader, &node, work.node(), work.permit.id)?
+        || crate::cluster_records::execution_standing(reader, &node, work.node(), work.permit.id)?
             .execution_fenced
         || (!superseded
             && storage::pinned_images(reader, work.object, work.generation())?.is_none())

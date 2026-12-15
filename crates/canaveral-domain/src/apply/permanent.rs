@@ -319,7 +319,7 @@ fn validate_spec(
 }
 
 fn active_host(reader: &impl Reader, actor: NodeActor) -> Decision<Node> {
-    let node = mutation::current_node(reader, actor).map_err(|err| match err {
+    let node = mutation::cluster_view::node_at(reader, actor).map_err(|err| match err {
         Failure::Rejected(_) => Failure::Rejected(ErrorCode::PermanentReportAuthority),
         other => other,
     })?;
@@ -349,7 +349,7 @@ fn reservation_for_permit(
         {
             return Err(ErrorCode::PermanentReportAuthority.into());
         }
-        let ledger = mutation::node_ledger(reader, node.id)?;
+        let ledger = mutation::cluster_view::ledger(&OwnerView::reader(reader), node.id)?;
         if !ledger.reservations.get(&id).is_some_and(|reservation| {
             reservation.bucket == Bucket::Permanent
                 && reservation.organisation_id == request.organisation_id
@@ -592,7 +592,7 @@ pub(super) fn prune_node_cleanup(
 }
 
 fn obsolete_node(reader: &impl Reader, work: PermanentWork) -> Decision<bool> {
-    match mutation::current_node(reader, work.node()) {
+    match mutation::cluster_view::node_at(reader, work.node()) {
         Ok(node) => Ok(node.cluster.state == NodeState::Removed),
         Err(Failure::Rejected(ErrorCode::NotFound | ErrorCode::StaleIncarnation)) => Ok(true),
         Err(error) => Err(error),
@@ -1581,7 +1581,7 @@ fn authorise(
     let Identity::Node(actor) = identity else {
         return Err(ErrorCode::Unauthenticated.into());
     };
-    let caller = mutation::current_node(reader, actor)?;
+    let caller = mutation::cluster_view::node_at(reader, actor)?;
     let permit = report_permit(reader, object, replica)?;
     let mut visible_runs = Vec::new();
     for run in runs(reader, object)?.into_values() {
@@ -1617,7 +1617,8 @@ fn authorise(
         {
             // Cluster decides whether this node still stands to run the
             // grant; Compute and Container decide the rest.
-            let standing = crate::cluster::execution_standing(reader, &caller, actor, grant.id)?;
+            let standing =
+                crate::cluster_records::execution_standing(reader, &caller, actor, grant.id)?;
             let request = resource.spec.placement_for(resource.project, &caller);
             match request {
                 Some(request)
@@ -1680,7 +1681,7 @@ pub(super) fn execution(
         permit,
         runnable,
     } = authorise(reader, identity, object, replica)?;
-    let slot = crate::cluster::slot_reservation(reader, object, replica)?;
+    let slot = crate::cluster_records::slot_reservation(reader, object, replica)?;
     // Compute owns the in-place restart of a virtual machine; a service
     // restarts through a fresh permit. Only a runnable permit restarts.
     let exit = permit
@@ -1982,14 +1983,14 @@ pub(super) fn guard(reader: &impl Reader, identity: Identity, mutation: &Mutatio
             if !matches!(identity, Identity::Node(node) if node == work.node()) {
                 return Err(ErrorCode::PermanentReportAuthority.into());
             }
-            mutation::current_node(reader, work.node())?;
+            mutation::cluster_view::node_at(reader, work.node())?;
             Ok(())
         }
         ReportPermanent { .. } => {
             let Identity::Node(actor) = identity else {
                 return Err(ErrorCode::PermanentReportAuthority.into());
             };
-            mutation::current_node(reader, actor)
+            mutation::cluster_view::node_at(reader, actor)
                 .map(|_| ())
                 .map_err(|error| match error {
                     Failure::Rejected(_) => Failure::Rejected(ErrorCode::PermanentReportAuthority),
@@ -2825,7 +2826,7 @@ pub(super) fn check_invariants(tx: &crate::store::MemoryTransaction) -> Result<(
             if let Some(workload) = ledger
                 .reservations
                 .values()
-                .find(|request| crate::scheduler::runs_direct(request.role, request.workload_kind))
+                .find(|request| crate::cluster::runs_direct(request.role, request.workload_kind))
             {
                 return fail(format!(
                     "shared node {id} holds direct reservation {}",

@@ -155,6 +155,7 @@
         "canaveral-api",
         "canaveral-api-gen",
         "canaveral-domain",
+        "canaveral-domain-cluster",
         "canaveral-domain-foundation",
         "canaveral-domain-identity",
         "canaveral-store",

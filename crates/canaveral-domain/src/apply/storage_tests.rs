@@ -137,7 +137,7 @@ impl Volumes {
     }
 
     fn ledger(&self, actor: NodeActor) -> CapacityLedger {
-        mutation::node_ledger(&self.tx, actor.node_id).unwrap()
+        mutation::cluster_view::ledger(&OwnerView::reader(&self.tx), actor.node_id).unwrap()
     }
 
     fn copy(&self, object: Object) -> VolumeCopy {

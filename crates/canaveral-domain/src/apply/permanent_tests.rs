@@ -107,7 +107,7 @@ fn assign(
 ) -> Uuid {
     let workload_id = permanent_assignment(object, 0);
     let node = fixture_node(tx, HOST);
-    let ledger = mutation::node_ledger(tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id).unwrap();
     let request = spec.placement_for(project, &node).unwrap();
     assert!(matches!(
         place(PlacementSnapshot {
@@ -389,7 +389,7 @@ fn permanent_lifecycle_matrix_uses_real_apply_and_observation_authority() {
         };
         let running = resource_reply(run(&mut tx, ready.clone()));
         assert_eq!(running.observed, vec![report.clone()]);
-        let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+        let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
         let unhealthy = resource_reply(run(
             &mut tx,
             command(
@@ -408,7 +408,10 @@ fn permanent_lifecycle_matrix_uses_real_apply_and_observation_authority() {
             .iter()
             .any(|condition| condition.kind == PermanentConditionType::NotReady));
         assert_eq!(unhealthy.observed[0].restarts, 0);
-        assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), ledger);
+        assert_eq!(
+            mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+            ledger
+        );
         assert_eq!(
             run(&mut tx, ready),
             Applied::Resource(Resource::Permanent(Box::new(running)))
@@ -581,7 +584,7 @@ fn whole_service_replica_charges_one_reservation_and_isolation_overhead() {
         ),
     ));
     let workload = assign(&mut tx, object, &service, project, 2);
-    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert_eq!(ledger.reservations.len(), 1);
     assert_eq!(
         ledger.reservations[&workload].resources,
@@ -1558,7 +1561,7 @@ fn permanent_macos_guest_uses_the_same_mac_only_two_guest_limit() {
         ));
         assign(&mut tx, object, &macos, project, i + 1);
     }
-    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert!(matches!(
         decision(&host, &ledger),
         PlacementDecision::Blocked {
@@ -2343,7 +2346,9 @@ fn tenancy_cannot_share_a_node_that_runs_direct_containers() {
     let mut direct = spec.placement_for(project, &host).unwrap();
     direct.required_node = Some(SECOND.node_id);
     assert_eq!(direct.workload_kind, WorkloadKind::General);
-    let second_revision = mutation::node_ledger(&tx, SECOND.node_id).unwrap().revision;
+    let second_revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), SECOND.node_id)
+        .unwrap()
+        .revision;
     assert_eq!(
         run(
             &mut tx,
@@ -2381,7 +2386,9 @@ fn tenancy_cannot_share_a_node_that_runs_direct_containers() {
         ReplicaState::Stopped,
         8,
     ));
-    let host_revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let host_revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     run(
         &mut tx,
         command(
@@ -3375,7 +3382,9 @@ fn placement_commits_only_for_a_live_slot_at_its_generation() {
                  replica: u16,
                  slot: Option<PermanentSlot>,
                  request: PlacementRequest| {
-        let revision = mutation::node_ledger(tx, HOST.node_id).unwrap().revision;
+        let revision = mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+            .unwrap()
+            .revision;
         run(
             tx,
             command(
@@ -3449,7 +3458,9 @@ fn placement_commits_only_for_a_live_slot_at_its_generation() {
         place(&mut tx, 9, 0, slot(0, 2), excluded),
         Applied::Resource(Resource::Node(_))
     ));
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         run(
             &mut tx,
@@ -3502,10 +3513,12 @@ fn placement_commits_only_for_a_live_slot_at_its_generation() {
         place(&mut tx, 14, 0, slot(0, 2), request),
         Applied::Rejected(ErrorCode::PermanentPlacementStale)
     );
-    assert!(mutation::node_ledger(&tx, HOST.node_id)
-        .unwrap()
-        .reservations
-        .is_empty());
+    assert!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+            .unwrap()
+            .reservations
+            .is_empty()
+    );
     assert_eq!(
         tx.get(&RecordKey::AssignmentNode(permanent_assignment(vm, 0)))
             .unwrap(),
@@ -3544,7 +3557,7 @@ fn permanent_slot_can_claim_failover_reserve_after_fencing() {
     put_node(&mut tx, replacement.clone());
     let mut request = intent.placement_for(project, &replacement).unwrap();
     request.failover = true;
-    let ledger = mutation::node_ledger(&tx, SECOND.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), SECOND.node_id).unwrap();
     assert!(matches!(
         run(
             &mut tx,
@@ -3567,7 +3580,7 @@ fn permanent_slot_can_claim_failover_reserve_after_fencing() {
         ),
         Applied::Resource(Resource::Node(_))
     ));
-    let ledger = mutation::node_ledger(&tx, SECOND.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), SECOND.node_id).unwrap();
     assert!(ledger.reservations[&workload_id].failover);
     assert_eq!(ledger.reservations[&workload_id].borrowed, reserve);
     let grant = permit(&mut tx, vm, SECOND, 0, 1, 6);
@@ -3587,7 +3600,9 @@ fn permanent_slot_can_claim_failover_reserve_after_fencing() {
     assert!(view.runs.is_empty());
     assert_eq!(tx.get(&RecordKey::PermanentRuns(vm)).unwrap(), None);
 
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         run(
             &mut tx,
@@ -3847,7 +3862,9 @@ fn terminal_reports_record_each_fact_once_and_leave_budgets_free() {
     assert!(host_storage.1 <= host_storage.0 * TERMINAL_RECEIPT_BYTES);
     assert!(control_storage.1 <= control_storage.0 * TERMINAL_RECEIPT_BYTES);
     // The release is a new fact: it completes once.
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     let release = Mutation::Unassign {
         node: HOST,
         expected_revision: revision,
@@ -4102,12 +4119,14 @@ fn service_scale_reserves_tenant_quota_and_checks_each_slot_against_node_capacit
         node: HOST,
         expected_revision,
     };
-    let before = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let before = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         run(&mut tx, command(controller, 4, None, assign(0, before))),
         Applied::Resource(_)
     ));
-    let filled = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let filled = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert_eq!(
         run(
             &mut tx,
@@ -4115,7 +4134,10 @@ fn service_scale_reserves_tenant_quota_and_checks_each_slot_against_node_capacit
         ),
         Applied::Rejected(ErrorCode::InsufficientCpu)
     );
-    assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), filled);
+    assert_eq!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+        filled
+    );
 
     let node = fixture_node(&tx, HOST);
     let budgets = NodeBudgets {
@@ -4143,7 +4165,9 @@ fn service_scale_reserves_tenant_quota_and_checks_each_slot_against_node_capacit
         ),
         Applied::Resource(_)
     ));
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         run(&mut tx, command(controller, 7, None, assign(1, revision))),
         Applied::Resource(_)
@@ -4159,7 +4183,9 @@ fn service_scale_reserves_tenant_quota_and_checks_each_slot_against_node_capacit
         run(&mut tx, command(controller, 9, None, finish())),
         Applied::Rejected(ErrorCode::PermanentBusy)
     );
-    let expected_revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let expected_revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(!matches!(
         run(
             &mut tx,
@@ -4309,7 +4335,9 @@ fn service_probe_fixture_with(
         ),
     ));
     let controller = Actor::Node(CONTROL);
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(!matches!(
         run(
             &mut tx,
@@ -5064,7 +5092,9 @@ fn fence_and_unassign(tx: &mut MemoryTransaction, work: PermanentWork, seq: u64)
         ),
         Applied::Empty
     );
-    let expected_revision = mutation::node_ledger(tx, HOST.node_id).unwrap().revision;
+    let expected_revision = mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+        .unwrap()
+        .revision;
     let unassigned = run(
         tx,
         command(

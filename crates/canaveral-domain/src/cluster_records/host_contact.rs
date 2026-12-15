@@ -1,22 +1,14 @@
+//! Cluster's host contact records: the last applied contact of each enrolled
+//! host incarnation.
+
 use super::protected::ContactId;
 use crate::apply::OwnerView;
 use crate::{
-    Collection, ErrorCode, NodeActor, NodeState, Object, Record, RecordKey, Resource,
+    Collection, ErrorCode, HostContact, NodeActor, NodeState, Object, Record, RecordKey, Resource,
     StorageResult, StoreError, Subject, Timestamp, Version,
 };
-use serde::{Deserialize, Serialize};
 
 const MIN_INTERVAL: Timestamp = 5;
-
-/// The applied revision belongs to one enrolled incarnation. The timestamp is
-/// assigned by the receiving controller and limits updates. It grants no lease.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HostContact {
-    pub node: NodeActor,
-    pub revision: Version,
-    pub last_report_at: Option<Timestamp>,
-}
 
 pub(crate) fn read(view: &OwnerView<'_>, node: NodeActor) -> StorageResult<Option<HostContact>> {
     match view.get(&ContactId::new(node.node_id))? {

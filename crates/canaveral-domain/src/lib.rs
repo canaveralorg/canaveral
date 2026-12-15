@@ -5,7 +5,7 @@
 mod apply;
 #[cfg(doctest)]
 mod boundary_fixtures;
-mod cluster;
+mod cluster_records;
 mod compute;
 mod container;
 mod environment;
@@ -30,8 +30,18 @@ pub use apply::{
 // The record layout is public only as `canaveral_domain::persistence::*`.
 // Domain modules keep their crate-root paths.
 pub(crate) use apply::{Reader, Record, RecordKey, Transaction};
+pub use canaveral_domain_cluster::*;
 pub use canaveral_domain_identity::*;
-pub use cluster::*;
+// Cluster's crate, at the module path domain code names it by.
+pub(crate) use canaveral_domain_cluster as cluster;
+// Scheduler helpers Cluster's crate makes public for the coordinator. These
+// named imports shadow the glob above, so the crate root keeps them
+// crate-private, as they were before the lift.
+#[allow(unused_imports, hidden_glob_reexports)]
+pub(crate) use canaveral_domain_cluster::{
+    allocation, explain_node, runs_direct, summarize, summarize_spread, AdmissionRefusal,
+};
+pub use cluster_records::*;
 pub use compute::{VmBoot, VmSpec};
 pub use container::*;
 pub use environment::*;
@@ -45,19 +55,6 @@ pub use permanent::*;
 pub use remote_service::*;
 pub use store::*;
 pub use wire::{WatchMessage, WatchRefusal};
-
-// Private aliases that keep the pre-move crate paths alive for files outside
-// Cluster that still name them.
-// TODO(CVRL-95 S10): point those files at `crate::cluster::...` and remove these.
-mod host_contact {
-    pub(crate) use crate::cluster::host_contact::*;
-}
-mod lease {
-    pub(crate) use crate::cluster::protected::*;
-}
-mod scheduler {
-    pub(crate) use crate::cluster::placement::*;
-}
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

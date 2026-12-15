@@ -3,7 +3,7 @@
 //! Container for service work, so Cluster depends on neither.
 
 use crate::apply::*;
-use crate::cluster::ExecutionBindings;
+use crate::cluster_records::ExecutionBindings;
 
 /// The composed binding facts: Compute's committed VM work and Container's
 /// committed service work, with Environment's quota fact for its registry

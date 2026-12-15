@@ -149,7 +149,7 @@ pub(in crate::apply::network) fn ingress_host_at(
     reader: &impl Reader,
     node: NodeActor,
 ) -> Decision<IngressHost> {
-    Ok(IngressHost::from_node(&mutation::current_node(
+    Ok(IngressHost::from_node(&mutation::cluster_view::node_at(
         reader, node,
     )?))
 }
@@ -259,12 +259,7 @@ pub(in crate::apply::network) fn bump_node_ledger(
     node: NodeActor,
     at: Timestamp,
 ) -> Decision<(Plan, Version)> {
-    let host = mutation::current_node(reader, node)?;
-    let mut ledger = mutation::node_ledger(reader, node.node_id)?;
-    ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
-    let revision = ledger.revision;
-    let plan = mutation::write_ledger(host, ledger, at)?;
-    Ok((plan, revision))
+    mutation::bump_ledger(reader, node, at)
 }
 
 #[cfg(test)]

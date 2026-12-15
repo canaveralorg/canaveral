@@ -6,11 +6,13 @@ pub(super) use super::compose::cluster::prepare as prepare_cluster;
 pub(super) use super::compose::cluster::{ephemeral_assign, ephemeral_unassign};
 use super::identity::setup::put_bootstrap_setup;
 pub(super) use cluster::{
-    assignment_reserved, assignment_target, cluster_guard, current_node, lease_revision,
-    newly_fences, node_defaults, node_ledger, remove_node, reserve, set_placement_hold, unassign,
-    write_ledger, PlacementHolds,
+    assignment_reserved, assignment_target, bump_ledger, cluster_guard, lease_revision,
+    newly_fences, node_defaults, remove_node, reserve, set_placement_hold, unassign,
+    PlacementHolds,
 };
-// Cluster's reservation port for Environment, with `current_node`,
+// Cluster's typed view: peers read nodes and ledgers through it.
+pub(super) use cluster::view as cluster_view;
+// Cluster's reservation port for Environment, with `cluster_view::node_at`,
 // `assignment_reserved` and `compose::cluster`'s assignment handoff.
 pub(super) use cluster::{could_ever_place, expect_ledger_revision, placement_nodes};
 // Only `compose::cluster` calls Cluster's own command handler.
@@ -692,7 +694,7 @@ pub(super) fn prepare(
         } => {
             name(new_name)?;
             let object = obj(Collection::Nodes, *node_id);
-            let mut value = current_node(
+            let mut value = cluster_view::node_at(
                 reader,
                 NodeActor {
                     node_id: *node_id,

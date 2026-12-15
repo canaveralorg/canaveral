@@ -185,9 +185,9 @@ pub enum RecordKey {
     PruneQueue(u64),
     SchedulerMaintenance,
     SchedulerPruneQueue(u64),
-    HostContact(crate::cluster::protected::ContactId),
-    LeaseAdmission(crate::cluster::protected::AdmissionId),
-    LeasePermit(crate::cluster::protected::PermitId),
+    HostContact(crate::cluster_records::protected::ContactId),
+    LeaseAdmission(crate::cluster_records::protected::AdmissionId),
+    LeasePermit(crate::cluster_records::protected::PermitId),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -1181,7 +1181,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
         }
         QueryKind::HostContact { node } => {
             check(reader, identity, Action::Internal, Target::Public)?;
-            View::HostContact(crate::host_contact::read(
+            View::HostContact(crate::cluster_records::host_contact::read(
                 &scope::OwnerView::reader(reader),
                 node,
             )?)
@@ -1200,7 +1200,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             if executions.len() > 1024 {
                 return Err(ErrorCode::InvalidRequest.into());
             }
-            View::ContainerFenceFloor(crate::lease::container_fence_floor(
+            View::ContainerFenceFloor(crate::cluster_records::protected::container_fence_floor(
                 reader, node, executions,
             )?)
         }
@@ -1313,7 +1313,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             let Identity::Node(node) = identity else {
                 return Err(ErrorCode::Unauthenticated.into());
             };
-            mutation::current_node(reader, node)?;
+            mutation::cluster_view::node_at(reader, node)?;
             let entry = reader
                 .objects(Collection::PermanentRuns { node }, after, 1)?
                 .pop();
@@ -1343,7 +1343,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
                 let Identity::Node(node) = identity else {
                     return Err(ErrorCode::Unauthenticated.into());
                 };
-                mutation::current_node(reader, node)?;
+                mutation::cluster_view::node_at(reader, node)?;
                 Collection::PermanentRuns { node }
             } else {
                 scheduler_control(reader, identity)?;
@@ -1411,7 +1411,8 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
                 return Err(StoreError::Corrupt.into());
             };
             View::NodeUsage(
-                mutation::node_ledger(reader, node_id)?.usage_summary(node.cluster.budgets),
+                mutation::cluster_view::ledger(&OwnerView::reader(reader), node_id)?
+                    .usage_summary(node.cluster.budgets),
             )
         }
         QueryKind::Clock => {
@@ -1482,8 +1483,11 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
         }
         QueryKind::CapacityLedger { node } => {
             check(reader, identity, Action::Internal, Target::Public)?;
-            mutation::current_node(reader, node)?;
-            View::CapacityLedger(mutation::node_ledger(reader, node.node_id)?)
+            mutation::cluster_view::node_at(reader, node)?;
+            View::CapacityLedger(mutation::cluster_view::ledger(
+                &OwnerView::reader(reader),
+                node.node_id,
+            )?)
         }
         QueryKind::LocalInstallationStatus { setup } => {
             check(reader, identity, Action::Internal, Target::Public)?;
@@ -1581,7 +1585,7 @@ fn placement_explanation(
             let ledger = ports::ClusterReservations::new(reader, at)
                 .ledger(node.id)?
                 .ledger;
-            nodes.push(scheduler::explain_node(
+            nodes.push(crate::cluster::explain_node(
                 request,
                 PlacementNode {
                     node: &node,
@@ -1591,7 +1595,7 @@ fn placement_explanation(
         }
     }
     Ok(PlacementExplanation {
-        decision: scheduler::summarize(nodes.iter().copied()),
+        decision: crate::cluster::summarize(nodes.iter().copied()),
         nodes,
     })
 }

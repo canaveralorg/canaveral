@@ -247,7 +247,7 @@ pub(super) fn fixture() -> (MemoryTransaction, Actor) {
 }
 
 pub(super) fn fixture_node(tx: &impl Reader, actor: NodeActor) -> Node {
-    mutation::current_node(tx, actor).unwrap_or_else(|_| panic!("missing fixture node"))
+    mutation::cluster_view::node_at(tx, actor).unwrap_or_else(|_| panic!("missing fixture node"))
 }
 
 /// A Linux VM whose replica 0 is committed, placed on `HOST` and holds a
@@ -279,7 +279,9 @@ fn placed_vm(tx: &mut MemoryTransaction) -> crate::testing::compute::VmExecution
         applied
     };
     step(tx, plan.create());
-    let revision = mutation::node_ledger(tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+        .unwrap()
+        .revision;
     step(tx, plan.assign(revision));
     let Applied::PermanentPermit(permit) = step(tx, plan.permit()) else {
         panic!("no VM permit");
@@ -476,8 +478,9 @@ fn protected_admission_is_internal_immutable_and_bound_to_the_active_execution()
             },
         )
     };
-    let ledger_key =
-        crate::cluster::protected::records::testing::admission_key(execution.execution_generation);
+    let ledger_key = crate::cluster_records::protected::records::testing::admission_key(
+        execution.execution_generation,
+    );
     let row = serde_json::to_vec(&tx.get(&ledger_key).unwrap().unwrap()).unwrap();
     tx.put(ledger_key, serde_json::from_slice(&row).unwrap())
         .unwrap();
@@ -908,7 +911,7 @@ fn assert_model(
     target: NodeActor,
 ) -> bool {
     let node = fixture_node(tx, target);
-    let ledger = mutation::node_ledger(tx, target.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(tx), target.node_id).unwrap();
     let expected = model
         .iter()
         .filter(|(_, (owner, _))| *owner == target.node_id)
@@ -987,7 +990,12 @@ fn check_sequence(seed: u64, sequence: &[Step]) -> [bool; 6] {
                 None,
                 Mutation::Assign {
                     node: target,
-                    expected_revision: mutation::node_ledger(&tx, target.node_id).unwrap().revision
+                    expected_revision: mutation::cluster_view::ledger(
+                        &OwnerView::reader(&tx),
+                        target.node_id,
+                    )
+                    .unwrap()
+                    .revision
                         + u64::from(stale),
                     workload_id: id(u128::from(job)),
                     request: PlacementRequest {
@@ -1011,7 +1019,12 @@ fn check_sequence(seed: u64, sequence: &[Step]) -> [bool; 6] {
                 None,
                 Mutation::Unassign {
                     node: target,
-                    expected_revision: mutation::node_ledger(&tx, target.node_id).unwrap().revision
+                    expected_revision: mutation::cluster_view::ledger(
+                        &OwnerView::reader(&tx),
+                        target.node_id,
+                    )
+                    .unwrap()
+                    .revision
                         + u64::from(stale),
                     workload_id: id(u128::from(job)),
                 },
@@ -1022,7 +1035,12 @@ fn check_sequence(seed: u64, sequence: &[Step]) -> [bool; 6] {
                 None,
                 Mutation::SetPlacementHold {
                     node: target,
-                    expected_revision: mutation::node_ledger(&tx, target.node_id).unwrap().revision,
+                    expected_revision: mutation::cluster_view::ledger(
+                        &OwnerView::reader(&tx),
+                        target.node_id,
+                    )
+                    .unwrap()
+                    .revision,
                     hold,
                 },
                 false,
@@ -1089,8 +1107,9 @@ fn check_sequence(seed: u64, sequence: &[Step]) -> [bool; 6] {
                     .insert([HOST, SECOND, THIRD][cluster.next(3) as usize].node_id);
             }
             let hosts = [HOST, SECOND, THIRD].map(|actor| fixture_node(&tx, actor));
-            let ledgers = [HOST, SECOND, THIRD]
-                .map(|actor| mutation::node_ledger(&tx, actor.node_id).unwrap());
+            let ledgers = [HOST, SECOND, THIRD].map(|actor| {
+                mutation::cluster_view::ledger(&OwnerView::reader(&tx), actor.node_id).unwrap()
+            });
             let mut candidates = std::array::from_fn::<_, 3, _>(|i| PlacementNode {
                 node: &hosts[i],
                 ledger: &ledgers[i],
@@ -1190,7 +1209,7 @@ fn check_sequence(seed: u64, sequence: &[Step]) -> [bool; 6] {
                 };
                 assert!(matches!(outcome, Applied::Resource(Resource::Node(_))));
                 assert_eq!(
-                    mutation::node_ledger(&tx, node.node_id)
+                    mutation::cluster_view::ledger(&OwnerView::reader(&tx), node.node_id)
                         .unwrap()
                         .reservations[&workload_id]
                         .borrowed,
@@ -1208,10 +1227,11 @@ fn check_sequence(seed: u64, sequence: &[Step]) -> [bool; 6] {
                 Mutation::Assign {
                     workload_id, node, ..
                 } => {
-                    let actual = mutation::node_ledger(&tx, node.node_id)
-                        .unwrap()
-                        .reservations[&workload_id]
-                        .clone();
+                    let actual =
+                        mutation::cluster_view::ledger(&OwnerView::reader(&tx), node.node_id)
+                            .unwrap()
+                            .reservations[&workload_id]
+                            .clone();
                     assert!(model.insert(workload_id, (node.node_id, actual)).is_none());
                     assert!(!assert_model(&tx, &model, node));
                     witnesses[0] = true;
@@ -3087,7 +3107,9 @@ fn cluster_consults_only_the_holds_port() {
 
     // A fenced hold fences each released workload once and finishes once.
     for (seq, workload) in [(3, 822), (4, 823)] {
-        let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+        let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+            .unwrap()
+            .revision;
         assert!(matches!(
             run(
                 &mut tx,
@@ -3096,7 +3118,9 @@ fn cluster_consults_only_the_holds_port() {
             Applied::Resource(_)
         ));
     }
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     let counting = StubHolds::default();
     let fence = Mutation::SetPlacementHold {
         node: HOST,
@@ -3418,7 +3442,7 @@ fn node_admission_rejections_leave_capacity_and_changes_unchanged() {
         );
         assert_eq!(fixture_node(&tx, HOST), node);
         assert_eq!(
-            mutation::node_ledger(&tx, HOST.node_id).unwrap(),
+            mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
             CapacityLedger::default()
         );
         assert_eq!(tx.get(&allocation).unwrap(), None);
@@ -3477,7 +3501,7 @@ fn node_admission_rejections_leave_capacity_and_changes_unchanged() {
         );
         assert_eq!(fixture_node(&tx, HOST), node);
         assert_eq!(
-            mutation::node_ledger(&tx, HOST.node_id).unwrap(),
+            mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
             CapacityLedger::default()
         );
         assert_eq!(tx.change_bounds().unwrap(), before);
@@ -3644,7 +3668,7 @@ fn preemptible_capacity_is_reported_without_evicting() {
         ),
         Applied::Resource(_)
     ));
-    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert!(ledger.reservations[&workload_id].preemptible);
     let failover = PlacementRequest {
         failover: true,
@@ -3666,7 +3690,10 @@ fn preemptible_capacity_is_reported_without_evicting() {
         ),
         Applied::Rejected(ErrorCode::PreemptionRequired)
     );
-    assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), ledger);
+    assert_eq!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+        ledger
+    );
     assert_eq!(tx.change_bounds().unwrap(), bounds);
 }
 
@@ -3681,8 +3708,11 @@ fn only_preemptible_environments_may_occupy_the_failover_reserve() {
         seq.set(seq.get() + 1);
         seq.get()
     };
-    let assign = |tx: &mut _, workload_id, request| {
-        let expected_revision = mutation::node_ledger(tx, HOST.node_id).unwrap().revision;
+    let assign = |tx: &mut MemoryTransaction, workload_id, request| {
+        let expected_revision =
+            mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+                .unwrap()
+                .revision;
         run(
             tx,
             command(
@@ -3713,7 +3743,7 @@ fn only_preemptible_environments_may_occupy_the_failover_reserve() {
     let current = |tx: &_| {
         (
             fixture_node(tx, HOST),
-            mutation::node_ledger(tx, HOST.node_id).unwrap(),
+            mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id).unwrap(),
         )
     };
 
@@ -3728,7 +3758,10 @@ fn only_preemptible_environments_may_occupy_the_failover_reserve() {
         assign(&mut tx, id(830), ephemeral(351, false)),
         Applied::Rejected(ErrorCode::InsufficientCpu)
     );
-    assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), empty);
+    assert_eq!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+        empty
+    );
     assert!(matches!(
         assign(&mut tx, id(831), ephemeral(350, false)),
         Applied::Resource(_)
@@ -3779,7 +3812,7 @@ fn only_preemptible_environments_may_occupy_the_failover_reserve() {
         assign(&mut tx, id(833), failover),
         Applied::Resource(_)
     ));
-    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert_eq!(
         ledger.reservations[&id(833)].borrowed,
         amounts([100, 0, 0, 0])
@@ -3799,7 +3832,10 @@ fn budget_changes_cannot_push_non_preemptible_usage_into_the_reserve() {
         seq.get()
     };
     let assign = |tx: &mut MemoryTransaction, workload_id, request| {
-        let expected_revision = mutation::node_ledger(tx, HOST.node_id).unwrap().revision;
+        let expected_revision =
+            mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+                .unwrap()
+                .revision;
         run(
             tx,
             command(
@@ -3847,7 +3883,7 @@ fn budget_changes_cannot_push_non_preemptible_usage_into_the_reserve() {
     ));
     let before = (
         fixture_node(&tx, HOST),
-        mutation::node_ledger(&tx, HOST.node_id).unwrap(),
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
     );
     let with = |ephemeral: [u64; 4], reserve: [u64; 4]| NodeBudgets {
         ephemeral: amounts(ephemeral),
@@ -3869,7 +3905,10 @@ fn budget_changes_cannot_push_non_preemptible_usage_into_the_reserve() {
             Applied::Rejected(ErrorCode::FailoverReserveOccupied)
         );
         assert_eq!(fixture_node(&tx, HOST), before.0);
-        assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), before.1);
+        assert_eq!(
+            mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+            before.1
+        );
         assert_eq!(tx.change_bounds().unwrap(), bounds);
     }
 
@@ -3884,7 +3923,7 @@ fn budget_changes_cannot_push_non_preemptible_usage_into_the_reserve() {
     let host = fixture_node(&tx, HOST);
     assert_eq!(host.cluster.budgets, grown);
     assert!(!host.cluster.over_committed);
-    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert_eq!(ledger.check_reserve_cap(grown), Ok(()));
 
     // A failover that borrows the whole new reserve of 200 needs only to
@@ -3922,7 +3961,7 @@ fn budget_changes_cannot_push_non_preemptible_usage_into_the_reserve() {
         Applied::Resource(_)
     ));
     assert_eq!(
-        mutation::node_ledger(&tx, HOST.node_id)
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
             .unwrap()
             .reservations[&id(842)]
             .borrowed,
@@ -4068,10 +4107,12 @@ fn assignment_lookup_and_fencing_reconcile_pruned_receipts() {
         read_as(&tx, actor, lookup.clone()),
         Ok(View::AssignmentNode(None))
     );
-    assert!(mutation::node_ledger(&tx, HOST.node_id)
-        .unwrap()
-        .reservations
-        .is_empty());
+    assert!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+            .unwrap()
+            .reservations
+            .is_empty()
+    );
     assert_eq!(
         run(&mut tx, retry.clone()),
         Applied::Rejected(ErrorCode::AssignmentAlreadyReserved)
@@ -4267,7 +4308,9 @@ fn assign_unit(
     workload_id: Uuid,
     request: &PlacementRequest,
 ) -> Applied {
-    let expected_revision = mutation::node_ledger(tx, HOST.node_id).unwrap().revision;
+    let expected_revision = mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+        .unwrap()
+        .revision;
     run(
         tx,
         command(
@@ -4286,7 +4329,9 @@ fn assign_unit(
 }
 
 fn fence_host(tx: &mut MemoryTransaction, seq: u64) -> Applied {
-    let expected_revision = mutation::node_ledger(tx, HOST.node_id).unwrap().revision;
+    let expected_revision = mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+        .unwrap()
+        .revision;
     run(
         tx,
         command(
@@ -4342,7 +4387,7 @@ fn ordinary_reservations_stop_at_the_limit_and_failover_claims_are_exempt() {
         ..environment.clone()
     };
     let host = fixture_node(&tx, HOST);
-    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert_eq!(ledger.ordinary_reservations(), MAX_NODE_RESERVATIONS);
     let bounds = tx.change_bounds().unwrap();
     for (seq, request) in [(2, &environment), (3, &preemptible), (4, &permanent)] {
@@ -4356,7 +4401,10 @@ fn ordinary_reservations_stop_at_the_limit_and_failover_claims_are_exempt() {
         );
     }
     assert_eq!(tx.change_bounds().unwrap(), bounds);
-    assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), ledger);
+    assert_eq!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+        ledger
+    );
     assert_eq!(fixture_node(&tx, HOST), host);
 
     // Failover claims take the free permanent budget, then borrow the whole
@@ -4367,7 +4415,7 @@ fn ordinary_reservations_stop_at_the_limit_and_failover_claims_are_exempt() {
     };
     let claims = 8 + 100;
     for claim in 0..claims {
-        let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+        let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
         assert!(matches!(
             one_node(&failover, &fixture_node(&tx, HOST), &ledger),
             PlacementDecision::Place { .. }
@@ -4382,7 +4430,7 @@ fn ordinary_reservations_stop_at_the_limit_and_failover_claims_are_exempt() {
             Applied::Resource(_)
         ));
     }
-    let full = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let full = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert_eq!(
         full.reservations.len(),
         MAX_NODE_RESERVATIONS + claims as usize
@@ -4408,10 +4456,12 @@ fn ordinary_reservations_stop_at_the_limit_and_failover_claims_are_exempt() {
         fence_host(&mut tx, 1_002),
         Applied::Recorded { .. }
     ));
-    assert!(mutation::node_ledger(&tx, HOST.node_id)
-        .unwrap()
-        .reservations
-        .is_empty());
+    assert!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+            .unwrap()
+            .reservations
+            .is_empty()
+    );
     for workload in full.reservations.keys() {
         assert_eq!(tx.get(&RecordKey::AssignmentNode(*workload)).unwrap(), None);
     }
@@ -4529,10 +4579,12 @@ fn fencing_completes_on_a_ledger_past_the_limit() {
     );
     fill_ledger(&mut tx, MAX_NODE_RESERVATIONS + 1);
     assert!(matches!(fence_host(&mut tx, 1), Applied::Recorded { .. }));
-    assert!(mutation::node_ledger(&tx, HOST.node_id)
-        .unwrap()
-        .reservations
-        .is_empty());
+    assert!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+            .unwrap()
+            .reservations
+            .is_empty()
+    );
     for index in 1..=MAX_NODE_RESERVATIONS + 1 {
         assert_eq!(
             tx.get(&RecordKey::AssignmentNode(id(index as u128)))
@@ -4734,7 +4786,7 @@ fn host_contact_is_incarnation_bound_and_replay_safe() {
     node.cluster.placement.draining = true;
     put_node(&mut tx, node.clone());
     // Draining stops new placements. Existing workloads can still renew.
-    assert!(crate::cluster::host_contact::observe(
+    assert!(crate::cluster_records::host_contact::observe(
         &crate::apply::scope::OwnerView::reader(&tx),
         HOST,
         None
@@ -4757,13 +4809,15 @@ fn host_contact_is_incarnation_bound_and_replay_safe() {
     assert!(!matches!(result, Outcome::V1(Applied::Rejected(_))));
     node = fixture_node(&tx, HOST);
     assert_eq!(node.cluster.updated_at, committed);
-    let recorded =
-        crate::cluster::host_contact::read(&crate::apply::scope::OwnerView::reader(&tx), HOST)
-            .unwrap()
-            .unwrap();
+    let recorded = crate::cluster_records::host_contact::read(
+        &crate::apply::scope::OwnerView::reader(&tx),
+        HOST,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!((recorded.revision, recorded.last_report_at), (3, Some(3)));
     assert_eq!(
-        crate::cluster::host_contact::observe(
+        crate::cluster_records::host_contact::observe(
             &crate::apply::scope::OwnerView::reader(&tx),
             HOST,
             Some((3, 4))
@@ -4899,7 +4953,9 @@ fn renew(tx: &mut MemoryTransaction, renewal: LeaseRenewal, committing_term: u64
 fn assigns_at_one_ledger_revision_charge_the_ledger_once() {
     let (mut tx, _) = fixture();
     let request = placement_request();
-    let expected = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let expected = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         run(
             &mut tx,
@@ -4907,7 +4963,7 @@ fn assigns_at_one_ledger_revision_charge_the_ledger_once() {
         ),
         Applied::Resource(_)
     ));
-    let charged = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let charged = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     let host = fixture_node(&tx, HOST);
     let bounds = tx.change_bounds().unwrap();
     // A second scheduler decision taken at the same ledger revision loses,
@@ -4922,7 +4978,10 @@ fn assigns_at_one_ledger_revision_charge_the_ledger_once() {
         );
     }
     assert_eq!(tx.change_bounds().unwrap(), bounds);
-    assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), charged);
+    assert_eq!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+        charged
+    );
     assert_eq!(fixture_node(&tx, HOST), host);
     assert_eq!(charged.revision, expected + 1);
     assert_eq!(
@@ -4936,15 +4995,20 @@ fn assigns_at_one_ledger_revision_charge_the_ledger_once() {
 fn replayed_assign_returns_the_original_receipt() {
     let (mut tx, _) = fixture();
     let request = placement_request();
-    let expected = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let expected = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     let assign = assign_command(Actor::Node(CONTROL), 1, id(500), expected, &request);
     let original = run(&mut tx, assign.clone());
     assert!(matches!(original, Applied::Resource(_)));
-    let charged = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let charged = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     let host = fixture_node(&tx, HOST);
     // The ledger revision has moved on, so only the receipt can answer.
     assert_eq!(run(&mut tx, assign), original);
-    assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), charged);
+    assert_eq!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+        charged
+    );
     assert_eq!(fixture_node(&tx, HOST), host);
     assert_eq!(charged.reservations.len(), 1);
 }
@@ -4960,7 +5024,7 @@ fn fenced_or_removed_nodes_refuse_assign_contact_and_renewal() {
     fenced.cluster.placement.fenced = true;
     let mut removed = active.clone();
     removed.cluster.state = NodeState::Removed;
-    let lease_key = crate::cluster::protected::records::testing::admission_key(
+    let lease_key = crate::cluster_records::protected::records::testing::admission_key(
         renewal.execution.execution_generation,
     );
     let mut seq = 10;
@@ -4981,12 +5045,10 @@ fn fenced_or_removed_nodes_refuse_assign_contact_and_renewal() {
         ),
     ] {
         put_node(&mut tx, node.clone());
-        let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+        let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
         let lease = tx.get(&lease_key).unwrap();
         let contact_row = tx
-            .get(&crate::cluster::protected::records::testing::contact_key(
-                HOST.node_id,
-            ))
+            .get(&crate::cluster_records::protected::records::testing::contact_key(HOST.node_id))
             .unwrap();
         seq += 10;
         assert_eq!(
@@ -5014,13 +5076,14 @@ fn fenced_or_removed_nodes_refuse_assign_contact_and_renewal() {
             "{:?}",
             node.cluster.state
         );
-        assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), ledger);
+        assert_eq!(
+            mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+            ledger
+        );
         assert_eq!(tx.get(&lease_key).unwrap(), lease);
         assert_eq!(
-            tx.get(&crate::cluster::protected::records::testing::contact_key(
-                HOST.node_id
-            ))
-            .unwrap(),
+            tx.get(&crate::cluster_records::protected::records::testing::contact_key(HOST.node_id))
+                .unwrap(),
             contact_row
         );
         assert_eq!(tx.get(&RecordKey::AssignmentNode(id(500))).unwrap(), None);
@@ -5038,7 +5101,7 @@ fn stale_committing_terms_and_replayed_challenges_are_refused() {
         ..admitted_protected_execution(&mut tx)
     };
     assert_eq!(renew(&mut tx, renewal, 3), Applied::Empty);
-    let lease_key = crate::cluster::protected::records::testing::admission_key(
+    let lease_key = crate::cluster_records::protected::records::testing::admission_key(
         renewal.execution.execution_generation,
     );
     let accepted = tx.get(&lease_key).unwrap();
@@ -5083,8 +5146,10 @@ fn only_an_active_control_actor_assigns_failover_claims() {
         failover: true,
         ..placement_request()
     };
-    let expected = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
-    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let expected = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     for (seq, actor) in [
         (1, Actor::Node(HOST)),
         (2, Actor::Node(SECOND)),
@@ -5121,7 +5186,10 @@ fn only_an_active_control_actor_assigns_failover_claims() {
         ),
         Applied::Rejected(ErrorCode::Forbidden)
     );
-    assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), ledger);
+    assert_eq!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+        ledger
+    );
     put_node(&mut tx, active);
     assert!(matches!(
         run(
@@ -5131,7 +5199,7 @@ fn only_an_active_control_actor_assigns_failover_claims() {
         Applied::Resource(_)
     ));
     assert!(
-        mutation::node_ledger(&tx, HOST.node_id)
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
             .unwrap()
             .reservations[&id(500)]
             .failover
@@ -5144,7 +5212,7 @@ fn only_an_active_control_actor_assigns_failover_claims() {
 #[test]
 fn protected_execution_port_keeps_the_write_order() {
     use crate::apply::scope::OwnerView;
-    use crate::cluster::protected::{self, records::testing as sealed};
+    use crate::cluster_records::protected::{self, records::testing as sealed};
     let (mut tx, _) = fixture();
     let renewal = admitted_protected_execution(&mut tx);
     let id = renewal.execution.execution_generation;
@@ -5157,7 +5225,7 @@ fn protected_execution_port_keeps_the_write_order() {
     let admission = protected::ledger(&OwnerView::reader(&tx), id)
         .unwrap()
         .unwrap()
-        .admission;
+        .admission();
     let fresh = MemoryTransaction::from_rows(
         tx.rows()
             .iter()
@@ -5324,7 +5392,9 @@ fn assign_compose_vm(tx: &MemoryTransaction, seq: u64) -> CommandV2 {
             replica: 0,
             generation,
             node: HOST,
-            expected_revision: mutation::node_ledger(tx, HOST.node_id).unwrap().revision,
+            expected_revision: mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+                .unwrap()
+                .revision,
         },
     )
 }
@@ -5451,7 +5521,9 @@ fn compose_fence(tx: &MemoryTransaction, seq: u64) -> CommandV2 {
         None,
         Mutation::SetPlacementHold {
             node: HOST,
-            expected_revision: mutation::node_ledger(tx, HOST.node_id).unwrap().revision,
+            expected_revision: mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+                .unwrap()
+                .revision,
             hold: PlacementHold {
                 fenced: true,
                 draining: true,
@@ -5530,7 +5602,12 @@ fn compose_unassign_and_removal_stage_the_parent_commit_sequence() {
         Mutation::Unassign {
             node: HOST,
             workload_id: workload,
-            expected_revision: mutation::node_ledger(&tx, HOST.node_id).unwrap().revision,
+            expected_revision: mutation::cluster_view::ledger(
+                &OwnerView::reader(&tx),
+                HOST.node_id,
+            )
+            .unwrap()
+            .revision,
         },
     );
     assert_eq!(
@@ -5571,7 +5648,9 @@ fn compose_unassign_and_removal_stage_the_parent_commit_sequence() {
 #[test]
 fn a_committed_fence_returns_its_exclusion_evidence() {
     let (tx, workload, lease) = compose_fenceable();
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     let hold = |fenced, draining| PlacementHold { fenced, draining };
     // Only an unfencing of a fenced node may read Network's fact; every
     // other hold must decide without it, so a read here is a store failure.
@@ -5613,7 +5692,9 @@ fn unfencing_waits_for_the_ingress_fact() {
     let (mut tx, _, _) = compose_fenceable();
     let fence = compose_fence(&tx, 5);
     assert!(matches!(run(&mut tx, fence), Applied::Recorded { .. }));
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     let unfence = PlacementHold::default();
     assert!(matches!(
         mutation::set_placement_hold(&tx, HOST, revision, unfence, || Ok(true), AT + 6),
@@ -5654,7 +5735,12 @@ fn only_an_unfencing_reads_the_ingress_fact() {
             None,
             Mutation::SetPlacementHold {
                 node: HOST,
-                expected_revision: mutation::node_ledger(tx, HOST.node_id).unwrap().revision,
+                expected_revision: mutation::cluster_view::ledger(
+                    &OwnerView::reader(tx),
+                    HOST.node_id,
+                )
+                .unwrap()
+                .revision,
                 hold: PlacementHold { fenced, draining },
             },
         )
@@ -5686,7 +5772,12 @@ fn assignment_is_deterministic_exhausts_and_refuses_a_concurrent_reservation() {
             None,
             Mutation::Assign {
                 node: HOST,
-                expected_revision: mutation::node_ledger(tx, HOST.node_id).unwrap().revision,
+                expected_revision: mutation::cluster_view::ledger(
+                    &OwnerView::reader(tx),
+                    HOST.node_id,
+                )
+                .unwrap()
+                .revision,
                 workload_id,
                 request: request(),
                 slot: None,
@@ -5703,10 +5794,11 @@ fn assignment_is_deterministic_exhausts_and_refuses_a_concurrent_reservation() {
     // refused, and leaves the ledger as it was.
     let concurrent = assign(&tx, 3, id(12_602));
     assert!(matches!(run(&mut tx, first), Applied::Resource(_)));
-    let after_first = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let after_first =
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert!(matches!(run(&mut tx, concurrent), Applied::Rejected(_)));
     assert_eq!(
-        mutation::node_ledger(&tx, HOST.node_id).unwrap(),
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
         after_first
     );
     // The permanent budget of 200 takes three 60s; the fourth is refused.

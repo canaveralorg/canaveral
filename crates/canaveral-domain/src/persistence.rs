@@ -31,7 +31,7 @@ pub use crate::apply::{
 };
 /// The sealed keys of Cluster's protected-execution records. Only Cluster
 /// builds them; the persistence adapter decodes and reads them.
-pub use crate::cluster::{AdmissionId, ContactId, PermitId};
+pub use crate::cluster_records::{AdmissionId, ContactId, PermitId};
 
 /// The installation row, if the store has been initialised. Any other record
 /// under the installation key is corrupt.
@@ -369,7 +369,7 @@ mod tests {
     /// rows and replayed records.
     #[test]
     fn record_key_encoding_is_stable() {
-        use crate::cluster::protected::records::testing as sealed;
+        use crate::cluster_records::protected::records::testing as sealed;
         let one = Uuid::from_u128(1);
         let two = Uuid::from_u128(2);
         let project = crate::ProjectScope {

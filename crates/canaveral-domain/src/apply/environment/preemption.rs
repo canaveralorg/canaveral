@@ -56,7 +56,7 @@ pub(super) fn victims(
             workload_id,
             expected_revision,
         } => {
-            mutation::current_node(reader, *node)?;
+            mutation::cluster_view::node_at(reader, *node)?;
             if mutation::assignment_reserved(reader, *workload_id)? {
                 return Err(ErrorCode::AssignmentAlreadyReserved.into());
             }

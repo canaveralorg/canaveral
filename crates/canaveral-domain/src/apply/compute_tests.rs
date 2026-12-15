@@ -4,7 +4,7 @@
 //! directly to stand for state no single command produces.
 
 use super::*;
-use crate::cluster::protected::check_admission;
+use crate::cluster_records::protected::check_admission;
 use crate::store::MemoryTransaction;
 use crate::testing::compute::{vm_object, VmExecutionFixture, VmExecutionPlan};
 use std::sync::{
@@ -200,9 +200,10 @@ impl World {
             step(&mut self.tx, plan.create()),
             Applied::Resource(_)
         ));
-        let revision = mutation::node_ledger(&self.tx, self.node.node_id)
-            .unwrap()
-            .revision;
+        let revision =
+            mutation::cluster_view::ledger(&OwnerView::reader(&self.tx), self.node.node_id)
+                .unwrap()
+                .revision;
         assert!(matches!(
             step(&mut self.tx, plan.assign(revision)),
             Applied::Resource(_)

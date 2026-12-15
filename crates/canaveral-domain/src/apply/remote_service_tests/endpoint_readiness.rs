@@ -284,9 +284,10 @@ impl Published {
 
     /// Fences `node` at the committed clock.
     fn fence(&mut self, node: NodeActor) {
-        let expected_revision = mutation::node_ledger(&self.tx, node.node_id)
-            .unwrap()
-            .revision;
+        let expected_revision =
+            mutation::cluster_view::ledger(&OwnerView::reader(&self.tx), node.node_id)
+                .unwrap()
+                .revision;
         let seq = self.next();
         let applied = at_committed_clock(
             &mut self.tx,

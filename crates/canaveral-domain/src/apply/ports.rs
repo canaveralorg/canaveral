@@ -460,17 +460,10 @@ pub(in crate::apply) mod fake {
             let id = admission.execution.execution_generation;
             let mut ledgers = self.ledgers.borrow_mut();
             match ledgers.get(&id) {
-                Some(current) if !current.retired && current.admission == *admission => Ok(()),
+                Some(current) if !current.retired() && current.admission() == *admission => Ok(()),
                 Some(_) => Err(ErrorCode::AlreadyExists.into()),
                 None if self.permits.borrow_mut().insert(admission.permit_id) => {
-                    ledgers.insert(
-                        id,
-                        LeaseLedger {
-                            admission: *admission,
-                            retired: false,
-                            last: None,
-                        },
-                    );
+                    ledgers.insert(id, LeaseLedger::new(*admission));
                     Ok(())
                 }
                 None => Err(ErrorCode::AlreadyExists.into()),
@@ -490,9 +483,9 @@ pub(in crate::apply) mod fake {
                 .get(&renewal.execution.execution_generation)
             {
                 Some(current)
-                    if !current.retired
-                        && current.admission.execution == renewal.execution
-                        && current.admission.permit_id == renewal.permit_id =>
+                    if !current.retired()
+                        && current.admission().execution == renewal.execution
+                        && current.admission().permit_id == renewal.permit_id =>
                 {
                     Ok(())
                 }
@@ -508,7 +501,7 @@ pub(in crate::apply) mod fake {
         ) -> Decision<()> {
             match self.ledgers.borrow_mut().get_mut(&execution_generation) {
                 Some(current) => {
-                    current.retired = true;
+                    current.retire();
                     Ok(())
                 }
                 None => Err(ErrorCode::NotFound.into()),
@@ -522,9 +515,9 @@ pub(in crate::apply) mod fake {
             work: PermanentWork,
         ) -> StorageResult<bool> {
             for current in self.ledgers.borrow_mut().values_mut() {
-                if let LeaseBinding::Container { work: bound, .. } = current.admission.binding {
-                    if bound == work && !current.retired {
-                        current.retired = true;
+                if let LeaseBinding::Container { work: bound, .. } = current.admission().binding {
+                    if bound == work && !current.retired() {
+                        current.retire();
                         return Ok(true);
                     }
                 }
@@ -810,7 +803,7 @@ mod tests {
             .ledger(&tx, renewal.execution.execution_generation)
             .unwrap()
             .unwrap()
-            .admission;
+            .admission();
         let generation = renewal.execution.execution_generation;
         let mut taken = admission;
         taken.required_revocation += 1;
@@ -872,7 +865,7 @@ mod tests {
             fake.ledger(&tx, generation).unwrap().unwrap(),
         ];
         assert_eq!(
-            ledgers.map(|ledger| (ledger.admission, ledger.retired)),
+            ledgers.map(|ledger| (ledger.admission(), ledger.retired())),
             [(admission, true); 2]
         );
     }

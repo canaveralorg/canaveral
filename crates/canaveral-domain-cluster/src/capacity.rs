@@ -42,13 +42,16 @@ impl Resources {
         }
     }
 
-    pub(crate) fn add(self, rhs: Self) -> Self {
+    /// The component-wise saturating sum. Named for what it does rather than
+    /// as `std::ops::Add`, which would hide the saturation.
+    #[allow(clippy::should_implement_trait)]
+    pub fn add(self, rhs: Self) -> Self {
         let lhs = self.components();
         let rhs = rhs.components();
         Self::from_components(std::array::from_fn(|i| lhs[i].saturating_add(rhs[i])))
     }
 
-    pub(crate) fn shortage(self, limit: Self) -> Option<ErrorCode> {
+    pub fn shortage(self, limit: Self) -> Option<ErrorCode> {
         self.components()
             .into_iter()
             .zip(limit.components())
@@ -61,25 +64,25 @@ impl Resources {
             .find_map(|((needed, available), error)| (needed > available).then_some(error))
     }
 
-    pub(crate) fn component_max(self, other: Self) -> Self {
+    pub fn component_max(self, other: Self) -> Self {
         let lhs = self.components();
         let rhs = other.components();
         Self::from_components(std::array::from_fn(|i| lhs[i].max(rhs[i])))
     }
 
-    pub(crate) fn component_min(self, other: Self) -> Self {
+    pub fn component_min(self, other: Self) -> Self {
         let lhs = self.components();
         let rhs = other.components();
         Self::from_components(std::array::from_fn(|i| lhs[i].min(rhs[i])))
     }
 
-    pub(crate) fn saturating_subtract(self, rhs: Self) -> Self {
+    pub fn saturating_subtract(self, rhs: Self) -> Self {
         let lhs = self.components();
         let rhs = rhs.components();
         Self::from_components(std::array::from_fn(|i| lhs[i].saturating_sub(rhs[i])))
     }
 
-    pub(crate) fn subtract(self, rhs: Self) -> Result<Self, ErrorCode> {
+    pub fn subtract(self, rhs: Self) -> Result<Self, ErrorCode> {
         if rhs.shortage(self).is_some() {
             return Err(ErrorCode::InvalidRequest);
         }
@@ -160,7 +163,7 @@ impl NodeBudgets {
 }
 
 impl Resources {
-    pub(crate) fn min_wire_limit(self) -> Self {
+    pub fn min_wire_limit(self) -> Self {
         Self::from_components(self.components().map(|value| value.min(MAX_API_INTEGER)))
     }
 }
@@ -207,7 +210,7 @@ pub struct ReservationRequest {
 impl ReservationRequest {
     /// The one rule for what may be a failover claim, shared by placement
     /// requests, direct admission and snapshot install.
-    pub(crate) fn check_failover_claim(
+    pub fn check_failover_claim(
         failover: bool,
         bucket: Bucket,
         preemptible: bool,
@@ -265,17 +268,17 @@ impl Default for CapacityLedger {
 
 impl CapacityLedger {
     /// Whether any volume copy is charged to this ledger.
-    pub(crate) fn has_volume_copies(&self) -> bool {
+    pub fn has_volume_copies(&self) -> bool {
         !self.volume_copies.is_empty()
     }
 
-    pub(crate) fn volume_bytes(&self) -> u64 {
+    pub fn volume_bytes(&self) -> u64 {
         self.volume_copies
             .values()
             .fold(0u64, |total, bytes| total.saturating_add(*bytes))
     }
 
-    pub(crate) fn compute_capacity(&self, mut capacity: Resources) -> Resources {
+    pub fn compute_capacity(&self, mut capacity: Resources) -> Resources {
         capacity.disk_bytes = capacity.disk_bytes.saturating_sub(self.volume_bytes());
         capacity
     }
@@ -316,7 +319,7 @@ impl CapacityLedger {
         )
     }
 
-    pub(crate) fn preemptible_usage(&self) -> Resources {
+    pub fn preemptible_usage(&self) -> Resources {
         self.reservations
             .values()
             .filter(|item| item.bucket == Bucket::Ephemeral && item.preemptible)
@@ -325,7 +328,7 @@ impl CapacityLedger {
             })
     }
 
-    pub(crate) fn non_preemptible_usage(&self) -> Resources {
+    pub fn non_preemptible_usage(&self) -> Resources {
         self.reservations
             .values()
             .filter(|item| item.bucket == Bucket::Ephemeral && !item.preemptible)
@@ -357,7 +360,7 @@ impl CapacityLedger {
         self.check_totals(budgets, capacity, permanent, ephemeral, borrowed)
     }
 
-    pub(crate) fn check_totals(
+    pub fn check_totals(
         &self,
         budgets: NodeBudgets,
         capacity: Resources,
@@ -421,7 +424,7 @@ impl CapacityLedger {
     /// for lack of a slot. Every other reservation, preemptible or not,
     /// stops at [`MAX_NODE_RESERVATIONS`] ordinary reservations; failover
     /// claims on the node do not count toward that.
-    pub(crate) fn check_reservation_limit(&self, failover: bool) -> Result<(), ErrorCode> {
+    pub fn check_reservation_limit(&self, failover: bool) -> Result<(), ErrorCode> {
         if !failover && self.ordinary_reservations() >= MAX_NODE_RESERVATIONS {
             return Err(ErrorCode::ReservationLimitExceeded);
         }
@@ -431,7 +434,7 @@ impl CapacityLedger {
     /// Only the committed `Assign` admits through here. `request.failover`
     /// is checked against the claim rule in [`ReservationRequest::check_shape`]
     /// before it can exempt the request from the reservation limit.
-    pub(crate) fn reserve(
+    pub fn reserve(
         &mut self,
         node: &crate::Node,
         expected_revision: Version,

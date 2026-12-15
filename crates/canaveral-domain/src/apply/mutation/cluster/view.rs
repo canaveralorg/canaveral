@@ -15,7 +15,7 @@ use crate::apply::ports::{
     LedgerFact, NodeFact, NodeFacts, ReservationId,
 };
 use crate::apply::scope::{OwnedKey, Owner, OwnerView};
-use crate::cluster::protected::{self, AdmitRefusal, RenewRefusal};
+use crate::cluster_records::protected::{self, AdmitRefusal, RenewRefusal};
 
 /// Declares a sealed Cluster key over one [`RecordKey`] variant.
 macro_rules! cluster_key {
@@ -497,7 +497,7 @@ mod tests {
         let ledger = protected_execution(&view(&tx), renewal.execution.execution_generation)
             .unwrap()
             .unwrap();
-        assert_eq!(ledger.admission.execution, renewal.execution);
-        assert!(!ledger.retired);
+        assert_eq!(ledger.admission().execution, renewal.execution);
+        assert!(!ledger.retired());
     }
 }
