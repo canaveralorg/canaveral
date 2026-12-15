@@ -890,6 +890,9 @@ jobs:
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           go_path=$(go env GOPATH)
           echo "$go_path/bin" >> "$GITHUB_PATH"
+      # Install the pinned toolchain once: the tool tests start cargo from
+      # parallel processes, and concurrent first-use installs conflict.
+      - run: rustup toolchain install
       - run: npm run test:tools
       - run: node script/release/goldens.mjs check --against-tag v0.10.0-rc.1
       - run: node --test tools/linux-guest-builder/*.test.mjs

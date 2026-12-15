@@ -1,5 +1,8 @@
 use super::{liveness, project_endpoints, recovery, *};
 use canaveral_container::{self as containers, registry, ContainerRuntime};
+use canaveral_domain::network::{
+    disjoint_workload_range, HostProjectNetwork, ProjectEndpointSnapshot,
+};
 use canaveral_network as network;
 use canaveral_supervisor::{self as ss, renewal as wire};
 use canaveral_vm::{InstanceHandle, SupervisorToken, VmState};

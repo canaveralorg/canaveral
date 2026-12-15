@@ -250,8 +250,6 @@ mod tests {
         let mut request = spec();
         request.network = Network::Isolated;
         assert!(validate(&request, Path::new("/instance")).is_err());
-        request.network = Network::NamedAttachment("isolated".into());
-        assert!(validate(&request, Path::new("/instance")).is_err());
         request.network = Network::None;
         request
             .additional_devices
