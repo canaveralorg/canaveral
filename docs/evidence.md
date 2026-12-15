@@ -221,10 +221,10 @@ they exercise. Native trials remain separate under [mandatory proof](#mandatory-
 | --- | --- |
 | Met by document | 12 |
 | Met locally | 79 |
-| Met on GitHub | 16 |
+| Met on GitHub | 17 |
 | Deferred by decision | 7 |
 | Not met | 2 |
-| Needs hosted run | 7 |
+| Needs hosted run | 6 |
 | Total | 123 |
 
 "Not met" items, each also reported to the lead:
@@ -334,7 +334,7 @@ crate paths in ownership.
 | CVRL-108 | Forbidden import, cycle, client embed and removed capability mapping fail CI | Met locally | `node --test script/check-boundaries.test.mjs`; `node --test script/ci/check-coverage.test.mjs` |
 | CVRL-108 | Coverage and affected platform jobs remain required | Met locally | `node script/ci/check-coverage.mjs --sources` passes |
 | CVRL-108 | The test operation needs no registry edit; stale or manual edits fail | Met locally | `cargo test -p canaveral-contract-probe`; `npm run check:generated` |
-| CVRL-108 | No unused duplicate paths; installer and test-only consumers build | Needs hosted run | `core/installer`; the full workspace pass of final-local-pass |
+| CVRL-108 | No unused duplicate paths; installer and test-only consumers build | Met on GitHub | [Linux installer](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628024697), [macOS installer](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628024729) and [repository tools](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628025052) passed alongside the local workspace tests. |
 | CVRL-109 | Decision: the quarantine list is empty | Met locally | `quarantine: []` in `script/ci/quarantine.yaml`, read by `node script/ci/check-coverage.mjs` |
 | CVRL-109 | Decision: mandatory evidence is the single-node install | Met by document | [mandatory proof](evidence.md#mandatory-proof); D91 |
 | CVRL-109 | Decision: the validation timing medians move here | Needs hosted run | the median targets in [core testing](testing.md) |
@@ -357,7 +357,7 @@ crate paths in ownership.
 | CVRL-123 | Decision: one shared workspace version | Met locally | `node script/release/cli.mjs version --workspace` prints `0.10.0-rc.1` |
 | CVRL-123 | A dry run produces and verifies every artifact, signature, attestation and SBOM | Needs hosted run | a dispatched `release.yaml` dry run; locally packaged, verified and published to a directory with test data and no signature or attestation |
 | CVRL-123 | Interrupting at each stage and rerunning converges or refuses | Met locally | `node --test script/release/publish.test.mjs`; the local publish rerun reported the release unchanged |
-| CVRL-123 | Every artifact was started and health-checked before a stable name | Needs hosted run | the `trial` job of a dispatched `release-candidate.yaml`, then `postcheck` on the tag |
+| CVRL-123 | Every artifact was started and health-checked before a stable name | Needs hosted run | [The first candidate run](https://github.com/seventwo-studio/canaveral/actions/runs/49595356643) built and packaged all three targets but skipped the trials, attestations and record. Require a completed trial for each target before promotion. |
 | CVRL-124 | actionlint with ShellCheck passes on every workflow | Met locally | `actionlint -shellcheck=shellcheck` |
 | CVRL-124 | Every action pin carries its version; the Renovate config validates | Met locally | `node --test script/ci/workflow-startup.test.mjs script/ci/renovate.test.mjs` |
 | CVRL-124 | A queue run after a lockfile change restores a warm cache | Needs hosted run | a merge queue run after a lockfile change |
