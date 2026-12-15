@@ -5,6 +5,11 @@
 // but the domain and the SDK, and the SDK links none. No client but the SDK's
 // transport opens a connection, and neither does the Console, a workspace of
 // its own.
+//
+// script/boundaries.json registers every manifest directory as a component of
+// a kind, and each kind lists the kinds it may depend on. Components form no
+// cycle, and only the domain and the persistence component name the raw
+// record layout; see recordAccessViolations.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -215,6 +220,274 @@ export function daemonAssetViolations(pkg, sourceFiles) {
   return violations;
 }
 
+// The component registry, script/boundaries.json, names the kind of every
+// manifest directory. A kind lists the kinds its components may depend on.
+export const kinds = ['client', 'contract', 'daemon', 'library', 'persistence', 'sdk', 'tool'];
+
+/** The registry as it is written: sorted, one entry per line. */
+export function formatRegistry(registry) {
+  const sorted = object => Object.keys(object).sort();
+  const value = item => Array.isArray(item)
+    ? `[${[...item].sort().map(entry => JSON.stringify(entry)).join(', ')}]`
+    : JSON.stringify(item);
+  const sections = sorted(registry).map(section => {
+    const entries = sorted(registry[section])
+      .map(key => `    ${JSON.stringify(key)}: ${value(registry[section][key])}`);
+    return entries.length
+      ? `  ${JSON.stringify(section)}: {\n${entries.join(',\n')}\n  }`
+      : `  ${JSON.stringify(section)}: {}`;
+  });
+  return `{\n${sections.join(',\n')}\n}\n`;
+}
+
+const directoryOf = (root, manifestPath) => posix(relative(root, dirname(manifestPath)));
+
+/**
+ * Registry violations: a manifest directory without a component, a component
+ * without a manifest, an unknown kind, an edge its kind does not allow and a
+ * cycle between components. `consoleMetadata` is the Console's package in the
+ * same shape as a Cargo metadata package, or null.
+ */
+export function registryViolations(metadata, consoleMetadata, registry) {
+  const root = metadata.workspace_root;
+  const members = metadata.packages.filter(pkg => metadata.workspace_members.includes(pkg.id));
+  const packages = consoleMetadata ? [...members, consoleMetadata] : members;
+  const components = registry.components ?? {};
+  const rules = registry.kinds ?? {};
+  const violations = [];
+  const directories = new Map(packages.map(pkg => [directoryOf(root, pkg.manifest_path), pkg]));
+  for (const directory of [...directories.keys()].sort()) {
+    if (!(directory in components)) violations.push(`${directory} is not a registered component`);
+  }
+  for (const [directory, kind] of Object.entries(components).sort()) {
+    if (!directories.has(directory)) violations.push(`${directory} is registered but has no manifest`);
+    if (!kinds.includes(kind) || !Array.isArray(rules[kind])) violations.push(`${directory} has the unknown kind ${kind}`);
+  }
+  const edges = new Map();
+  for (const [directory, pkg] of directories) {
+    const targets = new Set();
+    for (const dependency of pkg.dependencies) {
+      if (!dependency.path) continue;
+      const target = posix(relative(root, dependency.path));
+      if (target === directory || !directories.has(target)) continue;
+      targets.add(target);
+      const from = components[directory];
+      const to = components[target];
+      if (from && to && Array.isArray(rules[from]) && !rules[from].includes(to)) {
+        violations.push(`${directory} (${from}) depends on ${target} (${to})`);
+      }
+    }
+    edges.set(directory, [...targets].sort());
+  }
+  const cycles = new Set();
+  const visit = (directory, path) => {
+    const at = path.indexOf(directory);
+    if (at !== -1) {
+      const cycle = path.slice(at);
+      const start = cycle.indexOf([...cycle].sort()[0]);
+      const ordered = [...cycle.slice(start), ...cycle.slice(0, start)];
+      cycles.add([...ordered, ordered[0]].join(' -> '));
+      return;
+    }
+    for (const target of edges.get(directory) ?? []) visit(target, [...path, directory]);
+  };
+  for (const directory of [...edges.keys()].sort()) visit(directory, []);
+  for (const cycle of [...cycles].sort()) violations.push(`components form a cycle: ${cycle}`);
+  return violations;
+}
+
+/** Comments, strings and character literals become spaces. */
+function rustCode(source) {
+  let code = '';
+  for (let at = 0; at < source.length;) {
+    const rest = source.slice(at);
+    let match;
+    if (rest.startsWith('//')) {
+      const end = source.indexOf('\n', at);
+      match = end === -1 ? rest : source.slice(at, end);
+    } else if (rest.startsWith('/*')) {
+      let depth = 0;
+      let end = at;
+      for (; end < source.length; end += 1) {
+        if (source.startsWith('/*', end)) { depth += 1; end += 1; } else if (source.startsWith('*/', end)) {
+          end += 1;
+          if (--depth === 0) break;
+        }
+      }
+      match = source.slice(at, end + 1);
+    } else if ((match = /^b?r(#*)"/.exec(rest))) {
+      const close = `"${match[1]}`;
+      const end = source.indexOf(close, at + match[0].length);
+      match = end === -1 ? rest : source.slice(at, end + close.length);
+    } else if ((match = /^b?"(?:\\[\s\S]|[^"\\])*"/.exec(rest))) {
+      match = match[0];
+    } else if ((match = /^b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)|[^'\\\n])'/.exec(rest))) {
+      match = match[0];
+    } else if ((match = /^[A-Za-z_][\w]*/.exec(rest))) {
+      code += match[0];
+      at += match[0].length;
+      continue;
+    }
+    if (typeof match === 'string') {
+      code += match.replace(/[^\n]/g, ' ');
+      at += match.length;
+    } else {
+      code += source[at];
+      at += 1;
+    }
+  }
+  return code;
+}
+
+/** The text of the group that opens at `open`, without its braces. */
+function group(code, open) {
+  let depth = 0;
+  for (let end = open; end < code.length; end += 1) {
+    if (code[end] === '{') depth += 1;
+    if (code[end] === '}' && --depth === 0) return code.slice(open + 1, end);
+  }
+  return code.slice(open + 1);
+}
+
+/** The paths a `use` tree names, `a::{b, c::{d as e}}` giving `a::b` and `a::c::d`. */
+function expandTree(prefix, tree, found, aliases) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < tree.length; index += 1) {
+    if (tree[index] === '{') depth += 1;
+    if (tree[index] === '}') depth -= 1;
+    if (tree[index] === ',' && depth === 0) {
+      parts.push(tree.slice(start, index));
+      start = index + 1;
+    }
+  }
+  parts.push(tree.slice(start));
+  for (const part of parts.map(part => part.replace(/\s+/g, ' ').trim()).filter(Boolean)) {
+    const open = part.indexOf('{');
+    if (open !== -1) {
+      const head = part.slice(0, open).replace(/\s/g, '');
+      expandTree(prefix + head, group(part, open), found, aliases);
+      continue;
+    }
+    const [path, alias] = part.split(/\s+as\s+/).map(item => item.replace(/\s/g, ''));
+    if (path === 'self') {
+      if (prefix) found.push(prefix.replace(/::$/, ''));
+      else if (alias && alias !== '_') aliases.add(alias);
+      continue;
+    }
+    found.push(prefix + path);
+  }
+}
+
+/**
+ * Every path named after `crateName::` in a Rust source, in `use` trees and
+ * inline, without comments and strings: groups are expanded, renames dropped,
+ * and an alias of the crate itself (`use crate_name as alias;`) is followed.
+ */
+export function rustPaths(source, crateName) {
+  const name = crateName.replace(/-/g, '_');
+  const code = rustCode(source);
+  const found = [];
+  const aliases = new Set([name]);
+  for (const match of code.matchAll(new RegExp(`\\b${name}\\s+as\\s+([A-Za-z_]\\w*)`, 'g'))) {
+    if (match[1] !== '_') aliases.add(match[1]);
+  }
+  const scan = alias => {
+    const head = new RegExp(`(?<![\\w:])${alias}\\s*::\\s*`, 'g');
+    for (const match of code.matchAll(head)) {
+      let at = match.index + match[0].length;
+      if (code[at] === '{') {
+        const before = aliases.size;
+        expandTree('', group(code, at), found, aliases);
+        for (const added of [...aliases].slice(before)) scan(added);
+        continue;
+      }
+      const path = /^(?:[A-Za-z_]\w*\s*::\s*)*(?:[A-Za-z_]\w*|\*)/.exec(code.slice(at));
+      if (!path) continue;
+      at += path[0].length;
+      const rest = /^\s*::\s*\{/.exec(code.slice(at));
+      const prefix = path[0].replace(/\s/g, '');
+      if (rest) expandTree(`${prefix}::`, group(code, at + rest[0].length - 1), found, aliases);
+      else found.push(prefix);
+    }
+  };
+  for (const alias of [...aliases]) scan(alias);
+  return found;
+}
+
+// The record layout belongs to the persistence component. Everything else
+// reaches it through canaveral_domain::persistence, if at all.
+const recordItems = new Set(['Record', 'RecordKey', 'Reader', 'Transaction', 'read_view', 'scan_changes', 'apply']);
+const recordOwner = 'crates/canaveral-domain';
+
+/**
+ * The raw record items a source names from canaveral_domain. A glob import
+ * names nothing by itself; the items it brings in are named bare.
+ */
+export function recordAccess(source) {
+  const named = new Set();
+  for (const path of rustPaths(source, 'canaveral_domain')) {
+    const [first] = path.split('::');
+    if (recordItems.has(first)) named.add(first);
+  }
+  return [...named].sort();
+}
+
+/**
+ * Sources outside the persistence component and the domain that name the
+ * record layout, the store's read and write traits or the apply entry points
+ * from canaveral_domain. A listed exception holds only while the file still
+ * offends; a stale one is a violation, so the list can only shrink.
+ */
+export function recordAccessViolations(sources, registry) {
+  const owners = [recordOwner, ...Object.entries(registry.components ?? {})
+    .filter(([, kind]) => kind === 'persistence').map(([directory]) => directory)];
+  const exceptions = registry.recordAccessExceptions ?? {};
+  const violations = [];
+  const offenders = new Set();
+  for (const [path, source] of sources) {
+    if (owners.some(owner => path.startsWith(`${owner}/`))) continue;
+    const named = recordAccess(source);
+    if (!named.length) continue;
+    offenders.add(path);
+    if (!(path in exceptions)) {
+      violations.push(`${path} names canaveral_domain::{${named.join(', ')}} outside canaveral_domain::persistence`);
+    }
+  }
+  for (const [path, issue] of Object.entries(exceptions).sort()) {
+    if (!offenders.has(path)) violations.push(`${path} is a stale record access exception (${issue})`);
+    if (!/^CVRL-\d+$/.test(issue)) violations.push(`${path} has an exception without an issue ID`);
+  }
+  return violations.sort();
+}
+
+/** The Console's package, read from its manifest, in the shape of Cargo metadata. */
+export function consolePackage(manifestPath, manifest) {
+  const dependencies = [];
+  let section = '';
+  for (const line of manifest.split('\n')) {
+    const header = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+    if (header) {
+      section = header[1].replace(/\s+/g, '');
+      continue;
+    }
+    if (!/(?:^|\.)(?:dev-|build-)?dependencies$/.test(section)) continue;
+    const entry = /^\s*([\w-]+)\s*=.*\bpath\s*=\s*"([^"]+)"/.exec(line);
+    if (entry) dependencies.push({ name: entry[1], path: resolve(dirname(manifestPath), entry[2]) });
+  }
+  return { id: 'apps/console', name: 'canaveral-console', manifest_path: manifestPath, dependencies };
+}
+
+/** Every Rust source below a directory, skipping build output and hidden directories. */
+function rustSources(directory) {
+  return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return entry.name === 'target' || entry.name.startsWith('.') ? [] : rustSources(path);
+    return entry.name.endsWith('.rs') ? [path] : [];
+  });
+}
+
 function assetSources(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
     const path = join(directory, entry.name);
@@ -269,6 +542,18 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       : []),
     ...daemonCommandViolations(readFileSync(join(ROOT, 'crates/canaverald/src/local_cli.rs'), 'utf8')),
   ];
+  const registry = JSON.parse(readFileSync(join(ROOT, 'script/boundaries.json'), 'utf8'));
+  const componentSources = Object.keys(registry.components ?? {})
+    .map(directory => join(ROOT, directory))
+    .filter(directory => existsSync(directory))
+    .flatMap(rustSources)
+    .map(read);
+  core.push(
+    ...registryViolations(metadata, existsSync(consoleManifest)
+      ? consolePackage(consoleManifest, readFileSync(consoleManifest, 'utf8'))
+      : null, registry),
+    ...recordAccessViolations(componentSources, registry),
+  );
   for (const violation of core) console.error(`Core boundary crossing: ${violation}`);
   if (core.length) process.exit(1);
   console.log('Core boundaries hold.');

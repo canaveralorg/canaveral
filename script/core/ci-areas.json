@@ -42,6 +42,7 @@
     ],
     "tooling": [
       "renovate.json",
+      "script/boundaries.json",
       "script/check_boundaries.mjs",
       "script/check_boundaries.test.mjs",
       "script/check_no_python.mjs",
@@ -120,6 +121,7 @@
     },
     "foundation": {
       "packages": [
+        "canaveral-api",
         "canaveral-api-gen",
         "canaveral-domain",
         "canaveral-store",
@@ -315,6 +317,7 @@
     ".github/workflows/core.yaml",
     ".github/workflows/validate.yaml",
     "api/fixtures/join-string-v1.json",
+    "api/openapi.json",
     "api/openapi.yaml",
     "apps/cli/Cargo.toml",
     "apps/cli/src/cli.rs",

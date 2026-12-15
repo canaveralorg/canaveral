@@ -21,6 +21,7 @@ mod diagnostics;
 mod host;
 pub mod ingress;
 mod limits;
+pub mod openapi;
 pub mod reconcile;
 mod transport;
 mod watch;

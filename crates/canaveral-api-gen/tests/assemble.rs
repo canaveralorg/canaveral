@@ -28,6 +28,7 @@ fn layout(case: &str) -> Layout {
         yaml: format!("{case}/openapi.yaml"),
         json: format!("{case}/openapi.json"),
         readers,
+        rust: None,
     }
 }
 
@@ -426,5 +427,54 @@ fn check_reports_drift_that_write_repairs() {
         "{failure}"
     );
 
+    fs::remove_dir_all(&repo).unwrap();
+}
+
+#[test]
+fn fragments_beside_the_root_exclude_the_root_and_the_generated_files() {
+    let repo = Path::new(env!("CARGO_TARGET_TMPDIR")).join("api-gen-flat");
+    let _ = fs::remove_dir_all(&repo);
+    fs::create_dir_all(repo.join("api")).unwrap();
+    fs::copy(
+        fixtures().join("valid/root.yaml"),
+        repo.join("api/root.yaml"),
+    )
+    .unwrap();
+    for name in discover(&fixtures(), "valid/fragments/*/api.yaml").unwrap() {
+        let owner = name.split('/').nth(2).unwrap();
+        fs::copy(
+            fixtures().join(&name),
+            repo.join(format!("api/{owner}.yaml")),
+        )
+        .unwrap();
+    }
+    let layout = Layout {
+        root: "api/root.yaml".to_owned(),
+        fragments: "api/*.yaml".to_owned(),
+        yaml: "api/openapi.yaml".to_owned(),
+        json: "api/openapi.json".to_owned(),
+        readers: readers(),
+        rust: None,
+    };
+
+    assert_eq!(
+        write(&repo, &layout).unwrap(),
+        ["api/openapi.yaml", "api/openapi.json"]
+    );
+    // Once written, the generated YAML matches the pattern but is no fragment.
+    let (_, fragments) = load(&repo, &layout).unwrap();
+    let names: Vec<_> = fragments
+        .iter()
+        .map(|source| source.name.as_str())
+        .collect();
+    assert_eq!(names, ["api/alpha.yaml", "api/beta.yaml", "api/gamma.yaml"]);
+    assert!(check(&repo, &layout).unwrap().is_empty());
+
+    let (root, fragments) = sources("valid");
+    let nested = assemble(&root, &fragments, &readers()).unwrap();
+    assert_eq!(
+        fs::read_to_string(repo.join("api/openapi.yaml")).unwrap(),
+        nested.to_yaml()
+    );
     fs::remove_dir_all(&repo).unwrap();
 }

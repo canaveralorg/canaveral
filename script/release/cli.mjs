@@ -5,10 +5,11 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { checkCompatibility, commitMessages, renderNotes } from './notes.mjs';
 import { ROOT, cleanCommit, describeBuild, packageRelease, parseRecord, verifyRelease } from './package.mjs';
-import { parseVersion, versionFromTag } from './version.mjs';
+import { checkWorkspaceVersion, parseVersion, versionFromTag, workspaceVersion } from './version.mjs';
 
 const USAGE = `Usage: node script/release/cli.mjs <command>
-  version <tag or version>
+  version <tag or version> [--matches-workspace]
+  version --workspace
   describe --build <directory> --target <os-arch>
   package --builds <directory> --output <new directory> --version <version> --commit <sha> --run <identifier> [--allow-test-data]
   verify --assets <directory> [--version <version>] [--commit <sha>] [--allow-test-data]
@@ -25,9 +26,20 @@ function options(args, required, optional = [], flags = []) {
 }
 
 const commands = {
-  version([value, ...rest]) {
+  version(args) {
+    const { values, positionals } = parseArgs({
+      args, allowPositionals: true,
+      options: { workspace: { type: 'boolean' }, 'matches-workspace': { type: 'boolean' } },
+    });
+    if (values.workspace) {
+      if (positionals.length || values['matches-workspace']) throw new Error(USAGE);
+      return workspaceVersion(ROOT);
+    }
+    const [value, ...rest] = positionals;
     if (!value || rest.length) throw new Error(USAGE);
-    return value.startsWith('v') ? versionFromTag(value) : parseVersion(value).version;
+    const version = value.startsWith('v') ? versionFromTag(value) : parseVersion(value).version;
+    if (values['matches-workspace']) checkWorkspaceVersion(version, ROOT);
+    return version;
   },
   describe(args) {
     const { build, target } = options(args, ['build', 'target']);

@@ -21,13 +21,19 @@ pub struct Args {
         help = "Print the state format version and exit"
     )]
     state_format_version: bool,
+    #[arg(
+        long,
+        exclusive = true,
+        help = "Print the API contract this build serves, as OpenAPI JSON, and exit"
+    )]
+    openapi: bool,
     #[command(subcommand)]
     command: Option<Operation>,
 }
 
 impl Args {
     pub fn has_command(&self) -> bool {
-        self.command.is_some() && !self.state_format_version
+        self.command.is_some() && !self.state_format_version && !self.openapi
     }
 }
 

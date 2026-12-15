@@ -1,7 +1,7 @@
 # canaveral-api-gen
 
 Assembles the public OpenAPI contract from `api/root.yaml` and the owner
-fragments under `crates/canaverald/src/api/*/api.yaml`, validates it and
+fragments `api/<owner>.yaml`, validates it and
 writes `api/openapi.yaml` and `api/openapi.json`. It reads only local files and
 makes no network request.
 

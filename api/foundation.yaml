@@ -1,0 +1,227 @@
+paths:
+  /watch:
+    get:
+      operationId: watchResources
+      x-domain-binding: "QueryKind::WatchCheckpoint / Store::changes"
+      summary: Watch resources over WebSocket
+      description: |-
+        Upgrade with subprotocol canaveral.watch.v1. Origin must match the configured origin when present and is required for browser cookie authentication.
+
+        Use scope=installation with no IDs, scope=organisation with organisationId, or scope=project with both IDs. A cursor resumes after the point it represents. With no cursor the server starts at the current checkpoint.
+
+        The server sends only UTF-8 JSON text messages matching WatchMessage in components. The client sends no application frames. The server sends a ping every 30 seconds by default and closes streams that miss two pongs. A checkpoint may follow an empty batch.
+
+        A well-formed upgrade that offers canaveral.watch.v1 and passes the Origin, Host and connection limit checks receives 101. If the server refuses access or cannot serve the stream, it sends exactly one problem frame and then closes:
+        - 4401 (unauthenticated) when there is no valid session or credential.
+        - 4403 (forbidden) when access is denied or lost. The problem frame body is byte-identical for a missing and a foreign scope.
+        - 4409 (cursor_expired) when the cursor expires. This is the only watch cursor expiry signal. Relist and resume from the first page's watchCursor.
+        - 1013 (unavailable) when the store is unavailable. Retry with backoff.
+
+        Problem frames never reset client backoff. Invalid upgrades and requests that fail the handshake checks receive a plain HTTP response. Before upgrade, exceeding the per-principal, total stream or pending authentication limit returns 429 with rate_limited and Retry-After in seconds. At the connection limit a plaintext listener attempts a rate-limited 429 response. TLS listeners and plaintext listeners with an exhausted refusal budget close excess connections without a response. A connection with incomplete headers at the header deadline is closed without a response. No event contains a credential.
+      x-authorization:
+        - action: watch_installation
+          actors:
+            - operator
+          scope: installation
+        - action: watch_organisation
+          actors:
+            - organisation_owner
+            - project_owner
+            - member
+            - viewer
+          scope: organisation
+        - action: watch_project
+          actors:
+            - project_owner
+            - member
+            - viewer
+            - project_key
+          scope: project
+      security:
+        - {}
+        - sessionCookie: []
+        - sessionBearer: []
+        - projectKey: []
+      parameters:
+        - name: scope
+          in: query
+          required: true
+          schema:
+            type: string
+            enum:
+              - installation
+              - organisation
+              - project
+        - name: organisationId
+          in: query
+          schema: {$ref: '#/components/schemas/Id'}
+        - name: projectId
+          in: query
+          schema: {$ref: '#/components/schemas/Id'}
+        - name: cursor
+          in: query
+          schema: {$ref: '#/components/schemas/Cursor'}
+        - name: Sec-WebSocket-Protocol
+          in: header
+          required: true
+          schema:
+            type: string
+          description: Must offer canaveral.watch.v1.
+      x-websocket-refusals:
+        "4401": unauthenticated
+        "4403": forbidden
+        "4409": cursor_expired
+        "1013": unavailable
+      x-websocket-message: {$ref: '#/components/schemas/WatchMessage'}
+      responses:
+        "101":
+          description: Switching Protocols
+          headers:
+            Sec-WebSocket-Protocol:
+              schema:
+                const: canaveral.watch.v1
+        "400": {$ref: '#/components/responses/Problem400'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "429": {$ref: '#/components/responses/Problem429'}
+        "426": {$ref: '#/components/responses/Problem426'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+components:
+  schemas:
+    WatchSubject:
+      type: object
+      additionalProperties: false
+      required:
+        - kind
+        - id
+      properties:
+        kind:
+          type: string
+          enum:
+            - installation
+            - node
+            - organisation
+            - organisation_member
+            - project
+            - project_member
+            - project_key
+            - setup_audit
+            - ephemeral
+            - vm
+            - service
+            - route
+            - volume
+        id: {$ref: '#/components/schemas/Id'}
+        organisationId: {$ref: '#/components/schemas/Id'}
+        projectId: {$ref: '#/components/schemas/Id'}
+    WatchUpsert:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - type
+        - cursor
+        - subject
+        - resource
+        - resourceVersion
+      properties:
+        version:
+          type: integer
+          const: 1
+        type:
+          const: upsert
+        cursor: {$ref: '#/components/schemas/Cursor'}
+        subject: {$ref: '#/components/schemas/WatchSubject'}
+        resource:
+          oneOf:
+            - {$ref: '#/components/schemas/Installation'}
+            - {$ref: '#/components/schemas/Node'}
+            - {$ref: '#/components/schemas/Organisation'}
+            - {$ref: '#/components/schemas/OrganisationMember'}
+            - {$ref: '#/components/schemas/Project'}
+            - {$ref: '#/components/schemas/ProjectMember'}
+            - {$ref: '#/components/schemas/ProjectKey'}
+            - {$ref: '#/components/schemas/SetupAudit'}
+            - {$ref: '#/components/schemas/EphemeralRequest'}
+            - {$ref: '#/components/schemas/VmResource'}
+            - {$ref: '#/components/schemas/ServiceResource'}
+            - {$ref: '#/components/schemas/RouteResource'}
+            - {$ref: '#/components/schemas/VolumeResource'}
+        resourceVersion:
+          $ref: '#/components/schemas/Version'
+    WatchDelete:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - type
+        - cursor
+        - subject
+        - resourceVersion
+      properties:
+        version:
+          type: integer
+          const: 1
+        type:
+          const: delete
+        cursor: {$ref: '#/components/schemas/Cursor'}
+        subject: {$ref: '#/components/schemas/WatchSubject'}
+        resourceVersion:
+          $ref: '#/components/schemas/Version'
+    WatchCheckpoint:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - type
+        - cursor
+      properties:
+        version:
+          type: integer
+          const: 1
+        type:
+          const: checkpoint
+        cursor: {$ref: '#/components/schemas/Cursor'}
+    WatchProblem:
+      type: object
+      additionalProperties: false
+      required:
+        - version
+        - type
+        - problem
+      properties:
+        version:
+          type: integer
+          const: 1
+        type:
+          const: problem
+        problem:
+          oneOf:
+            - allOf:
+                - {$ref: '#/components/schemas/Problem'}
+                - properties:
+                    code: {const: unauthenticated}
+                    status: {const: 401}
+            - allOf:
+                - {$ref: '#/components/schemas/Problem'}
+                - properties:
+                    code: {const: forbidden}
+                    status: {const: 403}
+            - allOf:
+                - {$ref: '#/components/schemas/Problem'}
+                - properties:
+                    code: {const: cursor_expired}
+                    status: {const: 410}
+            - allOf:
+                - {$ref: '#/components/schemas/Problem'}
+                - properties:
+                    code: {const: unavailable}
+                    status: {const: 503}
+    WatchMessage:
+      oneOf:
+        - {$ref: '#/components/schemas/WatchUpsert'}
+        - {$ref: '#/components/schemas/WatchDelete'}
+        - {$ref: '#/components/schemas/WatchCheckpoint'}
+        - {$ref: '#/components/schemas/WatchProblem'}

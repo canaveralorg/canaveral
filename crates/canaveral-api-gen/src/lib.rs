@@ -3,7 +3,7 @@
 //!
 //! The root (`api/root.yaml`) holds everything that is not owned by one core:
 //! the version, the server prefix, shared primitives and errors. A fragment
-//! (`crates/canaverald/src/api/*/api.yaml` by default) holds only `paths` and
+//! (`api/<owner>.yaml` by default) holds only `paths` and
 //! `components`. The merged document is checked for duplicate paths (paths
 //! that differ only in template parameter names count as the same), operation
 //! IDs and components, unresolved and external references, orphan components
@@ -21,13 +21,16 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use regex::Regex;
+
+pub mod rust;
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 
 /// Root document, relative to the repository.
 pub const DEFAULT_ROOT: &str = "api/root.yaml";
 /// Owner fragments, relative to the repository. `*` and `?` match within one
-/// path segment.
-pub const DEFAULT_FRAGMENTS: &str = "crates/canaverald/src/api/*/api.yaml";
+/// path segment. The root and the generated files never count as fragments,
+/// so the fragments can sit beside them.
+pub const DEFAULT_FRAGMENTS: &str = "api/*.yaml";
 /// Generated YAML contract, relative to the repository.
 pub const DEFAULT_YAML: &str = "api/openapi.yaml";
 /// Generated JSON contract, relative to the repository.
@@ -808,6 +811,8 @@ pub struct Layout {
     /// Components, as `section/name`, that readers of the contract name and
     /// no path needs to reach.
     pub readers: Vec<String>,
+    /// The generated Rust wire types, or `None` to emit none.
+    pub rust: Option<String>,
 }
 
 impl Default for Layout {
@@ -818,6 +823,7 @@ impl Default for Layout {
             yaml: DEFAULT_YAML.to_owned(),
             json: DEFAULT_JSON.to_owned(),
             readers: DEFAULT_READERS.map(str::to_owned).to_vec(),
+            rust: Some(rust::DEFAULT_RUST.to_owned()),
         }
     }
 }
@@ -825,14 +831,20 @@ impl Default for Layout {
 /// Why generation stopped.
 #[derive(Debug)]
 pub enum Failure {
-    Io { path: String, error: io::Error },
+    Io {
+        path: String,
+        error: io::Error,
+    },
     Contract(Vec<Error>),
+    /// The contract is valid but the Rust emitter cannot express it.
+    Rust(String),
 }
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Failure::Io { path, error } => write!(f, "{path}: {error}"),
+            Failure::Rust(message) => write!(f, "{message}"),
             Failure::Contract(errors) => {
                 for (index, error) in errors.iter().enumerate() {
                     if index > 0 {
@@ -923,7 +935,8 @@ pub fn discover(repo: &Path, pattern: &str) -> io::Result<Vec<String>> {
     Ok(out)
 }
 
-/// Reads the root and every fragment the layout finds.
+/// Reads the root and every fragment the layout finds. A file the pattern
+/// matches that is the root or a generated file is not a fragment.
 pub fn load(repo: &Path, layout: &Layout) -> Result<(Source, Vec<Source>), Failure> {
     let read = |name: &str| {
         fs::read_to_string(repo.join(name))
@@ -932,8 +945,10 @@ pub fn load(repo: &Path, layout: &Layout) -> Result<(Source, Vec<Source>), Failu
     };
     let root = read(&layout.root)?;
     let names = discover(repo, &layout.fragments).map_err(io_failure(&layout.fragments))?;
+    let own = |name: &String| [&layout.root, &layout.yaml, &layout.json].contains(&name);
     let fragments = names
         .iter()
+        .filter(|name| !own(name))
         .map(|name| read(name))
         .collect::<Result<_, _>>()?;
     Ok((root, fragments))
@@ -950,7 +965,7 @@ pub struct Output {
 pub fn generate(repo: &Path, layout: &Layout) -> Result<Vec<Output>, Failure> {
     let (root, fragments) = load(repo, layout)?;
     let contract = assemble(&root, &fragments, &layout.readers).map_err(Failure::Contract)?;
-    Ok(vec![
+    let mut outputs = vec![
         Output {
             path: layout.yaml.clone(),
             contents: contract.to_yaml(),
@@ -959,7 +974,17 @@ pub fn generate(repo: &Path, layout: &Layout) -> Result<Vec<Output>, Failure> {
             path: layout.json.clone(),
             contents: contract.to_json(),
         },
-    ])
+    ];
+    if let Some(path) = &layout.rust {
+        let document = serde_json::to_value(contract.document())
+            .map_err(|error| Failure::Rust(error.to_string()))?;
+        let contents = rust::rust_types(&document).map_err(|error| Failure::Rust(error.0))?;
+        outputs.push(Output {
+            path: path.clone(),
+            contents,
+        });
+    }
+    Ok(outputs)
 }
 
 fn current(repo: &Path, path: &str) -> Result<Option<String>, Failure> {
@@ -976,6 +1001,9 @@ pub fn write(repo: &Path, layout: &Layout) -> Result<Vec<String>, Failure> {
     for output in generate(repo, layout)? {
         if current(repo, &output.path)?.as_deref() != Some(output.contents.as_str()) {
             let path: PathBuf = repo.join(&output.path);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(io_failure(&output.path))?;
+            }
             fs::write(&path, &output.contents).map_err(io_failure(&output.path))?;
             changed.push(output.path);
         }

@@ -1,6 +1,6 @@
 [package]
 name = "canaveral-cli"
-version = "0.1.0"
+version.workspace = true
 description = "Command-line client for the Canaveral API"
 edition.workspace = true
 license = "MIT"

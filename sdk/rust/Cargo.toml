@@ -1,6 +1,6 @@
 [package]
 name = "canaveral-sdk"
-version = "0.1.0"
+version.workspace = true
 description = "The Canaveral SDK: the one client of the Canaveral API"
 edition.workspace = true
 license = "MIT"

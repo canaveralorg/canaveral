@@ -34,7 +34,7 @@ export const rustRuns = [
   {
     job: foundation,
     command: 'cargo test -p canaverald -p canaveral-cli --locked',
-    targets: ['canaverald', 'canaverald-bin', 'canaveral-bin', 'client_binary', 'profiles', 'http', 'durable'],
+    targets: ['canaverald', 'canaverald-bin', 'canaveral-bin', 'client_binary', 'profiles', 'http', 'durable', 'openapi'],
     collectCli: true,
     localCheck: true,
   },

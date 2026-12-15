@@ -1,10 +1,12 @@
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
-  consoleViolations, coreDependencyViolations, daemonAssetViolations, daemonCommandViolations,
-  sdkViolations,
+  consolePackage, consoleViolations, coreDependencyViolations, daemonAssetViolations,
+  daemonCommandViolations, formatRegistry, kinds, recordAccessViolations, registryViolations,
+  rustPaths, sdkViolations,
 } from './check_boundaries.mjs';
 
 test('core boundaries reject indirect internal crates and daemon HTTP clients', () => {
@@ -202,4 +204,171 @@ test('boundary runner reports when cargo is missing', () => {
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Cargo is required to check the core boundary. Add cargo to PATH/);
   assert.doesNotMatch(result.stderr, /ENOENT/);
+});
+
+const registryMetadata = (manifests, extra = []) => {
+  const packages = Object.entries(manifests).map(([directory, dependencies]) => ({
+    id: directory,
+    name: directory.split('/').pop(),
+    manifest_path: `/w/${directory}/Cargo.toml`,
+    dependencies: dependencies.map(target => ({ name: target.split('/').pop(), kind: null, path: `/w/${target}` })),
+  }));
+  return { workspace_root: '/w', workspace_members: packages.map(pkg => pkg.id).concat(extra), packages };
+};
+const registryKinds = {
+  client: ['library', 'sdk'], contract: ['contract'], daemon: ['contract', 'library', 'persistence'],
+  library: ['contract', 'library', 'persistence'], persistence: ['contract', 'library'],
+  sdk: ['library'], tool: ['contract', 'library'],
+};
+
+test('the registry rejects unregistered and stale components and unknown kinds', () => {
+  const metadata = registryMetadata({
+    'crates/canaverald': ['crates/canaveral-store', 'crates/canaveral-domain'],
+    'crates/canaveral-store': ['crates/canaveral-domain'],
+    'crates/canaveral-domain': [],
+    'crates/canaveral-new': [],
+  });
+  const registry = {
+    components: {
+      'apps/console': 'client', 'crates/canaveral-domain': 'library', 'crates/canaveral-gone': 'library',
+      'crates/canaveral-store': 'persistence', 'crates/canaverald': 'daemon', 'sdk/rust': 'gadget',
+    },
+    kinds: registryKinds,
+  };
+  assert.deepEqual(registryViolations(metadata, null, registry), [
+    'crates/canaveral-new is not a registered component',
+    'apps/console is registered but has no manifest',
+    'crates/canaveral-gone is registered but has no manifest',
+    'sdk/rust is registered but has no manifest',
+    'sdk/rust has the unknown kind gadget',
+  ]);
+  const console = consolePackage('/w/apps/console/Cargo.toml', [
+    '[package]', 'name = "canaveral-console"', '[dependencies]',
+    'canaveral-sdk = { path = "../../sdk/rust", features = ["stored-credentials"] }',
+    'gpui = { git = "https://example.invalid/gpui" }', '[dev-dependencies]',
+    'canaveral-sdk = { path = "../../sdk/rust" }',
+  ].join('\n'));
+  assert.deepEqual(console.dependencies.map(dependency => dependency.path), ['/w/sdk/rust', '/w/sdk/rust']);
+  metadata.packages.push({ ...registryMetadata({ 'sdk/rust': [] }).packages[0] });
+  metadata.workspace_members.push('sdk/rust');
+  registry.components['crates/canaveral-new'] = 'library';
+  delete registry.components['crates/canaveral-gone'];
+  registry.components['sdk/rust'] = 'sdk';
+  assert.deepEqual(registryViolations(metadata, console, registry), []);
+});
+
+test('the registry rejects an edge its kind does not allow and keeps contracts leaf-only', () => {
+  const registry = {
+    components: {
+      'apps/cli': 'client', 'crates/canaveral-api': 'contract', 'crates/canaveral-api-gen': 'tool',
+      'crates/canaveral-domain': 'library', 'crates/canaveral-store': 'persistence',
+      'crates/canaveral-wire': 'contract', 'crates/canaverald': 'daemon', 'sdk/rust': 'sdk',
+    },
+    kinds: registryKinds,
+  };
+  const today = {
+    'apps/cli': ['crates/canaveral-domain', 'sdk/rust'],
+    'crates/canaveral-api': ['crates/canaveral-wire'],
+    'crates/canaveral-api-gen': [],
+    'crates/canaveral-domain': ['crates/canaveral-api'],
+    'crates/canaveral-store': ['crates/canaveral-domain'],
+    'crates/canaveral-wire': [],
+    'crates/canaverald': ['crates/canaveral-store', 'crates/canaveral-domain', 'crates/canaveral-api'],
+    'sdk/rust': ['crates/canaveral-domain'],
+  };
+  assert.deepEqual(registryViolations(registryMetadata(today), null, registry), []);
+  const crossing = {
+    ...today,
+    'apps/cli': ['crates/canaveral-store', 'sdk/rust', 'crates/canaverald'],
+    'crates/canaveral-api': ['crates/canaveral-domain', 'crates/canaveral-wire'],
+    'crates/canaveral-domain': [],
+    'sdk/rust': ['crates/canaveral-api'],
+    'crates/canaveral-store': ['crates/canaveral-domain', 'crates/canaveral-api-gen'],
+  };
+  assert.deepEqual(registryViolations(registryMetadata(crossing), null, registry), [
+    'apps/cli (client) depends on crates/canaveral-store (persistence)',
+    'apps/cli (client) depends on crates/canaverald (daemon)',
+    'crates/canaveral-api (contract) depends on crates/canaveral-domain (library)',
+    'crates/canaveral-store (persistence) depends on crates/canaveral-api-gen (tool)',
+    'sdk/rust (sdk) depends on crates/canaveral-api (contract)',
+  ]);
+});
+
+test('the registry rejects component cycles', () => {
+  const registry = {
+    components: { 'crates/a': 'library', 'crates/b': 'library', 'crates/c': 'library', 'crates/d': 'library' },
+    kinds: registryKinds,
+  };
+  // A crate's development dependency on itself is not a cycle.
+  const acyclic = { 'crates/a': ['crates/a', 'crates/b'], 'crates/b': ['crates/c'], 'crates/c': [], 'crates/d': ['crates/c'] };
+  assert.deepEqual(registryViolations(registryMetadata(acyclic), null, registry), []);
+  const cyclic = { 'crates/a': ['crates/b'], 'crates/b': ['crates/c'], 'crates/c': ['crates/a'], 'crates/d': ['crates/c'] };
+  assert.deepEqual(registryViolations(registryMetadata(cyclic), null, registry), [
+    'components form a cycle: crates/a -> crates/b -> crates/c -> crates/a',
+  ]);
+});
+
+test('the committed registry is sorted, one entry per line, with known kinds', () => {
+  const text = readFileSync(new URL('./boundaries.json', import.meta.url), 'utf8');
+  const registry = JSON.parse(text);
+  assert.equal(text, formatRegistry(registry));
+  assert.deepEqual(Object.keys(registry.kinds).sort(), [...kinds].sort());
+  for (const [kind, allowed] of Object.entries(registry.kinds)) {
+    for (const target of allowed) assert.ok(kinds.includes(target), `${kind} allows the unknown kind ${target}`);
+  }
+  assert.deepEqual(registry.kinds.contract, ['contract']);
+  for (const kind of Object.values(registry.components)) assert.ok(kinds.includes(kind), kind);
+  assert.equal(formatRegistry({ b: { y: ['b', 'a'], x: 'k' }, a: {} }), '{\n  "a": {},\n  "b": {\n    "x": "k",\n    "y": ["a", "b"]\n  }\n}\n');
+});
+
+test('Rust paths are read with their groups, renames and aliases, without comments and strings', () => {
+  const source = [
+    'use canaveral_domain::{',
+    '    persistence::{self, Record as Row},',
+    '    Actor, apply::{Plan, Reader},',
+    '    // canaveral_domain::Transaction in a comment',
+    '};',
+    '/* canaveral_domain::RecordKey /* nested */ canaveral_domain::scan_changes */',
+    'const TEXT: &str = "canaveral_domain::read_view";',
+    'const RAW: &str = r#"canaveral_domain::Record"#;',
+    "fn f<'a>(c: char) -> bool { c == '\"' }",
+    'fn g() { let _ = canaveral_domain :: Command::Create; canaveral_domain::testing::{a, b}; }',
+    'use canaveral_domain as domain;',
+    'fn h() { domain::Transaction::begin(); my_canaveral_domain::Record; }',
+    'use canaveral_domain::*;',
+  ].join('\n');
+  assert.deepEqual(rustPaths(source, 'canaveral-domain'), [
+    'persistence', 'persistence::Record', 'Actor', 'apply::Plan', 'apply::Reader',
+    'Command::Create', 'testing::a', 'testing::b', '*', 'Transaction::begin',
+  ]);
+  assert.deepEqual(rustPaths('use canaveral_sdk::{self as sdk}; fn f() { sdk::Client::new(); }', 'canaveral_sdk'),
+    ['Client::new']);
+});
+
+test('only the domain and the persistence component name the raw record layout', () => {
+  const registry = {
+    components: { 'crates/canaveral-domain': 'library', 'crates/canaveral-store': 'persistence', 'crates/canaverald': 'daemon' },
+    recordAccessExceptions: { 'crates/canaverald/src/old.rs': 'CVRL-92' },
+  };
+  const sources = [
+    ['crates/canaveral-domain/src/owner.rs', 'pub fn apply() {} use crate::Record;'],
+    ['crates/canaveral-store/src/lib.rs', 'use canaveral_domain::{Record, RecordKey, Transaction};'],
+    ['crates/canaverald/src/facade.rs', 'use canaveral_domain::persistence::{Reader, Record, RecordKey};'],
+    ['crates/canaverald/src/other.rs', 'use canaveral_domain::{Actor, Command};\nfn f(x: &dyn Reader) {}'],
+    ['crates/canaverald/src/old.rs', 'use canaveral_domain::Record;'],
+    ['crates/canaverald/src/raw.rs', 'use canaveral_domain::{\n    Actor, Transaction,\n};\nfn f() { canaveral_domain::apply(); canaveral_domain::read_view(); }'],
+    ['apps/cli/src/command.rs', 'fn f() { canaveral_domain::scan_changes(); canaveral_domain::RecordKey::Subject; }'],
+  ];
+  assert.deepEqual(recordAccessViolations(sources, registry), [
+    'apps/cli/src/command.rs names canaveral_domain::{RecordKey, scan_changes} outside canaveral_domain::persistence',
+    'crates/canaverald/src/raw.rs names canaveral_domain::{Transaction, apply, read_view} outside canaveral_domain::persistence',
+  ]);
+  // The exception list only shrinks: one whose file no longer offends fails.
+  sources[4][1] = 'use canaveral_domain::persistence::Record;';
+  registry.recordAccessExceptions['crates/canaverald/src/gone.rs'] = 'later';
+  assert.deepEqual(recordAccessViolations(sources.slice(0, 5), registry), [
+    'crates/canaverald/src/gone.rs has an exception without an issue ID',
+    'crates/canaverald/src/gone.rs is a stale record access exception (later)',
+    'crates/canaverald/src/old.rs is a stale record access exception (CVRL-92)',
+  ]);
 });

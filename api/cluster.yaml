@@ -1,0 +1,1298 @@
+paths:
+  /installation:
+    get:
+      operationId: getInstallation
+      x-domain-binding: "QueryKind::Get(Installation)"
+      summary: Read installation settings
+      x-authorization:
+        - action: read_installation
+          actors:
+            - operator
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Installation'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    patch:
+      operationId: editInstallation
+      x-domain-binding: "Mutation::EditInstallation"
+      summary: Rename the installation
+      x-authorization:
+        - action: edit_installation
+          actors:
+            - operator
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+        - {$ref: '#/components/parameters/IfMatch'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NamePatch'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Installation'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "428": {$ref: '#/components/responses/Problem428'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /installation/diagnostics:
+    get:
+      operationId: getInstallationDiagnostics
+      x-domain-binding: "NodeLocal::InstallationDiagnostics"
+      summary: Read diagnostics from the answering control node
+      x-authorization:
+        - action: read_installation_diagnostics
+          actors:
+            - operator
+          scope: installation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Diagnostics for the local control node
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/InstallationDiagnostics"}
+        "400": {$ref: "#/components/responses/Problem400"}
+        "404": {$ref: "#/components/responses/Problem404"}
+        "405": {$ref: "#/components/responses/Problem405"}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: "#/components/responses/Problem500"}
+        "503": {$ref: "#/components/responses/Problem503"}
+  /installation/control-set:
+    get:
+      operationId: getControlSet
+      x-domain-binding: "NodeLocal::ControlSetConfirmations"
+      summary: Read the committed control set and member confirmations
+      description: A linearizable read. Members whose last persisted confirmation differs from the current set are listed with the last position and voter sets they confirmed.
+      x-authorization:
+        - action: read_installation_diagnostics
+          actors: [operator]
+          scope: installation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: The current control set and any host members awaiting confirmation.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ControlSetReport"}
+        "400": {$ref: "#/components/responses/Problem400"}
+        "404": {$ref: "#/components/responses/Problem404"}
+        "405": {$ref: "#/components/responses/Problem405"}
+        "408": {$ref: "#/components/responses/Problem408"}
+        "500": {$ref: "#/components/responses/Problem500"}
+        "503": {$ref: "#/components/responses/Problem503"}
+  /installation/control-membership:
+    put:
+      operationId: manageControlMembership
+      x-domain-binding: "NodeLocal::ControlMembership"
+      summary: Prepare, apply, archive or withdraw a control membership intent
+      description: Reuse Operation-Id for every phase and retry of a change. Apply resumes against the pending joint revision when present. If a checkpoint is required, submit an archive request for the position shown by getControlSet and retry apply. A follower returns control_leader_required with the committed leader address in Canaveral-Leader.
+      x-authorization:
+        - action: manage_cluster
+          actors: [operator]
+          scope: installation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: "#/components/parameters/OperationId"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ControlMembershipRequest"}
+      responses:
+        "200":
+          description: The committed phase position.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ControlMembershipReceipt"}
+        "400": {$ref: "#/components/responses/Problem400"}
+        "403": {$ref: "#/components/responses/Problem403"}
+        "404": {$ref: "#/components/responses/Problem404"}
+        "405": {$ref: "#/components/responses/Problem405"}
+        "408": {$ref: "#/components/responses/Problem408"}
+        "409": {$ref: "#/components/responses/Problem409"}
+        "413": {$ref: "#/components/responses/Problem413"}
+        "500": {$ref: "#/components/responses/Problem500"}
+        "503": {$ref: "#/components/responses/Problem503"}
+  /placement:
+    get:
+      operationId: explainPlacement
+      x-domain-binding: QueryKind::ExplainPlacement
+      summary: Explain placement for an operator-supplied request
+      description: Returns a decision for each node in UUID order and the selected node, if any. This read does not reserve anything or return assignment data.
+      x-authorization:
+        - action: read_node
+          actors: [operator]
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {in: query, name: architecture, required: true, schema: {type: string, minLength: 1, maxLength: 64}}
+        - {in: query, name: role, required: true, schema: {$ref: '#/components/schemas/HostRoleV1'}}
+        - {in: query, name: bucket, required: true, schema: {enum: [permanent, ephemeral]}}
+        - {in: query, name: cpuMillicores, required: true, schema: {type: integer, minimum: 0, maximum: 9007199254740991}}
+        - {in: query, name: memoryBytes, required: true, schema: {type: integer, minimum: 0, maximum: 9007199254740991}}
+        - {in: query, name: diskBytes, required: true, schema: {type: integer, minimum: 0, maximum: 9007199254740991}}
+        - {in: query, name: gpuMemoryBytes, required: true, schema: {type: integer, minimum: 0, maximum: 9007199254740991}}
+        - {in: query, name: organisationId, schema: {$ref: "#/components/schemas/Id"}}
+        - {in: query, name: workloadKind, schema: {enum: [general, macos_guest, ios_simulator, windows_guest, isolated_service], default: general}}
+        - {in: query, name: preemptible, schema: {type: boolean, default: false}}
+        - {in: query, name: failover, schema: {type: boolean, default: false}, description: Simulate an eligible permanent failover.}
+        - {in: query, name: requiredNode, schema: {$ref: '#/components/schemas/Id'}}
+        - in: query
+          name: excludedNodes
+          style: form
+          explode: false
+          schema:
+            type: array
+            maxItems: 64
+            items: {$ref: '#/components/schemas/Id'}
+      responses:
+        "200":
+          description: A placement preview at a consistent snapshot
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlacementExplanation'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "429": {$ref: '#/components/responses/Problem429'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /nodes:
+    get:
+      operationId: listNodes
+      x-domain-binding: "QueryKind::List(Nodes)"
+      summary: List nodes
+      description: Each active control node with a published CA carries one entry in the cluster trust bundle.
+      x-authorization:
+        - action: read_node
+          actors:
+            - operator
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/ListCursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NodePage'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "410": {$ref: '#/components/responses/Problem410'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /nodes/{nodeId}/usage:
+    parameters:
+      - {$ref: '#/components/parameters/nodeId'}
+    get:
+      operationId: getNodeUsage
+      x-domain-binding: "QueryKind::NodeUsage"
+      summary: Read aggregate node budget usage
+      x-authorization:
+        - action: read_node
+          actors: [operator]
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/NodeUsage'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /installation/join-material:
+    get:
+      operationId: getJoinMaterial
+      x-domain-binding: "QueryKind::JoinMaterial"
+      summary: Read public join string material
+      x-authorization:
+        - action: read_node
+          actors: [operator]
+          scope: installation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/JoinMaterial'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/JoinMaterialUnavailable'}
+  /nodes/{nodeId}:
+    parameters:
+      - {$ref: '#/components/parameters/nodeId'}
+    get:
+      operationId: getNode
+      x-domain-binding: "QueryKind::Get(Nodes)"
+      summary: Read a node
+      x-authorization:
+        - action: read_node
+          actors:
+            - operator
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Node'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    patch:
+      operationId: editNode
+      x-domain-binding: "Mutation::EditNode | Mutation::ConfigureNode"
+      summary: Edit a node’s name, roles or budgets
+      x-authorization:
+        - action: edit_node
+          actors:
+            - operator
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+        - {$ref: '#/components/parameters/IfMatch'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NodePatch'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Node'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "422": {$ref: "#/components/responses/Problem422"}
+        "428": {$ref: '#/components/responses/Problem428'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    delete:
+      operationId: "removeNode"
+      summary: "Remove a node from the installation"
+      x-domain-binding: "Mutation::RemoveNode"
+      x-authorization: [{"action":"manage_cluster","actors":["operator"],"scope":"installation"}]
+      security: [{"sessionCookie":[]},{"sessionBearer":[]}]
+      parameters: [{"$ref":"#/components/parameters/OperationId"},{"$ref":"#/components/parameters/IfMatch"},{"name":"force","in":"query","schema":{"type":"boolean","default":false},"description":"Allow removal with outstanding reservations. Reservations remain recorded."}]
+      responses:
+        "204":
+          description: "Completed"
+        "400": {"$ref":"#/components/responses/Problem400"}
+        "403": {"$ref":"#/components/responses/Problem403"}
+        "404": {"$ref":"#/components/responses/Problem404"}
+        "405": {"$ref":"#/components/responses/Problem405"}
+        "408": {"$ref":"#/components/responses/Problem408"}
+        "409": {"$ref":"#/components/responses/Problem409"}
+        "412": {"$ref":"#/components/responses/Problem412"}
+        "413": {"$ref":"#/components/responses/Problem413"}
+        "415": {"$ref":"#/components/responses/Problem415"}
+        "428": {"$ref":"#/components/responses/Problem428"}
+        "429": {"$ref":"#/components/responses/Problem429"}
+        "500": {"$ref":"#/components/responses/Problem500"}
+        "503": {"$ref":"#/components/responses/Problem503"}
+  /installation/node-defaults:
+    get:
+      operationId: "getNodeDefaults"
+      summary: "Read defaults for joining nodes"
+      x-domain-binding: "QueryKind::NodeDefaults"
+      x-authorization: [{"action":"manage_cluster","actors":["operator"],"scope":"installation"}]
+      security: [{"sessionCookie":[]},{"sessionBearer":[]}]
+      responses:
+        "200":
+          description: "Success"
+          content:
+            application/json: {"schema":{"$ref":"#/components/schemas/NodeDefaults"}}
+          headers:
+            ETag: {"schema":{"type":"string","pattern":"^\"[1-9][0-9]*\"$"}}
+        "400": {"$ref":"#/components/responses/Problem400"}
+        "404": {"$ref":"#/components/responses/Problem404"}
+        "405": {"$ref":"#/components/responses/Problem405"}
+        "408": {"$ref":"#/components/responses/Problem408"}
+        "500": {"$ref":"#/components/responses/Problem500"}
+        "503": {"$ref":"#/components/responses/Problem503"}
+    patch:
+      operationId: "setNodeDefaults"
+      summary: "Set the defaults applied to joining nodes"
+      x-domain-binding: "Mutation::SetNodeDefaults"
+      x-authorization: [{"action":"manage_cluster","actors":["operator"],"scope":"installation"}]
+      security: [{"sessionCookie":[]},{"sessionBearer":[]}]
+      parameters: [{"$ref":"#/components/parameters/OperationId"},{"$ref":"#/components/parameters/IfMatch"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref":"#/components/schemas/NodeDefaultsPatch"}
+      responses:
+        "200":
+          description: "Success"
+          content:
+            application/json: {"schema":{"$ref":"#/components/schemas/NodeDefaults"}}
+          headers:
+            ETag: {"schema":{"type":"string","pattern":"^\"[1-9][0-9]*\"$"}}
+        "400": {"$ref":"#/components/responses/Problem400"}
+        "403": {"$ref":"#/components/responses/Problem403"}
+        "404": {"$ref":"#/components/responses/Problem404"}
+        "405": {"$ref":"#/components/responses/Problem405"}
+        "408": {"$ref":"#/components/responses/Problem408"}
+        "409": {"$ref":"#/components/responses/Problem409"}
+        "412": {"$ref":"#/components/responses/Problem412"}
+        "413": {"$ref":"#/components/responses/Problem413"}
+        "415": {"$ref":"#/components/responses/Problem415"}
+        "422": {"$ref":"#/components/responses/Problem422"}
+        "428": {"$ref":"#/components/responses/Problem428"}
+        "429": {"$ref":"#/components/responses/Problem429"}
+        "500": {"$ref":"#/components/responses/Problem500"}
+        "503": {"$ref":"#/components/responses/Problem503"}
+  /nodes/{nodeId}/identity:
+    parameters: [{"$ref":"#/components/parameters/nodeId"}]
+    patch:
+      operationId: "rotateNodeIdentity"
+      summary: "Replace a node’s public identity material"
+      x-domain-binding: "Mutation::RotateNodeIdentity"
+      x-authorization: [{"action":"manage_cluster","actors":["operator"],"scope":"installation"}]
+      security: [{"sessionCookie":[]},{"sessionBearer":[]}]
+      parameters: [{"$ref":"#/components/parameters/OperationId"},{"$ref":"#/components/parameters/IfMatch"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref":"#/components/schemas/NodeIdentityPatch"}
+      responses:
+        "200":
+          description: "Success"
+          content:
+            application/json: {"schema":{"$ref":"#/components/schemas/Node"}}
+          headers:
+            ETag: {"schema":{"type":"string","pattern":"^\"[1-9][0-9]*\"$"}}
+        "400": {"$ref":"#/components/responses/Problem400"}
+        "403": {"$ref":"#/components/responses/Problem403"}
+        "404": {"$ref":"#/components/responses/Problem404"}
+        "405": {"$ref":"#/components/responses/Problem405"}
+        "408": {"$ref":"#/components/responses/Problem408"}
+        "409": {"$ref":"#/components/responses/Problem409"}
+        "412": {"$ref":"#/components/responses/Problem412"}
+        "413": {"$ref":"#/components/responses/Problem413"}
+        "415": {"$ref":"#/components/responses/Problem415"}
+        "428": {"$ref":"#/components/responses/Problem428"}
+        "429": {"$ref":"#/components/responses/Problem429"}
+        "500": {"$ref":"#/components/responses/Problem500"}
+        "503": {"$ref":"#/components/responses/Problem503"}
+  /join-tokens:
+    get:
+      operationId: "listJoinTokens"
+      summary: "List join token metadata"
+      x-domain-binding: "QueryKind::List(JoinTokens)"
+      x-authorization: [{"action":"manage_cluster","actors":["operator"],"scope":"installation"}]
+      security: [{"sessionCookie":[]},{"sessionBearer":[]}]
+      parameters: [{"$ref":"#/components/parameters/ListCursor"},{"$ref":"#/components/parameters/Limit"}]
+      responses:
+        "200":
+          description: "Success"
+          content:
+            application/json: {"schema":{"$ref":"#/components/schemas/JoinTokenPage"}}
+          headers:
+            Canaveral-Logical-Time: {$ref: '#/components/headers/LogicalTime'}
+        "400": {"$ref":"#/components/responses/Problem400"}
+        "404": {"$ref":"#/components/responses/Problem404"}
+        "405": {"$ref":"#/components/responses/Problem405"}
+        "408": {"$ref":"#/components/responses/Problem408"}
+        "410": {"$ref":"#/components/responses/Problem410"}
+        "500": {"$ref":"#/components/responses/Problem500"}
+        "503": {"$ref":"#/components/responses/Problem503"}
+  /join-tokens/{joinTokenId}:
+    parameters: [{"name":"joinTokenId","in":"path","required":true,"schema":{"$ref":"#/components/schemas/Id"}}]
+    put:
+      operationId: "createJoinToken"
+      summary: "Create a join token"
+      x-domain-binding: "Mutation::CreateJoinToken"
+      x-authorization: [{"action":"manage_cluster","actors":["operator"],"scope":"installation"}]
+      security: [{"sessionCookie":[]},{"sessionBearer":[]}]
+      parameters: [{"$ref":"#/components/parameters/OperationId"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {"$ref":"#/components/schemas/JoinTokenPut"}
+      responses:
+        "201":
+          description: "Success"
+          content:
+            application/json: {"schema":{"$ref":"#/components/schemas/JoinToken"}}
+          headers:
+            Canaveral-Logical-Time: {$ref: '#/components/headers/LogicalTime'}
+            Canaveral-Expires-At: {$ref: '#/components/headers/LogicalExpiry'}
+            Canaveral-Remaining-Seconds: {$ref: '#/components/headers/RemainingSeconds'}
+            ETag: {"schema":{"type":"string","pattern":"^\"[1-9][0-9]*\"$"}}
+        "400": {"$ref":"#/components/responses/Problem400"}
+        "403": {"$ref":"#/components/responses/Problem403"}
+        "404": {"$ref":"#/components/responses/Problem404"}
+        "405": {"$ref":"#/components/responses/Problem405"}
+        "408": {"$ref":"#/components/responses/Problem408"}
+        "409": {"$ref":"#/components/responses/Problem409"}
+        "413": {"$ref":"#/components/responses/Problem413"}
+        "415": {"$ref":"#/components/responses/Problem415"}
+        "429": {"$ref":"#/components/responses/Problem429"}
+        "500": {"$ref":"#/components/responses/Problem500"}
+        "503": {"$ref":"#/components/responses/Problem503"}
+    delete:
+      operationId: "revokeJoinToken"
+      summary: "Revoke a join token"
+      x-domain-binding: "Mutation::RevokeJoinToken"
+      x-authorization: [{"action":"manage_cluster","actors":["operator"],"scope":"installation"}]
+      security: [{"sessionCookie":[]},{"sessionBearer":[]}]
+      parameters: [{"$ref":"#/components/parameters/OperationId"},{"$ref":"#/components/parameters/IfMatch"}]
+      responses:
+        "204":
+          description: "Completed"
+        "400": {"$ref":"#/components/responses/Problem400"}
+        "403": {"$ref":"#/components/responses/Problem403"}
+        "404": {"$ref":"#/components/responses/Problem404"}
+        "405": {"$ref":"#/components/responses/Problem405"}
+        "408": {"$ref":"#/components/responses/Problem408"}
+        "409": {"$ref":"#/components/responses/Problem409"}
+        "412": {"$ref":"#/components/responses/Problem412"}
+        "413": {"$ref":"#/components/responses/Problem413"}
+        "415": {"$ref":"#/components/responses/Problem415"}
+        "428": {"$ref":"#/components/responses/Problem428"}
+        "429": {"$ref":"#/components/responses/Problem429"}
+        "500": {"$ref":"#/components/responses/Problem500"}
+        "503": {"$ref":"#/components/responses/Problem503"}
+components:
+  parameters:
+    nodeId:
+      name: nodeId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+  responses:
+    JoinMaterialUnavailable:
+      description: Store unavailable or no enrolment endpoint is advertised.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status: {const: 503}
+                  code: {enum: [unavailable, enrolment_unavailable]}
+  schemas:
+    PlacementBlockReason:
+      description: Why no host can take a service replica. See docs/core/containers.md.
+      enum:
+        [
+          no_eligible_host,
+          tenancy_not_dedicated,
+          platform_unsupported,
+          role_missing,
+          host_joining,
+          host_removed,
+          host_fenced,
+          host_draining,
+          host_not_enrolled,
+          mesh_admission_missing,
+          project_network_pool_exhausted,
+          project_host_slices_exhausted,
+          project_host_addresses_exhausted,
+          host_project_network_limit,
+          project_network_cleanup_pending,
+          volume_host_mismatch,
+          capacity_held,
+          architecture_mismatch,
+          insufficient_budget,
+          image_source_not_allowed,
+          images_unresolved,
+          volume_unavailable
+        ]
+    RemotePlacementStep:
+      description: Derived from committed state when the service is read.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [ state ]
+          properties:
+            state: { const: pending }
+        - type: object
+          additionalProperties: false
+          required: [ state, nodeId ]
+          properties:
+            state: { const: placed }
+            nodeId: { $ref: "#/components/schemas/Id" }
+        - type: object
+          additionalProperties: false
+          required: [ state, reason ]
+          properties:
+            state: { const: blocked }
+            reason: { $ref: "#/components/schemas/PlacementBlockReason" }
+    HostRoleV1:
+      type: "string"
+      enum: ["vm","container","mobile-device","browser","model","volume","bucket","database","share","ingress","relay"]
+    NodeRoles:
+      type: "object"
+      additionalProperties: false
+      required: ["control","host"]
+      properties:
+        control:
+          type: "boolean"
+        host:
+          type: "array"
+          uniqueItems: true
+          items: {"$ref":"#/components/schemas/HostRoleV1"}
+    NodeUsage:
+      type: object
+      additionalProperties: false
+      required: [ledgerRevision, permanent, ephemeral, headroom]
+      properties:
+        ledgerRevision: {$ref: '#/components/schemas/Version'}
+        permanent: {$ref: '#/components/schemas/BucketUsage'}
+        ephemeral: {$ref: '#/components/schemas/BucketUsage'}
+        headroom: {$ref: '#/components/schemas/ResourceAmounts'}
+    BucketUsage:
+      type: object
+      additionalProperties: false
+      required: [configured, reserved, free]
+      properties:
+        configured: {$ref: '#/components/schemas/ResourceAmounts'}
+        reserved: {$ref: '#/components/schemas/ResourceAmounts'}
+        free:
+          description: Configured budget less charged reservations, clamped to zero in each dimension.
+          $ref: '#/components/schemas/ResourceAmounts'
+    JoinMaterial:
+      type: object
+      additionalProperties: false
+      required: [installationId, endpoints, authorities]
+      properties:
+        installationId: {$ref: '#/components/schemas/Id'}
+        endpoints:
+          type: array
+          maxItems: 16
+          items:
+            type: string
+            description: Advertised enrolment address and port.
+        authorities:
+          type: array
+          items: {$ref: '#/components/schemas/PublicControlCa'}
+    NodeBudgets:
+      type: "object"
+      additionalProperties: false
+      required: ["permanent","ephemeral","headroom"]
+      properties:
+        permanent: {"$ref":"#/components/schemas/ResourceAmounts"}
+        ephemeral: {"$ref":"#/components/schemas/ResourceAmounts"}
+        headroom: {"$ref":"#/components/schemas/ResourceAmounts"}
+        volumeBytes:
+          description: Maximum logical bytes contributed to volume copies. Omission disables contribution.
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        failoverReserve:
+          anyOf: [{"$ref":"#/components/schemas/ResourceAmounts"},{"type":"null"}]
+    PublicNodeIdentity:
+      type: "object"
+      additionalProperties: false
+      required: ["certificateFingerprint","meshPublicKey","endpoints","revision"]
+      properties:
+        enrolmentPublicKey:
+          type: "string"
+          readOnly: true
+          description: The enrolled TLS subject public key in standard base64-encoded DER.
+        certificateFingerprint:
+          anyOf: [{"type":"string","minLength":1,"maxLength":2048},{"type":"null"}]
+        certificateIssuer:
+          readOnly: true
+          anyOf: [{$ref: '#/components/schemas/ControlCaIssuer'}, {type: "null"}]
+        meshPublicKey:
+          type: "string"
+          maxLength: 2048
+          description: "Empty for a bootstrap node before identity is provisioned."
+        endpoints:
+          type: "array"
+          maxItems: 16
+          items:
+            type: "string"
+            minLength: 1
+            maxLength: 2048
+        revision:
+          type: "integer"
+          minimum: 0
+          maximum: 9007199254740991
+    ControlCaIssuer:
+      type: object
+      additionalProperties: false
+      required: [nodeId, caFingerprint]
+      properties:
+        nodeId: {$ref: '#/components/schemas/Id'}
+        caFingerprint: {$ref: '#/components/schemas/CaFingerprint'}
+    CaFingerprint:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+      description: Lowercase hexadecimal SHA-256 of the certificate DER.
+    PublicControlCa:
+      type: object
+      additionalProperties: false
+      required: [fingerprint, certificate]
+      properties:
+        fingerprint: {$ref: '#/components/schemas/CaFingerprint'}
+        certificate:
+          type: string
+          contentEncoding: base64
+          contentMediaType: application/pkix-cert
+          minLength: 4
+          maxLength: 21848
+          description: A public X.509 CA certificate in standard base64-encoded DER.
+    NodeIdentityPatch:
+      type: "object"
+      additionalProperties: false
+      required: ["meshPublicKey","endpoints"]
+      properties:
+        meshPublicKey:
+          type: "string"
+          minLength: 1
+          maxLength: 2048
+        endpoints:
+          type: "array"
+          maxItems: 16
+          items:
+            type: "string"
+            minLength: 1
+            maxLength: 2048
+    NodeState:
+      type: string
+      enum: ["joining","active","removed"]
+    ControlSetConfirmation:
+      type: object
+      additionalProperties: false
+      required: [epoch, term, index, leader, voterSets]
+      properties:
+        epoch: {$ref: "#/components/schemas/Version"}
+        term: {type: integer, minimum: 0}
+        index: {type: integer, minimum: 0}
+        leader: {$ref: "#/components/schemas/Id"}
+        voterSets:
+          type: array
+          minItems: 1
+          maxItems: 2
+          items:
+            type: array
+            minItems: 1
+            maxItems: 32
+            uniqueItems: true
+            items: {$ref: "#/components/schemas/Id"}
+    ControlSetReport:
+      type: object
+      additionalProperties: false
+      required: [current, awaitingConfirmation, pending, progress]
+      properties:
+        current: {$ref: "#/components/schemas/ControlSetConfirmation"}
+        progress:
+          description: The answering node's observed replication progress and promotion blockers.
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [nodeId, matched, applied, lastContactAgeMillis, promotionBlocker]
+            properties:
+              nodeId: {$ref: "#/components/schemas/Id"}
+              matched:
+                anyOf: [{$ref: "#/components/schemas/ControlLogPosition"}, {type: "null"}]
+              applied:
+                anyOf: [{$ref: "#/components/schemas/ControlLogPosition"}, {type: "null"}]
+              lastContactAgeMillis: {type: [integer, "null"], minimum: 0}
+              promotionBlocker: {enum: [configuration_changing, unknown_progress, enrolment_not_applied, behind_leader, null]}
+        awaitingConfirmation:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [nodeId, lastConfirmed]
+            properties:
+              nodeId: {$ref: "#/components/schemas/Id"}
+              lastConfirmed:
+                anyOf: [{$ref: "#/components/schemas/ControlSetConfirmation"}, {type: "null"}]
+        pending:
+          anyOf:
+            - type: "null"
+            - type: object
+              additionalProperties: false
+              required: [operationId, intentPosition, expectedRevision, jointRevision, kind, nodes]
+              properties:
+                operationId: {$ref: "#/components/schemas/Id"}
+                intentPosition: {$ref: "#/components/schemas/ControlLogPosition"}
+                expectedRevision: {$ref: "#/components/schemas/ControlLogPosition"}
+                jointRevision:
+                  anyOf: [{$ref: "#/components/schemas/ControlLogPosition"}, {type: "null"}]
+                checkpointRequired: {$ref: "#/components/schemas/ControlLogPosition"}
+                archiveFailure:
+                  description: The answering node's latest failed archive attempt for this position.
+                  type: object
+                  additionalProperties: false
+                  required: [position, reason, missingSigners]
+                  properties:
+                    position: {$ref: "#/components/schemas/ControlLogPosition"}
+                    reason: {type: string}
+                    missingSigners:
+                      type: object
+                      additionalProperties: {type: string}
+                kind: {enum: [add_learner, remove_learner, transition_voters, update_endpoints, retire_leaf_pin]}
+                nodes:
+                  type: array
+                  maxItems: 32
+                  items: {$ref: "#/components/schemas/Id"}
+    ControlMembershipRequest:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [action, position]
+          properties:
+            action: {const: archive}
+            position: {$ref: "#/components/schemas/ControlLogPosition"}
+        - type: object
+          additionalProperties: false
+          required: [action, expectedRevision, change]
+          properties:
+            action: {const: prepare}
+            expectedRevision: {$ref: "#/components/schemas/ControlLogPosition"}
+            change: {$ref: "#/components/schemas/ControlMembershipChange"}
+        - type: object
+          additionalProperties: false
+          required: [action, expectedRevision]
+          properties:
+            action: {const: apply}
+            expectedRevision: {$ref: "#/components/schemas/ControlLogPosition"}
+        - type: object
+          additionalProperties: false
+          required: [action, intentPosition]
+          properties:
+            action: {const: withdraw}
+            intentPosition: {$ref: "#/components/schemas/ControlLogPosition"}
+    ControlPeerIdentity:
+      type: object
+      additionalProperties: false
+      required: [installation_id, node_id, incarnation, epoch]
+      properties:
+        installation_id: {$ref: "#/components/schemas/Id"}
+        node_id: {$ref: "#/components/schemas/Id"}
+        incarnation: {$ref: "#/components/schemas/Version"}
+        epoch: {$ref: "#/components/schemas/Version"}
+    ControlEndpoints:
+      type: object
+      additionalProperties: false
+      required: [replication, enrolment, api]
+      properties:
+        replication: {type: array, maxItems: 4, items: {type: string}}
+        enrolment: {type: array, maxItems: 16, items: {type: string}}
+        api: {type: [string, "null"]}
+    ControlLeafSpki:
+      type: [array, "null"]
+      maxItems: 2048
+      items: {type: integer, minimum: 0, maximum: 255}
+    ControlMembershipChange:
+      type: object
+      minProperties: 1
+      maxProperties: 1
+      additionalProperties: false
+      properties:
+        AddLearner:
+          type: object
+          additionalProperties: false
+          required: [peer, ca, endpoints, leaf_spki]
+          properties:
+            peer:
+              type: object
+              additionalProperties: false
+              required: [identity, addresses]
+              properties:
+                identity: {$ref: "#/components/schemas/ControlPeerIdentity"}
+                addresses: {type: array, maxItems: 4, items: {type: string}}
+            ca: {$ref: "#/components/schemas/PublicControlCa"}
+            endpoints: {type: array, maxItems: 16, items: {type: string}}
+            leaf_spki: {$ref: "#/components/schemas/ControlLeafSpki"}
+        RemoveLearner:
+          type: object
+          additionalProperties: false
+          required: [identity]
+          properties:
+            identity: {$ref: "#/components/schemas/ControlPeerIdentity"}
+        UpdateEndpoints:
+          type: object
+          additionalProperties: false
+          required: [identity, endpoints]
+          properties:
+            identity: {$ref: "#/components/schemas/ControlPeerIdentity"}
+            endpoints: {$ref: "#/components/schemas/ControlEndpoints"}
+            leaf_spki: {$ref: "#/components/schemas/ControlLeafSpki"}
+        Transition:
+          type: object
+          additionalProperties: false
+          required: [voters, departing]
+          properties:
+            voters:
+              type: array
+              minItems: 1
+              maxItems: 32
+              uniqueItems: true
+              items: {$ref: "#/components/schemas/Id"}
+            departing:
+              type: object
+              maxProperties: 32
+              additionalProperties:
+                oneOf:
+                  - {const: Remove}
+                  - type: object
+                    additionalProperties: false
+                    required: [RetainLearner]
+                    properties:
+                      RetainLearner:
+                        type: object
+                        additionalProperties: false
+                        required: [keep_ca]
+                        properties:
+                          keep_ca: {type: boolean}
+    ControlMembershipReceipt:
+      type: object
+      additionalProperties: false
+      required: [operationId, position]
+      properties:
+        operationId: {$ref: "#/components/schemas/Id"}
+        position: {$ref: "#/components/schemas/ControlLogPosition"}
+        withdrawn: {type: boolean}
+    ControlLogPosition:
+      type: object
+      additionalProperties: false
+      required: [term, index, leader]
+      properties:
+        term: {type: integer, minimum: 0}
+        index: {type: integer, minimum: 0}
+        leader: {$ref: "#/components/schemas/Id"}
+    NodeCluster:
+      type: "object"
+      additionalProperties: false
+      required: ["state","incarnation","roles","budgets","identity","controlCa","joinedAt","updatedAt","ledgerRevision","overCommitted","placement","tenancy","reservationLimit"]
+      properties:
+        state: {$ref: "#/components/schemas/NodeState"}
+        incarnation: {"$ref":"#/components/schemas/Version"}
+        roles: {"$ref":"#/components/schemas/NodeRoles"}
+        budgets: {"$ref":"#/components/schemas/NodeBudgets"}
+        identity: {"$ref":"#/components/schemas/PublicNodeIdentity"}
+        controlCa:
+          readOnly: true
+          description: This node's trust-bundle entry. Null until published and after removal or loss of the control role.
+          anyOf: [{$ref: '#/components/schemas/PublicControlCa'}, {type: "null"}]
+        controlSetConfirmation: {$ref: "#/components/schemas/ControlSetConfirmation", readOnly: true}
+        joinedAt: {"$ref":"#/components/schemas/Timestamp"}
+        updatedAt: {"$ref":"#/components/schemas/Timestamp"}
+        ledgerRevision: {"$ref":"#/components/schemas/Version"}
+        overCommitted:
+          type: "boolean"
+        placement:
+          type: object
+          additionalProperties: false
+          required: [fenced, draining]
+          properties:
+            fenced: {type: boolean}
+            draining: {type: boolean}
+        reservationLimit:
+          type: integer
+          const: 1024
+          readOnly: true
+          description: Maximum number of simultaneous ordinary reservations on this node, which is every reservation except failover claims. Failover claims do not count toward it and are never refused by it; they remain subject to capacity, the failover reserve and the other admission checks.
+        tenancy: {$ref: "#/components/schemas/NodeTenancy"}
+    NodeTenancy:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: {const: shared}
+        - type: object
+          additionalProperties: false
+          required: [kind, organisationId]
+          properties:
+            kind: {const: dedicated}
+            organisationId: {$ref: "#/components/schemas/Id"}
+    NodePatch:
+      type: "object"
+      additionalProperties: false
+      required: []
+      properties:
+        name: {"$ref":"#/components/schemas/Name"}
+        roles: {"$ref":"#/components/schemas/NodeRoles"}
+        budgets: {"$ref":"#/components/schemas/NodeBudgets"}
+        tenancy:
+          description: A node dedicated to one organisation runs that organisation's containers directly. It can become shared only once no such direct reservation remains, otherwise the change returns node_has_direct_reservations; drain the node first. It cannot be dedicated to another organisation while any reservation of a different organisation remains (node_has_reservations).
+          $ref: "#/components/schemas/NodeTenancy"
+      minProperties: 1
+    NodeDefaults:
+      type: "object"
+      additionalProperties: false
+      required: ["roles","budgets","version"]
+      properties:
+        roles: {"$ref":"#/components/schemas/NodeRoles"}
+        budgets: {"$ref":"#/components/schemas/NodeBudgets"}
+        version: {"$ref":"#/components/schemas/Version"}
+    NodeDefaultsPatch:
+      type: "object"
+      additionalProperties: false
+      required: ["roles","budgets"]
+      properties:
+        roles: {"$ref":"#/components/schemas/NodeRoles"}
+        budgets: {"$ref":"#/components/schemas/NodeBudgets"}
+    JoinTokenState:
+      type: "string"
+      enum: ["available","used","expired","revoked"]
+    JoinToken:
+      type: "object"
+      additionalProperties: false
+      required: ["id","name","roles","state","usedBy","createdAt","expiresAt","version"]
+      properties:
+        id: {"$ref":"#/components/schemas/Id"}
+        name:
+          anyOf: [{"$ref":"#/components/schemas/Name"},{"type":"null"}]
+        roles:
+          anyOf: [{"$ref":"#/components/schemas/NodeRoles"},{"type":"null"}]
+        state: {"$ref":"#/components/schemas/JoinTokenState"}
+        usedBy:
+          anyOf: [{"$ref":"#/components/schemas/Id"},{"type":"null"}]
+        createdAt: {"$ref":"#/components/schemas/Timestamp"}
+        expiresAt: {"$ref":"#/components/schemas/Timestamp"}
+        version: {"$ref":"#/components/schemas/Version"}
+    JoinTokenPut:
+      type: "object"
+      additionalProperties: false
+      required: ["token"]
+      properties:
+        token:
+          type: "string"
+          pattern: "^cnv_join_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"
+          writeOnly: true
+          description: "Generate 32 CSPRNG bytes and encode as canonical unpadded base64url."
+        ttlSeconds:
+          type: "integer"
+          minimum: 60
+          maximum: 86400
+          default: 900
+        name:
+          anyOf: [{"$ref":"#/components/schemas/Name"},{"type":"null"}]
+        roles:
+          anyOf: [{"$ref":"#/components/schemas/NodeRoles"},{"type":"null"}]
+    JoinTokenPage:
+      type: "object"
+      additionalProperties: false
+      required: ["items","nextCursor","watchCursor"]
+      properties:
+        items:
+          type: "array"
+          items: {"$ref":"#/components/schemas/JoinToken"}
+        nextCursor:
+          anyOf: [{"$ref":"#/components/schemas/Cursor"},{"type":"null"}]
+        watchCursor:
+          type: "null"
+    EnrolmentProblem:
+      description: Internal refusal when an issuing control node or CA fingerprint does not match the trust bundle.
+      allOf:
+        - {$ref: '#/components/schemas/Problem'}
+        - properties:
+            status: {const: 409}
+            code: {const: untrusted_certificate_issuer}
+    PlacementNode:
+      type: object
+      additionalProperties: false
+      required: [nodeId, incarnation]
+      properties:
+        nodeId: {$ref: '#/components/schemas/Id'}
+        incarnation: {$ref: '#/components/schemas/Version'}
+    PlacementDecision:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, node, expectedRevision, resources, borrowed]
+          properties:
+            kind: {const: place}
+            node: {$ref: '#/components/schemas/PlacementNode'}
+            expectedRevision: {$ref: '#/components/schemas/Version'}
+            resources: {$ref: '#/components/schemas/ResourceAmounts'}
+            borrowed: {$ref: '#/components/schemas/ResourceAmounts'}
+        - type: object
+          additionalProperties: false
+          required: [kind, reason]
+          properties:
+            kind: {const: blocked}
+            preemption:
+              description: Minimum resource shortfall that preemptible reservations could free. The scheduler has not selected or stopped any workloads.
+              $ref: '#/components/schemas/ResourceAmounts'
+            reason: {enum: [node_not_active, no_eligible_node, node_affinity_mismatch, node_excluded, node_fenced, node_draining, node_over_committed, node_tenancy_mismatch, platform_mismatch, macos_guest_limit, preemption_required, no_role, architecture_mismatch, insufficient_cpu, insufficient_memory, insufficient_disk, insufficient_gpu_memory, insufficient_failover_reserve, assignment_already_reserved, reservation_limit_exceeded]}
+    PlacementExplanation:
+      type: object
+      additionalProperties: false
+      required: [decision, nodes]
+      properties:
+        decision: {$ref: '#/components/schemas/PlacementDecision'}
+        nodes:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [node, decision]
+            properties:
+              node: {$ref: '#/components/schemas/PlacementNode'}
+              decision: {$ref: '#/components/schemas/PlacementDecision'}
+    PlacementProblem:
+      description: Internal scheduler admission refusal. This schema is not returned by public routes.
+      allOf:
+        - {$ref: '#/components/schemas/Problem'}
+        - properties:
+            status: {const: 409}
+            code: {enum: [node_not_active, no_eligible_node, node_affinity_mismatch, node_excluded, node_fenced, node_draining, node_over_committed, node_tenancy_mismatch, platform_mismatch, macos_guest_limit, preemption_required, no_role, architecture_mismatch, insufficient_cpu, insufficient_memory, insufficient_disk, insufficient_gpu_memory, insufficient_failover_reserve, assignment_already_reserved, reservation_limit_exceeded]}
+    Installation:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - createdAt
+        - version
+        - name
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        version: {$ref: '#/components/schemas/Version'}
+        name: {$ref: '#/components/schemas/Name'}
+    InstallationDiagnostics:
+      type: object
+      additionalProperties: false
+      required: [nodeId, daemonVersion, uptimeSeconds, roles, store]
+      properties:
+        nodeId: {$ref: "#/components/schemas/Id"}
+        daemonVersion: {type: string}
+        uptimeSeconds: {type: integer, minimum: 0}
+        roles:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: [control, host]
+        store:
+          type: object
+          additionalProperties: false
+          required: [schemaVersion, sizeBytes, lastApplied]
+          properties:
+            schemaVersion: {type: integer, minimum: 0}
+            sizeBytes: {type: integer, minimum: 0}
+            lastApplied:
+              anyOf:
+                - {type: integer, minimum: 0}
+                - {type: "null"}
+        lossRetention:
+          type: object
+          description: The answering replica's held loss prefix and latest durable voter evidence.
+          additionalProperties: false
+          required: [condition, oldestRetainedSlot, resolvingSlot, entries, bytes, warningBytes, maxBytes, warning, votersWithoutProof]
+          properties:
+            condition: {type: string, enum: [loss_retention_held]}
+            oldestRetainedSlot: {type: integer, minimum: 1}
+            resolvingSlot: {type: integer, minimum: 1}
+            entries: {type: integer, minimum: 0}
+            bytes: {type: integer, minimum: 0}
+            warningBytes: {type: integer, minimum: 1}
+            maxBytes: {type: integer, minimum: 1}
+            warning: {type: boolean}
+            votersWithoutProof:
+              type: array
+              uniqueItems: true
+              maxItems: 32
+              items: {$ref: "#/components/schemas/Id"}
+    NodeInventory:
+      type: object
+      additionalProperties: false
+      required:
+        - platform
+        - architecture
+        - logicalCpus
+        - memoryBytes
+        - reportedAt
+      properties:
+        platform:
+          type: string
+          enum:
+            - macos
+            - linux
+        architecture:
+          type: string
+        logicalCpus:
+          type: integer
+          minimum: 1
+          maximum: 4294967295
+        memoryBytes:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        gpuMemoryBytes: {type: integer, minimum: 0, maximum: 9007199254740991}
+        reportedAt: {$ref: '#/components/schemas/Timestamp'}
+        disk:
+          type: object
+          additionalProperties: false
+          required: [totalBytes, availableBytes]
+          properties:
+            totalBytes: {type: integer, minimum: 0, maximum: 9007199254740991}
+            availableBytes: {type: integer, minimum: 0, maximum: 9007199254740991}
+        osName: {type: string}
+        osVersion: {type: string}
+        virtualisation:
+          type: object
+          additionalProperties: false
+          properties:
+            kvm: {type: boolean}
+            appleVirtualization: {type: boolean}
+            nested: {type: boolean}
+            windowsUefi: {type: boolean}
+            windowsVtpm: {type: boolean}
+        health:
+          type: object
+          additionalProperties: false
+          required: [healthy, reportedAt]
+          properties:
+            healthy: {type: boolean}
+            reportedAt: {$ref: '#/components/schemas/Timestamp'}
+    Node:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - createdAt
+        - version
+        - name
+        - inventory
+        - cluster
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        version: {$ref: '#/components/schemas/Version'}
+        name: {$ref: '#/components/schemas/Name'}
+        cluster: {$ref: "#/components/schemas/NodeCluster"}
+        inventory: {$ref: '#/components/schemas/NodeInventory'}
+    NodePage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - watchCursor
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Node'}
+        nextCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+        watchCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"

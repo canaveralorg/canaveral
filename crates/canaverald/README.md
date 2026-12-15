@@ -155,6 +155,12 @@ Pass `--state-dir` when the daemon uses a custom directory.
 log format and snapshot format as `schema=N raft=N snapshot=TAG`, without
 accessing state or configuration.
 
+`canaverald --openapi` prints the API contract this build serves: the
+generated `api/openapi.json`, embedded at build time, byte for byte. Like the
+state format probe it reads no configuration, credentials or state and needs
+no running daemon, so tools can read a build's contract offline. See the
+[API contract](../../docs/core/api-contract.md).
+
 `status` gets installation, node and local control diagnostics through the API.
 `status --local` uses filesystem permissions and works without a session or
 network connection. Pass the same `--system`, `--config`, `--state-dir` or

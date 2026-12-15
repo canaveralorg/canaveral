@@ -36,6 +36,11 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
+    // Like the state format probe, the contract probe reads no config,
+    // credentials or state.
+    if std::env::args_os().skip(1).eq(["--openapi"]) {
+        return print_openapi();
+    }
     let args = Args::parse();
     if !args.has_command() {
         Args::command()
@@ -46,6 +51,23 @@ fn main() -> ExitCode {
             .exit();
     }
     run(args)
+}
+
+/// Prints the API contract this build serves and nothing else.
+#[cfg(unix)]
+fn print_openapi() -> ExitCode {
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(canaverald::openapi::OPENAPI_JSON.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("canaverald: could not write the API contract: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(unix)]

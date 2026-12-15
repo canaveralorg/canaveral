@@ -38,6 +38,21 @@ binaries. Check a version or tag with:
 node script/release/cli.mjs version v0.10.0-rc.1
 ```
 
+The root workspace carries one release version, `[workspace.package].version`
+in `Cargo.toml`, and every member inherits it with `version.workspace = true`,
+so the daemon, the CLI and every crate report the same version. The Console is
+its own workspace and is not part of a release. Each release bumps that one
+line, and `Cargo.lock` with it, in the change that prepares the release; the
+tag then names the version the tree already carries. A test of the release
+tooling fails when a member declares a version of its own.
+
+```sh
+node script/release/cli.mjs version --workspace
+node script/release/cli.mjs version v0.10.0-rc.1 --matches-workspace
+```
+
+The second command fails unless the tag names the workspace version.
+
 ## Package locally
 
 Use Node 24.11 or later, the pinned Rust toolchain and a checkout without
@@ -95,8 +110,6 @@ placeholders for the Linux targets.
 - a binary reports another version than the release; or
 - the targets disagree about the state format.
 
-Every crate still reports `0.1.0`, so only version `0.1.0` can be packaged
-until the workspace has a single release version.
 
 Packaging the same inputs twice with the same Node version and Rust toolchain
 on the same kind of machine gives identical files. Another Node version or
@@ -184,7 +197,6 @@ description is correct.
 
 | Change | Adds |
 | --- | --- |
-| Single workspace version | Binaries that report the release version |
 | Candidate workflow | Builds and tests on each target, `describe` there, then one `package` run. The tested bytes are the packaged bytes. |
 | Signing | `SHA256SUMS.sigstore.json`, a keyless Sigstore signature over `SHA256SUMS`. Add it to `DETACHED_ASSETS` in [`assets.mjs`](../../script/release/assets.mjs). Developer ID signing for macOS happens before `describe`. |
 | Install script | `install.sh`. Add it to `EXTRA_ASSETS` in the same file so `SHA256SUMS` covers it. |

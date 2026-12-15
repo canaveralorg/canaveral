@@ -20,6 +20,14 @@ coverage:
           - durable::version_is_a_standalone_probe
           - client_binary::version_uses_the_installed_command_name
   - capabilities:
+      - feature:openapi-probe
+    checks:
+      - job: core/foundation
+        tests:
+          - openapi::openapi_probe_prints_the_generated_contract_and_touches_no_state
+          - openapi::openapi_probe_embeds_the_generated_file
+          - openapi::openapi_probe_stands_alone
+  - capabilities:
       - feature:api-client-boundary
     checks:
       - job: core/foundation
@@ -4271,6 +4279,22 @@ coverage:
         tests:
           - boundaries::clients reach the API only through the SDK
   - capabilities:
+      - feature:component-registry
+    checks:
+      - job: validate
+        tests:
+          - boundaries::the registry rejects unregistered and stale components and unknown kinds
+          - boundaries::the registry rejects an edge its kind does not allow and keeps contracts leaf-only
+          - boundaries::the registry rejects component cycles
+          - boundaries::the committed registry is sorted, one entry per line, with known kinds
+  - capabilities:
+      - feature:raw-record-access-boundary
+    checks:
+      - job: validate
+        tests:
+          - boundaries::Rust paths are read with their groups, renames and aliases, without comments and strings
+          - boundaries::only the domain and the persistence component name the raw record layout
+  - capabilities:
       - feature:boot-bundle-crate
     checks:
       - job: core/boot-bundle
@@ -4522,6 +4546,9 @@ coverage:
           - release::accepts final releases and release candidates only
           - release::refuses build metadata with its reason
           - release::orders versions as the installer does
+          - release::every crate of the repository carries the one workspace version
+          - release::the workspace version is declared once and inherited by every member
+          - release::the release command prints and checks the workspace version
   - capabilities:
       - feature:release-notes
     checks:

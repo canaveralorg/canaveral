@@ -1,0 +1,42 @@
+{
+  "components": {
+    "apps/cli": "client",
+    "apps/console": "client",
+    "crates/apple-native": "library",
+    "crates/boot-bundle": "tool",
+    "crates/canaveral-agent": "library",
+    "crates/canaveral-agent-protocol": "library",
+    "crates/canaveral-api": "contract",
+    "crates/canaveral-api-gen": "tool",
+    "crates/canaveral-capability": "library",
+    "crates/canaveral-container": "library",
+    "crates/canaveral-domain": "library",
+    "crates/canaveral-image-cache": "library",
+    "crates/canaveral-install": "library",
+    "crates/canaveral-mesh": "library",
+    "crates/canaveral-mobile": "library",
+    "crates/canaveral-network": "library",
+    "crates/canaveral-storage": "library",
+    "crates/canaveral-store": "persistence",
+    "crates/canaveral-supervisor": "library",
+    "crates/canaveral-vm": "library",
+    "crates/canaverald": "daemon",
+    "crates/mobile-native": "library",
+    "sdk/rust": "sdk"
+  },
+  "kinds": {
+    "client": ["library", "sdk"],
+    "contract": ["contract"],
+    "daemon": ["contract", "library", "persistence"],
+    "library": ["contract", "library", "persistence"],
+    "persistence": ["contract", "library"],
+    "sdk": ["library"],
+    "tool": ["contract", "library"]
+  },
+  "recordAccessExceptions": {
+    "crates/canaverald/src/acme/custody.rs": "CVRL-92",
+    "crates/canaverald/src/control_membership.rs": "CVRL-92",
+    "crates/canaverald/src/control_renewal.rs": "CVRL-92",
+    "crates/canaverald/src/node_enrolment/renewal_tests.rs": "CVRL-92"
+  }
+}
