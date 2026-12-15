@@ -12,7 +12,7 @@ use super::journal;
 use canaveral_domain::{permanent_assignment, LeaseAdmission, LeaseBinding, PermanentWork};
 use canaveral_supervisor::{
     AppliedPlacement, Config, DriverBinding, Event, FileStore, FirstPlacement, Outcome, Placement,
-    PlacementAuthority, Request, Target, Timing,
+    PlacementAuthority, Request, Store as _, Target, Timing,
 };
 use canaveral_vm::{Driver, DriverError, InstanceHandle, RunRef, SupervisorToken, VmSpec, VmState};
 use serde::{Deserialize, Serialize};
@@ -143,8 +143,12 @@ impl ProtectedVmHost {
     }
 
     /// Issue the supervisor token, provision its record, then prepare the
-    /// instance through the driver scoped by that token. An execution that
-    /// already has a record is refused: it is recovered, never placed again.
+    /// instance through the driver scoped by that token. An execution whose
+    /// prepared instance is already recorded is refused: it is recovered,
+    /// never placed again. A record without a saved instance (a prepare that
+    /// failed, or a crash before the instance was saved) resumes with the
+    /// recorded token: preparing the same instance again adopts the one
+    /// already prepared, so a retry never orphans or duplicates it.
     pub fn place<D: Driver>(
         &self,
         driver: &D,
@@ -163,24 +167,36 @@ impl ProtectedVmHost {
                 .create(self.directory(work))
                 .map_err(|_| ProtectedRefusal::Storage)?;
         }
+        if self.launches(work)?.handle.is_some() {
+            return Err(ProtectedRefusal::AlreadyPlaced);
+        }
         let target = self.target(work);
-        let owner = SupervisorToken::issue();
+        let issued = SupervisorToken::issue();
         let first = FirstPlacement::from_verified_new_placement(
             AppliedPlacement {
                 target,
                 placement: Self::placement(admission, work),
             },
-            owner,
+            issued,
         );
-        match self.store(work).provision(first) {
-            Ok(()) => {}
+        let owner = match self.store(work).provision(first) {
+            Ok(()) => issued,
             Err(canaveral_supervisor::RecordError::Io(error))
                 if error.kind() == std::io::ErrorKind::AlreadyExists =>
             {
-                return Err(ProtectedRefusal::AlreadyPlaced)
+                // Provisioned earlier but no instance was saved: resume with
+                // the token the record already holds.
+                let containment = self
+                    .store(work)
+                    .containment()
+                    .map_err(|_| ProtectedRefusal::Storage)?;
+                if containment.target != target {
+                    return Err(ProtectedRefusal::Storage);
+                }
+                containment.supervisor_token
             }
             Err(_) => return Err(ProtectedRefusal::Storage),
-        }
+        };
         let prepared = driver
             .for_supervisor(&owner)
             .prepare(target.workload, spec)
@@ -293,8 +309,8 @@ mod tests {
     use super::*;
     use crate::compute::fake::work;
     use canaveral_domain::{LeasePosition, ProtectedExecution, LEASE_EPOCH};
-    use canaveral_supervisor::{Admission, Grant, Store as _, TimingLimits};
-    use canaveral_vm::testing::MemoryDriver;
+    use canaveral_supervisor::{Admission, Grant, TimingLimits};
+    use canaveral_vm::testing::{Injection, MemoryDriver, Operation};
     use canaveral_vm::{
         Architecture, Boot, BootDisk, ErrorCode, Network, Observation, StopOutcome,
     };
@@ -534,6 +550,55 @@ mod tests {
         assert_eq!(rig.host.runs(rig.work).unwrap(), vec![run.clone()]);
         assert_eq!(rig.memory.list().unwrap().len(), 1);
         assert_eq!(rig.physical(&run).generation, Some(run.generation));
+    }
+
+    #[test]
+    fn a_failed_prepare_leaves_the_execution_placeable() {
+        let rig = rig();
+        let refused = DriverError::Refused(ErrorCode::UnsupportedOrInvalidVmSpec);
+        rig.memory
+            .inject(Operation::Prepare, Injection::Before, refused);
+        assert_eq!(
+            rig.host
+                .place(&rig.memory, &rig.admission, rig.work, &spec()),
+            Err(ProtectedRefusal::Driver(refused))
+        );
+        assert!(rig.memory.list().unwrap().is_empty());
+        let token = rig.token();
+        // The retry resumes the provisioned record and its token.
+        rig.place();
+        assert_eq!(rig.token(), token);
+        let run = rig.supervise(|binding| rig.launch_with(binding)).unwrap();
+        assert_eq!(rig.physical(&run).state, VmState::Running);
+        assert_eq!(rig.memory.list().unwrap().len(), 1);
+        assert_eq!(
+            rig.host
+                .place(&rig.memory, &rig.admission, rig.work, &spec()),
+            Err(ProtectedRefusal::AlreadyPlaced)
+        );
+    }
+
+    #[test]
+    fn an_instance_prepared_but_never_saved_is_adopted() {
+        let rig = rig();
+        // The instance is prepared, then the call fails as a crash before
+        // its handle reached `launches.json` would.
+        let lost = DriverError::Refused(ErrorCode::InstanceStopIsInProgress);
+        rig.memory
+            .inject(Operation::Prepare, Injection::After, lost);
+        assert_eq!(
+            rig.host
+                .place(&rig.memory, &rig.admission, rig.work, &spec()),
+            Err(ProtectedRefusal::Driver(lost))
+        );
+        let orphan = rig.memory.list().unwrap();
+        assert_eq!(orphan.len(), 1);
+        assert!(rig.host.runs(rig.work).unwrap().is_empty());
+        rig.place();
+        let run = rig.supervise(|binding| rig.launch_with(binding)).unwrap();
+        assert_eq!(run.instance, orphan[0].instance);
+        assert_eq!(rig.memory.list().unwrap(), orphan);
+        assert_eq!(rig.physical(&run).state, VmState::Running);
     }
 
     #[test]
