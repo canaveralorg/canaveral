@@ -1,7 +1,7 @@
-use super::*;
+use crate::apply::*;
 use std::collections::BTreeMap;
 
-pub(super) const IMAGE_RESOLUTION_UNCONFIRMED: &str = "registry_resolution_unconfirmed";
+pub(in crate::apply) const IMAGE_RESOLUTION_UNCONFIRMED: &str = "registry_resolution_unconfirmed";
 
 const ADMISSION_SECONDS: u64 = 5;
 const ADMISSION_NANOS: u64 = ADMISSION_SECONDS * 1_000_000_000;
@@ -29,7 +29,7 @@ fn service(reader: &impl Reader, object: Object) -> Decision<(PermanentResource,
 /// own grant, observed recently on its boot clock. A status read has only
 /// committed state: any unexpired grant.
 #[derive(Clone, Copy)]
-pub(super) enum Gate {
+pub(in crate::apply) enum Gate {
     Controller {
         controller: NodeActor,
         time: PlacementTime,
@@ -64,7 +64,7 @@ fn admitted_by(reader: &impl Reader, node: &Node, clock: u64, gate: Gate) -> Sto
     ))
 }
 
-pub(super) fn eligible(node: &Node, project: ProjectScope) -> bool {
+pub(in crate::apply) fn eligible(node: &Node, project: ProjectScope) -> bool {
     node.inventory.platform == HostPlatform::Linux
         && node.cluster.tenancy
             == NodeTenancy::Dedicated {
@@ -144,7 +144,7 @@ fn nodes(reader: &impl Reader) -> StorageResult<Vec<Node>> {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub(super) enum HostVerdict {
+pub(in crate::apply) enum HostVerdict {
     /// A host the service's organisation must not learn about.
     Hidden,
     Refused(PlacementBlockReason),
@@ -155,7 +155,7 @@ pub(super) enum HostVerdict {
 
 /// Judge one host for one replica slot. Placement takes only candidates;
 /// the public status also reads the refusals.
-pub(super) fn host_verdict(
+pub(in crate::apply) fn host_verdict(
     reader: &impl Reader,
     node: &Node,
     value: &PermanentResource,
@@ -246,7 +246,7 @@ fn allocation_refusal(code: ErrorCode) -> PlacementBlockReason {
 /// not control's to place now (older reservation, restart policy, failover
 /// protection). Among hosts that refuse, the greatest reason in progress
 /// order is shown.
-pub(super) fn replica_steps(
+pub(in crate::apply) fn replica_steps(
     reader: &impl Reader,
     object: Object,
     value: &PermanentResource,
@@ -387,7 +387,7 @@ fn fits_when_empty(value: &PermanentResource, node: &Node) -> Decision<bool> {
 
 /// Add the derived placement status to a service read. A blocked slot also
 /// raises one `placement_blocked` condition naming the lowest blocked slot.
-pub(super) fn project_status(
+pub(in crate::apply) fn project_status(
     reader: &impl Reader,
     object: Object,
     value: &mut PermanentResource,
@@ -467,7 +467,7 @@ fn volume_target(
     })
 }
 
-pub(super) fn placement(
+pub(in crate::apply) fn placement(
     reader: &impl Reader,
     identity: Identity,
     object: Object,
@@ -557,7 +557,7 @@ fn scaling_down(view: &PermanentExecution, replica: u16) -> bool {
         .is_some_and(|last| (view.resource.spec.replica_count()..=last).contains(&replica))
 }
 
-pub(super) fn dispatch(
+pub(in crate::apply) fn dispatch(
     reader: &impl Reader,
     identity: Identity,
     after: Option<Uuid>,
@@ -643,7 +643,7 @@ fn nested(command: &CommandV2, mutation: Mutation) -> CommandV2 {
     }
 }
 
-pub(super) fn prepare(
+pub(in crate::apply) fn prepare(
     reader: &impl Reader,
     identity: Identity,
     command: &CommandV2,

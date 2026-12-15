@@ -2,6 +2,7 @@ use crate::{routes::*, *};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod container;
 mod ephemeral;
 mod lease_key;
 pub use lease_key::LeaseCredential;
@@ -12,7 +13,9 @@ mod network;
 mod permanent;
 mod project_endpoints;
 mod project_network;
-mod remote_service;
+// TODO(CVRL-98): callers outside Container still name `remote_service`;
+// switch them to `container::placement` and drop this alias.
+use container::placement as remote_service;
 mod storage;
 // Network's handlers keep their `apply::hostname` and `apply::ingress` paths.
 pub use maintenance::{

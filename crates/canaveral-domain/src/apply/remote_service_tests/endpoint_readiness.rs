@@ -617,3 +617,123 @@ fn a_replaced_permit_is_published_only_once_it_is_ready() {
         Err(ErrorCode::NotFound)
     );
 }
+
+/// Container's ready-replica projection of `service` at the committed clock.
+fn ready_set(tx: &MemoryTransaction, service: Object) -> Vec<container::readiness::ReadyReplica> {
+    let value = permanent::row(tx, service).ok().unwrap();
+    let now = maintenance::clock(tx).unwrap().at;
+    container::readiness::ready_set(tx, service, &value, now)
+        .ok()
+        .unwrap()
+}
+
+#[test]
+fn failed_readiness_leaves_the_ready_set_without_a_restart() {
+    let mut published = published();
+    let [first, second] = published.works;
+    let service = published.service;
+    let restarts = |tx: &MemoryTransaction| {
+        [0, 1].map(|replica| {
+            tx.get(&RecordKey::PermanentRestart(service, replica))
+                .unwrap()
+        })
+    };
+    let before = ready_set(&published.tx, service);
+    assert_eq!(
+        before.iter().map(|ready| ready.work).collect::<Vec<_>>(),
+        [first, second]
+    );
+    let restarts_before = restarts(&published.tx);
+    let clock = published.now();
+    let revision = published.tx.change_bounds().unwrap().1;
+
+    // One failed probe crosses the fixture's failure threshold of one. The
+    // replica leaves the set at the revision that records the failure, with
+    // no clock tick in between, and is not restarted (D37).
+    report(&mut published.tx, second, 4, probe(false, 2));
+    assert_eq!(published.now(), clock);
+    assert!(published.tx.change_bounds().unwrap().1 > revision);
+    assert_eq!(ready_set(&published.tx, service), before[..1]);
+    assert_eq!(restarts(&published.tx), restarts_before);
+    assert_eq!(
+        container::readiness::ready(&published.tx, service, 1, clock).ok(),
+        Some(None)
+    );
+    assert_eq!(
+        container::readiness::ready(&published.tx, service, 0, clock).ok(),
+        Some(Some(before[0]))
+    );
+}
+
+#[test]
+fn the_ready_set_is_in_replica_order_and_marks_an_ineligible_host() {
+    let published = published();
+    let set = ready_set(&published.tx, published.service);
+    assert_eq!(
+        set.iter()
+            .map(|ready| (ready.replica, ready.work.node(), ready.host_eligible))
+            .collect::<Vec<_>>(),
+        [(0, HOST, true), (1, SECOND, true)]
+    );
+
+    // A draining host can no longer run its replica, so the replica leaves
+    // the set altogether.
+    let mut draining = published.fork();
+    let mut second = fixture_node(&draining.tx, SECOND);
+    second.cluster.placement.draining = true;
+    put_node(&mut draining.tx, second);
+    assert_eq!(ready_set(&draining.tx, draining.service), set[..1]);
+
+    // A host that still runs a ready replica but may no longer take the
+    // project's work keeps the replica, marked ineligible.
+    let mut unenrolled = published.fork();
+    let mut second = fixture_node(&unenrolled.tx, SECOND);
+    second.cluster.identity.enrolment_public_key = None;
+    put_node(&mut unenrolled.tx, second);
+    let marked = ready_set(&unenrolled.tx, unenrolled.service);
+    assert_eq!(marked[0], set[0]);
+    assert_eq!(
+        marked[1],
+        container::readiness::ReadyReplica {
+            host_eligible: false,
+            ..set[1]
+        }
+    );
+}
+
+#[test]
+fn the_ready_set_is_bounded_by_the_service_replica_limit() {
+    let (mut tx, service, _) = status_fixture(&[HOST, SECOND], MAX_SERVICE_REPLICAS);
+    // Room for every replica on the two hosts.
+    for host in [HOST, SECOND] {
+        let mut node = fixture_node(&tx, host);
+        node.cluster.budgets.permanent.cpu_millicores = 1_000;
+        put_node(&mut tx, node);
+    }
+    let mut works = Vec::new();
+    for replica in 0..MAX_SERVICE_REPLICAS {
+        let node = place_replica(&mut tx, service, replica);
+        let mut after = None;
+        let work = loop {
+            let (found, next) = dispatch(&tx, node, after);
+            let work = found.expect("dispatched work").work;
+            if work.object == service && work.replica == replica {
+                break work;
+            }
+            after = next;
+        };
+        report(&mut tx, work, 1, RemoteResult::Accepted);
+        report(&mut tx, work, 2, RemoteResult::Started);
+        works.push(work);
+    }
+    let set = ready_set(&tx, service);
+    assert_eq!(set.len(), usize::from(MAX_SERVICE_REPLICAS));
+    assert!(set
+        .iter()
+        .map(|ready| ready.replica)
+        .eq(0..MAX_SERVICE_REPLICAS));
+    assert_eq!(
+        set.iter().map(|ready| ready.work).collect::<Vec<_>>(),
+        works
+    );
+}

@@ -1,7 +1,8 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) mod service;
+pub(in crate::apply) use super::container::readiness as service;
+use super::container::restart::restart_reserved;
 
 const MAX_TRACKED_RUNS: usize = 64;
 
@@ -421,7 +422,10 @@ pub(super) fn drain(plan: &mut Plan, reader: &impl Reader, node: NodeActor) -> S
     Ok(())
 }
 
-fn runs(reader: &impl Reader, object: Object) -> StorageResult<BTreeMap<Version, PermanentRun>> {
+pub(in crate::apply) fn runs(
+    reader: &impl Reader,
+    object: Object,
+) -> StorageResult<BTreeMap<Version, PermanentRun>> {
     match reader.get(&RecordKey::PermanentRuns(object))? {
         None => Ok(BTreeMap::new()),
         Some(Record::PermanentRuns(value)) => {
@@ -784,17 +788,6 @@ pub(super) fn restart_suppressed(
     }
 }
 
-fn restart_reserved(
-    reader: &impl Reader,
-    object: Object,
-    replica: u16,
-    value: &PermanentResource,
-) -> StorageResult<bool> {
-    Ok(value.spec.kind() == PermanentKind::Service
-        && matches!(reader.get(&RecordKey::PermanentRestart(object, replica))?,
-            Some(Record::PermanentRestart(restart)) if restart.generation == value.generation && restart.retry_at.is_some()))
-}
-
 fn record_exit_restart(
     plan: &mut Plan,
     reader: &impl Reader,
@@ -807,26 +800,7 @@ fn record_exit_restart(
         .map_or(0, |restart| restart.attempts)
         .saturating_add(exit.count);
     if service {
-        // A service restart backs off across the confirmed exits of this
-        // slot and generation, whichever permit observed them.
-        let key = RecordKey::ServiceRestartStreak(work.object, work.replica);
-        let count = match reader.get(&key)? {
-            Some(Record::ServiceRestartStreak { generation, count })
-                if generation == work.generation() =>
-            {
-                count.saturating_add(1)
-            }
-            Some(Record::ServiceRestartStreak { .. }) | None => 1,
-            _ => return Err(StoreError::Corrupt),
-        };
-        plan.put(
-            key,
-            Record::ServiceRestartStreak {
-                generation: work.generation(),
-                count,
-            },
-        );
-        attempts = count;
+        attempts = super::container::restart::service_attempts(plan, reader, work)?;
     }
     let delay = 1 << attempts.min(6);
     let retry_at = if !exit.restart {

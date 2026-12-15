@@ -1,4 +1,5 @@
-use super::*;
+use crate::apply::permanent::*;
+use crate::apply::*;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Health {
@@ -61,11 +62,11 @@ fn valid_until(service: &ServiceSpec, health: &Health, now: Timestamp) -> Option
     (deadline > now).then_some(deadline)
 }
 
-fn ready(service: &ServiceSpec, health: &Health, now: Timestamp) -> bool {
+fn healthy(service: &ServiceSpec, health: &Health, now: Timestamp) -> bool {
     valid_until(service, health, now).is_some()
 }
 
-pub(super) fn running(run: &PermanentRun) -> bool {
+pub(in crate::apply) fn running(run: &PermanentRun) -> bool {
     run.first_dispatch.is_some()
         && !run.retiring
         && run.hold.is_none()
@@ -74,7 +75,7 @@ pub(super) fn running(run: &PermanentRun) -> bool {
         })
 }
 
-pub(super) fn require_ready(
+pub(in crate::apply) fn require_ready(
     reader: &impl Reader,
     object: Object,
     value: &PermanentResource,
@@ -84,7 +85,7 @@ pub(super) fn require_ready(
         return Ok(());
     };
     if !runs(reader, object)?.get(&permit.id).is_some_and(running)
-        || !ready(
+        || !healthy(
             service,
             &health(reader, permit)?,
             maintenance::clock(reader)?.at,
@@ -95,7 +96,7 @@ pub(super) fn require_ready(
     Ok(())
 }
 
-pub(super) fn observe(
+pub(in crate::apply) fn observe(
     plan: &mut Plan,
     reader: &impl Reader,
     value: Option<&PermanentResource>,
@@ -118,13 +119,13 @@ pub(super) fn observe(
         // A cleanup run outlives its resource and has no readiness to keep.
         return Ok(Some((running && value.is_some(), false)));
     };
-    let before = ready(service, &state, now);
+    let before = healthy(service, &state, now);
     if !running || observation_deadline(state.observed_at).is_none_or(|deadline| now >= deadline) {
         reset_probes(&mut state);
     }
     state.observed_at = now;
     save(plan, work.permit, state);
-    let after = running && ready(service, &state, now);
+    let after = running && healthy(service, &state, now);
     Ok(Some((after, running && before != after)))
 }
 
@@ -138,7 +139,7 @@ fn reset_probes(state: &mut Health) {
     }
 }
 
-pub(super) fn needs_refresh(
+pub(in crate::apply) fn needs_refresh(
     reader: &impl Reader,
     value: &PermanentResource,
     permit: Option<ReportPermit>,
@@ -158,14 +159,14 @@ pub(super) fn needs_refresh(
         .iter()
         .find(|run| run.work.permit.id == permit.id)
         .is_some_and(running)
-        || !ready(
+        || !healthy(
             service,
             &health(reader, permit)?,
             maintenance::clock(reader)?.at,
         ))
 }
 
-pub(super) fn report(
+pub(in crate::apply) fn report(
     plan: &mut Plan,
     reader: &impl Reader,
     value: &mut PermanentResource,
@@ -201,7 +202,7 @@ pub(super) fn report(
     if observation_deadline(state.observed_at).is_none_or(|deadline| now >= deadline) {
         return Err(ErrorCode::PermanentReportStale.into());
     }
-    let before = ready(service, &state, now);
+    let before = healthy(service, &state, now);
     let probe = &mut state.probes[index];
     // A ready probe can accumulate failures until it withdraws readiness.
     // Once unready, it cannot recover or spend more of this tick's budget.
@@ -232,12 +233,12 @@ pub(super) fn report(
     // therefore also refreshes the running observation. It cannot revive a
     // lapsed one: that was refused above and needs a running sample first.
     state.observed_at = now;
-    let after = ready(service, &state, now);
+    let after = healthy(service, &state, now);
     save(plan, work.permit, state);
     project_ready(plan, value, work, after, before != after)
 }
 
-pub(super) fn refresh(
+pub(in crate::apply) fn refresh(
     plan: &mut Plan,
     reader: &impl Reader,
     value: &mut PermanentResource,
@@ -339,12 +340,13 @@ pub(in crate::apply) fn endpoints(
     let mut items = Vec::new();
     let mut next_after = None;
     let mut more = false;
-    'replicas: for replica in 0..service.replicas {
-        let Some((work, valid_until)) =
-            ready_replica(reader, object, replica, &value, service, now)?
-        else {
-            continue;
-        };
+    'replicas: for ReadyReplica {
+        replica,
+        work,
+        valid_until,
+        ..
+    } in ready_set(reader, object, &value, now)?
+    {
         for port in &ports {
             let cursor = ServiceEndpointCursor {
                 replica,
@@ -414,4 +416,76 @@ pub(in crate::apply) fn ready_replica(
         return Ok(None);
     }
     Ok(valid_until(service, &health(reader, permit)?, now).map(|until| (work, until)))
+}
+
+/// One ready replica of a service, as Container publishes it to its readers.
+///
+/// `host_eligible` says whether the replica's host may still serve the
+/// service's project, so readers need not judge the host themselves.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::apply) struct ReadyReplica {
+    pub replica: u16,
+    pub work: PermanentWork,
+    pub valid_until: Timestamp,
+    pub host_eligible: bool,
+}
+
+/// The ready replica in `replica` of the service `object`, if it is ready at
+/// `now`.
+// Network switches its readers to this in a later change.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(in crate::apply) fn ready(
+    reader: &impl Reader,
+    object: Object,
+    replica: u16,
+    now: Timestamp,
+) -> Decision<Option<ReadyReplica>> {
+    let value = row(reader, object)?;
+    ready_in(reader, object, replica, &value, now)
+}
+
+/// Every ready replica of the service `object`, in replica order. A service
+/// holds at most `MAX_SERVICE_REPLICAS` replicas, which bounds the set.
+pub(in crate::apply) fn ready_set(
+    reader: &impl Reader,
+    object: Object,
+    value: &PermanentResource,
+    now: Timestamp,
+) -> Decision<Vec<ReadyReplica>> {
+    let PermanentConfig::Service(service) = &value.spec.workload else {
+        return Err(StoreError::Corrupt.into());
+    };
+    let mut set = Vec::new();
+    for replica in 0..service.replicas {
+        if let Some(ready) = ready_in(reader, object, replica, value, now)? {
+            set.push(ready);
+        }
+    }
+    Ok(set)
+}
+
+fn ready_in(
+    reader: &impl Reader,
+    object: Object,
+    replica: u16,
+    value: &PermanentResource,
+    now: Timestamp,
+) -> Decision<Option<ReadyReplica>> {
+    let PermanentConfig::Service(service) = &value.spec.workload else {
+        return Err(StoreError::Corrupt.into());
+    };
+    let Some((work, valid_until)) = ready_replica(reader, object, replica, value, service, now)?
+    else {
+        return Ok(None);
+    };
+    let project = object.collection.project().ok_or(StoreError::Corrupt)?;
+    // ready_replica has already accepted this node as current.
+    let host_eligible =
+        super::placement::eligible(&mutation::current_node(reader, work.node())?, project);
+    Ok(Some(ReadyReplica {
+        replica,
+        work,
+        valid_until,
+        host_eligible,
+    }))
 }
