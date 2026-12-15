@@ -1,6 +1,7 @@
 use super::{
     renewal_tests::{
-        admit_heartbeat, enrol_renewal_hosts, heartbeat_for, serve_renewal_listener, verified_grant,
+        admit_heartbeat, enrol_renewal_hosts, heartbeat_for, place_host_vm, serve_renewal_listener,
+        verified_grant,
     },
     *,
 };
@@ -392,6 +393,7 @@ async fn three_fixed_voters_with_clock(
     )
     .await
     .unwrap();
+    place_host_vm(&leader, operator, first.subject, 0).await;
     for (index, voter) in voters.iter().enumerate().skip(1) {
         enrol_voter(&leader, operator, first, voter, index as u128).await;
         commit_membership(

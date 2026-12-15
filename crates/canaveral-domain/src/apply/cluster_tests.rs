@@ -250,9 +250,47 @@ fn fixture_node(tx: &impl Reader, actor: NodeActor) -> Node {
     mutation::current_node(tx, actor).unwrap_or_else(|_| panic!("missing fixture node"))
 }
 
+/// A Linux VM whose replica 0 is committed, placed on `HOST` and holds a
+/// Local report permit, all through real apply. A protected VM admission
+/// binds to it.
+fn placed_vm(tx: &mut MemoryTransaction) -> crate::testing::compute::VmExecutionFixture {
+    use crate::testing::compute::{vm_object, VmExecutionPlan};
+    let (owner, account) = put_person(tx, 77, false);
+    let project = ProjectScope {
+        organisation_id: id(95),
+        project_id: id(96),
+    };
+    put_tenant(
+        tx,
+        project,
+        &[(account, OrganisationRole::Owner, ProjectRole::Owner)],
+    );
+    let plan = VmExecutionPlan {
+        object: vm_object(project, id(91)),
+        owner,
+        controller: CONTROL,
+        node: HOST,
+        architecture: "aarch64".into(),
+        at: AT,
+    };
+    let step = |tx: &mut MemoryTransaction, command| {
+        let Outcome::V1(applied) = apply(tx, command).unwrap();
+        assert!(!matches!(applied, Applied::Rejected(_)), "{applied:?}");
+        applied
+    };
+    step(tx, plan.create());
+    let revision = mutation::node_ledger(tx, HOST.node_id).unwrap().revision;
+    step(tx, plan.assign(revision));
+    let Applied::PermanentPermit(permit) = step(tx, plan.permit()) else {
+        panic!("no VM permit");
+    };
+    plan.placed(permit)
+}
+
 #[test]
 fn protected_admission_is_internal_immutable_and_bound_to_the_active_execution() {
     let (mut tx, operator) = fixture();
+    let vm = placed_vm(&mut tx);
     let position = LeasePosition {
         term: 1,
         index: 51,
@@ -260,9 +298,9 @@ fn protected_admission_is_internal_immutable_and_bound_to_the_active_execution()
     };
     let execution = ProtectedExecution {
         installation_id: id(90),
-        workload_id: id(91),
+        workload_id: vm.workload_id,
         node: HOST,
-        generation: 3,
+        generation: vm.generation,
         execution_generation: id(92),
         epoch: LEASE_EPOCH,
         boot_origin: id(93),
@@ -271,7 +309,7 @@ fn protected_admission_is_internal_immutable_and_bound_to_the_active_execution()
     let admission = LeaseAdmission {
         binding: crate::LeaseBinding::Vm,
         execution,
-        permit_id: 4,
+        permit_id: vm.permit.id,
         admission: LeasePosition {
             index: 52,
             ..position
@@ -340,22 +378,16 @@ fn protected_admission_is_internal_immutable_and_bound_to_the_active_execution()
         propose(&mut tx, Actor::Internal, retire.clone()),
         Applied::Rejected(ErrorCode::NotFound).into()
     );
-    tx.put(
-        RecordKey::AssignmentNode(execution.workload_id),
-        Record::AssignmentNode(HOST.node_id),
-    )
-    .unwrap();
+    // The committed placement and permit alone grant no lease authority.
+    assert_eq!(
+        tx.get(&RecordKey::AssignmentNode(execution.workload_id))
+            .unwrap(),
+        Some(Record::AssignmentNode(HOST.node_id))
+    );
     assert_eq!(
         check_lease_renewal(&tx, &renewal).unwrap(),
         Err(LeaseRefusal::NotAdmitted)
     );
-    // The isolated index proves a reservation alone grants no lease authority.
-    // Remove it before full-state invariant checks resume.
-    tx.put(
-        RecordKey::AssignmentNode(execution.workload_id),
-        Record::Pruned,
-    )
-    .unwrap();
     let changes = tx.change_bounds().unwrap();
     assert_eq!(
         propose(&mut tx, Actor::Internal, admit.clone()),
@@ -365,8 +397,22 @@ fn protected_admission_is_internal_immutable_and_bound_to_the_active_execution()
         propose(&mut tx, Actor::Internal, admit.clone()),
         Applied::Empty.into()
     );
+    // A permit the VM replica does not hold never binds a VM lease.
     let mut conflicting = admission;
     conflicting.permit_id += 1;
+    assert_eq!(
+        propose(
+            &mut tx,
+            Actor::Internal,
+            Mutation::AdmitProtectedExecution {
+                admission: conflicting
+            }
+        ),
+        Applied::Rejected(ErrorCode::InvalidRequest).into()
+    );
+    // A different admission for the same committed execution conflicts.
+    let mut conflicting = admission;
+    conflicting.required_revocation -= 1;
     assert_eq!(
         propose(
             &mut tx,
@@ -4629,6 +4675,7 @@ fn observe_host(seq: u64, previous_revision: Version) -> CommandV2 {
 
 /// An admitted protected execution on `HOST` and its first renewal.
 fn admitted_protected_execution(tx: &mut MemoryTransaction) -> LeaseRenewal {
+    let vm = placed_vm(tx);
     let position = LeasePosition {
         term: 1,
         index: 51,
@@ -4636,9 +4683,9 @@ fn admitted_protected_execution(tx: &mut MemoryTransaction) -> LeaseRenewal {
     };
     let execution = ProtectedExecution {
         installation_id: id(90),
-        workload_id: id(91),
+        workload_id: vm.workload_id,
         node: HOST,
-        generation: 3,
+        generation: vm.generation,
         execution_generation: id(92),
         epoch: LEASE_EPOCH,
         boot_origin: id(93),
@@ -4647,7 +4694,7 @@ fn admitted_protected_execution(tx: &mut MemoryTransaction) -> LeaseRenewal {
     let admission = LeaseAdmission {
         binding: crate::LeaseBinding::Vm,
         execution,
-        permit_id: 4,
+        permit_id: vm.permit.id,
         admission: LeasePosition {
             index: 52,
             ..position
@@ -4767,11 +4814,13 @@ fn fenced_or_removed_nodes_refuse_assign_contact_and_renewal() {
     let lease_key = RecordKey::LeaseAdmission(renewal.execution.execution_generation);
     let mut seq = 10;
     for (node, assign, contact, renewed) in [
+        // A fenced host's VM replica is no longer runnable, so the committed
+        // admission check refuses its renewal before host contact.
         (
             fenced,
             ErrorCode::NodeFenced,
             ErrorCode::Forbidden,
-            ErrorCode::Forbidden,
+            ErrorCode::InvalidRequest,
         ),
         (
             removed,

@@ -2,6 +2,7 @@ use crate::{routes::*, *};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub(crate) mod compute;
 mod container;
 mod ephemeral;
 mod lease_key;

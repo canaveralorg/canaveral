@@ -9689,6 +9689,13 @@ coverage:
           - canaveral_domain::apply::cluster_tests::protected_admission_is_internal_immutable_and_bound_to_the_active_execution
           - canaveral_domain::apply::cluster_tests::fenced_or_removed_nodes_refuse_assign_contact_and_renewal
           - canaveral_domain::apply::cluster_tests::stale_committing_terms_and_replayed_challenges_are_refused
+          - canaveral_domain::apply::compute::compute_tests::current_vm_work_is_admitted
+          - canaveral_domain::apply::compute::compute_tests::a_stale_vm_permit_is_refused
+          - canaveral_domain::apply::compute::compute_tests::a_wrong_vm_generation_is_refused
+          - canaveral_domain::apply::compute::compute_tests::a_deleting_vm_is_refused
+          - canaveral_domain::apply::compute::compute_tests::a_permit_for_another_replica_or_vm_is_refused
+          - canaveral_domain::apply::compute::compute_tests::a_service_behind_the_workload_is_refused
+          - canaveral_domain::apply::compute::compute_tests::renewal_after_a_vm_edit_is_refused
           - command_roundtrip::command_roundtrip
           - canaveral_store::tests::snapshot_install_preserves_renewal_identity_and_retirement
   - capabilities:

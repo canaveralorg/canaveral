@@ -300,8 +300,60 @@ pub(crate) fn check_admission(
         _ => return Ok(Err(LeaseRefusal::NotAdmitted)),
     };
     match admission.binding {
-        LeaseBinding::Vm if node.cluster.roles.host.contains(&HostRole::Vm) => Ok(Ok(())),
-        LeaseBinding::Vm => Ok(Err(LeaseRefusal::NotAdmitted)),
+        LeaseBinding::Vm => {
+            if !node.cluster.roles.host.contains(&HostRole::Vm) {
+                return Ok(Err(LeaseRefusal::NotAdmitted));
+            }
+            // The binding is the committed reservation and permit behind the
+            // workload ID, so a VM admission needs no extra record fields.
+            let reservation =
+                match reader.get(&RecordKey::PermanentReservation(execution.workload_id))? {
+                    Some(Record::PermanentReservation(reservation)) => reservation,
+                    None => return Ok(Err(LeaseRefusal::ExecutionMismatch)),
+                    _ => return Err(StoreError::Corrupt),
+                };
+            let Collection::Permanent {
+                project,
+                resource_kind: PermanentKind::Vm,
+            } = reservation.object.collection
+            else {
+                return Ok(Err(LeaseRefusal::ExecutionMismatch));
+            };
+            let permit = match reader.get(&RecordKey::PermanentPermit(
+                reservation.object,
+                reservation.replica,
+            ))? {
+                Some(Record::PermanentPermit(permit)) => Some(permit),
+                None => None,
+                _ => return Err(StoreError::Corrupt),
+            };
+            let Some(permit) = permit.filter(|permit| {
+                permit.id == admission.permit_id
+                    && permit.node == execution.node
+                    && permit.generation == execution.generation
+                    && permit.protection == PermanentProtection::Local
+                    && permit.reservation_revision.is_some()
+            }) else {
+                return Ok(Err(LeaseRefusal::ExecutionMismatch));
+            };
+            if permanent_assignment(reservation.object, reservation.replica)
+                != execution.workload_id
+                || reservation.node != execution.node
+                || reservation.generation != execution.generation
+            {
+                return Ok(Err(LeaseRefusal::ExecutionMismatch));
+            }
+            let work = PermanentWork {
+                object: reservation.object,
+                replica: reservation.replica,
+                permit,
+            };
+            if crate::apply::compute::committed_vm_work(&reader, &node, project, work)? {
+                Ok(Ok(()))
+            } else {
+                Ok(Err(LeaseRefusal::NotAdmitted))
+            }
+        }
         LeaseBinding::Container { work, launch } => {
             let Collection::Permanent {
                 project,

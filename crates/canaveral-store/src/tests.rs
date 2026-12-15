@@ -2236,16 +2236,100 @@ async fn current_layout_can_snapshot_and_restore() {
     reopened.shutdown().await.unwrap();
 }
 
+/// Places a committed Linux VM replica on the local node through real apply,
+/// for a protected VM admission. The first call also creates the project and
+/// gives the node a permanent budget.
+async fn placed_vm(
+    store: &SqliteStore,
+    number: u128,
+) -> canaveral_domain::testing::compute::VmExecutionFixture {
+    use canaveral_domain::{
+        testing::compute::{vm_object, VmExecutionPlan},
+        NodeActor, NodeBudgets, Resources,
+    };
+    let local = || async {
+        let View::Resource(Resource::Node(node)) = store
+            .read(Query {
+                actor: Actor::Internal,
+                at: AT,
+                kind: QueryKind::LocalNode {
+                    node_id: store.identity().node_id,
+                },
+            })
+            .await
+            .unwrap()
+            .unwrap()
+            .value
+        else {
+            panic!("no local node");
+        };
+        node
+    };
+    let applied = |command| async move {
+        let Outcome::V1(applied) = store.propose(command).await.unwrap();
+        assert!(!matches!(applied, Applied::Rejected(_)), "{applied:?}");
+        applied
+    };
+    let node = local().await;
+    let actor = NodeActor {
+        node_id: node.id,
+        incarnation: node.cluster.incarnation,
+    };
+    let plan = VmExecutionPlan {
+        object: vm_object(
+            ProjectScope {
+                organisation_id: Uuid::from_u128(70),
+                project_id: Uuid::from_u128(71),
+            },
+            Uuid::from_u128(number),
+        ),
+        owner: operator(),
+        controller: actor,
+        node: actor,
+        architecture: node.inventory.architecture.clone(),
+        at: AT,
+    };
+    if node.cluster.budgets.permanent.cpu_millicores == 0 {
+        for command in plan.tenant() {
+            applied(command).await;
+        }
+        applied(command(
+            operator(),
+            7_000,
+            Some(node.version),
+            Mutation::ConfigureNode {
+                node: actor,
+                name: None,
+                roles: None,
+                tenancy: None,
+                budgets: Some(NodeBudgets {
+                    permanent: Resources {
+                        cpu_millicores: 100,
+                        ..Resources::default()
+                    },
+                    ..NodeBudgets::default()
+                }),
+            },
+        ))
+        .await;
+    }
+    applied(plan.create()).await;
+    applied(plan.assign(local().await.cluster.ledger_revision)).await;
+    let Applied::PermanentPermit(permit) = applied(plan.permit()).await else {
+        panic!("no VM permit");
+    };
+    plan.placed(permit)
+}
+
 #[tokio::test]
 async fn snapshot_install_preserves_renewal_identity_and_retirement() {
     use canaveral_domain::{
-        LeaseAdmission, LeasePosition, LeaseRenewal, NodeActor, ProtectedExecution,
-        LEASE_DURATION_NS,
+        LeaseAdmission, LeasePosition, LeaseRenewal, ProtectedExecution, LEASE_DURATION_NS,
     };
     let dir = tempdir().unwrap();
     let source = create(&dir.path().join("source.db")).await;
     let identity = source.identity();
-    source.propose(initialise(identity)).await.unwrap();
+    bootstrap(&source).await;
     let position = LeasePosition {
         term: 1,
         index: 2,
@@ -2261,16 +2345,16 @@ async fn snapshot_install_preserves_renewal_identity_and_retirement() {
         })
     };
     let mut retries = Vec::new();
-    for permit_id in [1, 2] {
-        let execution_generation = Uuid::from_u128(10 + u128::from(permit_id));
+    for retired in [false, true] {
+        // Each execution holds the current permit of its own placed VM.
+        let vm = placed_vm(&source, 8 + u128::from(retired)).await;
+        let permit_id = vm.permit.id;
+        let execution_generation = Uuid::from_u128(11 + u128::from(retired));
         let execution = ProtectedExecution {
             installation_id: identity.installation_id,
-            workload_id: Uuid::from_u128(8),
-            node: NodeActor {
-                node_id: identity.node_id,
-                incarnation: 1,
-            },
-            generation: 1,
+            workload_id: vm.workload_id,
+            node: vm.node,
+            generation: vm.generation,
             execution_generation,
             epoch: 1,
             boot_origin: Uuid::from_u128(9),
@@ -2312,7 +2396,7 @@ async fn snapshot_install_preserves_renewal_identity_and_retirement() {
             source.propose(renew.clone()).await.unwrap(),
             Applied::Empty.into()
         );
-        if permit_id == 2 {
+        if retired {
             assert_eq!(
                 source
                     .propose(build(Mutation::RetireProtectedExecution {
