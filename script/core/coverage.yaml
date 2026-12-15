@@ -7611,6 +7611,7 @@ coverage:
           - apple_driver::ordinary_start_refuses_a_helper_without_v2
       - job: core/apple-helper
         tests:
+          - apple_native::native_helper_without_v2_is_ended_unconfigured
           - CanaveralVMHelperTests::ProtocolTests.testSharedWireFixtures
           - CanaveralVMHelperTests::ProtocolTests.testProtectedFramesRequireNegotiatedOwnership
   - capabilities:
@@ -7634,6 +7635,7 @@ coverage:
         tests: [apple_driver::protected_launch_exits_before_configuration_leave_stop_proof]
       - job: core/apple-helper
         tests:
+          - apple_native::native_helper_without_v2_is_ended_unconfigured
           - apple_native::native_reaped_unrequested_helper_never_ran
           - CanaveralVMHelperTests::ProtocolTests.testGuestIsCreatedOnlyByConfigure
   - capabilities:

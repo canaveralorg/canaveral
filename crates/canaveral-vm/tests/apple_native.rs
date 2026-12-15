@@ -13,6 +13,7 @@ fn main() {
             println!("native_broken_stdio_recovers_over_fifos: test");
             println!("native_launch_failure_permits_retry_and_destroy: test");
             println!("native_reaped_unrequested_helper_never_ran: test");
+            println!("native_helper_without_v2_is_ended_unconfigured: test");
             println!("native_accepted_attach_revokes_the_previous_channel: test");
             println!("native_revoked_channel_never_signals_the_helper: test");
         }
@@ -27,6 +28,7 @@ fn main() {
             native::unreadable_boot_id();
             native::launch_failure();
             native::reaped_unrequested_helper();
+            native::helper_without_v2();
             native::revocation();
             native::revoked_channel();
             native::control_state_transitions();
@@ -313,6 +315,82 @@ mod native {
         assert!(!directory.join("helper-process.json").exists());
         assert_eq!(driver.observe(&instance).unwrap().state, VmState::Stopped);
         driver.destroy(&instance).unwrap();
+    }
+
+    /// The fake helper answers a hello offering v2 with an unknown reply, as
+    /// a helper that predates v2 does, and ignores its closed input. For an
+    /// ordinary run's start and start paused and a protected run's start
+    /// paused are refused, the
+    /// driver kills and reaps the helper before returning, records that the
+    /// generation never launched, and that record proves the stop on the
+    /// same boot.
+    pub fn helper_without_v2() {
+        let root = private_root();
+        let backend = NativeBackend::new(std::env::current_exe().unwrap())
+            .unwrap()
+            .with_test_boot_session(Uuid::new_v4());
+        let installation = Uuid::new_v4();
+        let driver = AppleDriver::new(root.path().to_owned(), installation, backend).unwrap();
+        let (owner, verifier) = golden_owner();
+        let scoped = driver.for_supervisor(&owner);
+        let refused = Err(DriverError::Refused(
+            ErrorCode::ProtectedHelperProtocolUnsupported,
+        ));
+        for protected in [false, true] {
+            let instance = InstanceHandle::issue(installation, Uuid::new_v4());
+            let directory = root.path().join(instance.id.to_string());
+            private_dir(&directory);
+            fs::write(
+                directory.join("owner.json"),
+                json!({"instance": instance, "spec": golden_spec()}).to_string(),
+            )
+            .unwrap();
+            if protected {
+                protect(&directory, &verifier);
+            }
+            fs::write(directory.join("fd-to-check"), "-1").unwrap();
+            fs::write(directory.join("ignore-eof"), []).unwrap();
+            fs::write(directory.join("speaks-v1-only"), []).unwrap();
+            let target: &dyn Driver = if protected { &*scoped } else { &driver };
+            // A protected run only starts paused, under a deadline.
+            let starts: &[bool] = if protected { &[true] } else { &[false, true] };
+            let mut generations = Vec::new();
+            for &paused in starts {
+                let result = if paused {
+                    target.start_paused(&instance)
+                } else {
+                    target.start(&instance)
+                };
+                assert_eq!(result, refused, "protected {protected}, paused {paused}");
+                let record = fs::read(directory.join("helper-process.json")).unwrap();
+                let (generation, helper): (Uuid, Value) = serde_json::from_slice(&record).unwrap();
+                assert!(!generations.contains(&generation), "a fresh generation");
+                generations.push(generation);
+                let pid = i32::try_from(helper["pid"].as_u64().unwrap()).unwrap();
+                // SAFETY: signal 0 only checks whether the process still exists.
+                let alive = unsafe { libc::kill(pid, 0) } == 0;
+                assert!(!alive, "the helper was killed and reaped");
+                assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+                let run: Value =
+                    serde_json::from_slice(&fs::read(directory.join("run.json")).unwrap()).unwrap();
+                assert_eq!(run["state"], json!(VmState::Stopped));
+                assert_eq!(run["never_launched"], json!(true));
+                assert_eq!(run["reference"]["generation"], json!(generation));
+                // Same boot session: only the never-launched record proves
+                // the stop.
+                assert_eq!(
+                    driver.observe(&instance).unwrap(),
+                    Observation::new(VmState::Stopped, Some(generation))
+                );
+            }
+            let run = RunRef {
+                instance: instance.clone(),
+                generation: *generations.last().unwrap(),
+            };
+            assert_eq!(target.force_stop(&run), Ok(StopOutcome::Stopped));
+            target.destroy(&instance).unwrap();
+            assert!(!directory.exists());
+        }
     }
 
     /// Threads in this process, from the kernel's task information.
@@ -1803,8 +1881,18 @@ mod native {
         let Ok(hello) = apple_protocol::read::<_, Request>(io::stdin().lock()) else {
             return;
         };
-        assert!(matches!(hello.message, Request::Hello { .. }));
-        respond(io::stdout().lock(), hello.id, Reply::Hello { version: 2 });
+        let Request::Hello { versions } = hello.message else {
+            panic!("expected hello over standard I/O: {:?}", hello.message);
+        };
+        if Path::new("speaks-v1-only").exists() {
+            // As a helper that predates v2 does: offered no version it
+            // knows, it answers with an unknown reply and waits for input.
+            assert!(!versions.contains(&1));
+            respond(io::stdout().lock(), hello.id, Reply::Unknown);
+        } else {
+            assert!(versions.contains(&2));
+            respond(io::stdout().lock(), hello.id, Reply::Hello { version: 2 });
+        }
         let mut configured = false;
         let (pause_id, run) = loop {
             let Ok(request) = apple_protocol::read::<_, Request>(io::stdin().lock()) else {
