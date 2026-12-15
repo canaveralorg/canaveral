@@ -2,16 +2,22 @@
 
 This guide covers the tooling that assembles, checks and publishes a release
 of `canaverald` and the `canaveral` CLI. **Nothing publishes a release yet.**
-The [release candidate workflow](#build-a-candidate) builds, trials and attests
-a candidate and keeps it as a workflow artifact. The
+The [release candidate workflow](#build-a-candidate) builds, trials, attests
+and records a candidate and keeps it as workflow artifacts. The
+[release workflow](#promote-a-candidate-dry-run) resolves an administrator's
+tag to that candidate, verifies it and publishes it to a directory only. The
 [publisher](#publish-a-release) and the [install script](#the-install-script)
-exist, but no workflow runs the publisher. The
+exist, but no workflow runs the publisher against GitHub. The
 [later changes](#what-later-changes-add) add signing and publishing.
 
 ## What a release contains
 
-The first release is `0.10.0`, preceded by `0.10.0-rc.1`. It supports Linux
-x86-64, Linux arm64 and macOS on Apple silicon. Canaveral OS, Windows,
+The first release is `0.10.0`, preceded by `0.10.0-rc.1`. It is built for
+Linux x86-64, Linux arm64 and macOS on Apple silicon. Supported means a
+single-node install that passed the [install trial](#the-install-trial):
+Linux x86-64 and macOS on Apple silicon must pass it, and Linux arm64 passes
+one run or is listed as built but not trialled
+([decision log](../architecture.md#decision-log)). Canaveral OS, Windows,
 container images, the guest agent, the dashboard and the SDK are not part of
 it.
 
@@ -169,8 +175,8 @@ system.
 ## Build a candidate
 
 The [Release candidate](../../.github/workflows/release-candidate.yaml)
-workflow is dispatched by hand with one input, `version`, on the commit to
-build. It publishes nothing and holds no write permission on the repository.
+workflow is dispatched by hand on `main` with one input, `version`. It
+publishes nothing and holds no write permission on the repository.
 
 ```sh
 gh workflow run release-candidate.yaml --ref main -f version=0.10.0-rc.1
@@ -178,11 +184,12 @@ gh workflow run release-candidate.yaml --ref main -f version=0.10.0-rc.1
 
 | Job | Does |
 | --- | --- |
-| `plan` | `cli.mjs version <version> --matches-workspace`, then [`candidate.mjs plan`](../../script/release/candidate.mjs), which also refuses a version without `-rc.N` and names the runner of each build and trial |
+| `plan` | `cli.mjs version <version> --matches-workspace`, then [`candidate.mjs plan`](../../script/release/candidate.mjs). It refuses a version without `-rc.N` or other than the workspace version, a ref other than `refs/heads/main`, a version whose tag exists or that is not above every `v*` tag on `origin`, and a commit whose latest `Verify main validation` run for a push to `main` did not conclude `success`. It names the runner of each build and trial and the validation run. |
 | `build` | One job per target on GitHub-hosted runners: `cargo build --release --locked` with the path remapping above, then `describe` on the same machine. Linux builds run in a `debian:12` container so the binaries need glibc 2.36 at most; `macos-arm64` builds on `macos-15` with `MACOSX_DEPLOYMENT_TARGET=15.0`. |
 | `package` | `package` and `verify` over the three builds, at the dispatched commit |
-| `trial` | The [install trial](#the-install-trial) on `ubuntu-24.04` and `ubuntu-24.04-arm` |
+| `trial` | The [install trial](#the-install-trial) on `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`, each uploading its evidence as `trial-<target>` |
 | `attest` | Verifies the packaged bytes again, records GitHub build provenance for every file and uploads them as the artifact `canaveral-<version>-candidate` |
+| `record` | Writes [`candidate.json`](#the-candidate-record) from the assets and the trial evidence, uploads it as `candidate-record` and puts the tag command in the job summary |
 
 The jobs pass the bytes on as workflow artifacts, so the trial installs the
 packaged archives and the attested files are the trialled ones. Runs for one
@@ -193,6 +200,40 @@ macOS binaries keep the ad-hoc signature the linker gives them. Developer ID
 signing needs credentials the workflow does not have, and a final release is
 refused until it is in place. `release.json` does not record the signature
 yet: its schema has no field for it.
+
+### The candidate record
+
+`candidate.mjs record` writes `candidate.json`, which ties the trials to the
+bytes they ran on:
+
+| Field | Content |
+| --- | --- |
+| `schema_version` | `1` |
+| `version`, `commit` | As in `release.json` |
+| `candidate_run` | The run id of the candidate workflow; `release.json` records it with the attempt, `<run id>-<attempt>` |
+| `sums_sha256` | SHA-256 of `SHA256SUMS` |
+| `validation_run` | The `Verify main validation` run the plan checked |
+| `trials` | Per target, `{ archive_sha256, ok, runner, evidence_sha256 }`: the archive digest the trial evidence names, whether the trial passed on this version and commit, the runner label and the SHA-256 of the evidence file. `linux-arm64` without a trial is `{ "status": "not-trialled" }`. |
+
+Writing the record is refused unless `linux-x86_64` and `macos-arm64`
+(`REQUIRED_TRIALS`) each passed on the archive digest `release.json` records.
+A failed `linux-arm64` trial, or a trial of any other digest, is refused as
+well. `checkCandidateRecord` applies the same rules to a downloaded record
+and also checks `sums_sha256` against `SHA256SUMS`.
+
+Once the record is written, the job summary shows the commands an
+administrator runs to approve the candidate. The annotated tag is the only
+publish approval:
+
+```sh
+git tag -a v0.10.0-rc.1 <commit> --cleanup=verbatim -F - <<'EOF'
+Canaveral 0.10.0-rc.1
+
+Candidate-Run: <run id>
+Candidate-Digest: sha256:<sums_sha256>
+EOF
+git push origin v0.10.0-rc.1
+```
 
 ### The install trial
 
@@ -217,14 +258,42 @@ Each step records its result and duration in the evidence file:
 5. **sign-in**: wait until `canaverald status --local --system` succeeds and
    the API answers, redeem the installer's setup credential with a new
    password, sign in for a bearer session and read `GET /api/v1/me`.
-6. **upgrade**: only with `--previous-assets`. Install the candidate over the
+6. **restart**: restart the service, `systemctl restart canaveral-core.service`
+   on Linux and `launchctl kickstart -k system/com.canaveral.core` on macOS,
+   wait for it and sign in again with the same account.
+7. **upgrade**: only with `--previous-assets`. Install the candidate over the
    earlier release, which must report `upgraded`, and sign in again with the
-   account made before the upgrade.
-7. **uninstall**: `canaverald uninstall --purge-all-state-without-confirmation`,
+   account made before the upgrade. `--allow-state-format-change` is passed
+   only when the two `release.json` files record different state formats, and
+   the step records whether it was.
+8. **uninstall**: `canaverald uninstall --purge-all-state-without-confirmation`,
    then no installed path may remain and the API must not answer. This step
    runs even after a failure, once something was installed.
 
-The trial exits with status 1 unless every step passed or was skipped.
+The evidence also names the SHA-256 of the archive it trialled, which the
+candidate record matches against `release.json`. The uninstall step checks
+the paths of the Linux or the macOS layout. The trial exits with status 1
+unless every step passed or was skipped.
+
+## Promote a candidate (dry run)
+
+The [Release](../../.github/workflows/release.yaml) workflow is dispatched by
+hand with `tag`, an optional `candidate_run` and `dry_run`, which defaults
+to `true`. It refuses `false`: publishing to GitHub is a later change. Runs
+queue in one `release` group and are never cancelled.
+
+```sh
+gh workflow run release.yaml --ref main -f tag=v0.10.0-rc.1
+```
+
+| Job | Does |
+| --- | --- |
+| `resolve` | Checks out the tag and runs `candidate.mjs resolve`. It refuses a final version (a final release waits for Developer ID signing), a version other than the tagged workspace version, a lightweight tag, a tag without exactly one `Candidate-Run` and one `Candidate-Digest` trailer, a `candidate_run` input other than the trailer, a run that is not a successful Release candidate run of the tagged commit, a run without unexpired `canaveral-<version>-candidate` and `candidate-record` artifacts, and a `SHA256SUMS` digest without an attestation in the repository |
+| `verify` | Downloads both artifacts from the candidate run, runs `cli.mjs verify` and `candidate.mjs check-record` with the tag's digest, then `gh attestation verify` on every file against the Release candidate workflow and the tagged commit |
+| `publish-dry-run` | Checks the record again and runs `cli.mjs publish --destination dir` into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
+
+Every job holds read permissions only, and every action is pinned to a full
+commit SHA.
 
 ## Publish a release
 
@@ -317,7 +386,8 @@ description is correct.
 | Change | Adds |
 | --- | --- |
 | Signing | `SHA256SUMS.sigstore.json`, a keyless Sigstore signature over `SHA256SUMS`. Add it to `DETACHED_ASSETS` in [`assets.mjs`](../../script/release/assets.mjs). Developer ID signing for macOS happens before `describe`. |
-| Publish workflow | Runs `cli.mjs publish --destination github` on the release tag over the attested candidate artifact, without rebuilding it, as an immutable GitHub release |
+| Publish workflow | Lets the [release workflow](#promote-a-candidate-dry-run) run `cli.mjs publish --destination github` with `dry_run` false, over the same verified candidate, as an immutable GitHub release |
+| SBOM attestation | `actions/attest-sbom` in the candidate `attest` job, once per archive with its `.cdx.json` |
 
 ## Verify a download
 
@@ -339,10 +409,16 @@ archives, but it does not check the signature either.
 
 ## Not verified
 
-- The release candidate workflow has not been dispatched. Its build, trial and
-  attestation steps have run only as `actionlint` and the fixture tests.
-- The install trial has run only against fakes of the installer and the API,
-  and never on macOS. The upgrade step needs an earlier published release.
+- The release candidate workflow has not been dispatched. Its plan, build,
+  trial, attestation and record steps have run only as `actionlint` and the
+  fixture tests; the plan's tag and main validation checks have run against a
+  fake of the GitHub API only.
+- The release workflow has not been dispatched. `resolve` has run against a
+  fake of the GitHub API only, and `gh attestation verify` has never run
+  against a real attestation.
+- The install trial has run only against fakes of the installer, the service
+  managers and the API, and never on a macOS or Linux arm64 runner. The
+  upgrade step needs an earlier published release.
 - The publisher has run against a directory and a fake of the GitHub API only.
 - The install script has run against a local fixture server, with a stand-in
   for `canaverald`.

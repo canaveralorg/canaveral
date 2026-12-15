@@ -320,6 +320,7 @@
   "sharedInputs": [
     ".github/workflows/core.yaml",
     ".github/workflows/release-candidate.yaml",
+    ".github/workflows/release.yaml",
     ".github/workflows/validate.yaml",
     "api/fixtures/exchanges/first-release.json",
     "api/fixtures/join-string-v1.json",

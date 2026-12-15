@@ -48,7 +48,16 @@ export const INSTALLED_PATHS = {
     '/Library/Application Support/.canaveral-core-install-assets',
   ],
 };
-export const STEPS = ['verify', 'unpack', 'install', 'versions', 'sign-in', 'upgrade', 'uninstall'];
+/**
+ * How the trial restarts the installed service, per operating system. Mirrors
+ * `canaveral_install::layout::UNIT` and `LAUNCH_TARGET`; `kickstart -k`
+ * kills a running daemon before it starts it again.
+ */
+export const RESTART = {
+  linux: ['/usr/bin/systemctl', ['restart', 'canaveral-core.service']],
+  macos: ['/bin/launchctl', ['kickstart', '-k', 'system/com.canaveral.core']],
+};
+export const STEPS = ['verify', 'unpack', 'install', 'versions', 'sign-in', 'restart', 'upgrade', 'uninstall'];
 
 /** The release target of this machine, or null when there is none. */
 export function hostTarget(platform = process.platform, arch = process.arch) {
@@ -80,7 +89,7 @@ export async function runTrial({
   assets, target, previousAssets, exec = execProgram, fetch = globalThis.fetch, evidence,
   host = hostTarget(), sudo = process.getuid?.() !== 0, allowTestData = false, attempts = 60, sleep = sleepFor, now = () => Date.now(), workdir,
 }) {
-  const record = { schema_version: EVIDENCE_SCHEMA, target, version: null, commit: null, previous_version: null, steps: [], result: 'failed' };
+  const record = { schema_version: EVIDENCE_SCHEMA, target, version: null, commit: null, archive_sha256: null, previous_version: null, steps: [], result: 'failed' };
   const root = sudo ? ['sudo', '-n'] : [];
   const asRoot = (file, args) => root.length ? exec(root[0], [...root.slice(1), file, ...args]) : exec(file, args);
   const scratch = workdir ?? mkdtempSync(join(tmpdir(), 'canaveral-trial-'));
@@ -153,7 +162,9 @@ export async function runTrial({
       if (!Object.hasOwn(TARGETS, target ?? '')) throw new Error(`Unknown release target ${target}.`);
       if (target !== host) throw new Error(`This machine is ${host ?? 'not a release target'}, not ${target}.`);
       const release = verifyRelease({ directory: assets, allowTestData });
-      Object.assign(record, { version: release.version, commit: release.commit });
+      // The candidate record matches the trial to the archive by this digest.
+      const archive = release.targets.find(item => `${item.os}-${item.arch}` === target).archive.sha256;
+      Object.assign(record, { version: release.version, commit: release.commit, archive_sha256: archive });
       state.release = release;
       if (previousAssets) {
         const previous = verifyRelease({ directory: previousAssets, allowTestData });
@@ -206,6 +217,15 @@ export async function runTrial({
       state.account = { id: created?.id, password };
       await signIn(state.account);
       return { attempts: ready.attempts, operator: created?.operator === true };
+    });
+    await step('restart', async () => {
+      // State written before a restart must survive it, on either service manager.
+      const [file, args] = RESTART[TARGETS[target].os];
+      await program(file, args, { sudo: true });
+      const directory = state.earlier ?? state.candidate;
+      const ready = await waitForDaemon(join(directory, 'canaverald'));
+      await signIn(state.account);
+      return { command: [file, ...args].join(' '), attempts: ready.attempts };
     });
     await step('upgrade', async () => {
       if (!state.previous) return false;

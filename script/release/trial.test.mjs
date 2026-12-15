@@ -6,7 +6,7 @@ import test from 'node:test';
 import { TARGETS } from './assets.mjs';
 import { ROOT, packageRelease } from './package.mjs';
 import { writePlaceholderBuild } from './test_data.mjs';
-import { API, INSTALLED_PATHS, STEPS, hostTarget, runTrial } from './trial.mjs';
+import { API, INSTALLED_PATHS, RESTART, STEPS, hostTarget, runTrial } from './trial.mjs';
 
 const COMMIT = 'b'.repeat(40), TARGET = 'linux-x86_64';
 const FORMAT = { schema: 50, raft: 47, snapshot: 'CNVSNP42' };
@@ -34,7 +34,7 @@ function release(t, version, format = FORMAT) {
  * A machine with the installer and daemon faked: `exec` answers the binaries
  * and `fetch` the API, sharing one installed state.
  */
-function machine({ version = '0.10.0-rc.1', format = FORMAT, fail = {} } = {}) {
+function machine({ format = FORMAT, fail = {}, os = 'linux' } = {}) {
   const calls = [], requests = [];
   const host = { installed: null, running: false, accounts: new Map(), sessions: new Set(), setupUsed: false };
   const ok = stdout => ({ status: 0, stdout, stderr: '' });
@@ -44,7 +44,7 @@ function machine({ version = '0.10.0-rc.1', format = FORMAT, fail = {} } = {}) {
     const [program, ...rest] = file === 'sudo' ? args.slice(1) : [file, ...args];
     if (fail[rest[0]]) return { status: 1, stdout: '', stderr: fail[rest[0]] };
     const name = program.split('/').pop();
-    const own = /canaveral-(\d[^/]*)-linux/.exec(program)?.[1];
+    const own = /canaveral-(\d[^/]*)-(?:linux|macos)/.exec(program)?.[1];
     if (rest[0] === '--version') return ok(`${name} ${fail.version ?? own}\n`);
     if (rest[0] === '--state-format-version') return ok(formatLine);
     if (rest[0] === 'install') {
@@ -58,7 +58,12 @@ function machine({ version = '0.10.0-rc.1', format = FORMAT, fail = {} } = {}) {
       if (!fail.leaveFiles) Object.assign(host, { installed: null, running: false });
       return ok('');
     }
-    if (program === 'test') return { status: host.installed !== null && INSTALLED_PATHS.linux.includes(rest[1]) ? 0 : 1, stdout: '', stderr: '' };
+    if (program === 'test') return { status: host.installed !== null && INSTALLED_PATHS[os].includes(rest[1]) ? 0 : 1, stdout: '', stderr: '' };
+    if (program === RESTART[os][0] && JSON.stringify(rest) === JSON.stringify(RESTART[os][1])) {
+      if (host.installed === null) return { status: 5, stdout: '', stderr: 'no such service' };
+      host.running = true;
+      return ok('');
+    }
     throw new Error(`Unexpected program ${file} ${args.join(' ')}`);
   };
   const fetch = async (url, { method, headers, body }) => {
@@ -97,16 +102,21 @@ test('the trial installs, signs in and uninstalls a candidate', async t => {
   const record = await runTrial(options(assets, fake, { evidence }));
   assert.equal(record.result, 'passed', JSON.stringify(record.steps));
   assert.deepEqual(record.steps.map(step => step.name), STEPS);
-  assert.deepEqual(results(record), { verify: 'passed', unpack: 'passed', install: 'passed', versions: 'passed', 'sign-in': 'passed', upgrade: 'skipped', uninstall: 'passed' });
+  assert.deepEqual(results(record), { verify: 'passed', unpack: 'passed', install: 'passed', versions: 'passed', 'sign-in': 'passed', restart: 'passed', upgrade: 'skipped', uninstall: 'passed' });
   for (const step of record.steps) assert.ok(Number.isInteger(step.duration_ms) && step.duration_ms >= 0);
   assert.deepEqual(JSON.parse(readFileSync(evidence, 'utf8')), record);
   assert.equal(record.version, '0.10.0-rc.1');
   assert.equal(record.commit, COMMIT);
   // Install, the setup credential and uninstall need root; the version probes do not.
   const sudo = fake.calls.filter(call => call[0] === 'sudo').map(call => call[3]);
-  for (const command of ['install', 'setup-credential', 'uninstall', 'status']) assert.ok(sudo.includes(command), command);
+  for (const command of ['install', 'setup-credential', 'uninstall', 'status', 'restart']) assert.ok(sudo.includes(command), command);
+  assert.ok(fake.calls.some(call => call[0] === 'sudo' && call[2] === '/usr/bin/systemctl' && call[3] === 'restart'));
+  // The evidence names the archive it trialled, so the candidate record can match it.
+  const packaged = JSON.parse(readFileSync(join(assets, 'release.json'), 'utf8'));
+  assert.equal(record.archive_sha256, packaged.targets.find(item => item.os === 'linux' && item.arch === 'x86_64').archive.sha256);
   assert.ok(fake.calls.some(call => call[0].endsWith('/canaverald') && call[1] === '--state-format-version'));
-  assert.deepEqual(fake.requests.filter(request => request.method === 'PUT').map(request => request.url.slice(API.length).split('/').slice(0, 3).join('/')), ['/auth/setup', '/auth/sessions']);
+  // The second session is the sign-in after the restart.
+  assert.deepEqual(fake.requests.filter(request => request.method === 'PUT').map(request => request.url.slice(API.length).split('/').slice(0, 3).join('/')), ['/auth/setup', '/auth/sessions', '/auth/sessions']);
   assert.equal(fake.requests.find(request => request.url.includes('/auth/sessions/'))?.body.delivery, 'bearer');
   assert.equal(fake.host.installed, null);
 });
@@ -119,11 +129,13 @@ test('the trial upgrades from a previous release and keeps its state', async t =
   const upgrade = record.steps.find(step => step.name === 'upgrade');
   assert.deepEqual(upgrade.detail, { from: '0.10.0-rc.1', to: '0.10.0-rc.2', state_format_change: false });
   // The earlier release is installed first, then the candidate over it.
-  const installs = fake.calls.filter(call => call[3] === 'install').map(call => call[2]);
-  assert.match(installs[0], /canaveral-0\.10\.0-rc\.1-linux-x86_64\/canaverald$/);
-  assert.match(installs[1], /canaveral-0\.10\.0-rc\.2-linux-x86_64\/canaverald$/);
-  // The account made before the upgrade signs in after it.
-  assert.equal(fake.requests.filter(request => request.url.includes('/auth/sessions/')).length, 2);
+  const installs = fake.calls.filter(call => call[3] === 'install');
+  assert.match(installs[0][2], /canaveral-0\.10\.0-rc\.1-linux-x86_64\/canaverald$/);
+  assert.match(installs[1][2], /canaveral-0\.10\.0-rc\.2-linux-x86_64\/canaverald$/);
+  // The state format is the same, so the upgrade does not allow a change.
+  assert.ok(installs.every(call => !call.includes('--allow-state-format-change')));
+  // The account made before the upgrade signs in after the restart and the upgrade.
+  assert.equal(fake.requests.filter(request => request.url.includes('/auth/sessions/')).length, 3);
 });
 
 test('the trial refuses a later previous release and another target', async t => {
@@ -131,7 +143,7 @@ test('the trial refuses a later previous release and another target', async t =>
   const first = await runTrial(options(assets, machine(), { previousAssets: later }));
   assert.equal(first.result, 'failed');
   assert.match(first.steps[0].error, /does not precede/);
-  assert.deepEqual(Object.values(results(first)), ['failed', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped']);
+  assert.deepEqual(Object.values(results(first)), ['failed', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped', 'skipped']);
   const other = await runTrial(options(assets, machine(), { host: 'macos-arm64' }));
   assert.match(other.steps[0].error, /This machine is macos-arm64, not linux-x86_64/);
   const tampered = await runTrial(options(assets, machine(), { allowTestData: false }));
@@ -143,7 +155,7 @@ test('a failed step still uninstalls and fails the trial', async t => {
   const wrongVersion = machine({ fail: { version: '0.9.0' } });
   const record = await runTrial(options(assets, wrongVersion));
   assert.equal(record.result, 'failed');
-  assert.deepEqual(results(record), { verify: 'passed', unpack: 'passed', install: 'passed', versions: 'failed', 'sign-in': 'skipped', upgrade: 'skipped', uninstall: 'passed' });
+  assert.deepEqual(results(record), { verify: 'passed', unpack: 'passed', install: 'passed', versions: 'failed', 'sign-in': 'skipped', restart: 'skipped', upgrade: 'skipped', uninstall: 'passed' });
   assert.match(record.steps[3].error, /--version printed/);
   assert.equal(wrongVersion.host.installed, null);
 
@@ -164,6 +176,33 @@ test('the trial reports a state format other than the recorded one', async t => 
   const assets = release(t, '0.10.0-rc.1');
   const record = await runTrial(options(assets, machine({ format: { ...FORMAT, schema: 51 } })));
   assert.match(record.steps.find(step => step.name === 'versions').error, /state format/);
+});
+
+test('the upgrade allows a state format change only when the formats differ', async t => {
+  const previous = release(t, '0.10.0-rc.1', { ...FORMAT, schema: 49 }), assets = release(t, '0.10.0-rc.2'), fake = machine();
+  const record = await runTrial(options(assets, fake, { previousAssets: previous }));
+  assert.equal(record.result, 'passed', JSON.stringify(record.steps));
+  assert.equal(record.steps.find(step => step.name === 'upgrade').detail.state_format_change, true);
+  const installs = fake.calls.filter(call => call[3] === 'install');
+  assert.ok(!installs[0].includes('--allow-state-format-change'));
+  assert.deepEqual(installs[1].slice(3), ['install', '--allow-state-format-change', '--output', 'json']);
+});
+
+test('on macOS the trial restarts through launchd and checks the macOS paths', async t => {
+  const assets = release(t, '0.10.0-rc.1'), fake = machine({ os: 'macos' });
+  const record = await runTrial(options(assets, fake, { target: 'macos-arm64', host: 'macos-arm64' }));
+  assert.equal(record.result, 'passed', JSON.stringify(record.steps));
+  assert.equal(record.steps.find(step => step.name === 'restart').detail.command, '/bin/launchctl kickstart -k system/com.canaveral.core');
+  assert.ok(fake.calls.some(call => call[0] === 'sudo' && call.slice(2).join(' ') === '/bin/launchctl kickstart -k system/com.canaveral.core'));
+  assert.ok(!fake.calls.some(call => call.includes('/usr/bin/systemctl')));
+  // The purge check probes every macOS path and no Linux path.
+  const probed = fake.calls.filter(call => call[2] === 'test').map(call => call[4]);
+  assert.deepEqual(probed, INSTALLED_PATHS.macos);
+  assert.equal(record.steps.at(-1).detail.removed, INSTALLED_PATHS.macos.length);
+
+  const stuck = machine({ os: 'macos', fail: { leaveFiles: true } });
+  const left = await runTrial(options(release(t, '0.10.0-rc.1'), stuck, { target: 'macos-arm64', host: 'macos-arm64' }));
+  assert.match(left.steps.at(-1).error, /Uninstalling left \/Library\/Application Support\/Canaveral Core\/canaverald/);
 });
 
 test('the host target is one of the release targets or none', () => {

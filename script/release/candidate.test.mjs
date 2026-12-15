@@ -1,15 +1,24 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { TARGETS } from './assets.mjs';
-import { BUILDERS, outputLines, planCandidate } from './candidate.mjs';
-import { ROOT } from './package.mjs';
+import {
+  BUILDERS, CANDIDATE_WORKFLOW, OPTIONAL_TRIALS, REQUIRED_TRIALS, TRIAL_RUNNERS, candidateRecord, checkCandidate, checkCandidateRecord, checkPlan,
+  outputLines, planCandidate, readMainVerification, resolveRelease, tagCommand, tagTrailers, writeCandidateRecord,
+} from './candidate.mjs';
+import { ROOT, packageRelease, verifyRelease } from './package.mjs';
+import { writePlaceholderBuild } from './test_data.mjs';
 import { workspaceVersion } from './version.mjs';
 
 const WORKFLOW = readFileSync(join(ROOT, '.github/workflows/release-candidate.yaml'), 'utf8');
+const RELEASE_WORKFLOW = readFileSync(join(ROOT, '.github/workflows/release.yaml'), 'utf8');
+const COMMIT = 'c'.repeat(40), REPOSITORY = 'example/canaveral', RUN = '4242';
+const FORMAT = { schema: 50, raft: 47, snapshot: 'CNVSNP42' };
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function workspace(t, version) {
   const root = mkdtempSync(join(tmpdir(), 'canaveral-candidate-'));
@@ -24,8 +33,8 @@ test('a candidate plan needs an rc version that the workspace carries', t => {
   assert.equal(plan.tag, 'v0.10.0-rc.2');
   assert.deepEqual(plan.build.include.map(item => item.target), Object.keys(TARGETS));
   for (const item of plan.build.include) assert.equal(item.triple, TARGETS[item.target].triple);
-  // Only the Linux runners trial, because the trial changes the machine.
-  assert.deepEqual(plan.trial.include, [{ target: 'linux-x86_64', runner: 'ubuntu-24.04' }, { target: 'linux-arm64', runner: 'ubuntu-24.04-arm' }]);
+  // Every target is trialled on a disposable hosted runner.
+  assert.deepEqual(plan.trial.include, [{ target: 'linux-x86_64', runner: 'ubuntu-24.04' }, { target: 'linux-arm64', runner: 'ubuntu-24.04-arm' }, { target: 'macos-arm64', runner: 'macos-15' }]);
   assert.throws(() => planCandidate({ version: '0.10.0', root: workspace(t, '0.10.0') }), /not a release candidate/);
   assert.throws(() => planCandidate({ version: '0.10.0-rc.1', root }), /does not match the workspace version 0\.10\.0-rc\.2/);
   assert.throws(() => planCandidate({ version: '0.10.0-rc.2+1', root }), /build metadata/);
@@ -33,14 +42,193 @@ test('a candidate plan needs an rc version that the workspace carries', t => {
   assert.deepEqual(JSON.parse(/^build=(.*)$/m.exec(outputLines(plan))[1]), plan.build);
 });
 
-test('the candidate command plans the version of this checkout', t => {
+test('the candidate command checks this checkout before it reads GitHub', t => {
   const version = workspaceVersion(ROOT), output = join(workspace(t, version), 'output');
-  const run = () => execFileSync(process.execPath, [join(ROOT, 'script/release/candidate.mjs'), 'plan', '--version', version, '--github-output', output], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  // Between candidates the workspace carries the final version, which no candidate run builds.
-  if (!version.includes('-rc.')) return assert.throws(run, /not a release candidate/);
-  const printed = run();
-  assert.equal(readFileSync(output, 'utf8'), printed);
-  assert.match(printed, new RegExp(`^tag=v${version.replaceAll('.', '\\.')}$`, 'm'));
+  const run = (...args) => execFileSync(process.execPath, [join(ROOT, 'script/release/candidate.mjs'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.throws(() => run('plan', '--version', version), /Missing --ref/);
+  assert.throws(() => run('publish'), /Usage/);
+  // A branch other than main is refused before any tag or run is read. Between
+  // candidates the workspace carries the final version, which no candidate run builds.
+  const refused = () => run('plan', '--version', version, '--ref', 'refs/heads/feature', '--commit', COMMIT, '--repository', REPOSITORY, '--github-output', output);
+  assert.throws(refused, version.includes('-rc.') ? /built from refs\/heads\/main, not refs\/heads\/feature/ : /not a release candidate/);
+});
+
+/** A fake GitHub API: `routes` maps a path to `[status, body]`; every request is recorded. */
+function github(routes) {
+  const requests = [];
+  const fetch = async (url, { headers }) => {
+    const path = url.replace('https://api.github.com', '');
+    requests.push({ path, headers });
+    const [status, body] = routes[path] ?? [404, { message: 'Not Found' }];
+    return new Response(JSON.stringify(body), { status });
+  };
+  return { fetch, requests };
+}
+
+const RUNS_PATH = `/repos/${REPOSITORY}/actions/workflows/main.yaml/runs?branch=main&event=push&head_sha=${COMMIT}&per_page=100`;
+const mainRun = (id, extra = {}) => ({ id, name: 'Verify main validation', head_sha: COMMIT, head_branch: 'main', event: 'push', status: 'completed', conclusion: 'success', run_attempt: 1, html_url: `https://github.com/${REPOSITORY}/actions/runs/${id}`, ...extra });
+
+test('a candidate needs the latest main validation of its commit to have passed', async () => {
+  const read = runs => readMainVerification({ repository: REPOSITORY, commit: COMMIT, token: 'token', fetch: github({ [RUNS_PATH]: [200, { workflow_runs: runs }] }).fetch });
+  assert.deepEqual(await read([mainRun(7), mainRun(9, { run_attempt: 2 })]), { id: 9, attempt: 2, url: `https://github.com/${REPOSITORY}/actions/runs/9` });
+  await assert.rejects(read([]), /No 'Verify main validation' run exists/);
+  // A run of another workflow, branch or event does not count.
+  await assert.rejects(read([mainRun(5, { name: 'Other' }), mainRun(6, { head_branch: 'feature' }), mainRun(8, { event: 'workflow_dispatch' })]), /No 'Verify main validation' run/);
+  // The newest run decides, even when an older one passed.
+  await assert.rejects(read([mainRun(7), mainRun(9, { conclusion: 'failure', run_attempt: 3 })]), /attempt 3, is completed with conclusion failure, not a success/);
+  await assert.rejects(read([mainRun(9, { status: 'in_progress', conclusion: null })]), /is in_progress, not a success/);
+  const fake = github({});
+  await assert.rejects(readMainVerification({ repository: REPOSITORY, commit: COMMIT, token: 'secret', fetch: fake.fetch }), /answered 404/);
+  assert.equal(fake.requests[0].headers.authorization, 'Bearer secret');
+});
+
+test('the plan refuses another branch, an existing or lower tag and a failed main', async t => {
+  const root = workspace(t, '0.10.0-rc.2');
+  const passed = async () => ({ url: 'https://example.invalid/run/1' });
+  const plan = (overrides = {}) => checkPlan({ version: '0.10.0-rc.2', ref: 'refs/heads/main', commit: COMMIT, root, listTags: async () => ['v0.9.0', 'v0.10.0-rc.1', 'nightly', 'vnext'], readVerification: passed, ...overrides });
+  const planned = await plan();
+  assert.equal(planned.commit, COMMIT);
+  assert.equal(planned.validation_run, 'https://example.invalid/run/1');
+  assert.deepEqual(outputLines(planned, ['version', 'commit', 'validation_run']).split('\n').slice(0, 3), ['version=0.10.0-rc.2', `commit=${COMMIT}`, 'validation_run=https://example.invalid/run/1']);
+  let read = 0;
+  const counted = async () => { read++; return ['v0.9.0']; };
+  await assert.rejects(plan({ ref: 'refs/heads/feature', listTags: counted }), /built from refs\/heads\/main, not refs\/heads\/feature/);
+  await assert.rejects(plan({ ref: 'refs/tags/v0.10.0-rc.2', listTags: counted }), /not refs\/tags/);
+  await assert.rejects(plan({ commit: 'abc', listTags: counted }), /not a full SHA/);
+  assert.equal(read, 0, 'the local checks run before any tag is read');
+  await assert.rejects(plan({ listTags: async () => ['v0.10.0-rc.2'] }), /Tag v0\.10\.0-rc\.2 exists already/);
+  await assert.rejects(plan({ listTags: async () => ['v0.10.0-rc.3'] }), /not above the existing tag v0\.10\.0-rc\.3/);
+  await assert.rejects(plan({ listTags: async () => ['v0.10.0'] }), /not above the existing tag v0\.10\.0\.$/);
+  await assert.rejects(plan({ readVerification: async () => { throw new Error('main failed'); } }), /main failed/);
+  await assert.rejects(plan({ version: '0.10.0-rc.1' }), /does not match the workspace version/);
+});
+
+function temporary(t) {
+  const directory = mkdtempSync(join(tmpdir(), 'canaveral-candidate-record-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+/** A packaged test-data release made by candidate run `RUN`. */
+function release(t, version = '0.10.0-rc.1') {
+  const root = temporary(t), builds = join(root, 'builds');
+  for (const target of Object.keys(TARGETS)) writePlaceholderBuild({ builds, target, version, commit: COMMIT, stateFormat: FORMAT });
+  packageRelease({
+    builds, output: join(root, 'assets'), version, commit: COMMIT, candidateRun: `${RUN}-1`, allowTestData: true, root: ROOT,
+    closureOf: () => ({ roots: {}, packages: new Map() }), stdNotices: () => ({ version: '1.99.1', bytes: Buffer.from('notices\n') }),
+  });
+  const assets = join(root, 'assets');
+  return { assets, release: verifyRelease({ directory: assets, allowTestData: true }), root };
+}
+
+/** Trial evidence as trial.mjs writes it. */
+function evidence(packaged, target, extra = {}) {
+  const archive = packaged.release.targets.find(item => `${item.os}-${item.arch}` === target).archive.sha256;
+  const record = { schema_version: 1, target, version: packaged.release.version, commit: COMMIT, archive_sha256: archive, previous_version: null, steps: [], result: 'passed', ...extra };
+  return { target, bytes: Buffer.from(JSON.stringify(record, null, 2) + '\n') };
+}
+
+test('the candidate record needs a passed trial of every required archive', t => {
+  const packaged = release(t);
+  const record = (trials, extra = {}) => candidateRecord({ assets: packaged.assets, trials, candidateRun: RUN, validationRun: 'https://example.invalid/run/1', allowTestData: true, ...extra });
+  assert.deepEqual(REQUIRED_TRIALS, ['linux-x86_64', 'macos-arm64']);
+  assert.deepEqual(OPTIONAL_TRIALS, ['linux-arm64']);
+  const required = REQUIRED_TRIALS.map(target => evidence(packaged, target));
+  const written = record(required);
+  assert.equal(written.schema_version, 1);
+  assert.equal(written.candidate_run, RUN);
+  assert.equal(written.sums_sha256, sha256(readFileSync(join(packaged.assets, 'SHA256SUMS'))));
+  assert.deepEqual(Object.keys(written.trials), Object.keys(TARGETS));
+  // Linux arm64 without a trial is recorded as such.
+  assert.deepEqual(written.trials['linux-arm64'], { status: 'not-trialled' });
+  for (const { target, bytes } of required) {
+    assert.deepEqual(written.trials[target], { archive_sha256: JSON.parse(bytes).archive_sha256, ok: true, runner: TRIAL_RUNNERS[target], evidence_sha256: sha256(bytes) });
+  }
+  assert.equal(record([...required, evidence(packaged, 'linux-arm64')]).trials['linux-arm64'].ok, true);
+
+  assert.throws(() => record([evidence(packaged, 'linux-x86_64')]), /required macos-arm64 trial is missing/);
+  assert.throws(() => record([evidence(packaged, 'linux-x86_64'), evidence(packaged, 'macos-arm64', { result: 'failed' })]), /macos-arm64 trial failed/);
+  assert.throws(() => record([...required, evidence(packaged, 'linux-arm64', { result: 'failed' })]), /linux-arm64 trial failed/);
+  // A trial of other bytes, or of no recorded bytes, does not count.
+  assert.throws(() => record([evidence(packaged, 'linux-x86_64', { archive_sha256: 'f'.repeat(64) }), required[1]]), /linux-x86_64 trial ran on archive f{64}/);
+  assert.throws(() => record([evidence(packaged, 'linux-x86_64', { archive_sha256: undefined }), required[1]]), /ran on archive null/);
+  assert.throws(() => record([...required, evidence(packaged, 'linux-arm64', { archive_sha256: 'e'.repeat(64) })]), /linux-arm64 trial ran on archive/);
+  assert.throws(() => record([evidence(packaged, 'linux-x86_64', { version: '0.9.0' }), required[1]]), /linux-x86_64 trial failed/);
+  assert.throws(() => record([...required, required[0]]), /Two trials of linux-x86_64/);
+  assert.throws(() => record([{ target: 'linux-x86_64', bytes: evidence(packaged, 'macos-arm64').bytes }]), /names target macos-arm64/);
+  assert.throws(() => record(required, { candidateRun: '4243' }), /packaged by run 4242-1, not run 4243/);
+  assert.throws(() => record(required, { validationRun: '' }), /main validation run/);
+});
+
+test('a candidate record is written once and checked against SHA256SUMS', t => {
+  const packaged = release(t), output = join(packaged.root, 'candidate.json');
+  const trials = REQUIRED_TRIALS.map(target => evidence(packaged, target));
+  const written = writeCandidateRecord({ assets: packaged.assets, trials, candidateRun: RUN, validationRun: 'https://example.invalid/run/1', allowTestData: true, output });
+  assert.deepEqual(JSON.parse(readFileSync(output, 'utf8')), written);
+  assert.throws(() => writeCandidateRecord({ assets: packaged.assets, trials, candidateRun: RUN, validationRun: 'x', allowTestData: true, output }), /EEXIST/);
+  const sums = readFileSync(join(packaged.assets, 'SHA256SUMS'));
+  assert.equal(checkCandidateRecord(written, packaged.release, sums), written);
+  assert.equal(checkCandidate({ assets: packaged.assets, record: output, digest: written.sums_sha256, version: '0.10.0-rc.1', commit: COMMIT, allowTestData: true }).sums_sha256, written.sums_sha256);
+  // A tampered SHA256SUMS no longer matches the record.
+  assert.throws(() => checkCandidateRecord(written, packaged.release, Buffer.concat([sums, Buffer.from('\n')])), /SHA256SUMS does not match the digest/);
+  assert.throws(() => checkCandidate({ assets: packaged.assets, record: output, digest: 'a'.repeat(64), allowTestData: true }), /tag names SHA256SUMS digest a{64}/);
+  const broken = (change, pattern) => assert.throws(() => checkCandidateRecord({ ...written, ...change }, packaged.release, sums), pattern);
+  broken({ schema_version: 2 }, /schema 2/);
+  broken({ commit: 'd'.repeat(40) }, /names 0\.10\.0-rc\.1 of d{40}/);
+  broken({ candidate_run: '42' }, /names run 42/);
+  broken({ validation_run: undefined }, /no main validation run/);
+  broken({ trials: { ...written.trials, 'macos-arm64': { ...written.trials['macos-arm64'], ok: false } } }, /macos-arm64 trial failed/);
+  broken({ trials: { ...written.trials, 'linux-arm64': undefined } }, /must record linux-arm64 as trialled or not-trialled/);
+  broken({ trials: { ...written.trials, 'windows-x86_64': { status: 'not-trialled' } } }, /unknown target windows-x86_64/);
+  broken({ trials: { ...written.trials, 'linux-x86_64': { ...written.trials['linux-x86_64'], evidence_sha256: 'short' } } }, /no runner or evidence digest/);
+});
+
+test('the tag command carries the trailers that resolve reads back', () => {
+  const record = { version: '0.10.0-rc.1', commit: COMMIT, candidate_run: RUN, sums_sha256: 'a'.repeat(64) };
+  const command = tagCommand(record);
+  assert.match(command, new RegExp(`^git tag -a v0\\.10\\.0-rc\\.1 ${COMMIT} --cleanup=verbatim -F - <<'EOF'$`, 'm'));
+  assert.match(command, /^git push origin v0\.10\.0-rc\.1$/m);
+  const message = command.split('\n').slice(1, -2).join('\n');
+  assert.deepEqual(tagTrailers(message), { candidateRun: RUN, digest: 'a'.repeat(64) });
+  assert.throws(() => tagTrailers('Canaveral 0.10.0-rc.1\n'), /exactly one Candidate-Run/);
+  assert.throws(() => tagTrailers(`Candidate-Run: ${RUN}\nCandidate-Run: 1\nCandidate-Digest: sha256:${'a'.repeat(64)}\n`), /exactly one Candidate-Run/);
+  assert.throws(() => tagTrailers(`Candidate-Run: ${RUN}\nCandidate-Digest: ${'a'.repeat(64)}\n`), /Candidate-Digest: sha256:/);
+});
+
+/** The GitHub answers for an annotated tag of `COMMIT` that names run `RUN`. */
+function tagged({ tag = 'v0.10.0-rc.1', refType = 'tag', message, run = {}, artifacts, attestations = [{ bundle: {} }] } = {}) {
+  const digest = 'a'.repeat(64);
+  return {
+    digest,
+    routes: {
+      [`/repos/${REPOSITORY}/git/ref/tags/${tag}`]: [200, { ref: `refs/tags/${tag}`, object: { type: refType, sha: 'e'.repeat(40) } }],
+      [`/repos/${REPOSITORY}/git/tags/${'e'.repeat(40)}`]: [200, { message: message ?? `Canaveral 0.10.0-rc.1\n\nCandidate-Run: ${RUN}\nCandidate-Digest: sha256:${digest}\n`, object: { type: 'commit', sha: COMMIT } }],
+      [`/repos/${REPOSITORY}/actions/runs/${RUN}`]: [200, { id: Number(RUN), path: CANDIDATE_WORKFLOW, head_sha: COMMIT, status: 'completed', conclusion: 'success', ...run }],
+      [`/repos/${REPOSITORY}/actions/runs/${RUN}/artifacts?per_page=100`]: [200, { artifacts: artifacts ?? [{ name: 'canaveral-0.10.0-rc.1-candidate', expired: false }, { name: 'candidate-record', expired: false }] }],
+      [`/repos/${REPOSITORY}/attestations/sha256:${digest}`]: [200, { attestations }],
+    },
+  };
+}
+
+test('resolve finds the attested candidate run an annotated tag names', async t => {
+  const root = workspace(t, '0.10.0-rc.1');
+  const resolveWith = (answers, extra = {}) => resolveRelease({ tag: 'v0.10.0-rc.1', repository: REPOSITORY, root, checkedOut: COMMIT, token: 'token', fetch: github(answers.routes).fetch, ...extra });
+  const good = tagged();
+  assert.deepEqual(await resolveWith(good, { candidateRun: RUN }), { version: '0.10.0-rc.1', tag: 'v0.10.0-rc.1', commit: COMMIT, candidate_run: RUN, digest: good.digest, assets: 'canaveral-0.10.0-rc.1-candidate' });
+  assert.match(outputLines(await resolveWith(good)), /^candidate_run=4242$/m);
+
+  await assert.rejects(resolveWith(good, { candidateRun: '1' }), /names candidate run 4242, not 1/);
+  await assert.rejects(resolveWith(good, { checkedOut: 'f'.repeat(40) }), /not the tagged commit/);
+  await assert.rejects(resolveWith(good, { tag: 'v0.10.0' }), /final release.*Developer ID/);
+  await assert.rejects(resolveWith(good, { tag: 'v0.10.0-rc.2' }), /does not match the workspace version/);
+  await assert.rejects(resolveWith({ routes: {} }), /Tag v0\.10\.0-rc\.1 does not exist/);
+  await assert.rejects(resolveWith(tagged({ refType: 'commit' })), /not an annotated tag/);
+  await assert.rejects(resolveWith(tagged({ message: 'Canaveral 0.10.0-rc.1\n' })), /Candidate-Run/);
+  await assert.rejects(resolveWith(tagged({ run: { path: '.github/workflows/nightly.yaml' } })), /is of \.github\/workflows\/nightly\.yaml/);
+  await assert.rejects(resolveWith(tagged({ run: { head_sha: 'f'.repeat(40) } })), /built f{40}, not the tagged commit/);
+  await assert.rejects(resolveWith(tagged({ run: { conclusion: 'failure' } })), /conclusion failure, not a success/);
+  await assert.rejects(resolveWith(tagged({ artifacts: [{ name: 'canaveral-0.10.0-rc.1-candidate', expired: false }, { name: 'candidate-record', expired: true }] })), /no unexpired artifact candidate-record/);
+  await assert.rejects(resolveWith(tagged({ attestations: [] })), /has no attestation/);
 });
 
 test('Linux builds run in Debian 12 and macOS builds keep an ad-hoc signature', () => {
@@ -66,10 +254,36 @@ test('the candidate workflow is dispatched, pinned and publishes nothing', () =>
   // No step may write to the repository, its releases or a registry.
   assert.doesNotMatch(WORKFLOW, /contents: write|packages: write|gh release|secrets\./);
   assert.match(WORKFLOW, /cargo build --release --locked -p canaverald -p canaveral-cli/);
-  for (const command of ['cli.mjs version "\$VERSION" --matches-workspace', 'candidate.mjs plan', 'cli.mjs describe', 'cli.mjs package', 'cli.mjs verify', 'trial.mjs', 'attest-build-provenance']) {
+  for (const command of ['cli.mjs version "\$VERSION" --matches-workspace', 'candidate.mjs plan', '--ref "$GITHUB_REF"', 'cli.mjs describe', 'cli.mjs package', 'cli.mjs verify', 'trial.mjs', 'attest-build-provenance', 'candidate.mjs record', '--summary "$GITHUB_STEP_SUMMARY"']) {
     assert.ok(WORKFLOW.includes(command), command);
   }
   // Attestation is the only job that may mint a token, and it runs after the trial.
   assert.equal(WORKFLOW.match(/id-token: write/g).length, 1);
   assert.match(WORKFLOW, /^ {2}attest:\n {4}needs: \[package, trial\]$/m);
+  // The record is written once every trial passed and the candidate is attested.
+  assert.match(WORKFLOW, /^ {2}record:\n {4}needs: \[plan, attest\]$/m);
+  assert.match(WORKFLOW, /name: candidate-record\n/);
+});
+
+test('the release workflow is a dispatched, pinned dry run of a resolved candidate', () => {
+  const workflow = RELEASE_WORKFLOW;
+  assert.match(workflow, /^on:\n {2}workflow_dispatch:\n {4}inputs:\n {6}tag:\n/m);
+  assert.match(workflow, /^ {6}candidate_run:\n/m);
+  assert.match(workflow, /^ {6}dry_run:\n(?: {8}.*\n)*? {8}type: boolean\n {8}default: true\n/m);
+  assert.doesNotMatch(workflow, /^ {2}(push|pull_request|schedule|workflow_call|release):/m);
+  assert.match(workflow, /^permissions: \{\}$/m);
+  assert.match(workflow, /^concurrency:\n {2}group: release\n {2}cancel-in-progress: false$/m);
+  const uses = [...workflow.matchAll(/^\s*(?:- )?uses: (.*)$/gm)].map(match => match[1]);
+  assert.ok(uses.length > 0);
+  for (const value of uses) assert.match(value, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, value);
+  // A dry run only: nothing may write to the repository, its releases or a registry.
+  assert.match(workflow, /if \[ "\$DRY_RUN" != "true" \]; then[\s\S]*?exit 1/);
+  assert.doesNotMatch(workflow, /contents: write|packages: write|id-token: write|gh release|secrets\.|--destination github/);
+  for (const job of ['resolve', 'verify', 'publish-dry-run']) assert.match(workflow, new RegExp(`^ {2}${job}:\n`, 'm'));
+  assert.match(workflow, /^ {2}verify:\n {4}needs: resolve$/m);
+  assert.match(workflow, /^ {2}publish-dry-run:\n {4}needs: \[resolve, verify\]$/m);
+  for (const command of ['candidate.mjs "${args[@]}"', 'cli.mjs verify', 'candidate.mjs check-record', 'gh attestation verify', '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-candidate.yaml"', 'cli.mjs publish --assets candidate --destination dir --root "$RUNNER_TEMP/release"']) {
+    assert.ok(workflow.includes(command), command);
+  }
+  assert.match(workflow, /args=\(resolve --tag "\$TAG"/);
 });

@@ -678,6 +678,13 @@ forwarding resource IDs or replay requests.
 
 ## Lease capability routes
 
+In 0.10, capability routes reach environment leases only. A permanent
+virtual machine target needs its own reviewed API change first: a route, a
+credential, and its lifecycle as intents on Compute's desired state. The
+daemon's internal target key has a lease variant only, so that a virtual
+machine variant can be added later. See
+[reaching into a target](../architecture.md#reaching-into-a-target).
+
 The submitter can claim a lease key once admission assigns a lease ID. Use
 the same account or project key that submitted the request. The body names
 the request generation, as for cancel, renew and release: `{ "generation": n }`.

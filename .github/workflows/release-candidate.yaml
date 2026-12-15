@@ -1,7 +1,7 @@
 name: Release candidate
 # Builds, packages, verifies, trials and attests one release candidate from the
-# dispatched commit, and keeps the result as a workflow artifact. Nothing is
-# published: see docs/core/releasing.md.
+# dispatched commit of main, records it in candidate.json and keeps the result
+# as workflow artifacts. Nothing is published: see docs/core/releasing.md.
 on:
   workflow_dispatch:
     inputs:
@@ -21,9 +21,11 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
     outputs:
       build: ${{ steps.plan.outputs.build }}
       trial: ${{ steps.plan.outputs.trial }}
+      validation_run: ${{ steps.plan.outputs.validation_run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -32,11 +34,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24.11.0'
-      - name: Check the version and plan the run
+      - name: Check the version and main, and plan the run
         id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           node script/release/cli.mjs version "$VERSION" --matches-workspace
-          node script/release/candidate.mjs plan --version "$VERSION" --github-output "$GITHUB_OUTPUT"
+          node script/release/candidate.mjs plan --version "$VERSION" --ref "$GITHUB_REF" --commit "$GITHUB_SHA" \
+            --repository "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT"
 
   build:
     name: build (${{ matrix.target }})
@@ -201,5 +206,42 @@ jobs:
         with:
           name: canaveral-${{ inputs.version }}-candidate
           path: candidate
+          if-no-files-found: error
+          retention-days: 90
+
+  record:
+    needs: [plan, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      VALIDATION_RUN: ${{ needs.plan.outputs.validation_run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.11.0'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: candidate-assets
+          path: target/assets
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: trial-*
+          path: target/trials
+      - name: Record the candidate and print the tag command
+        run: |
+          mkdir -p target/record
+          node script/release/candidate.mjs record --assets target/assets --trials target/trials \
+            --candidate-run "$GITHUB_RUN_ID" --validation-run "$VALIDATION_RUN" \
+            --output target/record/candidate.json --summary "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: candidate-record
+          path: target/record/candidate.json
           if-no-files-found: error
           retention-days: 90
