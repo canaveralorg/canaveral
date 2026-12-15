@@ -1,5 +1,5 @@
 def fence:
-  "^(launcher lost; attempting detach|launcher loss source: (parent exit|control pipe ended|attachment transport failed)|detach pause confirmed; reconnect grace started|detach pause unconfirmed; requesting framework stop|framework stop requested|framework stop proof persisted|framework stop proof persistence failed|framework stop unconfirmed; watchdog remains armed|control pause confirmed|control pause unconfirmed|control stop requested|watchdog fallback: (deadline|parent|sleep|stop))$";
+  "^(launcher lost; attempting detach|launcher loss source: (parent exit|control pipe ended|attachment transport failed)|detach pause unconfirmed; requesting framework stop|framework stop requested|framework stop proof persisted|framework stop proof persistence failed|framework stop unconfirmed; watchdog remains armed|control pause confirmed|control pause unconfirmed|control stop requested|watchdog fallback: (deadline|parent|sleep|stop))$";
 
 def install:
   "(?:[0-9]+(?:[.][0-9]+)?(?:[eE][+-]?[0-9]+)?)" as $progress |

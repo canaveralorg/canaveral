@@ -132,7 +132,7 @@ done
 Check for cgroup v2 CPU, memory and PID controllers. From each guest,
 ping both other guests' displayed Lima `user-v2` addresses and check TCP/22.
 A prior preparation run on its named ref passed all six directed ICMP and
-TCP/22 checks (unverified for this pull request) and
+TCP/22 checks (not rerun since) and
 exchanged UDP/41820 probes between all peers with temporary listeners.
 The baseline sockets included UDP/5353 for mDNS and UDP/68 for DHCP,
 with DNS on loopback. Provisioning leaves no daemon or HTTP listener.
