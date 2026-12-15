@@ -21,6 +21,11 @@ import { compareVersions } from './version.mjs';
 export const EVIDENCE_SCHEMA = 1;
 /** The address `canaverald install` serves the API on. Mirrors `canaveral_install::layout::BIND`. */
 export const API = 'http://127.0.0.1:8080/api/v1';
+/** The installed executable and the owner of the daemon's private state. Mirrors `canaveral_install::layout::Layout`. */
+const SERVICE = {
+  linux: { account: 'canaveral-core', binary: '/usr/lib/canaveral-core/canaverald' },
+  macos: { account: '_canaveral_core', binary: '/Library/Application Support/Canaveral Core/canaverald' },
+};
 /**
  * What the installer creates, per operating system. Mirrors
  * `canaveral_install::layout`; uninstalling with all state purged must leave
@@ -28,7 +33,7 @@ export const API = 'http://127.0.0.1:8080/api/v1';
  */
 export const INSTALLED_PATHS = {
   linux: [
-    '/usr/lib/canaveral-core/canaverald',
+    SERVICE.linux.binary,
     '/etc/systemd/system/canaveral-core.service',
     '/etc/systemd/system/multi-user.target.wants/canaveral-core.service',
     '/var/lib/canaveral-core',
@@ -38,7 +43,7 @@ export const INSTALLED_PATHS = {
     '/var/lib/.canaveral-core-install-assets',
   ],
   macos: [
-    '/Library/Application Support/Canaveral Core/canaverald',
+    SERVICE.macos.binary,
     '/Library/LaunchDaemons/com.canaveral.core.plist',
     '/Library/Application Support/Canaveral Core/state',
     '/Library/Application Support/Canaveral Core/runtime',
@@ -130,12 +135,19 @@ export async function runTrial({
     if (response.status !== status) throw new Error(`${method} ${path} answered ${response.status}, not ${status}: ${JSON.stringify(response.value)}`);
     return response.value;
   }
+  function serviceArgs(...args) {
+    const { account, binary } = SERVICE[TARGETS[target].os];
+    // Both local probes check the caller's effective UID. The installed binary
+    // is accessible to the service account even when the trial scratch is private.
+    return ['-n', '-u', account, '--', binary, ...args];
+  }
   // The daemon reports status and answers the API once it is up.
-  async function waitForDaemon(binary) {
+  async function waitForDaemon() {
+    const args = serviceArgs('status', '--local', '--system', '--output', 'json');
     let last = 'no attempt';
     for (let attempt = 0; attempt < attempts; attempt++) {
       if (attempt) await sleep(1000);
-      const status = await asRoot(binary, ['status', '--local', '--system', '--output', 'json']);
+      const status = await exec('sudo', args);
       if (status.status !== 0) { last = `status exited with ${status.status}: ${String(status.stderr).trim()}`; continue; }
       try {
         const response = await api('GET', '/me');
@@ -208,9 +220,8 @@ export async function runTrial({
       return { version, state_format: format };
     });
     await step('sign-in', async () => {
-      const directory = state.earlier ?? state.candidate;
-      const ready = await waitForDaemon(join(directory, 'canaverald'));
-      const { setupCredential } = JSON.parse(await program(join(directory, 'canaverald'), ['setup-credential', '--system', '--output', 'json'], { sudo: true }));
+      const ready = await waitForDaemon();
+      const { setupCredential } = JSON.parse(await program('sudo', serviceArgs('setup-credential', '--system', '--output', 'json')));
       if (typeof setupCredential !== 'string') throw new Error('The installer left no setup credential.');
       const password = randomBytes(24).toString('base64url');
       const created = await expect('PUT', '/auth/setup', 201, { body: { token: setupCredential, displayName: 'Release trial', password } });
@@ -222,8 +233,7 @@ export async function runTrial({
       // State written before a restart must survive it, on either service manager.
       const [file, args] = RESTART[TARGETS[target].os];
       await program(file, args, { sudo: true });
-      const directory = state.earlier ?? state.candidate;
-      const ready = await waitForDaemon(join(directory, 'canaverald'));
+      const ready = await waitForDaemon();
       await signIn(state.account);
       return { command: [file, ...args].join(' '), attempts: ready.attempts };
     });
@@ -234,7 +244,7 @@ export async function runTrial({
       const formatChange = JSON.stringify(from) !== JSON.stringify(to);
       const report = await install(state.candidate, formatChange ? ['--allow-state-format-change'] : []);
       if (report.change !== 'upgraded') throw new Error(`The installer reported ${report.change}, not upgraded.`);
-      await waitForDaemon(join(state.candidate, 'canaverald'));
+      await waitForDaemon();
       // The account created before the upgrade still signs in.
       await signIn(state.account);
       return { from: state.previous.version, to: state.release.version, state_format_change: formatChange };
