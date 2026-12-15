@@ -26,6 +26,8 @@ later fixes in the history up to commit `740d1e6d`.
 | [Image cache](../crates/canaveral-image-cache/README.md) | Staging and verifying image revisions on a host |
 | [SDK](core/sdk.md) and the [Rust SDK](../sdk/rust/README.md) | The one client of the API: errors, retries, watches, streams and every operation |
 | [Core testing](core/testing.md), the [Linux lab](core/lab.md) and the [cluster rehearsal](../script/lab/cluster.md) | Checks, coverage and rehearsals |
+| [Evidence matrix](core/evidence.md) | What is proven on which platform, and the rehearsal records |
+| [Release 0.9 disposition ledger](core/disposition.md) | Where every part of release 0.9 went |
 
 ## Clients
 
