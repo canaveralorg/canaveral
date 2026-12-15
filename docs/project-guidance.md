@@ -28,6 +28,8 @@ later fixes in the history up to commit `740d1e6d`.
 | [Core testing](core/testing.md), the [Linux lab](core/lab.md) and the [cluster rehearsal](../script/lab/cluster.md) | Checks, coverage and rehearsals |
 | [Evidence matrix](core/evidence.md) | What is proven on which platform, and the rehearsal records |
 | [Release 0.9 disposition ledger](core/disposition.md) | Where every part of release 0.9 went |
+| [Core ownership](core/ownership.md) and [API ownership](core/api-ownership.md) | Which owner may change each record, module, crate, operation and coverage family |
+| [Crate dependency graph](core/dependency-graph.md) | The crates and the dependencies between them, generated from Cargo metadata |
 
 ## Clients
 

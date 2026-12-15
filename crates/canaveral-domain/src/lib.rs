@@ -27,10 +27,12 @@ mod wire;
 pub use apply::{
     apply, committed_host_networks, committed_project_network, host_project_networks,
     ingress_limits, project_member_address, read_view, routed_project_slices, scan_changes,
-    validate_setup_note, LeaseCredential, Maintenance, PruneTarget, Reader, ReceiptBudget,
-    ReceiptKey, ReceiptPrincipal, ReceiptQueue, Record, RecordKey, SetupRecord, Transaction,
-    PRUNE_LIMIT, RECEIPT_QUOTA, RECEIPT_REPLAY_WINDOW,
+    validate_setup_note, LeaseCredential, Maintenance, ReceiptQueue, PRUNE_LIMIT, RECEIPT_QUOTA,
+    RECEIPT_REPLAY_WINDOW,
 };
+// The record layout is public only as `canaveral_domain::persistence::*`.
+// Domain modules keep their crate-root paths.
+pub(crate) use apply::{Reader, Record, RecordKey, Transaction};
 pub use cluster::*;
 pub use compute::{VmBoot, VmSpec};
 pub use container::*;

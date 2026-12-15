@@ -4378,6 +4378,23 @@ coverage:
           - boundaries::Rust paths are read with their groups, renames and aliases, without comments and strings
           - boundaries::only the domain and the persistence component name the raw record layout
   - capabilities:
+      - feature:persistence-access-boundary
+    checks:
+      - job: validate
+        tests:
+          - boundaries::only the domain and the store name canaveral_domain::persistence outside tests
+  - capabilities:
+      - feature:module-owner-map
+    checks:
+      - job: validate
+        tests:
+          - boundaries::a module entry names its owners, and its issue when unsplit or an alias
+          - boundaries::declared modules skip tests, comments and nested modules, and list use aliases
+          - boundaries::every module below a crate root or an expanded module has one owner
+          - boundaries::a converted module reaches its peers only through their published roots
+          - boundaries::the module report lists every module with its status and owners
+          - boundaries::the committed module map and persistence exceptions are well formed
+  - capabilities:
       - feature:boot-bundle-crate
     checks:
       - job: core/boot-bundle

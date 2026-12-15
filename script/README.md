@@ -13,7 +13,7 @@ private. It has no dependencies and publishes nothing.
 | `node --test tools/linux-guest-builder/*.test.mjs` | Runs the Linux guest builder tests |
 | `node script/release/cli.mjs` | Packages, verifies and writes notes for a release, see [releasing](../docs/core/releasing.md) |
 | `npm run check:no-python` | Scans tracked and new files for Python sources, interpreter calls and embedded source |
-| `npm run check:boundaries` | Checks that the daemon and the CLI stay separate programs: their workspace dependencies, HTTP clients, daemon subcommands and static assets, plus the component registry and raw record access below. Needs cargo. |
+| `npm run check:boundaries` | Checks that the daemon and the CLI stay separate programs: their workspace dependencies, HTTP clients, daemon subcommands and static assets, plus the component registry, record and persistence access and the module map below. `-- --report` prints the module map. Needs cargo. |
 | `node script/verify_linux_boot_inputs.mjs` | Read-only check of Linux boot bundle inputs, see [Linux boot bundle](../docs/linux-boot-bundle.md) |
 
 | Path | Contains |
@@ -38,10 +38,46 @@ allow and a cycle between components.
 The same check rejects a file outside `crates/canaveral-domain` and the
 `persistence` component that names `Record`, `RecordKey`, `Reader`,
 `Transaction`, `read_view`, `scan_changes` or `apply` from `canaveral_domain`
-other than through `canaveral_domain::persistence`. `recordAccessExceptions`
-lists the files that still do, each with the issue that removes it. The list
-only shrinks: an exception whose file no longer offends fails the check, so the
-change that fixes a file deletes its line in the same commit.
+other than through `canaveral_domain::persistence`. No file does any more, so
+`recordAccessExceptions` is gone. The crate root no longer re-exports the
+record layout either: `use canaveral_domain::RecordKey;` fails to compile, and
+a doctest in `persistence.rs` and `boundary_fixtures.rs` holds that.
+
+Outside the domain and the `persistence` component, non-test sources do not
+name `canaveral_domain::persistence` at all. Tests, a `#[cfg(test)]` item and
+files named `tests.rs` or `*_tests.rs` may. `persistenceAccessExceptions`
+lists the daemon files that still do, each with the issue that removes it.
+Like the record exceptions before it, the list only shrinks: an exception whose
+file no longer offends fails the check, so the change that fixes a file
+deletes its line in the same commit. A path reached through a glob import of
+`canaveral_domain` is not seen.
+
+## The module map
+
+`modules` maps every module below the domain library
+(`canaveral-domain::…`), the daemon library (`canaverald::…`) and the daemon
+binary (`canaverald-bin::…`, rooted at `crates/canaverald/src/main.rs`) to its
+owner in the [ownership map](../docs/core/ownership.md). A module that has a
+mapped child maps all of its children, as `canaveral-domain::apply`,
+`canaverald::capability_host`, `canaverald::reconcile` and
+`canaverald-bin::remote_placement` do. Test modules (`tests`, `*_tests`) are
+not mapped. An entry reads:
+
+| Entry | Meaning |
+| --- | --- |
+| `identity` | Identity owns the module |
+| `identity converted` | As above, and the module reaches a mapped peer only through the peer's root: a `crate::` path into a peer's submodule fails |
+| `unsplit compute container CVRL-103` | The module still holds several owners' code; the issue splits it |
+| `alias cluster CVRL-95` | A path kept for old callers, a module or a `use … as name;`; the issue removes it |
+
+`npm run check:boundaries` rejects a module without an entry, an entry whose
+module is gone and a `converted` module that reaches into a peer.
+`npm run check:boundaries -- --report` prints the map, needs no cargo, and
+fails only on the module rules.
+
+From now on, a change that adds, removes or renames a mapped module edits its
+own `modules` line in the same pull request, and a change that moves a module behind
+its peers' roots marks it `converted`.
 
 The file is sorted with one entry per line, and a test holds it to that form.
 A change adds or removes only the lines for the components, exceptions or

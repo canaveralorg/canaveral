@@ -7,8 +7,17 @@
 //! record a key holds, which keys are indexed by object, what a snapshot row
 //! may contain) lives here instead.
 //!
-//! The crate-root re-exports of the same types stay for now; this module is
-//! the path new storage code uses.
+//! This module is the only public path to the record layout: the crate root
+//! does not re-export these types, so `use canaveral_domain::RecordKey;` does
+//! not compile.
+//!
+//! ```compile_fail
+//! use canaveral_domain::RecordKey;
+//! ```
+//!
+//! ```
+//! use canaveral_domain::persistence::RecordKey;
+//! ```
 
 use crate::{
     CapacityLedger, Collection, Installation, Node, Object, Resource, StorageResult, StoreError,
@@ -17,7 +26,8 @@ use crate::{
 use uuid::Uuid;
 
 pub use crate::apply::{
-    Reader, ReceiptBudget, ReceiptKey, ReceiptPrincipal, Record, RecordKey, Transaction,
+    PruneTarget, Reader, ReceiptBudget, ReceiptKey, ReceiptPrincipal, Record, RecordKey,
+    SetupRecord, Transaction,
 };
 
 /// The installation row, if the store has been initialised. Any other record

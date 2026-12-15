@@ -5,8 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
   consolePackage, consoleViolations, coreDependencyViolations, daemonAssetViolations,
-  daemonCommandViolations, formatRegistry, kinds, recordAccessViolations, registryViolations,
-  rustPaths, sdkViolations,
+  daemonCommandViolations, declaredModules, formatRegistry, kinds, moduleMapViolations, moduleReport,
+  parseModuleEntry, persistenceAccessViolations, recordAccessViolations, registryViolations, rustPaths,
+  sdkViolations,
 } from './check_boundaries.mjs';
 
 test('core boundaries reject indirect internal crates and daemon HTTP clients', () => {
@@ -371,4 +372,142 @@ test('only the domain and the persistence component name the raw record layout',
     'crates/canaverald/src/gone.rs is a stale record access exception (later)',
     'crates/canaverald/src/old.rs is a stale record access exception (CVRL-92)',
   ]);
+});
+
+test('only the domain and the store name canaveral_domain::persistence outside tests', () => {
+  const registry = {
+    components: { 'crates/canaveral-domain': 'library', 'crates/canaveral-store': 'persistence', 'crates/canaverald': 'daemon' },
+    persistenceAccessExceptions: { 'crates/canaverald/src/port.rs': 'CVRL-92 S5-S8' },
+  };
+  const sources = [
+    ['crates/canaveral-domain/src/lib.rs', 'pub mod persistence;'],
+    ['crates/canaveral-store/src/lib.rs', 'use canaveral_domain::persistence::{Reader, Record};'],
+    ['crates/canaverald/src/port.rs', 'use canaveral_domain::persistence::Transaction;'],
+    ['crates/canaverald/src/grouped.rs', 'use canaveral_domain::{\n    persistence::{self, Reader},\n    Actor,\n};'],
+    ['crates/canaverald/src/inline.rs', 'fn f(r: &dyn canaveral_domain::persistence::Reader) {}'],
+    ['crates/canaverald/src/clean.rs', 'use canaveral_domain::Actor; // canaveral_domain::persistence::Reader'],
+    ['crates/canaverald/src/unit.rs', 'fn f() {}\n#[cfg(test)]\nmod tests { use canaveral_domain::persistence::Record; }'],
+    ['crates/canaverald/src/node/renewal_tests.rs', 'use canaveral_domain::persistence::Reader;'],
+    ['crates/canaverald/tests/http.rs', 'use canaveral_domain::persistence::Record;'],
+  ];
+  assert.deepEqual(persistenceAccessViolations(sources, registry), [
+    'crates/canaverald/src/grouped.rs names canaveral_domain::persistence outside the domain and the store',
+    'crates/canaverald/src/inline.rs names canaveral_domain::persistence outside the domain and the store',
+  ]);
+  // The exception list only shrinks: one whose file no longer offends fails,
+  // and every exception names its issue.
+  sources[2][1] = 'use canaveral_domain::Actor;';
+  registry.persistenceAccessExceptions['crates/canaverald/src/inline.rs'] = 'later';
+  assert.deepEqual(persistenceAccessViolations(sources, registry), [
+    'crates/canaverald/src/grouped.rs names canaveral_domain::persistence outside the domain and the store',
+    'crates/canaverald/src/inline.rs has an exception without an issue ID',
+    'crates/canaverald/src/port.rs is a stale persistence access exception (CVRL-92 S5-S8)',
+  ]);
+});
+
+test('a module entry names its owners, and its issue when unsplit or an alias', () => {
+  assert.deepEqual(parseModuleEntry('identity'), { owners: ['identity'], status: 'mapped' });
+  assert.deepEqual(parseModuleEntry('network converted'), { owners: ['network'], status: 'converted' });
+  assert.deepEqual(parseModuleEntry('unsplit compute container CVRL-103'),
+    { owners: ['compute', 'container'], status: 'unsplit', issue: 'CVRL-103' });
+  assert.deepEqual(parseModuleEntry('alias cluster CVRL-95'), { owners: ['cluster'], status: 'alias', issue: 'CVRL-95' });
+  for (const value of ['', 'billing', 'identity done', 'identity converted twice', 'unsplit compute CVRL-1',
+    'unsplit compute container', 'alias cluster', 'alias cluster network CVRL-95', ['identity']]) {
+    assert.equal(typeof parseModuleEntry(value), 'string', JSON.stringify(value));
+  }
+});
+
+test('declared modules skip tests, comments and nested modules, and list use aliases', () => {
+  assert.deepEqual(declaredModules([
+    'mod apply;', '#[cfg(doctest)]', 'mod fixtures;', 'pub mod network;', 'pub(crate) mod store {', '    mod inner;', '}',
+    '// mod commented;', 'const S: &str = "mod quoted;";', 'mod cluster_tests;', '#[cfg(test)]', 'mod tests {}',
+    'use container::placement as remote_service;', 'pub use rfb::{Frame as Image};', 'use a::b;',
+  ].join('\n')), {
+    modules: ['apply', 'fixtures', 'network', 'store'],
+    aliases: ['remote_service'],
+  });
+});
+
+const moduleFiles = () => new Map([
+  ['crates/canaveral-domain/src/lib.rs', 'mod apply;\nmod cluster;\nmod identity;\nmod lease { pub(crate) use crate::cluster::protected::*; }'],
+  ['crates/canaveral-domain/src/apply.rs', 'mod storage;\nmod network;\nuse network as old_network;'],
+  ['crates/canaveral-domain/src/apply/storage.rs', 'use crate::apply::network::Handler;'],
+  ['crates/canaveral-domain/src/apply/network.rs', 'mod hostname;\npub use hostname::Handler;'],
+  ['crates/canaveral-domain/src/apply/network/hostname.rs', 'pub struct Handler;'],
+  ['crates/canaveral-domain/src/cluster/mod.rs', 'pub(crate) mod protected;\npub use protected::Permit;\nuse crate::identity::Actor;'],
+  ['crates/canaveral-domain/src/cluster/protected.rs', 'pub struct Permit;'],
+  ['crates/canaveral-domain/src/identity.rs', 'mod policy;\npub use policy::Actor;\n#[cfg(test)]\nmod tests { use crate::cluster::protected::Permit; }'],
+  ['crates/canaveral-domain/src/identity/policy.rs', 'pub struct Actor;'],
+  ['crates/canaveral-domain/src/identity/policy_tests.rs', 'use crate::cluster::protected::Permit;'],
+  ['crates/canaverald/src/lib.rs', 'mod api;'],
+  ['crates/canaverald/src/api.rs', ''],
+  ['crates/canaverald/src/main.rs', 'mod local_cli;\nmod tests {}'],
+  ['crates/canaverald/src/local_cli.rs', ''],
+]);
+const moduleMap = () => ({
+  'canaveral-domain::apply': 'foundation',
+  'canaveral-domain::apply::network': 'network converted',
+  'canaveral-domain::apply::old_network': 'alias network CVRL-99',
+  'canaveral-domain::apply::storage': 'storage converted',
+  'canaveral-domain::cluster': 'cluster converted',
+  'canaveral-domain::identity': 'identity converted',
+  'canaveral-domain::lease': 'alias cluster CVRL-95',
+  'canaverald::api': 'unsplit foundation network CVRL-105',
+  'canaverald-bin::local_cli': 'lifecycle',
+});
+
+test('every module below a crate root or an expanded module has one owner', () => {
+  assert.deepEqual(moduleMapViolations(moduleFiles(), moduleMap()), []);
+  const files = moduleFiles();
+  files.set('crates/canaveral-domain/src/lib.rs', 'mod apply;\nmod cluster;\nmod identity;\nmod ingress;');
+  files.set('crates/canaveral-domain/src/apply.rs', 'mod storage;\nmod network;\nmod ephemeral;');
+  const map = { ...moduleMap(), 'canaveral-domain::gone': 'network', 'canaverald::api': 'unsplit network CVRL-105',
+    'canaverald::api::input': 'foundation', 'canaveral-domain': 'foundation', 'billing::x': 'storage' };
+  assert.deepEqual(moduleMapViolations(files, map), [
+    'billing::x is not below a mapped crate root (canaveral-domain, canaverald, canaverald-bin)',
+    'canaveral-domain is not below a mapped crate root (canaveral-domain, canaverald, canaverald-bin)',
+    'canaveral-domain::apply::ephemeral is not mapped to an owner',
+    'canaveral-domain::apply::old_network is mapped but no longer declared',
+    'canaveral-domain::gone is mapped but no longer declared',
+    'canaveral-domain::ingress is not mapped to an owner',
+    'canaveral-domain::lease is mapped but no longer declared',
+    'canaverald::api has a malformed module entry "unsplit network CVRL-105": unsplit needs two or more known owners',
+    'canaverald::api::input is mapped but no longer declared',
+  ]);
+});
+
+test('a converted module reaches its peers only through their published roots', () => {
+  const files = moduleFiles();
+  files.set('crates/canaveral-domain/src/apply/storage.rs', 'use crate::{apply::network::hostname::Handler, cluster::Permit};');
+  files.set('crates/canaveral-domain/src/identity/policy.rs', 'pub struct Actor;\nfn f() { crate::cluster::protected::check(); }');
+  assert.deepEqual(moduleMapViolations(files, moduleMap()), [
+    'crates/canaveral-domain/src/apply/storage.rs in converted canaveral-domain::apply::storage reaches crate::apply::network::hostname instead of the root of canaveral-domain::apply::network',
+    'crates/canaveral-domain/src/identity/policy.rs in converted canaveral-domain::identity reaches crate::cluster::protected instead of the root of canaveral-domain::cluster',
+  ]);
+  // A module that is only mapped is not held to the rule yet.
+  const map = moduleMap();
+  map['canaveral-domain::identity'] = 'identity';
+  map['canaveral-domain::apply::storage'] = 'storage';
+  assert.deepEqual(moduleMapViolations(files, map), []);
+});
+
+test('the module report lists every module with its status and owners', () => {
+  const report = moduleReport({ 'canaverald::api': 'unsplit foundation network CVRL-105', 'canaveral-domain::cluster': 'cluster converted' });
+  assert.equal(report, [
+    'Module                     Status              Owner',
+    'canaveral-domain::cluster  converted           cluster',
+    'canaverald::api            unsplit (CVRL-105)  foundation, network',
+    '',
+    '2 modules: cluster 1, foundation 1, network 1',
+  ].join('\n'));
+});
+
+test('the committed module map and persistence exceptions are well formed', () => {
+  const registry = JSON.parse(readFileSync(new URL('./boundaries.json', import.meta.url), 'utf8'));
+  assert.ok(Object.keys(registry.modules).length > 0);
+  for (const [key, value] of Object.entries(registry.modules)) {
+    assert.equal(typeof parseModuleEntry(value), 'object', `${key}: ${value}`);
+  }
+  assert.equal('recordAccessExceptions' in registry, false);
+  for (const issue of Object.values(registry.persistenceAccessExceptions)) assert.match(issue, /^CVRL-\d+/);
 });

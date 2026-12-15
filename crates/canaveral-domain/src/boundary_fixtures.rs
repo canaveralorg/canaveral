@@ -21,3 +21,16 @@
 //! ```
 //! use canaveral_domain::persistence::Transaction;
 //! ```
+//!
+//! # Record layout at the crate root
+//!
+//! The crate root does not re-export the record layout. Code outside the
+//! domain names it through the persistence facade.
+//!
+//! ```compile_fail
+//! use canaveral_domain::RecordKey;
+//! ```
+//!
+//! ```
+//! use canaveral_domain::persistence::RecordKey;
+//! ```

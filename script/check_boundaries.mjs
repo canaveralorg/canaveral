@@ -462,6 +462,195 @@ export function recordAccessViolations(sources, registry) {
   return violations.sort();
 }
 
+// Test sources: a tests, benches or examples directory, or a file named
+// tests.rs, test.rs or ending in _tests.rs, which a #[cfg(test)] module loads.
+const isTestSource = path => /(?:^|\/)(?:tests|benches|examples)\/|(?:^|\/|_)tests?\.rs$/.test(path);
+const persistenceIssue = /^CVRL-\d+(?: [\w-]+)*$/;
+
+/**
+ * Non-test sources outside the domain and the persistence component that
+ * name canaveral_domain::persistence. The record layout stays inside the
+ * domain and the store; `persistenceAccessExceptions` lists the daemon files
+ * that still reach it, each with its issue. A stale exception is a
+ * violation, so the list only shrinks.
+ */
+export function persistenceAccessViolations(sources, registry) {
+  const owners = [recordOwner, ...Object.entries(registry.components ?? {})
+    .filter(([, kind]) => kind === 'persistence').map(([directory]) => directory)];
+  const exceptions = registry.persistenceAccessExceptions ?? {};
+  const violations = [];
+  const offenders = new Set();
+  for (const [path, source] of sources) {
+    if (isTestSource(path) || owners.some(owner => path.startsWith(`${owner}/`))) continue;
+    const named = rustPaths(withoutTests(source), 'canaveral_domain')
+      .some(path => path.split('::')[0] === 'persistence');
+    if (!named) continue;
+    offenders.add(path);
+    if (!(path in exceptions)) {
+      violations.push(`${path} names canaveral_domain::persistence outside the domain and the store`);
+    }
+  }
+  for (const [path, issue] of Object.entries(exceptions).sort()) {
+    if (!offenders.has(path)) violations.push(`${path} is a stale persistence access exception (${issue})`);
+    if (!persistenceIssue.test(issue)) violations.push(`${path} has an exception without an issue ID`);
+  }
+  return violations.sort();
+}
+
+// The module map, the `modules` key of script/boundaries.json, names the
+// owner of every module below these crate roots, keyed `<crate>::<path>`.
+// `canaverald-bin` is the daemon's binary root.
+export const moduleRoots = {
+  'canaveral-domain': 'crates/canaveral-domain/src/lib.rs',
+  canaverald: 'crates/canaverald/src/lib.rs',
+  'canaverald-bin': 'crates/canaverald/src/main.rs',
+};
+export const owners = [
+  'access', 'cluster', 'compute', 'container', 'environment', 'foundation', 'host', 'identity',
+  'lifecycle', 'network', 'storage',
+];
+const issueId = /^CVRL-\d+$/;
+
+/**
+ * One module map value: `<owner>`, `<owner> converted`, `unsplit <owner>
+ * <owner>... <issue>` for a module that still holds several owners' code, or
+ * `alias <owner> <issue>` for a path kept for old callers. Returns
+ * { owners, status, issue } or a string naming the problem.
+ */
+export function parseModuleEntry(value) {
+  const words = typeof value === 'string' ? value.split(' ') : [];
+  const known = list => list.length > 0 && list.every(owner => owners.includes(owner));
+  const [first, ...rest] = words;
+  if (first === 'unsplit' || first === 'alias') {
+    const issue = rest.at(-1);
+    const named = rest.slice(0, -1);
+    if (!issueId.test(issue ?? '')) return `${first} needs the issue that resolves it`;
+    if (!known(named) || (first === 'alias' ? named.length !== 1 : named.length < 2)) {
+      return first === 'alias' ? 'alias needs one known owner' : 'unsplit needs two or more known owners';
+    }
+    return { owners: named, status: first, issue };
+  }
+  if (!known([first]) || (rest.length && (rest.length > 1 || rest[0] !== 'converted'))) {
+    return `expected an owner from ${owners.join(', ')}, optionally followed by converted`;
+  }
+  return { owners: [first], status: rest[0] ?? 'mapped' };
+}
+
+const isTestModule = name => name === 'tests' || name.endsWith('_tests');
+
+/** The modules and the `use … as name;` aliases a source declares at its top level. */
+export function declaredModules(source) {
+  const code = rustCode(source);
+  const visibility = '(?:pub(?:\\s*\\([^)]*\\))?\\s+)?';
+  const modules = [...code.matchAll(new RegExp(`^${visibility}mod\\s+([A-Za-z_]\\w*)\\s*[;{]`, 'gm'))]
+    .map(match => match[1]).filter(name => !isTestModule(name));
+  const aliases = [...code.matchAll(new RegExp(`^${visibility}use\\s+[^;]*?\\bas\\s+([A-Za-z_]\\w*)\\s*;`, 'gm'))]
+    .map(match => match[1]);
+  return { modules: [...new Set(modules)].sort(), aliases: [...new Set(aliases)].sort() };
+}
+
+/**
+ * The file of a module and the directory of its children. `files` maps
+ * repository paths to sources. An inline module has no file.
+ */
+function moduleLocation(files, key) {
+  const [crate, ...segments] = key.split('::');
+  const root = moduleRoots[crate];
+  if (!root) return null;
+  const src = root.slice(0, root.lastIndexOf('/'));
+  if (!segments.length) return { file: root, directory: src };
+  const directory = `${src}/${segments.join('/')}`;
+  const file = [`${directory}.rs`, `${directory}/mod.rs`].find(path => files.has(path)) ?? null;
+  return { file, directory };
+}
+
+const parentOf = key => key.slice(0, key.lastIndexOf('::'));
+
+/**
+ * Module map violations: a module below a crate root or below a mapped
+ * module with mapped children that has no entry, an entry whose module is no
+ * longer declared, a malformed entry, and a `converted` module that reaches
+ * a mapped peer's submodule through `crate::` instead of the peer's root.
+ * `files` maps repository paths to the Rust sources of the root crates.
+ */
+export function moduleMapViolations(files, modules) {
+  const violations = [];
+  const entries = new Map();
+  for (const [key, value] of Object.entries(modules ?? {})) {
+    const entry = parseModuleEntry(value);
+    if (typeof entry === 'string') violations.push(`${key} has a malformed module entry "${value}": ${entry}`);
+    else entries.set(key, entry);
+    if (!(key.split('::')[0] in moduleRoots) || !key.includes('::')) {
+      violations.push(`${key} is not below a mapped crate root (${Object.keys(moduleRoots).join(', ')})`);
+    }
+  }
+  const declared = new Map();
+  const declarations = key => {
+    if (!declared.has(key)) {
+      const location = moduleLocation(files, key);
+      const source = location?.file ? files.get(location.file) : null;
+      declared.set(key, source == null ? { modules: [], aliases: [] } : declaredModules(source));
+    }
+    return declared.get(key);
+  };
+  // A crate root, and a module with at least one mapped child, map all of
+  // their children.
+  const expanded = new Set(Object.keys(moduleRoots));
+  for (const key of Object.keys(modules ?? {})) if (key.includes('::')) expanded.add(parentOf(key));
+  for (const parent of [...expanded].sort()) {
+    for (const child of declarations(parent).modules) {
+      if (!(`${parent}::${child}` in (modules ?? {}))) violations.push(`${parent}::${child} is not mapped to an owner`);
+    }
+  }
+  for (const [key, entry] of entries) {
+    if (!key.includes('::') || !(key.split('::')[0] in moduleRoots)) continue;
+    const name = key.slice(key.lastIndexOf('::') + 2);
+    const parent = declarations(parentOf(key));
+    if (!parent.modules.includes(name) && !(entry.status === 'alias' && parent.aliases.includes(name))) {
+      violations.push(`${key} is mapped but no longer declared`);
+    }
+  }
+  for (const [key, entry] of [...entries].sort()) {
+    if (entry.status !== 'converted') continue;
+    const [crate] = key.split('::');
+    const location = moduleLocation(files, key);
+    if (!location) continue;
+    const own = [...files].filter(([path]) => !isTestSource(path)
+      && (path === location.file || path.startsWith(`${location.directory}/`)));
+    for (const [path, source] of own.sort(([a], [b]) => a.localeCompare(b))) {
+      for (const used of new Set(rustPaths(withoutTests(source), 'crate'))) {
+        const segments = used.split('::');
+        for (let depth = segments.length - 1; depth > 0; depth -= 1) {
+          const peer = [crate, ...segments.slice(0, depth)].join('::');
+          if (!entries.has(peer)) continue;
+          const related = peer === key || peer.startsWith(`${key}::`) || key.startsWith(`${peer}::`);
+          if (!related && declarations(peer).modules.includes(segments[depth])) {
+            violations.push(`${path} in converted ${key} reaches crate::${segments.slice(0, depth + 1).join('::')} instead of the root of ${peer}`);
+          }
+          break;
+        }
+      }
+    }
+  }
+  return [...new Set(violations)].sort();
+}
+
+/** The module map as a table, one module per line, for `--report`. */
+export function moduleReport(modules) {
+  const rows = Object.entries(modules ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => {
+    const entry = parseModuleEntry(value);
+    if (typeof entry === 'string') return [key, 'malformed', value];
+    return [key, entry.issue ? `${entry.status} (${entry.issue})` : entry.status, entry.owners.join(', ')];
+  });
+  const header = ['Module', 'Status', 'Owner'];
+  const widths = header.map((title, column) => Math.max(title.length, ...rows.map(row => row[column].length)));
+  const line = row => row.map((cell, column) => cell.padEnd(widths[column])).join('  ').trimEnd();
+  const counts = new Map();
+  for (const [, , owner] of rows) for (const name of owner.split(', ')) counts.set(name, (counts.get(name) ?? 0) + 1);
+  const summary = [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([name, count]) => `${name} ${count}`);
+  return [line(header), ...rows.map(line), '', `${rows.length} modules: ${summary.join(', ')}`].join('\n');
+}
+
 /** The Console's package, read from its manifest, in the shape of Cargo metadata. */
 export function consolePackage(manifestPath, manifest) {
   const dependencies = [];
@@ -497,6 +686,16 @@ function assetSources(directory) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const registry = JSON.parse(readFileSync(join(ROOT, 'script/boundaries.json'), 'utf8'));
+  const moduleSources = new Map([...new Set(Object.values(moduleRoots).map(root => join(ROOT, dirname(root))))]
+    .flatMap(rustSources).map(path => [posix(relative(ROOT, path)), readFileSync(path, 'utf8')]));
+  const modules = moduleMapViolations(moduleSources, registry.modules);
+  // The module map needs no cargo: print it with its violations and stop.
+  if (process.argv.includes('--report')) {
+    console.log(moduleReport(registry.modules));
+    for (const violation of modules) console.error(`Core boundary crossing: ${violation}`);
+    process.exit(modules.length ? 1 : 0);
+  }
   let metadata;
   try {
     metadata = JSON.parse(execFileSync('cargo', ['metadata', '--locked', '--format-version', '1'], {
@@ -542,7 +741,6 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       : []),
     ...daemonCommandViolations(readFileSync(join(ROOT, 'crates/canaverald/src/local_cli.rs'), 'utf8')),
   ];
-  const registry = JSON.parse(readFileSync(join(ROOT, 'script/boundaries.json'), 'utf8'));
   const componentSources = Object.keys(registry.components ?? {})
     .map(directory => join(ROOT, directory))
     .filter(directory => existsSync(directory))
@@ -553,6 +751,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
       ? consolePackage(consoleManifest, readFileSync(consoleManifest, 'utf8'))
       : null, registry),
     ...recordAccessViolations(componentSources, registry),
+    ...persistenceAccessViolations(componentSources, registry),
+    ...modules,
   );
   for (const violation of core) console.error(`Core boundary crossing: ${violation}`);
   if (core.length) process.exit(1);
