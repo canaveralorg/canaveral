@@ -130,7 +130,7 @@ as `fixture only` in the linux-arm64 column.
 | `sdk` | `hosted CI job` (`core/sdk`) | `not claimed` | `hosted CI job` (`core/sdk`) |
 | `cli` | `hosted CI job` (`core/foundation`, `core/mcp`) | `not claimed` | `hosted CI job` (`core/foundation`, `core/mcp`) |
 | `console` | `not claimed` (the Linux build is unverified) | `not claimed` | `hosted CI job` (`core/console`) |
-| `release` | `hosted CI job` (`core/tools`) | `not claimed` | `fixture only` (a local package, verify and directory publish with test data and no signature, recorded in [releasing](releasing.md#not-verified)) |
+| `release` | `hosted CI job` (`core/tools`) | `not claimed` | `fixture only` (local package and directory publication tests with fixture data. See the separate [hosted rehearsal](releasing.md#hosted-rehearsal) at `5ea4e998`) |
 | `lab` | `hosted CI job` (`core/lab-linux`, with a stubbed `limactl`) | `not claimed` | `hosted CI job` (`core/lab-macos`, with a stubbed `limactl`) |
 | `repository` | `hosted CI job` (`validate`) | `not claimed` | `not claimed` |
 
@@ -226,9 +226,8 @@ repeat every command marked “Met locally”.
 | --- | --- |
 | Met by document | 12 |
 | Met locally | 80 |
-| Met on GitHub | 23 |
+| Met on GitHub | 24 |
 | Deferred by decision | 7 |
-| Needs hosted run | 1 |
 | Total | 123 |
 
 Storage driver substitution is deferred to phase 4 (CVRL-108, D100).
@@ -355,9 +354,9 @@ crate paths in ownership.
 | CVRL-123 | Decision: ad-hoc signed candidates; a final release refused | Met locally | `node --test tools/release/*.test.mjs`; the local `describe` recorded `adhoc` |
 | CVRL-123 | Decision: an administrator's tag is enough | Met locally | "release workflows keep write access in the publish job" in `workflow-startup.test.mjs`; `candidate.test.mjs` |
 | CVRL-123 | Decision: one shared workspace version | Met locally | `node tools/release/cli.mjs version --workspace` prints `0.10.0-rc.1` |
-| CVRL-123 | A dry run produces and verifies every artifact, signature, attestation and SBOM | Needs hosted run | [Rehearsal 49629380163](https://github.com/seventwo-studio/canaveral/actions/runs/49629380163) verified the candidate and provenance. The v0.9.0 image manifest stopped the notes check before signing and the dry-run upload. |
+| CVRL-123 | A dry run produces and verifies every artifact, signature, attestation and SBOM | Met on GitHub | [Dry run 49637704521](https://github.com/seventwo-studio/canaveral/actions/runs/49637704521) verified the candidate provenance, checked the notes, signed and verified `SHA256SUMS` and uploaded the [release files as a workflow artifact](releasing.md#hosted-rehearsal). All eight file checksums passed, including three SBOMs. Publication and postcheck stayed off. |
 | CVRL-123 | Interrupting at each stage and rerunning converges or refuses | Met locally | `node --test tools/release/publish.test.mjs`; the local publish rerun reported the release unchanged |
-| CVRL-123 | Every artifact was started and health-checked before a stable name | Met on GitHub | [Candidate 49626898072](https://github.com/seventwo-studio/canaveral/actions/runs/49626898072) at `01e90d40` passed installation, version checks, sign-in, restart and uninstall on all three native runners. No earlier core version was available for an upgrade trial. The run attested the artifacts and recorded the candidate. |
+| CVRL-123 | Every artifact was started and health-checked before a stable name | Met on GitHub | [Candidate 49635020083](https://github.com/seventwo-studio/canaveral/actions/runs/49635020083) at `5ea4e998` passed installation, version checks, sign-in, restart and uninstall on all three native runners. No earlier core version was available for an upgrade trial. The run attested the artifacts and recorded the candidate. |
 | CVRL-124 | actionlint with ShellCheck passes on every workflow | Met locally | `actionlint -shellcheck=shellcheck` |
 | CVRL-124 | Every action pin carries its version; the Renovate config validates | Met locally | `node --test tools/ci/workflow-startup.test.mjs tools/ci/renovate.test.mjs` |
 | CVRL-124 | A queue run after a lockfile change restores a warm cache | Met on GitHub | After #286 changed `Cargo.lock`, [main at `bc421a56`](https://github.com/seventwo-studio/canaveral/actions/runs/49582407154/job/152677435928) saved the Linux domain and store build cache. [The next candidate after the refresh](https://github.com/seventwo-studio/canaveral/actions/runs/49610058905/job/152776657328) restored 250,577,325 bytes with an exact key match, including the lockfile hash beginning `b7c1bf77`. |
@@ -373,6 +372,16 @@ Done in Linear, with no open item: CVRL-113, CVRL-114, CVRL-115, CVRL-116, CVRL-
 Outside the project's acceptance: the Console plan in [the Console](../src/apps/console/guide.md).
 
 ## Local verification
+
+The product-area move at `9238d2db` passed 2,520 workspace tests including
+doctests, 198 tooling tests and 358 CI tests in a clean checkout. Compiled
+coverage verified 1,925 capabilities and retained six declared lease gaps.
+Both lockfiles and the OpenAPI JSON matched `5ea4e998`. All 113 generated
+SDK method signatures matched. The [image run](https://github.com/seventwo-studio/canaveral/actions/runs/49635229158)
+booted both guests and confirmed the handshake and `files.stat` in each.
+Chromium, Firefox and WebKit each rendered 6,144 expected pixels.
+
+### Historical pass
 
 This historical pass predates the fixes in #285. The [daemon suite](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628024191) and [repository checks](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628025052) subsequently passed. See [first-release acceptance](#first-release-acceptance) for current results.
 
