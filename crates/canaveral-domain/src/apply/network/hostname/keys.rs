@@ -92,11 +92,11 @@ pub(super) fn ingress_certificate(
         return Err(ErrorCode::Forbidden.into());
     };
     let now = maintenance::clock(reader)?.at;
-    let host = mutation::current_node(reader, actor)?;
+    let host = ports::ingress_host_at(reader, actor)?;
     let claim = claim(reader, route)?
         .filter(|claim| claim.generation == generation)
         .ok_or(ErrorCode::NotFound)?;
-    if host.cluster.identity.revision != identity_revision
+    if host.identity_revision != identity_revision
         || challenge::addresses_for(reader, &claim, &host, &[443])?.is_none()
         || !claim.nodes.iter().any(|binding| {
             binding.node == actor && binding.grant_deadline.is_some_and(|until| now < until)

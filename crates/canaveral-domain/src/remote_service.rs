@@ -123,12 +123,4 @@ pub enum RemotePlacement {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MeshPlacementAdmission {
-    pub node: NodeActor,
-    pub controller: NodeActor,
-    pub observed: PlacementTime,
-    pub identity_revision: Version,
-    pub expires_at: u64,
-}
+pub use crate::network::MeshPlacementAdmission;

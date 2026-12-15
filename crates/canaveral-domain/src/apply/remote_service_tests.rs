@@ -1,5 +1,6 @@
 use super::*;
-use crate::apply::remote_service::{host_verdict, Gate, HostVerdict};
+use crate::apply::network::Gate;
+use crate::apply::remote_service::{host_verdict, HostVerdict};
 use base64::{engine::general_purpose::STANDARD, Engine};
 
 const HOST_KEY: &str = "fixture-host-spki";
@@ -4414,3 +4415,28 @@ mod ingress_projection;
 
 #[path = "remote_service_tests/endpoint_readiness.rs"]
 mod endpoint_readiness;
+
+#[test]
+fn activation_range_is_checked_before_the_node_is_looked_up() {
+    let (mut tx, object, _, _) = fixture_with_service();
+    let project = object.collection.project().unwrap();
+    let unknown = NodeActor {
+        node_id: id(99_603),
+        incarnation: 1,
+    };
+    let activate = |range_base: &str| RemotePlacement::ActivateNetwork {
+        project,
+        node: unknown,
+        generation: 1,
+        range_base: range_base.parse().unwrap(),
+        range_prefix: 24,
+    };
+    assert_eq!(
+        remote(&mut tx, CONTROL, activate("10.128.0.0")),
+        Applied::Rejected(ErrorCode::InvalidRequest)
+    );
+    assert_ne!(
+        remote(&mut tx, CONTROL, activate("10.161.0.0")),
+        Applied::Rejected(ErrorCode::InvalidRequest)
+    );
+}

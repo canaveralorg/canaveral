@@ -1,10 +1,8 @@
+use crate::apply::network::Gate;
 use crate::apply::*;
 use std::collections::BTreeMap;
 
 pub(in crate::apply) const IMAGE_RESOLUTION_UNCONFIRMED: &str = "registry_resolution_unconfirmed";
-
-const ADMISSION_SECONDS: u64 = 5;
-const ADMISSION_NANOS: u64 = ADMISSION_SECONDS * 1_000_000_000;
 
 fn value_reservation(
     reader: &impl Reader,
@@ -25,18 +23,6 @@ fn service(reader: &impl Reader, object: Object) -> Decision<(PermanentResource,
     Ok((value, spec))
 }
 
-/// How a host's mesh admission is checked. The controller also requires its
-/// own grant, observed recently on its boot clock. A status read has only
-/// committed state: any unexpired grant.
-#[derive(Clone, Copy)]
-pub(in crate::apply) enum Gate {
-    Controller {
-        controller: NodeActor,
-        time: PlacementTime,
-    },
-    Committed,
-}
-
 fn admitted(
     reader: &impl Reader,
     node: &Node,
@@ -44,24 +30,7 @@ fn admitted(
     controller: NodeActor,
     time: PlacementTime,
 ) -> StorageResult<bool> {
-    admitted_by(reader, node, clock, Gate::Controller { controller, time })
-}
-
-fn admitted_by(reader: &impl Reader, node: &Node, clock: u64, gate: Gate) -> StorageResult<bool> {
-    Ok(matches!(
-        reader.get(&RecordKey::MeshPlacementAdmission(node.id))?,
-        Some(Record::MeshPlacementAdmission(grant))
-            if grant.node.incarnation == node.cluster.incarnation
-                && grant.identity_revision == node.cluster.identity.revision
-                && clock < grant.expires_at
-                && match gate {
-                    Gate::Controller { controller, time } => grant.controller == controller
-                        && time
-                            .elapsed_since(grant.observed)
-                            .is_some_and(|age| age < ADMISSION_NANOS),
-                    Gate::Committed => true,
-                }
-    ))
+    network::mesh_admitted(reader, node, clock, Gate::Controller { controller, time })
 }
 
 pub(in crate::apply) fn eligible(node: &Node, project: ProjectScope) -> bool {
@@ -202,7 +171,7 @@ pub(in crate::apply) fn host_verdict(
         Some(HostNotEnrolled)
     } else if required.is_some_and(|required| required != actor) {
         Some(VolumeHostMismatch)
-    } else if !admitted_by(reader, node, clock, gate)? {
+    } else if !network::mesh_admitted(reader, node, clock, gate)? {
         Some(MeshAdmissionMissing)
     } else {
         None
@@ -674,26 +643,17 @@ pub(in crate::apply) fn prepare(
             observed,
         } => {
             let target = standing(reader, node)?;
-            if target.cluster.identity.mesh_endpoint().is_none()
-                || target.cluster.identity.revision != identity_revision
-                || time
-                    .elapsed_since(observed)
-                    .is_none_or(|age| age >= ADMISSION_NANOS)
-                || expires_at <= clock
-                || expires_at > clock.saturating_add(ADMISSION_SECONDS)
-            {
-                return Err(ErrorCode::InvalidRequest.into());
-            }
-            plan.put(
-                RecordKey::MeshPlacementAdmission(node.node_id),
-                Record::MeshPlacementAdmission(MeshPlacementAdmission {
-                    node,
-                    identity_revision,
-                    expires_at,
-                    controller,
-                    observed,
-                }),
-            );
+            network::attest_mesh(
+                &mut plan,
+                controller,
+                time,
+                clock,
+                &target,
+                node,
+                identity_revision,
+                expires_at,
+                observed,
+            )?;
         }
         ResolveImages {
             object,
@@ -919,16 +879,17 @@ pub(in crate::apply) fn prepare(
             range_base,
             range_prefix,
         } => {
-            if !disjoint_workload_range(range_base, range_prefix) {
-                return Err(ErrorCode::InvalidRequest.into());
-            }
+            project_network::check_activation_range(range_base, range_prefix)?;
             let host = standing(reader, node)?;
-            if !eligible(&host, project)
-                && !network::may_activate_slice(reader, &host, project, generation)?
-            {
-                return Err(ErrorCode::PermanentReportAuthority.into());
-            }
-            project_network::activate(&mut plan, reader, project, node, generation)?;
+            project_network::acknowledge_activation(
+                &mut plan,
+                reader,
+                &host,
+                eligible(&host, project),
+                project,
+                node,
+                generation,
+            )?;
         }
         ReleaseNetworkAddress {
             project,
@@ -937,7 +898,7 @@ pub(in crate::apply) fn prepare(
             retirement,
         } => {
             mutation::current_node(reader, node)?;
-            project_network::release_address(
+            project_network::acknowledge_address_release(
                 &mut plan, reader, project, node, generation, retirement,
             )?;
         }
@@ -947,7 +908,7 @@ pub(in crate::apply) fn prepare(
             generation,
         } => {
             mutation::current_node(reader, node)?;
-            project_network::release(&mut plan, reader, project, node, generation)?;
+            project_network::acknowledge_release(&mut plan, reader, project, node, generation)?;
         }
         Report { .. } => unreachable!(),
     }

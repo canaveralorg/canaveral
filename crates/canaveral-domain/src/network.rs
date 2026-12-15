@@ -4,12 +4,14 @@
 //! the adapter in `apply`; the functions here are the Network owner's public
 //! reads over that adapter.
 
+pub(crate) mod mesh;
 pub(crate) mod project;
 pub(crate) mod route;
 
 use crate::{NodeActor, PermanentWork, Reader, StorageResult};
 use std::net::Ipv4Addr;
 
+pub use mesh::MeshPlacementAdmission;
 pub use project::{
     disjoint_workload_range, HostProjectNetwork, ProjectNetwork, ProjectNetworkSlice,
     RetiredProjectAddress, MAX_HOST_PROJECT_NETWORKS,

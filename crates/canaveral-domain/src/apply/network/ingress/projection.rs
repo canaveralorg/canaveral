@@ -12,8 +12,8 @@ pub(super) fn issue(
     if !matches!(identity, Identity::Node(caller) if caller == node) {
         return Err(ErrorCode::Unauthenticated.into());
     }
-    let host = mutation::current_node(reader, node)?;
-    if host.cluster.identity.revision != identity_revision {
+    let host = ports::ingress_host_at(reader, node)?;
+    if host.identity_revision != identity_revision {
         return Err(ErrorCode::IngressNodeUnavailable.into());
     }
     let limits = limits(reader)?;
@@ -27,7 +27,7 @@ pub(super) fn issue(
         .checked_add(1)
         .ok_or(StoreError::Corrupt)?;
     let mut plan = Plan::new(Applied::Empty);
-    if live_host(&host) {
+    if host.live {
         plan.put(
             RecordKey::IngressPlatform(node),
             Record::ExecutionRevision(clock.saturating_add(5)),
@@ -71,7 +71,7 @@ pub(super) fn issue(
             });
             continue;
         }
-        if !eligible(&host, project) {
+        if !host.eligible(project) {
             attachment.withdrawal_requested = true;
             withdrawals.push(IngressRetirement {
                 route,
@@ -334,7 +334,7 @@ fn backends(
         else {
             continue;
         };
-        if !remote_service::eligible(&mutation::current_node(reader, node)?, project) {
+        if !ports::container_eligible(reader, node, project)? {
             continue;
         }
         backends.push(IngressBackend {

@@ -1,6 +1,8 @@
-//! Network's ports onto Identity. This is the only Network file that reads
-//! Identity's records or calls Identity's queries; the rest of Network takes
-//! the decisions made here as inputs.
+//! Network's ports onto Identity and Cluster. This is the only Network file
+//! that reads Identity's records, calls Identity's queries or calls Cluster's
+//! node helpers; the rest of Network takes the decisions and facts made here
+//! as inputs. CVRL-95's published node facts later replace the Cluster
+//! adapters below.
 
 use super::*;
 use crate::apply::identity;
@@ -73,6 +75,124 @@ pub(in crate::apply::network) fn require_project(
     project: ProjectScope,
 ) -> Decision<()> {
     identity::require_project(reader, project)
+}
+
+/// What Network reads about a node that may host ingress: the facts only,
+/// so no other Network file touches the Cluster record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::apply) struct IngressHost {
+    /// The node and the incarnation these facts describe.
+    pub(in crate::apply) actor: NodeActor,
+    /// The node's identity revision, which grants and claims are bound to.
+    pub(in crate::apply::network) identity_revision: Version,
+    /// Linux, active, with the ingress host role, not fenced and not draining.
+    pub(in crate::apply::network) live: bool,
+    /// Which workloads the node accepts.
+    pub(in crate::apply::network) tenancy: NodeTenancy,
+    /// Whether the node holds the control role.
+    pub(in crate::apply::network) control: bool,
+    /// Whether the node is in the active state.
+    pub(in crate::apply::network) active: bool,
+}
+
+impl IngressHost {
+    /// The facts of a node record.
+    pub(in crate::apply) fn from_node(node: &Node) -> Self {
+        Self {
+            actor: actor(node),
+            identity_revision: node.cluster.identity.revision,
+            live: node.inventory.platform == HostPlatform::Linux
+                && node.cluster.state == NodeState::Active
+                && node.cluster.roles.host.contains(&HostRole::Ingress)
+                && !node.cluster.placement.fenced
+                && !node.cluster.placement.draining,
+            tenancy: node.cluster.tenancy,
+            control: node.cluster.roles.control,
+            active: node.cluster.state == NodeState::Active,
+        }
+    }
+
+    /// Whether the node may serve `project`'s ingress: live, and its tenancy
+    /// admits the project's organisation.
+    pub(in crate::apply) fn eligible(&self, project: ProjectScope) -> bool {
+        self.live
+            && self
+                .tenancy
+                .permits(Some(project.organisation_id), WorkloadKind::General)
+    }
+}
+
+/// The node and incarnation of a node record.
+pub(in crate::apply::network) fn actor(node: &Node) -> NodeActor {
+    NodeActor {
+        node_id: node.id,
+        incarnation: node.cluster.incarnation,
+    }
+}
+
+/// The ingress facts of node `node_id`: `NotFound` when it does not exist
+/// and `Corrupt` when the object is not a node.
+pub(in crate::apply::network) fn ingress_host(
+    reader: &impl Reader,
+    node_id: Uuid,
+) -> Decision<IngressHost> {
+    let Resource::Node(node) = required(reader, obj(Collection::Nodes, node_id))? else {
+        return Err(StoreError::Corrupt.into());
+    };
+    Ok(IngressHost::from_node(&node))
+}
+
+/// The ingress facts of the node incarnation `node`: `StaleIncarnation` when
+/// the node has moved on.
+pub(in crate::apply::network) fn ingress_host_at(
+    reader: &impl Reader,
+    node: NodeActor,
+) -> Decision<IngressHost> {
+    Ok(IngressHost::from_node(&mutation::current_node(
+        reader, node,
+    )?))
+}
+
+/// The ingress facts of node `node_id`, or `None` when there is no such
+/// node.
+pub(in crate::apply::network) fn find_ingress_host(
+    reader: &impl Reader,
+    node_id: Uuid,
+) -> StorageResult<Option<IngressHost>> {
+    Ok(
+        match object_resource(reader, obj(Collection::Nodes, node_id))? {
+            Some(Resource::Node(node)) => Some(IngressHost::from_node(&node)),
+            _ => None,
+        },
+    )
+}
+
+/// Whether the incarnation `node` can still run container workloads of
+/// `project`; `StaleIncarnation` when the node has moved on.
+pub(in crate::apply::network) fn container_eligible(
+    reader: &impl Reader,
+    node: NodeActor,
+    project: ProjectScope,
+) -> Decision<bool> {
+    Ok(remote_service::eligible(
+        &mutation::current_node(reader, node)?,
+        project,
+    ))
+}
+
+/// Bump the capacity ledger revision of `node` and rewrite its record, in
+/// that order. Returns the plan and the new revision.
+pub(in crate::apply::network) fn bump_node_ledger(
+    reader: &impl Reader,
+    node: NodeActor,
+    at: Timestamp,
+) -> Decision<(Plan, Version)> {
+    let host = mutation::current_node(reader, node)?;
+    let mut ledger = mutation::node_ledger(reader, node.node_id)?;
+    ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
+    let revision = ledger.revision;
+    let plan = mutation::write_ledger(host, ledger, at)?;
+    Ok((plan, revision))
 }
 
 #[cfg(test)]
@@ -172,5 +292,248 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    fn node_fixture(
+        platform: HostPlatform,
+        state: NodeState,
+        roles: &[HostRole],
+        fenced: bool,
+        draining: bool,
+        tenancy: NodeTenancy,
+    ) -> Node {
+        let actor = NodeActor {
+            node_id: Uuid::from_u128(40),
+            incarnation: 3,
+        };
+        let mut node = crate::apply::cluster_tests::node(actor, false);
+        node.inventory.platform = platform;
+        node.cluster.state = state;
+        node.cluster.roles.host = roles.iter().copied().collect();
+        node.cluster.placement.fenced = fenced;
+        node.cluster.placement.draining = draining;
+        node.cluster.tenancy = tenancy;
+        node.cluster.incarnation = 3;
+        node
+    }
+
+    #[test]
+    fn ingress_host_is_live_and_eligible_by_explicit_rule() {
+        use HostPlatform::{Linux, Macos};
+        let own = Uuid::from_u128(1);
+        let other = Uuid::from_u128(9);
+        let ingress = [HostRole::Ingress];
+        let shared = NodeTenancy::Shared;
+        let cases = [
+            (
+                "live shared",
+                Linux,
+                NodeState::Active,
+                &ingress[..],
+                false,
+                false,
+                shared,
+                true,
+                true,
+            ),
+            (
+                "macOS",
+                Macos,
+                NodeState::Active,
+                &ingress[..],
+                false,
+                false,
+                shared,
+                false,
+                false,
+            ),
+            (
+                "joining",
+                Linux,
+                NodeState::Joining,
+                &ingress[..],
+                false,
+                false,
+                shared,
+                false,
+                false,
+            ),
+            (
+                "no ingress role",
+                Linux,
+                NodeState::Active,
+                &[HostRole::Vm][..],
+                false,
+                false,
+                shared,
+                false,
+                false,
+            ),
+            (
+                "no roles",
+                Linux,
+                NodeState::Active,
+                &[][..],
+                false,
+                false,
+                shared,
+                false,
+                false,
+            ),
+            (
+                "fenced",
+                Linux,
+                NodeState::Active,
+                &ingress[..],
+                true,
+                false,
+                shared,
+                false,
+                false,
+            ),
+            (
+                "draining",
+                Linux,
+                NodeState::Active,
+                &ingress[..],
+                false,
+                true,
+                shared,
+                false,
+                false,
+            ),
+            (
+                "dedicated to the project's organisation",
+                Linux,
+                NodeState::Active,
+                &ingress[..],
+                false,
+                false,
+                NodeTenancy::Dedicated {
+                    organisation_id: own,
+                },
+                true,
+                true,
+            ),
+            (
+                "dedicated to another organisation",
+                Linux,
+                NodeState::Active,
+                &ingress[..],
+                false,
+                false,
+                NodeTenancy::Dedicated {
+                    organisation_id: other,
+                },
+                true,
+                false,
+            ),
+        ];
+        let project = ProjectScope {
+            organisation_id: own,
+            project_id: Uuid::from_u128(2),
+        };
+        for (case, platform, state, roles, fenced, draining, tenancy, live, eligible) in cases {
+            let node = node_fixture(platform, state, roles, fenced, draining, tenancy);
+            let host = IngressHost::from_node(&node);
+            assert_eq!(host.live, live, "{case}: live");
+            assert_eq!(host.eligible(project), eligible, "{case}: eligible");
+            assert_eq!(
+                host.actor,
+                NodeActor {
+                    node_id: Uuid::from_u128(40),
+                    incarnation: 3
+                },
+                "{case}: actor"
+            );
+            assert_eq!(host.identity_revision, 1, "{case}: revision");
+            assert_eq!(host.active, state == NodeState::Active, "{case}: active");
+            assert!(!host.control, "{case}: control");
+        }
+    }
+
+    #[test]
+    fn ingress_host_at_refuses_another_incarnation() {
+        let node = node_fixture(
+            HostPlatform::Linux,
+            NodeState::Active,
+            &[HostRole::Ingress],
+            false,
+            false,
+            NodeTenancy::Shared,
+        );
+        let mut tx = MemoryTransaction::default();
+        tx.put(
+            RecordKey::Subject(Subject::Object(obj(Collection::Nodes, node.id))),
+            Record::Resource(Resource::Node(node.clone())),
+        )
+        .unwrap();
+        let current = actor(&node);
+        assert!(ingress_host_at(&tx, current).is_ok_and(|host| host.live));
+        let stale = NodeActor {
+            incarnation: 2,
+            ..current
+        };
+        assert!(matches!(
+            ingress_host_at(&tx, stale),
+            Err(Failure::Rejected(ErrorCode::StaleIncarnation))
+        ));
+        assert!(matches!(
+            find_ingress_host(&tx, Uuid::from_u128(77)),
+            Ok(None)
+        ));
+        assert!(matches!(
+            ingress_host(&tx, Uuid::from_u128(77)),
+            Err(Failure::Rejected(ErrorCode::NotFound))
+        ));
+    }
+
+    #[test]
+    fn bump_node_ledger_writes_the_node_then_the_ledger() {
+        let node = node_fixture(
+            HostPlatform::Linux,
+            NodeState::Active,
+            &[HostRole::Ingress],
+            false,
+            false,
+            NodeTenancy::Shared,
+        );
+        let mut tx = MemoryTransaction::default();
+        tx.put(
+            RecordKey::Subject(Subject::Object(obj(Collection::Nodes, node.id))),
+            Record::Resource(Resource::Node(node.clone())),
+        )
+        .unwrap();
+        tx.put(
+            RecordKey::CapacityLedger(node.id),
+            Record::CapacityLedger(CapacityLedger {
+                revision: 6,
+                ..CapacityLedger::default()
+            }),
+        )
+        .unwrap();
+        let Ok((plan, revision)) = bump_node_ledger(&tx, actor(&node), 50) else {
+            panic!("ledger bump failed")
+        };
+        assert_eq!(revision, 7);
+        let keys: Vec<_> = plan.writes.iter().map(|(key, _)| key.clone()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                RecordKey::Subject(Subject::Object(obj(Collection::Nodes, node.id))),
+                RecordKey::CapacityLedger(node.id),
+            ]
+        );
+        assert_eq!(
+            plan.writes[1].1,
+            Record::CapacityLedger(CapacityLedger {
+                revision: 7,
+                ..CapacityLedger::default()
+            })
+        );
+        let Record::Resource(Resource::Node(written)) = &plan.writes[0].1 else {
+            panic!("node write expected")
+        };
+        assert_eq!(written.cluster.ledger_revision, 7);
     }
 }

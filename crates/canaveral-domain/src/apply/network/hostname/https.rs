@@ -27,10 +27,8 @@ pub(in crate::apply::network) fn participants(
             if binding.withdrawn {
                 continue;
             }
-            if let Some(Resource::Node(host)) =
-                object_resource(reader, obj(Collection::Nodes, binding.node.node_id))?
-            {
-                if ingress::actor(&host) == binding.node
+            if let Some(host) = ports::find_ingress_host(reader, binding.node.node_id)? {
+                if host.actor == binding.node
                     && challenge::addresses_for(reader, &claim, &host, &[443])?.is_some()
                 {
                     nodes.push(binding.node);
@@ -44,10 +42,10 @@ pub(in crate::apply::network) fn participants(
 pub(in crate::apply::network) fn project(
     reader: &impl Reader,
     plan: &mut Plan,
-    host: &Node,
+    host: &IngressHost,
     clock: Timestamp,
 ) -> Decision<Vec<(ProjectScope, HostnameHttpsGrant)>> {
-    let node = ingress::actor(host);
+    let node = host.actor;
     let mut grants = Vec::new();
     if !reservation(reader, node.node_id)?
         .is_some_and(|(actor, listeners)| actor == node && listeners.ports.contains(&443))

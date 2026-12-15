@@ -10,9 +10,12 @@ use super::*;
 
 mod hostname;
 mod ingress;
+mod mesh_admission;
 mod ports;
 
 pub use ingress::IngressBudget;
+pub(in crate::apply) use mesh_admission::{attest as attest_mesh, mesh_admitted, Gate};
+use ports::IngressHost;
 
 /// Network's admission for a mutation: hostname first, then ingress.
 pub(in crate::apply) fn guard(
@@ -166,7 +169,7 @@ pub(in crate::apply) fn may_activate_slice(
     project: ProjectScope,
     generation: Version,
 ) -> StorageResult<bool> {
-    ingress::may_activate_slice(reader, host, project, generation)
+    ingress::may_activate_slice(reader, &IngressHost::from_node(host), project, generation)
 }
 
 /// Forget a deleted project: the ingress permissions of its removed members,

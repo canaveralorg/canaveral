@@ -69,12 +69,12 @@ pub(super) fn routes(
 pub(in crate::apply::network) fn project(
     reader: &impl Reader,
     plan: &mut Plan,
-    host: &Node,
+    host: &IngressHost,
     clock: Timestamp,
     grant_deadline: Timestamp,
     withdrawals: &mut Vec<IngressRetirement>,
 ) -> Decision<Vec<HostnameHttpGrant>> {
-    let node = ingress::actor(host);
+    let node = host.actor;
     let mut grants = Vec::new();
     if !has_node_grants(reader, node)?
         && !reservation(reader, node.node_id)?

@@ -32,7 +32,7 @@ pub(super) fn index(
 pub(super) fn addresses(
     reader: &impl Reader,
     claim: &HostnameClaim,
-    host: &Node,
+    host: &IngressHost,
 ) -> Decision<Option<Vec<IpAddr>>> {
     addresses_for(reader, claim, host, &WEB_PORTS)
 }
@@ -40,17 +40,17 @@ pub(super) fn addresses(
 pub(super) fn addresses_for(
     reader: &impl Reader,
     claim: &HostnameClaim,
-    host: &Node,
+    host: &IngressHost,
     ports: &[u16],
 ) -> Decision<Option<Vec<IpAddr>>> {
-    let actor = ingress::actor(host);
+    let actor = host.actor;
     let project = ingress::route_project(claim.route)?;
     if !matches!(claim.state, HostnameState::Verified | HostnameState::Active)
         || !claim
             .nodes
             .iter()
             .any(|binding| binding.node == actor && !binding.withdrawn)
-        || !ingress::eligible(host, project)
+        || !host.eligible(project)
         || count(reader, &RecordKey::IngressFence(actor))? >= claim.generation
         || owner(reader, &claim.hostname)? != Some(claim.route)
         || !ports::organisation_active(reader, project.organisation_id)?
@@ -78,16 +78,14 @@ pub(super) fn acknowledged(
     at: Timestamp,
 ) -> Decision<bool> {
     for binding in &claim.nodes {
-        let Some(Resource::Node(host)) =
-            object_resource(reader, obj(Collection::Nodes, binding.node.node_id))?
-        else {
+        let Some(host) = ports::find_ingress_host(reader, binding.node.node_id)? else {
             return Ok(false);
         };
-        if ingress::actor(&host) != binding.node
+        if host.actor != binding.node
             || addresses(reader, claim, &host)?.is_none()
             || !challenge.grants.iter().any(|grant| {
                 grant.node == binding.node
-                    && grant.identity_revision == host.cluster.identity.revision
+                    && grant.identity_revision == host.identity_revision
                     && at < grant.acknowledged_until
             })
         {
@@ -100,16 +98,16 @@ pub(super) fn acknowledged(
 pub(in crate::apply::network) fn project(
     reader: &impl Reader,
     plan: &mut Plan,
-    host: &Node,
+    host: &IngressHost,
     clock: Timestamp,
     grant_deadline: Timestamp,
     revision: Version,
     acknowledgement: Option<Version>,
 ) -> Decision<Vec<HostnameChallengeGrant>> {
-    let node = ingress::actor(host);
-    let identity_revision = host.cluster.identity.revision;
+    let node = host.actor;
+    let identity_revision = host.identity_revision;
     let mut projected = Vec::new();
-    if !ingress::live_host(host) {
+    if !host.live {
         return Ok(projected);
     }
     for route in ingress::routes(

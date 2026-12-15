@@ -183,8 +183,8 @@ fn participants(
             if claim.generation <= fence {
                 continue;
             }
-            if matches!(object_resource(reader, obj(Collection::Nodes, node.node_id))?,
-                Some(Resource::Node(host)) if actor(&host) == node && eligible(&host, project))
+            if matches!(ports::find_ingress_host(reader, node.node_id)?,
+                Some(host) if host.actor == node && host.eligible(project))
             {
                 nodes.insert(node);
             } else {

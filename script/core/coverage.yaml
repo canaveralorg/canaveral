@@ -10784,6 +10784,10 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::returning_host_must_fence_or_clean_its_old_networks_before_reenrolment
           - canaveral_domain::apply::project_network::tests::all_project_host_slices_are_disjoint_and_inside_the_pool
           - canaveral_domain::apply::project_network::tests::retired_address_is_quarantined_until_exact_acknowledgement
+          - canaveral_domain::apply::project_network::tests::attach_then_retire_attachment_quarantines_until_the_exact_release
+          - canaveral_domain::apply::project_network::tests::release_fenced_attachment_frees_the_slot_only_for_the_fenced_incarnation
+          - canaveral_domain::apply::project_network::tests::attach_refusal_maps_through_the_supplied_closure
+          - canaveral_domain::apply::project_network::tests::activation_range_inside_the_pool_is_invalid_and_slices_must_match_exactly
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::the_shown_reason_is_the_furthest_progress_and_other_tenants_stay_hidden
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::placement_status_is_a_pure_function_of_committed_state
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::resolver_pending_is_gone_from_new_and_stored_services
@@ -10880,6 +10884,9 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::reports_of_executing_work_need_standing_not_a_mesh_grant
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::activation_range_is_checked_before_the_node_is_looked_up
+          - canaveral_domain::apply::network::mesh_admission::tests::attest_writes_the_grant_and_each_check_refuses_with_invalid_request
+          - canaveral_domain::apply::network::mesh_admission::tests::an_expired_admission_no_longer_admits_placement
   - capabilities:
       - feature:host-member-retries-an-unreached-report-at-the-next-scan-step
     checks:
@@ -11351,6 +11358,9 @@ coverage:
           - canaveral_domain::apply::network::ingress::tests::ingress_allocations_for_multiple_hosts_compose_in_one_transaction
           - canaveral_domain::apply::network::tests::forget_project_keeps_the_prune_order
           - canaveral_domain::apply::network::ports::tests::may_publish_follows_the_permission_and_lets_owners_withdraw
+          - canaveral_domain::apply::network::ports::tests::ingress_host_is_live_and_eligible_by_explicit_rule
+          - canaveral_domain::apply::network::ports::tests::ingress_host_at_refuses_another_incarnation
+          - canaveral_domain::apply::network::ports::tests::bump_node_ledger_writes_the_node_then_the_ledger
           - command_roundtrip::command_roundtrip
   - capabilities:
       - api:getIngressLimits

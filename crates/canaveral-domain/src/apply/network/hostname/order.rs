@@ -696,7 +696,7 @@ mod tests {
         });
         claim.nodes = [&first, &second]
             .map(|host| HostnameNode {
-                node: ingress::actor(host),
+                node: ports::actor(host),
                 ready: false,
                 withdrawn: false,
                 grant_deadline: None,
@@ -753,7 +753,7 @@ mod tests {
         let Ok(grants) = challenge::project(
             tx,
             &mut plan,
-            node,
+            &IngressHost::from_node(node),
             clock,
             clock + 35,
             revision,
@@ -786,7 +786,7 @@ mod tests {
         project_for(&mut tx, &first, 13, 3, Some(2));
         assert_eq!(confirm(&mut tx, 13, 4), Applied::Empty);
         tx.put(
-            RecordKey::IngressFence(ingress::actor(&second)),
+            RecordKey::IngressFence(ports::actor(&second)),
             Record::ExecutionRevision(claim.generation),
         )
         .unwrap();
@@ -826,7 +826,7 @@ mod tests {
         let deliver = |tx: &MemoryTransaction, host: &Node| {
             keys::ingress_certificate(
                 tx,
-                Identity::Node(ingress::actor(host)),
+                Identity::Node(ports::actor(host)),
                 claim.route,
                 claim.generation,
                 host.cluster.identity.revision,
@@ -872,12 +872,12 @@ mod tests {
             .unwrap();
         for host in [&first, &second] {
             tx.put(
-                RecordKey::NodeHostnameRoutes(ingress::actor(host)),
+                RecordKey::NodeHostnameRoutes(ports::actor(host)),
                 route.clone(),
             )
             .unwrap();
         }
-        let first_actor = ingress::actor(&first);
+        let first_actor = ports::actor(&first);
         tx.put(
             RecordKey::SharedWebListeners(first.id),
             Record::SharedWebListeners(
@@ -891,7 +891,7 @@ mod tests {
         .unwrap();
         let issue = |tx: &mut MemoryTransaction, node: &Node, clock| {
             maintenance::advance(tx, clock).unwrap();
-            let actor = ingress::actor(node);
+            let actor = ports::actor(node);
             let Ok(plan) = ingress::prepare(
                 tx,
                 Identity::Node(actor),
@@ -954,7 +954,7 @@ mod tests {
                 port: 9000,
                 withdrawal_reason: None,
                 attachments: vec![IngressAttachment {
-                    node: ingress::actor(&unrelated),
+                    node: ports::actor(&unrelated),
                     addresses: vec!["192.0.2.22".parse().unwrap()],
                     assignment_id: Uuid::from_u128(41),
                     address: "10.0.0.2".parse().unwrap(),
@@ -991,7 +991,7 @@ mod tests {
         }
         assert!(issue(&mut tx, &unrelated, now).hostname_https.is_empty());
         tx.put(
-            RecordKey::IngressFence(ingress::actor(&second)),
+            RecordKey::IngressFence(ports::actor(&second)),
             Record::ExecutionRevision(claim.generation),
         )
         .unwrap();
@@ -1031,7 +1031,7 @@ mod tests {
             challenge_for(tx)
                 .grants
                 .into_iter()
-                .find(|receipt| receipt.node == ingress::actor(&first))
+                .find(|receipt| receipt.node == ports::actor(&first))
                 .unwrap()
         };
         assert_eq!(receipt(&tx).acknowledged_until, 0);
@@ -1053,7 +1053,7 @@ mod tests {
     #[test]
     fn certificate_delivery_requires_current_identity_grant_and_certificate() {
         let (mut tx, mut claim, [first, ..], _) = challenge_fixture();
-        let actor = ingress::actor(&first);
+        let actor = ports::actor(&first);
         let current_revision = first.cluster.identity.revision;
         let now = 15;
         maintenance::advance(&mut tx, now).unwrap();

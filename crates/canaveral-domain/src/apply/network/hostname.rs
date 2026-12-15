@@ -209,7 +209,7 @@ pub(in crate::apply::network) fn read(
                 Action::ConfigureIngress,
                 Target::Installation,
             )?;
-            ingress::get_node(reader, node_id)?;
+            ports::ingress_host(reader, node_id)?;
             let listeners = reservation(reader, node_id)?.map_or(
                 SharedWebListeners {
                     addresses: Vec::new(),
@@ -326,8 +326,8 @@ pub(in crate::apply::network) fn guard(
         } => match identity {
             Identity::Internal if withdrawn && identity_revision.is_none() => Ok(()),
             Identity::Node(actor) if actor == node => {
-                let current = mutation::current_node(reader, actor)?;
-                if identity_revision != Some(current.cluster.identity.revision) {
+                let current = ports::ingress_host_at(reader, actor)?;
+                if identity_revision != Some(current.identity_revision) {
                     return Err(ErrorCode::IngressClaimStale.into());
                 }
                 Ok(())
@@ -350,8 +350,8 @@ fn set_listeners(
     node_id: Uuid,
     listeners: &SharedWebListeners,
 ) -> Decision<Plan> {
-    let host = ingress::get_node(reader, node_id)?;
-    let node = ingress::actor(&host);
+    let host = ports::ingress_host(reader, node_id)?;
+    let node = host.actor;
     let mut listeners = listeners.clone();
     if listeners.addresses.len() > MAX_INGRESS_BINDS
         || listeners.ports.len() > WEB_PORTS.len()
@@ -378,7 +378,7 @@ fn set_listeners(
         }
     }
     if !listeners.ports.is_empty() {
-        if !ingress::live_host(&host) {
+        if !host.live {
             return Err(ErrorCode::IngressNodeUnavailable.into());
         }
         let allowed = ingress::addresses(reader, node)?;
@@ -485,12 +485,11 @@ fn create(
     let mut plan = Plan::new(Applied::Empty);
     let mut bindings = Vec::new();
     for node_id in selected {
-        let Some(Resource::Node(host)) = object_resource(reader, obj(Collection::Nodes, node_id))?
-        else {
+        let Some(host) = ports::find_ingress_host(reader, node_id)? else {
             return Err(ErrorCode::IngressNodeUnavailable.into());
         };
-        let node = ingress::actor(&host);
-        if !ingress::eligible(&host, project) {
+        let node = host.actor;
+        if !host.eligible(project) {
             return Err(ErrorCode::IngressNodeUnavailable.into());
         }
         require_shared_ports(reader, node, &[443])?;
@@ -549,14 +548,14 @@ fn verify(
 ) -> Decision<()> {
     mutation::expect_version(claim.generation, expected)?;
     let mut proof = verification.ok_or(ErrorCode::HostnameProofStale)?;
-    let verifier = mutation::current_node(reader, proof.verifier).map_err(|error| match error {
+    let verifier = ports::ingress_host_at(reader, proof.verifier).map_err(|error| match error {
         Failure::Rejected(_) => ErrorCode::HostnameProofStale.into(),
         other => other,
     })?;
-    if !verifier.cluster.roles.control
+    if !verifier.control
         || proof.generation != claim.generation
         || ownership_epoch != count(reader, &RecordKey::HostnameEpoch(claim.hostname.clone()))?
-        || verifier.cluster.state != NodeState::Active
+        || !verifier.active
         || proof.observed_at > at
         || at - proof.observed_at > HOSTNAME_PROOF_MAX_AGE
         || claim
@@ -636,9 +635,9 @@ fn require_order_nodes(
     project: ProjectScope,
 ) -> Decision<()> {
     for binding in &claim.nodes {
-        let host = mutation::current_node(reader, binding.node)?;
+        let host = ports::ingress_host_at(reader, binding.node)?;
         if binding.withdrawn
-            || !ingress::eligible(&host, project)
+            || !host.eligible(project)
             || count(reader, &RecordKey::IngressFence(binding.node))? >= claim.generation
         {
             return Err(ErrorCode::IngressNodeUnavailable.into());
@@ -752,8 +751,8 @@ fn authorize_serving(
         return Err(ErrorCode::HostnameProofStale.into());
     }
     let now = maintenance::clock(reader)?.at;
-    let host = mutation::current_node(reader, node)?;
-    if !ingress::eligible(&host, ingress::route_project(claim.route)?)
+    let host = ports::ingress_host_at(reader, node)?;
+    if !host.eligible(ingress::route_project(claim.route)?)
         || count(reader, &RecordKey::IngressFence(node))? >= claim.generation
         || deadline <= now
         || deadline - now > INGRESS_GRANT_SECONDS

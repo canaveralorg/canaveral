@@ -76,8 +76,8 @@ pub(in crate::apply::network) fn guard(
             ..
         } => match identity {
             Identity::Node(actor) if actor == node => {
-                let current = mutation::current_node(reader, actor)?;
-                if identity_revision != Some(current.cluster.identity.revision) {
+                let current = ports::ingress_host_at(reader, actor)?;
+                if identity_revision != Some(current.identity_revision) {
                     return Err(ErrorCode::IngressClaimStale.into());
                 }
             }
@@ -168,46 +168,16 @@ fn write_routes(plan: &mut Plan, key: RecordKey, routes: Vec<Object>) {
     }
 }
 
-pub(in crate::apply::network) fn get_node(reader: &impl Reader, node_id: Uuid) -> Decision<Node> {
-    let Resource::Node(node) = required(reader, obj(Collection::Nodes, node_id))? else {
-        return Err(StoreError::Corrupt.into());
-    };
-    Ok(node)
-}
-
-pub(in crate::apply::network) fn actor(node: &Node) -> NodeActor {
-    NodeActor {
-        node_id: node.id,
-        incarnation: node.cluster.incarnation,
-    }
-}
-
-pub(in crate::apply::network) fn live_host(node: &Node) -> bool {
-    node.inventory.platform == HostPlatform::Linux
-        && node.cluster.state == NodeState::Active
-        && node.cluster.roles.host.contains(&HostRole::Ingress)
-        && !node.cluster.placement.fenced
-        && !node.cluster.placement.draining
-}
-
-pub(in crate::apply::network) fn eligible(node: &Node, project: ProjectScope) -> bool {
-    live_host(node)
-        && node
-            .cluster
-            .tenancy
-            .permits(Some(project.organisation_id), WorkloadKind::General)
-}
-
 pub(in crate::apply::network) fn may_activate_slice(
     reader: &impl Reader,
-    host: &Node,
+    host: &IngressHost,
     project: ProjectScope,
     generation: Version,
 ) -> StorageResult<bool> {
-    if !eligible(host, project) {
+    if !host.eligible(project) {
         return Ok(false);
     }
-    let node = actor(host);
+    let node = host.actor;
     let clock = maintenance::clock(reader)?.at;
     let fence = projection::revision(reader, &RecordKey::IngressFence(node))?;
     let allowed = addresses(reader, node)?;
@@ -256,7 +226,7 @@ pub(in crate::apply::network) fn validate_address(
         return Err(ErrorCode::IngressAddressDenied.into());
     }
     match address {
-        IpAddr::V4(address) if project_network::ingress_address_conflicts(address) => {
+        IpAddr::V4(address) if project_network::in_project_pool(address) => {
             return Err(ErrorCode::IngressProjectAddress.into());
         }
         IpAddr::V6(address) => {
@@ -300,7 +270,7 @@ pub(in crate::apply::network) fn read(
             )?;
             Ok(View::IngressAddresses(addresses(
                 reader,
-                actor(&get_node(reader, node_id)?),
+                ports::ingress_host(reader, node_id)?.actor,
             )?))
         }
         IngressQuery::Delegation { project } => {
@@ -405,12 +375,10 @@ fn status(
                 withdrawn = true;
                 continue;
             }
-            let Some(Resource::Node(node)) =
-                object_resource(reader, obj(Collection::Nodes, binding.node.node_id))?
-            else {
+            let Some(host) = ports::find_ingress_host(reader, binding.node.node_id)? else {
                 continue;
             };
-            if actor(&node) == binding.node && eligible(&node, value.project) {
+            if host.actor == binding.node && host.eligible(value.project) {
                 available = true;
                 let allow = addresses(reader, binding.node)?;
                 allowed |= binding.addresses.iter().all(|ip| allow.contains(ip));
@@ -574,13 +542,11 @@ fn publish(
     let mut attachments = Vec::new();
     for mut bind in binds {
         bind.addresses.sort_unstable();
-        let Some(Resource::Node(node)) =
-            object_resource(reader, obj(Collection::Nodes, bind.node_id))?
-        else {
+        let Some(host) = ports::find_ingress_host(reader, bind.node_id)? else {
             return Err(ErrorCode::IngressNodeUnavailable.into());
         };
-        let node_actor = actor(&node);
-        if !eligible(&node, project) {
+        let node_actor = host.actor;
+        if !host.eligible(project) {
             return Err(ErrorCode::IngressNodeUnavailable.into());
         }
         if bind.addresses.is_empty()
@@ -616,12 +582,17 @@ fn publish(
                 .try_into()
                 .expect("fixed length"),
         );
-        let (address, slice_generation) = project_network::reserve_with_error(
+        let project_network::Attachment {
+            address,
+            slice_generation,
+        } = project_network::attach(
             &mut plan,
             reader,
-            project,
-            node_actor,
-            assignment_id,
+            project_network::AttachmentIntent {
+                project,
+                node: node_actor,
+                assignment: assignment_id,
+            },
             attachment_error,
         )?;
         attachments.push(IngressAttachment {
@@ -699,16 +670,21 @@ fn confirm(
     }
     let mut plan = if fenced {
         let mut plan = Plan::new(Applied::Empty);
-        project_network::release_fenced_ingress(&mut plan, reader, project, attachment)?;
+        project_network::release_fenced_attachment(
+            &mut plan,
+            reader,
+            project,
+            (&*attachment).into(),
+        )?;
         plan
     } else if matches!(identity, Identity::Node(_)) {
-        let host = mutation::current_node(reader, node)?;
-        let mut ledger = mutation::node_ledger(reader, node.node_id)?;
-        ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
-        let revision = ledger.revision;
-        let mut plan = mutation::write_ledger(host, ledger, at)?;
-        project_network::retire_ingress_attachment(
-            &mut plan, reader, project, attachment, revision,
+        let (mut plan, revision) = ports::bump_node_ledger(reader, node, at)?;
+        project_network::retire_attachment(
+            &mut plan,
+            reader,
+            project,
+            (&*attachment).into(),
+            revision,
         )?;
         plan
     } else {
@@ -909,7 +885,7 @@ pub(in crate::apply::network) fn prepare(
             plan.put(RecordKey::IngressLimits, Record::IngressLimits(*limits));
         }
         Mutation::SetIngressAddresses { node_id, addresses } => {
-            let node = get_node(reader, *node_id)?;
+            let node = ports::ingress_host(reader, *node_id)?;
             if addresses.len() > MAX_INGRESS_BINDS {
                 return Err(ErrorCode::IngressInvalid.into());
             }
@@ -919,7 +895,7 @@ pub(in crate::apply::network) fn prepare(
             let mut addresses = addresses.clone();
             addresses.sort_unstable();
             addresses.dedup();
-            let node = actor(&node);
+            let node = node.actor;
             hostname::guard_addresses(reader, node, &addresses)?;
             let key = RecordKey::IngressNode(node);
             for route in routes(reader, &key, MAX_INGRESS_LISTENERS_PER_NODE)? {

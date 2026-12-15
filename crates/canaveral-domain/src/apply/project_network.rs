@@ -1,5 +1,5 @@
 use super::*;
-pub(super) use crate::network::project::ingress_address_conflicts;
+use crate::network::project::ingress_address_conflicts;
 use crate::network::project::{Slice, ENDPOINT_OFFSETS, HOST_SLOTS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
@@ -191,7 +191,7 @@ pub(super) fn reserve(
     })
 }
 
-pub(super) fn reserve_with_error(
+fn reserve_with_error(
     plan: &mut Plan,
     reader: &impl Reader,
     project: ProjectScope,
@@ -268,12 +268,102 @@ pub(super) fn reserve_with_error(
     Ok((address, generation))
 }
 
-/// Quarantine the address until the network worker confirms flow cleanup.
-pub(super) fn retire_ingress_attachment(
+/// What a feature asks Network to attach to a project's network: an address
+/// on `node`'s slice for `assignment`. The caller derives the assignment id
+/// (ingress derives it from its fingerprint) and owns the meaning of the
+/// attachment; Network owns the slice, the address and its quarantine.
+///
+/// `claimed_assignments` and `may_activate_slice` are Network-internal
+/// readers of ingress attachments. This module reaches them only through the
+/// Network facade, never directly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::apply) struct AttachmentIntent {
+    pub(in crate::apply) project: ProjectScope,
+    pub(in crate::apply) node: NodeActor,
+    pub(in crate::apply) assignment: Uuid,
+}
+
+/// The address an attachment was given and the slice generation it lives in.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::apply) struct Attachment {
+    pub(in crate::apply) address: Ipv4Addr,
+    pub(in crate::apply) slice_generation: Version,
+}
+
+/// An existing attachment, as recorded by the feature that made it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::apply) struct AttachmentRef {
+    pub(in crate::apply) node: NodeActor,
+    pub(in crate::apply) assignment: Uuid,
+    pub(in crate::apply) slice_generation: Version,
+}
+
+impl From<&IngressAttachment> for AttachmentRef {
+    fn from(attachment: &IngressAttachment) -> Self {
+        Self {
+            node: attachment.node,
+            assignment: attachment.assignment_id,
+            slice_generation: attachment.slice_generation,
+        }
+    }
+}
+
+/// Attach in the caller's atomic plan. `refusal` maps the reason Network
+/// cannot place the attachment to the caller's error.
+pub(in crate::apply) fn attach(
+    plan: &mut Plan,
+    reader: &impl Reader,
+    intent: AttachmentIntent,
+    refusal: impl FnOnce(PlacementBlockReason) -> ErrorCode,
+) -> Decision<Attachment> {
+    let (address, slice_generation) = reserve_with_error(
+        plan,
+        reader,
+        intent.project,
+        intent.node,
+        intent.assignment,
+        refusal,
+    )?;
+    Ok(Attachment {
+        address,
+        slice_generation,
+    })
+}
+
+/// Quarantine the attachment's address until the network worker
+/// acknowledges the exact `retirement`.
+pub(in crate::apply) fn retire_attachment(
     plan: &mut Plan,
     reader: &impl Reader,
     project: ProjectScope,
-    attachment: &IngressAttachment,
+    attachment: AttachmentRef,
+    retirement: Version,
+) -> StorageResult<()> {
+    retire_ingress_attachment(plan, reader, project, attachment, retirement)
+}
+
+/// Free the attachment's slot at once; only for the fenced incarnation.
+pub(in crate::apply) fn release_fenced_attachment(
+    plan: &mut Plan,
+    reader: &impl Reader,
+    project: ProjectScope,
+    attachment: AttachmentRef,
+) -> StorageResult<()> {
+    release_fenced_ingress(plan, reader, project, attachment)
+}
+
+/// Whether `address` lies in the project address pool, which no feature may
+/// hand out as its own.
+pub(in crate::apply) fn in_project_pool(address: Ipv4Addr) -> bool {
+    ingress_address_conflicts(address)
+}
+
+/// Quarantine the address until the network worker confirms flow cleanup.
+fn retire_ingress_attachment(
+    plan: &mut Plan,
+    reader: &impl Reader,
+    project: ProjectScope,
+    attachment: AttachmentRef,
     retirement: Version,
 ) -> StorageResult<()> {
     let Some(mut network) = committed_project_network(reader, project)? else {
@@ -286,7 +376,7 @@ pub(super) fn retire_ingress_attachment(
         return Ok(());
     }
     let slice = network.slices.get_mut(&slot).ok_or(StoreError::Corrupt)?;
-    if let Some(offset) = slice.members.remove(&attachment.assignment_id) {
+    if let Some(offset) = slice.members.remove(&attachment.assignment) {
         if slice.retired.insert(offset, retirement).is_some() {
             return Err(StoreError::Corrupt);
         }
@@ -344,8 +434,60 @@ pub(super) fn retire_member(
     Ok(())
 }
 
+/// A slice range a host reports for activation must be a workload range
+/// disjoint from the project pool. Checked before any state is read.
+pub(super) fn check_activation_range(base: Ipv4Addr, prefix: u8) -> Decision<()> {
+    if disjoint_workload_range(base, prefix) {
+        Ok(())
+    } else {
+        Err(ErrorCode::InvalidRequest.into())
+    }
+}
+
+/// A host's acknowledgement that its slice is routed. The Cluster standing
+/// check has already passed; `container_eligible` is Container's verdict on
+/// the host, and Network's own ingress rule ([`network::may_activate_slice`])
+/// is the alternative for an ingress host.
+pub(super) fn acknowledge_activation(
+    plan: &mut Plan,
+    reader: &impl Reader,
+    host: &Node,
+    container_eligible: bool,
+    project: ProjectScope,
+    node: NodeActor,
+    generation: Version,
+) -> Decision<()> {
+    if !container_eligible && !network::may_activate_slice(reader, host, project, generation)? {
+        return Err(ErrorCode::PermanentReportAuthority.into());
+    }
+    activate(plan, reader, project, node, generation)
+}
+
+/// A host's acknowledgement that a retired address is cleaned up.
+pub(super) fn acknowledge_address_release(
+    plan: &mut Plan,
+    reader: &impl Reader,
+    project: ProjectScope,
+    node: NodeActor,
+    generation: Version,
+    retirement: Version,
+) -> Decision<()> {
+    release_address(plan, reader, project, node, generation, retirement)
+}
+
+/// A host's acknowledgement that its empty slice is removed.
+pub(super) fn acknowledge_release(
+    plan: &mut Plan,
+    reader: &impl Reader,
+    project: ProjectScope,
+    node: NodeActor,
+    generation: Version,
+) -> Decision<()> {
+    release(plan, reader, project, node, generation)
+}
+
 /// Local packet containment is installed and read back before this command.
-pub(super) fn activate(
+fn activate(
     plan: &mut Plan,
     reader: &impl Reader,
     project: ProjectScope,
@@ -374,7 +516,7 @@ pub(super) fn activate(
     Ok(())
 }
 
-pub(super) fn release_address(
+fn release_address(
     plan: &mut Plan,
     reader: &impl Reader,
     project: ProjectScope,
@@ -408,7 +550,7 @@ pub(super) fn release_address(
     Ok(())
 }
 
-pub(super) fn release(
+fn release(
     plan: &mut Plan,
     reader: &impl Reader,
     project: ProjectScope,
@@ -442,11 +584,11 @@ pub(super) fn release(
 
 /// Confirmed fencing stops the old slice routing. Its exact ingress source
 /// remains reserved until the listener deadline or the old holder's proof.
-pub(super) fn release_fenced_ingress(
+fn release_fenced_ingress(
     plan: &mut Plan,
     reader: &impl Reader,
     project: ProjectScope,
-    attachment: &IngressAttachment,
+    attachment: AttachmentRef,
 ) -> StorageResult<()> {
     let node = attachment.node;
     let Some(mut network) = committed_project_network(reader, project)? else {
@@ -459,7 +601,7 @@ pub(super) fn release_fenced_ingress(
         return Ok(());
     }
     let slice = network.slices.get_mut(&slot).ok_or(StoreError::Corrupt)?;
-    if slice.members.remove(&attachment.assignment_id).is_none() {
+    if slice.members.remove(&attachment.assignment).is_none() {
         return Ok(());
     }
     if !slice.members.is_empty() {
@@ -669,6 +811,209 @@ mod tests {
         assert!(matches!(
             release_address(&mut plan, &tx, PROJECT, FIRST, 1, 17),
             Err(Failure::Rejected(ErrorCode::PermanentReportStale))
+        ));
+    }
+
+    fn intent(node: NodeActor, assignment: u128) -> AttachmentIntent {
+        AttachmentIntent {
+            project: PROJECT,
+            node,
+            assignment: Uuid::from_u128(assignment),
+        }
+    }
+
+    fn attached(tx: &mut MemoryTransaction, node: NodeActor, assignment: u128) -> Attachment {
+        let mut plan = Plan::new(Applied::Empty);
+        let Ok(attachment) = attach(&mut plan, tx, intent(node, assignment), |_| {
+            ErrorCode::NoEligibleNode
+        }) else {
+            panic!("attach failed")
+        };
+        commit(tx, plan);
+        attachment
+    }
+
+    fn reference(node: NodeActor, assignment: u128, slice_generation: Version) -> AttachmentRef {
+        AttachmentRef {
+            node,
+            assignment: Uuid::from_u128(assignment),
+            slice_generation,
+        }
+    }
+
+    #[test]
+    fn attach_then_retire_attachment_quarantines_until_the_exact_release() {
+        let mut tx = MemoryTransaction::default();
+        let first = attached(&mut tx, FIRST, 60);
+        assert!(in_project_pool(first.address));
+        let mut plan = Plan::new(Applied::Empty);
+        assert!(retire_attachment(
+            &mut plan,
+            &tx,
+            PROJECT,
+            reference(FIRST, 60, first.slice_generation),
+            31
+        )
+        .is_ok());
+        commit(&mut tx, plan);
+        let network = committed_project_network(&tx, PROJECT).unwrap().unwrap();
+        assert_eq!(network.address(FIRST, Uuid::from_u128(60)), None);
+        assert_eq!(
+            network.retired_addresses(FIRST).collect::<Vec<_>>(),
+            [RetiredProjectAddress {
+                generation: first.slice_generation,
+                retirement: 31,
+                address: first.address
+            }]
+        );
+        let mut plan = Plan::new(Applied::Empty);
+        assert!(matches!(
+            acknowledge_address_release(&mut plan, &tx, PROJECT, FIRST, first.slice_generation, 30),
+            Err(Failure::Rejected(ErrorCode::PermanentReportStale))
+        ));
+        assert!(acknowledge_address_release(
+            &mut plan,
+            &tx,
+            PROJECT,
+            FIRST,
+            first.slice_generation,
+            31
+        )
+        .is_ok());
+        commit(&mut tx, plan);
+        let network = committed_project_network(&tx, PROJECT).unwrap().unwrap();
+        assert_eq!(network.retired_addresses(FIRST).count(), 0);
+    }
+
+    #[test]
+    fn release_fenced_attachment_frees_the_slot_only_for_the_fenced_incarnation() {
+        let mut tx = MemoryTransaction::default();
+        let first = attached(&mut tx, FIRST, 61);
+        let mut plan = Plan::new(Applied::Empty);
+        for stale in [
+            reference(SECOND, 61, first.slice_generation),
+            reference(FIRST, 61, first.slice_generation + 1),
+            reference(FIRST, 62, first.slice_generation),
+        ] {
+            assert!(release_fenced_attachment(&mut plan, &tx, PROJECT, stale).is_ok());
+            assert!(plan.writes.is_empty());
+        }
+        assert!(release_fenced_attachment(
+            &mut plan,
+            &tx,
+            PROJECT,
+            reference(FIRST, 61, first.slice_generation)
+        )
+        .is_ok());
+        commit(&mut tx, plan);
+        assert_eq!(committed_project_network(&tx, PROJECT).unwrap(), None);
+        assert!(committed_host_networks(&tx, FIRST.node_id)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn attach_refusal_maps_through_the_supplied_closure() {
+        let mut tx = MemoryTransaction::default();
+        let first = attached(&mut tx, FIRST, 63);
+        let mut plan = Plan::new(Applied::Empty);
+        retire_attachment(
+            &mut plan,
+            &tx,
+            PROJECT,
+            reference(FIRST, 63, first.slice_generation),
+            9,
+        )
+        .unwrap();
+        commit(&mut tx, plan);
+        let mut seen = None;
+        let mut plan = Plan::new(Applied::Empty);
+        let result = attach(&mut plan, &tx, intent(SECOND, 64), |reason| {
+            seen = Some(reason);
+            ErrorCode::IngressNodeUnavailable
+        });
+        assert!(matches!(
+            result,
+            Err(Failure::Rejected(ErrorCode::IngressNodeUnavailable))
+        ));
+        assert_eq!(
+            seen,
+            Some(PlacementBlockReason::ProjectNetworkCleanupPending)
+        );
+        assert!(plan.writes.is_empty());
+    }
+
+    #[test]
+    fn activation_range_inside_the_pool_is_invalid_and_slices_must_match_exactly() {
+        let inside: Ipv4Addr = "10.128.0.0".parse().unwrap();
+        let outside: Ipv4Addr = "10.161.0.0".parse().unwrap();
+        for (base, prefix) in [
+            (inside, 24),
+            (outside, 15),
+            (outside, 29),
+            ("10.161.0.1".parse().unwrap(), 24),
+        ] {
+            assert!(
+                matches!(
+                    check_activation_range(base, prefix),
+                    Err(Failure::Rejected(ErrorCode::InvalidRequest))
+                ),
+                "{base}/{prefix}"
+            );
+        }
+        assert!(check_activation_range(outside, 24).is_ok());
+
+        let mut tx = MemoryTransaction::default();
+        let slice = attached(&mut tx, FIRST, 65);
+        let host = crate::apply::cluster_tests::node(FIRST, false);
+        for (case, node, generation) in [
+            ("older generation", FIRST, slice.slice_generation - 1),
+            ("other incarnation", SECOND, slice.slice_generation),
+        ] {
+            let mut plan = Plan::new(Applied::Empty);
+            assert!(
+                matches!(
+                    acknowledge_activation(&mut plan, &tx, &host, true, PROJECT, node, generation),
+                    Err(Failure::Rejected(ErrorCode::PermanentReportStale))
+                ),
+                "{case}"
+            );
+            assert!(
+                matches!(
+                    acknowledge_release(&mut plan, &tx, PROJECT, node, generation),
+                    Err(Failure::Rejected(ErrorCode::PermanentReportStale))
+                ),
+                "{case}"
+            );
+        }
+        let mut plan = Plan::new(Applied::Empty);
+        assert!(acknowledge_activation(
+            &mut plan,
+            &tx,
+            &host,
+            true,
+            PROJECT,
+            FIRST,
+            slice.slice_generation
+        )
+        .is_ok());
+        commit(&mut tx, plan);
+        let network = committed_project_network(&tx, PROJECT).unwrap().unwrap();
+        assert!(network
+            .slices()
+            .any(|slice| slice.node == FIRST && slice.routed));
+        let mut plan = Plan::new(Applied::Empty);
+        assert!(matches!(
+            acknowledge_activation(
+                &mut plan,
+                &tx,
+                &host,
+                false,
+                PROJECT,
+                FIRST,
+                slice.slice_generation
+            ),
+            Err(Failure::Rejected(ErrorCode::PermanentReportAuthority))
         ));
     }
 }
