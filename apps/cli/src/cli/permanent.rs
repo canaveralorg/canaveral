@@ -312,6 +312,13 @@ fn placement_step_known(step: &RemotePlacementStep) -> bool {
 
 fn validate_output(value: &Value) -> Result<(), Failure> {
     if let Some(output) = value.get("replicaOutput") {
+        if !output.as_array().is_some_and(|replicas| {
+            replicas
+                .iter()
+                .all(super::output::members_have_known_fields)
+        }) {
+            return Err(Failure::Network);
+        }
         let entries: Vec<super::output::ReplicaOutput> =
             serde_json::from_value(output.clone()).map_err(|_| Failure::Network)?;
         for entry in entries {
@@ -383,6 +390,12 @@ mod tests {
             true
         );
         assert_eq!(response["replicaOutput"][1]["state"], "output_busy");
+        let mut extra = response.clone();
+        extra["replicaOutput"][0]["members"][0]["extra"] = json!("\x1b[2J");
+        assert!(validate_output(&extra).is_err());
+        let mut raw = response.clone();
+        raw["replicaOutput"][0]["members"][0]["stdout"]["raw"] = json!("\x1b[2J");
+        assert!(validate_output(&raw).is_err());
     }
 
     #[test]
