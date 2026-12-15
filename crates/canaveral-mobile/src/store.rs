@@ -9,7 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
 /// Prefix of a journal directory that `forget` has taken away.
@@ -134,7 +134,7 @@ pub fn exists(path: &Path) -> Result<bool> {
 }
 
 pub fn identity(path: &Path) -> Result<Option<String>> {
-    Ok(metadata(path)?.map(|found| format!("{}/{}", found.dev(), found.ino())))
+    Ok(metadata(path)?.map(|found| identity_of(&found)))
 }
 
 pub fn remove_file(path: &Path) -> Result<()> {
@@ -147,13 +147,24 @@ pub fn remove_file(path: &Path) -> Result<()> {
 }
 
 /// Confirms a real directory of this account that nobody else can enter.
+///
+/// The directory is opened one name at a time from `/`, never through a link, and the
+/// owner and mode are read from that open directory, so both checks are about the same
+/// object. realpath(3) is not used: macOS answers it from a name cache that can still
+/// hold the old name of a directory that was renamed away, for a directory that never
+/// moved.
 pub fn confirm_private(path: &Path) -> Result<()> {
-    let found = metadata(path)?;
+    let found = match open_unlinked(path) {
+        Ok(directory) => Some(
+            directory
+                .metadata()
+                .map_err(|error| io_error("Device storage cannot be inspected", error))?,
+        ),
+        Err(error) if not_a_directory(&error) => None,
+        Err(error) => return Err(io_error("Device storage cannot be inspected", error)),
+    };
     let private = found.is_some_and(|found| {
-        found.is_dir()
-            && found.uid() == unsafe { libc::geteuid() }
-            && found.mode() & 0o077 == 0
-            && fs::canonicalize(path).is_ok_and(|real| real == path)
+        found.is_dir() && found.uid() == unsafe { libc::geteuid() } && found.mode() & 0o077 == 0
     });
     if private {
         Ok(())
@@ -163,6 +174,63 @@ pub fn confirm_private(path: &Path) -> Result<()> {
             "Device storage must be a real, private directory of this account.",
         )
     }
+}
+
+/// Nothing is there, or what is there is a link or no directory, on the way or at the end.
+fn not_a_directory(error: &io::Error) -> bool {
+    error.kind() == ErrorKind::NotFound
+        || error.kind() == ErrorKind::InvalidInput
+        || matches!(
+            error.raw_os_error(),
+            Some(libc::ELOOP | libc::ENOTDIR | libc::EMLINK)
+        )
+}
+
+/// Opens a directory by walking down from `/` one name at a time, refusing a relative
+/// path, `..` and a link at any step. Opening only for search keeps a directory that
+/// may be entered but not listed, such as a home directory's parent, on the way.
+fn open_unlinked(path: &Path) -> io::Result<File> {
+    use std::ffi::CString;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const SEARCH: libc::c_int = libc::O_PATH;
+    #[cfg(target_vendor = "apple")]
+    const SEARCH: libc::c_int = libc::O_SEARCH;
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    const SEARCH: libc::c_int = libc::O_RDONLY;
+    let invalid = || io::Error::new(ErrorKind::InvalidInput, "not an absolute path of names");
+    let open = |at: libc::c_int, name: &[u8]| -> io::Result<File> {
+        let name = CString::new(name).map_err(|_| invalid())?;
+        loop {
+            let flags = SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            let found = unsafe { libc::openat(at, name.as_ptr(), flags) };
+            if found >= 0 {
+                return Ok(unsafe { File::from_raw_fd(found) });
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    };
+    let mut parts = path.components();
+    if parts.next() != Some(Component::RootDir) {
+        return Err(invalid());
+    }
+    let mut directory = open(libc::AT_FDCWD, b"/")?;
+    for part in parts {
+        let Component::Normal(name) = part else {
+            return Err(invalid());
+        };
+        directory = open(directory.as_raw_fd(), name.as_bytes())?;
+    }
+    Ok(directory)
+}
+
+/// The same `dev/ino` form as [`identity`].
+fn identity_of(found: &fs::Metadata) -> String {
+    format!("{}/{}", found.dev(), found.ino())
 }
 
 pub fn private_dir(path: &Path) -> Result<()> {
@@ -349,17 +417,44 @@ impl Layout {
         private_dir(&self.journals)?;
         let journal = self.journal(machine_id);
         let path = journal.join("assignment.lock");
+        // A failure that may have come from a directory `forget` took away, kept in case
+        // the attempts run out on it.
+        let mut unsure = None;
         for _ in 0..8 {
+            // Held open for the attempt, the directory keeps its inode, so a directory made
+            // after it went away never has the same number, also where numbers are reused.
+            let before = open_unlinked(&journal).ok();
             let lock = private_dir(&journal).and_then(|()| take(&path));
             // `forget` may have moved the directory away at any point of this. A lock on a
-            // file that is no longer there excludes nobody.
-            match lock {
+            // file that is no longer there excludes nobody, and a failure in a directory
+            // that went away says nothing about the one the next holder makes. A failure
+            // in a directory that stayed where it was is real.
+            let error = match lock {
                 Ok(lock) if lock.is_at(&path)? => return Ok(lock),
-                Err(error) if error.code == Code::Busy || exists(&path)? => return Err(error),
-                _ => {}
+                Ok(_) => {
+                    unsure = None;
+                    continue;
+                }
+                Err(error) if error.code == Code::Busy => return Err(error),
+                Err(error) => error,
+            };
+            let Some(before) = before else {
+                // There was no directory to compare with.
+                unsure = Some(error);
+                continue;
+            };
+            let before = before
+                .metadata()
+                .map_err(|error| io_error("Removal journals cannot be inspected", error))?;
+            if identity(&journal)? == Some(identity_of(&before)) {
+                return Err(error);
             }
+            unsure = None;
         }
-        refuse(Code::Busy, "This device's records are being dropped.")
+        match unsure {
+            Some(error) => Err(error),
+            None => refuse(Code::Busy, "This device's records are being dropped."),
+        }
     }
 
     /// Drops every record of one assignment. The caller holds its lock. The directory
@@ -556,6 +651,43 @@ mod tests {
     }
 
     #[test]
+    fn privacy_is_checked_on_the_directory_that_was_opened() {
+        let root = temp();
+        let real = root.join("real");
+        private_dir(&real).unwrap();
+        confirm_private(&real).unwrap();
+        let refused = |path: &Path| confirm_private(path).unwrap_err().code;
+        std::os::unix::fs::symlink(&real, root.join("link")).unwrap();
+        std::os::unix::fs::symlink(&root, root.join("up")).unwrap();
+        fs::write(root.join("file"), "").unwrap();
+        for path in [
+            root.join("link"),
+            root.join("up/real"),
+            real.join("../real"),
+            PathBuf::from("real"),
+            root.join("gone"),
+            root.join("file"),
+            root.join("file/real"),
+        ] {
+            assert_eq!(refused(&path), Code::Ownership, "{}", path.display());
+        }
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o750)).unwrap();
+        assert_eq!(refused(&real), Code::Ownership);
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // A directory that took the name of one that was renamed away is checked for what
+        // it is, whatever name a cache still holds for either of them.
+        let moved = root.join(".forgotten-real");
+        for _ in 0..64 {
+            fs::rename(&real, &moved).unwrap();
+            private_dir(&real).unwrap();
+            confirm_private(&real).unwrap();
+            fs::remove_dir_all(&moved).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn vanished_storage_is_never_created_again() {
         let root = temp();
         let layout = layout(&root);
@@ -639,15 +771,58 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_never_touches_what_the_next_holder_made() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    fn a_failure_in_records_that_were_dropped_is_not_a_failure() {
         let root = temp();
         let (layout, id) = (layout(&root), Uuid::new_v4());
-        let (inside, rounds) = (AtomicBool::new(false), AtomicUsize::new(0));
+        drop(layout.lock(id).unwrap());
+        let calls = std::cell::Cell::new(0);
+        // The holder before this one drops the records, and the one after it makes new
+        // ones, while this attempt fails on the directory that went away.
+        let held = layout
+            .lock_by(id, &|path| {
+                calls.set(calls.get() + 1);
+                if calls.get() > 1 {
+                    return FileLock::now(path, "busy");
+                }
+                layout.forget(id)?;
+                drop(layout.lock(id)?);
+                refuse(Code::Ownership, "gone")
+            })
+            .unwrap();
+        assert_eq!(calls.get(), 2);
+        assert!(held
+            .is_at(&layout.journal(id).join("assignment.lock"))
+            .unwrap());
+        drop(held);
+
+        // A failure in a directory that stays where it is is reported, also the first time
+        // the directory is made.
+        for id in [id, Uuid::new_v4()] {
+            let failed = layout
+                .lock_by(id, &|_| refuse(Code::Ownership, "real"))
+                .unwrap_err();
+            assert_eq!(failed.code, Code::Ownership);
+        }
+
+        // So is one that keeps taking the directory with it, rather than being called busy.
+        let failed = layout
+            .lock_by(Uuid::new_v4(), &|path| {
+                fs::remove_dir_all(path.parent().unwrap()).unwrap();
+                refuse(Code::Ownership, "real")
+            })
+            .unwrap_err();
+        assert_eq!(failed.code, Code::Ownership);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Four holders take the lock, write a record and drop the records, `rounds` times.
+    fn forget_while_others_lock(layout: &Layout, id: Uuid, rounds: usize) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        let (inside, done) = (AtomicBool::new(false), AtomicUsize::new(0));
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
-                    while rounds.load(SeqCst) < 100 {
+                    while done.load(SeqCst) < rounds {
                         let held = match layout.lock(id) {
                             Ok(held) => held,
                             Err(error) if error.code == Code::Busy => continue,
@@ -660,18 +835,37 @@ mod tests {
                         assert!(mine.exists(), "an earlier holder deleted this record");
                         inside.store(false, SeqCst);
                         layout.forget(id).unwrap();
-                        rounds.fetch_add(1, SeqCst);
+                        done.fetch_add(1, SeqCst);
                         drop(held);
                     }
                 });
             }
         });
+    }
+
+    #[test]
+    fn forgetting_never_touches_what_the_next_holder_made() {
+        let root = temp();
+        let (layout, id) = (layout(&root), Uuid::new_v4());
+        forget_while_others_lock(&layout, id, 100);
         // What a crash left half deleted goes with the next one.
         fs::create_dir(layout.journals.join(".forgotten-x")).unwrap();
         let held = layout.lock(id).unwrap();
         layout.forget(id).unwrap();
         drop(held);
         assert_eq!(fs::read_dir(&layout.journals).unwrap().count(), 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The queue failure of `forgetting_never_touches_what_the_next_holder_made` came about
+    /// once in a few dozen runs, so the same contention runs here for far longer.
+    #[test]
+    fn forgetting_stays_safe_over_many_rounds() {
+        let root = temp();
+        let layout = layout(&root);
+        for _ in 0..20 {
+            forget_while_others_lock(&layout, Uuid::new_v4(), 100);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

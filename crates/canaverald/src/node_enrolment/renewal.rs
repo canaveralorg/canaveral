@@ -340,15 +340,17 @@ impl Lane {
                 (tokio::time::Instant::now() + Duration::from_millis(1)).min(deadline),
             )
             .await;
-            if tokio::time::Instant::now() >= deadline {
-                return Err(Refused::ClockUnavailable);
-            }
+            // Look before giving up: a task woken late by a busy runtime has seen the
+            // clock advance, and the budget only bounds the wait for a clock that does not.
             let after = self.sample()?;
             if after.0 != before.0 || after.1 < before.1 {
                 return Err(Refused::ClockUnavailable);
             }
             if after.1 > before.1 {
                 return Ok(after);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(Refused::ClockUnavailable);
             }
         }
     }
@@ -456,6 +458,24 @@ async fn signing_clock_tolerates_equal_samples_until_it_advances() {
     let frozen = tokio::time::Instant::now();
     assert_eq!(lane.clock_progress().await, Err(Refused::ClockUnavailable));
     assert_eq!(frozen.elapsed(), Duration::from_millis(20));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_late_wakeup_still_sees_the_clock_advance() {
+    let origin = Uuid::from_u128(99);
+    let start = std::time::Instant::now();
+    let mut lane = Lane::new(OrdinaryRenewal::FixedEpoch);
+    lane.test_clock = Some(Arc::new(move || {
+        (origin, LeaseInstant(start.elapsed().as_nanos() as u64))
+    }));
+    // Another task holds the runtime past the progress budget, as on a busy host.
+    let stall = async {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Lane::PROGRESS_BUDGET * 3);
+    };
+    let (progress, ()) = tokio::join!(lane.clock_progress(), stall);
+    assert!(progress.is_ok_and(|(seen, _)| seen == origin));
 }
 
 fn position(id: LogId) -> LeasePosition {

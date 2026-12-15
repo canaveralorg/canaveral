@@ -915,6 +915,7 @@ async fn delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer
         network.cut(offline, node, true);
     }
     let term = store.leader_command_authority().await.unwrap().term;
+    // A host budget, so that it runs out while the follower still holds the write.
     send_heartbeat(
         &mut first,
         first_request,
@@ -943,6 +944,31 @@ async fn delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer
     );
     assert_eq!(lane.available(), 63);
 
+    // A loaded host wakes every thread late, the daemon's or not. A thread of its own,
+    // outside this runtime, measures by how much, so a daemon that holds up the runtime
+    // is not excused by it. An answer can be late by that twice, for the server's budget
+    // to fire and for the client to read the reply, and never by more than LATE_CAP.
+    const LATE_CAP: Duration = Duration::from_millis(250);
+    // Stops the probe also when an assertion below fails.
+    struct Stop(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let quiet = Stop(Arc::default());
+    let probe = std::thread::spawn({
+        let stop = quiet.0.clone();
+        move || {
+            let mut late = Duration::ZERO;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let due = std::time::Instant::now() + Duration::from_millis(1);
+                std::thread::sleep(Duration::from_millis(1));
+                late = late.max(due.elapsed());
+            }
+            late
+        }
+    });
     let mut requests = JoinSet::new();
     for (index, (mut stream, heartbeat)) in streams.into_iter().enumerate() {
         let checkpoint = checkpoint.clone();
@@ -952,7 +978,8 @@ async fn delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer
             } else {
                 HOST_BUDGET - Duration::from_millis(75)
             };
-            let reply = tokio::time::timeout(HOST_BUDGET, async {
+            let sent = tokio::time::Instant::now();
+            let reply = tokio::time::timeout(HOST_BUDGET + LATE_CAP, async {
                 send_heartbeat(
                     &mut stream,
                     heartbeat,
@@ -963,6 +990,7 @@ async fn delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer
             })
             .await
             .expect("seed 9077: host got neither grant nor refusal inside its budget");
+            let waited = sent.elapsed();
             let granted = match reply {
                 Reply::Renewal { .. } => {
                     assert_eq!(verified_grant(reply, &checkpoint).heartbeat, heartbeat);
@@ -974,21 +1002,29 @@ async fn delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer
                 } => false,
                 _ => panic!("seed 9077: host got a non-retryable response"),
             };
-            (index, granted)
+            (index, granted, waited)
         });
     }
     // Keep the delayed frame held until one short-budget caller is explicitly
     // refused. The other callers may then be served or refused by their deadline.
-    let mut answered = 0;
+    let mut waits = Vec::new();
     while let Some(answer) = requests.join_next().await {
-        let (index, granted) = answer.unwrap();
+        let (index, granted, waited) = answer.unwrap();
         if index == 0 {
             assert!(!granted);
             delay.release.notify_one();
         }
-        answered += 1;
+        waits.push((index, waited));
     }
-    assert_eq!(answered, 16);
+    drop(quiet);
+    let late = probe.join().unwrap();
+    assert_eq!(waits.len(), 16);
+    for (index, waited) in waits {
+        assert!(
+            waited <= HOST_BUDGET + (late * 2).min(LATE_CAP),
+            "seed 9077: host {index} got no answer inside its budget: {waited:?}, threads late by {late:?}"
+        );
+    }
     let mut next = connect_heartbeat(endpoint, certificate, (&next_key, &next_issued)).await;
     let started = tokio::time::Instant::now();
     let mut drained = None;
