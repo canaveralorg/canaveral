@@ -1,13 +1,17 @@
 use super::*;
 
 mod cluster;
-use super::identity::setup::put_bootstrap_setup;
 #[cfg(test)]
-pub(super) use cluster::prepare as prepare_cluster;
+pub(super) use super::compose::cluster::prepare as prepare_cluster;
+pub(super) use super::compose::cluster::{ephemeral_assign, ephemeral_unassign};
+use super::identity::setup::put_bootstrap_setup;
 pub(super) use cluster::{
-    cluster_guard, current_node, ephemeral_assign, ephemeral_unassign, node_defaults, node_ledger,
+    assignment_reserved, assignment_target, cluster_guard, current_node, lease_revision,
+    newly_fences, node_defaults, node_ledger, remove_node, reserve, set_placement_hold, unassign,
     write_ledger, PlacementHolds,
 };
+// Only `compose::cluster` calls Cluster's own command handler.
+pub(super) use cluster::prepare as cluster_commands;
 // Cluster's handlers still find objects through Identity's tenant lookup.
 use super::identity::tenant::any_object;
 
@@ -671,7 +675,9 @@ pub(super) fn prepare(
         {
             ephemeral::prepare(reader, identity, command)
         }
-        mutation => cluster::prepare(reader, &ephemeral::Holds, identity, command, mutation),
+        mutation => {
+            super::compose::cluster::prepare(reader, &ephemeral::Holds, identity, command, mutation)
+        }
     }
 }
 

@@ -175,6 +175,32 @@ hold an assignment is for, fence leases with the node, and tell whether a
 workload is a lease) and Environment implements it. Composition passes the
 implementation to Cluster and Container.
 
+Cluster events that reach other owners run through one composition module,
+`apply::compose::cluster`, and only there. For an assignment it gathers the
+facts first: Compute's slot check, Environment's hold and Cluster's own
+assignment index. It passes them to the pure `admit_assignment` as data,
+refusals included, so the checks keep one order: the node incarnation, the
+ledger revision, the request's shape, the slot, the hold, an existing
+assignment, then placement and capacity. The ledger, the assignment index,
+the permanent reservation and the consumed hold are staged in one plan.
+Before a placement hold, composition reads Network's fact that published
+routes still claim assignments on the node, which refuses only an unfencing
+(`ingress_withdrawal_pending`). Tenancy changes and re-enrolment receive
+Network's committed host networks the same way. An unassignment releases the
+reservation first; Network then retires the workload's project address from
+the committed reservation, not from the rows the same plan prunes.
+
+A committed fence returns a `NodeExclusion`: the node incarnation, the new
+ledger revision and the workloads it released, in ledger order. Composition
+fans it out in a fixed order: Compute drains (when the hold also drains) and
+fences, then the project networks, then ingress, then for each released
+workload Environment fences the lease and the assignment rows are pruned, and
+Environment's returned charges are written once at the end. `NodeExclusion`
+means a committed fence and nothing more. Failover exclusion evidence, the
+storage and network proof that a failed node can no longer serve, is
+deferred; until it exists, the recovery package confirms that exclusion
+itself, as described below.
+
 The reserve caps what a failover can borrow from currently free ephemeral
 budget. Ephemeral reservations record whether they are preemptible. A
 failover that would fit after preemption returns `preemption_required` and

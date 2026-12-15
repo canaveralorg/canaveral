@@ -5193,3 +5193,458 @@ fn protected_execution_port_keeps_the_write_order() {
         ]
     );
 }
+
+// Composition goldens (CVRL-95 S8 and S9). Each pins the writes and changes a
+// Cluster command staged on the commit before Cluster's composition module
+// existed. Moving the cross-owner steps into `compose::cluster` must leave
+// every one of them unchanged, in the same order.
+
+const COMPOSE_PROJECT: ProjectScope = ProjectScope {
+    organisation_id: Uuid::from_u128(12_001),
+    project_id: Uuid::from_u128(12_002),
+};
+
+/// The staged plan of `command`, prepared without applying it.
+fn staged(tx: &MemoryTransaction, command: &CommandV2) -> Plan {
+    let identity = identify(tx, command.actor, command.at).unwrap();
+    prepare(tx, identity, command).unwrap_or_else(|_| panic!("{:?} was refused", command.mutation))
+}
+
+/// The kinds of the staged keys in order, and an FNV-1a digest of the whole
+/// plan: its outcome, every write with its full key and record, and every
+/// change.
+fn plan_golden(plan: &Plan) -> (Vec<String>, u64) {
+    let keys = plan
+        .writes
+        .iter()
+        .map(|(key, _)| {
+            let text = format!("{key:?}");
+            text.split('(').next().unwrap_or_default().to_owned()
+        })
+        .collect();
+    let text = format!("{:?}|{:?}|{:?}", plan.outcome, plan.writes, plan.events);
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in text.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    (keys, hash)
+}
+
+fn compose_vm() -> PermanentSpec {
+    PermanentSpec {
+        schema_version: 1,
+        name: "compose".into(),
+        workload: PermanentConfig::Vm(VmSpec {
+            architecture: "aarch64".into(),
+            resources: amounts([25, 0, 0, 0]),
+            boot: VmBoot::Linux {
+                image: ImageRef { id: id(12_090) },
+            },
+            volumes: vec![],
+            secrets: vec![],
+        }),
+    }
+}
+
+/// HOST alone takes work. A project owns a permanent VM, not yet assigned.
+fn compose_fixture() -> (MemoryTransaction, Actor, Object) {
+    let (mut tx, _) = fixture();
+    for actor in [CONTROL, SECOND] {
+        let mut node = fixture_node(&tx, actor);
+        node.cluster.roles.host.clear();
+        put_node(&mut tx, node);
+    }
+    let mut node = fixture_node(&tx, HOST);
+    node.cluster.budgets = NodeBudgets {
+        volume_bytes: 0,
+        permanent: amounts([200, 0, 0, 0]),
+        ephemeral: amounts([1_000, 0, 0, 0]),
+        headroom: amounts([100, 0, 0, 0]),
+        failover_reserve: Some(amounts([150, 0, 0, 0])),
+    };
+    put_node(&mut tx, node);
+    let (owner, account) = put_person(&mut tx, 20, false);
+    put_tenant(
+        &mut tx,
+        COMPOSE_PROJECT,
+        &[(account, OrganisationRole::Owner, ProjectRole::Owner)],
+    );
+    let object = obj(
+        Collection::Permanent {
+            project: COMPOSE_PROJECT,
+            resource_kind: PermanentKind::Vm,
+        },
+        id(12_100),
+    );
+    let created = run(
+        &mut tx,
+        command(
+            owner,
+            1,
+            None,
+            Mutation::CreatePermanent {
+                object,
+                spec: Box::new(compose_vm()),
+                manager: PermanentManager::Direct,
+            },
+        ),
+    );
+    assert!(matches!(created, Applied::Resource(_)), "{created:?}");
+    (tx, owner, object)
+}
+
+fn assign_compose_vm(tx: &MemoryTransaction, seq: u64) -> CommandV2 {
+    let generation = permanent::row(tx, obj_vm()).ok().unwrap().generation;
+    command(
+        Actor::Node(CONTROL),
+        seq,
+        None,
+        Mutation::AssignPermanent {
+            object: obj_vm(),
+            replica: 0,
+            generation,
+            node: HOST,
+            expected_revision: mutation::node_ledger(tx, HOST.node_id).unwrap().revision,
+        },
+    )
+}
+
+fn obj_vm() -> Object {
+    obj(
+        Collection::Permanent {
+            project: COMPOSE_PROJECT,
+            resource_kind: PermanentKind::Vm,
+        },
+        id(12_100),
+    )
+}
+
+/// The fixture with the VM assigned to HOST and holding a project address
+/// that a published route claims, plus an admitted ephemeral lease on HOST.
+fn compose_fenceable() -> (MemoryTransaction, Uuid, Uuid) {
+    let (mut tx, owner, object) = compose_fixture();
+    let assign = assign_compose_vm(&tx, 2);
+    let assigned = run(&mut tx, assign);
+    assert!(matches!(assigned, Applied::Resource(_)), "{assigned:?}");
+    let workload = permanent_assignment(object, 0);
+    let mut plan = Plan::new(Applied::Empty);
+    let (address, slice_generation) =
+        project_network::reserve(&mut plan, &tx, COMPOSE_PROJECT, HOST, workload)
+            .unwrap_or_else(|_| panic!("reserve a project address"));
+    // A second member that no route claims, so the fence retires it.
+    project_network::reserve(&mut plan, &tx, COMPOSE_PROJECT, HOST, id(12_201))
+        .unwrap_or_else(|_| panic!("reserve a second project address"));
+    for (key, value) in plan.writes {
+        tx.put(key, value).unwrap();
+    }
+    let route = obj(
+        Collection::Permanent {
+            project: COMPOSE_PROJECT,
+            resource_kind: PermanentKind::Route,
+        },
+        id(12_300),
+    );
+    tx.put(
+        RecordKey::IngressProject(COMPOSE_PROJECT),
+        Record::IngressRoutes(vec![route]),
+    )
+    .unwrap();
+    tx.put(
+        RecordKey::IngressNode(HOST),
+        Record::IngressRoutes(vec![route]),
+    )
+    .unwrap();
+    tx.put(
+        RecordKey::IngressClaim(route),
+        Record::IngressClaim(Box::new(IngressClaim {
+            route,
+            route_generation: 1,
+            generation: 1,
+            port: 9000,
+            withdrawal_reason: None,
+            attachments: vec![IngressAttachment {
+                node: HOST,
+                addresses: vec!["192.0.2.1".parse().unwrap()],
+                assignment_id: workload,
+                address,
+                slice_generation,
+                grant_deadline: None,
+                withdrawal_requested: false,
+                withdrawn: false,
+            }],
+        })),
+    )
+    .unwrap();
+    let request_id = id(12_400);
+    let submitted = run(
+        &mut tx,
+        command(
+            owner,
+            3,
+            None,
+            Mutation::SubmitEphemeral {
+                project: COMPOSE_PROJECT,
+                request_id,
+                spec: EphemeralSpec {
+                    kind: EphemeralKind::LinuxSandbox,
+                    image: "fixture:1".into(),
+                    image_source: ImageSource::Installation,
+                    architecture: "aarch64".into(),
+                    workload_kind: WorkloadKind::General,
+                    resources: amounts([10, 0, 0, 0]),
+                    duration_seconds: 100,
+                    access: BTreeSet::new(),
+                    priority: 1,
+                    preemptible: false,
+                    queue_deadline: 500,
+                },
+            },
+        ),
+    );
+    assert!(!matches!(submitted, Applied::Rejected(_)), "{submitted:?}");
+    let Ok(View::EphemeralAdmission(Some(expected))) =
+        read_as(&tx, Actor::Node(CONTROL), QueryKind::PlanEphemeralAdmission)
+    else {
+        panic!("expected an ephemeral admission")
+    };
+    let lease = id(12_500);
+    let admitted = run(
+        &mut tx,
+        command(
+            Actor::Node(CONTROL),
+            4,
+            None,
+            Mutation::AdmitEphemeral {
+                expected,
+                lease_id: lease,
+            },
+        ),
+    );
+    assert!(!matches!(admitted, Applied::Rejected(_)), "{admitted:?}");
+    (tx, workload, lease)
+}
+
+fn compose_fence(tx: &MemoryTransaction, seq: u64) -> CommandV2 {
+    command(
+        Actor::Node(CONTROL),
+        seq,
+        None,
+        Mutation::SetPlacementHold {
+            node: HOST,
+            expected_revision: mutation::node_ledger(tx, HOST.node_id).unwrap().revision,
+            hold: PlacementHold {
+                fenced: true,
+                draining: true,
+            },
+        },
+    )
+}
+
+#[test]
+fn compose_fence_stages_the_parent_commit_sequence() {
+    let (tx, _, _) = compose_fenceable();
+    assert_eq!(
+        plan_golden(&staged(&tx, &compose_fence(&tx, 5))),
+        (
+            [
+                "Subject",
+                "CapacityLedger",
+                "PermanentDrain",
+                "PermanentFence",
+                "ProjectNetwork",
+                "IngressFence",
+                "IngressFenceEntry",
+                "IngressFenceQueue",
+                "EphemeralAssignment",
+                "LeaseCredential",
+                "Subject",
+                "AssignmentRevision",
+                "PermanentReservation",
+                "AssignmentNode",
+                "AssignmentRevision",
+                "PermanentReservation",
+                "AssignmentNode",
+                "EphemeralUsage",
+                "EphemeralUsage",
+            ]
+            .map(String::from)
+            .to_vec(),
+            5_197_492_010_575_518_909,
+        )
+    );
+}
+
+#[test]
+fn compose_assign_permanent_stages_the_parent_commit_sequence() {
+    let (tx, _, _) = compose_fixture();
+    assert_eq!(
+        plan_golden(&staged(&tx, &assign_compose_vm(&tx, 2))),
+        (
+            [
+                "Subject",
+                "CapacityLedger",
+                "AssignmentRevision",
+                "AssignmentNode",
+                "PermanentReservation",
+            ]
+            .map(String::from)
+            .to_vec(),
+            16_767_605_201_127_570_216,
+        )
+    );
+}
+
+#[test]
+fn compose_unassign_and_removal_stage_the_parent_commit_sequence() {
+    let (tx, workload, _) = compose_fenceable();
+    // The workload holds a project address; Network retires it from the
+    // committed reservation, after Cluster prunes the assignment rows.
+    let unassign = command(
+        Actor::Node(CONTROL),
+        5,
+        None,
+        Mutation::Unassign {
+            node: HOST,
+            workload_id: workload,
+            expected_revision: mutation::node_ledger(&tx, HOST.node_id).unwrap().revision,
+        },
+    );
+    assert_eq!(
+        plan_golden(&staged(&tx, &unassign)),
+        (
+            [
+                "Subject",
+                "CapacityLedger",
+                "AssignmentNode",
+                "AssignmentRevision",
+                "PermanentReservation",
+                "ProjectNetwork",
+            ]
+            .map(String::from)
+            .to_vec(),
+            5_649_399_953_598_261_663,
+        )
+    );
+    let (_, operator) = fixture();
+    let remove = command(
+        operator,
+        5,
+        Some(fixture_node(&tx, HOST).version),
+        Mutation::RemoveNode {
+            node: HOST,
+            force: true,
+        },
+    );
+    assert_eq!(
+        plan_golden(&staged(&tx, &remove)),
+        (
+            ["Subject", "CapacityLedger"].map(String::from).to_vec(),
+            11_383_455_485_608_866_956,
+        )
+    );
+}
+
+#[test]
+fn a_committed_fence_returns_its_exclusion_evidence() {
+    let (tx, workload, lease) = compose_fenceable();
+    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let hold = |fenced, draining| PlacementHold { fenced, draining };
+    let decided = |hold, ingress_claims| {
+        mutation::set_placement_hold(&tx, HOST, revision, hold, ingress_claims, AT + 5)
+    };
+    // A fence releases every reservation, in ledger order, at the new
+    // revision.
+    let Ok(Some((_, Some(exclusion)))) = decided(hold(true, true), false) else {
+        panic!("a fence is committed with its evidence")
+    };
+    let mut released = vec![workload, lease];
+    released.sort();
+    assert_eq!(
+        exclusion,
+        NodeExclusion {
+            node: HOST,
+            ledger_revision: revision + 1,
+            released,
+        }
+    );
+    // Draining alone excludes nothing.
+    assert!(matches!(
+        decided(hold(false, true), false),
+        Ok(Some((_, None)))
+    ));
+    // A hold already in place changes nothing.
+    assert!(matches!(decided(hold(false, false), false), Ok(None)));
+    // Network's ingress fact refuses only an unfencing.
+    assert!(matches!(
+        decided(hold(true, false), true),
+        Ok(Some((_, Some(_))))
+    ));
+}
+
+#[test]
+fn unfencing_waits_for_the_ingress_fact() {
+    let (mut tx, _, _) = compose_fenceable();
+    let fence = compose_fence(&tx, 5);
+    assert!(matches!(run(&mut tx, fence), Applied::Recorded { .. }));
+    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let unfence = PlacementHold::default();
+    assert!(matches!(
+        mutation::set_placement_hold(&tx, HOST, revision, unfence, true, AT + 6),
+        Err(Failure::Rejected(ErrorCode::IngressWithdrawalPending))
+    ));
+    assert!(matches!(
+        mutation::set_placement_hold(&tx, HOST, revision, unfence, false, AT + 6),
+        Ok(Some((_, None)))
+    ));
+}
+
+#[test]
+fn assignment_is_deterministic_exhausts_and_refuses_a_concurrent_reservation() {
+    let (mut tx, _, _) = compose_fixture();
+    let request = || PlacementRequest {
+        resources: amounts([60, 0, 0, 0]),
+        bucket: Bucket::Permanent,
+        ..placement_request()
+    };
+    let assign = |tx: &MemoryTransaction, seq, workload_id| {
+        command(
+            Actor::Node(CONTROL),
+            seq,
+            None,
+            Mutation::Assign {
+                node: HOST,
+                expected_revision: mutation::node_ledger(tx, HOST.node_id).unwrap().revision,
+                workload_id,
+                request: request(),
+                slot: None,
+            },
+        )
+    };
+    // The same command on the same state stages the same plan.
+    let first = assign(&tx, 2, id(12_601));
+    assert_eq!(
+        plan_golden(&staged(&tx, &first)),
+        plan_golden(&staged(&tx.clone(), &first))
+    );
+    // A reservation read at the revision another one committed first is
+    // refused, and leaves the ledger as it was.
+    let concurrent = assign(&tx, 3, id(12_602));
+    assert!(matches!(run(&mut tx, first), Applied::Resource(_)));
+    let after_first = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    assert!(matches!(run(&mut tx, concurrent), Applied::Rejected(_)));
+    assert_eq!(
+        mutation::node_ledger(&tx, HOST.node_id).unwrap(),
+        after_first
+    );
+    // The permanent budget of 200 takes three 60s; the fourth is refused.
+    for (seq, workload) in [(4, 12_603), (5, 12_604)] {
+        let next = assign(&tx, seq, id(workload));
+        assert!(matches!(run(&mut tx, next), Applied::Resource(_)));
+    }
+    let exhausted = assign(&tx, 6, id(12_605));
+    assert_eq!(
+        run(&mut tx, exhausted),
+        Applied::Rejected(ErrorCode::InsufficientCpu)
+    );
+}

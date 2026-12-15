@@ -5,6 +5,7 @@
 mod capacity;
 mod consensus;
 mod control;
+mod fence;
 pub(crate) mod host_contact;
 mod node;
 pub(crate) mod placement;
@@ -15,6 +16,7 @@ mod standing;
 pub use capacity::*;
 pub use consensus::*;
 pub use control::*;
+pub use fence::NodeExclusion;
 pub use host_contact::HostContact;
 pub use node::*;
 pub use placement::*;

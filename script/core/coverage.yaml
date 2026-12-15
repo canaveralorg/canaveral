@@ -2699,6 +2699,14 @@ coverage:
           - canaveral_domain::apply::cluster_tests::replayed_assign_returns_the_original_receipt
           - canaveral_domain::apply::cluster_tests::fenced_or_removed_nodes_refuse_assign_contact_and_renewal
           - canaveral_domain::apply::cluster_tests::only_an_active_control_actor_assigns_failover_claims
+          - canaveral_domain::apply::cluster_tests::compose_fence_stages_the_parent_commit_sequence
+          - canaveral_domain::apply::cluster_tests::compose_assign_permanent_stages_the_parent_commit_sequence
+          - canaveral_domain::apply::cluster_tests::compose_unassign_and_removal_stage_the_parent_commit_sequence
+          - canaveral_domain::apply::cluster_tests::a_committed_fence_returns_its_exclusion_evidence
+          - canaveral_domain::apply::cluster_tests::unfencing_waits_for_the_ingress_fact
+          - canaveral_domain::apply::cluster_tests::assignment_is_deterministic_exhausts_and_refuses_a_concurrent_reservation
+          - canaveral_domain::cluster::placement::tests::admit_reserves_the_request_when_every_fact_allows_it
+          - canaveral_domain::cluster::placement::tests::admit_refuses_in_the_fixed_order
           - canaveral_store::tests::plan_placement_loads_full_sqlite_snapshot
           - command_roundtrip::command_roundtrip
   - capabilities:

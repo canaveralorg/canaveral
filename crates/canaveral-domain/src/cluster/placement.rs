@@ -381,6 +381,61 @@ pub(crate) fn allocation(
     Ok(charge)
 }
 
+/// Compute's answer whether a workload may bind its permanent slot.
+pub type SlotCheck = Result<(), ErrorCode>;
+
+/// Environment's answer whether a preemption hold on the node allows the
+/// workload.
+pub type HoldCheck = Result<(), ErrorCode>;
+
+/// What the other owners, and Cluster's own assignment index, say about one
+/// assignment. Composition gathers them in the command's transaction and
+/// passes them in as data, refusals included, so [`admit_assignment`] applies every
+/// check in one fixed order without calling another owner.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AssignmentFacts {
+    /// Compute and Container: the permanent slot the assignment binds.
+    pub slot: SlotCheck,
+    /// Environment: a preemption hold on the node.
+    pub hold: HoldCheck,
+    /// Cluster: whether the workload already has a committed assignment.
+    pub reserved: bool,
+}
+
+/// Admits one assignment to `node`, whose ledger revision the caller has
+/// already checked. The checks run in this order: the request's shape, the
+/// slot, the hold, an existing assignment, then the node's placement rules
+/// and capacity. Returns the reservation to commit to the ledger, which
+/// checks the revision and the budgets once more as it reserves.
+pub fn admit_assignment(
+    node: &Node,
+    ledger: &CapacityLedger,
+    workload_id: Uuid,
+    request: &PlacementRequest,
+    facts: &AssignmentFacts,
+) -> Result<crate::ReservationRequest, ErrorCode> {
+    request.validate()?;
+    facts.slot?;
+    facts.hold?;
+    if facts.reserved {
+        return Err(ErrorCode::AssignmentAlreadyReserved);
+    }
+    let borrowed =
+        allocation(request, PlacementNode { node, ledger }).map_err(|refusal| refusal.reason)?;
+    Ok(crate::ReservationRequest {
+        workload_id,
+        organisation_id: request.organisation_id,
+        workload_kind: request.workload_kind,
+        preemptible: request.preemptible,
+        bucket: request.bucket,
+        architecture: request.architecture.clone(),
+        role: request.role,
+        resources: request.resources,
+        borrowed,
+        failover: request.failover,
+    })
+}
+
 impl PlacementDecision {
     pub(crate) fn blocked(reason: ErrorCode) -> Self {
         Self::Blocked {
@@ -516,5 +571,137 @@ mod tests {
         assert_eq!(limit(false, 30, 20), cpu(30));
         assert_eq!(limit(true, 80, 20), cpu(80));
         assert_eq!(limit(true, 40, 60), cpu(40));
+    }
+
+    fn admit_node() -> Node {
+        let mut node = Node {
+            id: Uuid::from_u128(1),
+            name: "host".into(),
+            created_at: 1,
+            version: 1,
+            inventory: crate::NodeInventory {
+                platform: HostPlatform::Linux,
+                architecture: "aarch64".into(),
+                logical_cpus: 4,
+                memory_bytes: 1 << 30,
+                gpu_memory_bytes: None,
+                disk: None,
+                os_name: None,
+                os_version: None,
+                virtualisation: None,
+                health: None,
+                reported_at: 1,
+            },
+            cluster: Box::default(),
+        };
+        node.cluster.state = NodeState::Active;
+        node.cluster.roles.host = [HostRole::Vm].into();
+        node.cluster.budgets.permanent = Resources {
+            cpu_millicores: 1_000,
+            ..Resources::default()
+        };
+        node
+    }
+
+    fn admit_request() -> PlacementRequest {
+        PlacementRequest {
+            architecture: "aarch64".into(),
+            role: HostRole::Vm,
+            bucket: Bucket::Permanent,
+            resources: Resources {
+                cpu_millicores: 100,
+                ..Resources::default()
+            },
+            organisation_id: None,
+            workload_kind: WorkloadKind::General,
+            preemptible: false,
+            failover: false,
+            required_node: None,
+            excluded_nodes: BTreeSet::new(),
+        }
+    }
+
+    const CLEAR: AssignmentFacts = AssignmentFacts {
+        slot: Ok(()),
+        hold: Ok(()),
+        reserved: false,
+    };
+
+    #[test]
+    fn admit_reserves_the_request_when_every_fact_allows_it() {
+        let node = admit_node();
+        let request = admit_request();
+        let workload = Uuid::from_u128(7);
+        let reservation = admit_assignment(
+            &node,
+            &CapacityLedger::default(),
+            workload,
+            &request,
+            &CLEAR,
+        )
+        .unwrap();
+        assert_eq!(reservation.workload_id, workload);
+        assert_eq!(reservation.resources, request.resources);
+        assert_eq!(reservation.bucket, Bucket::Permanent);
+        assert_eq!(reservation.borrowed, Resources::default());
+        assert!(!reservation.failover);
+    }
+
+    #[test]
+    fn admit_refuses_in_the_fixed_order() {
+        let node = admit_node();
+        let ledger = CapacityLedger::default();
+        let workload = Uuid::from_u128(7);
+        let valid = admit_request();
+        let invalid = PlacementRequest {
+            architecture: String::new(),
+            ..admit_request()
+        };
+        let excluded = PlacementRequest {
+            excluded_nodes: [node.id].into(),
+            ..admit_request()
+        };
+        let all_refuse = AssignmentFacts {
+            slot: Err(ErrorCode::PermanentReportStale),
+            hold: Err(ErrorCode::Unavailable),
+            reserved: true,
+        };
+        let admitted = |request: &PlacementRequest, facts: &AssignmentFacts| {
+            admit_assignment(&node, &ledger, workload, request, facts).map(|_| ())
+        };
+        // The request's shape comes first, before any fact.
+        assert_eq!(
+            admitted(&invalid, &all_refuse),
+            Err(ErrorCode::InvalidRequest)
+        );
+        // Then the slot, the hold and an existing assignment, in that order.
+        assert_eq!(
+            admitted(&valid, &all_refuse),
+            Err(ErrorCode::PermanentReportStale)
+        );
+        let hold_and_reserved = AssignmentFacts {
+            slot: Ok(()),
+            ..all_refuse
+        };
+        assert_eq!(
+            admitted(&valid, &hold_and_reserved),
+            Err(ErrorCode::Unavailable)
+        );
+        let reserved = AssignmentFacts {
+            reserved: true,
+            ..CLEAR
+        };
+        assert_eq!(
+            admitted(&excluded, &reserved),
+            Err(ErrorCode::AssignmentAlreadyReserved)
+        );
+        // The node's placement rules come last.
+        assert_eq!(admitted(&excluded, &CLEAR), Err(ErrorCode::NodeExcluded));
+        let mut fenced = admit_node();
+        fenced.cluster.placement.fenced = true;
+        assert_eq!(
+            admit_assignment(&fenced, &ledger, workload, &valid, &CLEAR).map(|_| ()),
+            Err(ErrorCode::NodeFenced)
+        );
     }
 }

@@ -482,12 +482,16 @@ fn report_inventory(
     }
 }
 
+/// Cluster's own commands. Commands that reach other owners go through
+/// `compose::cluster`, which calls Cluster's halves below. `host_networks`
+/// is Network's fact that the node still owns committed host networks; only
+/// a tenancy change and a re-enrolment read it.
 pub(in crate::apply) fn prepare(
     reader: &impl Reader,
-    holds: &impl PlacementHolds,
     identity: Identity,
     command: &CommandV2,
     mutation: &Mutation,
+    host_networks: bool,
 ) -> Decision<Plan> {
     let at = command.at;
     let version = command.if_match;
@@ -550,8 +554,7 @@ pub(in crate::apply) fn prepare(
                     organisation(reader, organisation_id)?.ok_or(ErrorCode::NotFound)?;
                 }
                 if (*tenancy != value.cluster.tenancy
-                    && (ledger.has_volume_copies()
-                        || !committed_host_networks(reader, node.node_id)?.is_empty()))
+                    && (ledger.has_volume_copies() || host_networks))
                     || ledger.reservations.values().any(|request| {
                         !tenancy.permits(request.organisation_id, request.workload_kind)
                     })
@@ -699,10 +702,7 @@ pub(in crate::apply) fn prepare(
                 {
                     return Err(ErrorCode::InvalidCredentials.into());
                 }
-                if !ledger.reservations.is_empty()
-                    || ledger.has_volume_copies()
-                    || !committed_host_networks(reader, *node_id)?.is_empty()
-                {
+                if !ledger.reservations.is_empty() || ledger.has_volume_copies() || host_networks {
                     return Err(ErrorCode::NodeHasReservations.into());
                 }
                 ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
@@ -849,27 +849,6 @@ pub(in crate::apply) fn prepare(
                 Ok(Plan::new(Applied::Resource(Resource::Node(value))))
             }
         }
-        Mutation::RemoveNode { node, force } => {
-            let mut value = view::node_at(reader, *node)?;
-            expect_version(value.version, version)?;
-            if value.cluster.state == NodeState::Removed {
-                return Ok(Plan::new(Applied::Empty));
-            }
-            protect_control(reader, &value)?;
-            let mut ledger = node_ledger(reader, node.node_id)?;
-            if !force && (!ledger.reservations.is_empty() || ledger.has_volume_copies()) {
-                return Err(ErrorCode::NodeHasReservations.into());
-            }
-            value.cluster.state = NodeState::Removed;
-            value.cluster.control_ca = None;
-            ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
-            let copies: Vec<_> = ledger.volume_copies.keys().copied().collect();
-            let mut plan = write_ledger(value, ledger, at)?;
-            storage::mark_node_copies_stale(&mut plan, reader, *node, &copies)?;
-            permanent::prune_node_cleanup(&mut plan, reader, *node)?;
-            plan.outcome = Applied::Empty;
-            Ok(plan)
-        }
         Mutation::RotateNodeIdentity {
             node,
             identity: replacement,
@@ -935,72 +914,6 @@ pub(in crate::apply) fn prepare(
                 .ok_or(StoreError::Corrupt)?;
             write_node(value, at)
         }
-        Mutation::AssignPermanent {
-            object,
-            replica,
-            generation,
-            node,
-            expected_revision,
-        } => {
-            let resource = permanent::row(reader, *object)?;
-            if permanent::protection(reader, *object)? != PermanentProtection::Local
-                || resource.state != PermanentState::Desired
-                || resource.generation != *generation
-                || *replica >= resource.spec.replica_count()
-            {
-                return Err(ErrorCode::PermanentReportStale.into());
-            }
-            if permanent::restart_blocked(reader, *object, *replica, *generation)? {
-                return Err(ErrorCode::PermanentBusy.into());
-            }
-            let needs = storage::requirements(
-                reader,
-                permanent::resource_object(&resource),
-                resource.project,
-                &resource.spec.volume_ids(),
-                *replica,
-                None,
-            )?;
-            if let VolumeAccess::Blocked(reason) = needs.access {
-                return Err(reason.into());
-            }
-            if needs.node.is_some_and(|required| required != *node) {
-                return Err(ErrorCode::VolumeNotReady.into());
-            }
-            let target = view::node_at(reader, *node)?;
-            let request = resource
-                .spec
-                .placement_for(resource.project, &target)
-                .ok_or(ErrorCode::InvalidRequest)?;
-            let workload_id = permanent_assignment(*object, *replica);
-            let mut plan = prepare(
-                reader,
-                holds,
-                identity,
-                command,
-                &Mutation::Assign {
-                    node: *node,
-                    expected_revision: *expected_revision,
-                    workload_id,
-                    request,
-                    slot: Some(PermanentSlot {
-                        object: *object,
-                        replica: *replica,
-                        generation: *generation,
-                    }),
-                },
-            )?;
-            plan.put(
-                RecordKey::PermanentReservation(workload_id),
-                Record::PermanentReservation(PermanentReservation {
-                    object: *object,
-                    replica: *replica,
-                    generation: *generation,
-                    node: *node,
-                }),
-            );
-            Ok(plan)
-        }
         Mutation::ConfirmControlSet { node, confirmation } => {
             let mut value = view::node_at(reader, *node)?;
             if value.cluster.state != NodeState::Active {
@@ -1028,139 +941,6 @@ pub(in crate::apply) fn prepare(
             }
             value.cluster.control_set_confirmation = Some(confirmation.clone());
             write_node(value, at)
-        }
-        Mutation::Assign {
-            node,
-            expected_revision,
-            workload_id,
-            request,
-            slot,
-        } => {
-            let value = view::node_at(reader, *node)?;
-            let mut ledger = node_ledger(reader, node.node_id)?;
-            expect_version(ledger.revision, Some(*expected_revision))?;
-            request.validate()?;
-            permanent::bind_slot(reader, &value, *workload_id, request, slot.as_ref())?;
-            let hold = holds.for_assignment(reader, node.node_id, at, &command.mutation)?;
-            let key = RecordKey::AssignmentNode(*workload_id);
-            match reader.get(&key)? {
-                Some(Record::AssignmentNode(_)) => {
-                    return Err(ErrorCode::AssignmentAlreadyReserved.into())
-                }
-                None => {}
-                _ => return Err(StoreError::Corrupt.into()),
-            }
-            let borrowed = crate::cluster::placement::allocation(
-                request,
-                PlacementNode {
-                    node: &value,
-                    ledger: &ledger,
-                },
-            )
-            .map_err(|refusal| refusal.reason)?;
-            ledger.reserve(
-                &value,
-                *expected_revision,
-                ReservationRequest {
-                    workload_id: *workload_id,
-                    organisation_id: request.organisation_id,
-                    workload_kind: request.workload_kind,
-                    preemptible: request.preemptible,
-                    bucket: request.bucket,
-                    architecture: request.architecture.clone(),
-                    role: request.role,
-                    resources: request.resources,
-                    borrowed,
-                    failover: request.failover,
-                },
-            )?;
-            let revision = ledger.revision;
-            let mut plan = write_ledger(value, ledger, at)?;
-            plan.put(
-                RecordKey::AssignmentRevision(*workload_id),
-                Record::ExecutionRevision(revision),
-            );
-            plan.put(key, Record::AssignmentNode(node.node_id));
-            if let Some(hold) = hold {
-                holds.consume(&mut plan, reader, node.node_id, hold)?;
-            }
-            Ok(plan)
-        }
-        Mutation::SetPlacementHold {
-            node,
-            expected_revision,
-            hold,
-        } => {
-            let mut value = view::node_at(reader, *node)?;
-            let mut ledger = node_ledger(reader, node.node_id)?;
-            expect_version(ledger.revision, Some(*expected_revision))?;
-            if value.cluster.state != NodeState::Active
-                && !(value.cluster.state == NodeState::Removed && hold.fenced)
-            {
-                return Err(ErrorCode::NodeNotActive.into());
-            }
-            if value.cluster.placement.fenced
-                && !hold.fenced
-                && network::node_has_ingress_claims(reader, *node)?
-            {
-                return Err(ErrorCode::IngressWithdrawalPending.into());
-            }
-            if value.cluster.placement == *hold {
-                return Ok(Plan::new(Applied::Empty));
-            }
-            value.cluster.placement = *hold;
-            ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
-            // A committed fenced hold is the control plane's confirmation that
-            // the old node is excluded. Removal alone carries no such proof.
-            let mut released = Vec::new();
-            // Admission and snapshot validation keep ordinary reservations
-            // within MAX_NODE_RESERVATIONS. Failover claims are exempt, so the
-            // ledger has no fixed size: this loop clears it in full whatever
-            // its length, because refusing a committed fence would stop Raft
-            // apply on every member while the rows themselves are consistent.
-            // Only a mismatched assignment index is corrupt.
-            if hold.fenced {
-                for &workload in ledger.reservations.keys() {
-                    let key = RecordKey::AssignmentNode(workload);
-                    if reader.get(&key)? != Some(Record::AssignmentNode(node.node_id)) {
-                        return Err(StoreError::Corrupt.into());
-                    }
-                    released.push(key);
-                }
-                ledger.reservations.clear();
-            }
-            let mut plan = write_ledger(value, ledger, at)?;
-            if hold.draining {
-                permanent::drain(&mut plan, reader, *node)?;
-            }
-            if hold.fenced {
-                permanent::fence(&mut plan, reader, *node)?;
-                project_network::fence(&mut plan, reader, *node)?;
-                network::fence_node(&mut plan, reader, *node)?;
-            }
-            let mut returned = <_>::default();
-            for key in released {
-                let RecordKey::AssignmentNode(workload) = key else {
-                    return Err(StoreError::Corrupt.into());
-                };
-                holds.fence(&mut plan, &mut returned, reader, workload, *node)?;
-                plan.put(RecordKey::AssignmentRevision(workload), Record::Pruned);
-                plan.put(RecordKey::PermanentReservation(workload), Record::Pruned);
-                plan.put(key, Record::Pruned);
-            }
-            holds.finish_fence(&mut plan, returned);
-            Ok(plan)
-        }
-        Mutation::Unassign {
-            node,
-            expected_revision,
-            workload_id,
-        } => {
-            if holds.is_lease(reader, *workload_id)? {
-                return Err(ErrorCode::EphemeralTransition.into());
-            }
-            permanent::ensure_permanent_stopped(reader, *workload_id)?;
-            unassign(reader, *node, *workload_id, *expected_revision, at)
         }
         Mutation::AdmitProtectedExecution { .. }
         | Mutation::RenewProtectedExecution { .. }
@@ -1207,55 +987,162 @@ pub(in crate::apply) fn write_ledger(
     Ok(plan)
 }
 
-pub(in crate::apply) fn ephemeral_assign(
+/// Whether `hold` newly fences `node`: a terminal fact, admitted whatever
+/// any receipt budget holds. A refused or unknown node does not.
+pub(in crate::apply) fn newly_fences(
     reader: &impl Reader,
-    holds: &impl PlacementHolds,
-    identity: Identity,
-    command: &CommandV2,
-    expected: &EphemeralAdmission,
-    lease_id: Uuid,
-    request: PlacementRequest,
-) -> Decision<Plan> {
-    prepare(
-        reader,
-        holds,
-        identity,
-        command,
-        &Mutation::Assign {
-            node: expected.node,
-            expected_revision: expected.expected_revision,
-            workload_id: lease_id,
-            request,
-            slot: None,
-        },
-    )
+    node: NodeActor,
+    hold: &PlacementHold,
+) -> StorageResult<bool> {
+    use crate::apply::ports::NodeFacts as _;
+    if !hold.fenced {
+        return Ok(false);
+    }
+    match crate::apply::ports::ClusterFacts::new(reader).current(node) {
+        Ok(current) => Ok(!current.fenced),
+        Err(Failure::Rejected(_)) => Ok(false),
+        Err(Failure::Store(error)) => Err(error),
+    }
 }
 
-pub(in crate::apply) fn ephemeral_unassign(
+/// Cluster's half of a placement hold: checks the node and the ledger
+/// revision, records the hold and, for a fence, releases every reservation
+/// the node holds. `ingress_claims` is Network's fact that published routes
+/// still claim assignments on the node; it refuses only an unfencing.
+/// Returns `None` when the hold is already in place, and the plan with the
+/// committed fence's evidence otherwise.
+pub(in crate::apply) fn set_placement_hold(
+    reader: &impl Reader,
+    node: NodeActor,
+    expected_revision: Version,
+    hold: PlacementHold,
+    ingress_claims: bool,
+    at: Timestamp,
+) -> Decision<Option<(Plan, Option<NodeExclusion>)>> {
+    let mut value = view::node_at(reader, node)?;
+    let mut ledger = node_ledger(reader, node.node_id)?;
+    expect_version(ledger.revision, Some(expected_revision))?;
+    if value.cluster.state != NodeState::Active
+        && !(value.cluster.state == NodeState::Removed && hold.fenced)
+    {
+        return Err(ErrorCode::NodeNotActive.into());
+    }
+    if value.cluster.placement.fenced && !hold.fenced && ingress_claims {
+        return Err(ErrorCode::IngressWithdrawalPending.into());
+    }
+    if value.cluster.placement == hold {
+        return Ok(None);
+    }
+    value.cluster.placement = hold;
+    ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
+    // A committed fenced hold is the control plane's confirmation that the
+    // old node is excluded. Removal alone carries no such proof.
+    let mut exclusion = None;
+    // Admission and snapshot validation keep ordinary reservations within
+    // MAX_NODE_RESERVATIONS. Failover claims are exempt, so the ledger has
+    // no fixed size: this loop clears it in full whatever its length,
+    // because refusing a committed fence would stop Raft apply on every
+    // member while the rows themselves are consistent. Only a mismatched
+    // assignment index is corrupt.
+    if hold.fenced {
+        let mut released = Vec::new();
+        for &workload in ledger.reservations.keys() {
+            let key = RecordKey::AssignmentNode(workload);
+            if reader.get(&key)? != Some(Record::AssignmentNode(node.node_id)) {
+                return Err(StoreError::Corrupt.into());
+            }
+            released.push(workload);
+        }
+        ledger.reservations.clear();
+        exclusion = Some(NodeExclusion {
+            node,
+            ledger_revision: ledger.revision,
+            released,
+        });
+    }
+    Ok(Some((write_ledger(value, ledger, at)?, exclusion)))
+}
+
+/// The node and ledger an assignment targets, at the revision the
+/// scheduler read.
+pub(in crate::apply) fn assignment_target(
+    reader: &impl Reader,
+    node: NodeActor,
+    expected_revision: Version,
+) -> Decision<(Node, CapacityLedger)> {
+    let value = view::node_at(reader, node)?;
+    let ledger = node_ledger(reader, node.node_id)?;
+    expect_version(ledger.revision, Some(expected_revision))?;
+    Ok((value, ledger))
+}
+
+/// Whether `workload` already has a committed assignment.
+pub(in crate::apply) fn assignment_reserved(
+    reader: &impl Reader,
+    workload: Uuid,
+) -> Decision<bool> {
+    match reader.get(&RecordKey::AssignmentNode(workload))? {
+        Some(Record::AssignmentNode(_)) => Ok(true),
+        None => Ok(false),
+        _ => Err(StoreError::Corrupt.into()),
+    }
+}
+
+/// Cluster's half of an assignment: admits it from `facts` and stages the
+/// ledger, the node and the assignment index.
+pub(in crate::apply) fn reserve(
+    value: Node,
+    mut ledger: CapacityLedger,
+    expected_revision: Version,
+    workload_id: Uuid,
+    request: &PlacementRequest,
+    facts: &AssignmentFacts,
+    at: Timestamp,
+) -> Decision<Plan> {
+    let reservation =
+        crate::cluster::placement::admit_assignment(&value, &ledger, workload_id, request, facts)?;
+    ledger.reserve(&value, expected_revision, reservation)?;
+    let node_id = value.id;
+    let revision = ledger.revision;
+    let mut plan = write_ledger(value, ledger, at)?;
+    plan.put(
+        RecordKey::AssignmentRevision(workload_id),
+        Record::ExecutionRevision(revision),
+    );
+    plan.put(
+        RecordKey::AssignmentNode(workload_id),
+        Record::AssignmentNode(node_id),
+    );
+    Ok(plan)
+}
+
+/// The ledger revision at which `node` holds the lease `workload_id`.
+pub(in crate::apply) fn lease_revision(
     reader: &impl Reader,
     node: NodeActor,
     workload_id: Uuid,
-    at: Timestamp,
-) -> Decision<Plan> {
+) -> Decision<Version> {
     let ledger = node_ledger(reader, node.node_id)?;
     if !ledger.reservations.contains_key(&workload_id) {
         return Err(StoreError::Corrupt.into());
     }
-    unassign(reader, node, workload_id, ledger.revision, at)
+    Ok(ledger.revision)
 }
 
-fn unassign(
+/// Cluster's half of an unassignment: releases the reservation and prunes
+/// the assignment index. `None` when the ledger already moved past it.
+pub(in crate::apply) fn unassign(
     reader: &impl Reader,
     node: NodeActor,
     workload_id: Uuid,
     revision: Version,
     at: Timestamp,
-) -> Decision<Plan> {
+) -> Decision<Option<Plan>> {
     let value = view::node_at(reader, node)?;
     let mut ledger = node_ledger(reader, node.node_id)?;
     ledger.release(workload_id, revision)?;
     if ledger.revision == revision {
-        return Ok(Plan::new(Applied::Empty));
+        return Ok(None);
     }
     let key = RecordKey::AssignmentNode(workload_id);
     if reader.get(&key)? != Some(Record::AssignmentNode(node.node_id)) {
@@ -1265,6 +1152,32 @@ fn unassign(
     plan.put(key, Record::Pruned);
     plan.put(RecordKey::AssignmentRevision(workload_id), Record::Pruned);
     plan.put(RecordKey::PermanentReservation(workload_id), Record::Pruned);
-    project_network::retire_member(&mut plan, reader, node, workload_id)?;
-    Ok(plan)
+    Ok(Some(plan))
+}
+
+/// Cluster's half of removing a node: marks it removed and bumps the
+/// ledger. Returns `None` when it is already removed, and otherwise the plan
+/// with the volume copies the node held, for Storage to mark stale.
+pub(in crate::apply) fn remove_node(
+    reader: &impl Reader,
+    node: NodeActor,
+    force: bool,
+    version: Option<Version>,
+    at: Timestamp,
+) -> Decision<Option<(Plan, Vec<Uuid>)>> {
+    let mut value = view::node_at(reader, node)?;
+    expect_version(value.version, version)?;
+    if value.cluster.state == NodeState::Removed {
+        return Ok(None);
+    }
+    protect_control(reader, &value)?;
+    let mut ledger = node_ledger(reader, node.node_id)?;
+    if !force && (!ledger.reservations.is_empty() || ledger.has_volume_copies()) {
+        return Err(ErrorCode::NodeHasReservations.into());
+    }
+    value.cluster.state = NodeState::Removed;
+    value.cluster.control_ca = None;
+    ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
+    let copies: Vec<_> = ledger.volume_copies.keys().copied().collect();
+    Ok(Some((write_ledger(value, ledger, at)?, copies)))
 }

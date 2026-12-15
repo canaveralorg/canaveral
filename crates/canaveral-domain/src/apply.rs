@@ -2,6 +2,7 @@ use crate::{routes::*, *};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod compose;
 pub(crate) mod compute;
 mod container;
 mod endpoint_projection;
@@ -226,12 +227,8 @@ fn terminal(reader: &impl Reader, mutation: &Mutation) -> StorageResult<bool> {
         | Mutation::DestroyEphemeral { .. }
         | Mutation::FailEphemeral { .. }
         | Mutation::CancelEphemeralPreemption { .. } => true,
-        Mutation::SetPlacementHold { node, hold, .. } if hold.fenced => {
-            match ports::ClusterFacts::new(reader).current(*node) {
-                Ok(current) => !current.fenced,
-                Err(Failure::Rejected(_)) => false,
-                Err(Failure::Store(error)) => return Err(error),
-            }
+        Mutation::SetPlacementHold { node, hold, .. } => {
+            mutation::newly_fences(reader, *node, hold)?
         }
         _ => false,
     })

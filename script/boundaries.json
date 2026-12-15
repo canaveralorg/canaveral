@@ -36,6 +36,7 @@
   },
   "modules": {
     "canaveral-domain::apply": "unsplit foundation cluster CVRL-95",
+    "canaveral-domain::apply::compose": "foundation",
     "canaveral-domain::apply::compute": "compute converted",
     "canaveral-domain::apply::container": "container converted",
     "canaveral-domain::apply::endpoint_projection": "foundation",
