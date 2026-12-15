@@ -477,6 +477,29 @@ pub(crate) async fn build_state<S: Store + 'static>(
     build_state_with_connector(ports, config, shutdown).await
 }
 
+/// The local hop of a node that supplies no connector: every capability
+/// call that reaches the connector is refused.
+async fn refusing_hop<S: Store + 'static>(
+    store: &Arc<S>,
+    diagnostics: Option<&Diagnostics<S>>,
+    config: &ApiConfig,
+    shutdown: Option<tokio::sync::watch::Receiver<()>>,
+) -> Arc<crate::capability_channel::LocalCapabilityHop<S>> {
+    let node = diagnostics.map(|context| NodeActor {
+        node_id: context.node_id,
+        incarnation: context.incarnation,
+    });
+    let clock = crate::capability_host::ClockProgress::start(store, shutdown.clone()).await;
+    Arc::new(crate::capability_host::LocalCapabilityHop::new(
+        store.clone(),
+        node,
+        clock,
+        Arc::new(crate::capability_host::RefusingConnector),
+        config.change_signal.clone(),
+        shutdown,
+    ))
+}
+
 async fn build_state_with_connector<S: Store + 'static>(
     ports: ApiPorts<S>,
     config: ApiConfig,
@@ -510,25 +533,10 @@ async fn build_state_with_connector<S: Store + 'static>(
             .await,
             None,
         ),
-        CapabilityPorts::Refusing => {
-            let node = diagnostics.as_ref().map(|context| NodeActor {
-                node_id: context.node_id,
-                incarnation: context.incarnation,
-            });
-            let clock =
-                crate::capability_host::ClockProgress::start(&store, shutdown.clone()).await;
-            (
-                Arc::new(crate::capability_host::LocalCapabilityHop::new(
-                    store.clone(),
-                    node,
-                    clock,
-                    Arc::new(crate::capability_host::RefusingConnector),
-                    config.change_signal.clone(),
-                    shutdown.clone(),
-                )),
-                None,
-            )
-        }
+        CapabilityPorts::Refusing => (
+            refusing_hop(&store, diagnostics.as_ref(), &config, shutdown.clone()).await,
+            None,
+        ),
     };
     let access_authority = local.authority.clone();
     let node = local.node;
@@ -1235,19 +1243,22 @@ mod tests {
 
     #[tokio::test]
     async fn refusing_ports_name_the_refusing_connector() {
-        use crate::capability_host::{RefusingConnector, TargetConnector};
         // A lease check precedes the connector in an advertisement, and the
         // fixture store holds no lease, so the connector that the Refusing
         // variant installs is asked directly. The state builds without any
         // connector being supplied.
+        let store = Arc::new(MemoryStore::default());
         let ports = ApiPorts {
-            store: Arc::new(MemoryStore::default()),
+            store: store.clone(),
             diagnostics: None,
             capabilities: CapabilityPorts::Refusing,
         };
         build_state_with_connector(ports, config(), None)
             .await
             .unwrap();
+        // The same constructor the Refusing arm calls; the hop's own
+        // connector is what answers.
+        let hop = refusing_hop(&store, None, &config(), None).await;
         let target = LeaseTarget {
             scope: LeaseScope {
                 project: ProjectScope {
@@ -1262,7 +1273,7 @@ mod tests {
                 incarnation: 1,
             },
         };
-        let refusal = RefusingConnector.connect(target).await;
+        let refusal = hop.connector.connect(target).await;
         assert_eq!(
             refusal.err().map(|code| code.code()),
             Some(ErrorCode::CapabilityUnavailable.code())
