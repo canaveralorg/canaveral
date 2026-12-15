@@ -5447,3 +5447,249 @@ fn capacity_returns_commit_whatever_every_node_budget_holds() {
         );
     }
 }
+
+/// The usage of both scopes of [`PROJECT`] and the reservations on HOST: what
+/// a lease charges once and returns once.
+fn charged(tx: &impl Reader) -> ([EphemeralUsage; 2], usize) {
+    let usage =
+        EphemeralScope::for_project(PROJECT).map(|scope| ephemeral::usage(tx, scope).unwrap());
+    let reservations = mutation::node_ledger(tx, HOST.node_id)
+        .unwrap()
+        .reservations
+        .len();
+    (usage, reservations)
+}
+
+/// A cancellation and an admission prepared against the same waiting request
+/// commit in either order. Whichever wins, quota and capacity are charged at
+/// most once, and returned exactly once when the lease ends.
+#[test]
+fn ephemeral_cancel_and_admission_race_in_either_commit_order() {
+    for cancel_first in [true, false] {
+        let (mut tx, _, owner, _) = world();
+        send(&mut tx, owner, 1, 10, submit(PROJECT, id(1), spec(100)));
+        let idle = charged(&tx);
+        let expected = choose(&tx, 10).unwrap();
+        let lease_id = id(701);
+        let cancel = Mutation::CancelEphemeral {
+            project: PROJECT,
+            request_id: id(1),
+            generation: LIVE,
+        };
+        let admit = Mutation::AdmitEphemeral { expected, lease_id };
+        if cancel_first {
+            state(
+                send(&mut tx, owner, 2, 10, cancel),
+                EphemeralState::Cancelled,
+            );
+            assert_eq!(
+                send(&mut tx, CONTROL_ACTOR, 3, 10, admit),
+                Applied::Rejected(ErrorCode::EphemeralAdmissionChanged)
+            );
+            let (usage, reservations) = charged(&tx);
+            assert_eq!(usage, [EphemeralUsage::default(); 2], "cancel first");
+            assert_eq!(reservations, 0, "cancel first");
+            assert_eq!(choose(&tx, 10), None);
+            continue;
+        }
+        state(
+            send(&mut tx, CONTROL_ACTOR, 2, 10, admit),
+            EphemeralState::Admitted,
+        );
+        assert_eq!(
+            send(&mut tx, owner, 3, 10, cancel),
+            Applied::Rejected(ErrorCode::EphemeralTransition)
+        );
+        let (usage, reservations) = charged(&tx);
+        for (scope, (held, waiting)) in usage.iter().zip(idle.0.iter()).enumerate() {
+            assert_eq!(held.waiting, EphemeralCapacity::default(), "scope {scope}");
+            assert_eq!(held.held, waiting.waiting, "scope {scope} charged once");
+        }
+        assert_eq!(reservations, 1, "one reservation");
+        state(
+            send(
+                &mut tx,
+                owner,
+                4,
+                20,
+                Mutation::ReleaseEphemeral {
+                    project: PROJECT,
+                    request_id: id(1),
+                    generation: LIVE,
+                },
+            ),
+            EphemeralState::Released,
+        );
+        let destroy = Mutation::DestroyEphemeral {
+            project: PROJECT,
+            request_id: id(1),
+            generation: LIVE,
+            lease_id,
+        };
+        state(
+            send(&mut tx, HOST_ACTOR, 5, 21, destroy.clone()),
+            EphemeralState::Destroyed,
+        );
+        assert_eq!(charged(&tx), ([EphemeralUsage::default(); 2], 0));
+        assert_eq!(
+            send(&mut tx, HOST_ACTOR, 6, 22, destroy),
+            Applied::Rejected(ErrorCode::EphemeralTransition)
+        );
+        assert_eq!(charged(&tx), ([EphemeralUsage::default(); 2], 0));
+    }
+}
+
+/// Fencing a node ends its leases and returns their quota and capacity. A
+/// host's later destroy report for one of them is refused and returns
+/// nothing a second time.
+#[test]
+fn ephemeral_destroy_after_fence_releases_capacity_once() {
+    let (mut tx, _, owner, _) = world();
+    let mut leases = Vec::new();
+    for n in 1..=2 {
+        send(
+            &mut tx,
+            owner,
+            n,
+            10,
+            submit(PROJECT, id(n.into()), spec(100)),
+        );
+    }
+    for n in 3..=4 {
+        leases.push(admit_one(&mut tx, n, 10));
+    }
+    state(
+        send(
+            &mut tx,
+            HOST_ACTOR,
+            5,
+            11,
+            Mutation::ReadyEphemeral {
+                project: PROJECT,
+                request_id: leases[0].0.request_id,
+                generation: LIVE,
+                lease_id: leases[0].1,
+            },
+        ),
+        EphemeralState::Ready,
+    );
+    let (usage, reservations) = charged(&tx);
+    assert_eq!(reservations, 2);
+    assert!(usage.iter().all(|usage| usage.held.count == 2));
+    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    assert!(matches!(
+        send(
+            &mut tx,
+            CONTROL_ACTOR,
+            6,
+            12,
+            Mutation::SetPlacementHold {
+                node: HOST,
+                expected_revision: revision,
+                hold: PlacementHold {
+                    fenced: true,
+                    draining: false,
+                },
+            },
+        ),
+        Applied::Recorded { .. }
+    ));
+    assert_eq!(charged(&tx), ([EphemeralUsage::default(); 2], 0));
+    for (n, (admission, lease_id)) in leases.into_iter().enumerate() {
+        let fenced = request_state(&tx, PROJECT, admission.request_id);
+        assert_eq!(fenced.state, EphemeralState::Destroyed, "lease {n}");
+        assert!(fenced.lease.unwrap().fenced, "lease {n}");
+        assert_eq!(
+            tx.get(&RecordKey::EphemeralAssignment(lease_id)).unwrap(),
+            None,
+            "lease {n}"
+        );
+        assert_eq!(
+            send(
+                &mut tx,
+                HOST_ACTOR,
+                10 + n as u64,
+                13,
+                Mutation::DestroyEphemeral {
+                    project: PROJECT,
+                    request_id: admission.request_id,
+                    generation: LIVE,
+                    lease_id,
+                },
+            ),
+            Applied::Rejected(ErrorCode::EphemeralTransition),
+            "lease {n}"
+        );
+        assert_eq!(
+            charged(&tx),
+            ([EphemeralUsage::default(); 2], 0),
+            "lease {n}"
+        );
+    }
+}
+
+/// A shape that no host can ever run is refused at submission, as before the
+/// Environment split: it charges no quota, never waits, gets no lease
+/// credential and is never offered for admission, also when resubmitted.
+#[test]
+fn ephemeral_unsupported_configuration_still_refuses() {
+    let (mut tx, _, owner, _) = world();
+    let unsupported = [
+        EphemeralSpec {
+            kind: EphemeralKind::MobileDevice,
+            ..spec(10)
+        },
+        EphemeralSpec {
+            architecture: "x86_64".into(),
+            ..spec(10)
+        },
+        spec(1_001),
+    ];
+    for (n, shape) in unsupported.into_iter().enumerate() {
+        let request_id = id(800 + n as u128);
+        let op = 10 * n as u64;
+        let refused = state(
+            send(
+                &mut tx,
+                owner,
+                op + 1,
+                10,
+                submit(PROJECT, request_id, shape.clone()),
+            ),
+            EphemeralState::Refused,
+        );
+        assert_eq!(
+            refused.refusal,
+            Some(ErrorCode::EphemeralUnsatisfiable),
+            "shape {n}"
+        );
+        assert_eq!(refused.lease, None, "shape {n}");
+        let again = state(
+            send(
+                &mut tx,
+                owner,
+                op + 2,
+                11,
+                submit(PROJECT, request_id, shape),
+            ),
+            EphemeralState::Refused,
+        );
+        assert_eq!(again.generation, refused.generation, "shape {n}");
+        assert_eq!(
+            charged(&tx),
+            ([EphemeralUsage::default(); 2], 0),
+            "shape {n}"
+        );
+        assert_eq!(ephemeral::queue(&tx).unwrap().waiting, 0, "shape {n}");
+        assert_eq!(
+            tx.get(&RecordKey::LeaseCredential(obj(
+                Collection::Ephemeral { project: PROJECT },
+                request_id
+            )))
+            .unwrap(),
+            None,
+            "shape {n}"
+        );
+        assert_eq!(choose(&tx, 11), None, "shape {n}");
+    }
+}

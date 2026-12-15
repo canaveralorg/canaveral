@@ -11465,6 +11465,7 @@ async fn loss_match_crash_child() {
         })
         .await
         .unwrap();
+    let mut unavailable = 0_u32;
     loop {
         // An unavailable reply can arrive before Raft assigned the slot.
         // Retry the same immutable operation and recover the actual pinned
@@ -11473,8 +11474,14 @@ async fn loss_match_crash_child() {
             .propose_leader_command(authority, leader_test_command())
             .await
         {
-            Err(StoreError::Unavailable) => tokio::time::sleep(Duration::from_millis(25)).await,
-            reply => panic!("loss proposal returned before its parked fault: {reply:?}"),
+            Err(StoreError::Unavailable) => {
+                unavailable += 1;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            reply => panic!(
+                "seed 301, {trial}: loss proposal returned before its parked fault, \
+                 after {unavailable} unavailable replies: {reply:?}"
+            ),
         }
     }
 }
@@ -11505,42 +11512,73 @@ async fn loss_commit_frontier_survives_sigkill_before_local_apply() {
             .kill_on_drop(true);
         let mut child = child.spawn().unwrap();
         let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
-        let (directory, slot): (std::path::PathBuf, Option<u64>) =
-            tokio::time::timeout(Duration::from_secs(120), async {
+        // The last line the child printed, for a failure message.
+        let last = std::sync::Arc::new(std::sync::Mutex::new(String::from("(nothing)")));
+        let read = tokio::time::timeout(Duration::from_secs(120), {
+            let last = last.clone();
+            async move {
                 let mut directory = None;
                 let mut slot = None;
                 while let Some(line) = lines.next_line().await.unwrap() {
                     if let Some(path) = line.strip_prefix("LOSS_GROUP ") {
-                        directory = Some(path.into());
+                        directory = Some(std::path::PathBuf::from(path));
                     }
                     if let Some(value) = line.strip_prefix("LOSS_SLOT ") {
-                        slot = Some(value.parse().unwrap());
+                        slot = Some(value.parse::<u64>().unwrap());
                     }
-                    if line == "STORE_CHILD PARKED" {
-                        return (directory.unwrap(), slot);
+                    let parked = line == "STORE_CHILD PARKED";
+                    *last.lock().unwrap() = line;
+                    if parked {
+                        return Ok((directory, slot));
                     }
                 }
-                panic!("loss match child exited at {boundary}");
-            })
-            .await
-            .unwrap_or_else(|_| panic!("seed 301: child never reached {boundary}"));
+                Err(())
+            }
+        })
+        .await;
+        let last = last.lock().unwrap().clone();
+        let (directory, slot) = match read {
+            Ok(Ok((Some(directory), slot))) => (directory, slot),
+            Ok(Ok((None, _))) => {
+                panic!("seed 301, {boundary}: child parked before it named its group")
+            }
+            Ok(Err(())) => {
+                let status = child.wait().await.unwrap();
+                panic!(
+                    "seed 301, {boundary}: child exited ({status}) before it parked; \
+                     last line {last:?}; its panic is in the output above"
+                )
+            }
+            Err(_) => {
+                panic!("seed 301, {boundary}: child did not park within 120 s; last line {last:?}")
+            }
+        };
         child.start_kill().unwrap();
         assert_eq!(child.wait().await.unwrap().signal(), Some(9));
-        let slot = if let Some(slot) = slot {
-            slot
+        let (slot, source) = if let Some(slot) = slot {
+            (slot, "LOSS_SLOT printed by the child")
         } else {
             let path = directory.join("0/state.db");
             let connection = rusqlite::Connection::open_with_flags(
-                path,
+                &path,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )
-            .unwrap();
-            connection
+            .unwrap_or_else(|error| {
+                panic!("seed 301, {boundary}: read-only open of {path:?} failed: {error}")
+            });
+            let slot = connection
                 .query_row("SELECT max(position) FROM loss_pins", [], |row| {
-                    row.get::<_, i64>(0)
+                    row.get::<_, Option<i64>>(0)
                 })
-                .expect("parked origin durably wrote a confirmation pin") as u64
+                .unwrap_or_else(|error| {
+                    panic!("seed 301, {boundary}: reading loss_pins of replica 0 failed: {error}")
+                })
+                .unwrap_or_else(|| {
+                    panic!("seed 301, {boundary}: the parked origin wrote no confirmation pin")
+                });
+            (slot as u64, "max(position) of replica 0's loss_pins")
         };
+        eprintln!("seed 301, {boundary}: slot {slot} from {source}");
         let mut durable_matches = 0;
         for replica in 0..3 {
             let marker = StoreMarker {
@@ -11572,23 +11610,33 @@ async fn loss_commit_frontier_survives_sigkill_before_local_apply() {
             if pin || applied >= slot {
                 durable_matches += 1;
             }
+            let context = format!(
+                "seed 301, {boundary}, replica {replica}: slot {slot} from {source}, \
+                 pin {pin}, applied {applied}, committed {committed:?}, outcome {}",
+                outcome.is_some()
+            );
             if replica == 0 && matches!(boundary, "before" | "after") {
-                assert!(pin);
-                assert_eq!(applied, slot - 1);
-                assert_eq!(committed, (boundary == "after").then_some(slot));
+                assert!(pin, "{context}");
+                assert_eq!(applied, slot - 1, "{context}");
+                assert_eq!(
+                    committed,
+                    (boundary == "after").then_some(slot),
+                    "{context}"
+                );
             }
             if replica == 1 && boundary.ends_with("inherited-apply") {
                 let was_applied = boundary == "after-inherited-apply";
-                assert_eq!(pin, !was_applied);
-                assert_eq!(applied >= slot, was_applied);
-                assert_eq!(outcome.is_some(), was_applied);
-                assert!(committed > Some(slot));
+                assert_eq!(pin, !was_applied, "{context}");
+                assert_eq!(applied >= slot, was_applied, "{context}");
+                assert_eq!(outcome.is_some(), was_applied, "{context}");
+                assert!(committed > Some(slot), "{context}");
             }
             db.close().await.unwrap();
         }
         assert!(
             durable_matches >= 2,
-            "{boundary}: matching quorum must already be durable"
+            "seed 301, {boundary}: matching quorum must already be durable at slot {slot} \
+             from {source}"
         );
         let mut group = Group::empty(301, 3, GateMode::Test, false, parent);
         let recovery_leader = usize::from(boundary.ends_with("inherited-apply"));
@@ -11639,16 +11687,22 @@ async fn loss_commit_frontier_survives_sigkill_before_local_apply() {
                     .oldest_historical_loss_pin()
                     .await
                     .unwrap(),
-                None
+                None,
+                "seed 301, {boundary}, replica {replica}: slot {slot} from {source}"
             );
-            assert!(matches!(
-                group
-                    .node(replica)
-                    .lookup_loss_outcome(leader_test_command())
-                    .await
-                    .unwrap(),
-                Some(Outcome::V1(canaveral_domain::Applied::Session(_)))
-            ));
+            let outcome = group
+                .node(replica)
+                .lookup_loss_outcome(leader_test_command())
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    outcome,
+                    Some(Outcome::V1(canaveral_domain::Applied::Session(_)))
+                ),
+                "seed 301, {boundary}, replica {replica}: slot {slot} from {source}, \
+                 outcome {outcome:?}"
+            );
         }
         group.close().await;
     }

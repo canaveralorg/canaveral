@@ -5518,6 +5518,7 @@ coverage:
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_lifecycle_quota_policy_and_deduplication
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_lifecycle_commands_bind_one_generation_and_replay_after_eviction
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_deadlines_win_at_the_boundary_in_either_commit_order
+          - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_unsupported_configuration_still_refuses
           - command_roundtrip::command_roundtrip
   - capabilities:
       - command:AdmitEphemeral
@@ -5541,6 +5542,7 @@ coverage:
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_admission_skips_whole_nonfitting_shapes
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::clock_backfills_pre_index_waiting_rows_without_changing_admission
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_admission_is_deterministic_with_permuted_fixture_order
+          - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_cancel_and_admission_race_in_either_commit_order
           - command_roundtrip::command_roundtrip
   - capabilities:
       - command:NoticeEphemeralPreemption
@@ -5558,6 +5560,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_fencing_writes_each_scope_once
+          - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_destroy_after_fence_releases_capacity_once
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_preemption_and_fencing_are_atomic
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_generated_commands_track_quota_and_capacity
           - command_roundtrip::command_roundtrip
@@ -5577,6 +5580,8 @@ coverage:
         tests:
           - canaveral_store::tests::foreign_or_newer_store_refused
           - canaveral_store::tests::ephemeral_queue_and_lease_survive_sqlite_restart
+          - canaveral_store::tests::ephemeral_queue_cancel_and_generation_survive_sqlite_restart
+          - canaveral_store::tests::ephemeral_lease_capacity_returns_once_across_sqlite_restart
 
   - capabilities:
       - command:AdvanceClock

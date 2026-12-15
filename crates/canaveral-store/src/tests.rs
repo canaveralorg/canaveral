@@ -1664,6 +1664,192 @@ async fn ephemeral_queue_and_lease_survive_sqlite_restart() {
     store.shutdown().await.unwrap();
 }
 
+/// The admission the scheduler would make next, read as `node`.
+async fn next_admission(
+    store: &SqliteStore,
+    node: canaveral_domain::NodeActor,
+) -> Option<canaveral_domain::EphemeralAdmission> {
+    let View::EphemeralAdmission(next) = store
+        .read(Query {
+            actor: Actor::Node(node),
+            at: AT,
+            kind: QueryKind::PlanEphemeralAdmission,
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .value
+    else {
+        panic!("expected an admission plan")
+    };
+    next
+}
+
+/// The queue order, a cancellation and the per-project generation counter
+/// are all read back from SQLite: after each restart the next admission is
+/// the oldest request still waiting, and a new submission takes the next
+/// generation rather than reusing one.
+#[tokio::test]
+async fn ephemeral_queue_cancel_and_generation_survive_sqlite_restart() {
+    use canaveral_domain::EphemeralState;
+
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let store = create(&path).await;
+    bootstrap(&store).await;
+    let (node, project, first, spec) = seed_ephemeral_queue(&store).await;
+    let second = Uuid::from_u128(107);
+    let submit = |request_id| Mutation::SubmitEphemeral {
+        project,
+        request_id,
+        spec: spec.clone(),
+    };
+    let submitted = store
+        .propose(command(operator(), 40, None, submit(second)))
+        .await
+        .unwrap();
+    assert!(
+        matches!(submitted, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+            if value.state == EphemeralState::Waiting && value.generation == 2),
+        "{submitted:?}"
+    );
+    store.shutdown().await.unwrap();
+
+    let store = open(&path).await;
+    let next = next_admission(&store, node).await.unwrap();
+    assert_eq!((next.request_id, next.generation), (first, 1));
+    let cancel = command(
+        operator(),
+        41,
+        None,
+        Mutation::CancelEphemeral {
+            project,
+            request_id: first,
+            generation: 1,
+        },
+    );
+    let cancelled = store.propose(cancel.clone()).await.unwrap();
+    assert!(
+        matches!(cancelled, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+            if value.state == EphemeralState::Cancelled),
+        "{cancelled:?}"
+    );
+    store.shutdown().await.unwrap();
+
+    let store = open(&path).await;
+    // The cancellation's receipt and the queue both survived.
+    assert_eq!(store.propose(cancel).await.unwrap(), cancelled);
+    let next = next_admission(&store, node).await.unwrap();
+    assert_eq!((next.request_id, next.generation), (second, 2));
+    let third = store
+        .propose(command(operator(), 42, None, submit(Uuid::from_u128(108))))
+        .await
+        .unwrap();
+    assert!(
+        matches!(third, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+            if value.state == EphemeralState::Waiting && value.generation == 3),
+        "{third:?}"
+    );
+    store.shutdown().await.unwrap();
+}
+
+/// A lease destroyed before a restart returned its capacity once: after the
+/// restart a second destroy report is refused, and the node's only slot goes
+/// to the next waiting request.
+#[tokio::test]
+async fn ephemeral_lease_capacity_returns_once_across_sqlite_restart() {
+    use canaveral_domain::{EphemeralState, ErrorCode};
+
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let store = create(&path).await;
+    bootstrap(&store).await;
+    let (node, project, request_id, spec) = seed_ephemeral_queue(&store).await;
+    let next = Uuid::from_u128(107);
+    store
+        .propose(command(
+            operator(),
+            50,
+            None,
+            Mutation::SubmitEphemeral {
+                project,
+                request_id: next,
+                spec,
+            },
+        ))
+        .await
+        .unwrap();
+    let expected = next_admission(&store, node).await.unwrap();
+    assert_eq!(expected.request_id, request_id);
+    let lease_id = Uuid::from_u128(104);
+    let admitted = store
+        .propose(command(
+            Actor::Node(node),
+            51,
+            None,
+            Mutation::AdmitEphemeral { expected, lease_id },
+        ))
+        .await
+        .unwrap();
+    assert!(
+        matches!(admitted, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+            if value.state == EphemeralState::Admitted),
+        "{admitted:?}"
+    );
+    // The node has room for one lease, so the second request waits.
+    assert_eq!(next_admission(&store, node).await, None);
+    store.shutdown().await.unwrap();
+
+    let store = open(&path).await;
+    assert_eq!(next_admission(&store, node).await, None);
+    let release = store
+        .propose(command(
+            operator(),
+            52,
+            None,
+            Mutation::ReleaseEphemeral {
+                project,
+                request_id,
+                generation: expected.generation,
+            },
+        ))
+        .await
+        .unwrap();
+    assert!(
+        matches!(release, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+            if value.state == EphemeralState::Released),
+        "{release:?}"
+    );
+    let destroy = |op| {
+        command(
+            Actor::Node(node),
+            op,
+            None,
+            Mutation::DestroyEphemeral {
+                project,
+                request_id,
+                generation: expected.generation,
+                lease_id,
+            },
+        )
+    };
+    let destroyed = store.propose(destroy(53)).await.unwrap();
+    assert!(
+        matches!(destroyed, Outcome::V1(Applied::Recorded { .. })),
+        "{destroyed:?}"
+    );
+    store.shutdown().await.unwrap();
+
+    let store = open(&path).await;
+    assert_eq!(
+        store.propose(destroy(54)).await.unwrap(),
+        Outcome::V1(Applied::Rejected(ErrorCode::EphemeralTransition))
+    );
+    let after = next_admission(&store, node).await.unwrap();
+    assert_eq!((after.request_id, after.node), (next, node));
+    store.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn empty_member_startup_and_identity() {
     let dir = tempdir().unwrap();

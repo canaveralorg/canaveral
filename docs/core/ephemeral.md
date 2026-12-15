@@ -426,3 +426,48 @@ launch digest and record proven absence. Schema and state 46, Raft 43 and
 Schema and state 45, Raft 42 and `CNVSNP37` added remote placement and issuer margins.
 Earlier markers are refused. The command envelope stays
 at 2 and the outcome envelope at 1.
+
+## Ownership and handoffs
+
+Environment owns the ephemeral queue, its quota and the leases it grants.
+Its code is `crates/canaveral-domain/src/apply/ephemeral.rs`, which holds the
+ports other owners call, and one child module per concern: `hold`, `policy`,
+`queue`, `lifecycle`, `preemption`, `cleanup` and the test-build
+`invariants` check.
+
+Environment is the only writer of every `Ephemeral*` record family: the
+request records and their waiting, priority, rank, shape, terminal and
+history indexes, the queue, service, usage, generation and refusal rows, the
+holds and their indexes, `EphemeralAssignment`, `EphemeralPolicy` and
+`EphemeralCeiling`. Identity writes `LeaseCredential`. Environment asks it
+to register the credential, with the generation Environment assigned, when a
+request is submitted, and to remove it when the request leaves the waiting
+and running states. Identity issues the key itself.
+
+Handoffs to Cluster:
+
+- `ephemeral_assign` and `ephemeral_unassign`: Environment has Cluster
+  reserve an admitted lease's capacity on the chosen node, and release it
+  when the lease ends. Cluster reads `EphemeralAssignment`, keyed by lease
+  ID, but never writes it.
+- Holds: an assignment on a held node goes through `assignment_hold`, which
+  allows only the command the hold was taken for, and `consume_hold`, which
+  removes the hold once that command commits. `placement_allowed` tells
+  every other placement whether a held node may take its work.
+- Fencing: when Cluster fences a node, `fence_lease` ends each lease on it
+  and gathers the returned quota in a `HeldReturn`, which writes each
+  scope's usage row once.
+
+Handoffs to the host and to Compute:
+
+- A host acts only on a lease assigned to it. Ready, destroy and failure
+  reports come from an active host node and name the lease and generation
+  they act on; Environment checks both before it prepares the command.
+- Capability access checks a lease key against the lease facts Environment
+  publishes: `lease_facts` for the raw generation, state and lease, and
+  `live_lease` for the liveness rule (the lease ID matches, the lease is not
+  fenced or ended, both deadlines are ahead and the request is running).
+  Identity's lease-key checks keep only the credential rules.
+- Environment keeps the shared quota. Compute, Container and Identity read
+  the effective `policy` and the held `usage` and never write them; removing
+  a project drops its queue state through `drop_project`.

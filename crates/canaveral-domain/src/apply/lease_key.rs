@@ -96,37 +96,6 @@ pub(super) fn remove(plan: &mut Plan, object: Object) {
     plan.put(RecordKey::LeaseCredential(object), Record::Pruned);
 }
 
-fn live(
-    reader: &impl Reader,
-    at: Timestamp,
-    scope: LeaseScope,
-    generation: u64,
-) -> Decision<(EphemeralState, EphemeralLease)> {
-    if !organisation(reader, scope.project.organisation_id)?
-        .is_some_and(|org| org.state == OrganisationState::Active)
-        || object_resource(reader, project_object(scope.project))?.is_none()
-    {
-        return Err(ErrorCode::NotFound.into());
-    }
-    let Some(Resource::Ephemeral(request)) = object_resource(reader, object(scope))? else {
-        return Err(ErrorCode::NotFound.into());
-    };
-    if request.generation != generation {
-        return Err(ErrorCode::NotFound.into());
-    }
-    let lease = request.lease.filter(|lease| {
-        lease.id == scope.lease_id
-            && !lease.fenced
-            && lease.ended_as.is_none()
-            && at < lease.deadline
-            && lease.notice_deadline.is_none_or(|deadline| at < deadline)
-    });
-    let lease = lease
-        .filter(|_| request.state.running())
-        .ok_or(ErrorCode::NotFound)?;
-    Ok((request.state, lease))
-}
-
 pub(super) fn previous(
     reader: &impl Reader,
     identity: Identity,
@@ -156,7 +125,7 @@ fn claimable(
     if Owner::of(identity) != Some(credential.owner) {
         return Err(ErrorCode::NotFound.into());
     }
-    live(reader, at, scope, credential.generation)?;
+    ephemeral::live_lease(reader, at, scope, credential.generation)?;
     Ok(credential)
 }
 
@@ -227,7 +196,7 @@ pub(super) fn check_key(
     {
         return Err(ErrorCode::NotFound.into());
     }
-    let (state, lease) = live(reader, at, scope, record.generation)?;
+    let (state, lease) = ephemeral::live_lease(reader, at, scope, record.generation)?;
     record.owner.check_access(reader, scope.project)?;
     if lifecycle && lease.notice_deadline.is_some() {
         return Err(ErrorCode::CapabilityLeaseEnded.into());
@@ -270,16 +239,10 @@ pub(super) fn check_bulk(
     }
 
     let scope = target.scope;
-    if !organisation(reader, scope.project.organisation_id)?
-        .is_some_and(|org| org.state == OrganisationState::Active)
-        || object_resource(reader, project_object(scope.project))?.is_none()
-    {
-        return Ok(Err(WrongTenant));
-    }
-    let Some(Resource::Ephemeral(request)) = object_resource(reader, object(scope))? else {
+    let Some(request) = ephemeral::lease_facts(reader, scope)? else {
         return Ok(Err(WrongTenant));
     };
-    let Some(lease) = request.lease.filter(|lease| lease.id == scope.lease_id) else {
+    let Some(lease) = request.lease else {
         return Ok(Err(WrongExecution));
     };
     let credential = match credential(reader, object(scope)) {
