@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
         with:
-          node-version: '24.11.0'
+          node-version: '24.22.3'
       - if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
         run: npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
       - id: scope
@@ -79,7 +79,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '24.11.0'
+          node-version: '24.22.3'
       - run: npm run check:no-python
       - run: node script/ci/check-links.mjs
       - run: npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
@@ -130,7 +130,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '24.11.0'
+          node-version: '24.22.3'
       - env:
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
         run: |
