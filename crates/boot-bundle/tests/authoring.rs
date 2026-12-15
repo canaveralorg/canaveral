@@ -66,7 +66,7 @@ fn fixture(t: &Temp) -> Value {
     }
     // Synthetic authoring data only; no release provenance or bootability claim.
     let pin = |s: &str| json!({"identity":s,"sha256":"a".repeat(64)});
-    json!({"version":1,"id":"test-only","revision":1,"commandLine":"root=/dev/vda rootfstype=erofs ro","epoch":123,"toolVersions":{"shell":"canaveral-shell-v1","node":"v24.11.0","git":"git version fixture"},"kernel":artifacts[0],"rootfs":artifacts[1],"bootstrap":artifacts[2],"provenance":{"debian":{"snapshot":"20260101T000000Z","release":pin("Release"),"signingKey":pin("key"),"signature":pin("Release.gpg"),"packages":[pin("bash=fixture:arm64"),pin("coreutils=fixture:arm64"),pin("git=fixture:arm64"),pin("ca-certificates=fixture:all")]},"node":pin("node-v24.11.0-linux-arm64.tar.xz"),"nodeSignature":pin("SHASUMS.asc"),"nodeSigningKey":pin("key"),"rust":[pin("rust-1.99.1-aarch64-unknown-linux-gnu.tar.xz"),pin("rust-std-1.99.1-aarch64-unknown-linux-musl.tar.xz")],"kernelSource":pin("kernel"),"kernelConfig":pin("config"),"kernelPatches":[],"erofsTool":pin("mkfs.erofs"),"bootstrapSource":pin("source+Cargo.lock")}})
+    json!({"version":2,"id":"test-only","revision":1,"commandLine":"root=/dev/vda rootfstype=erofs ro","epoch":123,"toolVersions":{"shell":"canaveral-shell-v1","node":"v24.11.0","git":"git version fixture","mkfsExt4":"mke2fs 1.47.0 (5-Feb-2023)"},"kernel":artifacts[0],"rootfs":artifacts[1],"bootstrap":artifacts[2],"provenance":{"debian":{"snapshot":"20260101T000000Z","release":pin("Release"),"signingKey":pin("key"),"signature":pin("Release.gpg"),"packages":[pin("bash=fixture:arm64"),pin("coreutils=fixture:arm64"),pin("git=fixture:arm64"),pin("ca-certificates=fixture:all"),pin("e2fsprogs=fixture:arm64")]},"node":pin("node-v24.11.0-linux-arm64.tar.xz"),"nodeSignature":pin("SHASUMS.asc"),"nodeSigningKey":pin("key"),"rust":[pin("rust-1.99.1-aarch64-unknown-linux-gnu.tar.xz"),pin("rust-std-1.99.1-aarch64-unknown-linux-musl.tar.xz")],"kernelSource":pin("kernel"),"kernelConfig":pin("config"),"kernelPatches":[],"erofsTool":pin("mkfs.erofs"),"bootstrapSource":pin("source+Cargo.lock")}})
 }
 fn bytes(r: &Value) -> Vec<u8> {
     serde_json::to_vec(r).unwrap()
@@ -174,7 +174,7 @@ fn strict_recipes() {
     }
     for (key, v) in [
         ("extra", json!(1)),
-        ("version", json!(2)),
+        ("version", json!(1)),
         ("epoch", json!(-1)),
     ] {
         let mut x = r.clone();
@@ -472,23 +472,35 @@ fn local_input_missing_duplicate_path_size_and_trust_negatives() {
 }
 
 #[test]
-fn v2_recipe_requires_formatter_pin_and_emits_data_manifest() {
+fn recipe_pins_the_formatter_and_emits_the_agent_manifest() {
     let t = Temp::new();
-    let mut r = fixture(&t);
-    r["version"] = json!(2);
-    assert!(Recipe::parse(&bytes(&r)).is_err());
-    r["toolVersions"]["mkfsExt4"] = json!("mke2fs 1.47.0 (5-Feb-2023)");
-    assert!(Recipe::parse(&bytes(&r)).is_err());
-    r["provenance"]["debian"]["packages"]
+    let r = fixture(&t);
+    for (tool, line) in [
+        ("shell", json!("arbitrary")),
+        ("git", json!("2.47")),
+        ("node", json!("v24.11.1")),
+        ("mkfsExt4", Value::Null),
+        ("extra", json!("pin")),
+    ] {
+        let mut changed = r.clone();
+        let tools = changed["toolVersions"].as_object_mut().unwrap();
+        if line.is_null() {
+            tools.remove(tool);
+        } else {
+            tools.insert(tool.into(), line);
+        }
+        assert!(Recipe::parse(&bytes(&changed)).is_err(), "{tool}");
+    }
+    let mut unpinned = r.clone();
+    unpinned["provenance"]["debian"]["packages"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"identity":"e2fsprogs=fixture:arm64","sha256":"b".repeat(64)}));
-    let recipe = Recipe::parse(&bytes(&r)).unwrap();
-    let manifest = recipe.manifest();
-    assert_eq!(manifest.version, 2);
-    assert_eq!(manifest.data_vsock_port, Some(1025));
-    assert_eq!(manifest.data_protocol, Some(1));
-    let published = assemble(&bytes(&r), &t.0, &t.0.join("v2-out")).unwrap();
+        .pop();
+    assert!(Recipe::parse(&bytes(&unpinned)).is_err());
+    let published = assemble(&bytes(&r), &t.0, &t.0.join("out")).unwrap();
     published.validate().unwrap();
-    assert!(published.initrd.is_some());
+    assert_eq!(published.version, 3);
+    assert_eq!(published.agent_vsock_port, 1024);
+    assert_eq!(published.protocol, canaveral_agent_protocol::VERSION);
+    assert_eq!(published.initrd.path, "initrd.cpio");
 }

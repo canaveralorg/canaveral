@@ -39,6 +39,9 @@ libc = "0.2"
 rustix = { version = "1", features = ["fs", "process", "pty", "termios", "net"] }
 sha2 = "0.10"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["mount", "thread"] }
+
 [dev-dependencies]
 canaveral-agent = { path = ".", features = ["unverified-workspace"] }
 tokio = { version = "1", features = ["process", "test-util"] }

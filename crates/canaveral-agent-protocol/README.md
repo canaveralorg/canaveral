@@ -9,6 +9,10 @@ processed, call `consumed` to release its charge against the connection.
 See the [protocol contract](../../docs/core/capabilities.md#node-to-guest) and
 the message examples under `tests/fixtures`.
 
+The `boot` module holds the [boot bundle](../../docs/linux-boot-bundle.md)
+manifest and the per-launch configuration that the launcher writes and the
+agent reads as PID 1.
+
 Node callers use `NodeDriver` to negotiate both versions, correlate and
 validate results, and enforce deadlines. Poll `next_with` with an outbound
 message future when the driver must service writes and reads concurrently.

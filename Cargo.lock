@@ -447,6 +447,7 @@ dependencies = [
  "canaveral-capability",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "uuid",
 ]
@@ -459,7 +460,7 @@ version = "0.1.0"
 name = "canaveral-boot-bundle"
 version = "0.1.0"
 dependencies = [
- "canaveral-guest-protocol",
+ "canaveral-agent-protocol",
  "libc",
  "serde",
  "serde_json",
@@ -539,31 +540,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "canaveral-guest-agent"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "canaveral-guest-protocol",
- "libc",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "uuid",
-]
-
-[[package]]
-name = "canaveral-guest-protocol"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "uuid",
-]
-
-[[package]]
 name = "canaveral-image-cache"
 version = "0.1.0"
 dependencies = [
@@ -610,13 +586,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "canaveral-mobile"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+]
+
+[[package]]
 name = "canaveral-mobile-native"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "canaveral-mobile",
  "cc",
  "libc",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

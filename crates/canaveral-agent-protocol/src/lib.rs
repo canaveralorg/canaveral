@@ -2,6 +2,7 @@
 
 //! Framing and a direction-aware state machine for the node–guest byte stream.
 
+pub mod boot;
 mod codec;
 mod driver;
 pub use driver::*;

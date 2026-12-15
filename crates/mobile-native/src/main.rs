@@ -6,6 +6,8 @@ mod owned_process;
 #[cfg(unix)]
 mod simulator_tree;
 #[cfg(unix)]
+mod socket_owner;
+#[cfg(unix)]
 mod unix {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use serde_json::{json, Value};

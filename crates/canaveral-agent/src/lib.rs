@@ -28,9 +28,13 @@ mod unsupported;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub use unsupported::Agent;
 
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod boot;
 #[cfg(unix)]
 mod broker;
 pub mod executable;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+mod listener;
 mod network;
 mod server;
 #[cfg(unix)]
@@ -38,6 +42,8 @@ pub mod stdio;
 mod transport;
 #[cfg(unix)]
 pub use broker::{broker_from_fd, serve_broker};
+#[cfg(target_os = "linux")]
+pub use listener::{serve_listener, Listener};
 pub use server::{
     serve, serve_with_tick, DeferredReply, ServedTarget, Shared, Transport, MAX_WRITE_BYTES, TICK,
 };
