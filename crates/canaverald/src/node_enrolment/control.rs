@@ -2816,34 +2816,42 @@ mod tests {
                 code: ErrorCode::InvalidCredentials
             }
         ));
-        let first = tokio::time::timeout(Duration::from_secs(8), async {
-            loop {
-                match fetch(endpoint, &trusted, &a_key, &a, request.clone()).await {
-                    Ok(plan) => break plan,
-                    Err(Failure::Network | Failure::Local(_)) => {
-                        // The handshake uses the listener's periodically
-                        // refreshed membership snapshot.
-                        tokio::time::sleep(Duration::from_millis(25)).await;
+        // A refresh between enrolments can admit the first host before the
+        // second. Wait separately for each host's initial membership snapshot.
+        async fn first_plan(
+            endpoint: SocketAddr,
+            trusted: &[PublicControlCa],
+            key: &KeyPair,
+            leaf: &Issued,
+            request: mesh::Request,
+        ) -> mesh::Plan {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    match fetch(endpoint, trusted, key, leaf, request.clone()).await {
+                        Ok(plan) => break plan,
+                        Err(Failure::Network | Failure::Local(_)) => {
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                        }
+                        Err(error) => panic!("mesh admission failed: {error}"),
                     }
-                    Err(error) => panic!("mesh admission failed: {error}"),
                 }
-            }
-        })
-        .await
-        .expect("TLS snapshot did not observe the enrolled hosts");
+            })
+            .await
+            .expect("TLS snapshot did not observe the enrolled host")
+        }
+        let first = first_plan(endpoint, &trusted, &a_key, &a, request).await;
         b_mesh.request([15; 32], b_addr);
         assert!(b_mesh.receive(first.clone()).is_err());
         a_mesh.receive(first).unwrap();
         assert!(a_mesh.peers().is_empty());
-        let reply = fetch(
+        let reply = first_plan(
             endpoint,
             &trusted,
             &b_key,
             &b,
             b_mesh.request([15; 32], b_addr),
         )
-        .await
-        .unwrap();
+        .await;
         b_mesh.receive(reply).unwrap();
 
         // Model the snapshot read after publish racing a committed change
