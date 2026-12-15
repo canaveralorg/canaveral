@@ -223,7 +223,8 @@ items in full.
 | --- | --- |
 | Met locally | 79 |
 | Met by document | 12 |
-| Needs hosted run | 22 |
+| Met on GitHub | 1 |
+| Needs hosted run | 21 |
 | Needs owner or hardware | 1 |
 | Deferred by decision | 7 |
 | Not met | 2 |
@@ -351,7 +352,7 @@ crate paths in ownership.
 | CVRL-122 | Median targets over five real runs | Needs hosted run | the median targets in [core testing](testing.md) |
 | CVRL-122 | No `schedule` trigger and no deleted path | Met locally | `git grep schedule: -- .github/workflows` finds nothing; `node --test script/ci/workflow-startup.test.mjs` |
 | CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Met locally | `node --test script/ci/ci-plan.test.mjs script/ci/ci-gate.test.mjs script/ci/ci-integration.test.mjs` (168 passed), `check-coverage.mjs --sources` and actionlint pass |
-| CVRL-122 | Docs-only, single-crate and shared-input pull requests select the right jobs | Needs hosted run | three real pull requests (the planner tests pass locally) |
+| CVRL-122 | Docs-only, single-crate and shared-input pull requests select the right jobs | Met on GitHub | [Planner output and job lists](testing.md#hosted-planner-results) for [#288](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [#287](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886) and [#286](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036) |
 | CVRL-123 | Decision: forward migration from 0.10.0; goldens frozen at `0.10.0-rc.1` | Met locally | `node script/release/goldens.mjs check` (frozen at `v0.10.0-rc.1`, not yet tagged) |
 | CVRL-123 | Decision: single-node support bar | Met by document | [releasing](releasing.md#what-a-release-contains); `script/release/support.json`; D91 |
 | CVRL-123 | Decision: ad-hoc signed candidates; a final release refused | Met locally | `node --test script/release/*.test.mjs`; the local `describe` recorded `adhoc` |

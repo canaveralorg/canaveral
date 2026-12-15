@@ -698,7 +698,8 @@ All three lists include `foundation`, `foundation-store`, `host-executor-native`
 - [ ] Push to a draft and time the selected fast jobs against the one-minute target.
 - [ ] Mark it ready without pushing. Check that the selected smoke jobs start
   after fast checks and that a failure blocks queue entry.
-- [ ] Confirm a docs-only change with no readers skips builds.
+- [x] [A draft changing only this guide](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912/job/152671796784)
+  had no affected areas and skipped core builds. Drafts always defer smoke.
 - [ ] Check that an ordinary label edit carries the current result.
 - [ ] Verify a failing merge group cannot land and that GitHub runs the full
   suite on a new SHA after changing the base or batch.
@@ -711,10 +712,7 @@ All three lists include `foundation`, `foundation-store`, `host-executor-native`
   and `--event merge_group`, then
   `jq '[.[] | select(.conclusion=="success") | ((.updatedAt|fromdate)-(.createdAt|fromdate))] | sort | .[length/2|floor]'`.
   For `main`, use `--workflow main.yaml --branch main`.
-- [x] [One crate and a shared input](#hosted-planner-results) select the affected jobs. A change
-  to a shared input (`api/openapi.yaml` or `sdk/rust/src/client.rs`) selects
-  its declared readers. Locally, `node script/ci/ci-plan.mjs <base> <head>`
-  shows the plan.
+- [x] [One crate and a shared input](#hosted-planner-results) select their declared readers.
 - [ ] A dispatched core soak completes the `ubuntu-24.04` and `macos-15`
   repeat legs inside 50 minutes and the lease soak inside 15.
 - [ ] The Renovate onboarding or Dependency Dashboard shows no config error.
