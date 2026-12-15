@@ -135,6 +135,21 @@ impl RenewalFixture {
         compaction: CompactionOptions,
         fixed_gate: Option<Arc<dyn ConsensusGate>>,
     ) -> Self {
+        Self::start_with(compaction, fixed_gate, true).await
+    }
+
+    /// A fixture whose node holds no protected VM reservation, for a test
+    /// that reconfigures the node's host roles or tenancy away from that VM.
+    #[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
+    async fn start_without_vm() -> Self {
+        Self::start_with(CompactionOptions::default(), None, false).await
+    }
+
+    async fn start_with(
+        compaction: CompactionOptions,
+        fixed_gate: Option<Arc<dyn ConsensusGate>>,
+        place_vm: bool,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let listener = TcpListener::bind(address).await.unwrap();
@@ -200,7 +215,9 @@ impl RenewalFixture {
         )
         .await
         .unwrap();
-        place_host_vm(&store, operator, subject, 0).await;
+        if place_vm {
+            place_host_vm(&store, operator, subject, 0).await;
+        }
         save(&directory.path().join(CA_FILE), &authority, false).unwrap();
         let marker = store.marker();
         store.shutdown().await.unwrap();
