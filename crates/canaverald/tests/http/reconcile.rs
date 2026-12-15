@@ -5802,6 +5802,83 @@ async fn refused_attachment_reports_the_code_and_leaves_no_pending_operation() {
 }
 
 #[tokio::test]
+async fn refused_attachment_on_a_held_first_create_replay_reports_the_code() {
+    let f = ReconcileFixture::build(true, 100).await;
+    f.create(permanent_spec(PermanentKind::Vm)).await;
+    let attachments = FakeAttachments::default();
+    let mut controller = f.with_attachments(&attachments);
+    let grant = f.grant(&mut controller).await;
+    // The engine cannot say what it holds, so no sample precedes the first
+    // Create, and that Create's outcome stays unknown.
+    f.fake.change(grant, |engine| {
+        engine.state = DriverState::Unknown;
+        engine.fault = Some((DriverStep::Create, Fault::Indeterminate));
+    });
+    controller
+        .dispatch(&f.store, grant, ExecutionPath::Local)
+        .await
+        .unwrap();
+    let mut unknown = None;
+    f.fake.change(grant, |engine| unknown = engine.unknown);
+    let create = unknown.expect("the first Create is indeterminate");
+    assert_eq!(create.step, DriverStep::Create);
+    assert_eq!(
+        f.view().await.unwrap().runs[0].first_dispatch,
+        Some(create.id)
+    );
+    assert!(engine_steps(&f, grant).is_empty());
+
+    // The reconciler replays the held first Create. The replay asks the
+    // attachment port again; a refusal reports its code and sends no effect.
+    attachments.set_ensure(
+        grant,
+        AttachmentState::Refused(ErrorCode::HostProjectNetworkLimit),
+    );
+    let mut steps = Vec::new();
+    for _ in 0..16 {
+        steps.push(
+            controller
+                .dispatch(&f.store, grant, ExecutionPath::Local)
+                .await
+                .unwrap(),
+        );
+    }
+    assert!(
+        steps.contains(&ReconcileStep::PlacementBlocked(
+            ErrorCode::HostProjectNetworkLimit
+        )),
+        "{steps:?}"
+    );
+    assert!(engine_steps(&f, grant).is_empty());
+    assert_eq!(f.journal_files(), 1);
+    assert_eq!(
+        f.view().await.unwrap().runs[0].first_dispatch,
+        Some(create.id)
+    );
+
+    // A pending port still reports the held step, not a placement block.
+    attachments.set_ensure(grant, AttachmentState::Pending);
+    let ensures = attachments.calls().len();
+    let mut steps = Vec::new();
+    for _ in 0..16 {
+        steps.push(
+            controller
+                .dispatch(&f.store, grant, ExecutionPath::Local)
+                .await
+                .unwrap(),
+        );
+    }
+    assert!(attachments.calls().len() > ensures);
+    assert!(
+        steps
+            .iter()
+            .all(|step| !matches!(step, ReconcileStep::PlacementBlocked(_))),
+        "{steps:?}"
+    );
+    assert!(engine_steps(&f, grant).is_empty());
+}
+
+#[tokio::test]
 async fn release_fault_delays_cleaned_without_double_cleanup() {
     let f = ReconcileFixture::build(true, 100).await;
     f.create(permanent_spec(PermanentKind::Vm)).await;

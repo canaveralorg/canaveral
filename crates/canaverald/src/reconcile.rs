@@ -1071,10 +1071,18 @@ impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
                     .indeterminate(store, execution, &view, &mut journal, held, 0)
                     .await?;
                 if runnable {
-                    if view.volume_access == VolumeAccess::Ready
-                        && self.ensure_attachments(execution).await.is_none()
-                    {
-                        self.effect(store, initial_create, true).await?;
+                    if view.volume_access == VolumeAccess::Ready {
+                        match self.ensure_attachments(execution).await {
+                            None => {
+                                self.effect(store, initial_create, true).await?;
+                            }
+                            // A refusal reports its placement block, as in
+                            // dispatch_effect; a pending port keeps `pending`.
+                            Some(blocked @ ReconcileStep::PlacementBlocked(_)) => {
+                                return Ok(blocked)
+                            }
+                            Some(_) => {}
+                        }
                     }
                 } else {
                     // Recording retirement does not prove that create never arrived.
