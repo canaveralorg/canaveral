@@ -364,7 +364,7 @@ test('the release workflow publishes a resolved candidate on its tag and dispatc
   assert.ok(workflow.includes("PRE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' }}"));
   assert.ok(workflow.includes("ref: ${{ env.PRE_TAG == 'true' && github.sha || format('refs/tags/{0}', env.TAG) }}"));
   assert.match(workflow, /^permissions: \{\}$/m);
-  assert.match(workflow, /^concurrency:\n {2}group: release\n {2}cancel-in-progress: false$/m);
+  assert.ok(workflow.includes('  group: release-${{ github.event_name }}\n  cancel-in-progress: false'));
   const uses = [...workflow.matchAll(/^\s*(?:- )?uses: (.*)$/gm)].map(match => match[1]);
   assert.ok(uses.length > 0);
   for (const value of uses) assert.match(value, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, value);
@@ -377,6 +377,10 @@ test('the release workflow publishes a resolved candidate on its tag and dispatc
   assert.equal(workflow.match(/contents: write/g).length, 1);
   assert.equal(workflow.match(/--destination github/g).length, 1);
   const publish = job('publish');
+  assert.match(job('resolve'), /elif \[ -n "\$CANDIDATE_DIGEST" \]; then[\s\S]*?exit 1/);
+  for (const name of ['sign', 'publish-dry-run', 'publish', 'postcheck']) {
+    assert.doesNotMatch(job(name), /PRE_TAG/);
+  }
   assert.match(publish, /^ {4}if: github\.event_name == 'push'\n {4}needs: \[resolve, verify, sign\]\n/);
   assert.match(publish, /^ {4}permissions:\n {6}contents: write\n {4}env:/m);
   assert.doesNotMatch(publish, /environment:/);

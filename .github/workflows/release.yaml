@@ -29,7 +29,8 @@ on:
         default: true
 permissions: {}
 concurrency:
-  group: release
+  # A newer rehearsal must never replace a pending tag publication.
+  group: release-${{ github.event_name }}
   cancel-in-progress: false
 env:
   TAG: ${{ inputs.tag || github.ref_name }}

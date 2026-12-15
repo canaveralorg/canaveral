@@ -352,10 +352,16 @@ Pushing an annotated `v*` tag publishes the release. The repository's tag
 ruleset lets only administrators create `v*` tags, so that tag is the only
 publish approval. A manual dispatch requires `dry_run` to be true, its
 default. A dispatch on `main` signs as `release.yaml@refs/heads/main`.
-The install script requires the identity at the release tag. Runs queue in
-one `release` group and are never cancelled.
+The install script requires the identity at the release tag. Sigstore records
+the signing event publicly even during a rehearsal. Dispatches and tag pushes
+queue separately so a rehearsal cannot displace a pending publication.
+Within each group, a newer pending run replaces an older pending run.
 
 Before tagging, wait for a successful Release candidate dispatch on `main`.
+The rehearsal runs the workflow from the current tip of `main` with the
+candidate commit's verification scripts and artifacts. A tag push uses the
+workflow at the tagged commit. To rehearse that same workflow revision,
+build and rehearse the candidate before `main` advances.
 Copy the run ID and the `Candidate-Digest` value from the `record` job summary
 or use the `candidate_run` and `sums_sha256` fields of `candidate.json`. Set
 `CANDIDATE_RUN` to the run ID and `SUMS_SHA256` to the 64 hex digits. Leave
