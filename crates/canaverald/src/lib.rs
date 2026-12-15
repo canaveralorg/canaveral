@@ -3,10 +3,11 @@
 
 //! HTTP control plane and local host supervision for Canaveral.
 
-mod access;
+use canaveral_domain_access as access;
 pub mod acme;
 mod api;
 mod auth;
+mod capability_store;
 pub mod compute;
 #[doc(hidden)]
 pub mod container_output;

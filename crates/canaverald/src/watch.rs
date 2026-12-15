@@ -52,6 +52,17 @@ impl ChangeSignal {
     pub fn subscribe(&self) -> watch::Receiver<()> {
         self.0.subscribe()
     }
+
+    /// The same signal as the sender Access notifies and subscribes to.
+    pub fn sender(&self) -> watch::Sender<()> {
+        self.0.clone()
+    }
+}
+
+impl From<watch::Sender<()>> for ChangeSignal {
+    fn from(sender: watch::Sender<()>) -> Self {
+        Self(sender)
+    }
 }
 
 type Owners = Arc<Mutex<BTreeMap<Owner, usize>>>;

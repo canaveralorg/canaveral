@@ -91,12 +91,19 @@ Each crate's job runs Clippy with warnings denied and the crate's tests. The
 `validate` job checks the formatting of the whole workspace.
 
 On Linux and macOS, `core/foundation-store` tests the domain and store and
-checks advisories, licenses, sources and bans. `core/foundation` tests the
-default daemon and standalone CLI, and runs Clippy and the tests of
-`canaveral-api-gen`, which fail when `api/openapi.yaml` no longer matches its
-fragments. It builds the test agent and CLI before the HTTP tests run. The
-`validate` job has 15 minutes, including compilation of test binaries to list
-their names. The jobs run in parallel.
+checks advisories, licenses, sources and bans. The owner crates live in the
+foundation area: `foundation-store` tests every `canaveral-domain-<owner>`
+crate below Access, and `core/foundation` tests
+`canaveral-domain-access` with the daemon that composes it. Each owner crate
+links only lower owners in the order of
+[ownership](ownership.md#permitted-dependencies), and `npm run
+check:boundaries` in `validate` fails on an upward, sibling or coordinator
+edge. `core/foundation` tests the default daemon and standalone CLI, and runs
+Clippy and the tests of `canaveral-api-gen`, which fail when
+`api/openapi.yaml` no longer matches its fragments. It builds the test agent
+and CLI before the HTTP tests run. The `validate` job has 15 minutes,
+including compilation of test binaries to list their names. The jobs run in
+parallel.
 
 Every generated output comes from one command. `npm run generate` runs
 `script/generate.mjs`, which writes the bundle and the Rust server bindings
@@ -129,17 +136,17 @@ page. Both scripts and their tests sit in the `tooling` area. The documents and
 manifests they read need no area of their own, because `validate` runs on every
 event.
 
-`swift-package` builds the whole `VirtualMachines/` package and packages the
-guest app with an ad-hoc signature, which uses no identity or entitlement and
-proves packaging only. No hosted job boots a macOS guest or signs with a real
-identity. Swift tests run in CI only where they have already passed on hosted
-runners:
+`swift-package` builds the whole `crates/canaveral-vm/apple-helper/` package
+and packages the guest app with an ad-hoc signature, which uses no identity or
+entitlement and proves packaging only. No hosted job boots a macOS guest or
+signs with a real identity. Swift tests run in CI only where they have already
+passed on hosted runners:
 
 | Swift suites | Hosted job |
 | --- | --- |
 | `ProtocolTests`, `SupervisorTests`, `WatchdogProcessTests` | `apple-helper` |
 | `GuestAssignmentTests`, `GuestBootstrapTests`, `GuestTLSTests` | `swift-package` |
-| `GuestAccessibilityTests`, `GuestDisplayInputTests`, `GuestDisplayStreamTests`, `GuestFilesTests`, `GuestInputStateJournalTests`, `GuestServiceLockTests`, `GuestShellsTests` | Not run in CI. Run `swift test --package-path VirtualMachines` on a Mac and say so in the pull request. |
+| `GuestAccessibilityTests`, `GuestDisplayInputTests`, `GuestDisplayStreamTests`, `GuestFilesTests`, `GuestInputStateJournalTests`, `GuestServiceLockTests`, `GuestShellsTests` | Not run in CI. Run `swift test --package-path crates/canaveral-vm/apple-helper` on a Mac and say so in the pull request. |
 
 `tools` runs `npm run test:tools`, which includes the
 [release tooling](releasing.md) tests, then `node script/release/goldens.mjs check`,

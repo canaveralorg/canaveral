@@ -311,7 +311,7 @@ build_restore_tool() {
 
 if $fetch_restore; then
   build_restore_tool
-  sign_development "$work/apple-restore" "$script_dir/../../VirtualMachines/Virtualization.entitlements"
+  sign_development "$work/apple-restore" "$script_dir/../../crates/canaveral-vm/apple-helper/Virtualization.entitlements"
   /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec failed"' 60 \
     "$work/apple-restore" latest > "$work/latest"
   IFS= read -r url < "$work/latest"
@@ -447,10 +447,10 @@ fi
   date -u '+start %FT%TZ'
   rustc --version
   swift --version
-  swift build --package-path VirtualMachines --scratch-path "$build_work/swift-build" \
+  swift build --package-path crates/canaveral-vm/apple-helper --scratch-path "$build_work/swift-build" \
     --cache-path "$work/swift-cache" --config-path "$work/swift-config" \
     --security-path "$work/swift-security" --disable-sandbox --jobs 2 --product CanaveralVMHelper
-  swift build --package-path VirtualMachines --scratch-path "$build_work/swift-build" \
+  swift build --package-path crates/canaveral-vm/apple-helper --scratch-path "$build_work/swift-build" \
     --cache-path "$work/swift-cache" --config-path "$work/swift-config" \
     --security-path "$work/swift-security" --disable-sandbox --show-bin-path > "$work/swift-bin"
   if [[ -n $restore ]]; then
@@ -467,7 +467,7 @@ if [[ -n $external ]]; then
   cp "$helper" "$work/CanaveralVMHelper"
   helper="$work/CanaveralVMHelper"
 fi
-sign_development "$helper" "$work/source/VirtualMachines/Virtualization.entitlements"
+sign_development "$helper" "$work/source/crates/canaveral-vm/apple-helper/Virtualization.entitlements"
 if [[ -n $restore ]]; then
   /usr/bin/perl -e 'alarm shift; exec @ARGV or die "exec failed"' 20 \
     "$helper" --restore-staging-policy clone-only >/dev/null 2>&1 ||

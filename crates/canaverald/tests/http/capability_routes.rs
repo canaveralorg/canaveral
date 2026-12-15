@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "capability_routes/channel.rs"]
+mod channel;
 #[path = "capability_routes/lifecycle.rs"]
 mod lifecycle;
 #[path = "capability_routes/providers.rs"]

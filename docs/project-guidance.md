@@ -47,7 +47,7 @@ later fixes in the history up to commit `740d1e6d`.
 | [Windows guests](core/windows-guests.md) | Windows under QEMU |
 | [Apple VM driver](core/apple-vms.md) and [macOS install and slots](core/macos-guests.md) | Virtualization framework guests |
 | [Mobile drivers](core/mobile-drivers.md) | Android emulator and iOS simulator leases |
-| [Swift package](../VirtualMachines/README.md) | Its helpers: [macOS guest helpers](../VirtualMachines/Documentation/MacGuestHelper.md) and [macOS desktop image](../VirtualMachines/Documentation/MacGuestImage.md) |
+| [Swift package](../crates/canaveral-vm/apple-helper/README.md) | Its helpers: [macOS guest helpers](macos-guest-helper.md) and [macOS desktop image](macos-desktop-image.md) |
 | [Guest agent](core/guest-agent.md) and [Linux boot bundle](linux-boot-bundle.md) | How the agent starts, boots a Linux guest and is reached, and the bundle it boots from |
 | [Guest agent crate](../crates/canaveral-agent/README.md) and [agent protocol](../crates/canaveral-agent-protocol/README.md) | The Linux and macOS guest adapter and the framed protocol between node and guest |
 | [Canaveral OS](canaveral-os.md) | The node image |

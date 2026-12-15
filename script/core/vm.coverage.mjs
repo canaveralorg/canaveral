@@ -31,7 +31,7 @@ export const rustRuns = [
 
 export const swiftRuns = [{
   job: 'core/apple-helper',
-  command: "swift test --package-path VirtualMachines --disable-sandbox --jobs 2 --filter 'SupervisorTests|ProtocolTests|WatchdogProcessTests'",
+  command: "swift test --package-path crates/canaveral-vm/apple-helper --disable-sandbox --jobs 2 --filter 'SupervisorTests|ProtocolTests|WatchdogProcessTests'",
   target: 'CanaveralVMHelperTests',
   platformJob: true,
 }];
@@ -62,7 +62,7 @@ export function derive(add, rustMembers, read) {
       `pub enum ${name}`, /^    ([A-Z]\w*)[ {(,]/gm);
     add('apple-message', variants.map(variant => `${name}.${variant}`));
   }
-  const helper = 'VirtualMachines/Sources/CanaveralVMHelperCore/Supervisor.swift';
+  const helper = 'crates/canaveral-vm/apple-helper/Sources/CanaveralVMHelperCore/Supervisor.swift';
   add('apple-state', rustMembers(helper, 'public enum GuestState', /^    case ([\w, ]+)$/gm)
     .flatMap(line => line.split(', ')));
   add('apple-refusal', rustMembers(helper, 'public enum PolicyError', /^    case (\w+) =/gm));

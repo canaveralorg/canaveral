@@ -280,6 +280,14 @@ internal command.
 
 ## Store and apply boundary
 
+`canaveral-domain` is the transaction coordinator: it sits at composition level
+above every owner crate (see
+[ownership](ownership.md#permitted-dependencies)), turns commands into one
+apply transaction over the owners' handlers, encodes the records and serves
+the read views below. No owner crate links it. The daemon composes it with the
+owner crates, and implements an owner's port over it where the owner needs
+committed reads, as `capability_store` does for Access.
+
 | Entry point | Meaning |
 | --- | --- |
 | `Store::propose(Command) -> StorageResult<Outcome>` | Replicate a prepared command. The returned outcome is the application result, including expected rejections. An infrastructure error after proposal leaves commit status uncertain. |

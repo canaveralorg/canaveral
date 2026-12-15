@@ -171,6 +171,7 @@ CNV_QEMU_HELPER="$PWD/target/debug/examples/qemu-helper" \
 
 ## Apple helper protocol
 
+The helper is the Swift package in [`apple-helper/`](apple-helper/README.md).
 The driver launches the helper with two arguments: its own PID and the run
 generation. The initial control channel uses inherited stdin and stdout. Each direction
 sends a four-byte unsigned big-endian JSON byte count followed by exactly

@@ -78,6 +78,24 @@ stays within one owner or is one that `owners` permits. The metadata is read
 with `--all-features` and without a platform filter for that reason. A change
 that adds a crate registers its kind and owner in the same commit.
 
+The owner crates, the packages whose manifest names `component = "owner"`
+under `[package.metadata.canaveral]`, keep the order at crate level.
+`ownerCrates` maps each of them, and no other package, to its owner and rank,
+as in `"canaveral-domain-access": "access 6"`, Foundation 0 and Access
+highest; Network and Storage share a rank, as Compute and Container do. A
+dependency of an owner crate on a workspace member, of any kind and for any
+platform, must be an owner crate of strictly lower rank or a package its
+owner's `ownerAllowances` entry lists (Access uses `canaveral-capability` and
+`canaveral-agent-protocol`). So an upward edge, an edge to a sibling of the
+same rank, the cycle an upward development dependency closes, and an edge to
+the coordinator, the store, the daemon, a client or an engine all fail, and so
+do an owner crate missing from `ownerCrates` and an entry with no package.
+`ownerAdapters` names the engines that implement an owner's ports, with that
+owner and its rank: an adapter uses only its own owner's crate and owner
+crates of lower rank, never the coordinator. `adapterExceptions` lists an
+adapter that still links `canaveral-domain`, with the issue that removes the
+edge; like the other exception lists it only shrinks.
+
 The same check rejects a file outside `crates/canaveral-domain` and the
 `persistence` component that names `Record`, `RecordKey`, `Reader`,
 `Transaction`, `read_view`, `scan_changes` or `apply` from `canaveral_domain`
@@ -102,9 +120,8 @@ deletes its line in the same commit. A path reached through a glob import of
 binary (`canaverald-bin::…`, rooted at `crates/canaverald/src/main.rs`) to its
 owner in the [ownership map](../docs/core/ownership.md). A module that has a
 mapped child maps all of its children, as `canaveral-domain::apply`,
-`canaverald::access`, `canaverald::reconcile` and
-`canaverald-bin::remote_placement` do. Test modules (`tests`, `*_tests`) are
-not mapped. An entry reads:
+`canaverald::reconcile` and `canaverald-bin::remote_placement` do. Test modules
+(`tests`, `*_tests`) are not mapped. An entry reads:
 
 | Entry | Meaning |
 | --- | --- |

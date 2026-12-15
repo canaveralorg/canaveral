@@ -32,17 +32,28 @@ column as the complete list of domain consumers of that contract. A consumer
 imports only the contract. Composition can bind all ports. Clients see only
 the [public contract](api-ownership.md).
 
-| Writer and publisher | What crosses the boundary | Domain consumers |
-| --- | --- | --- |
-| Identity | Actor, scope, grant or denial at a revision | Cluster, Storage, Network, Compute, Container, Environment, Access |
-| Cluster | Node incarnation, capacity reservation, placement, fence and execution permit | Storage, Network, Compute, Container, Environment, Access |
-| Storage | Verified image handle, copy charge and attachment grant | Compute, Container |
-| Network | Project attachment, endpoint lease and publication result | Compute, Container |
-| Compute | VM observation and power or stop result | Environment, Access |
-| Container | Replica observation, stop proof and bounded ready endpoints | Environment, Access |
-| Environment | Current target, lease generation, deadline and allowed actions | Access |
-| Access | Capability session and operation result | None |
-| Foundation primitives | IDs, versions, time values and errors | All eight |
+| Writer and publisher | Crate | What crosses the boundary | Domain consumers |
+| --- | --- | --- | --- |
+| Identity | `canaveral-domain-identity` | Actor, scope, grant or denial at a revision | Cluster, Storage, Network, Compute, Container, Environment, Access |
+| Cluster | `canaveral-domain-cluster` | Node incarnation, capacity reservation, placement, fence and execution permit | Storage, Network, Compute, Container, Environment, Access |
+| Storage | `canaveral-domain-storage` | Verified image handle, copy charge and attachment grant | Compute, Container |
+| Network | `canaveral-domain-network` | Project attachment, endpoint lease and publication result | Compute, Container |
+| Compute | In `canaveral-domain` until CVRL-97 | VM observation and power or stop result | Environment, Access |
+| Container | In `canaveral-domain` until CVRL-98 | Replica observation, stop proof and bounded ready endpoints | Environment, Access |
+| Environment | `canaveral-domain-environment` | Current target, lease generation, deadline and allowed actions | Access |
+| Access | `canaveral-domain-access` | Capability session and operation result | None |
+| Foundation primitives | `canaveral-domain-foundation` | IDs, versions, time values and errors | All eight |
+
+Each owner with a crate links only the crates of the owners it may use, of
+strictly lower rank in the order below, and the workspace crates its row in
+`ownerAllowances` names; `ownerCrates` in
+[`script/boundaries.json`](../../script/boundaries.json) gives each owner
+crate its rank, and `npm run check:boundaries` fails on an upward or sibling
+edge, of any kind, and on an unlisted owner crate. `canaveral-domain` is the
+transaction coordinator and the record encoding, at composition level above
+every owner crate: it re-exports the owner crates below Access and still
+holds the Compute and Container contracts until CVRL-97 and CVRL-98 lift
+them. `canaverald` composes the owner crates and the coordinator.
 
 The order below runs from consumers to providers. Only the table grants
 imports. Foundation primitives are a leaf. The Foundation coordinator is
@@ -201,7 +212,7 @@ issue that splits it.
 | Container | container (the service spec), container_output, remote_service, apply/container (placement, readiness and restart), apply/permanent service transitions |
 | Storage | the `canaveral-domain-storage` crate (volumes, their specs, copies, requirements, operations, recovery and engine floors), apply/storage and apply/storage/images, copy and attachment accounting in apply/permanent |
 | Network | the `canaveral-domain-network` crate (ingress, hostname, hostname_keys, hostname_order and the project network values), network (the endpoint snapshot, mesh admission and route values, and the reads over Network's records), apply/network (hostname and ingress handlers), apply/project_network, apply/project_endpoints, permanent route spec |
-| Access | Capability dispatch over authorized targets in the daemon. No separate replicated session writer |
+| Access | the `canaveral-domain-access` crate (capability dispatch over authorized targets, lifecycle delegation, network channels, providers, the remote relay, RFB and SSH), which reads committed state only through its `CommittedState` port. No separate replicated session writer |
 | Foundation contract assembly | Retire the manual routes table. Split model resource types, commands, errors and views by the tables here. `model.rs` contains resource types, not inference |
 
 ### Dispatch index
@@ -227,7 +238,7 @@ coordinate cleanup intents and each affected owner deletes its own rows.
 
 ## Workspace and daemon
 
-The [workspace](../../Cargo.toml) has 23 members, and the Console is a
+The [workspace](../../Cargo.toml) has 31 members, and the Console is a
 workspace of its own that the core excludes. Every one is a component in
 [`script/boundaries.json`](../../script/boundaries.json); the kind column is
 its `components` entry, and the owner column its owner. `Mixed` crates name
@@ -248,6 +259,7 @@ tag `v0.9.0` keeps them.
 | Network | `crates/canaveral-domain-network` (ingress, hostnames and the project network values, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
 | Storage | `crates/canaveral-domain-storage` (the volume contract, lifted out of the domain and re-exported by it; links only the Foundation and Cluster crates) | library | Reuse |
 | Environment | `crates/canaveral-domain-environment` (the ephemeral contract and the lease scope, lifted out of the domain and re-exported by it; links only the Foundation and Cluster crates) | library | Reuse |
+| Access | `crates/canaveral-domain-access` (capability dispatch, lifecycle delegation, network channels, providers, the remote relay, RFB and SSH, lifted out of the daemon; links the Environment, Cluster, Identity and Foundation crates and Access's contract and wire crates, never the coordinator, the store or the daemon) | library | Reuse; the daemon implements its `CommittedState` port in `capability_store` |
 | Foundation | `crates/canaveral-store` (SQLite with Raft and snapshots) | persistence | Refactor |
 | Mixed | `crates/canaverald` (composition below) | daemon | Refactor |
 | None (contract) | `crates/canaveral-api` (the server's generated wire types) | contract | Reuse; generated, never edited |
@@ -286,7 +298,7 @@ assets stay outside the daemon.
 | Compute | every kind decision of the local reconcile lane, which runs virtual machines only: reconcile/compute (the VM restart after a committed exit) and the VM driver contract in workload_host, and compute (VmWorkloadDriver, the execution journal and the protected launch), the only daemon module besides the executor worker and its driver adapter (carve-outs until CVRL-98 and CVRL-103) that names `canaveral_vm` |
 | Container | every service decision, made only in the remote lane: the domain's container/visit planner (formerly remote_placement/plan) and remote_placement/images, node_enrolment/placement, api/output, container_output, node_enrolment/output, executor/output and executor/probes, and the test-only registry_fixture |
 | Network | ingress, acme, api/hostname, remote_placement/routes (deleted-route removal on the control scan), node_enrolment/{mesh,ingress,control/ingress_control}, executor/{endpoints,project_endpoints,worker/ingress,worker/routed} |
-| Access | api/{capabilities,capability_display,capability_network}, access and its children authority, dispatch, grant, session, lifecycle delegation, network channels, providers, remote relay, RFB and SSH |
+| Access | api/{capabilities,capability_display,capability_network} and capability_store, the adapter that answers Access's `CommittedState` port from the store. The Access module itself is the `canaveral-domain-access` crate, which the library names `access` |
 
 ### Local durability
 
@@ -314,7 +326,8 @@ consumer opens another adapter's journal to infer authority.
 
 Specific rows override the general retirement of the old controller.
 See [existing code](../architecture.md#existing-code) for D19, D33 and D67.
-Under D67 every 0.9 path below except `VirtualMachines/`, `tools/` and
+Under D67 every 0.9 path below except `VirtualMachines/` (now
+`crates/canaveral-vm/apple-helper/`), `tools/` and
 `script/verify_linux_boot_inputs.mjs` has left `main`; tag `v0.9.0` keeps
 them, and a Refactor or Roadmap row ports behaviour from that copy.
 

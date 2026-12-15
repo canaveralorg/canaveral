@@ -178,11 +178,11 @@ test('input discovery requires explicit sharing for Rust, script, workflow and f
   assert.equal(undeclaredInputs(edges, []).length, 7);
   // An input or reader that the area map does not place selects the full set by
   // itself. A workflow selects its readers, so it must declare what it shares.
-  const shared = new Map([['tools/shared.json', new Set(['VirtualMachines/reader.swift', '.github/workflows/test.yaml', 'unplaced/reader.mjs'])],
+  const shared = new Map([['tools/shared.json', new Set(['crates/canaveral-vm/apple-helper/reader.swift', '.github/workflows/test.yaml', 'unplaced/reader.mjs'])],
     ['unplaced/data.json', new Set(['tools/reader.mjs'])], ['crates/canaveral-vm/data.json', new Set(['crates/boot-bundle/src/lib.rs'])]]);
   assert.deepEqual(undeclaredInputs(shared, [], scopedPath), [
     '.github/workflows/test.yaml reads undeclared input tools/shared.json',
-    'VirtualMachines/reader.swift reads undeclared input tools/shared.json',
+    'crates/canaveral-vm/apple-helper/reader.swift reads undeclared input tools/shared.json',
     'crates/boot-bundle/src/lib.rs reads undeclared input crates/canaveral-vm/data.json',
   ]);
   for (const path of ['unplaced/reader.mjs', 'unplaced/data.json']) assert.equal(classify([path], new Map()).full, true, path);
@@ -563,7 +563,7 @@ test('the workflow check rejects step skips, allowed failures and other reusable
 
 test('input discovery reads every tracked source kind', () => {
   const edges = discoverInputs(new Map([
-    ['VirtualMachines/Tests/Reader.swift', 'let url = root.appendingPathComponent("fixtures/shared.json")'],
+    ['crates/canaveral-vm/apple-helper/Tests/Reader.swift', 'let url = root.appendingPathComponent("fixtures/shared.json")'],
     ['tools/example/package.json', '{"scripts": {"test": "node ../../script/shared.mjs"}}'],
     ['crates/canaveral-vm/tests/reader.mjs', 'readFileSync("fixtures/other.json")'],
     ['tools/reader.ts', 'import "../fixtures/third.json"'],
@@ -572,7 +572,7 @@ test('input discovery reads every tracked source kind', () => {
     ['script/shared.mjs', ''],
   ]));
   assert.deepEqual(Object.fromEntries([...edges].map(([target, sources]) => [target, [...sources].sort()])), {
-    'fixtures/shared.json': ['VirtualMachines/Tests/Reader.swift'],
+    'fixtures/shared.json': ['crates/canaveral-vm/apple-helper/Tests/Reader.swift'],
     'script/shared.mjs': ['tools/example/package.json'],
     'fixtures/other.json': ['crates/canaveral-vm/tests/reader.mjs'],
     'fixtures/third.json': ['tools/reader.ts'],
@@ -679,7 +679,7 @@ test('a contract change selects the contract, Rust, SDK and documentation checks
 
 test('Foundation builds the agent and client before running daemon tests', () => {
   const job = workflows.core.jobs.foundation;
-  const tests = job.steps.findIndex(step => !step.if && step.run === 'cargo test -p canaverald -p canaveral-cli --locked');
+  const tests = job.steps.findIndex(step => !step.if && step.run === 'cargo test -p canaverald -p canaveral-domain-access -p canaveral-cli --locked');
   for (const command of ['--bin canaveral-agent-unverified-test', 'cargo build -p canaveral-cli --locked']) {
     const build = job.steps.findIndex(step => !step.if && step.run?.includes(command));
     assert.ok(build >= 0 && build < tests, command);
@@ -706,7 +706,7 @@ test('core jobs from main run only when their own inputs change', () => {
   assert.deepEqual(jobsFor(['script/test_mesh_linux.sh']), ['linux-mesh-wire']);
   assert.deepEqual(jobsFor(['script/core/linux-mesh-fixture.test.mjs']), ['linux-mesh-wire']);
   assert.deepEqual(jobsFor(['crates/canaveral-supervisor/src/lib.rs']), ['host-supervisor']);
-  assert.deepEqual(jobsFor(['VirtualMachines/Sources/CanaveralVMHelper/Wire.swift']), ['apple-helper', 'swift-package', 'tools']);
+  assert.deepEqual(jobsFor(['crates/canaveral-vm/apple-helper/Sources/CanaveralVMHelper/Wire.swift']), ['apple-helper', 'swift-package', 'tools', 'vm-driver', 'vm-firecracker', 'vm-linux']);
   assert.deepEqual(jobsFor(['models/lease/RaftLease.tla']), ['lease-mutations', 'lease-projection', 'lease-proofs', 'lease-witnesses']);
   assert.deepEqual(jobsFor(['script/lab/lab']), ['lab-linux', 'lab-macos']);
   assert.deepEqual(jobsFor(['script/release/package.mjs']), ['tools']);
@@ -952,7 +952,7 @@ test('PR stages select affected builds and defer every expensive suite to the qu
   const docs = plan(['docs/overview.md']);
   assert.deepEqual(docs.smoke, []);
   assert.deepEqual(selected(docs), ['validate', 'workflow-lint']);
-  assert.deepEqual(plan(['script/release/package.mjs', 'VirtualMachines/Package.swift']).smoke, []);
+  assert.deepEqual(plan(['script/release/package.mjs', 'crates/canaveral-vm/apple-helper/Package.swift']).smoke, []);
   assert.deepEqual(plan(['api/openapi.yaml']).smoke, ['rust']);
   assert.deepEqual(plan(null, true).smoke, []);
   assert.deepEqual(plan(['.github/workflows/validate.yaml']).smoke, smokeTargets);

@@ -9,6 +9,7 @@ import {
   networkPeerViolations, parseModuleEntry, persistenceAccessViolations, recordAccessViolations, recordFamilyNames,
   recordFamilyViolations, registryViolations, rustPaths,
   sdkViolations, vmDriverViolations, parseComponent, ownerGraph, ownerGraphViolations, ownerDocDrift, documentedOwnerGraph, cyclesOf,
+  ownerOrderViolations, parseOwnerRank,
   moduleRuleFindings, moduleRuleViolations, completeViolations, conversionReport, checkRepository, cargoMetadata, owners,
 } from './check_boundaries.mjs';
 
@@ -887,6 +888,108 @@ test('the owner graph is acyclic, Foundation is a leaf and no owner uses composi
   assert.deepEqual(cyclesOf(['a', 'b', 'c'], new Map([['a', ['b']], ['b', ['a']], ['c', ['c']]])), [['a', 'b'], ['c']]);
 });
 
+// The owner crates and the engines of the committed order, with the edges
+// the workspace has today.
+const orderEdges = {
+  'canaveral-domain-foundation': [],
+  'canaveral-domain-identity': ['canaveral-domain-foundation'],
+  'canaveral-domain-cluster': ['canaveral-domain-foundation'],
+  'canaveral-domain-network': ['canaveral-domain-foundation'],
+  'canaveral-domain-storage': ['canaveral-domain-cluster', 'canaveral-domain-foundation'],
+  'canaveral-domain-environment': ['canaveral-domain-cluster', 'canaveral-domain-foundation'],
+  'canaveral-domain-access': [
+    'canaveral-agent-protocol', 'canaveral-capability', 'canaveral-domain-cluster',
+    'canaveral-domain-environment', 'canaveral-domain-foundation', 'canaveral-domain-identity',
+  ],
+  'canaveral-domain': ['canaveral-domain-environment', 'canaveral-domain-foundation'],
+  'canaveral-container': ['canaveral-domain'],
+  'canaveral-capability': [],
+  'canaveral-agent-protocol': ['canaveral-capability'],
+};
+const orderMetadata = (change = {}) => {
+  const edges = { ...orderEdges, ...change };
+  const packages = Object.entries(edges).map(([name, uses]) => ({
+    id: name, name, manifest_path: `/w/crates/${name}/Cargo.toml`,
+    ...(name.startsWith('canaveral-domain-') ? { metadata: { canaveral: { component: 'owner' } } } : {}),
+    dependencies: uses.map(use => typeof use === 'string' ? { name: use } : use)
+      .map(({ name: to, kind = null, target = null }) => ({ name: to, kind, optional: false, target, path: `/w/crates/${to}` })),
+  }));
+  return { workspace_root: '/w', workspace_members: packages.map(pkg => pkg.id), packages };
+};
+const orderRegistry = () => {
+  const { ownerCrates, ownerAllowances, ownerAdapters, adapterExceptions } = committed();
+  return { ownerCrates, ownerAllowances, ownerAdapters, adapterExceptions };
+};
+
+test('the real owner crate order passes', () => {
+  assert.deepEqual(ownerOrderViolations(orderMetadata(), orderRegistry()), []);
+  assert.deepEqual(parseOwnerRank('access 6'), { owner: 'access', rank: 6 });
+  assert.equal(parseOwnerRank('composition 7'), 'expected an owner and its rank');
+});
+
+test('an owner crate depending on a higher rank fails', () => {
+  assert.deepEqual(ownerOrderViolations(orderMetadata({
+    'canaveral-domain-identity': ['canaveral-domain-cluster', 'canaveral-domain-foundation'],
+  }), orderRegistry()), [
+    'canaveral-domain-identity (identity 1) depends on canaveral-domain-cluster, of higher rank 2',
+  ]);
+});
+
+test('an owner crate depending on a sibling of the same rank fails', () => {
+  assert.deepEqual(ownerOrderViolations(orderMetadata({
+    'canaveral-domain-network': ['canaveral-domain-foundation', 'canaveral-domain-storage'],
+  }), orderRegistry()), [
+    'canaveral-domain-network (network 3) depends on canaveral-domain-storage, a sibling of the same rank 3',
+  ]);
+});
+
+test('an upward development dependency, the cycle Cargo allows, fails', () => {
+  assert.deepEqual(ownerOrderViolations(orderMetadata({
+    'canaveral-domain-foundation': [{ name: 'canaveral-domain-access', kind: 'dev', target: 'cfg(unix)' }],
+  }), orderRegistry()), [
+    'canaveral-domain-foundation (foundation 0) depends on canaveral-domain-access (dev, for cfg(unix)), of higher rank 6',
+  ]);
+});
+
+test('an owner crate depending on the coordinator fails', () => {
+  assert.deepEqual(ownerOrderViolations(orderMetadata({
+    'canaveral-domain-access': [...orderEdges['canaveral-domain-access'], 'canaveral-domain'],
+    'canaveral-domain-cluster': ['canaveral-domain-foundation', 'canaveral-capability'],
+  }), orderRegistry()), [
+    'canaveral-domain-access (access 6) depends on canaveral-domain, which is not a lower owner crate or an allowance of access',
+    'canaveral-domain-cluster (cluster 2) depends on canaveral-capability, which is not a lower owner crate or an allowance of cluster',
+  ]);
+});
+
+test('an owner crate missing from ownerCrates fails', () => {
+  assert.deepEqual(ownerOrderViolations(orderMetadata({
+    'canaveral-domain-compute': ['canaveral-domain-foundation'],
+  }), orderRegistry()), [
+    'canaveral-domain-compute is an owner crate missing from ownerCrates',
+  ]);
+});
+
+test('a stale ownerCrates entry fails', () => {
+  const registry = orderRegistry();
+  registry.ownerCrates = { ...registry.ownerCrates, 'canaveral-domain-container': 'container 4' };
+  assert.deepEqual(ownerOrderViolations(orderMetadata(), registry), [
+    'ownerCrates canaveral-domain-container is not a workspace package',
+  ]);
+});
+
+test('an adapter depending on the coordinator fails unless excepted, and the exception only shrinks', () => {
+  const registry = orderRegistry();
+  assert.deepEqual(ownerOrderViolations(orderMetadata(), { ...registry, adapterExceptions: {} }), [
+    'canaveral-container (container adapter) depends on canaveral-domain, the coordinator',
+  ]);
+  assert.deepEqual(ownerOrderViolations(orderMetadata({
+    'canaveral-container': ['canaveral-domain-environment'],
+  }), registry), [
+    'canaveral-container (container adapter) depends on canaveral-domain-environment, an owner crate it may not use',
+    'adapterExceptions canaveral-container is stale (CVRL-98)',
+  ]);
+});
+
 test('a component names a known owner, and only inside the owner graph', () => {
   const registry = {
     owners: committed().owners,
@@ -914,7 +1017,7 @@ test('the committed owner graph matches the consumer table in ownership.md', () 
   assert.deepEqual(documentedOwnerGraph(markdown).identity, ['foundation']);
   assert.deepEqual(documentedOwnerGraph(markdown).foundation, []);
   // The document grants Storage the use of Network: the copy drifts.
-  const row = '| Network | Project attachment, endpoint lease and publication result | Compute, Container |';
+  const row = '| Network | `canaveral-domain-network` | Project attachment, endpoint lease and publication result | Compute, Container |';
   assert.ok(markdown.includes(row));
   assert.deepEqual(ownerDocDrift(markdown.replace(row, row.replace('Compute, Container', 'Compute, Container, Storage')), registry.owners), [
     'storage: ownership.md grants [cluster, foundation, identity, network] but boundaries.json lists [cluster, foundation, identity]',

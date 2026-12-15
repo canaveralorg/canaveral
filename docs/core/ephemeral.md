@@ -551,7 +551,7 @@ Handoffs to Access:
 - The capability host revalidates the lease on keepalives and polls, so a
   session whose lease ended or whose key was revoked stops dispatching, and a
   call queued before the revocation never reaches the provider
-  ([`access/heartbeat_tests.rs`](../../crates/canaverald/src/access/heartbeat_tests.rs)).
+  ([`heartbeat_tests.rs`](../../crates/canaveral-domain-access/src/heartbeat_tests.rs)).
 
 Scope limits:
 

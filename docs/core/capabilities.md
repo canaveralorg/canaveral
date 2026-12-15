@@ -763,6 +763,9 @@ channel to the new one. [OpenAPI route and schema definitions](../../api/openapi
 
 ## Host sessions
 
+The capability host is the Access owner crate,
+[`canaveral-domain-access`](../../crates/canaveral-domain-access/README.md);
+the daemon composes it and answers its committed-state reads from the store.
 The host opens one ordered connection lazily per lease generation via
 `TargetConnector::connect(LeaseTarget)`. The connector reports the agent
 incarnation along with the read and write halves. The host uses the

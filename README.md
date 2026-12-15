@@ -40,7 +40,7 @@ The web client and the TypeScript SDK were removed on 2026-12-15.
 | `apps/cli/` | The [`canaveral` command line client](apps/cli/README.md), with the MCP server |
 | `apps/console/` | [Canaveral Console](docs/core/console.md), the native desktop application, in its own workspace |
 | `sdk/` | The [SDK](docs/core/sdk.md), the one client of the API |
-| `VirtualMachines/` | The Swift package for Apple's Virtualization framework |
+| `crates/canaveral-vm/apple-helper/` | The Swift package for Apple's Virtualization framework |
 | `api/` | The API description |
 | `models/` | The lease protocol model |
 | `tools/` | Image builders and Canaveral OS |

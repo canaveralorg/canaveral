@@ -250,7 +250,7 @@ export function classifyCheckout(cwd, base, head, graphRoot = cwd, {
       // A crate can embed its own README by relative path, as canaveral-store does.
       const needle = isReadme ? path.split('/').at(-1) : path;
       const search = isReadme && packageRoot(path) ? [dirname(path)]
-        : ['crates', 'apps', 'sdk', ':(glob)script/*.mjs', 'script/lab', 'script/release', 'tools', 'VirtualMachines'];
+        : ['crates', 'apps', 'sdk', ':(glob)script/*.mjs', 'script/lab', 'script/release', 'tools'];
       const readers = [start, head].flatMap(revision => {
         try {
           return run(cwd, 'git', ['grep', '-n', '-F', '-e', needle, revision, '--', ...search])

@@ -1,4 +1,7 @@
 {
+  "adapterExceptions": {
+    "canaveral-container": "CVRL-98"
+  },
   "components": {
     "apps/cli": "client",
     "apps/console": "client",
@@ -12,6 +15,7 @@
     "crates/canaveral-container": "library container",
     "crates/canaveral-contract-probe": "test",
     "crates/canaveral-domain": "library mixed",
+    "crates/canaveral-domain-access": "library access",
     "crates/canaveral-domain-cluster": "library cluster",
     "crates/canaveral-domain-environment": "library environment",
     "crates/canaveral-domain-foundation": "library foundation",
@@ -70,8 +74,6 @@
     "canaverald-bin::remote_placement": "CVRL-108 owner-order",
     "canaverald-bin::remote_placement::images": "CVRL-108 owner-order",
     "canaverald-bin::remote_placement::routes": "CVRL-108 owner-order",
-    "canaverald::access": "CVRL-108 root-path",
-    "canaverald::access::remote": "CVRL-108 glob",
     "canaverald::host": "CVRL-108 root-path",
     "canaverald::ingress": "CVRL-108 glob",
     "canaverald::reconcile": "CVRL-108 glob root-path",
@@ -121,20 +123,10 @@
     "canaverald-bin::remote_placement": "host converted",
     "canaverald-bin::remote_placement::images": "container converted",
     "canaverald-bin::remote_placement::routes": "network converted",
-    "canaverald::access": "access converted",
-    "canaverald::access::authority": "access converted",
-    "canaverald::access::dispatch": "access converted",
-    "canaverald::access::grant": "access converted",
-    "canaverald::access::lifecycle": "access converted",
-    "canaverald::access::network": "access converted",
-    "canaverald::access::providers": "access converted",
-    "canaverald::access::remote": "access converted",
-    "canaverald::access::rfb": "access converted",
-    "canaverald::access::session": "access converted",
-    "canaverald::access::ssh": "access converted",
     "canaverald::acme": "network",
     "canaverald::api": "unsplit composition foundation identity cluster environment compute container network storage access CVRL-105",
     "canaverald::auth": "identity",
+    "canaverald::capability_store": "access converted",
     "canaverald::compute": "compute converted",
     "canaverald::container_output": "container converted",
     "canaverald::control_features": "cluster converted",
@@ -155,6 +147,21 @@
     "canaverald::transport": "foundation converted",
     "canaverald::watch": "foundation converted",
     "canaverald::workload_host": "unsplit host compute CVRL-97"
+  },
+  "ownerAdapters": {
+    "canaveral-container": "container 4"
+  },
+  "ownerAllowances": {
+    "access": ["canaveral-agent-protocol", "canaveral-capability"]
+  },
+  "ownerCrates": {
+    "canaveral-domain-access": "access 6",
+    "canaveral-domain-cluster": "cluster 2",
+    "canaveral-domain-environment": "environment 5",
+    "canaveral-domain-foundation": "foundation 0",
+    "canaveral-domain-identity": "identity 1",
+    "canaveral-domain-network": "network 3",
+    "canaveral-domain-storage": "storage 3"
   },
   "owners": {
     "access": ["cluster", "compute", "container", "environment", "foundation", "identity"],

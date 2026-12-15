@@ -578,6 +578,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "canaveral-domain-access"
+version = "0.10.0-rc.1"
+dependencies = [
+ "base64 0.22.1",
+ "canaveral-agent-protocol",
+ "canaveral-capability",
+ "canaveral-domain-cluster",
+ "canaveral-domain-environment",
+ "canaveral-domain-foundation",
+ "canaveral-domain-identity",
+ "getrandom 0.4.3",
+ "libc",
+ "rcgen",
+ "russh",
+ "russh-sftp",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
 name = "canaveral-domain-cluster"
 version = "0.10.0-rc.1"
 dependencies = [
@@ -840,6 +870,7 @@ dependencies = [
  "canaveral-capability",
  "canaveral-container",
  "canaveral-domain",
+ "canaveral-domain-access",
  "canaveral-install",
  "canaveral-mesh",
  "canaveral-network",

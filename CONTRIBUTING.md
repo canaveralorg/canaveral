@@ -31,7 +31,7 @@ first run in the merge queue, so run them yourself.
 | You changed | Run |
 | --- | --- |
 | A Rust crate | `cargo clippy -p <crate> --all-targets --locked -- -D warnings` and `cargo test -p <crate> --locked` |
-| `VirtualMachines/` | `swift test --package-path VirtualMachines` |
+| `crates/canaveral-vm/apple-helper/` | `swift test --package-path crates/canaveral-vm/apple-helper` |
 | `script/*.mjs` or `script/release/` | `npm run test:tools` |
 | `script/lab/` | `node --test script/lab/lab.test.mjs` |
 | `script/core/` or `.github/workflows/` | `npm --prefix script/core ci`, `node --test script/core/*.test.mjs`, `node script/core/check-coverage.mjs` and `actionlint -shellcheck=shellcheck` |

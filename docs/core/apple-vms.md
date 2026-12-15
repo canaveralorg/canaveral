@@ -13,8 +13,8 @@ over, what they were seen to do on a real Mac, and what only fixtures cover.
 | Part | Source | Bound to the `Driver` contract |
 | --- | --- | --- |
 | Driver | `crates/canaveral-vm/src/apple.rs` | Yes. `AppleDriver` implements `Driver`. |
-| VM helper | `CanaveralVMHelper` in `VirtualMachines/` | Yes, over helper protocol v2. The Swift and Rust tests read the same golden frames in `crates/canaveral-vm/tests/`. |
-| macOS guest helpers | `CanaveralGuest` and `CanaveralAssignedGuest` in `VirtualMachines/` | No. See [macOS guest helpers](../../VirtualMachines/Documentation/MacGuestHelper.md) and the [desktop image](../../VirtualMachines/Documentation/MacGuestImage.md). |
+| VM helper | `CanaveralVMHelper` in `crates/canaveral-vm/apple-helper/` | Yes, over helper protocol v2. The Swift and Rust tests read the same golden frames in `crates/canaveral-vm/tests/`. |
+| macOS guest helpers | `CanaveralGuest` and `CanaveralAssignedGuest` in `crates/canaveral-vm/apple-helper/` | No. See [macOS guest helpers](../macos-guest-helper.md) and the [desktop image](../macos-desktop-image.md). |
 | Ownership helper | `crates/apple-native`, binary `apple-native-helper` | No. See [ownership helper](#ownership-helper). |
 
 The 0.9 runner `CanaveralVMRunner`, its `CanaveralMachines` library, the

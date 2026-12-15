@@ -14,8 +14,8 @@ if $adhoc; then identity=-; elif [[ -z "$identity" || "$identity" == - ]]; then
   echo "Set CANAVERAL_SIGNING_IDENTITY to a stable signing identity, or pass --adhoc for a packaging check." >&2; exit 1
 fi
 configuration="${CANAVERAL_SWIFT_CONFIGURATION:-release}"
-swift build --package-path "$root/VirtualMachines" --disable-sandbox -c "$configuration" --product CanaveralAssignedGuest
-bin="$(swift build --package-path "$root/VirtualMachines" -c "$configuration" --show-bin-path)"
+swift build --package-path "$root/crates/canaveral-vm/apple-helper" --disable-sandbox -c "$configuration" --product CanaveralAssignedGuest
+bin="$(swift build --package-path "$root/crates/canaveral-vm/apple-helper" -c "$configuration" --show-bin-path)"
 mkdir -p "$1"; out="$(cd "$1" && pwd)"
 bundle="$out/canaveral-assigned-guest"
 rm -rf "$bundle"; mkdir -p "$bundle"

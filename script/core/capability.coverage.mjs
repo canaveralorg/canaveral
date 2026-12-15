@@ -1,6 +1,7 @@
 const capability = 'crates/canaveral-capability';
 const protocol = 'crates/canaveral-agent-protocol';
 const daemon = 'crates/canaverald/src';
+const access = 'crates/canaveral-domain-access/src';
 const command = 'cargo test -p canaveral-capability -p canaveral-agent-protocol -p canaveral-agent --locked';
 
 export const rustRuns = [
@@ -44,22 +45,23 @@ export function derive(add, rustMembers, read) {
   add('agent-protocol-limit',
     constants('crates/canaveral-agent/src/server.rs', /^const (FRAME_QUEUE_\w+|MAX_INPUT_BEFORE_DISPATCH):/gm));
 
-  // The daemon's lease capability routes and host-side capability providers.
-  add('limit', ['api/capabilities.rs', 'access.rs'].flatMap(file =>
-    constants(`${daemon}/${file}`, /^const (MAX_LEASE_CLAIM_ATTEMPTS|MAX_CAPABILITY_\w+_PER_\w+):/gm)));
+  // The daemon's lease capability routes and Access's host-side capability
+  // providers.
+  add('limit', [`${daemon}/api/capabilities.rs`, `${access}/lib.rs`].flatMap(path =>
+    constants(path, /^const (MAX_LEASE_CLAIM_ATTEMPTS|MAX_CAPABILITY_\w+_PER_\w+):/gm)));
   add('limit',
-    constants(`${daemon}/access/lifecycle.rs`, /^const (MAX_LIFECYCLE_\w+|LIFECYCLE_EFFECT_TIMEOUT):/gm));
+    constants(`${access}/lifecycle.rs`, /^const (MAX_LIFECYCLE_\w+|LIFECYCLE_EFFECT_TIMEOUT):/gm));
   const traits = [
-    ['access.rs', 'TargetConnector'],
-    ['access.rs', 'CapabilityHop'],
-    ['access/providers.rs', 'HostCapabilityProvider'],
-    ['access/lifecycle.rs', 'LifecycleDriver'],
-    ['access/lifecycle.rs', 'LifecycleAuthority'],
-    ['access/rfb.rs', 'RfbEndpoint'],
-    ['access/ssh/transport.rs', 'SshEndpoint'],
-    ['access/ssh/transport.rs', 'SshSecretResolver'],
+    ['lib.rs', 'TargetConnector'],
+    ['lib.rs', 'CapabilityHop'],
+    ['providers.rs', 'HostCapabilityProvider'],
+    ['lifecycle.rs', 'LifecycleDriver'],
+    ['lifecycle.rs', 'LifecycleAuthority'],
+    ['rfb.rs', 'RfbEndpoint'],
+    ['ssh/transport.rs', 'SshEndpoint'],
+    ['ssh/transport.rs', 'SshSecretResolver'],
   ];
   add('trait', traits.flatMap(([path, name]) =>
-    rustMembers(`${daemon}/${path}`, `pub trait ${name}\\b`, /^    (?:async )?fn (\w+)\b/gm)
+    rustMembers(`${access}/${path}`, `pub trait ${name}\\b`, /^    (?:async )?fn (\w+)\b/gm)
       .map(method => `${name}.${method}`)));
 }

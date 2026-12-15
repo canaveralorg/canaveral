@@ -986,6 +986,16 @@ and its libraries under `crates/` (D74).
   pinned, verified versions and supervises. They are not linked into the
   binary.
 
+The domain owners are crates named `canaveral-domain-<owner>`, in the order of
+D84: `canaveral-domain-access` above `canaveral-domain-environment`, above
+`canaveral-domain-network` and `canaveral-domain-storage`, above
+`canaveral-domain-cluster`, above `canaveral-domain-identity`, above
+`canaveral-domain-foundation`. Each links only owner crates below it, and CI
+refuses an upward, sibling or coordinator edge. Compute and Container are still
+modules of `canaveral-domain`, the transaction coordinator, which sits above
+every owner crate. The daemon, `canaverald`, composes the owner crates and the
+coordinator and binds each owner's ports to its adapters.
+
 The foundations chosen so far:
 
 | Part | Linux node | Mac node | Decision |
@@ -1033,7 +1043,7 @@ up to commit `740d1e6d`.
 
 | Disposition | What | Why |
 | --- | --- | --- |
-| **Port** | Swift virtualisation package (`VirtualMachines/`) | Booted Linux guests on real hardware; becomes the Apple VM driver's helper. Its 0.9 products (the runner `CanaveralVMRunner`, the `CanaveralMachines` library, the manager apps and the configuration check) were deleted on 2026-12-15 by owner decision; the VM helper, `CanaveralVMCore` and the macOS guest helpers stay |
+| **Port** | Swift virtualisation package (`VirtualMachines/`, moved on 2026-12-15 to `crates/canaveral-vm/apple-helper/`, beside the driver it serves) | Booted Linux guests on real hardware; becomes the Apple VM driver's helper. Its 0.9 products (the runner `CanaveralVMRunner`, the `CanaveralMachines` library, the manager apps and the configuration check) were deleted on 2026-12-15 by owner decision; the VM helper, `CanaveralVMCore` and the macOS guest helpers stay |
 | **Port** | Apple ownership helper (`crates/apple-native`) | Used in the real-hardware Apple trials; becomes part of the Apple VM driver |
 | **Ported** | Mobile lease supervisor (`crates/mobile-native`) and the Android and iOS lease logic from `coordination/src/providers/`, now `crates/canaveral-mobile` | No real lease has run through it, the daemon does not call it yet, and the device capability operations are not ported (D70); see [mobile drivers](core/mobile-drivers.md) |
 | **Ported** | Rust guest agent and wire protocol (`crates/guest-agent`, `crates/guest-protocol`) | Ran in real Linux guests. Its vsock channel, Linux boot and workspace disk checks moved into `crates/canaveral-agent` and `crates/canaveral-agent-protocol`, which have not booted a guest yet. [What was ported and dropped](core/guest-agent.md#release-09-agent) |
@@ -1060,9 +1070,9 @@ alerts return is asked again once every workload kind runs on real hardware.
 
 The 0.9 contract documents directly under `docs/` were deleted on 2026-12-14
 and are in the reference copy. What they said about the kept macOS guest helpers
-moved to `VirtualMachines/Documentation/`. The documents for the kept boot
-bundle and Canaveral OS were rewritten for the new core and are contracts of
-it, like those in `docs/core`.
+moved to [macOS guest helpers](macos-guest-helper.md) and [macOS desktop
+image](macos-desktop-image.md). The documents for the kept boot bundle and
+Canaveral OS were rewritten for the new core and are contracts of it, like those in `docs/core`.
 
 ## Build order
 
@@ -1291,7 +1301,7 @@ the offered options.
 | D80 | Volume owner name (15 December 2026) | `canaveral-storage` is renamed `canaveral-volume`. |
 | D81 | Pre-release compatibility code (15 December 2026) | Compatibility code written from 10 to 12 December 2026 for formats that no release tag contains is removed. The Apple VM helper speaks protocol version 2 only. |
 | D82 | Dependency updates (15 December 2026) | Renovate proposes dependency updates, with automerge off. |
-| D83 | Owner shape (15 December 2026) | Owners are modules now and become crates of their own as the last step of the restructuring. |
+| D83 | Owner shape (15 December 2026) | Owners are modules now and become crates of their own as the last step of the restructuring. Updated 15 December 2026: the owner crates are named `canaveral-domain-<owner>`, and the lift is done for Foundation, Identity, Cluster, Network, Storage, Environment and Access; Compute and Container are still modules of `canaveral-domain` until their specs no longer need the coordinator's permanent validation (CVRL-97, CVRL-98). |
 | D84 | Owner tables and dependency order (15 December 2026) | The owner tables of [ownership](core/ownership.md) and [API ownership](core/api-ownership.md) are adopted and enforced in CI. The dependency order is Access > Environment > Compute and Container > Network and Storage > Cluster > Identity > Foundation. |
 | D85 | API contract fragments (15 December 2026) | OpenAPI fragments live under `api/`: `api/root.yaml` plus one `api/<owner>.yaml` per owner. See [clients and the API](#clients-and-the-api). |
 | D86 | Contract probe (15 December 2026) | `canaverald --openapi` is a daemon probe. It prints the contract of the build without configuration, credentials, state or services. This extends the implementation reading of D50. |

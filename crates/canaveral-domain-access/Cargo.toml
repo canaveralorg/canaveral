@@ -1,0 +1,51 @@
+[package]
+name = "canaveral-domain-access"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish = false
+description = "Access owner of the Canaveral domain: capability dispatch over authorised targets, lifecycle delegation, network channels, providers, the remote relay, RFB and SSH"
+
+# An owner crate at the top of the owner order. It links the Environment,
+# Cluster, Identity and Foundation owner crates and Access's own contract and
+# wire crates, never the coordinator, the store or the daemon. See
+# docs/core/ownership.md and script/check_boundaries.mjs.
+[package.metadata.canaveral]
+component = "owner"
+owner = "access"
+
+[features]
+# The remote relay's loopback lab, for the daemon's tests that put the control
+# API in front of it.
+testing = ["dep:rcgen"]
+
+[target.'cfg(unix)'.dependencies]
+base64 = "0.22"
+canaveral-agent-protocol = { path = "../canaveral-agent-protocol" }
+canaveral-capability = { path = "../canaveral-capability" }
+canaveral-domain-cluster = { path = "../canaveral-domain-cluster" }
+canaveral-domain-environment = { path = "../canaveral-domain-environment" }
+canaveral-domain-foundation = { path = "../canaveral-domain-foundation" }
+canaveral-domain-identity = { path = "../canaveral-domain-identity" }
+getrandom = "0.4"
+libc = "0.2"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem", "x509-parser"], optional = true }
+russh = { version = "=0.66.1", default-features = false, features = ["ring", "cipher-aes-gcm"] }
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
+rustix = { version = "1", features = ["fs", "process"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tracing = "0.1"
+uuid = { workspace = true, features = ["v4"] }
+x509-parser = "0.18"
+zeroize = "1"
+
+[target.'cfg(unix)'.dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem", "x509-parser"] }
+tokio = { version = "1", features = ["io-util", "process", "test-util"] }
+# The lifecycle provider tests read its warnings as JSON.
+tracing-subscriber = { version = "0.3", features = ["json"] }

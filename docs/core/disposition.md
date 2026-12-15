@@ -80,20 +80,22 @@ in `.github/workflows/core.yaml` and its callers.
 The Swift package is kept (architecture: port). Its new helper targets
 (`CanaveralVMHelper` and its libraries) were added after the tag and are not
 0.9 parts. Which targets are bound to the `Driver` contract is in the
-[Apple VM driver](apple-vms.md#parts).
+[Apple VM driver](apple-vms.md#parts). On 15 December 2026 the package moved to
+`crates/canaveral-vm/apple-helper/`, beside the driver it serves, and its two
+documents moved to `docs/`.
 
 | Path | Disposition | Destination or decision | Issue |
 | --- | --- | --- | --- |
 | `VirtualMachines/.gitignore` | kept and ported | The root `.gitignore`, which covers its rules. Deleted in the clean-up before the modular core | CVRL-113 |
-| `VirtualMachines/Apps` | kept unchanged | `VirtualMachines/Apps/`. See [targets](#swift-targets) | CVRL-113 |
-| `VirtualMachines/Documentation` | kept and ported | `VirtualMachines/Documentation/`. It gained `MacGuestHelper.md` and `MacGuestImage.md` from the deleted 0.9 macOS guest documents in `703904fc`. `DirectBoot.md`, which documented only the 0.9 runner, was deleted with it on 15 December 2026 | CVRL-121 |
+| `VirtualMachines/Apps` | kept unchanged | `crates/canaveral-vm/apple-helper/Apps/`. See [targets](#swift-targets) | CVRL-113 |
+| `VirtualMachines/Documentation` | kept and ported | [`docs/macos-guest-helper.md`](../macos-guest-helper.md) and [`docs/macos-desktop-image.md`](../macos-desktop-image.md), moved out of the package on 15 December 2026. They are `MacGuestHelper.md` and `MacGuestImage.md`, which came from the deleted 0.9 macOS guest documents in `703904fc`. `DirectBoot.md`, which documented only the 0.9 runner, was deleted with it on 15 December 2026 | CVRL-121 |
 | `VirtualMachines/GuestHelpers` | retired under D67 | The 0.9 Node desktop bridge. It tested no Canaveral code and was deleted, with the `linux-capabilities` job that ran its tests, in the clean-up before the modular core | CVRL-132 |
 | `VirtualMachines/LinuxAgent` | replaced by D15 | The `seven-agent` service. Deleted in `406a609a`; the one guest agent is `crates/canaveral-agent` | CVRL-132 |
-| `VirtualMachines/Package.swift` | kept and ported | `VirtualMachines/Package.swift`, with the helper targets added | CVRL-113 |
-| `VirtualMachines/README.md` | kept and ported | `VirtualMachines/README.md` | CVRL-113 |
-| `VirtualMachines/Sources` | kept and ported | `VirtualMachines/Sources/`. `LinuxAgentVM.swift` left `CanaveralMachines` with the `seven-agent` service | CVRL-113 |
-| `VirtualMachines/Tests` | kept and ported | `VirtualMachines/Tests/`. The guest fixtures moved in from `fixtures/` in `a1514c6f` | CVRL-113 |
-| `VirtualMachines/Virtualization.entitlements` | kept unchanged | `VirtualMachines/Virtualization.entitlements` | CVRL-113 |
+| `VirtualMachines/Package.swift` | kept and ported | `crates/canaveral-vm/apple-helper/Package.swift`, with the helper targets added | CVRL-113 |
+| `VirtualMachines/README.md` | kept and ported | `crates/canaveral-vm/apple-helper/README.md` | CVRL-113 |
+| `VirtualMachines/Sources` | kept and ported | `crates/canaveral-vm/apple-helper/Sources/`. `LinuxAgentVM.swift` left `CanaveralMachines` with the `seven-agent` service | CVRL-113 |
+| `VirtualMachines/Tests` | kept and ported | `crates/canaveral-vm/apple-helper/Tests/`. The guest fixtures moved in from `fixtures/` in `a1514c6f` | CVRL-113 |
+| `VirtualMachines/Virtualization.entitlements` | kept unchanged | `crates/canaveral-vm/apple-helper/Virtualization.entitlements` | CVRL-113 |
 | `VirtualMachines/script` | retired under D67 | `build_and_run.sh` packaged the 0.9 manager apps. Deleted on 15 December 2026 by owner decision: the package keeps only the VM helper, `CanaveralVMCore` and the macOS guest helpers | CVRL-113 |
 
 ### Swift targets
@@ -102,17 +104,17 @@ The targets of `Package.swift` at the tag. The 0.9 products among them were dele
 
 | Path | Disposition | Destination or decision | Issue |
 | --- | --- | --- | --- |
-| `VirtualMachines/Sources/CanaveralGuestPTYSupport` | kept unchanged | Same path. Pseudo-terminal support for the macOS guest helpers | CVRL-113 |
-| `VirtualMachines/Sources/CanaveralVMCore` | kept and ported | Same path. Used by the macOS guest helpers. The lease guard and storage location of the 0.9 runner were removed with it | CVRL-113 |
+| `VirtualMachines/Sources/CanaveralGuestPTYSupport` | kept unchanged | `crates/canaveral-vm/apple-helper/Sources/CanaveralGuestPTYSupport`. Pseudo-terminal support for the macOS guest helpers | CVRL-113 |
+| `VirtualMachines/Sources/CanaveralVMCore` | kept and ported | `crates/canaveral-vm/apple-helper/Sources/CanaveralVMCore`. Used by the macOS guest helpers. The lease guard and storage location of the 0.9 runner were removed with it | CVRL-113 |
 | `VirtualMachines/Sources/CanaveralMachines` | retired under D67 | Library of the 0.9 runner, not bound to the `Driver` contract. Deleted on 15 December 2026 by owner decision: the package keeps only the VM helper, `CanaveralVMCore` and the macOS guest helpers | CVRL-113 |
-| `VirtualMachines/Sources/CanaveralGuestDesktop` | kept unchanged | Same path. Used by the macOS guest helpers | CVRL-113 |
+| `VirtualMachines/Sources/CanaveralGuestDesktop` | kept unchanged | `crates/canaveral-vm/apple-helper/Sources/CanaveralGuestDesktop`. Used by the macOS guest helpers | CVRL-113 |
 | `VirtualMachines/Apps/Manager` | retired under D67 | Target `CanaveralMachinesApp`. Deleted on 15 December 2026 by owner decision: the package keeps only the VM helper, `CanaveralVMCore` and the macOS guest helpers | CVRL-113 |
 | `VirtualMachines/Apps/MachineHost` | retired under D67 | Target `CanaveralMachineHost`. Deleted on 15 December 2026 by owner decision: the package keeps only the VM helper, `CanaveralVMCore` and the macOS guest helpers | CVRL-113 |
-| `VirtualMachines/Apps/AssignedGuest` | kept unchanged | Same path, target `CanaveralAssignedGuest`. Not bound to the `Driver` contract | CVRL-113 |
-| `VirtualMachines/Apps/GuestHelper` | kept unchanged | Same path, target `CanaveralGuest`. Not bound to the `Driver` contract | CVRL-113 |
+| `VirtualMachines/Apps/AssignedGuest` | kept unchanged | `crates/canaveral-vm/apple-helper/Apps/AssignedGuest`, target `CanaveralAssignedGuest`. Not bound to the `Driver` contract | CVRL-113 |
+| `VirtualMachines/Apps/GuestHelper` | kept unchanged | `crates/canaveral-vm/apple-helper/Apps/GuestHelper`, target `CanaveralGuest`. Not bound to the `Driver` contract | CVRL-113 |
 | `VirtualMachines/Apps/VMRunner` | retired under D67 | Target `CanaveralVMRunner`. The 0.9 runner, whose trials are the only Apple hardware evidence ([Apple VM driver](apple-vms.md#evidence)). Deleted on 15 December 2026 by owner decision: the package keeps only the VM helper, `CanaveralVMCore` and the macOS guest helpers | CVRL-113 |
 | `VirtualMachines/Tests/VMConfigurationCheck` | retired under D67 | Target `CanaveralVMCheck`. Deleted on 15 December 2026 by owner decision: the package keeps only the VM helper, `CanaveralVMCore` and the macOS guest helpers | CVRL-113 |
-| `VirtualMachines/Tests/CanaveralMachineTests` | kept and ported | `VirtualMachines/Tests/CanaveralVMCoreTests`, with the guest fixtures from `fixtures/`. The suites of the deleted 0.9 products were deleted with them on 15 December 2026 | CVRL-113 |
+| `VirtualMachines/Tests/CanaveralMachineTests` | kept and ported | `crates/canaveral-vm/apple-helper/Tests/CanaveralVMCoreTests`, with the guest fixtures from `fixtures/`. The suites of the deleted 0.9 products were deleted with them on 15 December 2026 | CVRL-113 |
 
 ## canaveral
 
@@ -289,8 +291,8 @@ port.
 | `docs/linux-command-operations.md` | retired under D67 | | CVRL-121 |
 | `docs/linux-egress-policy.md` | retired under D67 | | CVRL-121 |
 | `docs/linux-lease-controller.md` | retired under D67 | | CVRL-121 |
-| `docs/macos-desktop-image.md` | retired under D67 | Moved in substance to [`VirtualMachines/Documentation/MacGuestImage.md`](../../VirtualMachines/Documentation/MacGuestImage.md) | CVRL-121 |
-| `docs/macos-display-input.md` | retired under D67 | Moved in substance to [`VirtualMachines/Documentation/MacGuestHelper.md`](../../VirtualMachines/Documentation/MacGuestHelper.md) | CVRL-121 |
+| `docs/macos-desktop-image.md` | retired under D67 | Moved in substance to the package's `MacGuestImage.md`, which returned to this path on 15 December 2026: [`docs/macos-desktop-image.md`](../macos-desktop-image.md) | CVRL-121 |
+| `docs/macos-display-input.md` | retired under D67 | Moved in substance to the package's `MacGuestHelper.md`, now [`docs/macos-guest-helper.md`](../macos-guest-helper.md) | CVRL-121 |
 | `docs/macos-guest-access.md` | retired under D67 | As above | CVRL-121 |
 | `docs/macos-guest-accessibility.md` | retired under D67 | As above | CVRL-121 |
 | `docs/macos-guest-files.md` | retired under D67 | As above | CVRL-121 |
@@ -360,7 +362,7 @@ Examples for the 0.9 SDK and host configuration. All deleted in `19d47a39`.
 | `fixtures/cluster` | retired under D67 | Kubernetes and libvirt cluster acceptance. Deleted in `19d47a39` | CVRL-120 |
 | `fixtures/cold-storage` | retired under D67 | Deleted in `703904fc` | CVRL-121 |
 | `fixtures/guest-agent` | retired under D67 | Deleted in `703904fc` | CVRL-121 |
-| `fixtures/guest-binding-v1.json` | kept unchanged | `VirtualMachines/Tests/CanaveralMachineTests/Fixtures/` (`a1514c6f`) | CVRL-113 |
+| `fixtures/guest-binding-v1.json` | kept unchanged | `crates/canaveral-vm/apple-helper/Tests/CanaveralVMCoreTests/Fixtures/` (`a1514c6f`) | CVRL-113 |
 | `fixtures/guest-binding-v2.json` | kept unchanged | As above | CVRL-113 |
 | `fixtures/guest-bootstrap-v1.json` | kept unchanged | As above | CVRL-113 |
 | `fixtures/guest-bootstrap-v2.json` | kept unchanged | As above | CVRL-113 |

@@ -336,7 +336,7 @@ fn register<S: Store + 'static>(bound: &[Bound]) -> Router<Arc<State<S>>> {
 }
 
 /// How the API reaches capability targets.
-pub enum CapabilityPorts<S: Store> {
+pub enum CapabilityPorts {
     /// No connector: every capability call is refused with
     /// `capability_unavailable`. The caller names this on purpose; there is no
     /// silent default.
@@ -348,8 +348,8 @@ pub enum CapabilityPorts<S: Store> {
     },
     /// The session registry shared with the host listener.
     Channel {
-        local: Arc<crate::capability_channel::LocalCapabilityHop<S>>,
-        client: crate::capability_channel::Client<S>,
+        local: Arc<crate::capability_channel::LocalCapabilityHop>,
+        client: crate::capability_channel::Client,
     },
 }
 
@@ -357,7 +357,7 @@ pub enum CapabilityPorts<S: Store> {
 pub struct ApiPorts<S: Store> {
     pub store: Arc<S>,
     pub diagnostics: Option<Diagnostics<S>>,
-    pub capabilities: CapabilityPorts<S>,
+    pub capabilities: CapabilityPorts,
 }
 
 /// Build the API from its ports.
@@ -367,7 +367,7 @@ pub async fn build<S: Store + 'static>(
     shutdown: Option<tokio::sync::watch::Receiver<()>>,
 ) -> Result<Router, ErrorCode> {
     if let CapabilityPorts::Channel { local, .. } = &ports.capabilities {
-        config.change_signal = local.changes.clone();
+        config.change_signal = ChangeSignal::from(local.changes.clone());
     }
     let limits = config.limits;
     let state = build_state_with_connector(ports, config, shutdown).await?;
@@ -421,18 +421,19 @@ async fn refusing_hop<S: Store + 'static>(
     diagnostics: Option<&Diagnostics<S>>,
     config: &ApiConfig,
     shutdown: Option<tokio::sync::watch::Receiver<()>>,
-) -> Arc<crate::capability_channel::LocalCapabilityHop<S>> {
+) -> Arc<crate::capability_channel::LocalCapabilityHop> {
     let node = diagnostics.map(|context| NodeActor {
         node_id: context.node_id,
         incarnation: context.incarnation,
     });
-    let clock = crate::access::ClockProgress::start(store, shutdown.clone()).await;
+    let state = crate::capability_store::StoreState::shared(store.clone());
+    let clock = crate::access::ClockProgress::start(&state, shutdown.clone()).await;
     Arc::new(crate::access::LocalCapabilityHop::new(
-        store.clone(),
+        state,
         node,
         clock,
         Arc::new(crate::access::RefusingConnector),
-        config.change_signal.clone(),
+        config.change_signal.sender(),
         shutdown,
     ))
 }
@@ -461,10 +462,10 @@ async fn build_state_with_connector<S: Store + 'static>(
         CapabilityPorts::Channel { local, client } => (local, Some(client)),
         CapabilityPorts::Local { node, connector } => (
             crate::capability_channel::LocalCapabilityHop::start(
-                store.clone(),
+                crate::capability_store::StoreState::shared(store.clone()),
                 node,
                 connector,
-                config.change_signal.clone(),
+                config.change_signal.sender(),
                 shutdown.clone().ok_or(ErrorCode::Internal)?,
             )
             .await,
@@ -1136,8 +1137,8 @@ mod tests {
     #[tokio::test]
     async fn every_capability_ports_variant_builds_a_router() {
         // The channel variant needs a control node's credentials and a host
-        // listener; the access::remote tests build it through build
-        // with `CapabilityPorts::Channel`.
+        // listener; the capability route channel tests build it through
+        // build with `CapabilityPorts::Channel`.
         let refusing = ApiPorts {
             store: Arc::new(MemoryStore::default()),
             diagnostics: None,

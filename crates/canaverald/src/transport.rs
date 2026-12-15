@@ -1,3 +1,4 @@
+use crate::access::accept_resilient;
 use crate::auth::Prefix;
 use crate::{
     api::{build, ApiPorts},
@@ -248,35 +249,6 @@ fn connection_refusal() -> Vec<u8> {
         "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/problem+json\r\nContent-Length: {}\r\nRetry-After: 1\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{problem}",
         problem.len(),
     ).into_bytes()
-}
-
-pub(crate) async fn accept_resilient<T, F, Attempt>(
-    mut accept: F,
-    retry_at: &mut tokio::time::Instant,
-) -> T
-where
-    F: FnMut() -> Attempt,
-    Attempt: Future<Output = io::Result<T>>,
-{
-    loop {
-        if *retry_at > tokio::time::Instant::now() {
-            tokio::time::sleep_until(*retry_at).await;
-        }
-        match accept().await {
-            Ok(peer) => return peer,
-            Err(error) => {
-                *retry_at = tokio::time::Instant::now() + accept_backoff(&error);
-                tracing::warn!(kind = ?error.kind(), "listener accept failed");
-            }
-        }
-    }
-}
-
-fn accept_backoff(error: &io::Error) -> Duration {
-    match error.raw_os_error() {
-        Some(libc::ECONNABORTED | libc::EINTR) => Duration::from_millis(10),
-        _ => Duration::from_millis(100),
-    }
 }
 
 #[cfg(test)]

@@ -489,6 +489,106 @@ export function ownerGraph(metadata, registry) {
 
 export const ownerGraphViolations = (metadata, registry) => ownerGraph(metadata, registry).violations;
 
+/**
+ * One `ownerCrates` or `ownerAdapters` value: `<owner> <rank>`, the rank of
+ * the owner in the order of decision 8, Foundation lowest. Returns
+ * { owner, rank } or a string naming the problem.
+ */
+export function parseOwnerRank(value) {
+  const [owner, rank, ...rest] = typeof value === 'string' ? value.split(' ') : [];
+  if (rest.length || !owners.includes(owner) || owner === 'composition' || !/^\d+$/.test(rank ?? '')) {
+    return 'expected an owner and its rank';
+  }
+  return { owner, rank: Number(rank) };
+}
+
+/**
+ * The owner order at crate level. `ownerCrates` maps every workspace package
+ * whose manifest names `component = "owner"` to its owner and rank, and no
+ * other. A dependency of an owner crate on a workspace member, of any kind
+ * and on any target, is an owner crate of strictly lower rank or one of the
+ * owner's `ownerAllowances`; so a sibling of the same rank, an upward edge,
+ * the cycle an upward development dependency closes, and any edge to the
+ * coordinator, the store, the daemon, a client or an engine all fail. An
+ * engine in `ownerAdapters` reaches only its own owner's crate and owner
+ * crates of lower rank, and never the coordinator, except through a
+ * shrink-only `adapterExceptions` entry that names its issue.
+ */
+export function ownerOrderViolations(metadata, registry) {
+  const violations = [];
+  const members = metadata.packages.filter(pkg => metadata.workspace_members.includes(pkg.id));
+  const byName = new Map(members.map(pkg => [pkg.name, pkg]));
+  const ranked = (section) => {
+    const parsed = new Map();
+    for (const [name, value] of Object.entries(registry[section] ?? {}).sort()) {
+      const entry = parseOwnerRank(value);
+      if (typeof entry === 'string') violations.push(`${section} ${name} has a malformed entry "${value}": ${entry}`);
+      else parsed.set(name, entry);
+      if (!byName.has(name)) violations.push(`${section} ${name} is not a workspace package`);
+    }
+    return parsed;
+  };
+  const crates = ranked('ownerCrates');
+  const adapters = ranked('ownerAdapters');
+  for (const pkg of [...members].sort((a, b) => a.name.localeCompare(b.name))) {
+    if (isOwner(pkg) && !crates.has(pkg.name)) violations.push(`${pkg.name} is an owner crate missing from ownerCrates`);
+    if (crates.has(pkg.name) && !isOwner(pkg)) violations.push(`ownerCrates ${pkg.name} is not an owner crate`);
+    if (isOwner(pkg) && adapters.has(pkg.name)) violations.push(`ownerAdapters ${pkg.name} is an owner crate`);
+  }
+  const allowances = registry.ownerAllowances ?? {};
+  for (const [owner, names] of Object.entries(allowances).sort()) {
+    if (!owners.includes(owner)) violations.push(`ownerAllowances names the unknown owner ${owner}`);
+    for (const name of Array.isArray(names) ? names : []) {
+      if (!byName.has(name)) violations.push(`ownerAllowances ${owner} names ${name}, which is not a workspace package`);
+      else if (crates.has(name)) violations.push(`ownerAllowances ${owner} names the owner crate ${name}`);
+    }
+  }
+  const how = dependency => {
+    const parts = [
+      dependency.kind === 'dev' || dependency.kind === 'build' ? dependency.kind : null,
+      dependency.optional ? 'optional' : null,
+      dependency.target ? `for ${dependency.target}` : null,
+    ].filter(Boolean);
+    return parts.length ? ` (${parts.join(', ')})` : '';
+  };
+  const workspaceDependencies = pkg => pkg.dependencies
+    .filter(dependency => dependency.path && byName.has(dependency.name) && dependency.name !== pkg.name);
+  for (const [name, { owner, rank }] of crates) {
+    const pkg = byName.get(name);
+    if (!pkg) continue;
+    const allowed = new Set(allowances[owner] ?? []);
+    for (const dependency of workspaceDependencies(pkg)) {
+      const used = crates.get(dependency.name);
+      if (used ? used.rank < rank : allowed.has(dependency.name)) continue;
+      const why = !used ? 'which is not a lower owner crate or an allowance of ' + owner
+        : used.rank === rank ? `a sibling of the same rank ${rank}` : `of higher rank ${used.rank}`;
+      violations.push(`${name} (${owner} ${rank}) depends on ${dependency.name}${how(dependency)}, ${why}`);
+    }
+  }
+  const exceptions = registry.adapterExceptions ?? {};
+  const excepted = new Set();
+  for (const [name, { owner, rank }] of adapters) {
+    const pkg = byName.get(name);
+    if (!pkg) continue;
+    for (const dependency of workspaceDependencies(pkg)) {
+      const used = crates.get(dependency.name);
+      if (used) {
+        if (used.owner === owner || used.rank < rank) continue;
+        violations.push(`${name} (${owner} adapter) depends on ${dependency.name}${how(dependency)}, an owner crate it may not use`);
+      } else if (dependency.name === domain) {
+        if (name in exceptions) excepted.add(name);
+        else violations.push(`${name} (${owner} adapter) depends on ${domain}${how(dependency)}, the coordinator`);
+      }
+    }
+  }
+  for (const [name, issue] of Object.entries(exceptions).sort()) {
+    if (!issueId.test(issue)) violations.push(`adapterExceptions ${name} has no issue ID`);
+    if (!adapters.has(name)) violations.push(`adapterExceptions ${name} is not an adapter`);
+    else if (!excepted.has(name)) violations.push(`adapterExceptions ${name} is stale (${issue})`);
+  }
+  return violations;
+}
+
 // The owner names of the consumer table in docs/core/ownership.md.
 const documentedOwners = {
   Access: 'access', Cluster: 'cluster', Compute: 'compute', Container: 'container', Environment: 'environment',
@@ -515,7 +615,9 @@ export function documentedOwnerGraph(markdown) {
   const uses = new Map(Object.values(documentedOwners).map(owner => [owner, new Set()]));
   let table = 0;
   for (const row of rows) {
-    const [writer, , consumers] = row.split('|').slice(1, -1).map(cell => cell.trim());
+    // The writer is the first column and its consumers the last.
+    const cells = row.split('|').slice(1, -1).map(cell => cell.trim());
+    const [writer, consumers] = [cells[0], cells.at(-1)];
     const provider = documentedOwners[writer];
     if (!provider) throw new Error(`ownership.md names the unknown writer ${writer}`);
     table += 1;
@@ -1405,6 +1507,7 @@ export function checkRepository({ root = ROOT, metadata, consoleMetadata, overla
     ...registryViolations(metadata, consoleMetadata !== undefined ? consoleMetadata
       : hasConsole ? consolePackage(join(root, consoleManifest), files.read(consoleManifest)) : null, registry),
     ...owners.violations,
+    ...ownerOrderViolations(metadata, registry),
     ...contractProbeViolations(metadata, files.exists('api/openapi.yaml') ? files.read('api/openapi.yaml') : ''),
     ...recordAccessViolations(componentSources, registry),
     ...persistenceAccessViolations(componentSources, registry),

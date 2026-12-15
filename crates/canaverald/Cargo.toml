@@ -23,6 +23,7 @@ canaveral-api = { path = "../canaveral-api" }
 canaveral-capability = { path = "../canaveral-capability" }
 canaveral-container = { path = "../canaveral-container" }
 canaveral-domain = { path = "../canaveral-domain" }
+canaveral-domain-access = { path = "../canaveral-domain-access" }
 canaveral-mesh = { path = "../canaveral-mesh" }
 canaveral-store = { path = "../canaveral-store" }
 curve25519-dalek = { version = "5.1.0", default-features = false }
@@ -39,8 +40,6 @@ hickory-resolver = { version = "0.26.4", default-features = false, features = ["
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "service", "tokio"] }
 ring = "0.17"
-russh = { version = "=0.66.1", default-features = false, features = ["ring", "cipher-aes-gcm"] }
-russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem", "x509-parser"] }
 time = "0.3"
 x509-parser = "0.18"
@@ -67,6 +66,8 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # The handler traits of the generated contract, for tests/generated_handler.rs.
 canaveral-api = { path = "../canaveral-api", features = ["server"] }
 canaveral-domain = { path = "../canaveral-domain", features = ["testing"] }
+# The remote relay lab, for the control API tests in front of it.
+canaveral-domain-access = { path = "../canaveral-domain-access", features = ["testing"] }
 canaveral-install = { path = "../canaveral-install", features = ["testing"] }
 # The executor's portable fence-floor tests use the real resolver snapshot.
 canaveral-network = { path = "../canaveral-network" }
@@ -76,3 +77,6 @@ jsonschema = { version = "0.46", default-features = false }
 serde_yaml_ng = "0.10"
 tokio = { version = "1", features = ["io-util", "process", "test-util"] }
 tokio-tungstenite = "0.29"
+# The SSH fixture of the capability route tests.
+russh = { version = "=0.66.1", default-features = false, features = ["ring", "cipher-aes-gcm"] }
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }
