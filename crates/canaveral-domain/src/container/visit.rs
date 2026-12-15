@@ -1,22 +1,26 @@
-//! The pure planner for one visit of the control placement loop to a
-//! service replica slot. The loop reads the facts, asks [`plan_visit`] what
-//! to do, and submits at most one placement action.
+//! Container's placement policy for one visit to a service replica slot. The
+//! control daemon scans, reads the facts, asks [`plan_visit`] what to do and
+//! submits at most one placement action; it keeps only the scan, the retry,
+//! the image lookup through its resolver port, logging and the submit.
+//!
+//! The planner is a pure function of the committed execution view and the
+//! placement facts the daemon read. It touches no reader and no record name.
 
-use canaveral_domain::{
+use crate::{
     NodeActor, PermanentExecution, PermanentObservationState, PermanentResolution, PermanentState,
     PlacementDecision, ReportPermit, Version,
 };
 
 /// The placement facts for a slot that may need a new execution.
-pub(super) struct Placement {
-    pub(super) images_pinned: bool,
-    pub(super) registry_allowed: bool,
-    pub(super) decision: PlacementDecision,
+pub struct VisitPlacement {
+    pub images_pinned: bool,
+    pub registry_allowed: bool,
+    pub decision: PlacementDecision,
 }
 
 /// The one action a visit takes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum VisitAction {
+pub enum VisitAction {
     /// Hand the permit back to its host for ordered cleanup. A withdrawing
     /// slot (deleted or scaled down) is finished afterwards; otherwise the
     /// slot is visited again for its start offer.
@@ -48,7 +52,7 @@ pub(super) enum VisitAction {
 
 /// Whether a visit to this slot can act, and if so whether the slot is
 /// being withdrawn (its service deleted or this replica scaled down).
-pub(super) fn withdrawing(view: &PermanentExecution, replica: u16) -> Option<bool> {
+pub fn slot_withdrawing(view: &PermanentExecution, replica: u16) -> Option<bool> {
     let resource = &view.resource;
     let deleting = resource.state == PermanentState::Deleting;
     let scaling_down = view.retiring_replica == Some(replica);
@@ -61,44 +65,57 @@ pub(super) fn withdrawing(view: &PermanentExecution, replica: u16) -> Option<boo
     Some(deleting || scaling_down)
 }
 
-pub(super) fn plan_visit(
+/// Whether `permit`'s execution is done and its host can be handed the
+/// permit back for cleanup: a retired run with its absence proven, a run
+/// whose container exited with no hold pending, or a permit that was never
+/// dispatched and is being deleted, scaled down or replaced.
+///
+/// This is a pre-filter on the committed view. The transaction-time check in
+/// `apply/container/placement.rs`, which reads the `RemoteProgress` receipts,
+/// stays authoritative: an offer the planner sends too early is refused
+/// there and tried again on a later pass.
+pub fn cleanup_ready(view: &PermanentExecution, permit: ReportPermit) -> bool {
+    let resource = &view.resource;
+    let deleting = resource.state == PermanentState::Deleting;
+    view.runs.iter().any(|run| {
+        // The view is one slot's, so a run's replica is the visited one.
+        let scaling_down = view.retiring_replica == Some(run.work.replica);
+        run.work.permit == permit
+            && ((run.retiring
+                && run.hold.is_none()
+                && run.resolution == Some(PermanentResolution::Absent))
+                || run.sample.is_some_and(|sample| {
+                    matches!(
+                        sample.state,
+                        PermanentObservationState::Exited {
+                            container: Some(_),
+                            pending_hold: None,
+                            ..
+                        }
+                    )
+                })
+                || ((deleting || scaling_down || permit.generation < resource.generation)
+                    && run.first_dispatch.is_none()
+                    && run.sample.is_none()
+                    && run.hold.is_none()))
+    })
+}
+
+pub fn plan_visit(
     view: &PermanentExecution,
-    placement: Option<&Placement>,
+    placement: Option<&VisitPlacement>,
     replica: u16,
 ) -> VisitAction {
-    let Some(withdrawing) = withdrawing(view, replica) else {
+    let Some(withdrawing) = slot_withdrawing(view, replica) else {
         return VisitAction::Done;
     };
     let resource = &view.resource;
-    let deleting = resource.state == PermanentState::Deleting;
     let scaling_down = view.retiring_replica == Some(replica);
-    let ready_to_clean = |permit| {
-        view.runs.iter().any(|run| {
-            run.work.permit == permit
-                && ((run.retiring
-                    && run.hold.is_none()
-                    && run.resolution == Some(PermanentResolution::Absent))
-                    || run.sample.is_some_and(|sample| {
-                        matches!(
-                            sample.state,
-                            PermanentObservationState::Exited {
-                                container: Some(_),
-                                pending_hold: None,
-                                ..
-                            }
-                        )
-                    })
-                    || ((deleting || scaling_down || permit.generation < resource.generation)
-                        && run.first_dispatch.is_none()
-                        && run.sample.is_none()
-                        && run.hold.is_none()))
-        })
-    };
     if withdrawing {
         // Renewal is withdrawn. A possibly running permit waits for
         // the host's ordered report before reconciliation can release it.
         return match view.permit {
-            Some(permit) if ready_to_clean(permit) => VisitAction::CleanupOffer {
+            Some(permit) if cleanup_ready(view, permit) => VisitAction::CleanupOffer {
                 permit,
                 withdrawing,
             },
@@ -113,7 +130,7 @@ pub(super) fn plan_visit(
         };
     }
     if let Some(permit) = view.permit {
-        if ready_to_clean(permit) {
+        if cleanup_ready(view, permit) {
             return VisitAction::CleanupOffer {
                 permit,
                 withdrawing,

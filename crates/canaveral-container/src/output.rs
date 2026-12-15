@@ -1,3 +1,35 @@
+//! Output tails of service members.
+//!
+//! The tail types deliberately have no `Debug`, so tail bytes cannot enter a
+//! log line or an error built from a format string (D44). These doctests
+//! keep that: each `compile_fail` example is paired with a compiling twin
+//! that formats a value without any tail bytes, so the first fails only for
+//! the missing `Debug`.
+//!
+//! ```compile_fail
+//! let tail = canaveral_container::StreamTail { text: String::new(), truncated: false };
+//! let _ = format!("{:?}", tail);
+//! ```
+//!
+//! ```
+//! let tail = canaveral_container::StreamTail { text: String::new(), truncated: false };
+//! let _ = format!("{} {}", tail.truncated, tail.within_limit());
+//! ```
+//!
+//! ```compile_fail
+//! use canaveral_container::{MemberOutput, StreamTail};
+//! let empty = || StreamTail { text: String::new(), truncated: false };
+//! let output = MemberOutput { member: "web".into(), stdout: empty(), stderr: empty() };
+//! let _ = format!("{:?}", output);
+//! ```
+//!
+//! ```
+//! use canaveral_container::{MemberOutput, StreamTail};
+//! let empty = || StreamTail { text: String::new(), truncated: false };
+//! let output = MemberOutput { member: "web".into(), stdout: empty(), stderr: empty() };
+//! let _ = format!("{}", output.member);
+//! ```
+
 pub use canaveral_domain::container_output::{MemberOutput, StreamTail, STREAM_TAIL_BYTES};
 
 #[cfg(any(target_os = "linux", test))]
@@ -152,4 +184,30 @@ fn invisible_and_literal_escapes_are_unambiguous_and_bounded() {
     };
     literal.escape_controls();
     assert_eq!(literal.text, "\\u{5c}u{1b}");
+}
+
+/// D44: the tail types have no `Debug`, so no tail bytes reach a log line.
+/// The doctests above prove the same by refusing to compile; this test
+/// proves it under the library test run as well. An inherent constant on a
+/// `Debug` bound wins over the blanket trait constant only for a type that
+/// implements `Debug`.
+#[cfg(test)]
+#[test]
+fn tail_types_omit_debug() {
+    use std::{fmt::Debug, marker::PhantomData};
+
+    trait Fallback {
+        const DEBUG: bool = false;
+    }
+    impl<T> Fallback for T {}
+    struct Probe<T>(PhantomData<T>);
+    impl<T: Debug> Probe<T> {
+        const DEBUG: bool = true;
+    }
+
+    // The probe sees Debug on a type that has it.
+    let has_debug = |value: bool| std::hint::black_box(value);
+    assert!(has_debug(Probe::<String>::DEBUG));
+    assert!(!has_debug(Probe::<StreamTail>::DEBUG));
+    assert!(!has_debug(Probe::<MemberOutput>::DEBUG));
 }

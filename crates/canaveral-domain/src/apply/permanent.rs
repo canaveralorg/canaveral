@@ -2082,7 +2082,7 @@ pub(super) fn prepare(
     if kind == PermanentKind::Route
         && matches!(
             command.mutation,
-            EditPermanent { .. } | DeletePermanent { .. }
+            EditPermanent { .. } | DeletePermanent { .. } | ConfirmPermanentRemoval { .. }
         )
     {
         network::require_route_unclaimed(reader, object)?;

@@ -84,6 +84,7 @@ coverage:
           - canaveral_container::output::ring::tests::truncation_respects_split_utf8_and_limits_invalid_text
           - canaveral_container::output::terminal_output_escapes_control_characters
           - canaveral_container::output::invisible_and_literal_escapes_are_unambiguous_and_bounded
+          - canaveral_container::output::tail_types_omit_debug
   - capabilities:
       - feature:project-scoped-container-output
       - feature:host-local-retained-container-output
@@ -96,6 +97,7 @@ coverage:
           - canaverald::api::output::tests::relay_returns_only_scoped_tail_after_rechecking_the_grant
           - canaverald::container_output::tests::relay_binds_work_to_the_exact_host_incarnation
           - canaverald::container_output::tests::concurrent_host_reads_wait_fifo_and_report_busy_at_the_bound
+          - canaverald::container_output::tests::relayed_tail_never_reaches_records_or_snapshots
           - canaverald-bin::node_enrolment::output::tests::output_serve_refuses_foreign_offers_and_invalid_host_answers
           - canaverald-bin::node_enrolment::executor::output::tests::retained_sweep_runs_once_each_thirty_seconds
           - canaverald-bin::node_enrolment::executor::output::tests::exit_tail_is_scoped_and_published_only_after_confirmed_cleanup
@@ -9299,6 +9301,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_retirement_rejects_a_lower_ordinal_even_if_it_never_dispatched
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::lane_failures::remote_scale_down_retires_from_the_highest_ordinal_after_replayed_commands
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_scale_reserves_tenant_quota_and_checks_each_slot_against_node_capacity
           - canaveral_domain::testing::tests::memory_store_conforms
           - canaveral_store::tests::domain_conformance
@@ -9321,6 +9324,7 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::frozen_clock_repeated_run_observations_do_not_write_state
           - canaveral_domain::apply::cluster_tests::permanent_tests::cleanup_run_samples_are_paced_by_the_committed_clock
           - canaveral_domain::apply::cluster_tests::permanent_tests::frozen_clock_probe_failures_can_withdraw_but_cannot_flap
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::lane_failures::remote_probe_failures_withdraw_endpoints_without_a_new_offer
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_probe_pacing_survives_frozen_clock_and_exhausted_receipts
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_without_probes_requires_a_fresh_running_sample_before_ready
           - canaveral_domain::testing::tests::memory_store_conforms
@@ -9339,6 +9343,10 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_endpoints_page_stable_ports_and_require_exact_project_authority
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::lane_failures::remote_endpoint_page_never_lists_an_ineligible_permit
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::lane_failures::remote_endpoint_page_withholds_a_replica_without_ready_volume_access
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::lane_failures::remote_resumed_evidence_advances_the_endpoint_revision_at_the_same_clock
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::lane_failures::remote_replica_status_after_lapsed_evidence
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_heartbeat_extends_expiry_without_changing_edit_version
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::endpoint_readiness::failed_readiness_leaves_the_ready_set_without_a_restart
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::endpoint_readiness::the_ready_set_is_in_replica_order_and_marks_an_ineligible_host
@@ -9376,6 +9384,11 @@ coverage:
           - http::reconcile_cases::service_restart_backoff_caps_across_new_permits_on_the_same_allocation
           - http::reconcile_cases::observed_container_exit_applies_restart_policy_and_backoff
           - http::reconcile_cases::confirmed_service_absence_honours_the_exited_containers_policy
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::lane_failures::remote_restart_backoff_caps_at_64_seconds_across_permits
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::remote_natural_exit_reoffers_only_after_policy_backoff
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::a_policy_suppressed_slot_releases_its_reservation
   - capabilities:
       - state:PermanentConditionType.ReferenceUnresolved
       - state:PermanentConditionType.VolumeNotReady
@@ -9842,17 +9855,20 @@ coverage:
           - canaverald-bin::node_enrolment::placement::tests::rejects_stale_and_foreign_dispatch_before_acceptance
           - canaverald-bin::node_enrolment::placement::tests::uncertain_execution_reopens_for_observation_only
           - canaverald-bin::remote_placement::tests::imports_are_private_scoped_and_digest_pinned
-          - canaverald-bin::remote_placement::plan::tests::a_slot_outside_the_service_is_done
-          - canaverald-bin::remote_placement::plan::tests::a_withdrawn_slot_cleans_up_its_permit_then_releases
-          - canaverald-bin::remote_placement::plan::tests::an_older_generation_permit_is_cleaned_up_before_a_start
-          - canaverald-bin::remote_placement::plan::tests::an_unused_reservation_is_released
-          - canaverald-bin::remote_placement::plan::tests::unpinned_images_are_resolved_by_replica_zero_only
-          - canaverald-bin::remote_placement::plan::tests::pinned_images_reserve_a_host_then_offer_it
       - job: core/container
         tests:
           - canaveral_container::registry::tests::resolved_images_convert_to_and_from_committed_pins_field_by_field
       - job: core/foundation-store
         tests:
+          - canaveral_domain::container::visit::tests::a_slot_outside_the_service_is_done
+          - canaveral_domain::container::visit::tests::a_withdrawn_slot_cleans_up_its_permit_then_releases
+          - canaveral_domain::container::visit::tests::an_older_generation_permit_is_cleaned_up_before_a_start
+          - canaveral_domain::container::visit::tests::an_unused_reservation_is_released
+          - canaveral_domain::container::visit::tests::unpinned_images_are_resolved_by_replica_zero_only
+          - canaveral_domain::container::visit::tests::pinned_images_reserve_a_host_then_offer_it
+          - canaveral_domain::container::visit::tests::a_scaled_down_slot_cleans_up_its_permit_then_releases
+          - canaveral_domain::container::visit::tests::a_blocked_restart_without_a_reservation_waits
+          - canaveral_domain::container::visit::tests::a_permit_is_cleanup_ready_only_when_its_execution_is_done
           - command_roundtrip::command_roundtrip
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::pin_precedes_every_permit_and_resolution_failure_holds
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::only_current_committed_qualified_host_is_chosen
@@ -10089,6 +10105,8 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_freshness_keeps_the_issuer_margin_and_expires_at_the_boundary
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::lane_failures::remote_resumed_evidence_advances_the_endpoint_revision_at_the_same_clock
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::lane_failures::remote_probe_failures_withdraw_endpoints_without_a_new_offer
 
   - capabilities:
       - feature:forwarded-control-set-confirmation
@@ -10110,9 +10128,9 @@ coverage:
           - canaveral-bin::cli::permanent::tests::all_permanent_cli_responses_accept_additive_fields_at_each_level
       - job: core/foundation-store
         tests:
-          - canaveral_domain::permanent::process_tests::declared_process_bounds_are_enforced_at_the_api
-          - canaveral_domain::permanent::process_tests::overrides_follow_the_kubernetes_command_and_args_rule
-          - canaveral_domain::permanent::process_tests::absent_overrides_are_omitted_and_null_is_not_a_write_value
+          - canaveral_domain::container::tests::declared_process_bounds_are_enforced_at_the_api
+          - canaveral_domain::container::tests::overrides_follow_the_kubernetes_command_and_args_rule
+          - canaveral_domain::container::tests::absent_overrides_are_omitted_and_null_is_not_a_write_value
           - command_roundtrip::command_roundtrip
       - job: core/container
         tests:
@@ -10141,6 +10159,38 @@ coverage:
           - canaveral_domain::container::tests::container_launch_digest_golden
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::container_lease_binds_accepted_work_without_vm_fallback
           - command_roundtrip::command_roundtrip
+  - capabilities:
+      - feature:container-acceptance-partial-start
+      - feature:container-acceptance-lost-reply
+      - feature:container-acceptance-failed-health-check
+      - feature:container-acceptance-process-exit
+      - feature:container-acceptance-stale-stop-proof
+      - feature:container-acceptance-tail-expiry
+      - feature:container-acceptance-withdraw-without-restart
+      - feature:container-acceptance-no-replacement-before-exclusion
+      - feature:container-acceptance-no-tail-bytes-in-state
+    checks:
+      - job: core/container
+        tests:
+          - canaveral_container::runtime::tests::partial_start_cannot_redispatch_when_only_one_member_has_the_predecessor
+          - canaveral_container::runtime::tests::partial_replica_and_lost_engine_are_held
+          - canaveral_container::runtime::tests::reviewed_lost_destroy_reply_finishes_from_positive_inventory
+          - canaveral_container::runtime::tests::replica_exit_status_is_the_maximum_in_either_member_order
+          - canaveral_container::runtime::tests::unreleased_proof_requires_prepared_inventory_and_containment
+          - canaveral_container::output::tail_types_omit_debug
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::executor::output::tests::exit_tail_is_scoped_and_published_only_after_confirmed_cleanup
+          - canaverald::api::output::tests::relay_returns_only_scoped_tail_after_rechecking_the_grant
+          - canaverald::container_output::tests::relayed_tail_never_reaches_records_or_snapshots
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::permanent_tests::frozen_clock_probe_failures_can_withdraw_but_cannot_flap
+          - canaveral_domain::apply::cluster_tests::permanent_tests::service_freshness_keeps_the_issuer_margin_and_expires_at_the_boundary
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::remote_natural_exit_reoffers_only_after_policy_backoff
+          - canaveral_domain::apply::cluster_tests::permanent_tests::same_host_replacement_rejects_stale_reports_and_foreign_stop_evidence
+          - canaveral_domain::apply::cluster_tests::permanent_tests::removed_node_run_can_be_pruned_after_stop_proof
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::endpoint_readiness::failed_readiness_leaves_the_ready_set_without_a_restart
   - capabilities:
       - feature:host-executor-proven-absence
       - state:RemoteResult.Absent
@@ -10286,6 +10336,37 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::remote_placement::tests::image_lookup_pool_limits_duplicates_and_total_in_flight
+  - capabilities:
+      - feature:remote-lane-stale-grant
+      - feature:remote-lane-partial-reservation
+      - feature:remote-lane-lost-reply
+      - feature:remote-lane-uncertain-stop
+      - feature:remote-lane-late-cleanup
+      - feature:remote-lane-single-writer
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::placement::tests::rejects_stale_and_foreign_dispatch_before_acceptance
+          - canaverald-bin::node_enrolment::placement::tests::dispatch_journal_restarts_at_each_cut_and_retries_lost_receipts
+          - canaverald-bin::node_enrolment::placement::tests::uncertain_execution_reopens_for_observation_only
+          - canaverald-bin::node_enrolment::placement::tests::committed_proven_absence_is_never_started_or_observed_again
+          - canaverald-bin::node_enrolment::executor::tests::superseded_dispatch_observes_only_its_durable_terminal_receipt
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::lane_failures::remote_reserve_with_a_lost_reply_never_charges_twice
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::remote_outcome_replays_bind_permit_incarnation_and_enrolled_key
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::remote_launch_edits_wait_for_old_permit_cleanup_before_replacement
+  - capabilities:
+      - feature:route-removal-by-control
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::permanent_tests::route_removal_refuses_while_a_claim_or_hostname_holds_it
+      - job: core/foundation
+        tests:
+          - canaverald-bin::remote_placement::routes::tests::deleted_route_is_removed_by_the_control_scan
+          - canaverald-bin::remote_placement::routes::tests::only_busy_and_pending_withdrawal_refusals_wait_for_a_later_pass
+          - canaverald-bin::remote_placement::routes::tests::the_confirmation_is_one_deterministic_operation_per_route
   - capabilities:
       - feature:host-executor-reserved-renewal-request-budget
     checks:

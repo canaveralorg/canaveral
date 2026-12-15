@@ -678,3 +678,22 @@ is configured. The executor receives the exact dispatch, including project
 scope, spec, permit and immutable image descriptors. It is responsible for
 launching under the permit and for obtaining observations through its own
 runtime journal. It does not choose placement or modify the offer.
+
+Container's domain planner (`plan_visit`) decides each visit to a replica slot and the control daemon only executes it: it scans, retries, looks up images and submits the one action the planner returns.
+
+Remote placement is the one service lane (decision 12), so the failure
+behaviour of services is proved on it: restart policy and the 64-second
+back-off cap across permits, probe failures that withdraw an endpoint without
+a new offer, evidence that resumes at the same clock, endpoint pages that list
+only a current, ready and fresh permit, scale-in from the highest ordinal
+across repeated commands, and a reserve whose reply was lost. Services with
+volumes stay unsupported until the host adapters of phase 4: the remote
+executor refuses attached inputs, and a replica whose volume access is not
+ready is withheld from the endpoint page.
+
+Known limitation: a remotely placed replica whose running evidence lapses
+keeps its `ready` status, while its endpoint is withdrawn when the evidence
+expires. `RefreshServiceReadiness` is accepted only from the permit's own
+node and the host member does not propose it, so only fresh evidence from the
+host changes the status. A host that stops reporting leaves the status as it
+was until the permit is fenced or cleaned up.

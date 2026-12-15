@@ -83,7 +83,7 @@
     "canaverald-bin::registry_fixture": "container converted",
     "canaverald-bin::remote_placement": "host converted",
     "canaverald-bin::remote_placement::images": "container converted",
-    "canaverald-bin::remote_placement::plan": "container converted",
+    "canaverald-bin::remote_placement::routes": "network converted",
     "canaverald::acme": "network",
     "canaverald::api": "unsplit foundation identity cluster environment compute container network storage access CVRL-105",
     "canaverald::auth": "identity",

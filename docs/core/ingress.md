@@ -160,6 +160,8 @@ jq -e 'select(.state == "inert")' <<<"$publication"
 "${owner[@]}" ingress project "${scope[@]}" revoke "$PUBLISHER_MEMBER_ID"
 ~~~
 
+A route is deleted only after its publication is withdrawn. A deleted route stays `Deleting` until control confirms its removal, which the control daemon does on its reconciliation scan once Network holds no claim or hostname for it. While a claim or hostname still holds the route, the confirmation is refused with `ingress_withdrawal_pending` and control tries again on a later pass.
+
 ## Claim a hostname
 
 The hostname workflow reserves web ports, records the project claim, and

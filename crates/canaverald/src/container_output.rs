@@ -321,4 +321,76 @@ mod tests {
             Err(RelayFailure::Unreachable)
         ));
     }
+
+    /// A tail that crosses the relay is transient (D44): the control store
+    /// keeps none of its bytes. Relay a tail holding a sentinel from a host
+    /// to a reader, then read the store's files back, log, snapshots and
+    /// write-ahead log included, and find no sentinel in them.
+    #[tokio::test]
+    async fn relayed_tail_never_reaches_records_or_snapshots() {
+        use canaveral_container::StreamTail;
+        use canaveral_store::{OpenOptions, SqliteStore};
+
+        const SENTINEL: &str = "tail-sentinel-7c1f9e2a";
+        let directory = tempfile::tempdir().unwrap();
+        let state = directory.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let store = SqliteStore::create(&state.join("store"), OpenOptions::default())
+            .await
+            .unwrap();
+        crate::initialise_durable(&store, &state, "Fixture", "Control", false, |_| Ok(()))
+            .await
+            .unwrap();
+        let relay = Relay::default();
+        let node = NodeActor {
+            node_id: Uuid::from_u128(1),
+            incarnation: 1,
+        };
+        let tail = |text: &str| StreamTail {
+            text: text.into(),
+            truncated: false,
+        };
+        let reads = vec![Read {
+            slot: fixture_slot(),
+            prefer_exit: false,
+        }];
+        let (output, ()) = tokio::join!(relay.read(node, reads), async {
+            let job = relay.take(node).await.unwrap();
+            let members = vec![MemberOutput {
+                member: "web".into(),
+                stdout: tail(SENTINEL),
+                stderr: tail(""),
+            }];
+            job.answer
+                .send(Ok(vec![Tail::Running { members }]))
+                .ok()
+                .unwrap();
+        });
+        // The reader gets the sentinel through the relay.
+        let output = serde_json::to_string(&output.unwrap()).unwrap();
+        assert!(output.contains(SENTINEL));
+        store.shutdown().await.unwrap();
+        let mut inspected = 0;
+        let mut stack = vec![directory.path().to_owned()];
+        while let Some(path) = stack.pop() {
+            if path.is_dir() {
+                stack.extend(
+                    std::fs::read_dir(&path)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path()),
+                );
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap();
+            inspected += 1;
+            assert!(
+                !bytes
+                    .windows(SENTINEL.len())
+                    .any(|window| window == SENTINEL.as_bytes()),
+                "tail bytes reached {}",
+                path.display()
+            );
+        }
+        assert!(inspected > 0);
+    }
 }

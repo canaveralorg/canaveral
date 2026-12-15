@@ -4440,3 +4440,6 @@ fn activation_range_is_checked_before_the_node_is_looked_up() {
         Applied::Rejected(ErrorCode::InvalidRequest)
     );
 }
+
+#[path = "remote_service_tests/lane_failures.rs"]
+mod lane_failures;

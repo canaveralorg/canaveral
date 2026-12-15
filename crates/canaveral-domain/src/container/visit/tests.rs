@@ -1,9 +1,9 @@
 use super::*;
-use canaveral_domain::{
-    Collection, ErrorCode, ImageRef, Object, PermanentConfig, PermanentKind, PermanentManager,
-    PermanentProtection, PermanentReservation, PermanentResource, PermanentRun, PermanentSpec,
-    PermanentWork, ProjectScope, Resources, RestartPolicy, ServiceContainer, ServiceSpec,
-    VolumeAccess, VolumeRequirements,
+use crate::{
+    Collection, ErrorCode, ImageRef, Object, PermanentConfig, PermanentHold, PermanentKind,
+    PermanentManager, PermanentProtection, PermanentReservation, PermanentResolution,
+    PermanentResource, PermanentRun, PermanentSpec, PermanentWork, ProjectScope, Resources,
+    RestartPolicy, ServiceContainer, ServiceSpec, VolumeAccess, VolumeRequirements,
 };
 use uuid::Uuid;
 
@@ -124,8 +124,8 @@ fn unstarted(permit: ReportPermit) -> PermanentRun {
     }
 }
 
-fn placement(images_pinned: bool, decision: PlacementDecision) -> Placement {
-    Placement {
+fn placement(images_pinned: bool, decision: PlacementDecision) -> VisitPlacement {
+    VisitPlacement {
         images_pinned,
         registry_allowed: true,
         decision,
@@ -144,9 +144,9 @@ fn place() -> PlacementDecision {
 #[test]
 fn a_slot_outside_the_service_is_done() {
     let view = view();
-    assert_eq!(withdrawing(&view, 2), None);
+    assert_eq!(slot_withdrawing(&view, 2), None);
     assert_eq!(plan_visit(&view, None, 2), VisitAction::Done);
-    assert_eq!(withdrawing(&view, 1), Some(false));
+    assert_eq!(slot_withdrawing(&view, 1), Some(false));
 }
 
 #[test]
@@ -242,4 +242,65 @@ fn pinned_images_reserve_a_host_then_offer_it() {
         plan_visit(&view, Some(&placement(true, place())), 0),
         VisitAction::StartOffer { node: HOST }
     );
+}
+
+#[test]
+fn a_scaled_down_slot_cleans_up_its_permit_then_releases() {
+    let mut view = view();
+    view.retiring_replica = Some(0);
+    assert_eq!(slot_withdrawing(&view, 0), Some(true));
+    // Nothing to clean up: the slot's capacity goes back at once.
+    assert_eq!(
+        plan_visit(&view, None, 0),
+        VisitAction::Release { withdrawing: true }
+    );
+    view.permit = Some(permit(3));
+    assert_eq!(plan_visit(&view, None, 0), VisitAction::Done);
+    view.runs.push(unstarted(permit(3)));
+    assert_eq!(
+        plan_visit(&view, None, 0),
+        VisitAction::CleanupOffer {
+            permit: permit(3),
+            withdrawing: true,
+        }
+    );
+}
+
+#[test]
+fn a_blocked_restart_without_a_reservation_waits() {
+    let mut view = view();
+    view.restart_blocked = true;
+    assert_eq!(
+        plan_visit(&view, Some(&placement(true, place())), 0),
+        VisitAction::Done
+    );
+    // With an unused reservation the same slot releases it instead.
+    view.reservation = Some(reservation(3));
+    assert_eq!(
+        plan_visit(&view, Some(&placement(true, place())), 0),
+        VisitAction::Release { withdrawing: false }
+    );
+}
+
+#[test]
+fn a_permit_is_cleanup_ready_only_when_its_execution_is_done() {
+    let mut view = view();
+    let current = permit(3);
+    view.permit = Some(current);
+    // A current permit that never dispatched is not abandoned.
+    view.runs.push(unstarted(current));
+    assert!(!cleanup_ready(&view, current));
+    // Once its generation is replaced it is.
+    view.resource.generation = 4;
+    assert!(cleanup_ready(&view, current));
+    // Another permit's run says nothing about this one.
+    assert!(!cleanup_ready(&view, permit(2)));
+    // A retired run is ready once its absence is proven and nothing holds it.
+    view.resource.generation = 3;
+    view.runs[0].retiring = true;
+    assert!(!cleanup_ready(&view, current));
+    view.runs[0].resolution = Some(PermanentResolution::Absent);
+    assert!(cleanup_ready(&view, current));
+    view.runs[0].hold = Some(PermanentHold::Observe);
+    assert!(!cleanup_ready(&view, current));
 }

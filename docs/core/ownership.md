@@ -242,8 +242,8 @@ assets stay outside the daemon.
 | Cluster | control_features, control_membership, control_proof, control_renewal, host bootstrap and inventory, node_enrolment root, control, member, replica, renewal, first_placement and placement authority (`node_enrolment` is `unsplit`, CVRL-95) |
 | Host | workload_host driver port (`unsplit` with Compute, CVRL-97), reconcile with reconcile/journal, reconcile/owner and reconcile/slot, remote_placement scan and retry, node_enrolment/host_executor_native and executor queue, liveness, threads, recovery, fence_floor, worker and worker/driver |
 | Compute | reconcile/compute (the VM restart after a committed exit), VM decisions in workload_host |
-| Container | reconcile/container (member indices and health probes), remote_placement/plan and remote_placement/images, node_enrolment/placement, api/output, container_output, node_enrolment/output, executor/output and executor/probes, and the test-only registry_fixture |
-| Network | ingress, acme, api/hostname, node_enrolment/{mesh,ingress,control/ingress_control}, executor/{endpoints,project_endpoints,worker/ingress,worker/routed} |
+| Container | reconcile/container (member indices and health probes), the domain's container/visit planner (formerly remote_placement/plan) and remote_placement/images, node_enrolment/placement, api/output, container_output, node_enrolment/output, executor/output and executor/probes, and the test-only registry_fixture |
+| Network | ingress, acme, api/hostname, remote_placement/routes (deleted-route removal on the control scan), node_enrolment/{mesh,ingress,control/ingress_control}, executor/{endpoints,project_endpoints,worker/ingress,worker/routed} |
 | Access | api/{capabilities,capability_display,capability_network}, capability_host and its children authority, dispatch, grant, session, lifecycle delegation, network channels, providers, remote relay, RFB and SSH |
 
 ### Local durability

@@ -1,5 +1,5 @@
 mod images;
-mod plan;
+mod routes;
 
 use crate::{local, local_cli::Failure};
 use canaveral_domain::*;
@@ -7,7 +7,6 @@ use canaveral_store::SqliteStore;
 use canaverald::ChangeSignal;
 pub(crate) use images::ImportCatalogue;
 use images::{bounded_image_lookup, ImageResolutions, ImageWork};
-use plan::{plan_visit, withdrawing, Placement, VisitAction};
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -203,6 +202,29 @@ pub(crate) async fn submit(
     submit_at(store, replicated, controller, action, signal, boot_time()?).await
 }
 
+/// Propose one command on the leader path: through the replicated control
+/// log when the cluster has one, straight to the store otherwise.
+async fn propose_command(
+    store: &SqliteStore,
+    replicated: bool,
+    command: Command,
+) -> Result<Outcome, Failure> {
+    fn unavailable<E>(_: E) -> Failure {
+        Failure::Api(ErrorCode::Unavailable)
+    }
+    if replicated {
+        Ok(canaverald::control_features::require_ephemeral_clock(store)
+            .await
+            .map_err(unavailable)?
+            .propose(store, command)
+            .await
+            .map_err(unavailable)?
+            .outcome)
+    } else {
+        store.propose(command).await.map_err(unavailable)
+    }
+}
+
 pub(crate) async fn submit_at(
     store: &SqliteStore,
     replicated: bool,
@@ -222,20 +244,7 @@ pub(crate) async fn submit_at(
             action: Box::new(action),
         },
     });
-    let outcome = if replicated {
-        canaverald::control_features::require_ephemeral_clock(store)
-            .await
-            .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
-            .propose(store, command)
-            .await
-            .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
-            .outcome
-    } else {
-        store
-            .propose(command)
-            .await
-            .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
-    };
+    let outcome = propose_command(store, replicated, command).await?;
     let Outcome::V1(applied) = outcome;
     if let Applied::Rejected(code) = applied {
         return Err(Failure::Api(code));
@@ -416,6 +425,18 @@ impl PlacementReconciler {
                 return Err(local("unexpected service reconciliation page"));
             };
             self.after = next_after;
+            if let Some(item) = items.first().filter(|item| {
+                matches!(
+                    item.object.collection,
+                    Collection::Permanent {
+                        resource_kind: PermanentKind::Route,
+                        ..
+                    }
+                )
+            }) {
+                self.confirm_route_removal(store, replicated, signal, item.object)
+                    .await?;
+            }
             self.current = items.first().and_then(|item| {
                 matches!(
                     item.object.collection,
@@ -472,7 +493,7 @@ impl PlacementReconciler {
         if resource.state != PermanentState::Desired {
             self.images.forget(object);
         }
-        let Some(withdrawing) = withdrawing(&view, replica) else {
+        let Some(withdrawing) = slot_withdrawing(&view, replica) else {
             return Ok(Visit::Done);
         };
         if !withdrawing {
@@ -562,7 +583,7 @@ impl PlacementReconciler {
                     if images_pinned {
                         self.images.forget(object);
                     }
-                    placement = Some(Placement {
+                    placement = Some(VisitPlacement {
                         images_pinned,
                         registry_allowed,
                         decision,

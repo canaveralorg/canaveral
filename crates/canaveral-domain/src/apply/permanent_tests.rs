@@ -2805,6 +2805,75 @@ fn same_host_replacement_rejects_stale_reports_and_foreign_stop_evidence() {
     );
 }
 
+/// A deleted route is removed only once Network has withdrawn it: an
+/// ingress claim holds the confirmation back with the same code that
+/// refuses its edit and deletion.
+#[test]
+fn route_removal_refuses_while_a_claim_or_hostname_holds_it() {
+    let (mut tx, _, owner, project) = fixture_with_project();
+    route_hosts(&mut tx);
+    let route = object(project, PermanentKind::Route, 1013);
+    run(
+        &mut tx,
+        command(
+            owner,
+            1,
+            None,
+            create(
+                route,
+                spec(PermanentKind::Route, 0),
+                PermanentManager::Direct,
+            ),
+        ),
+    );
+    let View::Resource(Resource::Permanent(current)) = read_resource(&tx, owner, route).unwrap()
+    else {
+        panic!("route missing");
+    };
+    let deleting = resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            2,
+            Some(current.version),
+            Mutation::DeletePermanent { object: route },
+        ),
+    ));
+    assert_eq!(deleting.state, PermanentState::Deleting);
+    skip_ephemeral_invariants();
+    tx.put(
+        RecordKey::IngressClaim(route),
+        Record::IngressClaim(Box::new(IngressClaim {
+            route,
+            route_generation: 1,
+            generation: 1,
+            port: 8080,
+            withdrawal_reason: None,
+            attachments: vec![],
+        })),
+    )
+    .unwrap();
+    let confirm = |tx: &mut MemoryTransaction, op| {
+        run(
+            tx,
+            command(
+                Actor::Node(CONTROL),
+                op,
+                None,
+                Mutation::ConfirmPermanentRemoval { object: route },
+            ),
+        )
+    };
+    assert_eq!(
+        confirm(&mut tx, 3),
+        Applied::Rejected(ErrorCode::IngressWithdrawalPending)
+    );
+    tx.put(RecordKey::IngressClaim(route), Record::Pruned)
+        .unwrap();
+    assert!(!matches!(confirm(&mut tx, 4), Applied::Rejected(_)));
+    assert!(read_resource(&tx, owner, route).is_err());
+}
+
 #[test]
 fn internal_permanent_commands_refuse_authority_before_existence() {
     let (mut tx, _, owner, project) = fixture_with_project();
