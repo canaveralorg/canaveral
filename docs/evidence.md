@@ -211,22 +211,24 @@ request; see [how it is checked](#how-it-is-checked).
 
 ## First-release acceptance
 
-Every acceptance item of the project's open issues, including the decision
-notes at the top of each issue, with one status and its evidence. The record
-was taken on 15 December 2026 at `6d1538b5` with the changes of the commit
-that adds it; the commands below ran there. The final local pass re-runs the
-"Met locally" commands at its own revision and moves an item whose evidence
-fails to "Not met". Linear identifiers are plain text; the issues hold the
-items in full.
+The table maps each acceptance item to the check that exercises it. The
+[merge queue for #285](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933)
+ran the full suite on 15 December 2026. Job names below refer to that run
+unless a row links a later trial. Hosted fixtures establish the behavior
+they exercise. Native trials remain separate under [mandatory proof](#mandatory-proof).
+
+The original local evidence was collected on 15 December 2026 on base
+`6d1538b5`. The [local verification](#local-verification) section records
+the later pass on base `241a12b8`. Updating the hosted results did not
+repeat every command marked “Met locally”.
 
 | Status | Items |
 | --- | --- |
 | Met by document | 12 |
 | Met locally | 80 |
-| Needs hosted run | 21 |
+| Met on GitHub | 23 |
 | Deferred by decision | 7 |
-| Met on GitHub | 2 |
-| Needs owner or hardware | 1 |
+| Needs hosted run | 1 |
 | Total | 123 |
 
 Storage driver substitution is deferred to phase 4 (CVRL-108, D100).
@@ -266,36 +268,36 @@ crate paths in ownership.
 | CVRL-94 | Foreign and missing resources stay indistinguishable | Met locally | `foreign_and_missing_tenants_are_indistinguishable` in `cargo test -p canaveral-domain` |
 | CVRL-94 | Expired, wrong-project and stale lease grants fail; no secret in diagnostics | Met locally | `cargo test -p canaveral-domain`; `cargo test -p canaveral-domain-identity` |
 | CVRL-94 | Slice validated against the contract; no duplicate lists; denial and recovery | Met locally | `npm run check:generated` (single-source guard); `cargo test -p canaverald --test http` `openapi_conformance` |
-| CVRL-95 | Placement, exhaustion, reservations, partition, restart and lease model suites | Needs hosted run | the TLA+ jobs `core/lease-proofs`, `core/lease-projection`, `core/lease-mutations`, `core/lease-witnesses` (the Rust parts pass in `cargo test -p canaveral-domain` and `-p canaveral-domain-cluster`) |
+| CVRL-95 | Placement, exhaustion, reservations, partition, restart and lease model suites | Met on GitHub | the TLA+ jobs `core/lease-proofs`, `core/lease-projection`, `core/lease-mutations`, `core/lease-witnesses` (the Rust parts pass in `cargo test -p canaveral-domain` and `-p canaveral-domain-cluster`) |
 | CVRL-95 | No double spend, stale renewal or replacement without exclusion evidence | Met locally | `remote_reserve_with_a_lost_reply_never_charges_twice` and the cluster tests in `cargo test -p canaveral-domain` |
 | CVRL-95 | Slice validated against the contract | Met locally | `npm run check:generated` (single-source guard); `cargo test -p canaverald --test http` `openapi_conformance` |
 | CVRL-96 | Grow while attached, stale ledger, restart cleanup, digest mismatch with fake ports | Met locally | `cargo test -p canaveral-domain` (storage apply tests); `cargo test -p canaveral-image-cache` |
 | CVRL-96 | No premature charge release or second writer | Met locally | `cargo test -p canaveral-domain`; `cargo test -p canaveral-volume` |
 | CVRL-96 | Storage and cache inventories run independently | Met locally | `cargo test -p canaveral-volume` (44 passed); `cargo test -p canaveral-image-cache` (50 passed) |
 | CVRL-96 | Slice validated against the contract | Met locally | `npm run check:generated` (single-source guard); `cargo test -p canaverald --test http` `openapi_conformance` |
-| CVRL-97 | Fake and driver suites: uncertain start, stale permit, watchdog, restart, stop | Needs hosted run | `core/vm-driver`, `core/host-supervisor` |
-| CVRL-97 | No unowned kill or duplicate boot | Needs hosted run | `core/vm-driver`, `core/host-supervisor` |
-| CVRL-97 | Guest and sandbox fixtures verify isolation and lifecycle | Needs hosted run | `core/vm-firecracker`, `core/capability-agent` |
+| CVRL-97 | Fake and driver suites: uncertain start, stale permit, watchdog, restart, stop | Met on GitHub | `core/vm-driver`, `core/host-supervisor` |
+| CVRL-97 | No unowned kill or duplicate boot | Met on GitHub | `core/vm-driver`, `core/host-supervisor` |
+| CVRL-97 | Guest and sandbox fixtures verify isolation and lifecycle | Met on GitHub | `core/vm-firecracker`, `core/capability-agent` |
 | CVRL-97 | Slice validated against the contract | Met locally | `npm run check:generated` (single-source guard); `cargo test -p canaverald --test http` `openapi_conformance`; `compute_vm` in the same suite |
 | CVRL-98 | Partial start, lost reply, failed health check, exit, stale stop proof, tail expiry | Met locally | `remote_service_tests::lane_failures` in `cargo test -p canaveral-domain` |
 | CVRL-98 | Failed readiness withdraws traffic without restart | Met locally | `remote_probe_failures_withdraw_endpoints_without_a_new_offer` in `cargo test -p canaveral-domain` |
-| CVRL-98 | No replacement before exclusion; no tail bytes in state, snapshots or logs | Needs hosted run | `core/container`, `core/foundation` (the output tail tests are in the daemon library suite) |
+| CVRL-98 | No replacement before exclusion; no tail bytes in state, snapshots or logs | Met on GitHub | `core/container`, `core/foundation` (the output tail tests are in the daemon library suite) |
 | CVRL-98 | Slice validated against the contract | Met locally | `npm run check:generated` (single-source guard); `cargo test -p canaverald --test http` `openapi_conformance` |
-| CVRL-99 | Cross-project denial, reordered revisions, expiry, address reuse, crash recovery | Needs hosted run | `core/project-network`, `core/mesh-control` |
-| CVRL-99 | Mesh and project-network suites pass | Needs hosted run | `core/mesh-control`, `core/project-network`, `core/linux-mesh-wire`, `core/macos-mesh-wire` |
+| CVRL-99 | Cross-project denial, reordered revisions, expiry, address reuse, crash recovery | Met on GitHub | `core/project-network`, `core/mesh-control` |
+| CVRL-99 | Mesh and project-network suites pass | Met on GitHub | `core/mesh-control`, `core/project-network`, `core/linux-mesh-wire`, `core/macos-mesh-wire` |
 | CVRL-99 | Stale endpoint data never restores a withdrawn binding | Met locally | `remote_resumed_evidence_advances_the_endpoint_revision_at_the_same_clock` in `cargo test -p canaveral-domain` |
 | CVRL-99 | Slice validated against the contract | Met locally | `npm run check:generated` (single-source guard); `cargo test -p canaverald --test http` `openapi_conformance` |
 | CVRL-100 | Fake clocks and authority fixtures | Met locally | `hostname::` and `ingress::` in `cargo test -p canaverald --test http` |
 | CVRL-100 | Unauthorised publication, stale generations and late acknowledgements refused | Met locally | `publication_rechecks_permission_before_replay` and `ingress::` in `cargo test -p canaverald --test http` |
 | CVRL-100 | Restart after an uncertain order preserves budgets | Met locally | `hostname_claim_verifies_replays_hides_and_withdraws_via_http` in the same suite; the hostname tests in `cargo test -p canaveral-domain` |
-| CVRL-100 | Listeners stop on expiry; plaintext never enters replicated records | Needs hosted run | `core/host-executor-native`, `core/foundation` |
+| CVRL-100 | Listeners stop on expiry; plaintext never enters replicated records | Met on GitHub | `core/host-executor-native`, `core/foundation` |
 | CVRL-100 | Slice validated against the contract | Met locally | `npm run check:generated` (single-source guard); `cargo test -p canaverald --test http` `openapi_conformance` |
 | CVRL-101 | Decision: Environment keeps the shared quota | Met by document | D89 in the [decision log](architecture.md#decision-log) |
 | CVRL-101 | Fairness, ID reuse, cancel versus grant, late heartbeat, restart during cleanup | Met locally | `ephemeral_lifecycle_commands_bind_one_generation_and_replay_after_eviction` and the ephemeral tests in `cargo test -p canaveral-domain`; `ephemeral::` in `cargo test -p canaverald --test http` |
 | CVRL-101 | Stale generations never affect successors | Met locally | the same tests |
 | CVRL-101 | Capacity releases once after evidence; unsupported configurations refuse | Met locally | `cargo test -p canaveral-domain` |
 | CVRL-101 | Slice validated against the contract | Met locally | `npm run check:generated` (single-source guard); `cargo test -p canaverald --test http` `openapi_conformance` |
-| CVRL-102 | Negotiation, file, terminal, display and fallback fixtures | Needs hosted run | `core/capability-agent`, `core/linux-agent` |
+| CVRL-102 | Negotiation, file, terminal, display and fallback fixtures | Met on GitHub | `core/capability-agent`, `core/linux-agent` |
 | CVRL-102 | Unsupported operations fail before dispatch; revoked targets fail closed | Met locally | `cargo test -p canaveral-domain-access` (89 passed); `capability_routes::` in `cargo test -p canaverald --test http` |
 | CVRL-102 | Contract coverage kept apart from actual guest support | Met by document | [capabilities](capabilities.md), [evidence matrix](evidence.md#matrix) |
 | CVRL-102 | Slice validated against the contract | Met locally | `cargo test -p canaverald --test http` passes, `mcp_protocol_negotiation_and_framing` included; the MCP tool fixture caps pointer `buttons` at 127, the RFB adapter limit |
@@ -306,8 +308,8 @@ crate paths in ownership.
 | CVRL-103 | Tests and coverage map updated; coverage check green | Met locally | `node script/ci/check-coverage.mjs` and `--sources` pass; `core/tools` declares the `foundation` area its compile seed reads |
 | CVRL-104 | Decision: ingress permission keeps D46 | Deferred by decision | lead default, D100 |
 | CVRL-104 | Decision: service DNS across several voters deferred | Deferred by decision | lead default, D100 |
-| CVRL-104 | Ready, unready, replaced and partitioned replicas through resolver and listener | Needs hosted run | `core/project-network`, `core/host-executor-native` |
-| CVRL-104 | No stale listener reuse or traffic after deadline | Needs hosted run | `core/host-executor-native` |
+| CVRL-104 | Ready, unready, replaced and partitioned replicas through resolver and listener | Met on GitHub | `core/project-network`, `core/host-executor-native` |
+| CVRL-104 | No stale listener reuse or traffic after deadline | Met on GitHub | `core/host-executor-native` |
 | CVRL-104 | Wrong-project claims fail | Met locally | `ingress::` and `hostname::` in `cargo test -p canaverald --test http` |
 | CVRL-104 | Replaying a committed observation gives identical projection and withdrawal | Met locally | `remote_scale_down_retires_from_the_highest_ordinal_after_replayed_commands` and the endpoint tests in `cargo test -p canaveral-domain` |
 | CVRL-105 | Decision: Identity slice S11 moves into this issue | Deferred by decision | lead default, D101 |
@@ -332,19 +334,19 @@ crate paths in ownership.
 | CVRL-108 | Forbidden import, cycle, client embed and removed capability mapping fail CI | Met locally | `node --test script/check-boundaries.test.mjs`; `node --test script/ci/check-coverage.test.mjs` |
 | CVRL-108 | Coverage and affected platform jobs remain required | Met locally | `node script/ci/check-coverage.mjs --sources` passes |
 | CVRL-108 | The test operation needs no registry edit; stale or manual edits fail | Met locally | `cargo test -p canaveral-contract-probe`; `npm run check:generated` |
-| CVRL-108 | No unused duplicate paths; installer and test-only consumers build | Needs hosted run | `core/installer`; the full workspace pass of final-local-pass |
+| CVRL-108 | No unused duplicate paths; installer and test-only consumers build | Met on GitHub | [Linux installer](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628024697), [macOS installer](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628024729) and [repository tools](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628025052) passed alongside the local workspace tests. |
 | CVRL-109 | Decision: the quarantine list is empty | Met locally | `quarantine: []` in `script/ci/quarantine.yaml`, read by `node script/ci/check-coverage.mjs` |
 | CVRL-109 | Decision: mandatory evidence is the single-node install | Met by document | [mandatory proof](evidence.md#mandatory-proof); D91 |
-| CVRL-109 | Decision: the validation timing medians move here | Needs hosted run | [Hosted timing samples](testing.md#hosted-timing-samples) |
-| CVRL-109 | Required CI and coverage pass | Needs hosted run | coverage, `ci-integration.test.mjs` and `cargo test --workspace` (2476 passed, 0 failed) pass locally; the required gate runs on the hosted queue |
+| CVRL-109 | Decision: the validation timing medians move here | Met on GitHub | [Five-run medians](testing.md#hosted-timing-samples) met all targets. Draft 0:56, ready 2:56, queue 13:35 and verified main 0:22. |
+| CVRL-109 | Required CI and coverage pass | Met on GitHub | [Coverage and validation](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152627926742) and [ci-required](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152638448175) passed. |
 | CVRL-109 | Restart, loss, fencing and isolation regressions pass | Met locally | `cargo test -p canaverald --test durable` (26 passed); `cargo test -p canaveral-store` (226 passed) |
 | CVRL-109 | Every responsibility, trial, unsupported capability and retired path accounted for | Met by document | [disposition](disposition.md) has no unmatched row; [ownership](ownership.md) has a row for every crate |
 | CVRL-109 | Missing mandatory proof blocks acceptance | Met locally | `node script/ci/check-evidence.mjs --release 0.10.0` exits 1 with three blockers; `node --test script/ci/check-evidence.test.mjs` |
 | CVRL-109 | Clean builds, matching offline and HTTP discovery, SDK operations versus contract | Met locally | `offline_and_http_discovery_match_on_loopback`; `cargo test -p canaveral-sdk --test contract`; [extending the core](extending.md) demonstrates one operation |
 | CVRL-117 | Each builder runs without `coordination/` | Met locally | `git grep coordination/ -- tools` finds nothing |
-| CVRL-117 | A built Linux image boots and the agent answers | Needs hosted run | the image boot of `linux-images.yaml`, or a recorded native trial |
+| CVRL-117 | A built Linux image boots and the agent answers | Met on GitHub | [Desktop and browser boot](https://github.com/seventwo-studio/canaveral/actions/runs/49614162163) on main at `4873fb7c`. Both guests passed the [session probe](../crates/canaveral-agent/tests/support/session_probe.rs), which requires a successful `files.stat` reply. Chromium, Firefox and WebKit each rendered all 6,144 expected pixels. |
 | CVRL-117 | `docs/canaveral-os.md` and `docs/images.md` describe the new inputs | Met by document | [Canaveral OS](canaveral-os.md), [images](images.md) |
-| CVRL-122 | Median targets over five real runs | Needs hosted run | [Hosted timing samples](testing.md#hosted-timing-samples) show draft 0:56 (down from 1:41), ready 2:56 and queue 13:35. Verified main needs two more runs. |
+| CVRL-122 | Median targets over five real runs | Met on GitHub | [Five-run medians](testing.md#hosted-timing-samples) met all targets. Draft 0:56, ready 2:56, queue 13:35 and verified main 0:22. |
 | CVRL-122 | No `schedule` trigger and no deleted path | Met locally | `git grep schedule: -- .github/workflows` finds nothing; `node --test script/ci/workflow-startup.test.mjs` |
 | CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Met on GitHub | [Draft validation](https://github.com/seventwo-studio/canaveral/actions/runs/49590936165) ran the combined Node suite, source coverage and workflow lint. The queue checks compiled inventories. |
 | CVRL-122 | Docs-only, single-crate and shared-input pull requests select the right jobs | Met on GitHub | [Planner output and job lists](testing.md#hosted-planner-results) for [#288](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [#287](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886) and [#286](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036) |
@@ -353,16 +355,18 @@ crate paths in ownership.
 | CVRL-123 | Decision: ad-hoc signed candidates; a final release refused | Met locally | `node --test script/release/*.test.mjs`; the local `describe` recorded `adhoc` |
 | CVRL-123 | Decision: an administrator's tag is enough | Met locally | "release workflows keep write access in the publish job" in `workflow-startup.test.mjs`; `candidate.test.mjs` |
 | CVRL-123 | Decision: one shared workspace version | Met locally | `node script/release/cli.mjs version --workspace` prints `0.10.0-rc.1` |
-| CVRL-123 | A dry run produces and verifies every artifact, signature, attestation and SBOM | Needs hosted run | a dispatched `release.yaml` dry run; locally packaged, verified and published to a directory with test data and no signature or attestation |
+| CVRL-123 | A dry run produces and verifies every artifact, signature, attestation and SBOM | Needs hosted run | [Rehearsal 49629380163](https://github.com/seventwo-studio/canaveral/actions/runs/49629380163) verified the candidate and provenance. The v0.9.0 image manifest stopped the notes check before signing and the dry-run upload. |
 | CVRL-123 | Interrupting at each stage and rerunning converges or refuses | Met locally | `node --test script/release/publish.test.mjs`; the local publish rerun reported the release unchanged |
-| CVRL-123 | Every artifact was started and health-checked before a stable name | Needs hosted run | the `trial` job of a dispatched `release-candidate.yaml`, then `postcheck` on the tag |
+| CVRL-123 | Every artifact was started and health-checked before a stable name | Met on GitHub | [Candidate 49626898072](https://github.com/seventwo-studio/canaveral/actions/runs/49626898072) at `01e90d40` passed installation, version checks, sign-in, restart and uninstall on all three native runners. No earlier core version was available for an upgrade trial. The run attested the artifacts and recorded the candidate. |
 | CVRL-124 | actionlint with ShellCheck passes on every workflow | Met locally | `actionlint -shellcheck=shellcheck` |
 | CVRL-124 | Every action pin carries its version; the Renovate config validates | Met locally | `node --test script/ci/workflow-startup.test.mjs script/ci/renovate.test.mjs` |
-| CVRL-124 | A queue run after a lockfile change restores a warm cache | Needs hosted run | a merge queue run after a lockfile change |
-| CVRL-124 | A manual core soak completes both platform legs | Needs hosted run | a dispatched `core-soak.yaml` |
-| CVRL-125 | The workflow token reads `read` and `false` | Needs owner or hardware | a repository setting, recorded as done in the issue |
+| CVRL-124 | A queue run after a lockfile change restores a warm cache | Met on GitHub | After #286 changed `Cargo.lock`, [main at `bc421a56`](https://github.com/seventwo-studio/canaveral/actions/runs/49582407154/job/152677435928) saved the Linux domain and store build cache. [The next candidate after the refresh](https://github.com/seventwo-studio/canaveral/actions/runs/49610058905/job/152776657328) restored 250,577,325 bytes with an exact key match, including the lockfile hash beginning `b7c1bf77`. |
+| CVRL-124 | A manual core soak completes both platform legs | Met on GitHub | [Manual soak](https://github.com/seventwo-studio/canaveral/actions/runs/49595349488) at `11158dbd`. Linux passed in 32:41, macOS in 35:32 and the lease protocol in 1:03. |
+| CVRL-125 | The workflow token reads `read` and `false` | Met on GitHub | The repository Actions API returned `default_workflow_permissions: read` and `can_approve_pull_request_reviews: false` on 15 December 2026. |
 | CVRL-125 | A workflow change cannot merge without code-owner review | Deferred by decision | D95: code-owner review stays advisory |
-| CVRL-125 | A deliberately failed run produces the chosen notification | Needs hosted run | a failed run on a test branch; D96 chose GitHub's own notifications |
+| CVRL-125 | A deliberately failed run produces the chosen notification | Met on GitHub | The [expected failure](https://github.com/seventwo-studio/canaveral/actions/runs/49595668274) at 16:55:56 UTC produced a matching GitHub notification at 16:56:18 UTC. The test branch was removed. |
+
+On 15 December 2026 the owner deferred the organization Actions allowlist and enterprise secret scanning and push protection to CVRL-145. These settings require owner action and do not block CVRL-125.
 
 Done in Linear, with no open item: CVRL-113, CVRL-114, CVRL-115, CVRL-116, CVRL-118, CVRL-119, CVRL-120, CVRL-121, CVRL-126, CVRL-127, CVRL-128, CVRL-129, CVRL-130, CVRL-131, CVRL-132, CVRL-133.
 
@@ -370,7 +374,9 @@ Outside the project's acceptance: the Console plan in [the Console](console.md).
 
 ## Local verification
 
-The final local pass of the modular core, taken on 15 December 2026 on base
+This historical pass predates the fixes in #285. The [daemon suite](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628024191) and [repository checks](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628025052) subsequently passed. See [first-release acceptance](#first-release-acceptance) for current results.
+
+The local pass ran on 15 December 2026 on base
 `241a12b8` with the drift fixes of the commit that adds this section. That
 commit changes no crate source, test, golden or contract, so the record holds
 for its tree. It ran on one Apple M4 Max (14 cores, 36 GiB) under macOS
@@ -437,7 +443,7 @@ this branch:
 | `3e5abb80` | one crate (`canaverald`) | `foundation`, `foundation-store`, `host-executor-native`, `linux-mesh-wire`, `lab-linux`, `lab-macos`, `installer`, `installer-no-default`, `installer-windows`, `mcp` and `tools` |
 | `46a7800e` | shared inputs (`Cargo.lock`, `validate.yaml`) | the full suite: `validate.yaml` is a global input |
 
-The failures, reported to the lead as new work and not fixed here:
+Failures observed in this pass and subsequently fixed in #285:
 
 - `capability_routes::rfb::mcp::mcp_protocol_negotiation_and_framing`
   (`crates/canaverald/tests/http/capability_routes/mcp.rs:654`): the MCP
@@ -450,7 +456,7 @@ The failures, reported to the lead as new work and not fixed here:
   selection: a `tooling` Cargo selector makes `core/tools` a Rust job, and
   the `foundation` area widens when it runs.
 
-Not run here:
+Outside this historical local pass:
 
 - the Linux runtime suites and the Linux cross-check;
 - the privileged Linux fixtures (container, project network, host executor,

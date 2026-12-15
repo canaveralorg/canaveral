@@ -746,7 +746,7 @@ of the one-minute budget before the planner and gate tests ran.
 | Draft after optimization | < 1:00 | [1:02](https://github.com/seventwo-studio/canaveral/actions/runs/49590214270), [0:56](https://github.com/seventwo-studio/canaveral/actions/runs/49590633011), [0:55](https://github.com/seventwo-studio/canaveral/actions/runs/49590936165), [0:56](https://github.com/seventwo-studio/canaveral/actions/runs/49591234292), [1:07](https://github.com/seventwo-studio/canaveral/actions/runs/49591533958) | 0:56, met |
 | Ready | < 5:00 | [3:02](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036), [3:25](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886), [2:56](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [1:52](https://github.com/seventwo-studio/canaveral/actions/runs/49579105905), [2:27](https://github.com/seventwo-studio/canaveral/actions/runs/49595727119) | 2:56, met |
 | Queue | < 15:00 | [13:35](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933), [13:27](https://github.com/seventwo-studio/canaveral/actions/runs/49579373042), [15:05](https://github.com/seventwo-studio/canaveral/actions/runs/49579376215), [13:05](https://github.com/seventwo-studio/canaveral/actions/runs/49579383089), [14:14](https://github.com/seventwo-studio/canaveral/actions/runs/49579581422) | 13:35, met |
-| Verified main | < 1:00 | [13:55](https://github.com/seventwo-studio/canaveral/actions/runs/49571766881), [15:00](https://github.com/seventwo-studio/canaveral/actions/runs/49582407154), [0:22](https://github.com/seventwo-studio/canaveral/actions/runs/49582805214) | Pending two runs |
+| Verified main | < 1:00 | [13:55](https://github.com/seventwo-studio/canaveral/actions/runs/49571766881), [15:00](https://github.com/seventwo-studio/canaveral/actions/runs/49582407154), [0:22](https://github.com/seventwo-studio/canaveral/actions/runs/49582805214), [0:22](https://github.com/seventwo-studio/canaveral/actions/runs/49612709900), [0:22](https://github.com/seventwo-studio/canaveral/actions/runs/49612843584) | 0:22, met |
 
 The baseline uses the first five drafts of #290. The comparison uses
 the first five successful draft runs starting at `797bcb76`, when the
@@ -755,7 +755,9 @@ workflow run ID once, including fresh draft validation on PR edits.
 The queue merged
 #287–289 in a single push, so they contribute one main measurement.
 The verification jobs for #285, #286 and #289 took 15, 17 and 16 seconds
-respectively. The first two pushes also refreshed caches.
+respectively. The first two pushes also refreshed caches. The separate pushes for
+#290 and #293 each verified the queue result and skipped full validation
+and cache refreshes.
 
 ### Hosted checklist
 
@@ -765,15 +767,20 @@ respectively. The first two pushes also refreshed caches.
 - [x] [A draft changing only this guide](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912/job/152671796784)
   had no affected areas and skipped core builds. Drafts always defer smoke.
 - [ ] Check that an ordinary label edit carries the current result.
-- [ ] Verify a failing merge group cannot land and that GitHub runs the full
-  suite on a new SHA after changing the base or batch.
-- [ ] Merge a lockfile change and confirm that `refresh-caches` saves the new keys
-  and that the next candidate restores them.
+- [x] GitHub removed [failed candidate `49c5a2fd`](https://github.com/seventwo-studio/canaveral/actions/runs/49618524480)
+  from the queue. It rebuilt #291 from [`bbb68b2a`](https://github.com/seventwo-studio/canaveral/actions/runs/49618593539)
+  on the shorter batch as [`7751d51a`](https://github.com/seventwo-studio/canaveral/actions/runs/49621203107).
+  All 57 core jobs ran. The Console failure blocked that candidate too.
+- [x] After #286 changed `Cargo.lock`, [the main refresh](https://github.com/seventwo-studio/canaveral/actions/runs/49582407154/job/152677435928)
+  saved a new Ubuntu domain and store build cache. [The next queue candidate
+  after the refresh](https://github.com/seventwo-studio/canaveral/actions/runs/49610058905/job/152776657328)
+  restored the exact build key and the matching download cache.
 - [x] [Draft and queue medians](#hosted-timing-samples) over five runs each fall below 1 and 15 minutes respectively.
-- [ ] Verify the five-run ready median is under 5 minutes and verified main under 1 minute.
+- [x] [Ready and verified main](#hosted-timing-samples) took 2:56 and 0:22 at the median, below 5 minutes and 1 minute respectively.
 - [x] [One crate and a shared input](#hosted-planner-results) select their declared readers.
-- [ ] A dispatched core soak completes the `ubuntu-24.04` and `macos-15`
-  repeat legs inside 50 minutes and the lease soak inside 15.
+- [x] The [manual soak](https://github.com/seventwo-studio/canaveral/actions/runs/49595349488)
+  passed on Ubuntu in 32:41 and macOS in 35:32, both under 50 minutes.
+  The lease soak passed in 1:03, under 15 minutes.
 - [ ] The Renovate onboarding or Dependency Dashboard shows no config error.
 - [ ] The first grouped Actions pull request updates the SHA and the version
   comment together and does not automerge.
