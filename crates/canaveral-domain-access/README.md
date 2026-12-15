@@ -1,14 +1,14 @@
 # Domain access
 
 The Access owner, at the top of the owner order of
-[ownership](../../docs/core/ownership.md): capability dispatch over authorised
+[ownership](../../docs/ownership.md): capability dispatch over authorised
 targets, lifecycle delegation, network channels, host providers, the remote
 relay, RFB and SSH. The crate links the Environment, Cluster, Identity and
 Foundation owner crates and Access's own contract and wire crates,
 `canaveral-capability` and `canaveral-agent-protocol`. It never links the
 coordinator (`canaveral-domain`), the store or the daemon. It builds on Unix
 only, as the daemon does. See
-[target capabilities](../../docs/core/capabilities.md).
+[target capabilities](../../docs/capabilities.md).
 
 | Item | Contract |
 | --- | --- |

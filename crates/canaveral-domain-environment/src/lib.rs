@@ -2,7 +2,7 @@
 #![warn(unreachable_pub)]
 
 //! Environment, above Compute and Container in the owner order of
-//! [docs/core/ownership.md](../../../docs/core/ownership.md): ephemeral
+//! [docs/ownership.md](../../../docs/ownership.md): ephemeral
 //! specs and policies, scopes, capacity and usage, admission, placement,
 //! preemption and queue summaries, and the lease scope and target types
 //! published to Access. The crate links only `canaveral-domain-foundation`

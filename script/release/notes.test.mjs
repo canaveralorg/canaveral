@@ -149,7 +149,7 @@ test('the support section lists Linux arm64 by its trial', () => {
   }
   assert.match(trialled, /^- Linux x86-64 \(`linux-x86_64`\): supported$/m);
   assert.match(trialled, /^- macOS on Apple silicon \(`macos-arm64`\): supported$/m);
-  assert.match(trialled, /are preview: fixture evidence only\. \[Evidence\]\(https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/v0\.10\.0\/docs\/core\/evidence\.md\)/);
+  assert.match(trialled, /are preview: fixture evidence only\. \[Evidence\]\(https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/v0\.10\.0\/docs\/evidence\.md\)/);
 });
 
 test('the verify section names the release tag', () => {
@@ -183,7 +183,7 @@ A single-node install of Canaveral 0.10.0-rc.1 is supported on these targets:
 - Linux arm64 (\`linux-arm64\`): supported (one trial run)
 - macOS on Apple silicon (\`macos-arm64\`): supported
 
-Clustering, joining machines, Canaveral OS, virtual machines, containers, the mesh and capabilities are preview: fixture evidence only. [Evidence](https://github.com/seventwo-studio/canaveral/blob/v0.10.0-rc.1/docs/core/evidence.md) lists what each has been shown to do.
+Clustering, joining machines, Canaveral OS, virtual machines, containers, the mesh and capabilities are preview: fixture evidence only. [Evidence](https://github.com/seventwo-studio/canaveral/blob/v0.10.0-rc.1/docs/evidence.md) lists what each has been shown to do.
 
 ## Verify this release
 

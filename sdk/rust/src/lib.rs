@@ -38,7 +38,7 @@ pub use error::{ApiError, Error, InvalidResponseError, Problem, TransportError};
 pub use error_code::ErrorCode;
 pub use generated::options::*;
 /// The wire types of the API, generated from its contract. See the SDK guide,
-/// `docs/core/sdk.md`.
+/// `docs/sdk.md`.
 pub use generated::types;
 pub use join::{compose_join_string, ControlAuthority, JoinMaterial, JoinStringError};
 pub use mutation::{

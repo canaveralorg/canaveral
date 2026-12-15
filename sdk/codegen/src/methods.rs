@@ -362,7 +362,7 @@ pub(crate) fn methods(
     operations_rs.push_str(
         "
 //! One method per operation of the contract that the SDK does not build by
-//! hand. See docs/core/sdk.md.
+//! hand. See docs/sdk.md.
 
 #![cfg_attr(rustfmt, rustfmt::skip)]
 ",
@@ -383,7 +383,7 @@ pub(crate) fn methods(
     let mut options_rs = String::from(HEADER);
     options_rs.push_str(
         "
-//! The query parameters of the operations that take them. See docs/core/sdk.md.
+//! The query parameters of the operations that take them. See docs/sdk.md.
 
 #![cfg_attr(rustfmt, rustfmt::skip)]
 ",

@@ -2,7 +2,7 @@
 
 The one client of the Canaveral API. Every first-party program reaches an
 installation through this crate and builds no request of its own. The
-[SDK guide](../../docs/core/sdk.md) explains how it behaves and lists its
+[SDK guide](../../docs/sdk.md) explains how it behaves and lists its
 operations.
 
 ```no_run
@@ -37,7 +37,7 @@ async fn create(token: String, owner: Uuid) -> Result<(), Box<dyn std::error::Er
 A method takes the operation's request type, or `Body::raw` with JSON of
 your own, and its response reads into the operation's response type with
 `value()`. `json()` keeps the body as the API sent it. The
-[SDK guide](../../docs/core/sdk.md#use-it) says when to use which.
+[SDK guide](../../docs/sdk.md#use-it) says when to use which.
 
 Two features are off by default:
 

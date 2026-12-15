@@ -2,7 +2,7 @@ name: Release
 # Promotes an attested release candidate named by an administrator's annotated
 # tag. This slice runs as a dry run only: it signs SHA256SUMS, publishes to a
 # directory on the runner and keeps that as a workflow artifact. See
-# docs/core/releasing.md.
+# docs/releasing.md.
 on:
   workflow_dispatch:
     inputs:
@@ -99,8 +99,8 @@ jobs:
           github-token: ${{ github.token }}
       - name: Refuse a final release that lacks mandatory proof
         run: |
-          npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
-          node script/core/check-evidence.mjs --release "$VERSION"
+          npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
+          node script/ci/check-evidence.mjs --release "$VERSION"
       - name: Verify the candidate and its record
         run: |
           node script/release/cli.mjs verify --assets candidate --version "$VERSION" --commit "$COMMIT"

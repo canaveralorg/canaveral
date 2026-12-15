@@ -24,7 +24,7 @@ parsers or linters produce a local warning. CI requires the tools and checks
 the committed diff without rewriting it.
 
 Before you push, run the checks for what you changed. CI runs the rest (see
-[the pipeline](docs/core/testing.md#the-pipeline)), so a full local run is
+[the pipeline](docs/testing.md#the-pipeline)), so a full local run is
 rarely worth its time. Pull requests get only the fast checks: a crate's tests
 first run in the merge queue, so run them yourself.
 
@@ -34,10 +34,10 @@ first run in the merge queue, so run them yourself.
 | `crates/canaveral-vm/apple-helper/` | `swift test --package-path crates/canaveral-vm/apple-helper` |
 | `script/*.mjs` or `script/release/` | `npm run test:tools` |
 | `script/lab/` | `node --test script/lab/lab.test.mjs` |
-| `script/core/` or `.github/workflows/` | `npm --prefix script/core ci`, `node --test script/core/*.test.mjs`, `node script/core/check-coverage.mjs` and `actionlint -shellcheck=shellcheck` |
+| `script/ci/` or `.github/workflows/` | `npm --prefix script/ci ci`, `node --test script/ci/*.test.mjs`, `node script/ci/check-coverage.mjs` and `actionlint -shellcheck=shellcheck` |
 | `tools/linux-guest-builder/` | `node --test tools/linux-guest-builder/*.test.mjs` |
-| Any other directory under `tools/`, `script/lib/` or the shell scripts in `script/` | No automated check exists; `bash -n` and `shellcheck` on the changed scripts are optional |
-| `apps/console/` | In that directory: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo deny check` (see [Console](docs/core/console.md#build-run-and-test)) |
+| Any other directory under `tools/`, `script/mesh/` or the shell scripts in `script/` | No automated check exists; `bash -n` and `shellcheck` on the changed scripts are optional |
+| `apps/console/` | In that directory: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo deny check` (see [Console](docs/console.md#build-run-and-test)) |
 | `models/lease/` | `models/lease/check.sh fast` (needs Java; see [models/lease](models/lease/README.md#run)) |
 | Documentation only | Nothing beyond the hooks |
 
@@ -79,7 +79,7 @@ subcommands, and that the daemon serves no static assets.
   `[skip ci]`: `ci-required` would never report and the pull request could
   not merge.
 - A push to `main` verifies the full queue result for the landed SHA.
-  See [main after the queue](docs/core/testing.md#main-after-the-queue)
+  See [main after the queue](docs/testing.md#main-after-the-queue)
   for fallback rules and how to force a full run.
 - **Description.** Follow the template: what changed, wire changes (routes,
   fields, headers, error codes) and package export changes or "None",

@@ -775,13 +775,13 @@ const suiteFiles = {
     'crates/canaveral-network/tests/project_network_native.rs': '',
   },
   'mesh-native': {
-    'rust-toolchain.toml': '', 'Cargo.lock': '', 'script/core/package-lock.json': '',
-    'script/core/check-coverage.mjs': '', 'script/core/linux-mesh.coverage.mjs': '',
-    'script/core/linux-mesh-fixture.test.mjs': '', 'script/test_mesh_linux.sh': '',
+    'rust-toolchain.toml': '', 'Cargo.lock': '', 'script/ci/package-lock.json': '',
+    'script/ci/check-coverage.mjs': '', 'script/ci/linux-mesh.coverage.mjs': '',
+    'script/ci/linux-mesh-fixture.test.mjs': '', 'script/mesh/test-linux.sh': '',
     'crates/canaverald/tests/mesh_linux_wire.rs': '',
   },
   'executor-native': {
-    'script/core/package-lock.json': '', 'script/core/host-executor-fixture.sh': '',
+    'script/ci/package-lock.json': '', 'script/ci/host-executor-fixture.sh': '',
   },
 };
 
@@ -835,11 +835,11 @@ test('mesh-native dispatches the mesh wire job commands to a pinned guest snapsh
   const calls = runPinnedFixture(t, 'mesh-native');
   assert.deepEqual(calls.slice(-3, -1), ['bash', '-ec']);
   assert.deepEqual(calls.at(-1).trim().split('\n').map(line => line.trim()), [
-    'npm --prefix script/core ci --ignore-scripts --no-audit --no-fund',
-    'node --test script/core/linux-mesh-fixture.test.mjs',
-    'bash script/test_mesh_linux.sh',
+    'npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund',
+    'node --test script/ci/linux-mesh-fixture.test.mjs',
+    'bash script/mesh/test-linux.sh',
     'cargo test -p canaverald --locked --test mesh_linux_wire -- --ignored --nocapture',
-    'node script/core/check-coverage.mjs --job core/linux-mesh-wire',
+    'node script/ci/check-coverage.mjs --job core/linux-mesh-wire',
   ]);
 });
 
@@ -847,10 +847,10 @@ test('executor-native dispatches the enrolled host fixture command with guest sc
   const calls = runPinnedFixture(t, 'executor-native');
   assert.deepEqual(calls.slice(-3, -1), ['bash', '-ec']);
   assert.deepEqual(calls.at(-1).trim().split('\n').map(line => line.trim()), [
-    'npm --prefix script/core ci --ignore-scripts --no-audit --no-fund',
+    'npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund',
     'scratch=$(mktemp -d)',
     'trap \'rmdir -- "$scratch"\' EXIT',
-    'TMPDIR="$scratch" bash script/core/host-executor-fixture.sh',
+    'TMPDIR="$scratch" bash script/ci/host-executor-fixture.sh',
   ]);
 });
 
@@ -907,7 +907,7 @@ printf 'fake' > "$2"
     LAB_TEST_CALLS: join(lab.root, 'calls'), downloads: lab.root,
   };
   // The hosted fixture needs root, so run only its pin download function.
-  const [hosted] = readFileSync(source('script/core/container-fixture.sh'), 'utf8')
+  const [hosted] = readFileSync(source('script/ci/container-fixture.sh'), 'utf8')
     .match(/^pins=[\s\S]*?^}$/m);
   const scripts = [
     [source('script/lab/container-runtime.sh')],

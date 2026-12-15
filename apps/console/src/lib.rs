@@ -1,7 +1,7 @@
 //! Canaveral Console: the native desktop application for Canaveral.
 //!
 //! The Console reaches the API only through the Rust SDK. See
-//! `docs/core/console.md`.
+//! `docs/console.md`.
 
 pub mod api;
 pub mod bridge;

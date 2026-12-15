@@ -1,13 +1,13 @@
 # Domain environment
 
 The Environment owner's contract, above Compute and Container in the owner
-order of [ownership](../../docs/core/ownership.md). The crate links only
+order of [ownership](../../docs/ownership.md). The crate links only
 `canaveral-domain-foundation` and `canaveral-domain-cluster`, and
 `canaveral-domain` re-exports every public item at its crate root, so
 `canaveral_domain::X` paths are unchanged. The records Environment keeps, and
 the queue, preemption, expiry and cleanup handlers that read them, stay in the
 domain's `apply::environment`. See
-[the ephemeral queue and leases](../../docs/core/ephemeral.md).
+[the ephemeral queue and leases](../../docs/ephemeral.md).
 
 | Item | Contract |
 | --- | --- |

@@ -95,7 +95,7 @@ export function renderSupport({ version, candidate, support }) {
     '## Support\n',
     `A ${support.scope} of Canaveral ${version} is supported on these targets:\n`,
     lines.join('\n') + '\n',
-    `${PREVIEW} are ${support.otherwise}. [Evidence](https://github.com/${REPOSITORY}/blob/${tag}/docs/core/evidence.md) lists what each has been shown to do.\n`,
+    `${PREVIEW} are ${support.otherwise}. [Evidence](https://github.com/${REPOSITORY}/blob/${tag}/docs/evidence.md) lists what each has been shown to do.\n`,
   ].join('\n');
 }
 

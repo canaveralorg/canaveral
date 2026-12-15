@@ -8,7 +8,7 @@ import test from 'node:test';
 import { SIGNATURE, SUMS, TARGETS } from './assets.mjs';
 import { ROOT, packageRelease } from './package.mjs';
 import { DirectoryDestination, GitHubDestination, checkAssets, publishRelease } from './publish.mjs';
-import { writePlaceholderBuild } from './test_data.mjs';
+import { writePlaceholderBuild } from './test-data.mjs';
 
 const VERSION = '0.10.0-rc.1', TAG = 'v0.10.0-rc.1', COMMIT = 'c'.repeat(40), MAIN = 'd'.repeat(40);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');

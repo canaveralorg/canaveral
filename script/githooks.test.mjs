@@ -29,7 +29,7 @@ function repository() {
   const dir = mkdtempSync(join(tmpdir(), 'canaveral-githooks-'));
   mkdirSync(join(dir, 'script'));
   mkdirSync(join(dir, '.githooks'));
-  for (const file of ['script/githooks.mjs', 'script/check_no_python.mjs', '.githooks/pre-commit', '.githooks/commit-msg']) copyFileSync(join(ROOT, file), join(dir, file));
+  for (const file of ['script/githooks.mjs', 'script/check-no-python.mjs', '.githooks/pre-commit', '.githooks/commit-msg']) copyFileSync(join(ROOT, file), join(dir, file));
   for (const hook of ['pre-commit', 'commit-msg']) chmodSync(join(dir, '.githooks', hook), 0o755);
   const git = (...args) => spawnSync('git', ['-c', 'core.hooksPath=.githooks', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8' });
   git('init', '-q', '-b', 'main');
@@ -219,15 +219,15 @@ test('TOML parse failures block local and CI checks', {
   assert.match(checkDiff(dir, 'HEAD^', 'HEAD').stderr, /TOML parser rejected/);
 });
 
-const yamlModules = process.env.CANAVERAL_HOOK_TEST_NODE_MODULES ?? join(ROOT, 'script/core/node_modules');
+const yamlModules = process.env.CANAVERAL_HOOK_TEST_NODE_MODULES ?? join(ROOT, 'script/ci/node_modules');
 test('YAML syntax and actionlint run on the workflow snapshot', {
   skip: (!existsSync(join(yamlModules, 'yaml')) || spawnSync('actionlint', ['-version']).status !== 0) &&
-    'install the script/core dependencies and actionlint',
+    'install the script/ci dependencies and actionlint',
 }, t => {
   const { dir, git, cleanup } = repository();
   t.after(cleanup);
-  mkdirSync(join(dir, 'script/core'));
-  symlinkSync(yamlModules, join(dir, 'script/core/node_modules'), 'dir');
+  mkdirSync(join(dir, 'script/ci'));
+  symlinkSync(yamlModules, join(dir, 'script/ci/node_modules'), 'dir');
   mkdirSync(join(dir, '.github/workflows'), { recursive: true });
   const path = join(dir, '.github/workflows/test.yaml');
   writeFileSync(path, 'jobs: [\n');
@@ -251,12 +251,12 @@ const toolPath = name => spawnSync('sh', ['-c', `command -v ${name}`], { encodin
 const workflowTools = existsSync(join(yamlModules, 'yaml')) && toolPath('actionlint') && toolPath('shellcheck');
 
 test('actionlint runs ShellCheck on the shell in workflow steps', {
-  skip: !workflowTools && 'install the script/core dependencies, actionlint and ShellCheck',
+  skip: !workflowTools && 'install the script/ci dependencies, actionlint and ShellCheck',
 }, t => {
   const { dir, git, cleanup } = repository();
   t.after(cleanup);
-  mkdirSync(join(dir, 'script/core'));
-  symlinkSync(yamlModules, join(dir, 'script/core/node_modules'), 'dir');
+  mkdirSync(join(dir, 'script/ci'));
+  symlinkSync(yamlModules, join(dir, 'script/ci/node_modules'), 'dir');
   mkdirSync(join(dir, '.github/workflows'), { recursive: true });
   // An unquoted expansion passes actionlint alone; ShellCheck reports SC2086.
   writeFileSync(join(dir, '.github/workflows/test.yaml'),
@@ -270,12 +270,12 @@ test('actionlint runs ShellCheck on the shell in workflow steps', {
 });
 
 test('a missing ShellCheck warns locally and fails CI when workflows change', {
-  skip: !workflowTools && 'install the script/core dependencies and actionlint',
+  skip: !workflowTools && 'install the script/ci dependencies and actionlint',
 }, t => {
   const { dir, git, cleanup } = repository();
   t.after(cleanup);
-  mkdirSync(join(dir, 'script/core'));
-  symlinkSync(yamlModules, join(dir, 'script/core/node_modules'), 'dir');
+  mkdirSync(join(dir, 'script/ci'));
+  symlinkSync(yamlModules, join(dir, 'script/ci/node_modules'), 'dir');
   // git, node and actionlint are on this PATH; ShellCheck is not.
   const bin = mkdtempSync(join(tmpdir(), 'canaveral-githooks-bin-'));
   t.after(() => rmSync(bin, { recursive: true, force: true }));

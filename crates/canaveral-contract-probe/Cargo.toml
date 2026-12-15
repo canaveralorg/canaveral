@@ -9,7 +9,7 @@ rust-version.workspace = true
 description = "A test-only operation that proves the API contract is generated from one source"
 
 # Test code: it may use contract and tool crates, and nothing may depend on
-# it. See script/check_boundaries.mjs.
+# it. See script/check-boundaries.mjs.
 [package.metadata.canaveral]
 component = "test"
 

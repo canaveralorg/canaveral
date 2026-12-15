@@ -9,7 +9,7 @@ rust-version.workspace = true
 description = "Network owner of the Canaveral domain: ingress, hostnames and project networks"
 
 # An owner crate. It links only canaveral-domain-foundation. See
-# docs/core/ownership.md and script/check_boundaries.mjs.
+# docs/ownership.md and script/check-boundaries.mjs.
 [package.metadata.canaveral]
 component = "owner"
 owner = "network"

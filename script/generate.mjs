@@ -32,7 +32,7 @@ export const steps = [
     generator: 'sdk/codegen',
     write: cargo('-p', 'canaveral-sdk-codegen'),
     check: cargo('-p', 'canaveral-sdk-codegen', '--', '--check'),
-    outputs: ['sdk/rust/src/generated/', 'docs/core/api-reference.md'],
+    outputs: ['sdk/rust/src/generated/', 'docs/api-reference.md'],
   },
 ];
 
@@ -61,9 +61,9 @@ function outputFiles(root, output) {
 }
 
 /// Each output of each step exists and names its generator: in its header,
-/// or for JSON in `generatedOutputs` of script/core/ci-areas.json.
+/// or for JSON in `generatedOutputs` of script/ci/ci-areas.json.
 export function checkMarkers(root, list = steps) {
-  const areas = JSON.parse(readFileSync(join(root, 'script/core/ci-areas.json'), 'utf8'));
+  const areas = JSON.parse(readFileSync(join(root, 'script/ci/ci-areas.json'), 'utf8'));
   const listed = areas.generatedOutputs ?? {};
   const problems = [];
   for (const step of list) {
@@ -75,7 +75,7 @@ export function checkMarkers(root, list = steps) {
           problems.push(`${file}: missing output of ${step.generator}`);
         } else if (file.endsWith('.json')) {
           if (listed[file] !== step.generator) {
-            problems.push(`${file}: a JSON output of ${step.generator} that generatedOutputs in script/core/ci-areas.json does not list`);
+            problems.push(`${file}: a JSON output of ${step.generator} that generatedOutputs in script/ci/ci-areas.json does not list`);
           }
         } else {
           const head = readFileSync(join(root, file), 'utf8').split('\n').slice(0, markerLines).join('\n');

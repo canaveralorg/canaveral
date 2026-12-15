@@ -5,29 +5,29 @@ private. It has no dependencies and publishes nothing.
 
 | Command | What it does |
 | --- | --- |
-| `npm run setup` | Installs the locked `script/core` dependencies, then the hooks |
+| `npm run setup` | Installs the locked `script/ci` dependencies, then the hooks |
 | `npm run hooks` | Points Git at `.githooks` and nothing else; the logic is in `githooks.mjs` |
 | `npm run test:tools` | Runs the tests beside the scripts in this directory and in `release/` |
 | `npm run generate` | Runs `generate.mjs`: regenerates the API bundle, the Rust server bindings, the SDK's generated code and the API reference, in that order |
-| `npm run check:generated` | `generate.mjs --check`: read-only; fails on a stale, hand-edited or unmarked generated output and runs the single-source guard (`--guard` runs the guard alone), see [core testing](../docs/core/testing.md) |
-| `node --test script/core/*.test.mjs` | Runs the validation tooling tests; needs `npm --prefix script/core ci` or `npm run setup` first |
+| `npm run check:generated` | `generate.mjs --check`: read-only; fails on a stale, hand-edited or unmarked generated output and runs the single-source guard (`--guard` runs the guard alone), see [core testing](../docs/testing.md) |
+| `node --test script/ci/*.test.mjs` | Runs the validation tooling tests; needs `npm --prefix script/ci ci` or `npm run setup` first |
 | `node --test script/lab/lab.test.mjs` | Runs the rehearsal lab tests |
 | `node --test tools/linux-guest-builder/*.test.mjs` | Runs the Linux guest builder tests |
-| `node script/release/cli.mjs` | Packages, verifies and writes notes for a release, see [releasing](../docs/core/releasing.md) |
+| `node script/release/cli.mjs` | Packages, verifies and writes notes for a release, see [releasing](../docs/releasing.md) |
 | `npm run check:no-python` | Scans tracked and new files for Python sources, interpreter calls and embedded source |
 | `npm run check:boundaries` | Checks that the daemon and the CLI stay separate programs: their workspace dependencies, HTTP clients, daemon subcommands and static assets, plus the component registry, the owner order, record and persistence access, the module map and the VM driver crate rule below. `-- --report` prints the module map and what each module still breaks; `-- --complete` adds the end state. Needs cargo. |
-| `node script/check_boundaries.mjs --seed-compile` | Local only, not in CI: compiles a scratch copy of the domain crate with a module that builds a sealed Cluster key, and expects a privacy error |
-| `node script/verify_linux_boot_inputs.mjs` | Read-only check of Linux boot bundle inputs, see [Linux boot bundle](../docs/linux-boot-bundle.md) |
+| `node script/check-boundaries.mjs --seed-compile` | Local only, not in CI: compiles a scratch copy of the domain crate with a module that builds a sealed Cluster key, and expects a privacy error |
+| `node script/verify-linux-boot-inputs.mjs` | Read-only check of Linux boot bundle inputs, see [Linux boot bundle](../docs/linux-boot-bundle.md) |
 
 | Path | Contains |
 | --- | --- |
-| `core/` | The coverage map and the validation tooling, see [core testing](../docs/core/testing.md) |
-| `lab/` | The [Linux rehearsal lab](../docs/core/lab.md) and Apple rehearsals |
-| `release/` | Release packaging, verification and notes, see [releasing](../docs/core/releasing.md) |
-| `provision_mesh_linux.sh`, `test_mesh_linux.sh`, `test_mesh_macos.sh`, `test_daemon_mesh_linux.sh`, `lib/` | Mesh provisioning and its privileged wire fixtures |
+| `ci/` | The coverage map and the validation tooling, see [core testing](../docs/testing.md) |
+| `lab/` | The [Linux rehearsal lab](../docs/lab.md) and Apple rehearsals |
+| `release/` | Release packaging, verification and notes, see [releasing](../docs/releasing.md) |
+| `mesh/` | Mesh provisioning and its privileged wire fixtures |
 
 script/release/ assembles, verifies and writes notes for a release from local
-files; nothing publishes one yet. See [releasing](../docs/core/releasing.md).
+files; nothing publishes one yet. See [releasing](../docs/releasing.md).
 
 ## The component registry
 
@@ -61,7 +61,7 @@ names `CapabilityPorts::Refusing` where no connector exists yet.
 Decision 8 orders the owners: Access > Environment > {Compute, Container} >
 {Network, Storage} > Cluster > Identity > Foundation. `owners` is the
 machine-readable copy of the consumer table under 'Permitted dependencies' in
-the [ownership map](../docs/core/ownership.md): each owner lists the owners it
+the [ownership map](../docs/ownership.md): each owner lists the owners it
 may use, as the table grants them and not their closure. Host and Lifecycle
 follow the outer publisher table, and `composition`, the daemon's composition
 and the transaction coordinator, may use every owner. The check rejects a
@@ -118,7 +118,7 @@ deletes its line in the same commit. A path reached through a glob import of
 `modules` maps every module below the domain library
 (`canaveral-domain::…`), the daemon library (`canaverald::…`) and the daemon
 binary (`canaverald-bin::…`, rooted at `crates/canaverald/src/main.rs`) to its
-owner in the [ownership map](../docs/core/ownership.md). A module that has a
+owner in the [ownership map](../docs/ownership.md). A module that has a
 mapped child maps all of its children, as `canaveral-domain::apply`,
 `canaverald::reconcile` and `canaverald-bin::remote_placement` do. Test modules
 (`tests`, `*_tests`) are not mapped. An entry reads:
@@ -166,12 +166,12 @@ fails.
 
 `--report` lists, after the map, every crossing a module not yet converted
 would break, and the crossings an exception excuses: the extraction owners'
-to-do list. `node script/check_boundaries.mjs --complete` also fails on every
+to-do list. `node script/check-boundaries.mjs --complete` also fails on every
 module that is not converted and on every `moduleExceptions`,
 `persistenceAccessExceptions` and issue-bearing `recordAccess` entry. It
 fails today; CVRL-108 switches it on.
 
-`check_boundaries.test.mjs` also runs the real check on the real repository
+`check-boundaries.test.mjs` also runs the real check on the real repository
 and its Cargo metadata, with one violation seeded at a time: a peer
 implementation import, an edge against the owner order, a crate cycle, direct
 record access, a daemon link to a client, an unregistered component or module,

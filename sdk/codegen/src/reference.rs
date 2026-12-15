@@ -1,4 +1,4 @@
-//! `docs/core/api-reference.md`: every operation of the contract with its SDK
+//! `docs/api-reference.md`: every operation of the contract with its SDK
 //! entry point, parameters, bodies, responses, error codes and WebSocket
 //! subprotocols, and an index from each schema to its SDK type.
 
@@ -12,7 +12,7 @@ use crate::types::{json_schema, ref_name, snake};
 use crate::{resolve, GenError, Operation, CONTRACT};
 
 /// Where the reference is written, relative to the repository.
-pub const REFERENCE_PATH: &str = "docs/core/api-reference.md";
+pub const REFERENCE_PATH: &str = "docs/api-reference.md";
 
 /// The entry points of the operations that the SDK builds by hand, because
 /// their path is not a plain identifier or they are WebSockets.
@@ -366,7 +366,7 @@ pub(crate) fn reference(contract: &Value, operations: &[Operation]) -> Result<St
          Edit the contract (see api-contract.md), then run:\n       \
          cargo run --locked -p canaveral-sdk-codegen -->\n\n\
          # API reference\n\n\
-         Every operation of the API, from [the contract](../../{CONTRACT}), with the \
+         Every operation of the API, from [the contract](../{CONTRACT}), with the \
          SDK entry point that calls it (see [the SDK guide](sdk.md)). Operations are sorted \
          by operation ID. Types are in `canaveral_sdk::types`; the schema index at the end \
          names the type of each schema. A request that changes something carries an \

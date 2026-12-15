@@ -166,7 +166,7 @@ fn error_codes_match_the_api_description() {
 /// the SDK's route table, and no others.
 #[test]
 fn the_reference_lists_the_operations_of_the_routes() {
-    let reference = include_str!("../../../docs/core/api-reference.md");
+    let reference = include_str!("../../../docs/api-reference.md");
     let listed: BTreeSet<_> = reference
         .lines()
         .filter_map(|line| line.strip_prefix("### `")?.strip_suffix('`'))

@@ -6,4 +6,4 @@ shares only records on disk and one request line with `canaveral-mobile`. The
 same binary also offers descriptor-confined file and owned PTY modes over
 bounded JSON-lines stdio.
 
-See the [mobile drivers](../../docs/core/mobile-drivers.md) document.
+See the [mobile drivers](../../docs/mobile-drivers.md) document.

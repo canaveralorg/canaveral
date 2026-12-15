@@ -202,12 +202,12 @@ async function changeProblems(root, { diff, head, warn }) {
     }
 
     problems.push(...eolProblems(root, diff, checkEnv, false));
-    const scanner = join(root, 'script/check_no_python.mjs');
+    const scanner = join(root, 'script/check-no-python.mjs');
     const violations = existsSync(scanner) ? (await import(pathToFileURL(scanner).href)).violations : () => [];
     const yaml = text.some(file => /\.ya?ml$/iu.test(file.path)) &&
-      dependency(join(root, 'script/core/package.json'));
+      dependency(join(root, 'script/ci/package.json'));
     const yq = text.some(file => /\.toml$/iu.test(file.path)) && findTool('yq');
-    if (!yaml && text.some(file => /\.ya?ml$/iu.test(file.path))) missing('YAML parser', 'Run npm --prefix script/core ci.');
+    if (!yaml && text.some(file => /\.ya?ml$/iu.test(file.path))) missing('YAML parser', 'Run npm --prefix script/ci ci.');
     if (!yq && text.some(file => /\.toml$/iu.test(file.path))) missing('TOML parser', 'Install Mike Farah yq v4.');
     const parseYaml = yaml && createRequire(import.meta.url)(yaml).parseAllDocuments;
     for (const file of text) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { TARGETS } from './assets.mjs';
 import { checkFinalSigning, developerIdAuthority, machoSignature } from './signing.mjs';
-import { codeSignature, placeholderBinary, withCodeSignature } from './test_data.mjs';
+import { codeSignature, placeholderBinary, withCodeSignature } from './test-data.mjs';
 
 const macho = kind => withCodeSignature(placeholderBinary('macos-arm64', 'canaverald'), codeSignature(kind));
 

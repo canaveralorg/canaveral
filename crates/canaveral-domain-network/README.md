@@ -1,14 +1,14 @@
 # Domain network
 
 The Network owner's contract, above Cluster in the owner order of
-[ownership](../../docs/core/ownership.md). The crate links only
+[ownership](../../docs/ownership.md). The crate links only
 `canaveral-domain-foundation`. `canaveral-domain` re-exports the ingress and
 hostname items at its crate root and the project network items at
 `canaveral_domain::network`, so their paths are unchanged. The records Network
 keeps, the endpoint snapshot, mesh admission and route values, and the
 handlers that read the records stay in the domain's `network` module and
-`apply::network`. See [ingress](../../docs/core/ingress.md) and
-[project networks](../../docs/core/workload-networks.md).
+`apply::network`. See [ingress](../../docs/ingress.md) and
+[project networks](../../docs/workload-networks.md).
 
 | Module | Contract |
 | --- | --- |

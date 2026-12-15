@@ -2,7 +2,7 @@
 #![warn(unreachable_pub)]
 
 //! Identity, above Foundation in the owner order of
-//! [docs/core/ownership.md](../../../docs/core/ownership.md): the Identity
+//! [docs/ownership.md](../../../docs/ownership.md): the Identity
 //! resources, the credential formats and the role policy that grants actions.
 //! The crate links only `canaveral-domain-foundation`. `canaveral-domain`
 //! re-exports every item at its crate root, so `canaveral_domain::X` paths are

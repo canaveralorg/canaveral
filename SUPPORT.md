@@ -9,7 +9,7 @@ Once 0.10.0 is published, this is what it supports:
   that release, otherwise listed as builds, not trialled.
 - Everything else, including clustering, joining machines, Canaveral OS,
   virtual machines, containers, the mesh and capabilities, is a preview with
-  fixture evidence only. The [evidence](docs/core/evidence.md) lists what each
+  fixture evidence only. The [evidence](docs/evidence.md) lists what each
   has been shown to do.
 - State written by 0.10.0 or a later release is migrated forward by later
   releases.

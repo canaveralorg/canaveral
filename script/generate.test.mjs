@@ -35,7 +35,7 @@ function currentTree(t) {
       }
     }
   }
-  put(root, 'script/core/ci-areas.json', JSON.stringify({ generatedOutputs }));
+  put(root, 'script/ci/ci-areas.json', JSON.stringify({ generatedOutputs }));
   cpSync(join(fixtures, 'openapi.json'), join(root, 'api/openapi.json'));
   return root;
 }
@@ -121,7 +121,7 @@ test('an output without its generator marker fails', t => {
 
 test('a JSON output missing from generatedOutputs fails', t => {
   const root = currentTree(t);
-  put(root, 'script/core/ci-areas.json', JSON.stringify({ generatedOutputs: {} }));
+  put(root, 'script/ci/ci-areas.json', JSON.stringify({ generatedOutputs: {} }));
   const problems = checkMarkers(root);
   assert.equal(problems.length, 1);
   assert.match(problems[0], /^api\/openapi\.json: a JSON output of crates\/canaveral-api-gen that generatedOutputs/);

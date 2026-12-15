@@ -1,5 +1,5 @@
 //! HTTP and WebSocket over the network. This is the only module that knows
-//! the libraries for them, and `script/check_boundaries.mjs` keeps it that way.
+//! the libraries for them, and `script/check-boundaries.mjs` keeps it that way.
 
 use super::{invalid_frame, Failure, Frame, Request, Response, Upgrade};
 use crate::{ApiOrigin, ConfigError, Error, TransportError};

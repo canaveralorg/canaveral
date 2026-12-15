@@ -6529,7 +6529,7 @@
         "type": "object"
       },
       "PlacementBlockReason": {
-        "description": "Why no host can take a service replica. See docs/core/containers.md.",
+        "description": "Why no host can take a service replica. See docs/containers.md.",
         "enum": [
           "no_eligible_host",
           "tenancy_not_dedicated",

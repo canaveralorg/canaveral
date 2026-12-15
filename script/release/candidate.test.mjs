@@ -11,7 +11,7 @@ import {
   outputLines, planCandidate, readMainVerification, resolveRelease, tagCommand, tagTrailers, writeCandidateRecord,
 } from './candidate.mjs';
 import { ROOT, packageRelease, verifyRelease } from './package.mjs';
-import { writePlaceholderBuild } from './test_data.mjs';
+import { writePlaceholderBuild } from './test-data.mjs';
 import { workspaceVersion } from './version.mjs';
 
 const WORKFLOW = readFileSync(join(ROOT, '.github/workflows/release-candidate.yaml'), 'utf8');

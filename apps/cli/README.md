@@ -1,7 +1,7 @@
 # Canaveral CLI
 
 `canaveral` manages a running installation through the [public API](../../api/openapi.yaml).
-Every command and the MCP server reach it through the [SDK](../../docs/core/sdk.md).
+Every command and the MCP server reach it through the [SDK](../../docs/sdk.md).
 The CLI links no workspace crate but the SDK: its build has no store, driver
 or apply dependency. Its tests alone also link `canaveral-domain`, to check
 the CLI's copy of the output escape against the host's, and
@@ -9,7 +9,7 @@ the CLI's copy of the output escape against the host's, and
 
 The CLI and MCP tools support Linux and macOS. Windows is not supported in the
 first release (decision of 15 December 2026): the stored sign-in needs Unix
-permissions, and the [SDK guide](../../docs/core/sdk.md#windows) lists what
+permissions, and the [SDK guide](../../docs/sdk.md#windows) lists what
 Windows would need.
 
 ## Run locally
@@ -48,7 +48,7 @@ use that origin and certificate unless `--api` or `--ca-cert` says otherwise.
 Without `--profile` the CLI uses the profile `default`, with `--api` and
 `--ca-cert` as before. The first run moves an existing sign-in into it.
 `logout` forgets the session only if it is still the one it signed out, so a
-newer sign-in by another program stays. See [profiles](../../docs/core/sdk.md#profiles-and-the-shared-sign-in).
+newer sign-in by another program stays. See [profiles](../../docs/sdk.md#profiles-and-the-shared-sign-in).
 
 `org` manages organisations and pending first-owner setup. `member
 --organisation UUID` manages organisation members and lists setup audit

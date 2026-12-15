@@ -1,5 +1,5 @@
 //! Every pair of messages that can cross on the wire, from the table in
-//! `docs/core/capabilities.md`. Each test runs the pair crossed (both sent
+//! `docs/capabilities.md`. Each test runs the pair crossed (both sent
 //! before either arrives) and in both sequential orders.
 
 use canaveral_agent_protocol::*;

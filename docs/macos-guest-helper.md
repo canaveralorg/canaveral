@@ -237,6 +237,6 @@ The Swift tests use fake devices, temporary files, disposable child processes
 and socket fixtures. They do not cover a booted guest, privacy permissions, ISO
 automount, Local Network permission, real display and input, or the assigned TLS
 identity and listener end to end. The gaps are tracked with the driver in
-[Apple VM driver](core/apple-vms.md#fixture-evidence-only), and the
+[Apple VM driver](apple-vms.md#fixture-evidence-only), and the
 image to run the assigned helper in is described in
 [macOS desktop image](macos-desktop-image.md).

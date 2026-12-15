@@ -11,7 +11,7 @@ description = "Access owner of the Canaveral domain: capability dispatch over au
 # An owner crate at the top of the owner order. It links the Environment,
 # Cluster, Identity and Foundation owner crates and Access's own contract and
 # wire crates, never the coordinator, the store or the daemon. See
-# docs/core/ownership.md and script/check_boundaries.mjs.
+# docs/ownership.md and script/check-boundaries.mjs.
 [package.metadata.canaveral]
 component = "owner"
 owner = "access"

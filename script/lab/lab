@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux rehearsal lab harness. See docs/core/lab.md.
+# Linux rehearsal lab harness. See docs/lab.md.
 #
 # The harness holds these invariants. lab.test.mjs tests each one against a
 # stubbed limactl; none of them has been checked against a running Lima here.
@@ -774,27 +774,27 @@ case "$verb" in
     ;;
   mesh-native)
     commit=$(require_ref "$1" "$2" rust-toolchain.toml Cargo.lock \
-      script/core/package-lock.json script/core/check-coverage.mjs script/core/linux-mesh.coverage.mjs \
-      script/core/linux-mesh-fixture.test.mjs script/test_mesh_linux.sh \
+      script/ci/package-lock.json script/ci/check-coverage.mjs script/ci/linux-mesh.coverage.mjs \
+      script/ci/linux-mesh-fixture.test.mjs script/mesh/test-linux.sh \
       crates/canaverald/tests/mesh_linux_wire.rs)
     "$script_dir/lab" sync "$name" "$1" "$commit"
     exec "$script_dir/lab" run "$name" -- bash -ec '
-      npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
-      node --test script/core/linux-mesh-fixture.test.mjs
-      bash script/test_mesh_linux.sh
+      npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
+      node --test script/ci/linux-mesh-fixture.test.mjs
+      bash script/mesh/test-linux.sh
       cargo test -p canaverald --locked --test mesh_linux_wire -- --ignored --nocapture
-      node script/core/check-coverage.mjs --job core/linux-mesh-wire
+      node script/ci/check-coverage.mjs --job core/linux-mesh-wire
     '
     ;;
   executor-native)
-    commit=$(require_ref "$1" "$2" script/core/package-lock.json script/core/host-executor-fixture.sh)
+    commit=$(require_ref "$1" "$2" script/ci/package-lock.json script/ci/host-executor-fixture.sh)
     "$script_dir/lab" sync "$name" "$1" "$commit"
     # shellcheck disable=SC2016 # The guest shell expands these variables.
     exec "$script_dir/lab" run "$name" -- bash -ec '
-      npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
+      npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
       scratch=$(mktemp -d)
       trap '\''rmdir -- "$scratch"'\'' EXIT
-      TMPDIR="$scratch" bash script/core/host-executor-fixture.sh
+      TMPDIR="$scratch" bash script/ci/host-executor-fixture.sh
     '
     ;;
 esac

@@ -108,7 +108,7 @@
 //! `compile_fail` block fails either way. Inside this crate the rule is
 //! pinned twice. The boundary check's `recordFamilies` entries in
 //! `script/boundaries.json` fail any domain file outside Environment that
-//! names one of its record keys (`check_boundaries.test.mjs`: "the committed
+//! names one of its record keys (`check-boundaries.test.mjs`: "the committed
 //! registry keeps Environment's records inside Environment"), and the unit
 //! test
 //! `apply::environment::queue::tests::stored_counters_are_private_to_environment`

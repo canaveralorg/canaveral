@@ -621,7 +621,7 @@ impl Emitter<'_> {
         out.push_str(
             "
 //! The wire types of the API, one per component schema of the contract and
-//! one per inline request or response body. See docs/core/sdk.md for the
+//! one per inline request or response body. See docs/sdk.md for the
 //! rules that map a schema to a type.
 
 #![cfg_attr(rustfmt, rustfmt::skip)]

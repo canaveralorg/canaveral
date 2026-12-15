@@ -385,7 +385,7 @@ The helper reserves two macOS slots across its instance roots and retains a
 slot until framework stop is proved. Apple's framework can also refuse
 admission when other software occupies the host limit. Keep the service
 account's slot journal and instance state intact while resolving uncertainty.
-See the [macOS recovery guide](../../docs/core/macos-guests.md) for
+See the [macOS recovery guide](../../docs/macos-guests.md) for
 provisioning and recovery.
 Use licensed Apple-branded hardware, permitted restore media, an entitled
 helper, and a use permitted by the licence for that release. Check the

@@ -2,7 +2,7 @@
 // this file. Edit api/root.yaml or an owner's fragment, api/<owner>.yaml, then
 // run:
 //   cargo run --locked -p canaveral-api-gen -- write
-// See docs/core/api-contract.md.
+// See docs/api-contract.md.
 
 #![cfg_attr(rustfmt, rustfmt::skip)]
 #![allow(clippy::all)]

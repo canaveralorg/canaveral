@@ -2,7 +2,7 @@
 #![warn(unreachable_pub)]
 
 //! Foundation, the bottom of the owner order in
-//! [docs/core/ownership.md](../../../docs/core/ownership.md): the IDs,
+//! [docs/ownership.md](../../../docs/ownership.md): the IDs,
 //! versions, time values and errors every other owner names. The crate links
 //! no other workspace crate. `canaveral-domain` re-exports every item at its
 //! crate root, so `canaveral_domain::X` paths are unchanged.

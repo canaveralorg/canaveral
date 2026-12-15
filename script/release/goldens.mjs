@@ -4,7 +4,7 @@
  * every release migrates the state an earlier one wrote, so the goldens are
  * frozen at the 0.10.0-rc.1 tag: a frozen golden is never edited, and a
  * format change adds a new golden and a migration test beside it. See
- * docs/core/releasing.md.
+ * docs/releasing.md.
  *
  *   node script/release/goldens.mjs check [--against-tag <tag>]
  *   node script/release/goldens.mjs update

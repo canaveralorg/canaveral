@@ -2,7 +2,7 @@
 /**
  * Plan, record and resolve release candidates. The release candidate workflow
  * calls `plan` first and `record` last; the release workflow calls `resolve`
- * and `check-record`. See docs/core/releasing.md.
+ * and `check-record`. See docs/releasing.md.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

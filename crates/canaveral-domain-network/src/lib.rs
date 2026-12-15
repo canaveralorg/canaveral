@@ -2,7 +2,7 @@
 #![warn(unreachable_pub)]
 
 //! Network, above Cluster in the owner order of
-//! [docs/core/ownership.md](../../../docs/core/ownership.md): ingress
+//! [docs/ownership.md](../../../docs/ownership.md): ingress
 //! routes and budgets, hostnames with their orders, keys and certificates,
 //! and the shape of a project's private network. The crate links only
 //! `canaveral-domain-foundation`. `canaveral-domain` re-exports the ingress

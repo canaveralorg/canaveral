@@ -1,15 +1,15 @@
 # Code owners for the CI trust boundary and pinned release assets.
 # GitHub enforces these owners only when the branch protection or ruleset
 # for the target branch requires review from Code Owners. See
-# docs/core/testing.md.
+# docs/testing.md.
 
 # CI workflows, actions, scope map, coverage map and gate tooling.
 /.github/CODEOWNERS @lucasilverentand
 /.github/workflows/ @lucasilverentand
 /.github/actions/ @lucasilverentand
-/script/core/ @lucasilverentand
-/script/check_no_python.mjs @lucasilverentand
-/script/check_boundaries.mjs @lucasilverentand
+/script/ci/ @lucasilverentand
+/script/check-no-python.mjs @lucasilverentand
+/script/check-boundaries.mjs @lucasilverentand
 /script/githooks.mjs @lucasilverentand
 /models/lease/check.sh @lucasilverentand
 

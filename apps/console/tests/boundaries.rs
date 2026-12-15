@@ -1,4 +1,4 @@
-//! The layers of the application. See `docs/core/console.md`.
+//! The layers of the application. See `docs/console.md`.
 
 use std::{
     fs,

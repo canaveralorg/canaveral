@@ -10,7 +10,7 @@ description = "Storage owner of the Canaveral domain: volume specs, copies, reco
 
 # An owner crate. It links only canaveral-domain-foundation and
 # canaveral-domain-cluster. The volume engine is canaveral-volume. See
-# docs/core/ownership.md and script/check_boundaries.mjs.
+# docs/ownership.md and script/check-boundaries.mjs.
 [package.metadata.canaveral]
 component = "owner"
 owner = "storage"

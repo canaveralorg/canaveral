@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Release tooling. Only `publish --destination github` reaches the network; see docs/core/releasing.md. */
+/** Release tooling. Only `publish --destination github` reaches the network; see docs/releasing.md. */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';

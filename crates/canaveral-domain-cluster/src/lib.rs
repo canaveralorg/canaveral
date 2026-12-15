@@ -2,7 +2,7 @@
 #![warn(unreachable_pub)]
 
 //! Cluster, above Identity in the owner order of
-//! [docs/core/ownership.md](../../../docs/core/ownership.md): node membership
+//! [docs/ownership.md](../../../docs/ownership.md): node membership
 //! and identity, capacity ledgers, placement, protected-execution leases, the
 //! execution permit, host contact and the control role's rules. The crate
 //! links only `canaveral-domain-foundation`. `canaveral-domain` re-exports

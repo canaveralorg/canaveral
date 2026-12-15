@@ -2,7 +2,7 @@
 //! handles each [`Mutation`].
 //!
 //! These matches encode the "Replicated records" and "Dispatch index" tables
-//! of `docs/core/ownership.md` and change together with them. Both are
+//! of `docs/ownership.md` and change together with them. Both are
 //! exhaustive with no catch-all arm, so a new key or mutation does not compile
 //! until it is classified.
 //!

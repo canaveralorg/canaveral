@@ -4,7 +4,7 @@ This is how an operator prepares a macOS disk whose clones start the
 [assigned guest helper](macos-guest-helper.md). The scripts are in
 `tools/macos-image`. The procedure comes from release 0.9 and no clone has been
 booted from it on record. The new Apple driver installs macOS from a restore
-image itself, see [macOS install and slot recovery](core/macos-guests.md);
+image itself, see [macOS install and slot recovery](macos-guests.md);
 it does not attach launch media yet, so it cannot use this image's helper today.
 
 The image cannot be built on a hosted runner. It needs an Apple silicon Mac that

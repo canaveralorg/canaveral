@@ -4416,7 +4416,7 @@ fn a_remote_start_hold_names_its_history_and_replaces_the_generic_reason() {
         .iter()
         .any(|condition| condition.reason == PermanentHold::Start.reason()));
 
-    let runbook = include_str!("../../../../docs/core/containers.md");
+    let runbook = include_str!("../../../../docs/containers.md");
     for reason in [
         PermanentHold::LAUNCH_UNCONFIRMED,
         PermanentHold::SUPERVISION_LOST,

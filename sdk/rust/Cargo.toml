@@ -9,7 +9,7 @@ rust-version.workspace = true
 description = "The Canaveral SDK: the one client of the Canaveral API"
 
 # Marks the crate as client code, which the daemon must never link. See
-# script/check_boundaries.mjs.
+# script/check-boundaries.mjs.
 [package.metadata.canaveral]
 component = "client"
 

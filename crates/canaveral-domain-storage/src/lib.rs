@@ -2,7 +2,7 @@
 #![warn(unreachable_pub)]
 
 //! Storage, above Cluster in the owner order of
-//! [docs/core/ownership.md](../../../docs/core/ownership.md): volumes, their
+//! [docs/ownership.md](../../../docs/ownership.md): volumes, their
 //! specs, copies and requirements, volume operations, events and reports,
 //! recovery and its audit, and the engine floors. The crate links only
 //! `canaveral-domain-foundation` and `canaveral-domain-cluster`.

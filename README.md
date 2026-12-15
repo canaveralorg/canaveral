@@ -22,15 +22,15 @@ and documents are at tag
 compatibility between 0.x and the new core.
 
 The web client and the TypeScript SDK were removed on 2026-12-15.
-[Canaveral Console](docs/core/console.md) replaces the web client and the
-[Rust SDK](docs/core/sdk.md) replaces the TypeScript SDK (D72, D73).
+[Canaveral Console](docs/console.md) replaces the web client and the
+[Rust SDK](docs/sdk.md) replaces the TypeScript SDK (D72, D73).
 
 ## Where to read
 
 | Read | For |
 | --- | --- |
 | [Architecture](docs/architecture.md) | Concepts, system shape, decisions and build order |
-| [Technical guide](docs/project-guidance.md) | An index of the core's contract documents in `docs/core/` |
+| [Technical guide](docs/project-guidance.md) | An index of the core's contract documents in `docs/` |
 | [Contributing](CONTRIBUTING.md) | Checks, commits and pull requests |
 | [Security](SECURITY.md) | Supported versions and how to report a vulnerability |
 
@@ -38,8 +38,8 @@ The web client and the TypeScript SDK were removed on 2026-12-15.
 | --- | --- |
 | `crates/` | The daemon `canaverald`, the drivers and the guest agent |
 | `apps/cli/` | The [`canaveral` command line client](apps/cli/README.md), with the MCP server |
-| `apps/console/` | [Canaveral Console](docs/core/console.md), the native desktop application, in its own workspace |
-| `sdk/` | The [SDK](docs/core/sdk.md), the one client of the API |
+| `apps/console/` | [Canaveral Console](docs/console.md), the native desktop application, in its own workspace |
+| `sdk/` | The [SDK](docs/sdk.md), the one client of the API |
 | `crates/canaveral-vm/apple-helper/` | The Swift package for Apple's Virtualization framework |
 | `api/` | The API description |
 | `models/` | The lease protocol model |
@@ -62,7 +62,7 @@ curl -fsSL https://github.com/seventwo-studio/canaveral/releases/latest/download
 Add `-s -- --version X.Y.Z` after `sh` for a particular release.
 `--checksum-only` installs without cosign; the checksums then prove the
 download is intact, not who made it. No release of
-the new core is published yet; [releasing](docs/core/releasing.md#the-install-script)
+the new core is published yet; [releasing](docs/releasing.md#the-install-script)
 describes the script, the release candidate workflow and the publisher.
 
 ## Build and check
@@ -79,10 +79,10 @@ npm run test:tools                # script/*.mjs and script/release/
 ```
 
 `npm run hooks` installs only the Git hooks. The Console is its own workspace;
-see [docs/core/console.md](docs/core/console.md#build-run-and-test).
+see [docs/console.md](docs/console.md#build-run-and-test).
 
 A pull request gets fast checks only, and the merge queue runs
-[full validation](docs/core/testing.md#the-pipeline), so run the checks for what you
+[full validation](docs/testing.md#the-pipeline), so run the checks for what you
 changed. Native experiments, signing and deployment need
 explicit operator authorization.
 

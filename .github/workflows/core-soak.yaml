@@ -66,4 +66,4 @@ jobs:
           build: daemon-default
       - env:
           CANAVERAL_TEST_SEED: ${{ matrix.seed }}
-        run: bash script/core/repeat-tests.sh
+        run: bash script/ci/repeat-tests.sh

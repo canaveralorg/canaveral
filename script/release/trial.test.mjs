@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { TARGETS } from './assets.mjs';
 import { ROOT, packageRelease } from './package.mjs';
-import { writePlaceholderBuild } from './test_data.mjs';
+import { writePlaceholderBuild } from './test-data.mjs';
 import { API, INSTALLED_PATHS, RESTART, STEPS, hostTarget, runTrial } from './trial.mjs';
 
 const COMMIT = 'b'.repeat(40), TARGET = 'linux-x86_64';

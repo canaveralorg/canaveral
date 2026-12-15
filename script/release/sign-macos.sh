@@ -2,7 +2,7 @@
 # Sign the macOS release binaries with a Developer ID Application certificate
 # and notarise them. The sign-macos job of the release candidate workflow runs
 # this before `cli.mjs describe`, which then records `developer-id`. See
-# docs/core/releasing.md.
+# docs/releasing.md.
 #
 #   script/release/sign-macos.sh <binary>...
 #

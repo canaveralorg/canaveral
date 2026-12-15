@@ -1,8 +1,8 @@
 # Three-guest Linux cluster rehearsal
 
-This recipe uses `script/core/host-executor-fixture.sh`, the
+This recipe uses `script/ci/host-executor-fixture.sh`, the
 `canaveral-network` crate, the daemon `mesh_linux_wire` test,
-`script/provision_mesh_linux.sh` and `script/lib/mesh_linux_links.sh`
+`script/mesh/provision-linux.sh` and `script/mesh/linux-links.sh`
 from the ref it syncs. The `networks-native`, `mesh-native` and
 `executor-native` commands check their own files in the ref and stop before
 syncing when one is missing. The other steps below do not check the ref
@@ -158,7 +158,7 @@ KeepConfiguration=dhcp
 ```
 
 With both, a networkd restart re-acquires the DHCP address and leaves the
-peer routes in place. Without them, rerun `provision_mesh_linux.sh prepare`
+peer routes in place. Without them, rerun `script/mesh/provision-linux.sh prepare`
 with the host's original arguments after every networkd restart.
 
 ## Start the direct runtime and verify the image
@@ -358,9 +358,9 @@ for peer in 1 2 3; do
     provision+=(--peer "198.18.124.$peer=${LAN[$peer]}")
   fi
 done
-sudo bash script/provision_mesh_linux.sh prepare --dry-run "${provision[@]}"
+sudo bash script/mesh/provision-linux.sh prepare --dry-run "${provision[@]}"
 # After all three dry-runs have been reviewed:
-sudo bash script/provision_mesh_linux.sh prepare --acknowledge-host-forwarding "${provision[@]}"
+sudo bash script/mesh/provision-linux.sh prepare --acknowledge-host-forwarding "${provision[@]}"
 ```
 
 Still inside each guest, set `base` to its existing formation directory
@@ -407,8 +407,8 @@ are still active in the control inventory.
 
 ## Prepare the enrolled executor
 
-Read the pinned source's `docs/core/containers.md` three-node runbook
-and `docs/core/workload-networks.md` before starting the supervisor.
+Read the pinned source's `docs/containers.md` three-node runbook
+and `docs/workload-networks.md` before starting the supervisor.
 Use c2 for direct container placement. Add c3 as a second container host
 for the spread check, and from `e48b202e` make c1 a third, as described
 below. Before `e48b202e` the c1 bootstrap node had no member enrolment
@@ -424,7 +424,7 @@ path for `serve` and the separate `host-executor` unit.
 For an existing service-account member, confirm both reservation buckets
 are empty with `node usage`. Stop only that member and its mesh worker.
 Use the mesh provisioning script from the pinned archive with
-`script/lib/mesh_linux_links.sh` present. Tear down the old topology using
+`script/mesh/linux-links.sh` present. Tear down the old topology using
 its original arguments, then dry-run and prepare it as above for the same
 node ID. Remove the node without forcing removal, issue a fresh token,
 and join with `--node-id` and `--previous-incarnation` in a fresh root-owned
@@ -466,7 +466,7 @@ tenancy and permanent budget with `node update` from the operator session.
 ### Make c1, the first control node, a container host
 
 From `e48b202e`, follow the pinned source's "Use the first control node as
-the container host" steps in `docs/core/containers.md`. In this cluster
+the container host" steps in `docs/containers.md`. In this cluster
 they map to these actions:
 
 1. Keep c1's root-owned state directory and its API, TLS and replication

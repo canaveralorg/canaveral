@@ -38,7 +38,7 @@ jobs:
           # Set to shadow to always run full validation and report the decision.
           MAIN_VALIDATION_MODE: enforce
           GATE_TOKEN: ${{ github.token }}
-        run: node script/core/ci-gate.mjs --verify-main
+        run: node script/ci/ci-gate.mjs --verify-main
       # The files that form the shared cache keys, the cache action and this
       # workflow. A dispatch has no earlier revision, and an unknown one counts
       # as a change.

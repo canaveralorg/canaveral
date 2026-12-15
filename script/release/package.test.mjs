@@ -11,7 +11,7 @@ import { REGISTRY, combine, lockChecksums, parseTree } from './cargo.mjs';
 import { createLicenses } from './licenses.mjs';
 import { ROOT, checkPlatformFloor, checkRelease, describeBuild, elfVersionNeeds, machoMinimums, macosSignature, packageRelease, parseRecord, parseStateFormat, verifyRelease } from './package.mjs';
 import { createSbom } from './sbom.mjs';
-import { codeSignature, placeholderBinary, withCodeSignature, writePlaceholderBuild } from './test_data.mjs';
+import { codeSignature, placeholderBinary, withCodeSignature, writePlaceholderBuild } from './test-data.mjs';
 import { rustStdNotices, toolchainChannel } from './toolchain.mjs';
 
 const VERSION = '0.10.0-rc.1', COMMIT = 'a'.repeat(40);

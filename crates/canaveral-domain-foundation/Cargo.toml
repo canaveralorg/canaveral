@@ -9,7 +9,7 @@ rust-version.workspace = true
 description = "Foundation primitives of the Canaveral domain: IDs, versions, time values and errors"
 
 # The leaf owner crate. It links no other workspace crate. See
-# docs/core/ownership.md and script/check_boundaries.mjs.
+# docs/ownership.md and script/check-boundaries.mjs.
 [package.metadata.canaveral]
 component = "owner"
 owner = "foundation"

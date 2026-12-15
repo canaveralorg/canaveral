@@ -2,7 +2,7 @@
  * Publish a verified release directory to a destination without rebuilding
  * it. A run creates a draft, uploads what is missing and publishes only once
  * every asset matches SHA256SUMS, so a run that stopped part way converges
- * when it is repeated. See docs/core/releasing.md.
+ * when it is repeated. See docs/releasing.md.
  *
  * A destination has five methods:
  * - `find(tag)` resolves to `{ state: 'absent' }` or `{ state: 'draft' |

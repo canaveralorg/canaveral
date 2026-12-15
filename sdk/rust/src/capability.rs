@@ -24,7 +24,7 @@ const POLL: Duration = Duration::from_millis(250);
 /// A terminal read waits in the target for up to 30 seconds for output.
 const OUTPUT_WAIT: Duration = Duration::from_secs(60);
 
-/// One operation on a lease's target. `docs/core/capabilities.md` lists the
+/// One operation on a lease's target. `docs/capabilities.md` lists the
 /// operations with their arguments and results.
 ///
 /// Its `Debug` output leaves the arguments out, because they can hold a

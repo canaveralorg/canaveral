@@ -9,8 +9,8 @@ rust-version.workspace = true
 description = "Environment owner of the Canaveral domain: ephemeral specs, policies, capacity and the lease scope published to Access"
 
 # An owner crate. It links only canaveral-domain-foundation and
-# canaveral-domain-cluster. See docs/core/ownership.md and
-# script/check_boundaries.mjs.
+# canaveral-domain-cluster. See docs/ownership.md and
+# script/check-boundaries.mjs.
 [package.metadata.canaveral]
 component = "owner"
 owner = "environment"

@@ -897,7 +897,7 @@ fn permanent_additive_responses_and_architecture_principle() {
     assert!(architecture.contains("6. **Declared, then reconciled.** Every permanent resource"));
     assert!(architecture.contains("| D36 | Service replica"));
     assert!(architecture.contains("| D37 | Failing health checks"));
-    let permanent = include_str!("../../../docs/core/permanent.md")
+    let permanent = include_str!("../../../docs/permanent.md")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");

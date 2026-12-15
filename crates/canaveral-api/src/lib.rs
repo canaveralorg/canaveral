@@ -6,7 +6,7 @@
 //! with [`from_value`] or [`from_str`]: they refuse unknown fields where the
 //! contract does, and every bound, length, pattern and constant it states.
 //! The daemon does not use this crate yet, and the SDK keeps its own tolerant
-//! types. See `docs/core/api-contract.md`.
+//! types. See `docs/api-contract.md`.
 //!
 //! [`OPERATIONS`] describes every operation of the contract (see
 //! [`operation`]), and `generated/calls.rs` gives each one typed parameters,

@@ -1,7 +1,7 @@
 # Domain foundation
 
 The Foundation owner's primitives, at the bottom of the owner order in
-[ownership](../../docs/core/ownership.md): the values every other owner names
+[ownership](../../docs/ownership.md): the values every other owner names
 and that no owner decides. The crate links no other workspace crate, and
 `canaveral-domain` re-exports every item at its crate root, so
 `canaveral_domain::X` paths are unchanged.

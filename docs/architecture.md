@@ -21,7 +21,7 @@ repository. Four kinds of statement appear and are kept apart:
   the lead's recommendation, or "No recommendation yet" when there is none. Do
   not build on an open point as if it were settled.
 
-Each contract document in `docs/core` says what is implemented; the
+Each contract document in `docs/` says what is implemented; the
 [existing code](#existing-code) section says what carried over from 0.9.
 
 ## What Canaveral is
@@ -831,7 +831,7 @@ virtual machine target needs its own reviewed API change first: a route, a
 credential, and its lifecycle as intents on Compute's desired state. The
 daemon's internal target key has a lease variant only, so that a virtual
 machine variant can be added later. See
-[lease capability routes](core/capabilities.md#lease-capability-routes).
+[lease capability routes](capabilities.md#lease-capability-routes).
 
 ## Models
 
@@ -1045,10 +1045,10 @@ up to commit `740d1e6d`.
 | --- | --- | --- |
 | **Port** | Swift virtualisation package (`VirtualMachines/`, moved on 2026-12-15 to `crates/canaveral-vm/apple-helper/`, beside the driver it serves) | Booted Linux guests on real hardware; becomes the Apple VM driver's helper. Its 0.9 products (the runner `CanaveralVMRunner`, the `CanaveralMachines` library, the manager apps and the configuration check) were deleted on 2026-12-15 by owner decision; the VM helper, `CanaveralVMCore` and the macOS guest helpers stay |
 | **Port** | Apple ownership helper (`crates/canaveral-apple-native`) | Used in the real-hardware Apple trials; becomes part of the Apple VM driver |
-| **Ported** | Mobile lease supervisor (`crates/canaveral-mobile-native`) and the Android and iOS lease logic from `coordination/src/providers/`, now `crates/canaveral-mobile` | No real lease has run through it, the daemon does not call it yet, and the device capability operations are not ported (D70); see [mobile drivers](core/mobile-drivers.md) |
-| **Ported** | Rust guest agent and wire protocol (`crates/guest-agent`, `crates/guest-protocol`) | Ran in real Linux guests. Its vsock channel, Linux boot and workspace disk checks moved into `crates/canaveral-agent` and `crates/canaveral-agent-protocol`, which have not booted a guest yet. [What was ported and dropped](core/guest-agent.md#release-09-agent) |
+| **Ported** | Mobile lease supervisor (`crates/canaveral-mobile-native`) and the Android and iOS lease logic from `coordination/src/providers/`, now `crates/canaveral-mobile` | No real lease has run through it, the daemon does not call it yet, and the device capability operations are not ported (D70); see [mobile drivers](mobile-drivers.md) |
+| **Ported** | Rust guest agent and wire protocol (`crates/guest-agent`, `crates/guest-protocol`) | Ran in real Linux guests. Its vsock channel, Linux boot and workspace disk checks moved into `crates/canaveral-agent` and `crates/canaveral-agent-protocol`, which have not booted a guest yet. [What was ported and dropped](guest-agent.md#release-09-agent) |
 | **Port** | Image builders (`tools/`, `crates/canaveral-boot-bundle`) and Canaveral OS (`tools/canaveral-os`) | Still needed; Canaveral OS becomes first-class |
-| **Ported** | Capability contracts (`coordination/src/protocol/capabilities` in the reference copy) | The same idea, restated as part of the API: the contract is now in `api/openapi.yaml` (`96d0422a`, #271). See [capability contracts](core/capability-contracts.md) |
+| **Ported** | Capability contracts (`coordination/src/protocol/capabilities` in the reference copy) | The same idea, restated as part of the API: the contract is now in `api/openapi.yaml` (`96d0422a`, #271). See [capability contracts](capability-contracts.md) |
 | **Deleted 2026-12-15** | Dashboard (`dashboard/`) and the TypeScript SDK (`sdk/typescript`) | First kept as the TypeScript client on the new API, then removed by D73. The Console in `apps/console` replaces the dashboard and the Rust SDK in `sdk/rust` replaces the SDK. Its Node gateway (`coordination/src/dashboard.ts`) was deleted on 2026-12-14. The last commit with both is `16062282`. |
 | **Deleted 2026-12-14** | TypeScript controller, host, CLI and tests (`coordination/`), with its `Dockerfile`, `compose.yaml` and scripts | Replaced by the Rust core; read for behaviour and edge cases |
 | **Deleted 2026-12-14** | Rust runner path (`crates/apple-satellite`, `runner-client`, `execution-core`) | Its job merges into the host role |
@@ -1072,7 +1072,7 @@ The 0.9 contract documents directly under `docs/` were deleted on 2026-12-14
 and are in the reference copy. What they said about the kept macOS guest helpers
 moved to [macOS guest helpers](macos-guest-helper.md) and [macOS desktop
 image](macos-desktop-image.md). The documents for the kept boot bundle and
-Canaveral OS were rewritten for the new core and are contracts of it, like those in `docs/core`.
+Canaveral OS were rewritten for the new core and are contracts of it, like those in `docs/`.
 
 ## Build order
 
@@ -1167,7 +1167,7 @@ settled.
 imports its images in full even when containerd already holds them, which
 cost about 10 s for `nginx` in lab runs. A launch could skip the transfer
 only under the three conditions listed in
-[containers](core/containers.md#registry-resolution-and-pull): the manifest and
+[containers](containers.md#registry-resolution-and-pull): the manifest and
 config fetched again by digest, a durable local acceptance record and a
 containerd lease held until create. No recommendation yet. The skip is not
 built.
@@ -1177,7 +1177,7 @@ observation deadline, control resets a health-checked replica's probe count,
 so its name returns only after a running report and `success_threshold`
 passing probe reports. The option not taken credits a fresh passing probe that
 arrives with the first running sample after the cut. No recommendation yet.
-See [containers](core/containers.md#service-readiness-timing).
+See [containers](containers.md#service-readiness-timing).
 
 **Egress default and placement on egress.** The network adapter defaults to
 no external egress and can offer `Egress::Outbound` through the uplink, but
@@ -1185,14 +1185,14 @@ the host executor attaches every workload with no egress. The owner sets the
 product default. Placement does not consider egress: adding an egress
 requirement to the service specification, with a host egress capability and a
 placement reason for hosts without it, is a format change. No recommendation
-yet. See [workload networks](core/workload-networks.md#linux-data-path).
+yet. See [workload networks](workload-networks.md#linux-data-path).
 
 **A separate user for agent commands.** Commands in a guest run as the agent's
 own user, so they can signal it and lower its resource limits. A separate user
 would stop that, but the agent would need privileges to switch users and to
 manage that user's processes and files, while it now starts with none. No
 recommendation yet. See [guest
-agent](core/guest-agent.md#what-a-command-can-do-to-the-agent).
+agent](guest-agent.md#what-a-command-can-do-to-the-agent).
 
 **Borrowed charges and replica spreading.** A permanent failover that borrows
 from the failover reserve keeps that charge until release. Whether to move it
@@ -1201,7 +1201,7 @@ replica placement already prefers the host with the fewest replicas of the
 same service, which only orders the candidates; whether placement should
 spread further, across services or by moving running replicas, is not
 decided. No recommendation yet for either. See
-[cluster](core/cluster.md#open-placement-decisions).
+[cluster](cluster.md#open-placement-decisions).
 
 The earlier numbers are retired and not reused: O1 became D33, O4, O5, O7 and
 O15 became D24 to D32, and the rest became A1 to A11 as listed above.
@@ -1286,30 +1286,30 @@ the offered options.
 | D65 | Managed certificate wrapping key | The operator provisions one 32-byte random wrapping key outside the store and supplies it to each control node before promotion. Commit a write-once HMAC check tag and require the local key to match for account and leaf custody. Seal account and leaf keys with authenticated record identity. Deliver the leaf key to an advertised, unfenced ingress incarnation through the mutually authenticated ingress channel within its serving grant. Generate a new leaf key on renewal. Keep the wrapping key in a separate backup for control recovery. |
 | D66 | Managed certificate worker | Enable ordering through explicit acceptance of the selected ACME directory terms. Only the leader with the existing committed ingress clock dispatches authority requests. Use the certificate lifetime and retry bounds from D62. Expose certificate state, expiry, last attempt and named failure through hostname status. |
 | D67 | Release 0.9 leaves `main` (14 December 2026) | "We should have switched over fully." Release 0.9 is removed from `main` now instead of staying until its replacement exists. The kept parts are ported into the new core and the rest is deleted. The reference copy is tag `v0.9.0`; later fixes are in the history of `main` up to commit `740d1e6d`. See [existing code](#existing-code). |
-| D68 | Validation during the port (14 December 2026) | "Remove the CI if you need to get it done quickly and fix failing tests after." CI validation is suspended while 0.9 is removed and ported, then rebuilt for the new core only. Nothing runs on a schedule: "get the nightlies out, those are useless at our speed." Pull requests of this work merge when their local checks pass, and each names the tests it leaves failing. The suspension ended on 15 December 2026, when validation for the new core was turned back on; the [core testing guide](core/testing.md) describes it. Still nothing runs on a schedule. |
+| D68 | Validation during the port (14 December 2026) | "Remove the CI if you need to get it done quickly and fix failing tests after." CI validation is suspended while 0.9 is removed and ported, then rebuilt for the new core only. Nothing runs on a schedule: "get the nightlies out, those are useless at our speed." Pull requests of this work merge when their local checks pass, and each names the tests it leaves failing. The suspension ended on 15 December 2026, when validation for the new core was turned back on; the [core testing guide](testing.md) describes it. Still nothing runs on a schedule. |
 | D69 | First release of the new core (14 December 2026) | Version `0.10.0`, with `0.10.0-rc.1` first. It ships `canaverald` and the CLI as archives for Linux x86-64, Linux arm64 and macOS on Apple silicon, with an install script, checksums, an SBOM and build provenance. Canaveral OS images and node self-update follow in a later release; D22 stands. Releases are signed keyless with Sigstore under the identity of the release workflow at the release tag. macOS binaries are signed with a Developer ID and notarised once the owner has added the credentials. Published releases are immutable. Amended 15 December 2026: candidates may carry ad-hoc signed macOS binaries and a final release is refused until Developer ID signing is in place (D92); the platform floors are glibc 2.36 and macOS 15.0 (D104); what supported means for 0.10.0 is D91. |
-| D70 | Mobile capability operations (14 December 2026) | The operations release 0.9 offered on leased emulators and simulators and D15's contract lacks (app uninstall, open-url, permission, logs and inspect-install; rotate and location; the raw view hierarchy) return as contract operations when the mobile drivers are bound to the core. See [capability contracts](core/capability-contracts.md#decided-for-later-changes). |
+| D70 | Mobile capability operations (14 December 2026) | The operations release 0.9 offered on leased emulators and simulators and D15's contract lacks (app uninstall, open-url, permission, logs and inspect-install; rotate and location; the raw view hierarchy) return as contract operations when the mobile drivers are bound to the core. See [capability contracts](capability-contracts.md#decided-for-later-changes). |
 | D71 | Accessibility contract version 2 (14 December 2026) | Accessibility nodes gain bounds, states and actions, and an action is checked against the snapshot it was read from, in a version 2 of the contract that lands before the first accessibility adapter. |
 | D72 | One SDK for every client (15 December 2026) | "I want a single SDK to be what all the apps (dashboard, CLI, MCP, Terraform, etc.) go through." "Most SDKs should use Rust." There is one SDK, written in Rust at `sdk/rust`, and no first-party client builds its own requests. The first wording named Rust and TypeScript; the same day the owner removed the TypeScript SDK ("perhaps we can leave the TypeScript SDK for now, remove it"). An SDK for another language is a binding over the Rust SDK, not a second implementation. The Terraform provider is written in Rust on the SDK and speaks Terraform's plugin protocol directly, which replaces the Go provider of the first design. Amended 15 December 2026: no Go product code remains. Go is used only as an independent tar test oracle (`crates/canaveral-container/tests/fixtures/tar_header.go`, built by the container fixture script) and to install actionlint in CI. See [clients and the API](#clients-and-the-api). |
 | D73 | The Console replaces the web dashboard (15 December 2026) | "Dashboard should become full Rust + GPUI", "using that same Rust SDK". The dashboard is a native application written in Rust with GPUI, named Canaveral Console. The TypeScript web dashboard and the TypeScript SDK are deleted now, before the Console exists ("delete both now"), as release 0.9 was in D67; the last commit with both is `16062282`. This supersedes the TypeScript part of D14 and closes the open dashboard deployment question of D50. Browser access to the dashboard ends with this change; whether the Console can run in a browser is an [open decision](#open-decisions). |
 | D74 | Repository layout (15 December 2026) | "Create proper folders in the repo, so `apps/cli`, `apps/dash`." Programs a person or agent runs live under `apps/`: the CLI at `apps/cli` and the Console at `apps/console` (the owner chose the name Console). The SDK lives under `sdk/`. The daemon and its libraries stay under `crates/`. Package and binary names do not change with the move. Amended 15 December 2026: the remaining Swift package moves to `crates/canaveral-vm/apple-helper/` (D78), and `script/core` and `docs/core` are flattened last (D79). |
-| D75 | Reservations per node (10 December 2026) | Each node holds at most 1,024 ordinary reservations: every reservation that is not a failover claim, preemptible or not. Failover claims do not count toward that number and are never refused for lack of a slot. See the [capacity ledger](core/cluster.md#capacity-ledger). |
-| D76 | Failover reserve occupancy (10 December 2026) | Only preemptible environments may occupy the failover reserve. Non-preemptible ephemeral usage is capped at the ephemeral budget minus the reserve, because such an environment keeps its allocation until its deadline and would otherwise block a failover until then. See [failover reserve admission](core/cluster.md#failover-reserve-admission). |
+| D75 | Reservations per node (10 December 2026) | Each node holds at most 1,024 ordinary reservations: every reservation that is not a failover claim, preemptible or not. Failover claims do not count toward that number and are never refused for lack of a slot. See the [capacity ledger](cluster.md#capacity-ledger). |
+| D76 | Failover reserve occupancy (10 December 2026) | Only preemptible environments may occupy the failover reserve. Non-preemptible ephemeral usage is capped at the ephemeral budget minus the reserve, because such an environment keeps its allocation until its deadline and would otherwise block a failover until then. See [failover reserve admission](cluster.md#failover-reserve-admission). |
 | D77 | 0.9 Swift products (15 December 2026) | The 0.9 Swift products in `VirtualMachines/` are deleted. Only the Apple VM helper, `CanaveralVMCore` and the macOS guest helpers stay. |
 | D78 | Swift package location (15 December 2026) | The remaining Swift package moves to `crates/canaveral-vm/apple-helper/`, as a Swift package and not a Cargo member, and its documents move into `docs/`. This amends D74. |
-| D79 | Script and document folders (15 December 2026) | `script/core` becomes `script/ci`, and `docs/core/*.md` is flattened into `docs/`. Both moves come last, after all other restructuring. |
+| D79 | Script and document folders (15 December 2026) | `script/core` becomes `script/ci`, and `docs/*.md` is flattened into `docs/`. Both moves come last, after all other restructuring. |
 | D80 | Volume owner name (15 December 2026) | `canaveral-storage` is renamed `canaveral-volume`. |
 | D81 | Pre-release compatibility code (15 December 2026) | Compatibility code written from 10 to 12 December 2026 for formats that no release tag contains is removed. The Apple VM helper speaks protocol version 2 only. |
 | D82 | Dependency updates (15 December 2026) | Renovate proposes dependency updates, with automerge off. |
 | D83 | Owner shape (15 December 2026) | Owners are modules now and become crates of their own as the last step of the restructuring. Updated 15 December 2026: the owner crates are named `canaveral-domain-<owner>`, and the lift is done for Foundation, Identity, Cluster, Network, Storage, Environment and Access; Compute and Container are still modules of `canaveral-domain` until their specs no longer need the coordinator's permanent validation (CVRL-97, CVRL-98). |
-| D84 | Owner tables and dependency order (15 December 2026) | The owner tables of [ownership](core/ownership.md) and [API ownership](core/api-ownership.md) are adopted and enforced in CI. The dependency order is Access > Environment > Compute and Container > Network and Storage > Cluster > Identity > Foundation. |
+| D84 | Owner tables and dependency order (15 December 2026) | The owner tables of [ownership](ownership.md) and [API ownership](api-ownership.md) are adopted and enforced in CI. The dependency order is Access > Environment > Compute and Container > Network and Storage > Cluster > Identity > Foundation. |
 | D85 | API contract fragments (15 December 2026) | OpenAPI fragments live under `api/`: `api/root.yaml` plus one `api/<owner>.yaml` per owner. See [clients and the API](#clients-and-the-api). |
 | D86 | Contract probe (15 December 2026) | `canaverald --openapi` is a daemon probe. It prints the contract of the build without configuration, credentials, state or services. This extends the implementation reading of D50. |
 | D87 | Contract discovery (15 December 2026) | `GET /api/v1/openapi.json` answers signed-in callers only; an anonymous request gets 401. |
 | D88 | Service placement lane (15 December 2026) | Services run in one lane, remote placement. The local reconciler handles virtual machines only. |
 | D89 | Shared quota (15 December 2026) | Environment keeps the shared quota. Composition passes a read-only quota fact to the owners of permanent compute. |
 | D90 | State migration promise (15 December 2026) | Forward state migration is promised from 0.10.0. The state goldens are frozen at the `0.10.0-rc.1` tag. |
-| D91 | Supported in 0.10.0 (15 December 2026) | "Supported" in 0.10.0 means a single-node install on Linux x86-64 and on macOS on Apple silicon that passed the release trial. Linux arm64 gets one trial run or is listed as "builds, not trialled". Everything else is "preview: fixture evidence only". See principle 8 and [releasing](core/releasing.md). |
+| D91 | Supported in 0.10.0 (15 December 2026) | "Supported" in 0.10.0 means a single-node install on Linux x86-64 and on macOS on Apple silicon that passed the release trial. Linux arm64 gets one trial run or is listed as "builds, not trialled". Everything else is "preview: fixture evidence only". See principle 8 and [releasing](releasing.md). |
 | D92 | macOS signing of candidates (15 December 2026) | Release candidates may carry ad-hoc signed macOS binaries. A final release is refused until Developer ID signing is in place. This amends D69. |
 | D93 | Publish approval (15 December 2026) | An administrator's annotated release tag is the only approval to publish. |
 | D94 | Quarantine at release (15 December 2026) | The quarantine list must be empty for first-release acceptance. |

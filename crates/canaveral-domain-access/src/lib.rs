@@ -3,7 +3,7 @@
 #![warn(unreachable_pub)]
 
 //! Access, at the top of the owner order of
-//! [docs/core/ownership.md](../../../docs/core/ownership.md): capability
+//! [docs/ownership.md](../../../docs/ownership.md): capability
 //! dispatch over authorised targets, lifecycle delegation, network channels,
 //! providers, the remote relay, RFB and SSH. The crate links the Environment,
 //! Cluster, Identity and Foundation owner crates and Access's own contract and

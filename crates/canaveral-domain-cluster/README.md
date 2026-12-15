@@ -1,12 +1,12 @@
 # Domain cluster
 
 The Cluster owner's contract, above Identity in the owner order of
-[ownership](../../docs/core/ownership.md). The crate links only
+[ownership](../../docs/ownership.md). The crate links only
 `canaveral-domain-foundation`, and `canaveral-domain` re-exports every public
 item at its crate root, so `canaveral_domain::X` paths are unchanged. The
 records Cluster keeps, and the checks that read them, stay in the domain's
 `cluster_records` adapter and `apply/mutation/cluster`. See
-[the Cluster contract](../../docs/core/cluster.md).
+[the Cluster contract](../../docs/cluster.md).
 
 | Item | Contract |
 | --- | --- |

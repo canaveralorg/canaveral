@@ -1,7 +1,7 @@
 # Domain identity
 
 The Identity owner's types, above Foundation in the owner order of
-[ownership](../../docs/core/ownership.md). The crate links only
+[ownership](../../docs/ownership.md). The crate links only
 [`canaveral-domain-foundation`](../canaveral-domain-foundation/README.md), and
 `canaveral-domain` re-exports every item at its crate root, so
 `canaveral_domain::X` paths are unchanged. The handlers that read and write

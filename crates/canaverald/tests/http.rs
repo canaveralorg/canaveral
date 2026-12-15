@@ -120,7 +120,7 @@ fn uncovered_operations() -> &'static BTreeSet<String> {
     static OPERATIONS: OnceLock<BTreeSet<String>> = OnceLock::new();
     OPERATIONS.get_or_init(|| {
         let map: Value =
-            serde_yaml_ng::from_str(include_str!("../../../script/core/coverage.yaml")).unwrap();
+            serde_yaml_ng::from_str(include_str!("../../../script/ci/coverage.yaml")).unwrap();
         map.get("uncovered")
             .and_then(Value::as_array)
             .into_iter()

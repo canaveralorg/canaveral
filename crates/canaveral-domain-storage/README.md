@@ -1,13 +1,13 @@
 # Domain storage
 
 The Storage owner's contract, above Cluster in the owner order of
-[ownership](../../docs/core/ownership.md). The crate links only
+[ownership](../../docs/ownership.md). The crate links only
 `canaveral-domain-foundation` and `canaveral-domain-cluster`, and
 `canaveral-domain` re-exports every public item at its crate root, so
 `canaveral_domain::X` paths are unchanged. The records Storage keeps, and the
 handlers and image pins that read them, stay in the domain's `apply::storage`.
 The volume engine is the separate `canaveral-volume` crate. See
-[volumes](../../docs/core/storage.md).
+[volumes](../../docs/storage.md).
 
 | Item | Contract |
 | --- | --- |

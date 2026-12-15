@@ -10,5 +10,5 @@ cargo run --locked -p canaveral-api-gen -- write   # regenerate
 cargo run --locked -p canaveral-api-gen -- check   # fail on drift
 ```
 
-See the [API contract](../../docs/core/api-contract.md) for the rules it
+See the [API contract](../../docs/api-contract.md) for the rules it
 enforces.

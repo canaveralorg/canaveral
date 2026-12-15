@@ -8,7 +8,7 @@
 # signature over the release's SHA256SUMS with cosign, checks the archive
 # against SHA256SUMS and runs the archive's own installer, `canaverald
 # install`, as root. It embeds no version: without --version it installs the
-# latest release. See docs/core/releasing.md.
+# latest release. See docs/releasing.md.
 #
 # The signature must come from the release workflow of
 # seventwo-studio/canaveral at the release tag. --checksum-only skips it when
