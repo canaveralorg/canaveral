@@ -21,7 +21,7 @@ agent" is the 0.9 agent.
 
 `Preparation.directBoot` is an optional operator-only inventory entry. Existing EFI/raw and Apple native macOS paths retain their configuration. Direct boot requires a leased Linux headless machine. This component does not download or build a kernel/rootfs or bridge a host shell.
 
-The inventory resolver must verify the guest bundle v1 manifest and its artifact pins using the 0.9 `guest-protocol` verifier before invoking preparation. Swift does not parse or canonicalize that manifest: `bundleDigest` is the resolver's verified canonical digest, never a Swift JSONEncoder digest. The current known bytes and digest are in `crates/canaveral-agent-protocol/tests/fixtures/`.
+The inventory resolver must verify the guest bundle v1 manifest and its artifact pins using the [0.9 `guest-protocol` verifier](https://github.com/seventwo-studio/canaveral/tree/v0.9.0/crates/guest-protocol) before invoking preparation. Swift does not parse or canonicalize that manifest: `bundleDigest` is the resolver's verified canonical digest, never a Swift JSONEncoder digest. The v1 bytes and digest are [`crates/guest-protocol/fixtures/canonical.json`](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/crates/guest-protocol/fixtures/canonical.json) and `canonical.sha256` at tag `v0.9.0`; the version 3 vectors in `crates/canaveral-agent-protocol/tests/fixtures/` do not apply to this runner.
 
 Inventory fields are version=1, revision (positive safe integer), kernel, initrd, rootfs, launchMedium (each absolute path, lowercase SHA256 and exact byte size), bundleDigest, commandLine (the exact verified manifest base string), leaseID, memberID, bootSessionID, bootAttempt, launchFilesystemUUID and workspaceBytes. These are trusted host-resolved fields, not consumer-selected paths. The resolver must match kernel/initrd/rootfs to the manifest and launchMedium to the complete fresh launch tuple. `memberID` is this machine's UUID. `bootSessionID` is the native host boot session; `bootAttempt` is a fresh canonical guest UUID. The launch filesystem UUID is operator inventory evidence, not read or attested by Swift.
 
@@ -63,13 +63,13 @@ requires installed real bundle artifacts and a real pinned `mkfs.erofs`; setup-o
 stops before acquisition. Real boot, command and cleanup evidence must be retained in the
 private run directory before closing the corresponding native gates.
 
-ST-534's 2026-11-12 operator-authorized arm64 diagnostic boot observed the actual
+The 2026-11-12 operator-authorized arm64 diagnostic boot observed the actual
 20-hex launch-disk serial through Linux sysfs. The production helper now drains
 pending console bytes on close and persists a final transcript, including guests
 that stop before the periodic snapshot. See the [native evidence record](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/coordination/native-acceptance/README.md)
 for the narrower full-lease results and remaining production gates.
 
-## ST-535 direct boot v2 helper
+## Direct boot v2 helper
 
 For workspace-v2 preparation, directBoot.version becomes 2. Replace workspaceBytes
 with `workspace:{path,serial,bytes}`; path is canonical absolute and
