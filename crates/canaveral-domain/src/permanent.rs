@@ -1,14 +1,11 @@
 use crate::{
     Bucket, EphemeralCapacity, ErrorCode, Fingerprint, HostPlatform, HostRole, Node, NodeActor,
-    NodeTenancy, Object, PlacementRequest, ProjectScope, Resources, Timestamp, Version,
-    WorkloadKind,
+    NodeTenancy, Object, PlacementRequest, ProjectScope, Resources, ServiceSpec, Timestamp,
+    Version, VmSpec, WorkloadKind, MAX_SERVICE_CONTAINERS, MAX_SERVICE_REPLICAS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use uuid::Uuid;
-
-pub const MAX_SERVICE_REPLICAS: u16 = 32;
-pub const MAX_SERVICE_CONTAINERS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,241 +65,7 @@ pub struct SecretRef {
     pub id: Uuid,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "platform",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum VmBoot {
-    Linux {
-        image: ImageRef,
-    },
-    Macos {
-        image: ImageRef,
-    },
-    Windows {
-        install_media: ImageRef,
-        uefi: bool,
-        vtpm: bool,
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VmSpec {
-    pub architecture: String,
-    pub resources: Resources,
-    pub boot: VmBoot,
-    pub volumes: Vec<VolumeRef>,
-    pub secrets: Vec<SecretRef>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RestartPolicy {
-    Always,
-    OnFailure,
-    Never,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServicePort {
-    pub name: String,
-    pub port: u16,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HealthCheck {
-    pub port: String,
-    pub interval_seconds: u16,
-    pub timeout_seconds: u16,
-    pub failure_threshold: u8,
-    #[serde(default = "probe_success_threshold")]
-    pub success_threshold: u8,
-}
-
-const fn probe_success_threshold() -> u8 {
-    2
-}
-
-pub const SERVICE_OBSERVATION_STALE_SECONDS: Timestamp = 15;
-
-/// What a consumer of a service endpoint page subtracts from
-/// `valid_until - clock` before it treats the row as current on its own
-/// monotonic clock. After the read, the committed clock can still charge one
-/// in-flight tick and one accumulated interval, each at most
-/// [`crate::CLOCK_TICK_CAP`] seconds, plus under one second that whole-second
-/// ticks carry. A consumer that stops this much earlier never outlives the
-/// moment control withdraws the row by time.
-pub const SERVICE_ENDPOINT_CONSUMER_MARGIN_SECONDS: Timestamp =
-    1 + 2 * crate::CLOCK_TICK_CAP as Timestamp;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceProbeReport {
-    pub version: u8,
-    pub container: u16,
-    pub sequence: Version,
-    pub passed: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceEndpoint {
-    pub service_id: Uuid,
-    pub service_name: String,
-    pub replica_name: String,
-    pub port_name: String,
-    pub port: u16,
-    pub assignment_id: Uuid,
-    pub execution: PermanentWork,
-    pub valid_until: Timestamp,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceEndpointCursor {
-    pub replica: u16,
-    pub port: u16,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ServiceEndpointPage {
-    pub revision: crate::Cursor,
-    pub clock: Timestamp,
-    pub items: Vec<ServiceEndpoint>,
-    pub next_after: Option<ServiceEndpointCursor>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceContainer {
-    pub name: String,
-    pub image: ImageRef,
-    pub resources: Resources,
-    pub ports: Vec<ServicePort>,
-    pub health_check: Option<HealthCheck>,
-    pub restart_policy: RestartPolicy,
-    pub volumes: Vec<VolumeRef>,
-    pub secrets: Vec<SecretRef>,
-    /// Replaces the image's `Entrypoint`. Absent keeps it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub command: Option<Vec<String>>,
-    /// Replaces the image's `Cmd`. Absent keeps it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub args: Option<Vec<String>>,
-}
-
-/// Most items in one process argument vector, including the executable.
-pub const PROCESS_MAX_ITEMS: usize = 64;
-/// Most bytes in one argument.
-pub const PROCESS_MAX_ITEM_BYTES: usize = 4096;
-/// Most bytes in all arguments of one process together.
-pub const PROCESS_MAX_BYTES: usize = 16 * 1024;
-/// Most bytes in an absolute executable or guest path.
-pub const GUEST_PATH_MAX_BYTES: usize = 256;
-
-/// An absolute, normalized guest path without NUL.
-pub fn absolute_guest_path(value: &str) -> bool {
-    value.len() <= GUEST_PATH_MAX_BYTES
-        && value.strip_prefix('/').is_some_and(|segments| {
-            segments.split('/').all(|segment| {
-                !segment.is_empty() && segment != "." && segment != ".." && !segment.contains('\0')
-            })
-        })
-}
-
-/// Bounds shared by every list of process arguments: count, each item and
-/// the total, with no NUL.
-pub fn process_items_valid(items: &[String]) -> bool {
-    items.len() <= PROCESS_MAX_ITEMS
-        && items
-            .iter()
-            .all(|item| item.len() <= PROCESS_MAX_ITEM_BYTES && !item.contains('\0'))
-        && items.iter().map(String::len).sum::<usize>() <= PROCESS_MAX_BYTES
-}
-
-/// The launch rule for a complete argument vector, whether it comes from a
-/// verified image config, a declared override or both: an absolute
-/// executable followed by bounded arguments.
-pub fn process_arguments_valid(argv: &[String]) -> bool {
-    argv.first()
-        .is_some_and(|executable| absolute_guest_path(executable))
-        && process_items_valid(argv)
-}
-
-impl ServiceContainer {
-    /// The Kubernetes override rule. `command` replaces the image's
-    /// `Entrypoint` and drops its `Cmd`; `args` replaces `Cmd`; `args` alone
-    /// keeps the image's `Entrypoint`. The process is the resulting
-    /// entrypoint followed by its arguments.
-    pub fn launch_arguments(&self, entrypoint: &[String], cmd: &[String]) -> Vec<String> {
-        match &self.command {
-            Some(command) => {
-                [command.as_slice(), self.args.as_deref().unwrap_or_default()].concat()
-            }
-            None => [entrypoint, self.args.as_deref().unwrap_or(cmd)].concat(),
-        }
-    }
-
-    /// A declared command names the executable. Arguments alone continue
-    /// the image's `Entrypoint`, so the host checks the merged vector again.
-    fn process_valid(&self) -> bool {
-        let args = self.args.as_deref().unwrap_or_default();
-        match &self.command {
-            Some(command) => {
-                !command.is_empty() && process_arguments_valid(&[command.as_slice(), args].concat())
-            }
-            None => process_items_valid(args),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ServiceSpec {
-    pub architecture: String,
-    pub containers: Vec<ServiceContainer>,
-    pub replicas: u16,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum RouteListener {
-    Https { hostname: String },
-    Tcp { port: u16 },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum RouteBackend {
-    Service { service_id: Uuid, port: String },
-    Environment { request_id: Uuid, port: u16 },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteAudience {
-    Public,
-    ProjectMembers,
-    MeshOnly,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RouteSpec {
-    pub listener: RouteListener,
-    pub backend: RouteBackend,
-    pub audience: RouteAudience,
-}
+pub use crate::network::route::{RouteAudience, RouteBackend, RouteListener, RouteSpec};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "config", rename_all = "snake_case")]
@@ -761,7 +524,7 @@ pub struct PermanentExecution {
 impl PermanentSpec {
     pub fn volume_ids(&self) -> BTreeSet<Uuid> {
         match &self.workload {
-            PermanentConfig::Vm(vm) => vm.volumes.iter().map(|volume| volume.id).collect(),
+            PermanentConfig::Vm(vm) => crate::compute::vm_volume_ids(vm),
             PermanentConfig::Service(service) => service
                 .containers
                 .iter()
@@ -821,11 +584,7 @@ impl PermanentSpec {
             PermanentConfig::Vm(vm) => (
                 vm.architecture.as_str(),
                 HostRole::Vm,
-                match vm.boot {
-                    VmBoot::Linux { .. } => WorkloadKind::General,
-                    VmBoot::Macos { .. } => WorkloadKind::MacosGuest,
-                    VmBoot::Windows { .. } => WorkloadKind::WindowsGuest,
-                },
+                crate::compute::vm_workload_kind(&vm.boot),
             ),
             PermanentConfig::Service(service) => (
                 service.architecture.as_str(),
@@ -873,11 +632,7 @@ impl PermanentSpec {
             PermanentConfig::Vm(vm) => (
                 &vm.architecture,
                 HostRole::Vm,
-                match vm.boot {
-                    VmBoot::Linux { .. } => WorkloadKind::General,
-                    VmBoot::Macos { .. } => WorkloadKind::MacosGuest,
-                    VmBoot::Windows { .. } => WorkloadKind::WindowsGuest,
-                },
+                crate::compute::vm_workload_kind(&vm.boot),
             ),
             PermanentConfig::Service(service) => {
                 if node.inventory.platform == HostPlatform::Macos
@@ -925,18 +680,7 @@ impl PermanentSpec {
         }
         let resources = self.replica_resources();
         let valid = match &self.workload {
-            PermanentConfig::Vm(vm) => {
-                let boot = match vm.boot {
-                    VmBoot::Linux { image } => !image.id.is_nil(),
-                    VmBoot::Macos { image } => !image.id.is_nil() && vm.architecture == "aarch64",
-                    VmBoot::Windows {
-                        install_media,
-                        uefi,
-                        vtpm,
-                    } => !install_media.id.is_nil() && uefi && vtpm && vm.architecture == "x86_64",
-                };
-                boot && architecture(&vm.architecture) && attachments(&vm.volumes, &vm.secrets)
-            }
+            PermanentConfig::Vm(vm) => crate::compute::vm_valid(vm),
             PermanentConfig::Service(service) => {
                 if !architecture(&service.architecture)
                     || !(1..=MAX_SERVICE_REPLICAS).contains(&service.replicas)
@@ -978,28 +722,7 @@ impl PermanentSpec {
                         })
                 })
             }
-            PermanentConfig::Route(route) => {
-                let listener = match &route.listener {
-                    RouteListener::Https { hostname } => {
-                        match crate::canonical_hostname(hostname) {
-                            Err(ErrorCode::HostnameReserved) => {
-                                return Err(ErrorCode::HostnameReserved)
-                            }
-                            result => result.is_ok(),
-                        }
-                    }
-                    RouteListener::Tcp { port } => *port != 0,
-                };
-                listener
-                    && match &route.backend {
-                        RouteBackend::Service { service_id, port } => {
-                            !service_id.is_nil() && label(port)
-                        }
-                        RouteBackend::Environment { request_id, port } => {
-                            !request_id.is_nil() && *port != 0
-                        }
-                    }
-            }
+            PermanentConfig::Route(route) => route.validate()?,
         };
         if !valid
             || resources != resources.min_wire_limit()
@@ -1033,18 +756,18 @@ pub(crate) fn is_permanent_slot(workload_id: Uuid) -> bool {
     workload_id.get_version_num() == 8
 }
 
-fn attachments(volumes: &[VolumeRef], secrets: &[SecretRef]) -> bool {
+pub(crate) fn attachments(volumes: &[VolumeRef], secrets: &[SecretRef]) -> bool {
     volumes.len() <= 8
         && secrets.len() <= 8
         && volumes.iter().all(|value| !value.id.is_nil())
         && secrets.iter().all(|value| !value.id.is_nil())
 }
 
-fn architecture(value: &str) -> bool {
+pub(crate) fn architecture(value: &str) -> bool {
     matches!(value, "aarch64" | "x86_64")
 }
 
-fn label(value: &str) -> bool {
+pub(crate) fn label(value: &str) -> bool {
     (1..=63).contains(&value.len())
         && !value.starts_with('-')
         && !value.ends_with('-')
@@ -1056,6 +779,10 @@ fn label(value: &str) -> bool {
 #[cfg(test)]
 mod process_tests {
     use super::*;
+    use crate::{
+        process_arguments_valid, RestartPolicy, ServiceContainer, GUEST_PATH_MAX_BYTES,
+        PROCESS_MAX_BYTES, PROCESS_MAX_ITEMS, PROCESS_MAX_ITEM_BYTES,
+    };
     use serde_json::json;
 
     fn service(command: Option<Vec<&str>>, args: Option<Vec<&str>>) -> PermanentSpec {

@@ -6,6 +6,8 @@ mod apply;
 #[cfg(doctest)]
 mod boundary_fixtures;
 mod cluster;
+mod compute;
+mod container;
 mod ephemeral;
 mod hostname;
 mod hostname_keys;
@@ -30,6 +32,8 @@ pub use apply::{
     PRUNE_LIMIT, RECEIPT_QUOTA, RECEIPT_REPLAY_WINDOW,
 };
 pub use cluster::*;
+pub use compute::{VmBoot, VmSpec};
+pub use container::*;
 pub use ephemeral::*;
 pub use hostname::*;
 pub use hostname_keys::*;

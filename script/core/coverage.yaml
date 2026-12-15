@@ -7437,6 +7437,8 @@ coverage:
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::permanent_lifecycle_matrix_uses_real_apply_and_observation_authority
           - canaveral_domain::apply::cluster_tests::permanent_tests::generated_host_report_sequences_reject_stale_versions_without_changes
+          - canaveral_domain::network::route::tests::route_validation_table
+          - canaveral_domain::network::route::tests::route_spec_json_golden
           - command_roundtrip::command_roundtrip
   - capabilities:
       - error:permanent_quota
@@ -9922,7 +9924,7 @@ coverage:
           - canaverald-bin::node_enrolment::executor::tests::authority_loss_is_named_in_the_receipt_and_survives_cleanup
       - job: core/foundation-store
         tests:
-          - canaveral_domain::remote_service::tests::container_launch_digest_golden
+          - canaveral_domain::container::tests::container_launch_digest_golden
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::container_lease_binds_accepted_work_without_vm_fallback
           - command_roundtrip::command_roundtrip
   - capabilities:

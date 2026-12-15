@@ -5,6 +5,7 @@
 //! reads over that adapter.
 
 pub(crate) mod project;
+pub(crate) mod route;
 
 use crate::{NodeActor, PermanentWork, Reader, StorageResult};
 use std::net::Ipv4Addr;
