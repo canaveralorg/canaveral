@@ -170,3 +170,39 @@ async fn a_rename_on_an_old_version_says_so_and_reads_again(cx: &mut TestAppCont
     );
     assert!(tree.contains(text::account::SAVE));
 }
+
+#[gpui_kit::test]
+async fn switching_to_a_non_operator_drops_the_reads(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_in();
+    let work = fixture.save_profile("work", "http://127.0.0.1:9");
+    fixture.sign_in_profile("work", &work);
+    fixture.answer_operator();
+    let (window, shell) = on_installation(cx, &fixture).await;
+    assert!(spoken(cx, window).contains("Example Installation"));
+
+    // Ada Example again, now without the operator role.
+    fixture.answer_me();
+    visit(cx, window, &shell, Route::Connection);
+    let index = common::profiles(cx)
+        .iter()
+        .position(|row| row.name == "work")
+        .expect("work is listed");
+    click(cx, window, ("use", index));
+    settle(cx);
+    assert!(matches!(state(cx), model::Session::SignedIn(_)));
+    visit(cx, window, &shell, Route::Installation);
+
+    let tree = spoken(cx, window);
+    assert!(tree.contains(&words::operator_only()[0]), "{tree}");
+    assert!(!tree.contains("Example Installation"), "{tree}");
+    let screen = cx.update(|cx| {
+        let screen = shell.read(cx).screens().installation().unwrap().read(cx);
+        screen.installation().is_none() && screen.diagnostics().is_none()
+    });
+    assert!(screen, "the operator's reads are kept");
+    let reads = operations(&fixture)
+        .iter()
+        .filter(|operation| operation.starts_with("getInstallation"))
+        .count();
+    assert_eq!(reads, 2, "{:?}", operations(&fixture));
+}

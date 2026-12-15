@@ -174,3 +174,31 @@ async fn a_lost_answer_reads_the_account_again(cx: &mut TestAppContext) {
     );
     assert!(tree.contains(text::account::ACCEPT));
 }
+
+#[gpui_kit::test]
+async fn a_refused_credential_is_forgotten_when_the_dialog_closes(cx: &mut TestAppContext) {
+    let (fixture, window, _shell, dialog) = accepting(cx, &common::setup_credential()).await;
+    fixture.api.reply(
+        "redeemSetup",
+        FakeResponse::problem(401, "invalid_credentials"),
+    );
+    click(cx, window, "submit");
+    let id = cx.update(|cx| dialog.read(cx).mutation()).expect("sent");
+    let kept = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            canaveral_console::api::Mutations::global(cx)
+                .read(cx)
+                .state(id)
+                .is_some()
+        })
+    };
+    assert!(kept(cx));
+
+    // Cancel closes the dialog; the change that carried the credential goes
+    // with it.
+    drop(dialog);
+    click(cx, window, "cancel");
+    settle(cx);
+    assert!(!dialog_open(cx, window));
+    assert!(!kept(cx), "the store keeps the credential");
+}

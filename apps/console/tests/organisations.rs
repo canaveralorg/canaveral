@@ -214,3 +214,58 @@ async fn a_missing_organisation_says_so(cx: &mut TestAppContext) {
     let wording = errors::code(&ErrorCode::NotFound);
     assert!(spoken(cx, window).contains(wording.what.as_ref()));
 }
+
+#[gpui_kit::test]
+async fn an_organisation_left_for_another_reads_nothing_more(cx: &mut TestAppContext) {
+    let works = "7e000000-0000-4000-8000-000000000002";
+    let fixture = Fixture::signed_in();
+    fixture.answer_me();
+    let (window, shell) = on_organisations(cx, &fixture).await;
+    fixture.api.reply(
+        "getOrganisation",
+        FakeResponse::new(200, common::organisation()),
+    );
+    visit(
+        cx,
+        window,
+        &shell,
+        Route::Organisation(LAB.parse().unwrap()),
+    );
+    let mut other = common::organisation();
+    other["id"] = json!(works);
+    other["name"] = json!("Example Works");
+    fixture
+        .api
+        .reply("getOrganisation", FakeResponse::new(200, other.clone()));
+    visit(
+        cx,
+        window,
+        &shell,
+        Route::Organisation(works.parse().unwrap()),
+    );
+    assert!(spoken(cx, window).contains("Example Works"));
+    let lab_kept = cx.update(|cx| {
+        shell
+            .read(cx)
+            .screens()
+            .organisation(LAB.parse().unwrap())
+            .is_some()
+    });
+    assert!(!lab_kept, "the organisation left is kept");
+
+    // A new sign-in reads only the organisation on screen again.
+    fixture.answer_me();
+    fixture
+        .api
+        .reply("getOrganisation", FakeResponse::new(200, other));
+    cx.update(|cx| {
+        canaveral_console::api::Session::global(cx).update(cx, |session, cx| session.connect(cx))
+    });
+    settle(cx);
+    assert!(matches!(state(cx), model::Session::SignedIn(_)));
+    let reads = operations(&fixture)
+        .iter()
+        .filter(|operation| *operation == "getOrganisation")
+        .count();
+    assert_eq!(reads, 3, "{:?}", operations(&fixture));
+}

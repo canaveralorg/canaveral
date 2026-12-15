@@ -48,15 +48,19 @@ impl InstallationScreen {
     }
 
     /// Starts reading once an operator is signed in. The reads then follow
-    /// the session by themselves.
+    /// the session by themselves: they clear when it ends. A sign-in of
+    /// someone who is not an operator drops them, before they read, so that
+    /// sign-in reads nothing and no operator's data stays behind.
     fn start(&mut self, cx: &mut Context<Self>) {
-        let operator = self
-            .session
-            .read(cx)
-            .state()
-            .me()
-            .is_some_and(|me| me.account.operator);
-        if self.reads.is_some() || !operator {
+        let operator = match self.session.read(cx).state().me() {
+            Some(me) => me.account.operator,
+            None => return,
+        };
+        if !operator {
+            self.reads = None;
+            return;
+        }
+        if self.reads.is_some() {
             return;
         }
         let installation = live::installation(cx);

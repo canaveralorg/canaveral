@@ -105,6 +105,10 @@ impl ChangeDialog {
         subscriptions.push(cx.observe_in(&mutations, window, |this, _, window, cx| {
             this.mutation_changed(window, cx);
         }));
+        // A dialog that closes forgets a change that has settled. One that is
+        // on its way, or whose answer was lost and can be tried again, stays
+        // in the store, so its outcome still lands.
+        subscriptions.push(cx.on_release(|this, cx| this.forget_settled(cx)));
         Self {
             title: change.title,
             intro: change.intro,
@@ -140,6 +144,8 @@ impl ChangeDialog {
         if !matches!(self.stage, Stage::Editing(_)) {
             return;
         }
+        // The change sent before has settled: a new one replaces it.
+        self.forget_settled(cx);
         let values: Vec<_> = self.fields.iter().map(|field| field.value(cx)).collect();
         match (self.send)(&values, cx) {
             Ok(id) => {
@@ -170,7 +176,7 @@ impl ChangeDialog {
         let state = Mutations::global(cx).read(cx).state(id).cloned();
         match state {
             Some(MutationState::Done(_)) => {
-                self.mutation = None;
+                self.forget_settled(cx);
                 kit::close_dialog(window, cx);
             }
             Some(MutationState::Failed(error)) => {
@@ -192,6 +198,28 @@ impl ChangeDialog {
             None => self.stage = Stage::Editing(None),
         }
         cx.notify();
+    }
+
+    /// Removes the change this dialog sent from the store once it has settled,
+    /// so that neither its body, such as a setup credential, nor its answer
+    /// stays in memory. A change that is still on its way, or whose answer was
+    /// lost and can be tried again, is kept.
+    fn forget_settled(&mut self, cx: &mut App) {
+        let Some(id) = self.mutation else {
+            return;
+        };
+        let mutations = Mutations::global(cx);
+        let settled = match mutations.read(cx).state(id) {
+            Some(MutationState::Sending) => false,
+            Some(MutationState::Failed(Error::UncertainMutation(uncertain))) => {
+                !uncertain.can_retry()
+            }
+            Some(_) | None => true,
+        };
+        if settled {
+            self.mutation = None;
+            mutations.update(cx, |mutations, _| mutations.forget(id));
+        }
     }
 
     /// After a refusal: empty the fields that should not be sent again, and

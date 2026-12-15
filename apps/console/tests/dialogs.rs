@@ -279,3 +279,61 @@ async fn a_secret_is_shown_once_copied_and_forgotten(cx: &mut TestAppContext) {
     assert!(!cx.update(|cx| dialog.read(cx).holds_secret()));
     assert!(!spoken(cx, window).contains(secret.as_str()));
 }
+
+#[gpui_kit::test]
+async fn a_settled_change_is_forgotten(cx: &mut TestAppContext) {
+    let (fixture, window, shell) = on_account(cx).await;
+    let dialog = rename_to(cx, window, &shell, "Ada Lovelace");
+    fixture
+        .api
+        .reply("editMe", FakeResponse::problem(412, "version_conflict"));
+    fixture
+        .api
+        .reply("getMe", FakeResponse::new(200, renamed("Ada Byron", 5)));
+    click(cx, window, "submit");
+    let refused = cx.update(|cx| dialog.read(cx).mutation()).expect("sent");
+    let kept = |cx: &mut TestAppContext, id| {
+        cx.update(|cx| Mutations::global(cx).read(cx).state(id).is_some())
+    };
+    assert!(kept(cx, refused));
+
+    // The next change replaces the refused one, and is forgotten once done.
+    let answer = fixture.api.reply_later("editMe");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("submit", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!kept(cx, refused));
+    let done = cx.update(|cx| dialog.read(cx).mutation()).expect("sent");
+    assert!(kept(cx, done));
+    fixture
+        .api
+        .reply("getMe", FakeResponse::new(200, renamed("Ada Lovelace", 6)));
+    answer.send(FakeResponse::new(
+        200,
+        renamed("Ada Lovelace", 6)["account"].clone(),
+    ));
+    settle(cx);
+    assert!(!dialog_open(cx, window));
+    assert!(!kept(cx, done));
+    assert!(spoken(cx, window).contains("Signed in as Ada Lovelace"));
+}
+
+#[gpui_kit::test]
+async fn a_lost_answer_stays_to_be_tried_again_after_the_dialog_closes(cx: &mut TestAppContext) {
+    let (fixture, window, shell) = on_account(cx).await;
+    let dialog = rename_to(cx, window, &shell, "Ada Lovelace");
+    fixture.api.disconnect("editMe");
+    fixture.api.disconnect("editMe");
+    click(cx, window, "submit");
+    assert!(matches!(stage(cx, &dialog), Stage::Uncertain(_)));
+    let id = cx.update(|cx| dialog.read(cx).mutation()).unwrap();
+    drop(dialog);
+    press(cx, window, &["escape"]);
+    settle(cx);
+    assert!(!dialog_open(cx, window));
+    // The outcome is unknown, so the change is kept with its operation ID.
+    assert!(cx.update(|cx| Mutations::global(cx).read(cx).may_have_committed(id)));
+}

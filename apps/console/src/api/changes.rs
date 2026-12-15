@@ -29,6 +29,25 @@ fn conflict(error: &Error) -> bool {
     error.code() == Some(&ErrorCode::VersionConflict)
 }
 
+/// A change whose answer was lost and which cannot be sent again as itself,
+/// such as one past the API's receipt window. The dialog then says that the
+/// Console has read the state again ([`errors::CHANGE_UNCERTAIN`]), so the
+/// change must read it again.
+fn lost_for_good(error: &Error) -> bool {
+    matches!(error, Error::UncertainMutation(uncertain) if !uncertain.can_retry())
+}
+
+/// Whether a settled send of a change leaves the data it changed to be read
+/// again: once it is done, after a lost answer that cannot be tried again, and
+/// after a version conflict where `on_conflict`.
+fn reads_again(state: &MutationState, on_conflict: bool) -> bool {
+    match state {
+        MutationState::Done(_) => true,
+        MutationState::Failed(error) => lost_for_good(error) || (on_conflict && conflict(error)),
+        MutationState::Sending => false,
+    }
+}
+
 /// Records what a failed change says about the session: an expired session
 /// ends everywhere.
 fn report(error: &Error, cx: &mut App) {
@@ -37,7 +56,8 @@ fn report(error: &Error, cx: &mut App) {
 
 /// Gives the signed-in account a new name: `editMe`, on the version that
 /// `getMe` read. Then the session reads the account again, so every screen
-/// shows the new name. A version conflict reads it again too.
+/// shows the new name. A version conflict reads it again too, and so does a
+/// lost answer that cannot be tried again.
 pub fn edit_me(display_name: &str, cx: &mut App) -> Result<MutationId, Wording> {
     let display_name = forms::name(display_name)?;
     let client = client(cx)?;
@@ -53,15 +73,13 @@ pub fn edit_me(display_name: &str, cx: &mut App) -> Result<MutationId, Wording> 
     Ok(Mutations::global(cx).update(cx, |mutations, cx| {
         mutations.send_then(
             call,
-            move |state, cx| match state {
-                MutationState::Done(_) => session.update(cx, |session, cx| session.refresh_me(cx)),
-                MutationState::Failed(error) => {
+            move |state, cx| {
+                if let MutationState::Failed(error) = state {
                     report(error, cx);
-                    if conflict(error) {
-                        session.update(cx, |session, cx| session.refresh_me(cx));
-                    }
                 }
-                MutationState::Sending => {}
+                if reads_again(state, true) {
+                    session.update(cx, |session, cx| session.refresh_me(cx));
+                }
             },
             cx,
         )
@@ -111,7 +129,8 @@ pub fn accept_invitation(credential: &str, cx: &mut App) -> Result<MutationId, W
 }
 
 /// Renames the installation: `editInstallation`, on the version that `live`
-/// read. Then, or after a version conflict, `live` reads it again.
+/// read. Then, or after a version conflict or a lost answer that cannot be
+/// tried again, `live` reads it again.
 pub fn rename_installation(
     live: &Entity<Live<Installation>>,
     name: &str,
@@ -131,15 +150,10 @@ pub fn rename_installation(
         mutations.send_then(
             call,
             move |state, cx| {
-                let read_again = match state {
-                    MutationState::Done(_) => true,
-                    MutationState::Failed(error) => {
-                        report(error, cx);
-                        conflict(error)
-                    }
-                    MutationState::Sending => false,
-                };
-                if read_again {
+                if let MutationState::Failed(error) = state {
+                    report(error, cx);
+                }
+                if reads_again(state, true) {
                     live.update(cx, |live, cx| live.reload(cx));
                 }
             },
@@ -149,7 +163,8 @@ pub fn rename_installation(
 }
 
 /// Creates an organisation with its first owner: `createOrganisation`, with a
-/// new organisation ID. Then the organisations are read again.
+/// new organisation ID. Then, or after a lost answer that cannot be tried
+/// again, the organisations are read again.
 pub fn create_organisation(
     name: &str,
     first_owner: &str,
@@ -169,12 +184,95 @@ pub fn create_organisation(
     Ok(Mutations::global(cx).update(cx, |mutations, cx| {
         mutations.send_then(
             call,
-            |state, cx| match state {
-                MutationState::Done(_) => live::reload_organisations(cx),
-                MutationState::Failed(error) => report(error, cx),
-                MutationState::Sending => {}
+            |state, cx| {
+                if let MutationState::Failed(error) = state {
+                    report(error, cx);
+                }
+                if reads_again(state, false) {
+                    live::reload_organisations(cx);
+                }
             },
             cx,
         )
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use canaveral_sdk::{
+        testing::{FakeApi, FakeResponse},
+        ApiOrigin, ClientOptions, Credentials,
+    };
+
+    use super::*;
+
+    /// What a send of a call against `api` fails with.
+    fn failure<R: Send + 'static>(call: canaveral_sdk::Call<R>) -> MutationState {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        match runtime.block_on(call.untyped().send()) {
+            Ok(response) => MutationState::Done(response.data),
+            Err(error) => MutationState::Failed(error),
+        }
+    }
+
+    /// A client that leaves a lost answer to the caller at once.
+    fn client(api: &FakeApi) -> CanaveralClient {
+        let origin = ApiOrigin::new("http://localhost".parse().unwrap()).unwrap();
+        let mut options = ClientOptions::new(origin, Credentials::anonymous());
+        options.mutation_retries = 0;
+        api.client_with(options)
+    }
+
+    fn organisation(api: &FakeApi) -> canaveral_sdk::Call {
+        client(api)
+            .create_organisation(Uuid::new_v4(), Body::raw(json!({})))
+            .untyped()
+    }
+
+    #[test]
+    fn a_change_reads_again_when_it_is_done_or_lost_for_good() {
+        let api = FakeApi::new();
+        assert!(reads_again(&MutationState::Done(json!({})), false));
+        assert!(!reads_again(&MutationState::Sending, true));
+
+        // A lost answer that cannot be tried again: the dialog says the
+        // Console has read the state again, and so it must, whatever the
+        // change.
+        api.disconnect("redeemSetup");
+        let lost = failure(client(&api).redeem_setup(Body::raw(json!({ "token": "x" }))));
+        assert!(
+            matches!(&lost, MutationState::Failed(Error::UncertainMutation(u)) if !u.can_retry()),
+            "{lost:?}"
+        );
+        assert!(reads_again(&lost, false));
+        assert!(reads_again(&lost, true));
+
+        // A lost answer that Try again sends as the same change reads nothing
+        // yet: the replay settles it.
+        api.disconnect("createOrganisation");
+        let retryable = failure(organisation(&api));
+        assert!(
+            matches!(&retryable, MutationState::Failed(Error::UncertainMutation(u)) if u.can_retry()),
+            "{retryable:?}"
+        );
+        assert!(!reads_again(&retryable, true));
+
+        api.reply(
+            "createOrganisation",
+            FakeResponse::problem(412, "version_conflict"),
+        );
+        let conflict = failure(organisation(&api));
+        assert!(reads_again(&conflict, true));
+        assert!(!reads_again(&conflict, false));
+
+        api.reply(
+            "createOrganisation",
+            FakeResponse::problem(403, "forbidden"),
+        );
+        let refused = failure(organisation(&api));
+        assert!(!reads_again(&refused, true));
+    }
 }

@@ -2,7 +2,10 @@
 //! [`crate::api`] and renders it with [`crate::kit`].
 //!
 //! [`Screens`] keeps one entity per built route, created on its first visit,
-//! so a screen that is never opened reads nothing.
+//! so a screen that is never opened reads nothing. Of the organisations it
+//! keeps only the last one visited: the list and that organisation do not read
+//! again as the person goes back and forth, and an organisation left for
+//! another reads nothing more.
 
 pub mod account;
 pub mod change_dialog;
@@ -12,7 +15,7 @@ pub mod organisation;
 pub mod organisations;
 pub mod secret_dialog;
 
-use std::{collections::HashMap, rc::Rc};
+use std::rc::Rc;
 
 use canaveral_sdk::types::Id;
 use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, Window};
@@ -38,7 +41,8 @@ pub struct Screens {
     account: Option<Entity<AccountScreen>>,
     installation: Option<Entity<InstallationScreen>>,
     organisations: Option<Entity<OrganisationsScreen>>,
-    organisation: HashMap<Id, Entity<OrganisationScreen>>,
+    /// The last organisation visited.
+    organisation: Option<(Id, Entity<OrganisationScreen>)>,
 }
 
 impl Screens {
@@ -50,7 +54,7 @@ impl Screens {
             account: None,
             installation: None,
             organisations: None,
-            organisation: HashMap::new(),
+            organisation: None,
         }
     }
 
@@ -76,12 +80,19 @@ impl Screens {
                     .clone()
                     .into_any_element()
             }
-            Route::Organisation(id) => self
-                .organisation
-                .entry(id)
-                .or_insert_with(|| cx.new(|cx| OrganisationScreen::new(id, cx)))
-                .clone()
-                .into_any_element(),
+            Route::Organisation(id) => {
+                // Another organisation replaces the one kept, which stops
+                // reading.
+                if self
+                    .organisation
+                    .as_ref()
+                    .is_none_or(|(kept, _)| *kept != id)
+                {
+                    self.organisation = Some((id, cx.new(|cx| OrganisationScreen::new(id, cx))));
+                }
+                let (_, screen) = self.organisation.as_ref().expect("just kept");
+                screen.clone().into_any_element()
+            }
             Route::Nodes
             | Route::Projects
             | Route::VirtualMachines
@@ -107,8 +118,12 @@ impl Screens {
         self.organisations.as_ref()
     }
 
+    /// The screen of organisation `id`, if it is the one kept.
     pub fn organisation(&self, id: Id) -> Option<&Entity<OrganisationScreen>> {
-        self.organisation.get(&id)
+        self.organisation
+            .as_ref()
+            .filter(|(kept, _)| *kept == id)
+            .map(|(_, screen)| screen)
     }
 }
 
