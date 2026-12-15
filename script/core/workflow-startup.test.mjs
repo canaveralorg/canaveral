@@ -489,3 +489,19 @@ test('the permission check rejects a callee that exceeds any caller, at any dept
   caller.permissions = undefined;
   assert.deepEqual(check(), ['caller.yaml job call must declare the permissions it grants middle.yaml']);
 });
+
+test('a change to a boundary input always runs boundary enforcement', () => {
+  const validate = parse(readFileSync(new URL('validate.yaml', directory), 'utf8')).jobs.validate;
+  for (const command of ['npm run check:boundaries', 'node --test script/check_no_python.test.mjs script/check_boundaries.test.mjs']) {
+    const steps = validate.steps.filter(step => step.run === command);
+    assert.equal(steps.length, 1, command);
+    assert.equal(steps[0].if, undefined, command);
+  }
+  // The job follows the event alone: no plan output, no detector and no area
+  // decide whether it runs.
+  assert.doesNotMatch(validate.if ?? '', /needs\.|plan|fromJSON/);
+  assert.equal(validate.needs, undefined);
+  const areas = JSON.parse(readFileSync(new URL('../../script/core/ci-areas.json', import.meta.url), 'utf8'));
+  assert.equal(areas.jobs.validate, undefined);
+  assert.ok(areas.paths.tooling.includes('script/boundaries.json'));
+});

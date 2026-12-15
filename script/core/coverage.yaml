@@ -51,6 +51,30 @@ coverage:
           - coverage-checker::client and daemon status commands have separate coverage IDs
           - coverage-checker::Windows installer inventory never invokes Unix command discovery
   - capabilities:
+      - feature:api-operation-metadata
+    checks:
+      - job: core/foundation
+        tests:
+          - operation_emitter::a_two_operation_contract_gives_the_expected_table
+          - operation_emitter::an_unknown_operation_extension_fails_with_its_file_and_pointer
+          - operation_emitter::generation_writes_the_table_calls_and_handlers_beside_the_types
+          - operations::the_table_equals_the_contract
+          - operations::the_table_is_sorted_by_path_and_then_method
+          - operations::operation_ids_are_unique_and_round_trip
+  - capabilities:
+      - feature:api-handler-traits
+    checks:
+      - job: core/foundation
+        tests:
+          - operation_emitter::a_fragment_owns_its_paths_and_the_root_the_rest
+          - operation_emitter::each_operation_gets_typed_params_request_and_response
+          - operation_emitter::a_contract_with_two_owners_gives_both_groups
+          - operation_emitter::a_websocket_operation_gets_a_trait_but_no_register_helper
+          - owners::each_operation_is_in_the_group_of_the_fragment_that_defines_it
+          - server::a_get_operation_decodes_its_query_and_encodes_its_success
+          - server::a_parameter_out_of_bounds_is_refused_with_its_pointer
+          - server::an_operation_with_a_body_decodes_it_and_refuses_a_value_out_of_bounds
+  - capabilities:
       - feature:container-runtime-pins
     checks:
       - job: core/container
@@ -4254,6 +4278,9 @@ coverage:
           - coverage-checker::a workflow job missing from the area map fails the check
           - ci-scoping::core jobs from main run only when their own inputs change
           - ci-scoping::lease models and lab harness select their own core jobs when present
+          - ci-scoping::a generated output selects every check its generator selects
+          - ci-scoping::a contract change selects the contract, Rust, SDK and documentation checks
+          - coverage-checker::a change to a boundary input always runs boundary enforcement
   - capabilities:
       - feature:ci-required-gate
     checks:

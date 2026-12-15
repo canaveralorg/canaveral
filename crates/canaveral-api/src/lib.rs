@@ -7,15 +7,30 @@
 //! contract does, and every bound, length, pattern and constant it states.
 //! The daemon does not use this crate yet, and the SDK keeps its own tolerant
 //! types. See `docs/core/api-contract.md`.
+//!
+//! [`OPERATIONS`] describes every operation of the contract (see
+//! [`operation`]), and `generated/calls.rs` gives each one typed parameters,
+//! request and response: `<Op>Params`, `<Op>Request` and `<Op>Response`. With
+//! the `server` feature, [`server`] adds one handler trait per operation and
+//! their registration.
 
+pub mod operation;
+#[cfg(feature = "server")]
+pub mod server;
 pub mod validate;
 
 #[rustfmt::skip]
 mod generated {
+    pub mod calls;
+    #[cfg(feature = "server")]
+    pub mod handlers;
+    pub mod operations;
     pub mod types;
 }
 
+pub use generated::calls::*;
 pub use generated::types::*;
+pub use operation::{operation, Operation, OperationId, OPERATIONS};
 pub use validate::{Invalid, Validate};
 
 use serde::de::DeserializeOwned;

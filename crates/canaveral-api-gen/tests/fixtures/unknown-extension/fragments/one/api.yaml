@@ -1,0 +1,8 @@
+paths:
+  /one:
+    get:
+      operationId: getOne
+      x-domain-binding: Query::One
+      x-surprise: true
+      responses:
+        "204": {description: Done.}

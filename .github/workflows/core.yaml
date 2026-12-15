@@ -39,12 +39,12 @@ jobs:
         with:
           platform: ${{ matrix.os }}
           build: daemon-default
-      - run: cargo clippy -p canaverald -p canaveral-cli -p canaveral-api-gen --all-targets --locked -- -D warnings
+      - run: cargo clippy -p canaverald -p canaveral-cli -p canaveral-api-gen -p canaveral-api --features canaveral-api/server --all-targets --locked -- -D warnings
       - run: cargo build -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test --locked
       - run: cargo build -p canaveral-cli --locked
       - run: cargo test -p canaverald -p canaveral-cli --locked
       - name: Check the assembled API contract
-        run: cargo test -p canaveral-api-gen --locked
+        run: cargo test -p canaveral-api-gen -p canaveral-api --all-features --locked
       - name: Report the RFB parser seed
         run: cargo test -p canaverald --locked --lib seeded_hostile_frames -- --nocapture
       - name: Install QEMU for the Unix-socket Display smoke test
@@ -99,7 +99,7 @@ jobs:
         with:
           platform: ${{ matrix.os }}
           build: domain-store-all-features
-      - run: cargo fmt -p canaveral-domain -p canaveral-store -p canaverald -p canaveral-cli -p canaveral-api-gen --check
+      - run: cargo fmt -p canaveral-domain -p canaveral-store -p canaverald -p canaveral-cli -p canaveral-api-gen -p canaveral-api --check
       - run: cargo clippy -p canaveral-domain -p canaveral-store --all-targets --all-features --locked -- -D warnings
       - run: cargo test -p canaveral-domain -p canaveral-store --all-features --locked
       - name: Install checksum-pinned cargo-deny

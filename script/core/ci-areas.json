@@ -88,6 +88,7 @@
     "sdk": [
       "sdk/codegen/",
       "sdk/rust/",
+      "api/",
       "api/fixtures/conformance/"
     ],
     "storage": [],
@@ -198,6 +199,9 @@
     "foundation",
     "tooling"
   ],
+  "generatedOutputs": {
+    "api/openapi.json": "crates/canaveral-api-gen"
+  },
   "jobs": {
     "core/foundation": [
       "foundation",
