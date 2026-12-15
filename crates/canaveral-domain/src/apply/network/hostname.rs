@@ -1,9 +1,9 @@
 use super::*;
 use std::net::IpAddr;
 
-pub(super) mod challenge;
-pub(super) mod http;
-pub(super) mod https;
+pub(in crate::apply) mod challenge;
+pub(in crate::apply) mod http;
+pub(in crate::apply) mod https;
 mod keys;
 mod order;
 
@@ -46,7 +46,7 @@ fn adjust_count(
     Ok(())
 }
 
-pub(super) fn shared_port(reader: &impl Reader, port: u16) -> StorageResult<bool> {
+pub(in crate::apply) fn shared_port(reader: &impl Reader, port: u16) -> StorageResult<bool> {
     Ok(WEB_PORTS.contains(&port) && count(reader, &RecordKey::SharedWebPort(port))? != 0)
 }
 
@@ -63,7 +63,10 @@ fn reservation(
     }
 }
 
-pub(super) fn listener_count(reader: &impl Reader, node: NodeActor) -> StorageResult<usize> {
+pub(in crate::apply) fn listener_count(
+    reader: &impl Reader,
+    node: NodeActor,
+) -> StorageResult<usize> {
     Ok(reservation(reader, node.node_id)?
         .filter(|(actor, _)| *actor == node)
         .map_or(0, |(_, listeners)| {
@@ -71,11 +74,14 @@ pub(super) fn listener_count(reader: &impl Reader, node: NodeActor) -> StorageRe
         }))
 }
 
-pub(super) fn has_node_grants(reader: &impl Reader, node: NodeActor) -> StorageResult<bool> {
+pub(in crate::apply) fn has_node_grants(
+    reader: &impl Reader,
+    node: NodeActor,
+) -> StorageResult<bool> {
     Ok(count(reader, &RecordKey::NodeHostnames(node))? != 0)
 }
 
-pub(super) fn guard_addresses(
+pub(in crate::apply) fn guard_addresses(
     reader: &impl Reader,
     node: NodeActor,
     allowed: &[IpAddr],
@@ -92,7 +98,10 @@ pub(super) fn guard_addresses(
     Ok(())
 }
 
-pub(super) fn project_count(reader: &impl Reader, project: ProjectScope) -> StorageResult<usize> {
+pub(in crate::apply) fn project_count(
+    reader: &impl Reader,
+    project: ProjectScope,
+) -> StorageResult<usize> {
     Ok(project_routes(reader, project)?.len())
 }
 
@@ -112,7 +121,7 @@ fn claim(reader: &impl Reader, route: Object) -> StorageResult<Option<HostnameCl
     }
 }
 
-pub(super) fn holds_route(reader: &impl Reader, route: Object) -> StorageResult<bool> {
+pub(in crate::apply) fn holds_route(reader: &impl Reader, route: Object) -> StorageResult<bool> {
     Ok(claim(reader, route)?.is_some_and(|claim| claim.state != HostnameState::Released))
 }
 
@@ -172,7 +181,7 @@ fn status(reader: &impl Reader, claim: &HostnameClaim) -> Decision<Box<HostnameS
     }))
 }
 
-pub(super) fn read(
+pub(in crate::apply) fn read(
     reader: &impl Reader,
     identity: Identity,
     query: HostnameQuery,
@@ -280,7 +289,11 @@ pub(super) fn read(
     }
 }
 
-pub(super) fn guard(reader: &impl Reader, identity: Identity, mutation: &Mutation) -> Decision<()> {
+pub(in crate::apply) fn guard(
+    reader: &impl Reader,
+    identity: Identity,
+    mutation: &Mutation,
+) -> Decision<()> {
     match *mutation {
         Mutation::ClaimHostname { route, .. } | Mutation::VerifyHostname { route, .. } => {
             ingress::check_publish(reader, identity, route, false)
@@ -823,7 +836,7 @@ fn observe(
     Ok(())
 }
 
-pub(super) fn confirm(
+pub(in crate::apply) fn confirm(
     reader: &impl Reader,
     identity: Identity,
     route: Object,
@@ -842,7 +855,7 @@ pub(super) fn confirm(
     Ok(plan)
 }
 
-pub(super) fn prepare(
+pub(in crate::apply) fn prepare(
     reader: &impl Reader,
     identity: Identity,
     command: &CommandV2,

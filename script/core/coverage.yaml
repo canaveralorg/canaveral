@@ -779,13 +779,13 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_domain::credentials::tests::passwords_use_salted_argon2id
+          - canaveral_domain::identity::credentials::tests::passwords_use_salted_argon2id
   - capabilities:
       - feature:credential-formats
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_domain::credentials::tests::credentials_have_canonical_encoding_and_separate_namespaces
+          - canaveral_domain::identity::credentials::tests::credentials_have_canonical_encoding_and_separate_namespaces
   - capabilities:
       - feature:credential-redaction
     checks:
@@ -11072,9 +11072,9 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::ingress_projection::committed_clock_releases_fenced_ingress_claims_only_after_each_grant
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::ingress_projection::ingress_only_node_prepares_before_receiving_a_routed_publication
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::ingress_projection::authenticated_ineligible_ingress_node_receives_and_acknowledges_withdrawal
-          - canaveral_domain::apply::ingress::budget::tests::project_share_division_is_deterministic_and_conserves_capacity
-          - canaveral_domain::apply::ingress::budget::tests::retained_ingress_shares_conserve_capacity_across_layout_and_cap_changes
-          - canaveral_domain::apply::ingress::budget::tests::live_ingress_grants_conserve_the_committed_cap_across_small_histories
+          - canaveral_domain::apply::network::ingress::budget::tests::project_share_division_is_deterministic_and_conserves_capacity
+          - canaveral_domain::apply::network::ingress::budget::tests::retained_ingress_shares_conserve_capacity_across_layout_and_cap_changes
+          - canaveral_domain::apply::network::ingress::budget::tests::live_ingress_grants_conserve_the_committed_cap_across_small_histories
           - command_roundtrip::command_roundtrip
   - capabilities:
       - feature:ingress-tcp-forwarding-deadline-and-budgets
@@ -11101,7 +11101,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::ingress_control::tests::refresh_limit_is_rolling_configurable_and_node_scoped
       - job: core/foundation-store
         tests:
-          - canaveral_domain::apply::ingress::projection::tests::complete_ingress_status_stays_serving_at_the_maximum_node_limit
+          - canaveral_domain::apply::network::ingress::projection::tests::complete_ingress_status_stays_serving_at_the_maximum_node_limit
   - capabilities:
       - feature:tcp-ingress-publication-authority
       - query:Ingress
@@ -11139,8 +11139,8 @@ coverage:
         tests:
           - canaveral_domain::testing::tests::memory_store_ingress_conforms
           - canaveral_store::tests::sqlite_store_ingress_conforms
-          - canaveral_domain::apply::ingress::tests::fence_requires_the_exact_claim_and_its_grant_deadline
-          - canaveral_domain::apply::ingress::tests::ingress_allocations_for_multiple_hosts_compose_in_one_transaction
+          - canaveral_domain::apply::network::ingress::tests::fence_requires_the_exact_claim_and_its_grant_deadline
+          - canaveral_domain::apply::network::ingress::tests::ingress_allocations_for_multiple_hosts_compose_in_one_transaction
           - command_roundtrip::command_roundtrip
   - capabilities:
       - api:getIngressLimits
@@ -11192,7 +11192,7 @@ coverage:
           - canaverald::ingress::https::tests::shared_https_freshness_stops_accepts_before_lease_closes_live_flows
       - job: core/foundation-store
         tests:
-          - canaveral_domain::apply::hostname::order::tests::https_projection_requires_current_certificate_and_splits_the_project_share
+          - canaveral_domain::apply::network::hostname::order::tests::https_projection_requires_current_certificate_and_splits_the_project_share
   - capabilities:
       - feature:ingress-shared-http-listeners
     checks:
@@ -11238,10 +11238,10 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::hostname_challenge_tests::hostname_challenge_is_acknowledged_by_both_advertised_nodes_over_mtls
       - job: core/foundation-store
         tests:
-          - canaveral_domain::apply::hostname::keys::tests::account_registration_preserves_the_committed_key_across_retries
-          - canaveral_domain::apply::hostname::order::tests::certificate_delivery_requires_current_identity_grant_and_certificate
+          - canaveral_domain::apply::network::hostname::keys::tests::account_registration_preserves_the_committed_key_across_retries
+          - canaveral_domain::apply::network::hostname::order::tests::certificate_delivery_requires_current_identity_grant_and_certificate
           - command_roundtrip::command_roundtrip
-          - canaveral_domain::apply::hostname::order::tests::challenge_requires_current_acknowledgements_from_every_advertised_node
+          - canaveral_domain::apply::network::hostname::order::tests::challenge_requires_current_acknowledgements_from_every_advertised_node
           - canaveral_store::tests::sealed_hostname_keys_survive_snapshot_without_plaintext
   - capabilities:
       - feature:ingress-http01-challenge-projection
@@ -11253,9 +11253,9 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::hostname_challenge_tests::hostname_challenge_is_acknowledged_by_both_advertised_nodes_over_mtls
       - job: core/foundation-store
         tests:
-          - canaveral_domain::apply::hostname::order::tests::challenge_requires_current_acknowledgements_from_every_advertised_node
-          - canaveral_domain::apply::hostname::order::tests::order_enforces_challenge_deadline_and_abandons_only_resolved_work
-          - canaveral_domain::apply::hostname::order::tests::challenge_refuses_old_identity_and_expired_offer_acknowledgements
+          - canaveral_domain::apply::network::hostname::order::tests::challenge_requires_current_acknowledgements_from_every_advertised_node
+          - canaveral_domain::apply::network::hostname::order::tests::order_enforces_challenge_deadline_and_abandons_only_resolved_work
+          - canaveral_domain::apply::network::hostname::order::tests::challenge_refuses_old_identity_and_expired_offer_acknowledgements
           - command_roundtrip::command_roundtrip
   - capabilities:
       - feature:ingress-acme-authority
@@ -11322,13 +11322,13 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::testing::tests::memory_store_hostnames_conform
-          - canaveral_domain::apply::hostname::tests::hostname_fence_releases_only_the_exact_incarnation_after_its_deadline
-          - canaveral_domain::apply::hostname::tests::hostname_order_window_expires_at_exactly_one_day
-          - canaveral_domain::apply::hostname::tests::hostname_proof_requires_an_active_control_verifier
-          - canaveral_domain::apply::hostname::tests::pruning_a_release_preserves_a_newer_hostname_epoch
-          - canaveral_domain::apply::hostname::order::tests::order_preserves_dispatch_intent_and_certificate_across_renewal_failure
-          - canaveral_domain::apply::hostname::order::tests::order_enforces_challenge_deadline_and_abandons_only_resolved_work
-          - canaveral_domain::apply::hostname::tests::hostname_becomes_active_after_every_selected_node_acknowledges
+          - canaveral_domain::apply::network::hostname::tests::hostname_fence_releases_only_the_exact_incarnation_after_its_deadline
+          - canaveral_domain::apply::network::hostname::tests::hostname_order_window_expires_at_exactly_one_day
+          - canaveral_domain::apply::network::hostname::tests::hostname_proof_requires_an_active_control_verifier
+          - canaveral_domain::apply::network::hostname::tests::pruning_a_release_preserves_a_newer_hostname_epoch
+          - canaveral_domain::apply::network::hostname::order::tests::order_preserves_dispatch_intent_and_certificate_across_renewal_failure
+          - canaveral_domain::apply::network::hostname::order::tests::order_enforces_challenge_deadline_and_abandons_only_resolved_work
+          - canaveral_domain::apply::network::hostname::tests::hostname_becomes_active_after_every_selected_node_acknowledges
           - canaveral_store::tests::hostname_records_survive_snapshot_install
   - capabilities:
       - feature:hostname-control-store-format

@@ -768,7 +768,7 @@ impl SqliteStore {
                 {
                     return Ok(None);
                 }
-                canaveral_domain::routed_project_slices(rows, node).map(Some)
+                canaveral_domain::network::routed_slices(rows, node).map(Some)
             })
             .await
     }
@@ -783,9 +783,9 @@ impl SqliteStore {
     )> {
         self.database
             .snapshot(move |rows| {
-                let networks = canaveral_domain::host_project_networks(rows, node)?;
+                let networks = canaveral_domain::network::host_networks(rows, node)?;
                 let address = match member {
-                    Some(work) => canaveral_domain::project_member_address(rows, node, work)?,
+                    Some(work) => canaveral_domain::network::member_address(rows, node, work)?,
                     None => None,
                 };
                 Ok((networks, address))
