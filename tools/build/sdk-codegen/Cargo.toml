@@ -1,0 +1,13 @@
+[package]
+name = "canaveral-sdk-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Generates the Canaveral SDK's route table, error codes and wire types from src/core/api/openapi.yaml"
+
+[dependencies]
+serde_json.workspace = true
+serde_yaml_ng = "0.10"

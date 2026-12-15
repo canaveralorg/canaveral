@@ -14,7 +14,7 @@ The core is being rewritten in Rust. It is under construction and **not
 released**: nothing can be installed from `main` as a supported product, and a
 passing test here does not show that a guest boots or a machine fails over on real
 hardware. The contract documents say what is implemented and what is not accepted
-yet. [Support](SUPPORT.md) says what 0.10.0 will support once it is published.
+yet. [Support](.github/SUPPORT.md) says what 0.10.0 will support once it is published.
 
 Release 0.9, the earlier TypeScript controller, is no longer on `main`. Its code
 and documents are at tag
@@ -22,30 +22,28 @@ and documents are at tag
 compatibility between 0.x and the new core.
 
 The web client and the TypeScript SDK were removed on 2026-12-15.
-[Canaveral Console](docs/console.md) replaces the web client and the
-[Rust SDK](docs/sdk.md) replaces the TypeScript SDK (D72, D73).
+[Canaveral Console](src/apps/console/guide.md) replaces the web client and the
+[Rust SDK](src/sdk/rust/guide.md) replaces the TypeScript SDK (D72, D73).
 
 ## Where to read
 
 | Read | For |
 | --- | --- |
 | [Architecture](docs/architecture.md) | Concepts, system shape, decisions and build order |
-| [Technical guide](docs/project-guidance.md) | An index of the core's contract documents in `docs/` |
-| [Contributing](CONTRIBUTING.md) | Checks, commits and pull requests |
-| [Security](SECURITY.md) | Supported versions and how to report a vulnerability |
+| [Technical guide](docs/project-guidance.md) | Project-wide and product-area guides |
+| [Contributing](.github/CONTRIBUTING.md) | Checks, commits and pull requests |
+| [Security](.github/SECURITY.md) | Supported versions and how to report a vulnerability |
+| [Support](.github/SUPPORT.md) | How to get help |
+| [Code of conduct](.github/CODE_OF_CONDUCT.md) | Community standards |
 
 | Path | Contains |
 | --- | --- |
-| `crates/` | The daemon `canaverald`, the drivers and the guest agent |
-| `apps/cli/` | The [`canaveral` command line client](apps/cli/README.md), with the MCP server |
-| `apps/console/` | [Canaveral Console](docs/console.md), the native desktop application, in its own workspace |
-| `sdk/` | The [SDK](docs/sdk.md), the one client of the API |
-| `crates/canaveral-vm/apple-helper/` | The Swift package for Apple's Virtualization framework |
-| `api/` | The API description |
-| `models/` | The lease protocol model |
-| `tools/` | Image builders and Canaveral OS |
-| `docs/` | The [architecture](docs/architecture.md) and the [technical guide](docs/project-guidance.md) |
-| `script/` | [Repository checks, fixtures and the lab](script/README.md) |
+| `src/apps/` | The [CLI](src/apps/cli/README.md), [Console](src/apps/console/README.md) and [daemon](src/apps/daemon/README.md) |
+| `src/core/` | [Access](src/core/access/README.md), [cluster](src/core/cluster/README.md), [compute](src/core/compute/README.md), networking and [storage](src/core/storage/README.md), with the assembled [OpenAPI contract](src/core/api/openapi.yaml) |
+| `src/sdk/rust/` | The [Rust SDK](src/sdk/rust/README.md) used by first-party clients |
+| `src/os/` | [Canaveral OS](src/os/README.md) and its mkosi configuration |
+| `docs/` | [Architecture](docs/architecture.md) and project-wide guides |
+| `tools/` | [Build, CI, lab and release tooling](tools/README.md) |
 
 ## Install
 
@@ -76,11 +74,11 @@ npm run setup                     # checker dependencies and Git hooks, once per
 cargo build --locked -p canaverald -p canaveral-cli
 cargo clippy -p <crate> --all-targets --locked -- -D warnings
 cargo test -p <crate> --locked
-npm run test:tools                # script/*.mjs and script/release/
+npm run test:tools                # build, hook and release tool tests
 ```
 
 `npm run hooks` installs only the Git hooks. The Console is its own workspace;
-see [docs/console.md](docs/console.md#build-run-and-test).
+see [src/apps/console/guide.md](src/apps/console/guide.md#build-run-and-test).
 
 A pull request gets fast checks only, and the merge queue runs
 [full validation](docs/testing.md#the-pipeline), so run the checks for what you

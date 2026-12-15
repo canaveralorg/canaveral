@@ -1,0 +1,33 @@
+[package]
+name = "canaveral-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Durable store and replication of the Canaveral domain records"
+
+[features]
+# Activated by the daemon's test build to park an actual subprocess at bootstrap.
+test-bootstrap-crash = []
+
+[dependencies]
+canaveral-domain = { path = "../../domain" }
+futures-util = { version = "0.3", default-features = false }
+openraft = { version = "=0.10.2", default-features = false, features = ["serde", "tokio-rt"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+tracing = "0.1"
+uuid = { workspace = true, features = ["v4"] }
+x509-parser = { version = "0.18", default-features = false }
+
+[dev-dependencies]
+canaveral-domain = { path = "../../domain", features = ["testing"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+tokio = { version = "1", features = ["io-std", "process", "rt-multi-thread", "test-util"] }

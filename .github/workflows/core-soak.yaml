@@ -34,13 +34,13 @@ jobs:
           java-version: '21'
       - id: tlc
         run: |
-          revision=$(models/lease/check.sh tlc-revision)
+          revision=$(src/core/cluster/models/lease/check.sh tlc-revision)
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: models/lease/.cache
-          key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('models/lease/check.sh') }}
-      - run: models/lease/check.sh soak
+          path: src/core/cluster/models/lease/.cache
+          key: lease-tlc-${{ runner.os }}-${{ runner.arch }}-${{ steps.tlc.outputs.revision }}-${{ hashFiles('src/core/cluster/models/lease/check.sh') }}
+      - run: src/core/cluster/models/lease/check.sh soak
   repeat:
     name: Repeat and soak (${{ matrix.os }})
     strategy:
@@ -66,4 +66,4 @@ jobs:
           build: daemon-default
       - env:
           CANAVERAL_TEST_SEED: ${{ matrix.seed }}
-        run: bash script/ci/repeat-tests.sh
+        run: bash tools/ci/repeat-tests.sh

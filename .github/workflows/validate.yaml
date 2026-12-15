@@ -35,10 +35,10 @@ jobs:
         with:
           node-version: '24.22.3'
       - if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
-        run: npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
+        run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - id: scope
         if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
-        run: node script/ci/ci-plan.mjs
+        run: node tools/ci/ci-plan.mjs
       - if: github.event_name != 'pull_request'
         run: echo "Full validation uses the required workflow jobs directly." >> "$GITHUB_STEP_SUMMARY"
   smoke:
@@ -81,8 +81,8 @@ jobs:
         with:
           node-version: '24.22.3'
       - run: npm run check:no-python
-      - run: node script/ci/check-links.mjs
-      - run: npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
+      - run: node tools/ci/check-links.mjs
+      - run: npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
       - uses: ./.github/actions/cargo-cache
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
         with:
@@ -93,29 +93,29 @@ jobs:
       - name: Run boundary, graph and validation checks
         shell: bash
         run: >-
-          (npm run check:boundaries && node script/ci/dependency-graph.mjs --check) &
+          (npm run check:boundaries && node tools/ci/dependency-graph.mjs --check) &
 
           checks=$!
 
           node --test --test-concurrency=4
-          script/check-no-python.test.mjs script/check-boundaries.test.mjs
-          script/ci/ci-plan.test.mjs script/ci/ci-gate.test.mjs script/ci/ci-integration.test.mjs
-          script/ci/check-coverage.test.mjs script/ci/workflow-startup.test.mjs script/ci/renovate.test.mjs script/ci/check-links.test.mjs
-          script/ci/check-evidence.test.mjs script/ci/dependency-graph.test.mjs
+          tools/ci/check-no-python.test.mjs tools/ci/check-boundaries.test.mjs
+          tools/ci/ci-plan.test.mjs tools/ci/ci-gate.test.mjs tools/ci/ci-integration.test.mjs
+          tools/ci/check-coverage.test.mjs tools/ci/workflow-startup.test.mjs tools/ci/renovate.test.mjs tools/ci/check-links.test.mjs
+          tools/ci/check-evidence.test.mjs tools/ci/dependency-graph.test.mjs
 
           wait "$checks"
       - name: Check the evidence matrix against the coverage map
-        run: node script/ci/check-evidence.mjs
+        run: node tools/ci/check-evidence.mjs
       - id: core-coverage
         env:
           FULL: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           if [[ "$FULL" == true ]]; then
             cargo fmt --all --check
-            node script/ci/check-coverage.mjs
+            node tools/ci/check-coverage.mjs
             echo 'inventory=full' >> "$GITHUB_OUTPUT"
           else
-            node script/ci/check-coverage.mjs --sources
+            node tools/ci/check-coverage.mjs --sources
             echo 'inventory=sources' >> "$GITHUB_OUTPUT"
           fi
           echo 'checked=true' >> "$GITHUB_OUTPUT"
@@ -141,8 +141,8 @@ jobs:
           shellcheck --version
           actionlint -shellcheck=shellcheck
           if [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == merge_group ]]; then
-            npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
-            node script/githooks.mjs check-diff "$BASE" HEAD
+            npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
+            node tools/ci/githooks.mjs check-diff "$BASE" HEAD
           fi
   ci-required:
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft == true && 'ci-draft' || 'ci-required' }}
@@ -167,7 +167,7 @@ jobs:
           BASE_CHECK: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           GATE_TOKEN: ${{ github.token }}
-        run: node script/ci/ci-gate.mjs
+        run: node tools/ci/ci-gate.mjs
       # Whose run this is, for carried runs after a title, body or label change.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.draft != true && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))

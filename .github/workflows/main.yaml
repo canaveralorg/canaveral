@@ -38,7 +38,7 @@ jobs:
           # Set to shadow to always run full validation and report the decision.
           MAIN_VALIDATION_MODE: enforce
           GATE_TOKEN: ${{ github.token }}
-        run: node script/ci/ci-gate.mjs --verify-main
+        run: node tools/ci/ci-gate.mjs --verify-main
       # The files that form the shared cache keys, the cache action and this
       # workflow. A dispatch has no earlier revision, and an unknown one counts
       # as a change.
@@ -56,9 +56,9 @@ jobs:
               echo "$output=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          decide refresh Cargo.lock Cargo.toml ':(glob)crates/**/Cargo.toml' apps/cli/Cargo.toml ':(glob)sdk/*/Cargo.toml' \
-            rust-toolchain.toml .cargo models/lease/check.sh .github/actions/cargo-cache
-          decide refresh-console apps/console/Cargo.lock apps/console/Cargo.toml apps/console/rust-toolchain.toml
+          decide refresh Cargo.lock Cargo.toml ':(glob)src/core/**/Cargo.toml' ':(glob)src/apps/daemon/**/Cargo.toml' src/apps/cli/Cargo.toml ':(glob)src/sdk/**/Cargo.toml' ':(glob)tools/build/**/Cargo.toml' \
+            rust-toolchain.toml .cargo src/core/cluster/models/lease/check.sh .github/actions/cargo-cache
+          decide refresh-console src/apps/console/Cargo.lock src/apps/console/Cargo.toml src/apps/console/rust-toolchain.toml
       - name: Summarize verifier failure
         if: failure() || cancelled()
         run: |

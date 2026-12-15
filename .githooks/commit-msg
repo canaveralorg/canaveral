@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installed by `npm run hooks`; the logic is in script/githooks.mjs.
-script="$(git rev-parse --show-toplevel)/script/githooks.mjs"
+# Installed by `npm run hooks`; the logic is in tools/ci/githooks.mjs.
+script="$(git rev-parse --show-toplevel)/tools/ci/githooks.mjs"
 [ -f "$script" ] || exit 0
 exec node "$script" commit-msg "$@"

@@ -1,0 +1,29 @@
+[package]
+name = "canaveral-contract-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "A test-only operation that proves the API contract is generated from one source"
+
+# Test code: it may use contract and tool crates, and nothing may depend on
+# it. See tools/ci/check-boundaries.mjs.
+[package.metadata.canaveral]
+component = "test"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["query", "tokio"] }
+canaveral-api = { path = "../.." }
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+canaveral-api-gen = { path = "../../../../../tools/build/api-gen" }
+
+[dev-dependencies]
+canaveral-api-gen = { path = "../../../../../tools/build/api-gen" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }

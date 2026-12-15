@@ -80,7 +80,7 @@ in `.github/workflows/core.yaml` and its callers.
 The Swift package is kept (architecture: port). Its new helper targets
 (`CanaveralVMHelper` and its libraries) were added after the tag and are not
 0.9 parts. Which targets are bound to the `Driver` contract is in the
-[Apple VM driver](apple-vms.md#parts). On 15 December 2026 the package moved to
+[Apple VM driver](../src/core/compute/backends/vm/providers/apple/README.md#parts). On 15 December 2026 the package moved to
 `crates/canaveral-vm/apple-helper/`, beside the driver it serves, and its two
 documents moved to `docs/`.
 
@@ -88,7 +88,7 @@ documents moved to `docs/`.
 | --- | --- | --- | --- |
 | `VirtualMachines/.gitignore` | kept and ported | The root `.gitignore`, which covers its rules. Deleted in the clean-up before the modular core | CVRL-113 |
 | `VirtualMachines/Apps` | kept unchanged | `crates/canaveral-vm/apple-helper/Apps/`. See [targets](#swift-targets) | CVRL-113 |
-| `VirtualMachines/Documentation` | kept and ported | [`docs/macos-guest-helper.md`](macos-guest-helper.md) and [`docs/macos-desktop-image.md`](macos-desktop-image.md), moved out of the package on 15 December 2026. They are `MacGuestHelper.md` and `MacGuestImage.md`, which came from the deleted 0.9 macOS guest documents in `703904fc`. `DirectBoot.md`, which documented only the 0.9 runner, was deleted with it on 15 December 2026 | CVRL-121 |
+| `VirtualMachines/Documentation` | kept and ported | [`docs/macos-guest-helper.md`](../src/core/compute/backends/vm/providers/apple/guest-helpers.md) and [`docs/macos-desktop-image.md`](../src/core/compute/backends/vm/providers/apple/desktop-image.md), moved out of the package on 15 December 2026. They are `MacGuestHelper.md` and `MacGuestImage.md`, which came from the deleted 0.9 macOS guest documents in `703904fc`. `DirectBoot.md`, which documented only the 0.9 runner, was deleted with it on 15 December 2026 | CVRL-121 |
 | `VirtualMachines/GuestHelpers` | retired under D67 | The 0.9 Node desktop bridge. It tested no Canaveral code and was deleted, with the `linux-capabilities` job that ran its tests, in the clean-up before the modular core | CVRL-132 |
 | `VirtualMachines/LinuxAgent` | replaced by D15 | The `seven-agent` service. Deleted in `406a609a`; the one guest agent is `crates/canaveral-agent` | CVRL-132 |
 | `VirtualMachines/Package.swift` | kept and ported | `crates/canaveral-vm/apple-helper/Package.swift`, with the helper targets added | CVRL-113 |
@@ -112,7 +112,7 @@ The targets of `Package.swift` at the tag. The 0.9 products among them were dele
 | `VirtualMachines/Apps/MachineHost` | retired under D67 | Target `CanaveralMachineHost`. Deleted on 15 December 2026 by owner decision: the package keeps only the VM helper, `CanaveralVMCore` and the macOS guest helpers | CVRL-113 |
 | `VirtualMachines/Apps/AssignedGuest` | kept unchanged | `crates/canaveral-vm/apple-helper/Apps/AssignedGuest`, target `CanaveralAssignedGuest`. Not bound to the `Driver` contract | CVRL-113 |
 | `VirtualMachines/Apps/GuestHelper` | kept unchanged | `crates/canaveral-vm/apple-helper/Apps/GuestHelper`, target `CanaveralGuest`. Not bound to the `Driver` contract | CVRL-113 |
-| `VirtualMachines/Apps/VMRunner` | retired under D67 | Target `CanaveralVMRunner`. The 0.9 runner, whose trials are the only Apple hardware evidence ([Apple VM driver](apple-vms.md#evidence)). Deleted on 15 December 2026 by owner decision: the package keeps only the VM helper, `CanaveralVMCore` and the macOS guest helpers | CVRL-113 |
+| `VirtualMachines/Apps/VMRunner` | retired under D67 | Target `CanaveralVMRunner`. The 0.9 runner, whose trials are the only Apple hardware evidence ([Apple VM driver](../src/core/compute/backends/vm/providers/apple/README.md#evidence)). Deleted on 15 December 2026 by owner decision: the package keeps only the VM helper, `CanaveralVMCore` and the macOS guest helpers | CVRL-113 |
 | `VirtualMachines/Tests/VMConfigurationCheck` | retired under D67 | Target `CanaveralVMCheck`. Deleted on 15 December 2026 by owner decision: the package keeps only the VM helper, `CanaveralVMCore` and the macOS guest helpers | CVRL-113 |
 | `VirtualMachines/Tests/CanaveralMachineTests` | kept and ported | `crates/canaveral-vm/apple-helper/Tests/CanaveralVMCoreTests`, with the guest fixtures from `fixtures/`. The suites of the deleted 0.9 products were deleted with them on 15 December 2026 | CVRL-113 |
 
@@ -131,11 +131,11 @@ core replaces it (D19). Read it at the tag for behaviour and edge cases.
 
 | Path | Disposition | Destination or decision | Issue |
 | --- | --- | --- | --- |
-| `coordination/native-acceptance` | retired under D67 | The 0.9 native trial records. Cited from the tag by the [Apple VM driver](apple-vms.md#evidence) and the [mobile drivers](mobile-drivers.md#what-is-proven) | CVRL-121 |
+| `coordination/native-acceptance` | retired under D67 | The 0.9 native trial records. Cited from the tag by the [Apple VM driver](../src/core/compute/backends/vm/providers/apple/README.md#evidence) and the [mobile drivers](../src/core/compute/backends/mobile/guide.md#what-is-proven) | CVRL-121 |
 | `coordination/package-lock.json` | retired under D67 | Deleted in `703904fc` | CVRL-121 |
 | `coordination/package.json` | retired under D67 | Deleted in `703904fc` | CVRL-121 |
 | `coordination/src` | replaced by D19 | The Rust core: `crates/canaverald`, `crates/canaveral-domain`, `crates/canaveral-store` and the crates beside them. See [modules](#coordination-modules) | CVRL-121 |
-| `coordination/test` | retired under D67 | The mobile lease tests were carried into `crates/canaveral-mobile` and `crates/canaveral-mobile-native` ([which ones](mobile-drivers.md#the-09-tests)) | CVRL-121, CVRL-133 |
+| `coordination/test` | retired under D67 | The mobile lease tests were carried into `crates/canaveral-mobile` and `crates/canaveral-mobile-native` ([which ones](../src/core/compute/backends/mobile/guide.md#the-09-tests)) | CVRL-121, CVRL-133 |
 | `coordination/tsconfig.json` | retired under D67 | Deleted in `703904fc` | CVRL-121 |
 
 ### Coordination modules
@@ -146,7 +146,7 @@ Each module directory under `coordination/src` at the tag.
 | --- | --- | --- | --- |
 | `coordination/src/cold-storage` | replaced by D5 | Parking machines in object storage. The architecture subsumes it into volume moves and backups (phase 4, not built) | CVRL-121 |
 | `coordination/src/control` | replaced by D19 | The controller: accounts, leases, machines, templates, sessions, transfers, images, inference, warm pools, baselines, cold storage, live views, tunnels and updates. Leases, placement and identity are in `crates/canaveral-domain` and `crates/canaverald`. Warm pools, baselines, live views and tunnels were set aside by D33 | CVRL-121 |
-| `coordination/src/guest` | replaced by D15 | The Node guest worker: files, shells, terminals, display and Linux services inside a guest. The one guest agent is `crates/canaveral-agent` ([what was ported](guest-agent.md#release-09-agent)) | CVRL-115 |
+| `coordination/src/guest` | replaced by D15 | The Node guest worker: files, shells, terminals, display and Linux services inside a guest. The one guest agent is `crates/canaveral-agent` ([what was ported](../src/core/compute/backends/vm/guest-agent/guide.md#release-09-agent)) | CVRL-115 |
 | `coordination/src/guest/windows` | retired under D67 | The Windows guest worker. It had no recorded run on real hardware and informs the agent's Windows build | CVRL-121 |
 | `coordination/src/host-runtimes` | retired under D67 | Runtime inventory and qualified pins of the 0.9 host, set aside with qualification by D33 | CVRL-121 |
 | `coordination/src/providers` | kept and ported | Partly ported. See [providers](#providers) | CVRL-114 |
@@ -158,13 +158,13 @@ The 25 files of `coordination/src/providers` at the tag.
 
 | Path | Disposition | Destination or decision | Issue |
 | --- | --- | --- | --- |
-| `coordination/src/providers/android.ts`, `ios.ts`, `mobile.ts`, `mobile-native.ts`, `mobile-runtimes.ts`, `lease-supervision.ts` | kept and ported | The Android and iOS lease logic, in `crates/canaveral-mobile` beside the supervisor in `crates/canaveral-mobile-native` ([changes](mobile-drivers.md#changed-from-09)) | CVRL-114, CVRL-133 |
+| `coordination/src/providers/android.ts`, `ios.ts`, `mobile.ts`, `mobile-native.ts`, `mobile-runtimes.ts`, `lease-supervision.ts` | kept and ported | The Android and iOS lease logic, in `crates/canaveral-mobile` beside the supervisor in `crates/canaveral-mobile-native` ([changes](../src/core/compute/backends/mobile/guide.md#changed-from-09)) | CVRL-114, CVRL-133 |
 | `coordination/src/providers/android-baselines.ts` | retired under D67 | Device baselines. Subsumed by snapshots in the architecture | CVRL-121 |
 | `coordination/src/providers/android-tunnels.ts`, `android-video.ts`, `ios-video.ts`, `simulator-display.ts` | retired under D67 | Recording, live view and tunnels, set aside by D33 | CVRL-121 |
 | `coordination/src/providers/ios-apps.ts`, `ios-artifact.ts` | retired under D67 | App operations return as contract operations when the mobile drivers are bound (D70) | CVRL-121 |
 | `coordination/src/providers/apple.ts`, `apple-binding.ts`, `apple-cold.ts`, `apple-nat.ts` | replaced by D27 | The Apple VM driver, `crates/canaveral-vm/src/apple.rs`, with the Swift helper | CVRL-113 |
 | `coordination/src/providers/apple-native.rs` | kept and ported | `crates/canaveral-apple-native/src/native.rs` (`a1514c6f`) | CVRL-113 |
-| `coordination/src/providers/guest-tls.ts` | retired under D67 | Launch TLS identities for macOS guests. The Swift side has no test until the new driver issues launch identities ([why](apple-vms.md#evidence)) | CVRL-121 |
+| `coordination/src/providers/guest-tls.ts` | retired under D67 | Launch TLS identities for macOS guests. The Swift side has no test until the new driver issues launch identities ([why](../src/core/compute/backends/vm/providers/apple/README.md#evidence)) | CVRL-121 |
 | `coordination/src/providers/hyperv.ts` | retired under D67 | Windows machines are not hosts (D8) | CVRL-121 |
 | `coordination/src/providers/libvirt.ts`, `libvirt-native.ts`, `libvirt-ownership.ts`, `libvirt-process.ts` | replaced by D27 | QEMU driven directly by the daemon, in `crates/canaveral-vm` | CVRL-121 |
 | `coordination/src/providers/index.ts` | retired under D67 | Provider registry of the 0.9 host | CVRL-121 |
@@ -176,19 +176,19 @@ The 73 files directly under `coordination/src`, by responsibility.
 | Path | Disposition | Destination or decision | Issue |
 | --- | --- | --- | --- |
 | `coordination/src/canaverald.ts`, `main.ts`, `http.ts`, `local.ts`, `sse.ts`, `strict-json.ts`, `errors.ts`, `contracts.ts`, `sqlite.ts`, `tls-reload.ts`, `resource-domains.ts`, `physical-domains.ts` | replaced by D24 | The daemon, its HTTP surface and its storage. The Rust daemon `crates/canaverald` with openraft and SQLite in `crates/canaveral-store` | CVRL-121 |
-| `coordination/src/accounts.ts`, `authorization.ts`, `identity-client.ts`, `identity-protocol.ts`, `identity-worker.ts`, `consumers.ts`, `consumer-client.ts` | replaced by D11 | Accounts, keys and authorization. Organisations, projects and keys in `crates/canaveral-domain` and `crates/canaverald` ([foundation](foundation.md)) | CVRL-121 |
+| `coordination/src/accounts.ts`, `authorization.ts`, `identity-client.ts`, `identity-protocol.ts`, `identity-worker.ts`, `consumers.ts`, `consumer-client.ts` | replaced by D11 | Accounts, keys and authorization. Organisations, projects and keys in `crates/canaveral-domain` and `crates/canaverald` ([foundation](../src/core/foundation/guide.md)) | CVRL-121 |
 | `coordination/src/cli.ts`, `account-cli.ts`, `agent-cli.ts`, `observability-cli.ts`, `tunnel-cli.ts` | replaced by D50 | The `canaveral` CLI in `apps/cli`. The observability and tunnel commands went with D33 | CVRL-121 |
-| `coordination/src/mcp.ts`, `agent-instructions.ts` | replaced by D50 | The MCP server in `apps/cli/src/mcp` ([MCP](mcp.md)) | CVRL-121 |
-| `coordination/src/sdk.ts`, `sdk-files.ts`, `accessibility-sdk.ts`, `browser-sdk.ts`, `terminal-sdk.ts`, `linux-transfer-sdk.ts`, `video-sdk.ts`, `visual-sdk.ts`, `tunnel-sdk.ts` | replaced by D72 | The Rust SDK in `sdk/rust` ([SDK](sdk.md)) | CVRL-131 |
-| `coordination/src/requests.ts`, `capacity.ts`, `placement.ts`, `pressure.ts`, `linux-leases.ts`, `linux-operations.ts` | replaced by D13 | Requests, budgets and placement. The ephemeral queue and scheduler in `crates/canaveral-domain` ([ephemeral queue](ephemeral.md)) | CVRL-121 |
+| `coordination/src/mcp.ts`, `agent-instructions.ts` | replaced by D50 | The MCP server in `apps/cli/src/mcp` ([MCP](../src/apps/cli/src/mcp/README.md)) | CVRL-121 |
+| `coordination/src/sdk.ts`, `sdk-files.ts`, `accessibility-sdk.ts`, `browser-sdk.ts`, `terminal-sdk.ts`, `linux-transfer-sdk.ts`, `video-sdk.ts`, `visual-sdk.ts`, `tunnel-sdk.ts` | replaced by D72 | The Rust SDK in `sdk/rust` ([SDK](../src/sdk/rust/guide.md)) | CVRL-131 |
+| `coordination/src/requests.ts`, `capacity.ts`, `placement.ts`, `pressure.ts`, `linux-leases.ts`, `linux-operations.ts` | replaced by D13 | Requests, budgets and placement. The ephemeral queue and scheduler in `crates/canaveral-domain` ([ephemeral queue](../src/core/compute/environments/guide.md)) | CVRL-121 |
 | `coordination/src/host.ts`, `host-bootstrap.ts`, `host-deployment.ts`, `enrollment.ts`, `runtime-process.ts`, `native-clock.ts` | replaced by D9 | The host role in `crates/canaverald`, node enrolment, and self-stop in `crates/canaveral-supervisor`. Runner enrolment is retired | CVRL-121 |
-| `coordination/src/agent-session.ts`, `agent-device.ts`, `linux-transfers.ts` | replaced by D15 | Capability contracts in `api/openapi.yaml` and `crates/canaveral-capability`, served by `crates/canaverald` ([capability contracts](capability-contracts.md#what-changed-from-release-09)) | CVRL-116 |
+| `coordination/src/agent-session.ts`, `agent-device.ts`, `linux-transfers.ts` | replaced by D15 | Capability contracts in `api/openapi.yaml` and `crates/canaveral-capability`, served by `crates/canaverald` ([capability contracts](../src/core/access/capabilities/contracts.md#what-changed-from-release-09)) | CVRL-116 |
 | `coordination/src/browser-playwright.ts`, `browser-runtime.ts` | retired under D67 | Browser sessions are an ephemeral kind (D4) with no driver yet. `tools/browser-image` installs the browsers | CVRL-121 |
 | `coordination/src/app-artifact-client.ts`, `app-artifact-contract.ts`, `app-artifact-source.ts` | retired under D67 | `apps.install` takes a workspace path instead of an artifact | CVRL-121 |
 | `coordination/src/model-job.ts`, `model-jobs.ts`, `model-requests.ts`, `model-settlement.ts`, `inference-runtime.ts` | replaced by D20 | Managed model endpoints, phase 5, not built | CVRL-121 |
 | `coordination/src/events.ts`, `usage.ts`, `alerts.ts`, `observability.ts` | retired under D67 | Events, usage and alerts, set aside by D33 | CVRL-121 |
 | `coordination/src/live-capture.ts`, `capture-journals.ts`, `mobile-live.ts`, `mobile-video.ts`, `tunnel-relay.ts` | retired under D67 | Recording, live view and tunnels, set aside by D33 | CVRL-121 |
-| `coordination/src/private-preview.ts`, `dashboard-previews.ts`, `linux-preview.ts` | replaced by D16 | Private previews become routes ([ingress](ingress.md)) | CVRL-121 |
+| `coordination/src/private-preview.ts`, `dashboard-previews.ts`, `linux-preview.ts` | replaced by D16 | Private previews become routes ([ingress](../src/core/networking/ingress/README.md)) | CVRL-121 |
 | `coordination/src/dashboard.ts` | replaced by D73 | The Node gateway of the dashboard. The Console in `apps/console` talks to the API through the SDK | CVRL-121 |
 
 ## crates
@@ -202,7 +202,7 @@ added after it.
 | `crates/apple-satellite` | replaced by D9 | The runner's job merges into the host role of `crates/canaverald`. Deleted in `19d47a39` | CVRL-120 |
 | `crates/boot-bundle` | kept and ported | `crates/canaveral-boot-bundle` (packages `canaveral-boot-bundle` and `canaveral-bootstrap`). Boot manifest and launch format version 3 in `406a609a` | CVRL-132 |
 | `crates/execution-core` | replaced by D9 | As `crates/apple-satellite`. Deleted in `19d47a39` | CVRL-120 |
-| `crates/guest-agent` | kept and ported | Its vsock channel, Linux boot and workspace disk checks moved into `crates/canaveral-agent`; the crate was deleted in `406a609a` ([what was ported and dropped](guest-agent.md#release-09-agent)) | CVRL-115, CVRL-132 |
+| `crates/guest-agent` | kept and ported | Its vsock channel, Linux boot and workspace disk checks moved into `crates/canaveral-agent`; the crate was deleted in `406a609a` ([what was ported and dropped](../src/core/compute/backends/vm/guest-agent/guide.md#release-09-agent)) | CVRL-115, CVRL-132 |
 | `crates/guest-protocol` | kept and ported | `crates/canaveral-agent-protocol`; the crate and its wire document were deleted in `406a609a` | CVRL-115, CVRL-132 |
 | `crates/host-installer` | replaced by D22 | The install command in `crates/canaveral-install`. Its container runtime pins moved to `crates/canaveral-container/runtime-pins.json` (`4b13042c`). Deleted in `703904fc` | CVRL-119, CVRL-121 |
 | `crates/libvirt-native` | replaced by D27 | QEMU driven directly, in `crates/canaveral-vm`. Deleted in `19d47a39` | CVRL-120 |
@@ -253,60 +253,60 @@ port.
 | Path | Disposition | Destination or decision | Issue |
 | --- | --- | --- | --- |
 | `docs/access-transport.md` | retired under D67 | | CVRL-121 |
-| `docs/accounts-and-tokens.md` | retired under D67 | Subject now in [foundation](foundation.md) | CVRL-121 |
-| `docs/agent-surfaces.md` | retired under D67 | Subject now in [capabilities](capabilities.md) and [MCP](mcp.md) | CVRL-121 |
+| `docs/accounts-and-tokens.md` | retired under D67 | Subject now in [foundation](../src/core/foundation/guide.md) | CVRL-121 |
+| `docs/agent-surfaces.md` | retired under D67 | Subject now in [capabilities](../src/core/access/capabilities/guide.md) and [MCP](../src/apps/cli/src/mcp/README.md) | CVRL-121 |
 | `docs/alerts.md` | retired under D67 | Set aside by D33 | CVRL-121 |
-| `docs/android-runtime-ownership.md` | retired under D67 | Subject now in [mobile drivers](mobile-drivers.md) | CVRL-121 |
+| `docs/android-runtime-ownership.md` | retired under D67 | Subject now in [mobile drivers](../src/core/compute/backends/mobile/guide.md) | CVRL-121 |
 | `docs/android-transfer.md` | retired under D67 | | CVRL-121 |
 | `docs/applications.md` | retired under D67 | | CVRL-121 |
 | `docs/browser-api.md` | retired under D67 | | CVRL-121 |
 | `docs/canaveral-completion-plan.md` | retired under D67 | The [build order](architecture.md#build-order) replaces the plan | CVRL-121 |
 | `docs/client-recovery.md` | retired under D67 | | CVRL-121 |
-| `docs/cluster-hosts.md` | retired under D67 | Subject now in [cluster](cluster.md). Deleted in `19d47a39` | CVRL-120 |
+| `docs/cluster-hosts.md` | retired under D67 | Subject now in [cluster](../src/core/cluster/README.md). Deleted in `19d47a39` | CVRL-120 |
 | `docs/cold-storage.md` | retired under D67 | Subsumed into volume moves and backups | CVRL-121 |
 | `docs/consumer-api.md` | retired under D67 | The new contract is `api/openapi.yaml` (D19) | CVRL-121 |
 | `docs/consumer-operations.md` | retired under D67 | | CVRL-121 |
-| `docs/consumer-sdk.md` | retired under D67 | Subject now in [SDK](sdk.md) | CVRL-121 |
-| `docs/dashboard-api-coverage.md` | retired under D67 | Replaced by D73: [Console](console.md) | CVRL-121 |
-| `docs/dashboard-design.md` | retired under D67 | Replaced by D73: [Console](console.md) | CVRL-121 |
-| `docs/dashboard.md` | retired under D67 | Replaced by D73: [Console](console.md) | CVRL-121 |
-| `docs/devices.md` | retired under D67 | Subject now in [mobile drivers](mobile-drivers.md) | CVRL-121 |
+| `docs/consumer-sdk.md` | retired under D67 | Subject now in [SDK](../src/sdk/rust/guide.md) | CVRL-121 |
+| `docs/dashboard-api-coverage.md` | retired under D67 | Replaced by D73: [Console](../src/apps/console/guide.md) | CVRL-121 |
+| `docs/dashboard-design.md` | retired under D67 | Replaced by D73: [Console](../src/apps/console/guide.md) | CVRL-121 |
+| `docs/dashboard.md` | retired under D67 | Replaced by D73: [Console](../src/apps/console/guide.md) | CVRL-121 |
+| `docs/devices.md` | retired under D67 | Subject now in [mobile drivers](../src/core/compute/backends/mobile/guide.md) | CVRL-121 |
 | `docs/doctor.md` | retired under D67 | | CVRL-121 |
 | `docs/error-codes.md` | retired under D67 | The new error codes are in `api/openapi.yaml` | CVRL-121 |
 | `docs/events.md` | retired under D67 | Set aside by D33 | CVRL-121 |
 | `docs/getting-started.md` | retired under D67 | | CVRL-121 |
-| `docs/guest-access.md` | retired under D67 | Subject now in [capabilities](capabilities.md) | CVRL-121 |
-| `docs/guest-wire.md` | retired under D67 | Deleted with `crates/guest-protocol` in `406a609a`. Subject now in [guest agent](guest-agent.md) | CVRL-132 |
+| `docs/guest-access.md` | retired under D67 | Subject now in [capabilities](../src/core/access/capabilities/guide.md) | CVRL-121 |
+| `docs/guest-wire.md` | retired under D67 | Deleted with `crates/guest-protocol` in `406a609a`. Subject now in [guest agent](../src/core/compute/backends/vm/guest-agent/guide.md) | CVRL-132 |
 | `docs/host-installation-paths.md` | retired under D67 | Subject now in `crates/canaveral-install/README.md` | CVRL-121 |
 | `docs/host-runtimes.md` | retired under D67 | Runtime qualification set aside by D33 | CVRL-121 |
 | `docs/image-registry.md` | retired under D67 | | CVRL-121 |
 | `docs/images.md` | retired under D67 | | CVRL-121 |
 | `docs/inference.md` | retired under D67 | Replaced by D20, not built | CVRL-121 |
 | `docs/infrastructure.md` | retired under D67 | | CVRL-121 |
-| `docs/lease-eligibility.md` | retired under D67 | Subject now in [ephemeral queue and leases](ephemeral.md) | CVRL-121 |
-| `docs/leases.md` | retired under D67 | Subject now in [ephemeral queue and leases](ephemeral.md) | CVRL-121 |
+| `docs/lease-eligibility.md` | retired under D67 | Subject now in [ephemeral queue and leases](../src/core/compute/environments/guide.md) | CVRL-121 |
+| `docs/leases.md` | retired under D67 | Subject now in [ephemeral queue and leases](../src/core/compute/environments/guide.md) | CVRL-121 |
 | `docs/libvirt-resource-ownership.md` | retired under D67 | Replaced by D27 | CVRL-121 |
 | `docs/libvirt-supervision.md` | retired under D67 | Replaced by D27. Deleted in `19d47a39` | CVRL-120 |
-| `docs/linux-boot-bundle.md` | kept and ported | [`docs/linux-boot-bundle.md`](linux-boot-bundle.md) | CVRL-132 |
+| `docs/linux-boot-bundle.md` | kept and ported | [`docs/linux-boot-bundle.md`](../src/core/compute/backends/vm/boot/guide.md) | CVRL-132 |
 | `docs/linux-command-operations.md` | retired under D67 | | CVRL-121 |
 | `docs/linux-egress-policy.md` | retired under D67 | | CVRL-121 |
 | `docs/linux-lease-controller.md` | retired under D67 | | CVRL-121 |
-| `docs/macos-desktop-image.md` | retired under D67 | Moved in substance to the package's `MacGuestImage.md`, which returned to this path on 15 December 2026: [`docs/macos-desktop-image.md`](macos-desktop-image.md) | CVRL-121 |
-| `docs/macos-display-input.md` | retired under D67 | Moved in substance to the package's `MacGuestHelper.md`, now [`docs/macos-guest-helper.md`](macos-guest-helper.md) | CVRL-121 |
+| `docs/macos-desktop-image.md` | retired under D67 | Moved in substance to the package's `MacGuestImage.md`, which returned to this path on 15 December 2026: [`docs/macos-desktop-image.md`](../src/core/compute/backends/vm/providers/apple/desktop-image.md) | CVRL-121 |
+| `docs/macos-display-input.md` | retired under D67 | Moved in substance to the package's `MacGuestHelper.md`, now [`docs/macos-guest-helper.md`](../src/core/compute/backends/vm/providers/apple/guest-helpers.md) | CVRL-121 |
 | `docs/macos-guest-access.md` | retired under D67 | As above | CVRL-121 |
 | `docs/macos-guest-accessibility.md` | retired under D67 | As above | CVRL-121 |
 | `docs/macos-guest-files.md` | retired under D67 | As above | CVRL-121 |
 | `docs/macos-guest-shells.md` | retired under D67 | As above | CVRL-121 |
-| `docs/mobile-control.md` | retired under D67 | Subject now in [mobile drivers](mobile-drivers.md) | CVRL-121 |
+| `docs/mobile-control.md` | retired under D67 | Subject now in [mobile drivers](../src/core/compute/backends/mobile/guide.md) | CVRL-121 |
 | `docs/mobile-host-upkeep.md` | retired under D67 | | CVRL-121 |
 | `docs/model-controller.md` | retired under D67 | Replaced by D20, not built | CVRL-121 |
 | `docs/model-job-contract.md` | retired under D67 | Replaced by D20, not built | CVRL-121 |
 | `docs/model-runtimes.md` | retired under D67 | Replaced by D20, not built. Deleted in `19d47a39` | CVRL-120 |
 | `docs/orchestration.md` | retired under D67 | | CVRL-121 |
 | `docs/power-and-recovery.md` | retired under D67 | | CVRL-121 |
-| `docs/private-preview-routing.md` | retired under D67 | Subsumed into routes ([ingress](ingress.md)) | CVRL-121 |
+| `docs/private-preview-routing.md` | retired under D67 | Subsumed into routes ([ingress](../src/core/networking/ingress/README.md)) | CVRL-121 |
 | `docs/project-guidance.md` | kept and ported | [`docs/project-guidance.md`](project-guidance.md), rewritten for the new core | CVRL-121 |
-| `docs/requests.md` | retired under D67 | Subject now in [ephemeral queue and leases](ephemeral.md) | CVRL-121 |
+| `docs/requests.md` | retired under D67 | Subject now in [ephemeral queue and leases](../src/core/compute/environments/guide.md) | CVRL-121 |
 | `docs/runner-enrollment.md` | retired under D67 | Runner enrolment is retired (D9) | CVRL-121 |
 | `docs/running.md` | retired under D67 | | CVRL-121 |
 | `docs/runtime-qualification.md` | retired under D67 | Set aside by D33 | CVRL-121 |
@@ -314,13 +314,13 @@ port.
 | `docs/rust-model-execution.md` | retired under D67 | Replaced by D20, not built. Deleted in `19d47a39` | CVRL-120 |
 | `docs/scoped-accessibility.md` | retired under D67 | | CVRL-121 |
 | `docs/self-hosting.md` | retired under D67 | | CVRL-121 |
-| `docs/session-protocol.md` | retired under D67 | Subject now in [capabilities](capabilities.md) | CVRL-121 |
+| `docs/session-protocol.md` | retired under D67 | Subject now in [capabilities](../src/core/access/capabilities/guide.md) | CVRL-121 |
 | `docs/simlock-parity.md` | retired under D67 | | CVRL-121 |
 | `docs/templates.md` | retired under D67 | | CVRL-121 |
-| `docs/terminal-sdk.md` | retired under D67 | Subject now in [SDK](sdk.md) | CVRL-121 |
+| `docs/terminal-sdk.md` | retired under D67 | Subject now in [SDK](../src/sdk/rust/guide.md) | CVRL-121 |
 | `docs/tls-clients.md` | retired under D67 | | CVRL-121 |
 | `docs/usage.md` | retired under D67 | Set aside by D33 | CVRL-121 |
-| `docs/visual-sdk.md` | retired under D67 | Subject now in [SDK](sdk.md) | CVRL-121 |
+| `docs/visual-sdk.md` | retired under D67 | Subject now in [SDK](../src/sdk/rust/guide.md) | CVRL-121 |
 | `docs/warm-pool-and-baselines.md` | retired under D67 | Set aside by D33 | CVRL-121 |
 | `docs/windows-guest-accessibility.md` | retired under D67 | Went with the Windows guest worker | CVRL-121 |
 | `docs/windows-guest-display.md` | retired under D67 | Went with the Windows guest worker | CVRL-121 |
@@ -451,9 +451,9 @@ rest of 0.9. Read them at commit `740d1e6d`. They are outside the check above.
 
 | Path at `740d1e6d` | Disposition | Destination or decision | Issue |
 | --- | --- | --- | --- |
-| `coordination/src/protocol/capabilities` | kept and ported | The capability contracts, restated in `api/openapi.yaml` and `crates/canaveral-capability` ([what changed](capability-contracts.md#what-changed-from-release-09)). The architecture's table names this path in the reference copy; it is not at the tag | CVRL-116 |
+| `coordination/src/protocol/capabilities` | kept and ported | The capability contracts, restated in `api/openapi.yaml` and `crates/canaveral-capability` ([what changed](../src/core/access/capabilities/contracts.md#what-changed-from-release-09)). The architecture's table names this path in the reference copy; it is not at the tag | CVRL-116 |
 | `coordination/src/protocol` (the rest), `coordination/src/host`, `coordination/src/sdk` | replaced by D19 | As `coordination/src`. Deleted in `703904fc` | CVRL-121 |
 | `dashboard/foundation` | replaced by D73 | The dashboard on the new API. Deleted in `a8e5c81c` | CVRL-130 |
 | `sdk/typescript` | replaced by D72 | The Rust SDK in `sdk/rust`. Deleted in `a8e5c81c` | CVRL-130 |
-| `docs/capability-contracts.md`, `docs/component-boundaries.md`, `docs/host-modules.md`, `docs/standalone-host.md` | retired under D67 | Deleted in `703904fc`. The new [capability contracts](capability-contracts.md) document is separate | CVRL-121 |
+| `docs/capability-contracts.md`, `docs/component-boundaries.md`, `docs/host-modules.md`, `docs/standalone-host.md` | retired under D67 | Deleted in `703904fc`. The new [capability contracts](../src/core/access/capabilities/contracts.md) document is separate | CVRL-121 |
 | `script/boundary-allowlist.json`, `script/compare_package_exports.mjs`, `script/fixtures`, `script/smoke` | retired under D67 | Deleted in `703904fc` | CVRL-121 |

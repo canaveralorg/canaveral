@@ -7,13 +7,13 @@
     "node": ">=24.11.0"
   },
   "scripts": {
-    "setup": "npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund && npm run hooks",
+    "setup": "npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund && npm run hooks",
     "hooks": "git config core.hooksPath .githooks",
-    "test:tools": "node --test script/*.test.mjs script/release/*.test.mjs",
-    "check:no-python": "node script/check-no-python.mjs",
-    "check:boundaries": "node script/check-boundaries.mjs",
-    "generate": "node script/generate.mjs",
-    "check:generated": "node script/generate.mjs --check"
+    "test:tools": "node --test tools/ci/check-boundaries.test.mjs tools/ci/check-no-python.test.mjs tools/ci/githooks.test.mjs tools/build/*.test.mjs tools/release/*.test.mjs",
+    "check:no-python": "node tools/ci/check-no-python.mjs",
+    "check:boundaries": "node tools/ci/check-boundaries.mjs",
+    "generate": "node tools/build/generate.mjs",
+    "check:generated": "node tools/build/generate.mjs --check"
   },
   "license": "MIT"
 }

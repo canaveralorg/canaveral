@@ -1,8 +1,8 @@
 [workspace]
-members = ["crates/canaveral-boot-bundle", "crates/canaveral-api", "crates/canaveral-mobile-native", "crates/canaveral-mobile", "crates/canaveral-apple-native", "crates/canaveral-domain", "crates/canaveral-domain-access", "crates/canaveral-domain-cluster", "crates/canaveral-domain-compute", "crates/canaveral-domain-container", "crates/canaveral-domain-environment", "crates/canaveral-domain-foundation", "crates/canaveral-domain-identity", "crates/canaveral-domain-network", "crates/canaveral-domain-storage", "crates/canaveral-store", "crates/canaverald", "apps/cli", "crates/canaveral-vm", "crates/canaveral-mesh", "crates/canaveral-supervisor", "crates/canaveral-capability", "crates/canaveral-agent-protocol", "crates/canaveral-agent", "crates/canaveral-api-gen", "crates/canaveral-contract-probe", "crates/canaveral-container", "crates/canaveral-install", "crates/canaveral-volume", "crates/canaveral-image-cache", "crates/canaveral-network", "sdk/codegen", "sdk/rust"]
+members = ["src/core/compute/backends/vm/boot", "src/core/api", "src/core/compute/backends/mobile/native", "src/core/compute/backends/mobile", "src/core/compute/backends/vm/providers/apple/ownership", "src/core/domain", "src/core/access", "src/core/cluster/placement", "src/core/compute/domain", "src/core/compute/backends/container/domain", "src/core/compute/environments", "src/core/foundation", "src/core/access/identity", "src/core/networking/domain", "src/core/storage/domain", "src/core/cluster/store", "src/apps/daemon", "src/apps/cli", "src/core/compute/backends/vm", "src/core/cluster/mesh", "src/core/compute/supervisor", "src/core/access/capabilities", "src/core/compute/backends/vm/guest-agent/protocol", "src/core/compute/backends/vm/guest-agent", "tools/build/api-gen", "src/core/api/tests/contract-probe", "src/core/compute/backends/container", "src/apps/daemon/install", "src/core/storage/volumes", "src/core/compute/images", "src/core/networking/workloads", "tools/build/sdk-codegen", "src/sdk/rust"]
 # The Console is its own workspace: GPUI needs a newer toolchain than the core,
-# and a daemon build never compiles it. See docs/console.md.
-exclude = ["apps/console"]
+# and a daemon build never compiles it. See src/apps/console/guide.md.
+exclude = ["src/apps/console"]
 resolver = "2"
 
 [workspace.package]

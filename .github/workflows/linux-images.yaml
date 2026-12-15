@@ -40,11 +40,11 @@ jobs:
             systemd-container curl ca-certificates coreutils bash imagemagick libguestfs-tools \
             qemu-system-arm qemu-efi-aarch64 linux-image-generic
       - name: Build the guest agent and its session probe
-        run: bash tools/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent" "$RUNNER_TEMP/session-probe"
+        run: bash tools/build/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent" "$RUNNER_TEMP/session-probe"
       - name: Build the image
-        run: sudo bash "tools/$KIND-image/build.sh" "$RUNNER_TEMP/$KIND.qcow2" "$RUNNER_TEMP/canaveral-agent"
+        run: sudo bash "tools/build/$KIND-image/build.sh" "$RUNNER_TEMP/$KIND.qcow2" "$RUNNER_TEMP/canaveral-agent"
       - name: Boot the image and check it from inside
-        run: sudo TRIAL_SERIAL_LOG="$RUNNER_TEMP/serial-$KIND.log" bash tools/image-trial/boot.sh "$RUNNER_TEMP/$KIND.qcow2" "$KIND" "$RUNNER_TEMP/session-probe"
+        run: sudo TRIAL_SERIAL_LOG="$RUNNER_TEMP/serial-$KIND.log" bash tools/lab/image-trial/boot.sh "$RUNNER_TEMP/$KIND.qcow2" "$KIND" "$RUNNER_TEMP/session-probe"
       # Only the console log: no disk leaves the runner.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
