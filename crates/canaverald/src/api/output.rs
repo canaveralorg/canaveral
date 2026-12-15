@@ -383,6 +383,9 @@ mod tests {
         }
     }
 
+    /// Also the proof that no tail bytes reach state (D44): the handler runs
+    /// against a store that panics on any proposal or change-log use, while a
+    /// tail crosses the relay and comes back to the reader.
     #[tokio::test(start_paused = true)]
     async fn relay_returns_only_scoped_tail_after_rechecking_the_grant() {
         let project = ProjectScope {

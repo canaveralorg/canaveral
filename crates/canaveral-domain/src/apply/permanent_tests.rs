@@ -2870,7 +2870,38 @@ fn route_removal_refuses_while_a_claim_or_hostname_holds_it() {
     );
     tx.put(RecordKey::IngressClaim(route), Record::Pruned)
         .unwrap();
-    assert!(!matches!(confirm(&mut tx, 4), Applied::Rejected(_)));
+    // A hostname that still holds the route refuses the same way.
+    let hostname = |state| {
+        Record::HostnameClaim(Box::new(HostnameClaim {
+            route,
+            route_generation: 1,
+            hostname: "app.example.com".into(),
+            generation: 1,
+            nodes: vec![],
+            state,
+            verification: None,
+            proof_revision: 0,
+            ordered_proof_revision: 0,
+            last_failed_proof_at: None,
+            order_attempt: None,
+        }))
+    };
+    tx.put(
+        RecordKey::HostnameClaim(route),
+        hostname(HostnameState::Active),
+    )
+    .unwrap();
+    assert_eq!(
+        confirm(&mut tx, 4),
+        Applied::Rejected(ErrorCode::IngressWithdrawalPending)
+    );
+    // A released hostname no longer holds it.
+    tx.put(
+        RecordKey::HostnameClaim(route),
+        hostname(HostnameState::Released),
+    )
+    .unwrap();
+    assert!(!matches!(confirm(&mut tx, 5), Applied::Rejected(_)));
     assert!(read_resource(&tx, owner, route).is_err());
 }
 

@@ -25,6 +25,17 @@ fn try_later(code: ErrorCode) -> bool {
     )
 }
 
+/// What the control scan does with the answer to a confirmation: whether the
+/// removal happened and the change should be signalled, or a refusal that
+/// only means try again on a later pass. Any other refusal is an error.
+fn settle(applied: Applied) -> Result<bool, Failure> {
+    match applied {
+        Applied::Rejected(code) if try_later(code) => Ok(false),
+        Applied::Rejected(code) => Err(Failure::Api(code)),
+        _ => Ok(true),
+    }
+}
+
 fn confirmation(controller: NodeActor, object: Object) -> Command {
     let bytes = serde_json::to_vec(&("confirm-route-removal", controller, object))
         .expect("serializable route removal identity");
@@ -61,16 +72,12 @@ impl PlacementReconciler {
         }
         let command = confirmation(self.controller, object);
         let Outcome::V1(applied) = propose_command(store, replicated, command).await?;
-        match applied {
-            Applied::Rejected(code) if try_later(code) => Ok(()),
-            Applied::Rejected(code) => Err(Failure::Api(code)),
-            _ => {
-                if let Some(signal) = signal {
-                    signal.notify();
-                }
-                Ok(())
+        if settle(applied)? {
+            if let Some(signal) = signal {
+                signal.notify();
             }
         }
+        Ok(())
     }
 }
 
@@ -85,6 +92,21 @@ mod tests {
         assert!(try_later(ErrorCode::IngressWithdrawalPending));
         assert!(!try_later(ErrorCode::Forbidden));
         assert!(!try_later(ErrorCode::Unavailable));
+    }
+
+    #[test]
+    fn a_held_route_waits_and_any_other_refusal_aborts_the_step() {
+        for code in [
+            ErrorCode::PermanentBusy,
+            ErrorCode::IngressWithdrawalPending,
+        ] {
+            assert!(!settle(Applied::Rejected(code)).unwrap());
+        }
+        assert!(matches!(
+            settle(Applied::Rejected(ErrorCode::Forbidden)),
+            Err(Failure::Api(ErrorCode::Forbidden))
+        ));
+        assert!(settle(Applied::Empty).unwrap());
     }
 
     #[test]
@@ -280,6 +302,42 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+    }
+
+    /// A store refusal that is no "not yet" fails the step and leaves the
+    /// route `Deleting`, so the fault is seen instead of retried silently.
+    /// A held route cannot be driven here: the store refuses to delete a
+    /// route that a claim holds, so the hold never coexists with `Deleting`
+    /// through commands; `settle` covers that answer on its own.
+    #[tokio::test]
+    async fn a_store_refusal_fails_the_step_and_keeps_the_route() {
+        let directory = tempfile::tempdir().unwrap();
+        let (store, operator, controller, route) = fixture(directory.path()).await;
+        delete(&store, operator, route).await;
+        // A stale incarnation of the controller is refused by the store.
+        let stranger = NodeActor {
+            incarnation: controller.incarnation + 1,
+            ..controller
+        };
+        assert_ne!(stranger, controller);
+        let outcome = PlacementReconciler::new(stranger)
+            .confirm_route_removal(&store, false, None, route)
+            .await;
+        assert!(
+            matches!(outcome, Err(Failure::Api(ErrorCode::StaleIncarnation))),
+            "{outcome:?}"
+        );
+        assert!(matches!(
+            route_row(&store, operator, route).await,
+            Some(Resource::Permanent(row)) if row.state == PermanentState::Deleting
+        ));
+        // The real controller still removes it on its pass.
+        PlacementReconciler::new(controller)
+            .confirm_route_removal(&store, false, None, route)
+            .await
+            .unwrap();
+        assert!(route_row(&store, operator, route).await.is_none());
+        store.shutdown().await.unwrap();
     }
 
     #[tokio::test]
