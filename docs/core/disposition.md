@@ -39,7 +39,7 @@ comm -13 <(tag) <(rows | two)     # rows that fall under no tag path: prints not
 | Path | Disposition | Destination or decision | Issue |
 | --- | --- | --- | --- |
 | `.dockerignore` | retired under D67 | Deleted with the 0.9 container image in `703904fc` | CVRL-121 |
-| `.gitattributes` | retired under D67 | It only marked `canaveral/web` as generated. Deleted in `a8e5c81c` after that tree had gone | CVRL-130 |
+| `.gitattributes` | retired under D67 | It only marked `canaveral/web` as generated. Deleted in `a8e5c81c` after that tree had gone. The `.gitattributes` on `main` is new and marks the generated API contract | CVRL-130 |
 | `.github/workflows` | kept and ported | `.github/workflows/`, rebuilt for the new core. See [workflows](#workflows) | CVRL-122 |
 | `.gitignore` | kept and ported | `.gitignore`, rewritten for the new tree | CVRL-121 |
 | `AGENTS.md` | kept and ported | `AGENTS.md`, rewritten for the new core | CVRL-121 |
@@ -84,10 +84,10 @@ The Swift package is kept (architecture: port). Its new helper targets
 
 | Path | Disposition | Destination or decision | Issue |
 | --- | --- | --- | --- |
-| `VirtualMachines/.gitignore` | kept unchanged | `VirtualMachines/.gitignore` | CVRL-113 |
+| `VirtualMachines/.gitignore` | kept and ported | The root `.gitignore`, which covers its rules. Deleted in the clean-up before the modular core | CVRL-113 |
 | `VirtualMachines/Apps` | kept unchanged | `VirtualMachines/Apps/`. See [targets](#swift-targets) | CVRL-113 |
 | `VirtualMachines/Documentation` | kept and ported | `VirtualMachines/Documentation/`. It gained `MacGuestHelper.md` and `MacGuestImage.md` from the deleted 0.9 macOS guest documents in `703904fc` | CVRL-121 |
-| `VirtualMachines/GuestHelpers` | kept and ported | `VirtualMachines/GuestHelpers/`, the Linux desktop helper. Accessibility is unavailable unless `CANAVERAL_ATSPI_HELPER` is set (`406a609a`) | CVRL-132 |
+| `VirtualMachines/GuestHelpers` | retired under D67 | The 0.9 Node desktop bridge. It tested no Canaveral code and was deleted, with the `linux-capabilities` job that ran its tests, in the clean-up before the modular core | CVRL-132 |
 | `VirtualMachines/LinuxAgent` | replaced by D15 | The `seven-agent` service. Deleted in `406a609a`; the one guest agent is `crates/canaveral-agent` | CVRL-132 |
 | `VirtualMachines/Package.swift` | kept and ported | `VirtualMachines/Package.swift`, with the helper targets added | CVRL-113 |
 | `VirtualMachines/README.md` | kept and ported | `VirtualMachines/README.md` | CVRL-113 |
@@ -417,7 +417,7 @@ Real-hardware trials as the bar for "supported" stand (principle 8); the
 | `script/qualification.mjs` | retired under D67 | Set aside by D33 | CVRL-121 |
 | `script/qualification.test.mjs` | retired under D67 | Set aside by D33 | CVRL-121 |
 | `script/smoke.mjs` | retired under D67 | | CVRL-121 |
-| `script/tasks.mjs` | kept and ported | `script/tasks.mjs` | CVRL-121 |
+| `script/tasks.mjs` | kept and ported | `npm run setup` in the root `package.json`, which replaced it in the clean-up before the modular core | CVRL-121 |
 | `script/test.sh` | retired under D67 | | CVRL-121 |
 | `script/tooling.test.mjs` | retired under D67 | | CVRL-121 |
 | `script/verify_linux_boot_inputs.mjs` | kept unchanged | `script/verify_linux_boot_inputs.mjs` | |

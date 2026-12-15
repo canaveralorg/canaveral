@@ -58,7 +58,7 @@ check. Each job has one owning family.
 | `ingress` | Ingress (published TCP ports) | `feature:ingress-` | |
 | `hostname` | Hostnames and ACME certificates | `feature:hostname-`, `feature:ingress-acme-`, `feature:ingress-certificate-`, `feature:committed-leaf-` | |
 | `container` | Containers, services and registry | `container-effect:`, `container-error:`, `container-lifecycle:`, `container-limit:`, `container-operation:`, `container-outcome:`, `container-readiness:`, `container-refusal:`, `registry-error:`, `registry-limit:`, `registry-operation:`, `feature:container-`, `feature:containerd-`, `feature:registry-`, `feature:service-`, `feature:remote-service-`, `feature:host-executor-` | `core/container`, `core/container-native`, `core/host-executor-native` |
-| `vm-qemu` | VM driver contract and QEMU | `feature:vm-`, `feature:vm-linux-` | `core/vm-driver`, `core/vm-linux`, `core/linux-capabilities` |
+| `vm-qemu` | VM driver contract and QEMU | `feature:vm-`, `feature:vm-linux-` | `core/vm-driver`, `core/vm-linux` |
 | `firecracker` | Firecracker sandboxes | `feature:firecracker-` | `core/vm-firecracker` |
 | `windows` | Windows guests | `feature:vm-windows-`, `feature:permanent-windows-` | |
 | `apple` | Apple VMs | `apple-message:`, `apple-refusal:`, `apple-state:`, `feature:vm-apple-`, `feature:apple-`, `feature:swift-`, `feature:permanent-macos-` | `core/apple-helper`, `core/swift-package`, `core/apple-native` |
@@ -77,7 +77,8 @@ check. Each job has one owning family.
 ## Matrix
 
 Read from the tree at `4bb7915f`: the jobs of `core.yaml` and the capabilities
-of `coverage.yaml` at that revision. Every recorded run cited is a
+of `coverage.yaml` at that revision, less the `core/linux-capabilities` job
+that a later CI clean-up removed. Every recorded run cited is a
 single-machine rehearsal: three Lima guests running Ubuntu 24.04 for arm64 on
 one Mac, as the [Linux lab](lab.md) describes. None is a run on real hardware
 or separate-machine acceptance, and each record says so itself, so each appears
