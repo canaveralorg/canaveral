@@ -90,7 +90,7 @@ function assertCargoCachePolicy(action) {
       prefix: ['cargo-build-v1', expression('inputs.platform'), expression('runner.arch'), expression('inputs.build'),
         'dev-test', expression("env.CARGO_PROFILE_DEV_DEBUG || 'default'"),
         expression("env.CARGO_PROFILE_TEST_DEBUG || 'default'"),
-        expression("hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/**/Cargo.toml', '.cargo/config', '.cargo/config.toml')"), ''].join('-'),
+        expression("hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/**/Cargo.toml', 'apps/cli/Cargo.toml', 'sdk/*/Cargo.toml', '.cargo/config', '.cargo/config.toml')"), ''].join('-'),
     },
   ];
   assert.deepEqual(steps.map(({ name, ...step }) => step), [

@@ -768,6 +768,25 @@ jobs:
           CNV_NETWORK_FIXTURE: '1'
       - run: node script/core/check-coverage.mjs --job core/project-network-native
 
+  sdk:
+    if: inputs.jobs == '' || fromJSON(inputs.jobs)['sdk'] == true
+    name: Rust SDK (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cargo-cache
+      # The tests turn on both features of the crate.
+      - run: cargo fmt -p canaveral-sdk --check
+      - run: cargo clippy -p canaveral-sdk --all-targets --locked -- -D warnings
+      - run: cargo test -p canaveral-sdk --locked
+
   boot-bundle:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['boot-bundle'] == true
     name: Boot bundle (${{ matrix.os }})

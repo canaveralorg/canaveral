@@ -3,6 +3,7 @@
 const unix = ['ubuntu-24.04', 'macos-15'];
 export const runners = {
   'core/boot-bundle': unix,
+  'core/sdk': unix,
   'core/apple-native': unix,
   'core/mobile-native': unix,
   'core/swift-package': ['macos-26'],

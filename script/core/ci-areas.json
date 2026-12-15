@@ -65,6 +65,9 @@
     "console": [
       "apps/console/"
     ],
+    "sdk": [
+      "sdk/rust/"
+    ],
     "storage": [],
     "container": [],
     "container-native": [
@@ -150,6 +153,11 @@
     "apple-native": {
       "packages": [
         "canaveral-apple-native"
+      ]
+    },
+    "sdk": {
+      "packages": [
+        "canaveral-sdk"
       ]
     },
     "mobile-native": {
@@ -302,6 +310,9 @@
     ],
     "core/console": [
       "console"
+    ],
+    "core/sdk": [
+      "sdk"
     ]
   },
   "sharedInputs": [
@@ -310,6 +321,7 @@
     "VirtualMachines/GuestHelpers/linux_desktop.test.ts",
     "api/fixtures/join-string-v1.json",
     "api/openapi.yaml",
+    "apps/cli/Cargo.toml",
     "apps/console/Cargo.lock",
     "apps/console/Cargo.toml",
     "apps/console/rust-toolchain.toml",
@@ -341,6 +353,9 @@
     "script/lab/lab.test.mjs",
     "script/test_mesh_linux.sh",
     "script/test_mesh_macos.sh",
+    "sdk/rust/src/client.rs",
+    "sdk/rust/src/transport/http.rs",
+    "sdk/rust/src/watch.rs",
     "tools/image-trial/guest.sh",
     "tools/linux-agent/build.sh",
     "tools/macos-image/build-guest-app.sh"

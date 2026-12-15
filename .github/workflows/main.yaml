@@ -56,8 +56,8 @@ jobs:
               echo "$output=false" >> "$GITHUB_OUTPUT"
             fi
           }
-          decide refresh Cargo.lock Cargo.toml ':(glob)crates/**/Cargo.toml' rust-toolchain.toml .cargo \
-            models/lease/check.sh .github/actions/cargo-cache
+          decide refresh Cargo.lock Cargo.toml ':(glob)crates/**/Cargo.toml' apps/cli/Cargo.toml ':(glob)sdk/*/Cargo.toml' \
+            rust-toolchain.toml .cargo models/lease/check.sh .github/actions/cargo-cache
           decide refresh-console apps/console/Cargo.lock apps/console/Cargo.toml apps/console/rust-toolchain.toml
       - name: Summarize verifier failure
         if: failure() || cancelled()

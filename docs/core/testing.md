@@ -58,7 +58,7 @@ Lima guests on Apple silicon, including nested KVM when available.
 [Validate Canaveral](../../.github/workflows/validate.yaml) calls the
 [core workflow](../../.github/workflows/core.yaml) during full validation.
 `ci-required` requires every job below on every listed runner. A full run
-uses 61 runners: 56 for the core jobs, one smoke test and four for
+uses 63 runners: 58 for the core jobs, one smoke test and four for
 `detect`, `validate`, `workflow-lint` and the gate.
 
 | Area | Jobs in `core.yaml` | Runners |
@@ -78,6 +78,7 @@ uses 61 runners: 56 for the core jobs, one smoke test and four for
 | | `vm-linux`, `vm-firecracker`, `linux-capabilities` | Linux |
 | | `apple-helper`, `swift-package` | macOS 26 |
 | | `host-supervisor`, `boot-bundle`, `apple-native` | Linux, macOS |
+| Rust SDK | `sdk` | Linux, macOS |
 | Mobile drivers | `mobile-native` | Linux, macOS |
 | Canaveral Console | `console` | macOS 26 |
 | Mesh | `mesh-control` | Linux, macOS, Windows |
@@ -154,18 +155,17 @@ crates use selects their jobs without more configuration.
 
 Then follow the case that applies:
 
-- **A library or the SDK.** The steps above are enough. When the directory is
-  not the package name, with or without `canaveral-`, also list the directory
-  under `paths`. `sdk/rust` needs this unless the package is
-  `canaveral-rust`.
+- **A library.** The steps above are enough. When the directory is not the
+  package name, with or without `canaveral-`, also list the directory under
+  `paths`, as the `sdk` area does for `sdk/rust/`.
 - **A crate that moves.** Selectors use package names, so only literal paths
   change: `sharedInputs` and `opaqueScripts` in the area map, paths in
   `script/core/`, and the manifest globs in the next point.
-- **The first crate outside `crates/`.** Add its manifest to the two lists
-  that form the compiled cache key: `hashFiles` in
-  [the cache action](../../.github/actions/cargo-cache/action.yaml) and the
-  `git diff` in [`main.yaml`](../../.github/workflows/main.yaml). A test keeps
-  them equal.
+- **A root workspace member outside `crates/**`, `apps/cli/` and `sdk/*/`.**
+  Add its manifest to the two lists that form the compiled cache key:
+  `hashFiles` in [the cache action](../../.github/actions/cargo-cache/action.yaml)
+  and the `git diff` in [`main.yaml`](../../.github/workflows/main.yaml). A
+  test keeps them equal. Do not add `apps/console/`, which has its own key.
 - **An app with its own Cargo workspace.** Give it an area whose `paths` row is
   its directory, such as `apps/<name>/`, and no `cargo` selector: the planner
   reads only the root workspace graph. Add the areas of the root crates it
@@ -406,7 +406,7 @@ and CLI tests and the public CLI surfaces.
 | Installer default daemon (`installer`), Installer feature-disabled daemon (`installer-no-default`) | Default installer fixtures use the daemon cache. The feature-disabled job builds its fixtures and saves a separate cache. Windows compatibility keeps both feature checks in its existing job and restores downloads. |
 | Linux mesh wire | Retains a compiled cache for its native feature set. |
 | MCP, `validate` and soak repeat | Restore the default daemon cache. Cargo checks which artifacts match the current build. |
-| VM driver/Linux VM/Firecracker/Apple helper, mesh control/macOS mesh wire, host supervisor, capability agent/Windows contracts, storage local/image, boot bundle, Apple ownership helper, mobile drivers | Restore shared Cargo downloads by runner OS and architecture. On a main cache miss, the VM driver job fetches the full lockfile before saving, on all three systems. |
+| VM driver/Linux VM/Firecracker/Apple helper, mesh control/macOS mesh wire, host supervisor, capability agent/Windows contracts, storage local/image, boot bundle, Apple ownership helper, mobile drivers, Rust SDK | Restore shared Cargo downloads by runner OS and architecture. On a main cache miss, the VM driver job fetches the full lockfile before saving, on all three systems. |
 | All four lease jobs and lease soak | Use one TLC key for the pinned upstream revision and the checksum-verifying script. Lease proofs writes the cache on main. |
 | Canaveral Console | Uses a cache of its own, keyed on the lockfile, manifest and toolchain in `apps/console/`. It holds the Console's Cargo downloads and compiled dependencies, about 0.6 GB compressed. |
 | Container runtime, project network and the ARM64 guest agent | Use no cache. |
@@ -423,8 +423,8 @@ standalone binaries and test executables stay local.
 
 Compiled compatibility keys include the runner image label and architecture,
 the Cargo profile and debuginfo settings, the build's feature group,
-`rust-toolchain.toml`, `Cargo.toml`, `crates/**/Cargo.toml`,
-`.cargo/config`, and `.cargo/config.toml`. A compatible older lockfile cache
+`rust-toolchain.toml`, `Cargo.toml`, the manifests of the members under
+`crates/`, `apps/cli/` and `sdk/`, `.cargo/config`, and `.cargo/config.toml`. A compatible older lockfile cache
 can seed the new exact `Cargo.lock` key. Cargo always validates and rebuilds
 artifacts as needed. Build or cache layout changes also require updating the
 feature group or cache version when they make prior outputs incompatible.
@@ -565,8 +565,8 @@ The new core figures are an estimate until the first full run replaces them.
 | Removed 0.9 jobs | −18 | −55.6 |
 | Added `boot-bundle`, `apple-native`, `mobile-native`, `swift-package` and `tools` | +8 | about +13 |
 | Removed web jobs: SDK and dashboard tests, browser acceptance and two smoke tests | −7 | −21.9 |
-| Added `linux-agent` and `console` | +2 | about +8 |
-| New core only | 61 | about 200 |
+| Added `linux-agent`, `console` and `sdk` | +4 | about +12 |
+| New core only | 63 | about 205 |
 
 The longest jobs set the time to merge. In that run they were the Linux mesh
 wire fixture (782 s), the macOS daemon job (737 s) and the macOS

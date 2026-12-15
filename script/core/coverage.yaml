@@ -4165,6 +4165,13 @@ coverage:
   # Native helpers and tools without a derived capability surface. Each job must
   # run these commands unconditionally.
   - capabilities:
+      - feature:rust-sdk
+    checks:
+      - job: core/sdk
+        commands:
+          - cargo clippy -p canaveral-sdk --all-targets --locked -- -D warnings
+          - cargo test -p canaveral-sdk --locked
+  - capabilities:
       - feature:boot-bundle-crate
     checks:
       - job: core/boot-bundle
