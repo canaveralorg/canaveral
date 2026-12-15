@@ -1,0 +1,51 @@
+{
+  "theme": "A mutation whose answer was lost is asked for again with the Operation-Id, preconditions and body of the first attempt, whether the client repeats it with retry or, after a new sign-in to the same account, with retry_with. The first outcome of each case is unknown until an answer establishes it.",
+  "cases": [
+    {
+      "name": "a_lost_answer_is_repeated_under_the_same_operation_id",
+      "kind": "retry",
+      "operationId": "createOrganisation",
+      "pathParams": ["00000000-0000-4000-8000-000000000001"], "query": {}, "headers": {"Operation-Id": "00000000-0000-4000-8000-0000000000a1"}, "body": {"name": "Research"}, "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001", "query": [], "ifMatch": null, "operationId": "00000000-0000-4000-8000-0000000000a1", "body": {"name": "Research"}},
+      "steps": [
+        {"via": "send", "response": {"disconnect": true}, "expect": {"outcome": "uncertain", "reason": "transport"}},
+        {"via": "retry", "response": {"status": 201, "headers": {}, "body": {"id": "00000000-0000-4000-8000-000000000001"}}, "expect": {"outcome": "ok", "status": 201}}
+      ]
+    },
+    {
+      "name": "a_server_error_is_followed_by_the_same_request_until_it_succeeds",
+      "kind": "retry",
+      "operationId": "createOrganisation",
+      "pathParams": ["00000000-0000-4000-8000-000000000001"], "query": {}, "headers": {}, "body": {"name": "Research"}, "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001", "query": [], "ifMatch": null, "operationId": "generated", "body": {"name": "Research"}},
+      "steps": [
+        {"via": "send", "response": {"status": 503, "headers": {}, "body": {"type": "about:blank", "title": "Unavailable", "status": 503, "code": "unavailable"}}, "expect": {"outcome": "uncertain", "reason": "server", "code": "unavailable"}},
+        {"via": "retry", "response": {"status": 500, "headers": {}, "body": {"type": "about:blank", "title": "Internal", "status": 500, "code": "internal"}}, "expect": {"outcome": "uncertain", "reason": "server", "code": "internal"}},
+        {"via": "retry", "response": {"status": 201, "headers": {}, "body": {"id": "00000000-0000-4000-8000-000000000001"}}, "expect": {"outcome": "ok", "status": 201}}
+      ]
+    },
+    {
+      "name": "an_edit_is_repeated_with_its_version_and_body",
+      "kind": "retry",
+      "operationId": "editNode",
+      "pathParams": ["00000000-0000-4000-8000-000000000004"], "query": {}, "headers": {"If-Match": "5", "Operation-Id": "00000000-0000-4000-8000-0000000000a1"}, "body": {"name": "mac-1"}, "credential": "session",
+      "sent": {"path": "/nodes/00000000-0000-4000-8000-000000000004", "query": [], "ifMatch": 5, "operationId": "00000000-0000-4000-8000-0000000000a1", "body": {"name": "mac-1"}},
+      "steps": [
+        {"via": "send", "response": {"disconnect": true}, "expect": {"outcome": "uncertain", "reason": "transport"}},
+        {"via": "retry", "response": {"status": 200, "headers": {"ETag": "\"6\""}, "body": {"id": "00000000-0000-4000-8000-000000000004", "name": "mac-1"}}, "expect": {"outcome": "ok", "status": 200}}
+      ]
+    },
+    {
+      "name": "a_session_that_expired_is_replaced_by_one_of_the_same_account",
+      "kind": "retry",
+      "operationId": "createOrganisation",
+      "pathParams": ["00000000-0000-4000-8000-000000000001"], "query": {}, "headers": {"Operation-Id": "00000000-0000-4000-8000-0000000000a1"}, "body": {"name": "Research"}, "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001", "query": [], "ifMatch": null, "operationId": "00000000-0000-4000-8000-0000000000a1", "body": {"name": "Research"}},
+      "steps": [
+        {"via": "send", "response": {"disconnect": true}, "expect": {"outcome": "uncertain", "reason": "transport"}},
+        {"via": "retry", "response": {"status": 401, "headers": {}, "body": {"type": "about:blank", "title": "Sign in", "status": 401, "code": "unauthenticated"}}, "expect": {"outcome": "uncertain", "reason": "refused", "code": "unauthenticated"}},
+        {"via": "retry_with", "account": "00000000-0000-4000-8000-000000000007", "response": {"status": 201, "headers": {}, "body": {"id": "00000000-0000-4000-8000-000000000001"}}, "expect": {"outcome": "ok", "status": 201}}
+      ]
+    }
+  ]
+}

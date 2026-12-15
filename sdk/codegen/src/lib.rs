@@ -8,6 +8,8 @@
 //! - `sdk/rust/src/generated/operations.rs` and `options.rs`: one method per
 //!   operation and the query options it takes. See [`methods`].
 //! - `sdk/rust/src/generated/mod.rs`: declares the others.
+//! - `docs/core/api-reference.md`: the reference of every operation. See
+//!   [`REFERENCE_PATH`].
 //!
 //! The SDK does not depend on this crate (D72): the output is committed, and
 //! `canaveral-sdk-codegen --check` fails when it is stale.
@@ -19,7 +21,10 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 pub mod methods;
+mod reference;
 mod types;
+
+pub use reference::REFERENCE_PATH;
 
 /// The contract, relative to the repository.
 pub const CONTRACT: &str = "api/openapi.yaml";
@@ -72,6 +77,10 @@ pub fn generate(contract_yaml: &str) -> Result<Vec<(PathBuf, String)>, GenError>
         (dir.join("types.rs"), types::types(&contract, &operations)?),
         (dir.join("operations.rs"), methods),
         (dir.join("options.rs"), options),
+        (
+            PathBuf::from(REFERENCE_PATH),
+            reference::reference(&contract, &operations)?,
+        ),
     ])
 }
 

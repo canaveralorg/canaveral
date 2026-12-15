@@ -13,6 +13,7 @@ mod generated;
 mod generated_support;
 mod join;
 mod mutation;
+mod network;
 mod operations;
 mod pages;
 mod secret;
@@ -43,6 +44,7 @@ pub use join::{compose_join_string, ControlAuthority, JoinMaterial, JoinStringEr
 pub use mutation::{
     establishes_outcome, refused_before_change, UncertainMutationError, UncertainReason,
 };
+pub use network::{NetworkListener, NetworkStream, MAX_FRAME_BYTES};
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use operations::sample_id;

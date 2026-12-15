@@ -374,7 +374,7 @@ the fragments into the contract. Every other tool below, the SDK generator
 | Generator or reader | Reads | Writes | Disposition |
 | --- | --- | --- | --- |
 | `crates/canaveral-api-gen` (`cargo run --locked -p canaveral-api-gen -- write`, `check`) | `api/root.yaml` and `api/*.yaml` fragments | `api/openapi.yaml`, `api/openapi.json` and `crates/canaveral-api/src/generated/types.rs` | Reuse. Extend it to generate operation IDs, handler interfaces and route metadata for the daemon. |
-| `sdk/codegen` (`cargo run --locked -p canaveral-sdk-codegen`, `-- --check`) | `api/openapi.yaml` | `sdk/rust/src/generated/`: the route of every operation, the `ErrorCode` list and one wire type per component schema and inline body | Reuse. |
+| `sdk/codegen` (`cargo run --locked -p canaveral-sdk-codegen`, `-- --check`) | `api/openapi.yaml` | `sdk/rust/src/generated/`: the route of every operation, the `ErrorCode` list and one wire type per component schema and inline body; and the reference `docs/core/api-reference.md` | Reuse. |
 | `sdk/rust/tests/contract.rs` | `api/openapi.yaml` | Nothing; it compares every SDK route with the contract | Reuse. |
 | `canaverald --openapi` ([`openapi.rs`](../../crates/canaverald/src/openapi.rs)) | `api/openapi.json`, embedded at build time | The contract on standard output | Reuse. |
 | `script/core/check-coverage.mjs` (`deriveCapabilities`) | `api/openapi.yaml` | Derives the `api:`, `error:` and `state:` capabilities for `script/core/coverage.yaml` | Reuse; it reads the assembled contract. |

@@ -7,6 +7,7 @@ use futures_util::{SinkExt, StreamExt};
 use reqwest::{header, Method, RequestBuilder, StatusCode};
 use std::{
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    task::{Context, Poll},
     time::Duration,
 };
 use tokio_tungstenite::{
@@ -219,25 +220,34 @@ impl HttpSocket {
             .map_err(|error| TransportError::new(error).into())
     }
 
+    pub async fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
+        self.stream
+            .send(Message::Binary(bytes.into()))
+            .await
+            .map_err(|error| TransportError::new(error).into())
+    }
+
     /// The next frame. Reading also answers the server's pings.
-    pub async fn receive(&mut self) -> Result<Frame, Error> {
+    pub fn poll_receive(&mut self, context: &mut Context<'_>) -> Poll<Result<Frame, Error>> {
         loop {
-            match self.stream.next().await {
-                Some(Ok(Message::Text(text))) => return Ok(Frame::Text(text.as_str().to_owned())),
-                Some(Ok(Message::Binary(bytes))) => return Ok(Frame::Binary(bytes.into())),
-                Some(Ok(Message::Close(close))) => {
-                    return Err(Error::Closed {
-                        code: close.map(|close| close.code.into()),
-                    })
-                }
-                Some(Ok(_)) => {}
+            let next = match self.stream.poll_next_unpin(context) {
+                Poll::Ready(next) => next,
+                Poll::Pending => return Poll::Pending,
+            };
+            return Poll::Ready(match next {
+                Some(Ok(Message::Text(text))) => Ok(Frame::Text(text.as_str().to_owned())),
+                Some(Ok(Message::Binary(bytes))) => Ok(Frame::Binary(bytes.into())),
+                Some(Ok(Message::Close(close))) => Err(Error::Closed {
+                    code: close.map(|close| close.code.into()),
+                }),
+                Some(Ok(_)) => continue,
                 // The same message would arrive again after a reconnect.
                 Some(Err(WsError::Capacity(_))) => {
-                    return Err(Error::ResponseTooLarge { limit: self.limit })
+                    Err(Error::ResponseTooLarge { limit: self.limit })
                 }
-                Some(Err(error)) => return Err(TransportError::new(error).into()),
-                None => return Err(TransportError::ended().into()),
-            }
+                Some(Err(error)) => Err(TransportError::new(error).into()),
+                None => Err(TransportError::ended().into()),
+            });
         }
     }
 }

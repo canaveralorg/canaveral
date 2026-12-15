@@ -70,7 +70,8 @@
     ],
     "sdk": [
       "sdk/codegen/",
-      "sdk/rust/"
+      "sdk/rust/",
+      "api/fixtures/conformance/"
     ],
     "storage": [],
     "container": [],

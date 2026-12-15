@@ -14,6 +14,7 @@ use std::{
     collections::{HashMap, VecDeque},
     fmt,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    task::{Context, Poll},
 };
 use tokio::sync::{
     mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
@@ -125,6 +126,13 @@ impl FakeApi {
             to_client,
             from_client,
         }
+    }
+
+    /// Accept the next network stream or listener on a lease's capability
+    /// stream. Its events are scripted with the methods of
+    /// [`FakeNetworkStream`].
+    pub fn accept_network(&self) -> FakeNetworkStream {
+        FakeNetworkStream(self.accept("streamCapabilities"))
     }
 
     /// Answer the next request of an operation when the test says so.
@@ -300,7 +308,14 @@ impl FakeReply {
 #[derive(Debug)]
 pub struct FakeStream {
     to_client: UnboundedSender<Result<Frame, Error>>,
-    from_client: UnboundedReceiver<Value>,
+    from_client: UnboundedReceiver<Sent>,
+}
+
+/// A message of the client.
+#[derive(Debug)]
+enum Sent {
+    Text(Value),
+    Binary(Vec<u8>),
 }
 
 impl FakeStream {
@@ -318,19 +333,106 @@ impl FakeStream {
         let _ = self.to_client.send(Err(Error::Closed { code: Some(code) }));
     }
 
-    /// The client's next message if it has sent one, without waiting.
+    /// The client's next text message if it has sent one, without waiting.
+    /// A binary message in its place panics.
     pub fn try_receive(&mut self) -> Option<Value> {
-        self.from_client.try_recv().ok()
+        self.from_client.try_recv().ok().map(text)
     }
 
-    /// The client's next message, or `None` after it closed the stream.
+    /// The client's next text message, or `None` after it closed the stream.
+    /// A binary message in its place panics.
     pub async fn receive(&mut self) -> Option<Value> {
-        self.from_client.recv().await
+        self.from_client.recv().await.map(text)
+    }
+
+    /// The client's next binary message, or `None` after it closed the
+    /// stream. A text message in its place panics.
+    pub async fn receive_binary(&mut self) -> Option<Vec<u8>> {
+        match self.from_client.recv().await? {
+            Sent::Binary(bytes) => Some(bytes),
+            Sent::Text(frame) => panic!("expected a binary message, got {frame}"),
+        }
+    }
+}
+
+fn text(sent: Sent) -> Value {
+    match sent {
+        Sent::Text(frame) => frame,
+        Sent::Binary(bytes) => panic!("expected a text message, got {} bytes", bytes.len()),
+    }
+}
+
+/// The API's end of an accepted `canaveral.network.v1` stream: a
+/// [`FakeStream`] with the events of that protocol.
+#[derive(Debug)]
+pub struct FakeNetworkStream(FakeStream);
+
+impl FakeNetworkStream {
+    /// The stream is ready.
+    pub fn open(&self) {
+        self.0.send(serde_json::json!({"type": "open"}));
+    }
+
+    /// Grant the client room to send this many more bytes.
+    pub fn credit(&self, bytes: u32) {
+        self.0
+            .send(serde_json::json!({"type": "credit", "bytes": bytes}));
+    }
+
+    /// A connection arrived at a forwarded port.
+    pub fn incoming(&self, ticket: Uuid) {
+        self.0
+            .send(serde_json::json!({"type": "incoming", "ticket": ticket}));
+    }
+
+    /// The peer sends no more.
+    pub fn half_close(&self) {
+        self.0.send(serde_json::json!({"type": "half_close"}));
+    }
+
+    /// The stream ended cleanly. Follow it with [`FakeNetworkStream::close`].
+    pub fn finished(&self) {
+        self.0.send(serde_json::json!({"type": "close"}));
+    }
+
+    /// Explain an abnormal end, as the API does before it closes.
+    pub fn problem(&self, status: u16, code: &str) {
+        let problem = serde_json::json!({
+            "type": "about:blank", "title": code, "status": status, "code": code,
+        });
+        self.0
+            .send(serde_json::json!({"type": "problem", "problem": problem}));
+    }
+
+    pub fn send(&self, frame: Value) {
+        self.0.send(frame);
+    }
+
+    pub fn send_binary(&self, bytes: Vec<u8>) {
+        self.0.send_binary(bytes);
+    }
+
+    /// Close with a WebSocket close code.
+    pub fn close(&self, code: u16) {
+        self.0.close(code);
+    }
+
+    /// The client's first message, or a later control.
+    pub async fn receive(&mut self) -> Option<Value> {
+        self.0.receive().await
+    }
+
+    pub async fn receive_binary(&mut self) -> Option<Vec<u8>> {
+        self.0.receive_binary().await
+    }
+
+    pub fn try_receive(&mut self) -> Option<Value> {
+        self.0.try_receive()
     }
 }
 
 pub(crate) struct FakeSocket {
-    to_api: UnboundedSender<Value>,
+    to_api: UnboundedSender<Sent>,
     from_api: UnboundedReceiver<Result<Frame, Error>>,
     /// The largest message, as the client configures the real transport.
     limit: usize,
@@ -340,20 +442,31 @@ impl FakeSocket {
     pub fn send(&mut self, text: String) -> Result<(), Error> {
         let frame = serde_json::from_str(&text).expect("the SDK sends JSON");
         self.to_api
-            .send(frame)
+            .send(Sent::Text(frame))
             .map_err(|_| TransportError::ended().into())
     }
 
-    pub async fn receive(&mut self) -> Result<Frame, Error> {
-        let ended = || Err(TransportError::ended().into());
-        let frame = self.from_api.recv().await.unwrap_or_else(ended)?;
-        let size = match &frame {
-            Frame::Text(text) => text.len(),
-            Frame::Binary(bytes) => bytes.len(),
+    pub fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
+        self.to_api
+            .send(Sent::Binary(bytes))
+            .map_err(|_| TransportError::ended().into())
+    }
+
+    pub fn poll_receive(&mut self, context: &mut Context<'_>) -> Poll<Result<Frame, Error>> {
+        let frame = match self.from_api.poll_recv(context) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(None) => return Poll::Ready(Err(TransportError::ended().into())),
+            Poll::Ready(Some(frame)) => frame,
         };
-        if size > self.limit {
-            return Err(Error::ResponseTooLarge { limit: self.limit });
-        }
-        Ok(frame)
+        Poll::Ready(frame.and_then(|frame| {
+            let size = match &frame {
+                Frame::Text(text) => text.len(),
+                Frame::Binary(bytes) => bytes.len(),
+            };
+            if size > self.limit {
+                return Err(Error::ResponseTooLarge { limit: self.limit });
+            }
+            Ok(frame)
+        }))
     }
 }

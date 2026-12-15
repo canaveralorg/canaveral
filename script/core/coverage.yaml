@@ -4387,7 +4387,6 @@ coverage:
           - contract::error_codes_match_the_api_description
           - contract::every_operation_matches_the_api_description
           - contract::every_request_matches_the_api_description
-          - contract::the_guide_lists_every_operation
   - capabilities:
       - feature:sdk-generated-wire-types
     checks:
@@ -4409,6 +4408,94 @@ coverage:
           - client::an_operation_without_a_response_body_returns_unit
           - client::an_untyped_call_is_the_same_call
           - transport::a_raw_body_and_an_untyped_call_reach_the_wire_unchanged
+  - capabilities:
+      - feature:sdk-conformance-fixtures
+    checks:
+      - job: core/sdk
+        tests:
+          - conformance::conditional_requests::a_stale_version_reports_the_current_one
+          - conformance::conditional_requests::a_stale_removal_reports_the_current_version_too
+          - conformance::conditional_requests::an_etag_that_is_not_a_version_reports_none
+          - conformance::conditional_requests::a_missing_precondition_is_refused_with_no_version
+          - conformance::credential_scope::a_lease_key_is_refused_on_a_control_route
+          - conformance::credential_scope::a_lease_key_is_refused_for_a_mutation_without_leaving_it_unknown
+          - conformance::credential_scope::a_project_key_is_refused_on_an_account_route
+          - conformance::credential_scope::an_anonymous_client_is_asked_to_sign_in
+          - conformance::credential_scope::a_session_reads_its_own_account
+          - conformance::errors::a_problem_is_an_api_error_with_its_code
+          - conformance::errors::an_unknown_code_is_kept_as_it_is
+          - conformance::errors::a_missing_resource_is_not_found
+          - conformance::errors::an_unavailable_read_is_an_api_error_without_retries
+          - conformance::errors::a_read_answered_with_a_redirect_is_not_a_success
+          - conformance::errors::a_refused_mutation_is_definite
+          - conformance::errors::a_server_error_on_a_mutation_leaves_its_outcome_unknown
+          - conformance::errors::a_gateway_error_without_a_problem_leaves_a_mutation_unknown
+          - conformance::operation_ids::a_lost_answer_is_repeated_under_the_same_operation_id
+          - conformance::operation_ids::a_server_error_is_followed_by_the_same_request_until_it_succeeds
+          - conformance::operation_ids::an_edit_is_repeated_with_its_version_and_body
+          - conformance::operation_ids::a_session_that_expired_is_replaced_by_one_of_the_same_account
+          - conformance::paths_and_queries::get_service_puts_its_ids_in_path_order
+          - conformance::paths_and_queries::get_service_sends_an_enum_value_as_its_wire_name
+          - conformance::paths_and_queries::list_nodes_sends_no_query_without_options
+          - conformance::paths_and_queries::list_nodes_escapes_a_cursor_and_sends_the_limit
+          - conformance::paths_and_queries::list_nodes_sends_the_largest_limit_unchanged
+          - conformance::paths_and_queries::explain_placement_joins_an_array_with_commas
+          - conformance::paths_and_queries::explain_placement_leaves_unset_options_out
+          - conformance::paths_and_queries::remove_node_sends_force_as_a_boolean_with_its_version
+          - conformance::payloads::create_organisation_sends_its_body_and_operation_id_as_given
+          - conformance::payloads::create_organisation_generates_an_operation_id_when_none_is_given
+          - conformance::payloads::edit_me_sends_the_version_it_is_given
+          - conformance::payloads::an_empty_success_has_no_data
+          - conformance::retry_after::a_rate_limited_read_reports_the_wait
+          - conformance::retry_after::a_timed_out_read_is_repeated_once_after_the_wait
+          - conformance::retry_after::a_rate_limited_read_is_left_to_the_caller_even_with_retries_on
+          - conformance::retry_after::an_unknown_mutation_waits_for_the_retry_after
+          - conformance::retry_after::a_retry_after_that_is_not_a_number_is_ignored
+          - conformance::watch_reconnect::a_watch_resumes_from_its_last_cursor_after_a_lost_connection
+          - conformance::watch_reconnect::a_watch_starts_from_the_cursor_it_is_given
+          - conformance::watch_reconnect::a_watch_relists_after_the_cursor_expired
+          - conformance::watch_reconnect::a_watch_ends_when_the_session_ends
+          - conformance::watch_reconnect::a_watch_ends_when_the_access_ends
+          - conformance::watch_reconnect::a_change_without_its_version_ends_the_watch_instead_of_moving_the_cursor
+          - conformance::every_case_has_a_test_and_every_test_a_case
+  - capabilities:
+      - feature:sdk-generated-code-is-current
+    checks:
+      - job: core/sdk
+        tests:
+          - repository::generated_code_is_current
+          - repository::the_check_command_passes_on_the_repository
+          - repository::the_check_command_reports_drift
+          - repository::every_operation_has_one_route
+          - repository::every_component_schema_has_a_type
+          - repository::a_discriminator_is_refused
+          - repository::every_operation_has_one_method_unless_the_sdk_builds_it_by_hand
+          - repository::methods_name_their_request_and_response_types
+          - repository::methods_and_options_follow_the_contract
+          - repository::a_query_parameter_the_sdk_cannot_send_is_refused
+  - capabilities:
+      - feature:sdk-api-reference
+    checks:
+      - job: core/sdk
+        tests:
+          - repository::the_reference_names_the_operations_of_the_routes_both_ways
+          - repository::the_reference_covers_every_schema_and_hand_built_entry_point
+          - repository::the_reference_describes_parameters_bodies_responses_and_errors
+          - repository::the_check_command_reports_a_stale_reference
+          - contract::the_reference_lists_the_operations_of_the_routes
+  - capabilities:
+      - feature:sdk-network-streams
+    checks:
+      - job: core/sdk
+        tests:
+          - transport::a_tunnel_sends_only_within_its_credit
+          - transport::each_side_can_half_close_and_the_other_goes_on
+          - transport::a_clean_close_ends_the_stream_after_the_last_data
+          - transport::a_close_without_a_close_event_is_an_error
+          - transport::a_problem_frame_is_an_api_error_and_the_close_after_it_is_final
+          - transport::a_forwarded_ticket_is_accepted_on_a_new_socket_or_rejected
+          - transport::the_fifth_socket_of_a_lease_is_refused
+          - transport::the_fake_api_scripts_a_network_stream
   - capabilities:
       - feature:clients-reach-the-api-only-through-the-sdk
     checks:

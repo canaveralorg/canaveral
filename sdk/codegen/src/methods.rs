@@ -224,7 +224,7 @@ const UNTYPED: &str = "serde_json::Value";
 
 /// The generated type of an operation's JSON request body, named as
 /// `types.rs` names it.
-fn request_type(operation: &Operation) -> String {
+pub(crate) fn request_type(operation: &Operation) -> String {
     match operation.described.get("requestBody").and_then(json_schema) {
         Some(schema) => match ref_name(schema) {
             Some(component) => format!("crate::types::{component}"),
@@ -237,7 +237,7 @@ fn request_type(operation: &Operation) -> String {
 /// The type of an operation's successful response body: `()` when no
 /// success has a body, the generated type when every success has the same
 /// one, and JSON otherwise.
-fn response_type(contract: &Value, operation: &Operation) -> Result<String, GenError> {
+pub(crate) fn response_type(contract: &Value, operation: &Operation) -> Result<String, GenError> {
     let Some(responses) = operation
         .described
         .get("responses")

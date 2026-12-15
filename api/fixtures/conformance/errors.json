@@ -1,0 +1,69 @@
+{
+  "theme": "Problem responses become typed errors with their stable code, an unknown code is kept as it is, and a refusal of a mutation is told apart from a failure that leaves its outcome unknown.",
+  "cases": [
+    {
+      "name": "a_problem_is_an_api_error_with_its_code",
+      "operationId": "getMe",
+      "pathParams": [], "query": {}, "headers": {}, "body": null, "credential": "session",
+      "sent": {"path": "/me", "query": [], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 401, "headers": {}, "body": {"type": "about:blank", "title": "Sign in", "status": 401, "code": "unauthenticated"}},
+      "expect": {"outcome": "api_error", "code": "unauthenticated", "status": 401}
+    },
+    {
+      "name": "an_unknown_code_is_kept_as_it_is",
+      "operationId": "listNodes",
+      "pathParams": [], "query": {}, "headers": {}, "body": null, "credential": "session",
+      "sent": {"path": "/nodes", "query": [], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 400, "headers": {}, "body": {"type": "about:blank", "title": "From a later version", "status": 400, "code": "a_later_code"}},
+      "expect": {"outcome": "api_error", "code": "a_later_code", "status": 400}
+    },
+    {
+      "name": "a_missing_resource_is_not_found",
+      "operationId": "getService",
+      "pathParams": ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000001"], "query": {}, "headers": {}, "body": null, "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001/projects/00000000-0000-4000-8000-000000000001/services/00000000-0000-4000-8000-000000000001", "query": [], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 404, "headers": {}, "body": {"type": "about:blank", "title": "Not found", "status": 404, "code": "not_found"}},
+      "expect": {"outcome": "api_error", "code": "not_found", "status": 404}
+    },
+    {
+      "name": "an_unavailable_read_is_an_api_error_without_retries",
+      "operationId": "listNodes",
+      "pathParams": [], "query": {}, "headers": {}, "body": null, "credential": "session",
+      "sent": {"path": "/nodes", "query": [], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 503, "headers": {}, "body": {"type": "about:blank", "title": "Unavailable", "status": 503, "code": "unavailable"}},
+      "expect": {"outcome": "api_error", "code": "unavailable", "status": 503}
+    },
+    {
+      "name": "a_read_answered_with_a_redirect_is_not_a_success",
+      "operationId": "listNodes",
+      "pathParams": [], "query": {}, "headers": {}, "body": null, "credential": "session",
+      "sent": {"path": "/nodes", "query": [], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 302, "headers": {"Location": "/api/v1/nodes"}, "body": null},
+      "expect": {"outcome": "invalid_response", "status": 302}
+    },
+    {
+      "name": "a_refused_mutation_is_definite",
+      "operationId": "createOrganisation",
+      "pathParams": ["00000000-0000-4000-8000-000000000001"], "query": {}, "headers": {}, "body": {"name": ""}, "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001", "query": [], "ifMatch": null, "operationId": "generated", "body": {"name": ""}},
+      "response": {"status": 400, "headers": {}, "body": {"type": "about:blank", "title": "Invalid", "status": 400, "code": "invalid_request", "pointer": "/name"}},
+      "expect": {"outcome": "api_error", "code": "invalid_request", "status": 400}
+    },
+    {
+      "name": "a_server_error_on_a_mutation_leaves_its_outcome_unknown",
+      "operationId": "createOrganisation",
+      "pathParams": ["00000000-0000-4000-8000-000000000001"], "query": {}, "headers": {}, "body": {"name": "Research"}, "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001", "query": [], "ifMatch": null, "operationId": "generated", "body": {"name": "Research"}},
+      "response": {"status": 500, "headers": {}, "body": {"type": "about:blank", "title": "Internal", "status": 500, "code": "internal"}},
+      "expect": {"outcome": "uncertain", "reason": "server", "code": "internal"}
+    },
+    {
+      "name": "a_gateway_error_without_a_problem_leaves_a_mutation_unknown",
+      "operationId": "createOrganisation",
+      "pathParams": ["00000000-0000-4000-8000-000000000001"], "query": {}, "headers": {}, "body": {"name": "Research"}, "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001", "query": [], "ifMatch": null, "operationId": "generated", "body": {"name": "Research"}},
+      "response": {"status": 504, "headers": {}, "body": null},
+      "expect": {"outcome": "uncertain", "reason": "server"}
+    }
+  ]
+}

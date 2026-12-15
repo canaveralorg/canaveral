@@ -782,6 +782,7 @@ jobs:
       - run: cargo fmt -p canaveral-sdk --check
       - run: cargo clippy -p canaveral-sdk --all-targets --locked -- -D warnings
       - run: cargo test -p canaveral-sdk --locked
+      - run: cargo test -p canaveral-sdk-codegen --locked
       - run: node script/core/check-coverage.mjs --job core/sdk
 
   boot-bundle:

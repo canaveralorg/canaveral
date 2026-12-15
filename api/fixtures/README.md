@@ -80,3 +80,86 @@ header, a body or a frame.
 The node reports a fixed inventory, so the corpus does not depend on the
 machine that records it. ETags are resource versions, which the scenario
 determines, so they stay as they are.
+
+## The client conformance corpus
+
+`conformance/*.json` holds the cases of client behaviour that a recorded
+daemon run cannot produce: how a client encodes a request and what it
+returns for an answer that the daemon would give only by accident or never.
+One file covers one theme: `paths_and_queries`, `payloads`, `errors`,
+`conditional_requests`, `credential_scope`, `operation_ids`, `retry_after`
+and `watch_reconnect`. A case never repeats an exchange of
+`exchanges/first-release.json`.
+
+`sdk/rust/tests/conformance.rs` runs every case through `testing::FakeApi`.
+Each case is a test named after its file and case, for example
+`conformance::paths_and_queries::list_nodes_escapes_a_cursor_and_sends_the_limit`,
+and a test fails when a file and the test list disagree. A later runner can
+replay the same cases against `canaverald`, which is how CVRL-90 can check
+that a client and the daemon agree. That runner does not exist yet.
+
+### Format
+
+A file is `{"theme": "...", "cases": [...]}`. A case has a unique `name` in
+`snake_case` and a `kind`: `request` (the default), `retry` or `watch`.
+
+A `request` case:
+
+```json
+{
+  "name": "a_stale_version_reports_the_current_one",
+  "operationId": "editNode",
+  "pathParams": ["00000000-0000-4000-8000-000000000004"],
+  "query": {},
+  "headers": {"If-Match": "3", "Operation-Id": "…"},
+  "body": {"name": "mac-1"},
+  "credential": "session",
+  "sent": {"path": "/nodes/…", "query": [], "ifMatch": 3, "operationId": "generated", "body": {"name": "mac-1"}},
+  "response": {"status": 412, "headers": {"ETag": "\"7\""}, "body": {}},
+  "expect": {"outcome": "api_error", "code": "version_conflict", "status": 412, "currentVersion": 7}
+}
+```
+
+- `operationId` names the operation in `api/openapi.yaml`. `pathParams` are
+  its path parameters in the order of the path; `query` maps each query
+  parameter to its value, an array for an array parameter; `headers` holds
+  `If-Match` as the bare version number and `Operation-Id` when the case
+  chooses one. A runner maps the operation to its client call.
+- `credential` is `session`, `project_key`, `lease_key` or `anonymous`. A
+  fake API does not record the credential, so a runner against a daemon
+  checks the `Authorization` header as well.
+- `sent` is what the client must put on the wire: `path` below `/api/v1`
+  with the IDs filled in, the decoded `query` pairs in order (an array goes
+  into one pair, joined with commas, because the contract says
+  `explode: false`), the `ifMatch` version or null, the `operationId`
+  (a UUID, `generated` for any UUID, or null for a read) and the JSON `body`
+  or null.
+- `response` is what the API answers: `status`, `headers` and a JSON `body`
+  (null when empty), or `{"disconnect": true}` for a connection that is lost.
+  `responses` lists the answers to successive attempts when the client
+  repeats the request by itself, with `retries` (`read`, `mutation`) set
+  and `sentCount` the number of requests the client sends. Every repeat must
+  be the same request.
+- `expect.outcome` is `ok` (with `status` and optionally `data`),
+  `api_error` (with `code` and `status`, and `currentVersion` from the ETag
+  or `retryAfterSeconds` where the case is about them), `uncertain` (the
+  mutation may have committed: `reason` is `transport`, `server`, `refused`,
+  `timeout` or `interrupted`, with the problem's `code` if there was one, and
+  `retryAtAfterSeconds` for a Retry-After) or `invalid_response` (with
+  `status`).
+
+A `retry` case adds `steps`: the first sends the call and each later one asks
+for the same operation again. A step is `{"via": "send" | "retry" |
+"retry_with", "response": …, "expect": …}`; `retry_with` adds `account`, the
+account of the session that replays. Every step sends the same request,
+operation ID included.
+
+A `watch` case follows a scope across connections: `scope`, the starting
+`cursor` (null for none), `connections` in the order the client opens them,
+the expected `events` and `connectionCursors`, the `cursor` query of each
+connection attempt (null for none). A connection is `{"frames": […]}`, with
+a message, `{"problem": …}` for a problem frame or `{"close": code}` for a
+close; `"lost": true` drops it after its frames. `{"refuse": response}`
+answers the upgrade in HTTP instead. An event is `relist`, `live`,
+`reconnecting`, `signed_out`, `access_lost`, `end`, `<kind>:<cursor>` for a
+message of the kind `upsert`, `delete` or `checkpoint`, or `error:<code>`.

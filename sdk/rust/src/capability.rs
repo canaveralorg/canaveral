@@ -151,7 +151,11 @@ impl CapabilitySession {
         )
     }
 
-    async fn open(&self, protocol: &'static str) -> Result<Socket, Error> {
+    pub(crate) fn timeout(&self) -> Duration {
+        self.client.shared.timeout
+    }
+
+    pub(crate) async fn open(&self, protocol: &'static str) -> Result<Socket, Error> {
         let ids = [
             self.organisation_id,
             self.project_id,
@@ -331,7 +335,7 @@ impl<P> Reader<P> {
     }
 }
 
-async fn within<T>(
+pub(crate) async fn within<T>(
     limit: Duration,
     work: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
@@ -560,7 +564,7 @@ async fn event(socket: &mut Socket) -> Result<Value, Error> {
     }
 }
 
-fn parse_event(text: &str) -> Result<Value, Error> {
+pub(crate) fn parse_event(text: &str) -> Result<Value, Error> {
     let frame: Value = serde_json::from_str(text).map_err(|_| invalid_frame())?;
     if frame["type"] == "problem" {
         return Err(ApiError::from_frame(&frame["problem"])

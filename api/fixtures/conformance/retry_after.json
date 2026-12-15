@@ -1,0 +1,51 @@
+{
+  "theme": "Retry-After, in seconds, is reported with the refusal. A read that the client repeats waits for it, and a mutation of unknown outcome is not replayed before it.",
+  "cases": [
+    {
+      "name": "a_rate_limited_read_reports_the_wait",
+      "operationId": "listNodes",
+      "pathParams": [], "query": {}, "headers": {}, "body": null, "credential": "session",
+      "sent": {"path": "/nodes", "query": [], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 429, "headers": {"Retry-After": "7"}, "body": {"type": "about:blank", "title": "Slow down", "status": 429, "code": "rate_limited"}},
+      "expect": {"outcome": "api_error", "code": "rate_limited", "status": 429, "retryAfterSeconds": 7}
+    },
+    {
+      "name": "a_timed_out_read_is_repeated_once_after_the_wait",
+      "operationId": "listNodes",
+      "pathParams": [], "query": {}, "headers": {}, "body": null, "credential": "session",
+      "retries": {"read": 1, "mutation": 0},
+      "sent": {"path": "/nodes", "query": [], "ifMatch": null, "operationId": null, "body": null},
+      "sentCount": 2,
+      "responses": [
+        {"status": 408, "headers": {"Retry-After": "2"}, "body": {"type": "about:blank", "title": "Request timeout", "status": 408, "code": "request_timeout"}},
+        {"status": 200, "headers": {}, "body": {"items": []}}
+      ],
+      "expect": {"outcome": "ok", "status": 200}
+    },
+    {
+      "name": "a_rate_limited_read_is_left_to_the_caller_even_with_retries_on",
+      "operationId": "listNodes",
+      "pathParams": [], "query": {}, "headers": {}, "body": null, "credential": "session",
+      "retries": {"read": 1, "mutation": 0},
+      "sent": {"path": "/nodes", "query": [], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 429, "headers": {"Retry-After": "2"}, "body": {"type": "about:blank", "title": "Slow down", "status": 429, "code": "rate_limited"}},
+      "expect": {"outcome": "api_error", "code": "rate_limited", "status": 429, "retryAfterSeconds": 2}
+    },
+    {
+      "name": "an_unknown_mutation_waits_for_the_retry_after",
+      "operationId": "createOrganisation",
+      "pathParams": ["00000000-0000-4000-8000-000000000001"], "query": {}, "headers": {}, "body": {"name": "Research"}, "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001", "query": [], "ifMatch": null, "operationId": "generated", "body": {"name": "Research"}},
+      "response": {"status": 503, "headers": {"Retry-After": "30"}, "body": {"type": "about:blank", "title": "Unavailable", "status": 503, "code": "unavailable"}},
+      "expect": {"outcome": "uncertain", "reason": "server", "code": "unavailable", "retryAtAfterSeconds": 30}
+    },
+    {
+      "name": "a_retry_after_that_is_not_a_number_is_ignored",
+      "operationId": "listNodes",
+      "pathParams": [], "query": {}, "headers": {}, "body": null, "credential": "session",
+      "sent": {"path": "/nodes", "query": [], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 429, "headers": {"Retry-After": "soon"}, "body": {"type": "about:blank", "title": "Slow down", "status": 429, "code": "rate_limited"}},
+      "expect": {"outcome": "api_error", "code": "rate_limited", "status": 429}
+    }
+  ]
+}

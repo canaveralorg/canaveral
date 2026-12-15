@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use canaveral_sdk_codegen::{check, generate, methods, operations, CONTRACT, OUTPUT_DIR};
+use canaveral_sdk_codegen::{
+    check, generate, methods, operations, CONTRACT, OUTPUT_DIR, REFERENCE_PATH,
+};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -309,4 +311,133 @@ fn a_query_parameter_the_sdk_cannot_send_is_refused() {
     );
     let error = generate(&contract).unwrap_err().to_string();
     assert!(error.contains("also of editThing"), "{error}");
+}
+
+/// The operation IDs that the reference has a section for.
+fn reference_ids(reference: &str) -> Vec<String> {
+    reference
+        .lines()
+        .filter_map(|line| line.strip_prefix("### `")?.strip_suffix('`'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_reference_names_the_operations_of_the_routes_both_ways() {
+    let files = generate(&contract()).unwrap();
+    let reference = generated(&files, "api-reference.md");
+    assert!(files
+        .iter()
+        .any(|(path, _)| path == Path::new(REFERENCE_PATH)));
+    let routes = generated(&files, "routes.rs");
+    let mut routed: Vec<String> = routes
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("operation_id: \""))
+        .filter_map(|rest| rest.strip_suffix("\","))
+        .map(str::to_owned)
+        .collect();
+    let mut referenced = reference_ids(&reference);
+    // Sorted by operation ID, each once.
+    let mut sorted = referenced.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(referenced, sorted);
+    routed.sort();
+    referenced.sort();
+    assert!(!routed.is_empty());
+    for id in &routed {
+        assert!(referenced.contains(id), "the reference lacks {id}");
+    }
+    for id in &referenced {
+        assert!(routed.contains(id), "{id} has no route");
+    }
+}
+
+#[test]
+fn the_reference_covers_every_schema_and_hand_built_entry_point() {
+    let contract: serde_json::Value = serde_yaml_ng::from_str(&contract()).unwrap();
+    let files = generate(&self::contract()).unwrap();
+    let reference = generated(&files, "api-reference.md");
+    for name in contract["components"]["schemas"]
+        .as_object()
+        .unwrap()
+        .keys()
+    {
+        let row = format!("| `{name}` | `canaveral_sdk::types::{name}` |");
+        assert_eq!(reference.matches(&row).count(), 1, "{name}");
+    }
+    for entry in [
+        "`CanaveralClient::invoke_capability`",
+        "`CanaveralClient::capability_session`",
+        "`CanaveralClient::watch_resources`",
+        "`canaveral.network.v1`",
+        "`CanaveralClient::sign_in`",
+    ] {
+        assert!(reference.contains(entry), "{entry}");
+    }
+}
+
+#[test]
+fn the_reference_describes_parameters_bodies_responses_and_errors() {
+    let files = generate(TYPED).unwrap();
+    let reference = generated(&files, "api-reference.md");
+    for line in [
+        "### `getThing`",
+        "SDK: `CanaveralClient::get_thing`.",
+        "Success: `200`: `Thing`.",
+        "SDK response type: `canaveral_sdk::types::Thing`.",
+        "| `404` | none named |",
+        "Request body (optional): `Thing`. SDK type: `canaveral_sdk::types::Thing`.",
+        "Success: `204`: no body.",
+        "| `Thing` | `canaveral_sdk::types::Thing` |",
+    ] {
+        assert!(reference.contains(line), "{line}\n{reference}");
+    }
+    let files = generate(SMALL).unwrap();
+    let reference = generated(&files, "api-reference.md");
+    for line in [
+        "| `thingId` | `Id` | yes |  |",
+        "| `limit` | integer 1 to 200 | no | default `50` |",
+        "| `mode` | one of `fast`, `slow` | yes |  |",
+        "| `also` | array of `Id` | no |  |",
+        "| `If-Match` | string | yes |  |",
+    ] {
+        assert!(reference.contains(line), "{line}\n{reference}");
+    }
+}
+
+#[test]
+fn the_check_command_reports_a_stale_reference() {
+    let scratch = std::env::temp_dir().join(format!(
+        "canaveral-sdk-codegen-reference-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(scratch.join("api")).unwrap();
+    std::fs::write(scratch.join(CONTRACT), contract()).unwrap();
+    for (path, contents) in generate(&contract()).unwrap() {
+        let target = scratch.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, contents).unwrap();
+    }
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_canaveral-sdk-codegen"))
+            .arg("--check")
+            .arg("--repo")
+            .arg(&scratch)
+            .output()
+            .unwrap()
+    };
+    assert!(run().status.success());
+    let reference = scratch.join(REFERENCE_PATH);
+    let edited = std::fs::read_to_string(&reference).unwrap() + "\nA manual edit.\n";
+    std::fs::write(&reference, edited).unwrap();
+    let output = run();
+    assert!(!output.status.success());
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.contains("api-reference.md: stale"), "{errors}");
+    std::fs::remove_file(&reference).unwrap();
+    let errors = String::from_utf8_lossy(&run().stderr).into_owned();
+    assert!(errors.contains("api-reference.md: missing"), "{errors}");
+    std::fs::remove_dir_all(&scratch).unwrap();
 }
