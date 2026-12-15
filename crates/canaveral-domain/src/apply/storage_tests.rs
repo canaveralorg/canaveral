@@ -1,4 +1,5 @@
 use super::*;
+use crate::apply::storage::keys::testing as storage_keys;
 
 struct Volumes {
     tx: MemoryTransaction,
@@ -360,7 +361,7 @@ fn volume_logical_quota_is_exact_and_delete_retains_tombstone() {
         organisation_id: f.project.organisation_id,
     };
     f.tx.put(
-        RecordKey::VolumeUsage(organisation),
+        storage_keys::usage(organisation),
         Record::VolumeBytes(ORGANISATION_VOLUME_BYTES - 4096),
     )
     .unwrap();
@@ -603,13 +604,13 @@ fn volume_attachment_requires_exact_committed_dispatch_and_detach_proof() {
         ),
         Applied::Empty
     );
-    let audit_key = RecordKey::VolumeRecoveryAudit {
-        actor: id(101),
-        operation_id: id(u128::from(f.sequence)),
-        object: volume,
-        action: VolumeRecoveryAction::ClearHold,
-        at: AT + f.sequence,
-    };
+    let audit_key = storage_keys::recovery_audit(
+        id(101),
+        id(u128::from(f.sequence)),
+        volume,
+        VolumeRecoveryAction::ClearHold,
+        AT + f.sequence,
+    );
     assert!(matches!(
         f.tx.get(&audit_key).unwrap(),
         Some(Record::VolumeRecoveryAudit(audit))
@@ -1623,19 +1624,19 @@ fn removed_copies_hold_their_bytes_until_audited_discard() {
         Applied::Rejected(ErrorCode::VolumeReportStale)
     );
     assert_eq!(f.send(f.operator, None, discard(1)), Applied::Empty);
-    let audit_key = RecordKey::VolumeRecoveryAudit {
-        actor: id(101),
-        operation_id: id(u128::from(f.sequence)),
-        object: volume,
-        action: VolumeRecoveryAction::Discard,
-        at: AT + f.sequence,
-    };
+    let audit_key = storage_keys::recovery_audit(
+        id(101),
+        id(u128::from(f.sequence)),
+        volume,
+        VolumeRecoveryAction::Discard,
+        AT + f.sequence,
+    );
     assert!(
         matches!(f.tx.get(&audit_key).unwrap(), Some(Record::VolumeRecoveryAudit(audit)) if audit.copy_id == copy_id && audit.action == VolumeRecoveryAction::Discard)
     );
     assert!(!f.ledger(HOST).volume_copies.contains_key(&copy_id));
     assert_eq!(
-        f.tx.get(&RecordKey::VolumeCopyIdentity(copy_id)).unwrap(),
+        f.tx.get(&storage_keys::copy_identity(copy_id)).unwrap(),
         Some(Record::Tombstone)
     );
     assert!(
@@ -1870,7 +1871,7 @@ impl Volumes {
                 organisation_id: self.project.organisation_id,
             },
         ]
-        .map(|scope| self.tx.get(&RecordKey::VolumeUsage(scope)).unwrap())
+        .map(|scope| self.tx.get(&storage_keys::usage(scope)).unwrap())
     }
 
     /// A provisioned 4096-byte volume with a copy on `HOST`.
@@ -1959,7 +1960,7 @@ fn a_stale_expected_ledger_changes_nothing() {
     assert_eq!(f.usage(), usage);
     assert_eq!(f.volume(volume), before);
     assert_eq!(
-        f.tx.get(&RecordKey::VolumeCopyIdentity(id(400))).unwrap(),
+        f.tx.get(&storage_keys::copy_identity(id(400))).unwrap(),
         None
     );
 }
@@ -1993,4 +1994,74 @@ fn a_refusal_after_the_quota_step_leaves_usage_and_the_ledger_unchanged() {
     assert_eq!(f.ledger(HOST), ledger);
     assert_eq!(f.usage(), usage);
     assert_eq!(f.volume(volume), before);
+}
+
+#[test]
+fn growing_past_the_node_budget_maps_the_charge_error_and_stages_nothing() {
+    let mut f = Volumes::new();
+    let volume = f.provisioned(300, id(400));
+    // The copy's growth fits the volume contribution but leaves the node no
+    // disk for its headroom: Cluster refuses the charge as insufficient disk,
+    // and a grow reports it as the budget it exceeds.
+    let mut host = fixture_node(&f.tx, HOST);
+    host.inventory = inventory([4, 1_000_000, 8192, 1700], AT);
+    host.cluster.budgets.headroom.disk_bytes = 1;
+    put_node(&mut f.tx, host);
+    let ledger = f.ledger(HOST);
+    let usage = f.usage();
+    let before = f.volume(volume);
+    let bounds = f.tx.change_bounds().unwrap();
+    assert_eq!(
+        f.send(
+            f.owner,
+            Some(before.version),
+            Mutation::GrowVolume {
+                object: volume,
+                size_bytes: 8192,
+            }
+        ),
+        Applied::Rejected(ErrorCode::BudgetDiskExceeded)
+    );
+    assert_eq!(f.tx.change_bounds().unwrap(), bounds);
+    assert_eq!(f.ledger(HOST), ledger);
+    assert_eq!(f.usage(), usage);
+    assert_eq!(f.volume(volume), before);
+}
+
+#[test]
+fn a_discarded_copy_releases_its_charge_exactly_once() {
+    let mut f = Volumes::new();
+    let volume = f.provisioned(300, id(400));
+    let host = fixture_node(&f.tx, HOST);
+    assert_eq!(
+        f.send(
+            f.operator,
+            Some(host.version),
+            Mutation::RemoveNode {
+                node: HOST,
+                force: true
+            }
+        ),
+        Applied::Empty
+    );
+    // The forced removal keeps the stale copy's charge.
+    let kept = f.ledger(HOST);
+    assert_eq!(kept.volume_copies.get(&id(400)), Some(&4096));
+    let discard = Mutation::DiscardVolumeCopy {
+        object: volume,
+        copy_id: id(400),
+        epoch: f.copy(volume).epoch,
+    };
+    assert_eq!(f.send(f.operator, None, discard.clone()), Applied::Empty);
+    let released = f.ledger(HOST);
+    assert!(!released.volume_copies.contains_key(&id(400)));
+    assert_eq!(released.revision, kept.revision + 1);
+    // A second discard finds no copy and leaves the ledger alone.
+    let bounds = f.tx.change_bounds().unwrap();
+    assert_eq!(
+        f.send(f.operator, None, discard),
+        Applied::Rejected(ErrorCode::NotFound)
+    );
+    assert_eq!(f.tx.change_bounds().unwrap(), bounds);
+    assert_eq!(f.ledger(HOST), released);
 }

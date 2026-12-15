@@ -56,3 +56,25 @@
 //! assert_eq!(id.get(), uuid::Uuid::from_u128(1));
 //! assert_eq!(serde_json::to_string(&key).unwrap(), json);
 //! ```
+//!
+//! # sealed-storage-keys
+//!
+//! Only Storage builds the keys of its volume records. Another crate can
+//! decode a stored key through the persistence facade and read its value,
+//! but cannot build one.
+//!
+//! ```compile_fail
+//! use canaveral_domain::persistence::RecordKey;
+//! let key = RecordKey::ExecutionVolumes(1);
+//! ```
+//!
+//! ```
+//! use canaveral_domain::persistence::RecordKey;
+//! let json = r#"{"kind":"execution_volumes","value":1}"#;
+//! let key: RecordKey = serde_json::from_str(json).unwrap();
+//! let RecordKey::ExecutionVolumes(id) = &key else {
+//!     panic!("not an execution volumes key");
+//! };
+//! assert_eq!(id.get(), 1);
+//! assert_eq!(serde_json::to_string(&key).unwrap(), json);
+//! ```

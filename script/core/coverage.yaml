@@ -1011,6 +1011,8 @@ coverage:
         tests:
           - canaveral_domain::apply::ports::tests::reservations_agree_to_exhaustion_release_and_a_stale_incarnation
           - canaveral_domain::apply::ports::tests::reservations_agree_on_a_fenced_node
+          - canaveral_domain::apply::ports::tests::volume_charges_agree_and_release_a_charge_once
+          - canaveral_domain::apply::ports::tests::volume_hosts_agree_on_role_state_and_tenancy
           - canaveral_domain::apply::ports::tests::permits_agree_on_admit_renew_and_retire
           - canaveral_domain::apply::ports::tests::grants_carry_the_decision_and_the_revision
   - capabilities:
@@ -8658,6 +8660,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::storage_tests::removed_copies_hold_their_bytes_until_audited_discard
+          - canaveral_domain::apply::cluster_tests::storage_tests::a_discarded_copy_releases_its_charge_exactly_once
           - canaveral_store::snapshot::volume_dispatch_and_ledger_survive_restart_and_snapshot
   - capabilities:
       - state:VolumeCondition.EngineRefused
@@ -8683,6 +8686,7 @@ coverage:
           - canaveral_domain::apply::cluster_tests::storage_tests::growing_a_volume_checks_project_quota_before_reserving
           - canaveral_domain::apply::cluster_tests::storage_tests::growing_an_attached_volume_is_refused_without_charging
           - canaveral_domain::apply::cluster_tests::storage_tests::a_refusal_after_the_quota_step_leaves_usage_and_the_ledger_unchanged
+          - canaveral_domain::apply::cluster_tests::storage_tests::growing_past_the_node_budget_maps_the_charge_error_and_stages_nothing
           - canaveral_domain::testing::tests::memory_store_conforms
           - canaveral_store::tests::domain_conformance
   - capabilities:

@@ -264,6 +264,11 @@ impl Default for CapacityLedger {
 }
 
 impl CapacityLedger {
+    /// Whether any volume copy is charged to this ledger.
+    pub(crate) fn has_volume_copies(&self) -> bool {
+        !self.volume_copies.is_empty()
+    }
+
     pub(crate) fn volume_bytes(&self) -> u64 {
         self.volume_copies
             .values()

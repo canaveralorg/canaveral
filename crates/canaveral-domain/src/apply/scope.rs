@@ -171,9 +171,6 @@ pub(crate) const LEGACY_FOREIGN_WRITES: &[ForeignWrite] = &[
     row(C, Ct, "permanent_restart", Legacy("CVRL-95")),
     row(C, Ct, "service_health", Legacy("CVRL-95")),
     row(C, Ct, "subject", Legacy("CVRL-95")),
-    row(C, S, "subject", Legacy("CVRL-95")),
-    row(C, S, "volume_copy", Legacy("CVRL-95")),
-    row(C, S, "volume_floor_revision", Legacy("CVRL-95")),
     row(C, N, "ingress_fence", Legacy("CVRL-95")),
     row(C, N, "ingress_fence_entry", Legacy("CVRL-95")),
     row(C, N, "ingress_fence_queue", Legacy("CVRL-95")),
@@ -194,8 +191,6 @@ pub(crate) const LEGACY_FOREIGN_WRITES: &[ForeignWrite] = &[
     row(Cm, C, "permanent_usage", Legacy("CVRL-97")),
     row(Cm, Ct, "remote_progress", Legacy("CVRL-97")),
     row(Cm, Ct, "service_health", Legacy("CVRL-97")),
-    row(Cm, S, "pinned_service_images", Legacy("CVRL-97")),
-    row(Cm, S, "subject", Legacy("CVRL-97")),
     row(Ct, C, "assignment_node", Legacy("CVRL-98")),
     row(Ct, C, "assignment_revision", Legacy("CVRL-98")),
     row(Ct, C, "capacity_ledger", Legacy("CVRL-98")),
@@ -205,9 +200,6 @@ pub(crate) const LEGACY_FOREIGN_WRITES: &[ForeignWrite] = &[
     row(Ct, C, "permanent_reservation", Legacy("CVRL-98")),
     row(Ct, C, "permanent_usage", Legacy("CVRL-98")),
     row(Ct, C, "subject", Legacy("CVRL-98")),
-    row(Ct, S, "pinned_service_images", Legacy("CVRL-98")),
-    row(Ct, S, "subject", Legacy("CVRL-98")),
-    row(Ct, S, "volume_consumer_stopped", Legacy("CVRL-98")),
     row(Ct, N, "mesh_placement_admission", Legacy("CVRL-98")),
     row(Ct, N, "project_network", Legacy("CVRL-98")),
     row(Ct, N, "project_network_host", Legacy("CVRL-98")),
@@ -224,7 +216,6 @@ pub(crate) const LEGACY_FOREIGN_WRITES: &[ForeignWrite] = &[
     row(N, C, "subject", Legacy("CVRL-99")),
     row(N, Ct, "remote_progress", Legacy("CVRL-99")),
     row(N, Ct, "service_health", Legacy("CVRL-99")),
-    row(N, S, "pinned_service_images", Legacy("CVRL-99")),
     row(Co, F, "maintenance", Composed),
     row(Co, I, "account_memberships", Composed),
     row(Co, I, "bootstrap_setup", Composed),
@@ -637,7 +628,10 @@ mod tests {
             key_owner(&RecordKey::EphemeralUsage(scope)),
             Owner::Environment
         );
-        assert_eq!(key_owner(&RecordKey::VolumeUsage(scope)), Owner::Storage);
+        assert_eq!(
+            key_owner(&crate::apply::storage::keys::testing::usage(scope)),
+            Owner::Storage
+        );
         assert_eq!(key_owner(&RecordKey::IngressFence(node)), Owner::Network);
         assert_eq!(key_owner(&RecordKey::ServiceHealth(1)), Owner::Container);
         assert_eq!(

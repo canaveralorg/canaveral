@@ -48,6 +48,45 @@ sets the affected replica's `volume_writer_busy` condition. Other blocking
 conditions are `volume_not_ready` and `volume_detach_held`. Existing workload
 health and traffic policy follows D36 and D37.
 
+## Owner contract
+
+Storage owns volume copies, their attachments and image pins. Other owners
+reach them through the calls below, never through the records.
+
+- **Copy charge.** Storage charges a copy's bytes to its node through
+  Cluster's `CapacityReservations` port and never reads or writes a capacity
+  ledger itself. Cluster decides whether a node can host a copy for the
+  organisation (`volume_host`: Volume role, active, not draining or fenced,
+  tenancy admits it). Storage keeps only the `Local` placement pin.
+  Allocation checks the proposed ledger revision, then charges the volume
+  quota, then the copy (`charge_volume`). The charge's ledger and node writes
+  commit in the same plan as the copy identity and the volume row. The
+  scheduler's allocation view probes the ledger without staging anything
+  (`probe_volume`). Grow charges the larger size and reports Cluster's
+  insufficient-capacity codes as the budget they exceed. A copy's charge is
+  released once, at confirmed deletion or audited discard
+  (`release_volume`). A release that does not match the charge is corrupt.
+  A forced node removal keeps the charge of the copy it marks stale.
+- **Attachment grant.** Storage records which volumes an execution's permit
+  holds and grants them for the whole replica in one plan. Compute and
+  Container ask through `requirements`, `ensure_detached` and `mark_stopped`.
+- **Image pins.** Storage keeps the images pinned for each permanent service
+  generation (`pinned_images`, `pin_images`, `forget_images`). Whether a
+  registry may be used stays Container policy.
+- **Usage fact.** Project deletion asks `project_volume_usage` for the bytes a
+  project holds, at the revision of the deletion's own transaction.
+
+The records are private to Storage: volume copies, copy identities,
+recovery audits, floor revisions, execution volumes, stopped-consumer
+evidence, usage, operation sequences, image pins, and the volume, live
+volume, reference and engine floor rows. Storage reads them through its
+owner view and stages them through typed keys, so a write made on another
+owner's plan, such as a removed node's copies turning stale, is Storage's
+own. The keys of the Storage-only record kinds are sealed: no other module
+or crate can build `RecordKey::ExecutionVolumes` and its siblings. Image pin
+keys are typed but not yet sealed, because a Container test still writes
+one directly.
+
 ## Host contract
 
 Volumes stay `allocation_pending` until the storage host wiring drives

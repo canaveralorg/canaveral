@@ -535,7 +535,7 @@ pub(in crate::apply) fn prepare(
                     protect_control(reader, &value)?;
                     value.cluster.control_ca = None;
                 }
-                if (!ledger.volume_copies.is_empty() && !roles.host.contains(&HostRole::Volume))
+                if (ledger.has_volume_copies() && !roles.host.contains(&HostRole::Volume))
                     || ledger
                         .reservations
                         .values()
@@ -550,7 +550,7 @@ pub(in crate::apply) fn prepare(
                     organisation(reader, organisation_id)?.ok_or(ErrorCode::NotFound)?;
                 }
                 if (*tenancy != value.cluster.tenancy
-                    && (!ledger.volume_copies.is_empty()
+                    && (ledger.has_volume_copies()
                         || !committed_host_networks(reader, node.node_id)?.is_empty()))
                     || ledger.reservations.values().any(|request| {
                         !tenancy.permits(request.organisation_id, request.workload_kind)
@@ -700,7 +700,7 @@ pub(in crate::apply) fn prepare(
                     return Err(ErrorCode::InvalidCredentials.into());
                 }
                 if !ledger.reservations.is_empty()
-                    || !ledger.volume_copies.is_empty()
+                    || ledger.has_volume_copies()
                     || !committed_host_networks(reader, *node_id)?.is_empty()
                 {
                     return Err(ErrorCode::NodeHasReservations.into());
@@ -857,7 +857,7 @@ pub(in crate::apply) fn prepare(
             }
             protect_control(reader, &value)?;
             let mut ledger = node_ledger(reader, node.node_id)?;
-            if !force && (!ledger.reservations.is_empty() || !ledger.volume_copies.is_empty()) {
+            if !force && (!ledger.reservations.is_empty() || ledger.has_volume_copies()) {
                 return Err(ErrorCode::NodeHasReservations.into());
             }
             value.cluster.state = NodeState::Removed;

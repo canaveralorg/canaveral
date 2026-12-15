@@ -736,7 +736,8 @@ fn tenant(reader: &impl Reader, identity: Identity, command: &CommandV2) -> Deci
             let usage = ephemeral::usage(reader, scope)?;
             if usage.waiting.count != 0
                 || usage.held.count != 0
-                || storage::usage(reader, scope)? != 0
+                || storage::project_volume_usage(&super::scope::OwnerView::reader(reader), scope)?
+                    != 0
                 || permanent::usage(reader, scope)?.count != 0
             {
                 ProjectEmpty::InUse

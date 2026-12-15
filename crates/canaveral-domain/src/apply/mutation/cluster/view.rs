@@ -265,6 +265,30 @@ impl CapacityReservations for ClusterReservations<'_> {
         Ok(())
     }
 
+    fn probe_volume(&self, node: &Node, bytes: u64) -> StorageResult<Option<Version>> {
+        let mut value = ledger(&OwnerView::reader(self.reader), node.id)?;
+        let revision = value.revision;
+        Ok(charge_volume(&mut value, node, Uuid::nil(), bytes)
+            .is_ok()
+            .then_some(revision))
+    }
+
+    fn release_volume(
+        &self,
+        plan: &mut Plan,
+        node: &Node,
+        copy_id: Uuid,
+        bytes: u64,
+    ) -> Decision<()> {
+        let mut value = ledger(&OwnerView::reader(self.reader), node.id)?;
+        if value.volume_copies.remove(&copy_id) != Some(bytes) {
+            return Err(StoreError::Corrupt.into());
+        }
+        value.revision = value.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
+        absorb(plan, write_ledger(node.clone(), value, self.at)?);
+        Ok(())
+    }
+
     fn release(&self, plan: &mut Plan, node: NodeActor, workload_id: Uuid) -> Decision<()> {
         absorb(
             plan,

@@ -111,6 +111,17 @@ pub(in crate::apply) trait CapacityReservations {
         request: ReservationRequest,
     ) -> Decision<ReservationId>;
 
+    /// Refuses `node` as the host of a new or attached volume copy of
+    /// `organisation_id`: it must hold the Volume role, be active, neither
+    /// draining nor fenced, and admit the organisation's general work.
+    fn volume_host(&self, node: &Node, organisation_id: Uuid) -> Decision<()> {
+        volume_host(node, organisation_id)
+    }
+
+    /// The ledger revision read, when a volume copy of `bytes` would fit on
+    /// `node`; nothing is staged.
+    fn probe_volume(&self, node: &Node, bytes: u64) -> StorageResult<Option<Version>>;
+
     /// Charges `bytes` of a volume copy to `node`'s ledger.
     fn charge_volume(
         &self,
@@ -120,8 +131,39 @@ pub(in crate::apply) trait CapacityReservations {
         bytes: u64,
     ) -> Decision<()>;
 
+    /// Releases the `bytes` volume copy `copy_id` holds on `node`'s ledger.
+    /// A charge that does not match is corrupt.
+    fn release_volume(
+        &self,
+        plan: &mut Plan,
+        node: &Node,
+        copy_id: Uuid,
+        bytes: u64,
+    ) -> Decision<()>;
+
     /// Releases the reservation `workload_id` holds on `node`.
     fn release(&self, plan: &mut Plan, node: NodeActor, workload_id: Uuid) -> Decision<()>;
+}
+
+/// Cluster's rule for a volume copy host, shared by the adapter and the fake.
+fn volume_host(node: &Node, organisation_id: Uuid) -> Decision<()> {
+    if !node.cluster.roles.host.contains(&HostRole::Volume) {
+        return Err(ErrorCode::NoRole.into());
+    }
+    if node.cluster.state != NodeState::Active
+        || node.cluster.placement.draining
+        || node.cluster.placement.fenced
+    {
+        return Err(ErrorCode::VolumeNotReady.into());
+    }
+    if !node
+        .cluster
+        .tenancy
+        .permits(Some(organisation_id), WorkloadKind::General)
+    {
+        return Err(ErrorCode::NodeTenancyMismatch.into());
+    }
+    Ok(())
 }
 
 /// Cluster's protected-execution permits: admission, renewal and retirement
@@ -191,6 +233,12 @@ pub(in crate::apply) struct ClusterReservations<'r> {
 impl<'r> ClusterReservations<'r> {
     pub(in crate::apply) fn new(reader: &'r dyn Reader, at: Timestamp) -> Self {
         Self { reader, at }
+    }
+
+    /// The adapter for checks and probes that stage nothing, so they need
+    /// no write time.
+    pub(in crate::apply) fn reading(reader: &'r dyn Reader) -> Self {
+        Self::new(reader, 0)
     }
 }
 
@@ -262,6 +310,26 @@ pub(in crate::apply) mod fake {
         }
     }
 
+    /// The adapter's volume-copy charge, on the fake's ledger.
+    fn charge(ledger: &mut CapacityLedger, node: &Node, copy_id: Uuid, bytes: u64) -> Decision<()> {
+        if !ledger.volume_copies.contains_key(&copy_id)
+            && ledger.volume_copies.len() >= MAX_NODE_VOLUME_COPIES
+        {
+            return Err(ErrorCode::VolumeContribution.into());
+        }
+        ledger.volume_copies.insert(copy_id, bytes);
+        let (permanent, ephemeral, borrowed) = ledger.usage();
+        ledger.check_totals(
+            node.cluster.budgets,
+            node.inventory.capacity(),
+            permanent,
+            ephemeral,
+            borrowed,
+        )?;
+        ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
+        Ok(())
+    }
+
     impl NodeFacts for FakeCluster {
         fn current(&self, node: NodeActor) -> Decision<NodeFact> {
             let node = self.node(node)?;
@@ -322,21 +390,31 @@ pub(in crate::apply) mod fake {
             bytes: u64,
         ) -> Decision<()> {
             let mut ledger = self.ledger(node.id)?.ledger;
-            if !ledger.volume_copies.contains_key(&volume_id)
-                && ledger.volume_copies.len() >= MAX_NODE_VOLUME_COPIES
-            {
-                return Err(ErrorCode::VolumeContribution.into());
+            charge(&mut ledger, node, volume_id, bytes)?;
+            self.store(node, ledger);
+            Ok(())
+        }
+
+        fn probe_volume(&self, node: &Node, bytes: u64) -> StorageResult<Option<Version>> {
+            let mut ledger = self.ledger(node.id)?.ledger;
+            let revision = ledger.revision;
+            Ok(charge(&mut ledger, node, Uuid::nil(), bytes)
+                .is_ok()
+                .then_some(revision))
+        }
+
+        fn release_volume(
+            &self,
+            _plan: &mut Plan,
+            node: &Node,
+            copy_id: Uuid,
+            bytes: u64,
+        ) -> Decision<()> {
+            let mut ledger = self.ledger(node.id)?.ledger;
+            if ledger.volume_copies.remove(&copy_id) != Some(bytes) {
+                return Err(StoreError::Corrupt.into());
             }
-            ledger.volume_copies.insert(volume_id, bytes);
-            let (permanent, ephemeral, borrowed) = ledger.usage();
-            ledger.check_totals(
-                node.cluster.budgets,
-                node.inventory.capacity(),
-                permanent,
-                ephemeral,
-                borrowed,
-            )?;
-            ledger.revision += 1;
+            ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
             self.store(node, ledger);
             Ok(())
         }
@@ -500,6 +578,9 @@ mod tests {
         Reserve(u128),
         Release(NodeActor, u128),
         Charge(u128, u64),
+        Probe(u64),
+        ReleaseVolume(u128, u64),
+        Host(u128),
         Current(NodeActor),
     }
 
@@ -508,6 +589,7 @@ mod tests {
         Reserved(Seen<ReservationId>),
         Done(Seen<()>),
         Fact(Seen<NodeFact>),
+        Probed(StorageResult<Option<Version>>),
     }
 
     /// Runs `script` against the adapter over `tx` and returns each result
@@ -534,6 +616,16 @@ mod tests {
                         Uuid::from_u128(id),
                         bytes,
                     ))),
+                    Step::Probe(bytes) => Out::Probed(reservations.probe_volume(&node, bytes)),
+                    Step::ReleaseVolume(id, bytes) => Out::Done(seen(reservations.release_volume(
+                        &mut plan,
+                        &node,
+                        Uuid::from_u128(id),
+                        bytes,
+                    ))),
+                    Step::Host(organisation) => Out::Done(seen(
+                        reservations.volume_host(&node, Uuid::from_u128(organisation)),
+                    )),
                     Step::Current(actor) => Out::Fact(seen(ClusterFacts::new(&*tx).current(actor))),
                 }
             };
@@ -567,6 +659,16 @@ mod tests {
                         Uuid::from_u128(id),
                         bytes,
                     ))),
+                    Step::Probe(bytes) => Out::Probed(fake.probe_volume(&node, bytes)),
+                    Step::ReleaseVolume(id, bytes) => Out::Done(seen(fake.release_volume(
+                        &mut plan,
+                        &node,
+                        Uuid::from_u128(id),
+                        bytes,
+                    ))),
+                    Step::Host(organisation) => {
+                        Out::Done(seen(fake.volume_host(&node, Uuid::from_u128(organisation))))
+                    }
                     Step::Current(actor) => Out::Fact(seen(fake.current(actor))),
                 };
                 assert!(plan.writes.is_empty());
@@ -613,6 +715,74 @@ mod tests {
         assert!(adapter
             .iter()
             .any(|(out, _)| *out == Out::Done(Ok(Err(ErrorCode::StaleIncarnation)))));
+    }
+
+    #[test]
+    fn volume_charges_agree_and_release_a_charge_once() {
+        let (mut tx, _) = fixture();
+        let mut host = fixture_node(&tx, HOST);
+        host.cluster.roles.host.extend([HostRole::Volume]);
+        host.inventory.disk = Some(DiskInventory {
+            total_bytes: 1 << 20,
+            available_bytes: 1 << 20,
+        });
+        host.cluster.budgets.volume_bytes = 1 << 20;
+        put_node(&mut tx, host);
+        let fake = fake_of(&tx);
+        let script = [
+            Step::Host(1),
+            Step::Probe(4096),
+            Step::Charge(700, 4096),
+            Step::Probe(u64::MAX),
+            Step::ReleaseVolume(700, 8192),
+            Step::ReleaseVolume(700, 4096),
+            Step::ReleaseVolume(700, 4096),
+        ];
+        let adapter = on_adapter(&mut tx, &script);
+        assert_eq!(adapter, on_fake(&fake, &script));
+        let start = adapter[0].1;
+        assert_eq!(adapter[0].0, Out::Done(Ok(Ok(()))));
+        // A probe reports the revision it read and moves nothing.
+        assert_eq!(adapter[1], (Out::Probed(Ok(Some(start))), start));
+        assert_eq!(adapter[2], (Out::Done(Ok(Ok(()))), start + 1));
+        assert_eq!(adapter[3], (Out::Probed(Ok(None)), start + 1));
+        // A charge that does not match is corrupt; the matching release
+        // happens once, and a second release of the same copy is corrupt.
+        assert_eq!(adapter[4], (Out::Done(Err(StoreError::Corrupt)), start + 1));
+        assert_eq!(adapter[5], (Out::Done(Ok(Ok(()))), start + 2));
+        assert_eq!(adapter[6], (Out::Done(Err(StoreError::Corrupt)), start + 2));
+    }
+
+    #[test]
+    fn volume_hosts_agree_on_role_state_and_tenancy() {
+        let (mut tx, _) = fixture();
+        let fake = fake_of(&tx);
+        let script = [Step::Host(1)];
+        let adapter = on_adapter(&mut tx, &script);
+        assert_eq!(adapter, on_fake(&fake, &script));
+        assert_eq!(adapter[0].0, Out::Done(Ok(Err(ErrorCode::NoRole))));
+
+        let mut host = fixture_node(&tx, HOST);
+        host.cluster.roles.host.extend([HostRole::Volume]);
+        host.cluster.placement.draining = true;
+        put_node(&mut tx, host.clone());
+        let fake = fake_of(&tx);
+        let adapter = on_adapter(&mut tx, &script);
+        assert_eq!(adapter, on_fake(&fake, &script));
+        assert_eq!(adapter[0].0, Out::Done(Ok(Err(ErrorCode::VolumeNotReady))));
+
+        host.cluster.placement.draining = false;
+        host.cluster.tenancy = NodeTenancy::Dedicated {
+            organisation_id: Uuid::from_u128(2),
+        };
+        put_node(&mut tx, host);
+        let fake = fake_of(&tx);
+        let adapter = on_adapter(&mut tx, &script);
+        assert_eq!(adapter, on_fake(&fake, &script));
+        assert_eq!(
+            adapter[0].0,
+            Out::Done(Ok(Err(ErrorCode::NodeTenancyMismatch)))
+        );
     }
 
     #[test]
