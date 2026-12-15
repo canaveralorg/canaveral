@@ -226,10 +226,10 @@ repeat every command marked “Met locally”.
 | --- | --- |
 | Met by document | 12 |
 | Met locally | 78 |
-| Met on GitHub | 22 |
+| Met on GitHub | 23 |
 | Deferred by decision | 7 |
 | Not met | 2 |
-| Needs hosted run | 2 |
+| Needs hosted run | 1 |
 | Total | 123 |
 
 "Not met" items:
@@ -360,9 +360,9 @@ crate paths in ownership.
 | CVRL-123 | Decision: ad-hoc signed candidates; a final release refused | Met locally | `node --test script/release/*.test.mjs`; the local `describe` recorded `adhoc` |
 | CVRL-123 | Decision: an administrator's tag is enough | Met locally | "release workflows keep write access in the publish job" in `workflow-startup.test.mjs`; `candidate.test.mjs` |
 | CVRL-123 | Decision: one shared workspace version | Met locally | `node script/release/cli.mjs version --workspace` prints `0.10.0-rc.1` |
-| CVRL-123 | A dry run produces and verifies every artifact, signature, attestation and SBOM | Needs hosted run | a dispatched `release.yaml` dry run; locally packaged, verified and published to a directory with test data and no signature or attestation |
+| CVRL-123 | A dry run produces and verifies every artifact, signature, attestation and SBOM | Needs hosted run | [Rehearsal 49629380163](https://github.com/seventwo-studio/canaveral/actions/runs/49629380163) verified the candidate and provenance. The v0.9.0 image manifest stopped the notes check before signing and the dry-run upload. |
 | CVRL-123 | Interrupting at each stage and rerunning converges or refuses | Met locally | `node --test script/release/publish.test.mjs`; the local publish rerun reported the release unchanged |
-| CVRL-123 | Every artifact was started and health-checked before a stable name | Needs hosted run | [The first candidate run](https://github.com/seventwo-studio/canaveral/actions/runs/49595356643) built and packaged all three targets but skipped the trials, attestations and record. [The next run](https://github.com/seventwo-studio/canaveral/actions/runs/49614438327) started all three trials. Each failed the store directory ownership or mode check during sign-in. Promotion still requires three successful trials. |
+| CVRL-123 | Every artifact was started and health-checked before a stable name | Met on GitHub | [Candidate 49626898072](https://github.com/seventwo-studio/canaveral/actions/runs/49626898072) at `01e90d40` passed installation, version checks, sign-in, restart and uninstall on all three native runners. No earlier core version was available for an upgrade trial. The run attested the artifacts and recorded the candidate. |
 | CVRL-124 | actionlint with ShellCheck passes on every workflow | Met locally | `actionlint -shellcheck=shellcheck` |
 | CVRL-124 | Every action pin carries its version; the Renovate config validates | Met locally | `node --test script/ci/workflow-startup.test.mjs script/ci/renovate.test.mjs` |
 | CVRL-124 | A queue run after a lockfile change restores a warm cache | Met on GitHub | After #286 changed `Cargo.lock`, [main at `bc421a56`](https://github.com/seventwo-studio/canaveral/actions/runs/49582407154/job/152677435928) saved the Linux domain and store build cache. [The next candidate after the refresh](https://github.com/seventwo-studio/canaveral/actions/runs/49610058905/job/152776657328) restored 250,577,325 bytes with an exact key match, including the lockfile hash beginning `b7c1bf77`. |
