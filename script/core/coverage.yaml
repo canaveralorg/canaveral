@@ -99,6 +99,20 @@ coverage:
       - job: validate
         tests:
           - "boundaries::the contract probe is test-only: nothing depends on it and the real contract never holds its path"
+      # The probe's doctests (one handler registers; a missing handler, a
+      # wrong signature or a raw-request read does not compile) run in the
+      # same cargo test command, which has no doctest inventory.
+      - job: core/foundation
+        tests:
+          - probe::the_probe_answers_with_its_limit
+          - probe::a_limit_below_the_minimum_is_an_invalid_request
+          - probe::an_unknown_path_is_not_found
+          - single_source::the_probe_appears_in_the_bindings_and_the_bundle
+          - single_source::changing_the_fragment_changes_the_bindings_and_the_bundle
+          - single_source::deleting_the_fragment_removes_the_operation_from_both
+          - single_source::a_second_fragment_with_the_same_operation_id_names_both_files
+        commands:
+          - cargo test -p canaveral-api-gen -p canaveral-api -p canaveral-contract-probe --all-features --locked
       - job: core/tools
         commands:
           - npm run test:tools
