@@ -102,10 +102,27 @@ pub fn store(error: StoreError) -> Option<Wording> {
             "The certificate authority file cannot be read.",
             "Check the file that CANAVERAL_CORE_CA_CERT names.",
         ),
+        StoreError::UnsafeDirectory => w(
+            "Another user can change the folder that holds the saved session.",
+            "Make the folder yours alone, then sign in again with the canaveral command.",
+        ),
+        StoreError::Busy => w(
+            "Another program is changing the saved session.",
+            "Wait a moment and try again.",
+        ),
+        StoreError::InvalidProfileName => w(
+            "The profile name is not valid.",
+            "Use 1 to 64 lowercase letters, digits, hyphens or underscores, starting with a letter or a digit.",
+        ),
+        StoreError::UnreadableProfile => w(
+            "The saved profile cannot be read or is damaged.",
+            "Sign in again with the canaveral command.",
+        ),
         // Only writing and removing report these, which the Console does not do yet.
         StoreError::UnwritableSession
         | StoreError::UnremovableSession
-        | StoreError::UnreadableCredential => w(
+        | StoreError::UnreadableCredential
+        | StoreError::UnwritableProfile => w(
             "The Console could not use its saved session.",
             "Sign in again with the canaveral command.",
         ),
@@ -689,6 +706,11 @@ mod tests {
             StoreError::UnwritableSession,
             StoreError::UnremovableSession,
             StoreError::UnreadableCredential,
+            StoreError::UnsafeDirectory,
+            StoreError::Busy,
+            StoreError::InvalidProfileName,
+            StoreError::UnreadableProfile,
+            StoreError::UnwritableProfile,
         ] {
             sentences(&store(error).unwrap());
         }
