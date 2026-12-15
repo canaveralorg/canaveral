@@ -85,14 +85,23 @@ pub(in crate::apply) fn prepare(
 /// The public route and policy action of a Network mutation, or `None` for
 /// a mutation whose access Network does not describe.
 pub(in crate::apply) fn access(mutation: &Mutation) -> Option<Decision<mutation::Access>> {
-    use crate::routes::*;
     Some(match *mutation {
-        Mutation::ClaimHostname { route, .. } => ingress::route_access(route, CLAIM_HOSTNAME),
-        Mutation::VerifyHostname { route, .. } => ingress::route_access(route, VERIFY_HOSTNAME),
-        Mutation::WithdrawHostname { route } => ingress::route_access(route, WITHDRAW_HOSTNAME),
+        Mutation::ClaimHostname { route, .. } => {
+            ingress::route_access(route, operation::route(OperationId::ClaimHostname))
+        }
+        Mutation::VerifyHostname { route, .. } => {
+            ingress::route_access(route, operation::route(OperationId::VerifyHostname))
+        }
+        Mutation::WithdrawHostname { route } => {
+            ingress::route_access(route, operation::route(OperationId::WithdrawHostname))
+        }
         Mutation::SetIngressPermission { member, .. } => ingress::member_access(member),
-        Mutation::PublishIngress { route, .. } => ingress::route_access(route, PUBLISH_INGRESS),
-        Mutation::WithdrawIngress { route } => ingress::route_access(route, WITHDRAW_INGRESS),
+        Mutation::PublishIngress { route, .. } => {
+            ingress::route_access(route, operation::route(OperationId::PublishIngress))
+        }
+        Mutation::WithdrawIngress { route } => {
+            ingress::route_access(route, operation::route(OperationId::WithdrawIngress))
+        }
         _ => return None,
     })
 }

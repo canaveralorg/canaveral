@@ -17,7 +17,7 @@ use canaveral_domain::{
     Actor, Applied, Command, CommandV2, CredentialKind, Fingerprint, MemoryStore, Mutation,
     Operation, Outcome, PasswordHash, Query, QueryKind, Resource, Store, Subject, View,
 };
-use canaverald::{initialise, serve, BoundListener, ListenConfig};
+use canaverald::{initialise, serve_ports, ApiPorts, BoundListener, CapabilityPorts, ListenConfig};
 use uuid::Uuid;
 
 fn now() -> u64 {
@@ -145,7 +145,12 @@ async fn generated_get_installation_matches_the_router() {
     let server = tokio::spawn({
         let store = store.clone();
         async move {
-            serve(listener, store, async {
+            let ports = ApiPorts {
+                store,
+                diagnostics: None,
+                capabilities: CapabilityPorts::Refusing,
+            };
+            serve_ports(listener, ports, async {
                 let _ = stopped.await;
             })
             .await

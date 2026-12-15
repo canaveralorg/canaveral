@@ -1,6 +1,7 @@
+use canaveral_api::{Operation, OPERATIONS};
 use canaveral_domain::{
     authorise, Action, ErrorCode, Organisation, OrganisationProjection, OrganisationRole,
-    OrganisationState, OwnerSetup, Principal, ProjectRole, Visibility, HTTP_ROUTES,
+    OrganisationState, OwnerSetup, Principal, ProjectRole, Visibility,
     OPERATOR_ORGANISATION_FIELDS,
 };
 use serde::Deserialize;
@@ -157,6 +158,19 @@ fn internal_problem(code: ErrorCode) -> Option<&'static str> {
     }
 }
 
+/// The domain actions of a generated operation, resolved by their serde
+/// names as the domain resolves them.
+fn domain_actions(operation: &Operation) -> Vec<Action> {
+    operation
+        .actions
+        .iter()
+        .map(|action| {
+            serde_json::from_value(Value::String(action.name.to_owned()))
+                .unwrap_or_else(|_| panic!("{} is not a domain Action", action.name))
+        })
+        .collect()
+}
+
 #[test]
 fn contract_lint() {
     let contract: Value = serde_yaml_ng::from_str(CONTRACT).unwrap();
@@ -191,11 +205,22 @@ fn contract_lint() {
     }
 
     let actors = actors();
-    let mut routes: BTreeMap<_, _> = HTTP_ROUTES
+    // The generated operation metadata is what the domain reads its routes
+    // from; check it against the contract text and the policy.
+    let mut routes: BTreeMap<_, _> = OPERATIONS
         .iter()
-        .map(|route| ((route.method.to_owned(), route.template.to_owned()), route))
+        .map(|route| {
+            (
+                (route.method.as_str().to_owned(), route.path.to_owned()),
+                route,
+            )
+        })
         .collect();
-    assert_eq!(routes.len(), HTTP_ROUTES.len(), "duplicate domain route");
+    assert_eq!(
+        routes.len(),
+        OPERATIONS.len(),
+        "duplicate generated operation"
+    );
     let mut ids = BTreeSet::new();
     let mut covered_statuses = BTreeSet::new();
     for (path, operations) in contract["paths"].as_object().unwrap() {
@@ -209,9 +234,11 @@ fn contract_lint() {
             ));
             let route = routes
                 .remove(&(method.to_ascii_uppercase(), path.clone()))
-                .unwrap_or_else(|| panic!("no domain route for {method} {path}"));
-            assert_eq!(operation["x-domain-binding"], route.binding);
+                .unwrap_or_else(|| panic!("no generated operation for {method} {path}"));
+            let binding = route.binding.expect("x-domain-binding");
+            assert_eq!(operation["x-domain-binding"], binding);
             let id = operation["operationId"].as_str().expect("operation ID");
+            assert_eq!(route.id.as_str(), id, "{method} {path}");
             assert!(
                 !id.is_empty() && ids.insert(id),
                 "duplicate operation ID {id}"
@@ -251,7 +278,7 @@ fn contract_lint() {
             ) {
                 assert!(!responses.contains_key("401"));
                 &["403", "404", "500", "503"]
-            } else if route.binding.starts_with("NodeLocal::")
+            } else if binding.starts_with("NodeLocal::")
                 || matches!(
                     id,
                     "listGrantCandidates"
@@ -314,7 +341,26 @@ fn contract_lint() {
                 serde_json::from_value(operation["x-authorization"].clone()).unwrap();
             assert_eq!(
                 rules.iter().map(|rule| rule.action).collect::<Vec<_>>(),
-                route.actions
+                domain_actions(route)
+            );
+            assert_eq!(
+                rules
+                    .iter()
+                    .map(|rule| (rule.actors.clone(), rule.scope.clone()))
+                    .collect::<Vec<_>>(),
+                route
+                    .actions
+                    .iter()
+                    .map(|action| (
+                        action
+                            .actors
+                            .iter()
+                            .map(|actor| actor.to_string())
+                            .collect(),
+                        action.scope.to_owned()
+                    ))
+                    .collect::<Vec<_>>(),
+                "{id}"
             );
             for rule in rules {
                 assert!(matches!(
@@ -355,7 +401,10 @@ fn contract_lint() {
             }
         }
     }
-    assert!(routes.is_empty(), "domain-only routes: {routes:?}");
+    assert!(
+        routes.is_empty(),
+        "generated operations missing from the contract: {routes:?}"
+    );
     assert_eq!(
         covered_statuses,
         ErrorCode::ALL.iter().map(|code| code.status()).collect()

@@ -280,7 +280,7 @@ pub(super) fn grant_candidates(
     check(
         reader,
         identity,
-        LIST_GRANT_CANDIDATES.action(),
+        route(OperationId::ListGrantCandidates).action(),
         Target::Project(project),
     )?;
     required(reader, project_object(project))?;
@@ -327,12 +327,18 @@ pub(super) fn check_watch(
     scope: WatchScope,
 ) -> Decision<WatchGrant> {
     let (action, target) = match scope {
-        WatchScope::Installation => (WATCH_RESOURCES.actions[0], Target::Installation),
+        WatchScope::Installation => (
+            route(OperationId::WatchResources).actions[0],
+            Target::Installation,
+        ),
         WatchScope::Organisation { organisation_id } => (
-            WATCH_RESOURCES.actions[1],
+            route(OperationId::WatchResources).actions[1],
             Target::Organisation(organisation_id),
         ),
-        WatchScope::Project { project } => (WATCH_RESOURCES.actions[2], Target::Project(project)),
+        WatchScope::Project { project } => (
+            route(OperationId::WatchResources).actions[2],
+            Target::Project(project),
+        ),
     };
     check(reader, identity, action, target)?;
     if let WatchScope::Project { project } = scope {
@@ -413,7 +419,12 @@ pub(super) fn read(
             View::LeaseKeyPrevious(lease_key::previous(reader, identity, scope)?)
         }
         QueryKind::Me => {
-            check(reader, identity, GET_ME.action(), Target::Public)?;
+            check(
+                reader,
+                identity,
+                route(OperationId::GetMe).action(),
+                Target::Public,
+            )?;
             let Identity::Person { account, .. } = identity else {
                 return Err(StoreError::Corrupt.into());
             };
@@ -439,7 +450,12 @@ pub(super) fn read(
             }
         }
         QueryKind::Session => {
-            check(reader, identity, GET_ME.action(), Target::Public)?;
+            check(
+                reader,
+                identity,
+                route(OperationId::GetMe).action(),
+                Target::Public,
+            )?;
             let Actor::Session(verifier) = actor else {
                 return Err(StoreError::Corrupt.into());
             };

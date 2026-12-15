@@ -1,7 +1,7 @@
 use crate::auth::Prefix;
 use crate::{
-    api::{build, ApiPorts, CapabilityPorts},
-    ApiConfig, ChangeSignal, Diagnostics, Limits,
+    api::{build, ApiPorts},
+    ApiConfig, ChangeSignal, Limits,
 };
 use axum::extract::ConnectInfo;
 use canaveral_domain::{ErrorCode, Problem, Store};
@@ -124,62 +124,6 @@ fn load_tls(cert: PathBuf, key: PathBuf) -> Result<TlsAcceptor, ServerError> {
     .with_single_cert(chain, key)
     .map_err(|_| "TLS certificate and key are invalid or do not match")?;
     Ok(TlsAcceptor::from(Arc::new(config)))
-}
-
-/// Serve HTTP or TLS against the injected store until shutdown is ready.
-/// Initialisation and the local host task are separately callable.
-pub async fn serve<S: Store + 'static>(
-    listener: BoundListener,
-    store: Arc<S>,
-    shutdown: impl Future<Output = ()>,
-) -> Result<(), ServerError> {
-    serve_with_diagnostics(listener, store, shutdown, None).await
-}
-
-/// Run HTTP and an injected workload engine on the same standalone node.
-pub async fn serve_with_workloads<S, D>(
-    listener: BoundListener,
-    store: Arc<S>,
-    shutdown: impl Future<Output = ()>,
-    diagnostics: Option<Diagnostics<S>>,
-    mut reconciler: crate::reconcile::Reconciler<D>,
-) -> Result<(), ServerError>
-where
-    S: Store + 'static,
-    D: crate::workload_host::WorkloadDriver,
-{
-    let ports = ApiPorts {
-        store: Arc::clone(&store),
-        diagnostics,
-        capabilities: CapabilityPorts::Refusing,
-    };
-    if !store
-        .ephemeral_clock_available()
-        .await
-        .map_err(|error| io::Error::other(format!("read workload clock authority: {error:?}")))?
-    {
-        return Err(ErrorCode::ServiceClockUnavailable.code().into());
-    }
-    let signal = listener.change_signal();
-    tokio::select! {
-        result = serve_ports(listener, ports, shutdown) => result,
-        () = reconciler.run(&*store, &signal) => unreachable!("reconciliation runs until cancellation"),
-    }
-}
-
-/// Serve with local diagnostics supplied by the control process.
-pub async fn serve_with_diagnostics<S: Store + 'static>(
-    listener: BoundListener,
-    store: Arc<S>,
-    shutdown: impl Future<Output = ()>,
-    diagnostics: Option<Diagnostics<S>>,
-) -> Result<(), ServerError> {
-    let ports = ApiPorts {
-        store,
-        diagnostics,
-        capabilities: CapabilityPorts::Refusing,
-    };
-    serve_ports(listener, ports, shutdown).await
 }
 
 /// Serve the API built from `ports` until shutdown is ready.

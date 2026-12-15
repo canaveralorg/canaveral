@@ -130,7 +130,6 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
     if let Some(access) = network::access(mutation) {
         return access;
     }
-    use crate::routes::*;
     use Mutation::*;
     let (route, target, ids): (HttpRoute, Target, &[Uuid]) = match *mutation {
         IssueIngressProjection { .. } => {
@@ -141,9 +140,13 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
                 path: String::new(),
             })
         }
-        SetHostnameLimits { .. } => (SET_HOSTNAME_LIMITS, Target::Installation, &[]),
+        SetHostnameLimits { .. } => (
+            route(OperationId::SetHostnameLimits),
+            Target::Installation,
+            &[],
+        ),
         SetSharedWebListeners { ref node_id, .. } => (
-            SET_SHARED_WEB_LISTENERS,
+            route(OperationId::SetSharedWebListeners),
             Target::Installation,
             std::slice::from_ref(node_id),
         ),
@@ -178,12 +181,18 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
         FinishHostnameOrder { route, .. } => {
             return permanent::internal_path(route, "hostname-finish-order")
         }
-        SetIngressLimits { .. } => (SET_INGRESS_LIMITS, Target::Installation, &[]),
-        SetIngressAddresses { ref node_id, .. } => {
-            (SET_INGRESS_ADDRESSES, Target::Installation, &[*node_id])
-        }
+        SetIngressLimits { .. } => (
+            route(OperationId::SetIngressLimits),
+            Target::Installation,
+            &[],
+        ),
+        SetIngressAddresses { ref node_id, .. } => (
+            route(OperationId::SetIngressAddresses),
+            Target::Installation,
+            &[*node_id],
+        ),
         SetIngressDelegation { project, .. } => (
-            SET_INGRESS_DELEGATION,
+            route(OperationId::SetIngressDelegation),
             Target::Installation,
             &[project.organisation_id, project.project_id],
         ),
@@ -201,15 +210,23 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
                 path: String::new(),
             })
         }
-        CreateVolume { object, .. } => return storage::access(object, CREATE_VOLUME, true),
-        GrowVolume { object, .. } => return storage::access(object, GROW_VOLUME, false),
-        DeleteVolume { object } => return storage::access(object, DELETE_VOLUME, false),
+        CreateVolume { object, .. } => {
+            return storage::access(object, route(OperationId::CreateVolume), true)
+        }
+        GrowVolume { object, .. } => {
+            return storage::access(object, route(OperationId::GrowVolume), false)
+        }
+        DeleteVolume { object } => {
+            return storage::access(object, route(OperationId::DeleteVolume), false)
+        }
         AllocateVolume { object, .. } => return storage::internal_access(object, "allocate"),
         ReportVolume { object, .. } => return storage::internal_access(object, "report"),
         BeginVolumeOperation { object, .. } => return storage::internal_access(object, "dispatch"),
-        ClearVolumeHold { object, .. } => return storage::access(object, CLEAR_VOLUME_HOLD, false),
+        ClearVolumeHold { object, .. } => {
+            return storage::access(object, route(OperationId::ClearVolumeHold), false)
+        }
         DiscardVolumeCopy { object, .. } => {
-            return storage::access(object, DISCARD_VOLUME_COPY, false)
+            return storage::access(object, route(OperationId::DiscardVolumeCopy), false)
         }
         GrantVolumeAttachments { work } => {
             return permanent::internal_path(work.object, "grant-volumes")
@@ -287,20 +304,42 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             ))
         }
         ConfigureNode { node, .. } => (
-            EDIT_NODE,
+            route(OperationId::EditNode),
             Target::Object(obj(Collection::Nodes, node.node_id)),
             &[node.node_id],
         ),
-        RemoveNode { node, .. } => (DELETE_NODE, Target::Installation, &[node.node_id]),
-        RotateNodeIdentity { node, .. } => {
-            (ROTATE_NODE_IDENTITY, Target::Installation, &[node.node_id])
-        }
-        SetNodeDefaults { .. } => (SET_NODE_DEFAULTS, Target::Installation, &[]),
-        CreateJoinToken { id, .. } => (CREATE_JOIN_TOKEN, Target::Installation, &[id]),
-        RevokeJoinToken { id } => (REVOKE_JOIN_TOKEN, Target::Installation, &[id]),
-        EditInstallation { .. } => (EDIT_INSTALLATION, Target::Installation, &[]),
+        RemoveNode { node, .. } => (
+            route(OperationId::RemoveNode),
+            Target::Installation,
+            &[node.node_id],
+        ),
+        RotateNodeIdentity { node, .. } => (
+            route(OperationId::RotateNodeIdentity),
+            Target::Installation,
+            &[node.node_id],
+        ),
+        SetNodeDefaults { .. } => (
+            route(OperationId::SetNodeDefaults),
+            Target::Installation,
+            &[],
+        ),
+        CreateJoinToken { id, .. } => (
+            route(OperationId::CreateJoinToken),
+            Target::Installation,
+            &[id],
+        ),
+        RevokeJoinToken { id } => (
+            route(OperationId::RevokeJoinToken),
+            Target::Installation,
+            &[id],
+        ),
+        EditInstallation { .. } => (
+            route(OperationId::EditInstallation),
+            Target::Installation,
+            &[],
+        ),
         EditNode { node_id, .. } => (
-            EDIT_NODE,
+            route(OperationId::EditNode),
             Target::Object(obj(Collection::Nodes, node_id)),
             &[node_id],
         ),
@@ -325,18 +364,18 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
         SetEphemeralCeiling {
             organisation_id, ..
         } => (
-            SET_ORG_EPHEMERAL_CEILING,
+            route(OperationId::SetOrganisationEphemeralCeiling),
             Target::Organisation(organisation_id),
             &[organisation_id],
         ),
         SetEphemeralPolicy { scope, .. } => match scope {
             EphemeralScope::Organisation { organisation_id } => (
-                SET_ORG_EPHEMERAL_POLICY,
+                route(OperationId::SetOrganisationEphemeralPolicy),
                 Target::Organisation(organisation_id),
                 &[organisation_id],
             ),
             EphemeralScope::Project { project } => (
-                SET_PROJECT_EPHEMERAL_POLICY,
+                route(OperationId::SetProjectEphemeralPolicy),
                 Target::Project(project),
                 &[project.organisation_id, project.project_id],
             ),
@@ -346,7 +385,7 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             request_id,
             ..
         } => (
-            SUBMIT_EPHEMERAL,
+            route(OperationId::SubmitEphemeral),
             Target::Project(project),
             &[project.organisation_id, project.project_id, request_id],
         ),
@@ -355,7 +394,7 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             request_id,
             ..
         } => (
-            CANCEL_EPHEMERAL,
+            route(OperationId::CancelEphemeral),
             Target::Project(project),
             &[project.organisation_id, project.project_id, request_id],
         ),
@@ -364,7 +403,7 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             request_id,
             ..
         } => (
-            RENEW_EPHEMERAL,
+            route(OperationId::RenewEphemeral),
             Target::Project(project),
             &[project.organisation_id, project.project_id, request_id],
         ),
@@ -373,12 +412,12 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             request_id,
             ..
         } => (
-            RELEASE_EPHEMERAL,
+            route(OperationId::ReleaseEphemeral),
             Target::Project(project),
             &[project.organisation_id, project.project_id, request_id],
         ),
         IssueLeaseKey { scope, .. } => (
-            ISSUE_LEASE_KEY,
+            route(OperationId::IssueLeaseKey),
             Target::Project(scope.project),
             &[
                 scope.project.organisation_id,
@@ -398,14 +437,14 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
         CreateOrganisation {
             organisation_id, ..
         } => (
-            CREATE_ORGANISATION,
+            route(OperationId::CreateOrganisation),
             Target::Installation,
             &[organisation_id],
         ),
         EditOrganisation {
             organisation_id, ..
         } => (
-            EDIT_ORGANISATION,
+            route(OperationId::EditOrganisation),
             Target::Object(obj(Collection::Organisations, organisation_id)),
             &[organisation_id],
         ),
@@ -414,7 +453,7 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             member_id,
             ..
         } => (
-            CREATE_ORGANISATION_MEMBER,
+            route(OperationId::CreateOrganisationMember),
             Target::Organisation(organisation_id),
             &[organisation_id, member_id],
         ),
@@ -423,7 +462,7 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             member_id,
             ..
         } => (
-            EDIT_ORGANISATION_MEMBER,
+            route(OperationId::EditOrganisationMember),
             Target::Object(obj(
                 Collection::OrganisationMembers { organisation_id },
                 member_id,
@@ -436,7 +475,7 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             ref setup,
             ..
         } => (
-            ISSUE_SETUP_CREDENTIAL,
+            route(OperationId::IssueSetupCredential),
             Target::Object(obj(
                 Collection::OrganisationMembers { organisation_id },
                 member_id,
@@ -446,55 +485,57 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
         IssueFirstOwnerSetup {
             organisation_id, ..
         } => (
-            ISSUE_FIRST_OWNER_SETUP,
+            route(OperationId::IssueFirstOwnerSetup),
             Target::Organisation(organisation_id),
             &[organisation_id],
         ),
         CreateProject { project, .. } => (
-            CREATE_PROJECT,
+            route(OperationId::CreateProject),
             Target::Organisation(project.organisation_id),
             &[project.organisation_id, project.project_id],
         ),
         EditProject { project, .. } => (
-            EDIT_PROJECT,
+            route(OperationId::EditProject),
             Target::Object(project_object(project)),
             &[project.organisation_id, project.project_id],
         ),
         CreateProjectMember {
             project, member_id, ..
         } => (
-            CREATE_PROJECT_MEMBER,
+            route(OperationId::CreateProjectMember),
             Target::Project(project),
             &[project.organisation_id, project.project_id, member_id],
         ),
         EditProjectMember {
             project, member_id, ..
         } => (
-            EDIT_PROJECT_MEMBER,
+            route(OperationId::EditProjectMember),
             Target::Object(obj(Collection::ProjectMembers { project }, member_id)),
             &[project.organisation_id, project.project_id, member_id],
         ),
         CreateProjectKey {
             project, key_id, ..
         } => (
-            CREATE_PROJECT_KEY,
+            route(OperationId::CreateProjectKey),
             Target::Project(project),
             &[project.organisation_id, project.project_id, key_id],
         ),
         Delete { object } => {
             let (route, ids): (HttpRoute, &[Uuid]) = match object.collection {
-                Collection::Projects { organisation_id } => {
-                    (DELETE_PROJECT, &[organisation_id, object.id])
-                }
-                Collection::OrganisationMembers { organisation_id } => {
-                    (DELETE_ORGANISATION_MEMBER, &[organisation_id, object.id])
-                }
+                Collection::Projects { organisation_id } => (
+                    route(OperationId::DeleteProject),
+                    &[organisation_id, object.id],
+                ),
+                Collection::OrganisationMembers { organisation_id } => (
+                    route(OperationId::DeleteOrganisationMember),
+                    &[organisation_id, object.id],
+                ),
                 Collection::ProjectMembers { project } => (
-                    DELETE_PROJECT_MEMBER,
+                    route(OperationId::DeleteProjectMember),
                     &[project.organisation_id, project.project_id, object.id],
                 ),
                 Collection::ProjectKeys { project } => (
-                    DELETE_PROJECT_KEY,
+                    route(OperationId::DeleteProjectKey),
                     &[project.organisation_id, project.project_id, object.id],
                 ),
                 _ => return Err(ErrorCode::NotFound.into()),
@@ -506,12 +547,14 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
                 path: route.path(ids),
             });
         }
-        EditMe { .. } => (EDIT_ME, Target::Public, &[]),
-        RedeemSetup { .. } | AcceptSetup { .. } => (REDEEM_SETUP, Target::Public, &[]),
-        SignIn { session_id, .. } => (SIGN_IN, Target::Public, &[session_id]),
-        SignOut => (SIGN_OUT, Target::Public, &[]),
+        EditMe { .. } => (route(OperationId::EditMe), Target::Public, &[]),
+        RedeemSetup { .. } | AcceptSetup { .. } => {
+            (route(OperationId::RedeemSetup), Target::Public, &[])
+        }
+        SignIn { session_id, .. } => (route(OperationId::SignIn), Target::Public, &[session_id]),
+        SignOut => (route(OperationId::SignOut), Target::Public, &[]),
     };
-    let action = if route == SIGN_IN {
+    let action = if route == operation::route(OperationId::SignIn) {
         Action::Internal
     } else {
         route.action()
@@ -803,4 +846,85 @@ fn tenant(reader: &impl Reader, identity: Identity, command: &CommandV2) -> Deci
         }
     }
     Ok(plan)
+}
+
+/// Receipts recorded before the domain read its routes from the contract
+/// still replay: the frozen first-release records hold their keys, today's
+/// routes give the same method and path for each, and proposing the
+/// command again against those records returns what the frozen transcript
+/// pins, without changing a row.
+#[cfg(test)]
+mod receipt_golden_tests {
+    use super::*;
+    use crate::store::MemoryTransaction;
+    use crate::testing::journal::{first_release_journal, load_transcript};
+    use serde_json::Value;
+
+    /// The `records` table of the frozen first-release store golden.
+    const RECORDS: &str =
+        include_str!("../../../canaveral-store/src/tests/first-release-records.jsonl");
+
+    #[test]
+    fn first_release_receipts_replay_under_contract_routes() {
+        let rows: Vec<(RecordKey, Record)> = RECORDS
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line["table"] == "records")
+            .map(|line| {
+                (
+                    serde_json::from_value(line["key"].clone()).unwrap(),
+                    serde_json::from_value(line["value"].clone()).unwrap(),
+                )
+            })
+            .collect();
+        let receipts: Vec<(ReceiptKey, Outcome)> = rows
+            .iter()
+            .filter_map(|(key, record)| match (key, record) {
+                (RecordKey::Receipt(key), Record::Receipt { outcome, .. }) => {
+                    Some((key.clone(), outcome.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!receipts.is_empty(), "the golden holds no receipt");
+        let journal = first_release_journal();
+        let golden = MemoryTransaction::from_rows(rows);
+        let transcript = load_transcript();
+        let mut replayed = 0;
+        for (key, recorded) in receipts {
+            let index = journal
+                .iter()
+                .position(|step| {
+                    let Command::V2(command) = &step.command;
+                    command.operation.as_ref().map(|operation| operation.id)
+                        == Some(key.operation_id)
+                })
+                .unwrap_or_else(|| panic!("no journal step for {key:?}"));
+            let step = &journal[index];
+            let Command::V2(command) = &step.command;
+            let Ok(access) = mutation_access(&command.mutation) else {
+                panic!("{key:?} has no route");
+            };
+            assert_eq!(access.method, Some(key.method.as_str()), "{key:?}");
+            assert_eq!(access.path, key.path, "{key:?}");
+
+            let mut tx = golden.clone();
+            let outcome = apply(&mut tx, step.command.clone()).unwrap();
+            // The frozen transcript pins what proposing the command again
+            // returns. Setup redemption keeps its first-release answer
+            // (invalid_credentials once redeemed); every other receipt
+            // answers with its recorded outcome.
+            assert_eq!(outcome, transcript.replays[index], "{key:?}");
+            if outcome == recorded {
+                replayed += 1;
+            } else {
+                assert!(
+                    matches!(command.mutation, Mutation::RedeemSetup { .. }),
+                    "{key:?} did not replay its receipt"
+                );
+            }
+            assert_eq!(tx.rows(), golden.rows(), "{key:?} changed the store");
+        }
+        assert!(replayed > 0);
+    }
 }

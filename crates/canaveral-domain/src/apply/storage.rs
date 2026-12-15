@@ -35,7 +35,7 @@ pub(super) fn access(object: Object, route: HttpRoute, create: bool) -> Decision
 }
 
 pub(super) fn internal_access(object: Object, step: &str) -> Decision<Access> {
-    let mut access = access(object, GET_VOLUME, false)?;
+    let mut access = access(object, route(OperationId::GetVolume), false)?;
     access.action = Action::Internal;
     access.method = Some("INTERNAL");
     access.path.push('/');

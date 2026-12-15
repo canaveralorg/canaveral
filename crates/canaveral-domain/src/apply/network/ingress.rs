@@ -39,10 +39,10 @@ pub(in crate::apply::network) fn route_access(
 pub(in crate::apply::network) fn member_access(member: Object) -> Decision<mutation::Access> {
     let project = member_project(member)?;
     Ok(mutation::Access {
-        action: SET_INGRESS_PERMISSION.action(),
+        action: route(OperationId::SetIngressPermission).action(),
         target: Target::Object(member),
-        method: Some(SET_INGRESS_PERMISSION.method),
-        path: SET_INGRESS_PERMISSION.path(&[
+        method: Some(route(OperationId::SetIngressPermission).method),
+        path: route(OperationId::SetIngressPermission).path(&[
             project.organisation_id,
             project.project_id,
             member.id,

@@ -10,8 +10,8 @@ use canaveral_store::{
     OpenOptions, SqliteStore, StoreHealth, StoreMarker,
 };
 use canaverald::{
-    initialise, serve, serve_with_diagnostics, BoundListener, ControlSetReport, Diagnostics,
-    Limits, ListenConfig,
+    initialise, serve_ports, ApiPorts, BoundListener, CapabilityPorts, ControlSetReport,
+    Diagnostics, Limits, ListenConfig,
 };
 use futures_util::StreamExt;
 use reqwest::{header::HeaderMap, Client, Method};
@@ -29,6 +29,42 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream,
 };
 use uuid::Uuid;
+
+/// The API ports most tests serve: the store, the local diagnostics if any,
+/// and no capability connector.
+fn refusing_ports<S: Store>(store: Arc<S>, diagnostics: Option<Diagnostics<S>>) -> ApiPorts<S> {
+    ApiPorts {
+        store,
+        diagnostics,
+        capabilities: CapabilityPorts::Refusing,
+    }
+}
+
+/// Serve the API and run `reconciler` against the same store in one task, as
+/// a standalone node runs them. Like the daemon's composition, it starts no
+/// local reconciler without the store's clock authority, and refuses with
+/// `service_clock_unavailable` instead.
+async fn serve_with_reconciler<S, D>(
+    listener: BoundListener,
+    store: Arc<S>,
+    shutdown: impl std::future::Future<Output = ()>,
+    mut reconciler: canaverald::reconcile::Reconciler<D>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    S: Store + 'static,
+    D: canaverald::workload_host::WorkloadDriver,
+{
+    if !store.ephemeral_clock_available().await.map_err(|error| {
+        std::io::Error::other(format!("read workload clock authority: {error:?}"))
+    })? {
+        return Err(ErrorCode::ServiceClockUnavailable.code().into());
+    }
+    let signal = listener.change_signal();
+    tokio::select! {
+        result = serve_ports(listener, refusing_ports(Arc::clone(&store), None), shutdown) => result,
+        () = reconciler.run(&*store, &signal) => unreachable!("reconciliation runs until cancellation"),
+    }
+}
 
 #[path = "http/capability_routes.rs"]
 mod capability_routes;
@@ -391,14 +427,9 @@ impl Server {
         let address = listener.local_addr().unwrap();
         let (shutdown, stop) = oneshot::channel();
         let task = tokio::spawn(async move {
-            serve_with_diagnostics(
-                listener,
-                store,
-                async {
-                    let _ = stop.await;
-                },
-                diagnostics,
-            )
+            serve_ports(listener, refusing_ports(store, diagnostics), async {
+                let _ = stop.await;
+            })
             .await
             .unwrap();
         });
@@ -1851,11 +1882,6 @@ async fn openapi_conformance() {
     assert_eq!(pending.len(), uncovered_operations().len());
     assert!(router.is_disjoint(&pending));
     assert_eq!(openapi, router.union(&pending).cloned().collect());
-    let domain: BTreeSet<_> = HTTP_ROUTES
-        .iter()
-        .map(|route| (route.method.to_owned(), route.template))
-        .collect();
-    assert_eq!(domain, openapi);
     let f = Fixture::build().await;
     let server = f.serve().await;
     let op = f.auth("operator");
@@ -1951,7 +1977,7 @@ async fn every_bound_route_reaches_its_handler() {
     };
     assert_eq!(unused("/no-such-path".into()).await, 404);
     let routes = canaveral_api::OPERATIONS;
-    assert_eq!(routes.len(), HTTP_ROUTES.len());
+    assert_eq!(routes.len(), operations().count());
     for operation in routes {
         let (method, template) = (operation.method.as_str(), operation.path);
         let path = template
@@ -3359,14 +3385,15 @@ async fn api_does_not_serve_dashboard_assets() {
     use hyper::service::Service;
     use hyper_util::service::TowerToHyperService;
 
-    let router = canaverald::router(
-        Arc::new(MemoryStore::default()),
+    let router = canaverald::build(
+        refusing_ports(Arc::new(MemoryStore::default()), None),
         canaverald::ApiConfig {
             origin: "http://127.0.0.1".into(),
             secure: false,
             limits: Limits::default(),
             change_signal: Default::default(),
         },
+        None,
     )
     .await
     .unwrap();
@@ -3855,7 +3882,7 @@ async fn tls_sets_secure_cookie() {
         .unwrap();
     let (shutdown, stop) = oneshot::channel();
     let task = tokio::spawn(async move {
-        serve(listener, f.s, async {
+        serve_ports(listener, refusing_ports(f.s, None), async {
             let _ = stop.await;
         })
         .await

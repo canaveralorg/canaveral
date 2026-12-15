@@ -1,4 +1,8 @@
-use crate::{routes::*, *};
+use crate::{
+    operation::{self, route, HttpRoute},
+    *,
+};
+use canaveral_api::OperationId;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -601,7 +605,7 @@ impl Collection {
             | Self::PermanentRuns { .. }
             | Self::PermanentReconcile
             | Self::HostnameReconcile => return Action::Internal,
-            Self::Ephemeral { .. } => GET_EPHEMERAL,
+            Self::Ephemeral { .. } => route(OperationId::GetEphemeral),
             Self::EphemeralWaiting
             | Self::EphemeralHoldDeadline
             | Self::EphemeralTerminal
@@ -609,14 +613,14 @@ impl Collection {
             | Self::EphemeralShapes { .. }
             | Self::EphemeralShapeQueue { .. }
             | Self::EphemeralPriority { .. } => return Action::Internal,
-            Self::Nodes => GET_NODE,
-            Self::JoinTokens => LIST_JOIN_TOKENS,
-            Self::Organisations => GET_ORGANISATION,
-            Self::OrganisationMembers { .. } => GET_ORGANISATION_MEMBER,
-            Self::Projects { .. } => GET_PROJECT,
-            Self::ProjectMembers { .. } => GET_PROJECT_MEMBER,
-            Self::ProjectKeys { .. } => GET_PROJECT_KEY,
-            Self::SetupCredentials { .. } => GET_SETUP_AUDIT,
+            Self::Nodes => route(OperationId::GetNode),
+            Self::JoinTokens => route(OperationId::ListJoinTokens),
+            Self::Organisations => route(OperationId::GetOrganisation),
+            Self::OrganisationMembers { .. } => route(OperationId::GetOrganisationMember),
+            Self::Projects { .. } => route(OperationId::GetProject),
+            Self::ProjectMembers { .. } => route(OperationId::GetProjectMember),
+            Self::ProjectKeys { .. } => route(OperationId::GetProjectKey),
+            Self::SetupCredentials { .. } => route(OperationId::GetSetupAudit),
         }
         .action()
     }
@@ -632,7 +636,7 @@ impl Collection {
             | Self::PermanentRuns { .. }
             | Self::PermanentReconcile
             | Self::HostnameReconcile => return Action::Internal,
-            Self::Ephemeral { .. } => LIST_EPHEMERAL,
+            Self::Ephemeral { .. } => route(OperationId::ListEphemeral),
             Self::EphemeralWaiting
             | Self::EphemeralHoldDeadline
             | Self::EphemeralTerminal
@@ -640,14 +644,14 @@ impl Collection {
             | Self::EphemeralShapes { .. }
             | Self::EphemeralShapeQueue { .. }
             | Self::EphemeralPriority { .. } => return Action::Internal,
-            Self::Nodes => LIST_NODES,
-            Self::JoinTokens => LIST_JOIN_TOKENS,
-            Self::Organisations => LIST_ORGANISATIONS,
-            Self::OrganisationMembers { .. } => LIST_ORGANISATION_MEMBERS,
-            Self::Projects { .. } => LIST_PROJECTS,
-            Self::ProjectMembers { .. } => LIST_PROJECT_MEMBERS,
-            Self::ProjectKeys { .. } => LIST_PROJECT_KEYS,
-            Self::SetupCredentials { .. } => LIST_SETUP_AUDIT,
+            Self::Nodes => route(OperationId::ListNodes),
+            Self::JoinTokens => route(OperationId::ListJoinTokens),
+            Self::Organisations => route(OperationId::ListOrganisations),
+            Self::OrganisationMembers { .. } => route(OperationId::ListOrganisationMembers),
+            Self::Projects { .. } => route(OperationId::ListProjects),
+            Self::ProjectMembers { .. } => route(OperationId::ListProjectMembers),
+            Self::ProjectKeys { .. } => route(OperationId::ListProjectKeys),
+            Self::SetupCredentials { .. } => route(OperationId::ListSetupAudit),
         }
         .action()
     }
@@ -1165,7 +1169,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             check(
                 reader,
                 identity,
-                GET_INSTALLATION.action(),
+                route(OperationId::GetInstallation).action(),
                 Target::Installation,
             )?;
             View::Resource(resource(reader, Subject::Installation)?.ok_or(ErrorCode::NotFound)?)
@@ -1243,7 +1247,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             check(
                 reader,
                 identity,
-                EXPLAIN_PLACEMENT.action(),
+                route(OperationId::ExplainPlacement).action(),
                 Target::Installation,
             )?;
             request.validate()?;
@@ -1428,7 +1432,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             check(
                 reader,
                 identity,
-                GET_JOIN_MATERIAL.action(),
+                route(OperationId::GetJoinMaterial).action(),
                 Target::Installation,
             )?;
             let (installation_id, nodes) = cluster_nodes(reader)?;
@@ -1439,7 +1443,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             check(
                 reader,
                 identity,
-                GET_NODE_USAGE.action(),
+                route(OperationId::GetNodeUsage).action(),
                 Target::Object(object),
             )?;
             let Resource::Node(node) = required(reader, object)? else {
@@ -1459,7 +1463,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             check(
                 reader,
                 identity,
-                GET_ORG_EPHEMERAL_CEILING.action(),
+                route(OperationId::GetOrganisationEphemeralCeiling).action(),
                 Target::Organisation(organisation_id),
             )?;
             View::EphemeralPolicy(environment::ceiling(reader, organisation_id)?)
@@ -1491,7 +1495,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             check(
                 reader,
                 identity,
-                GET_EPHEMERAL_QUEUE.action(),
+                route(OperationId::GetEphemeralQueue).action(),
                 Target::Installation,
             )?;
             View::EphemeralQueue(EphemeralQueueSummary {
@@ -1510,7 +1514,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             check(
                 reader,
                 identity,
-                GET_NODE_DEFAULTS.action(),
+                route(OperationId::GetNodeDefaults).action(),
                 Target::Installation,
             )?;
             View::Resource(Resource::NodeDefaults(mutation::node_defaults(reader)?))
@@ -1824,9 +1828,10 @@ fn change_snapshot(reader: &impl Reader, scope: Scope, mut cursor: Cursor) -> De
 
 fn watch_target(watch: WatchScope, subject: Subject) -> Option<(Action, Target)> {
     match (watch, subject) {
-        (WatchScope::Installation, Subject::Installation) => {
-            Some((GET_INSTALLATION.action(), Target::Installation))
-        }
+        (WatchScope::Installation, Subject::Installation) => Some((
+            route(OperationId::GetInstallation).action(),
+            Target::Installation,
+        )),
         (_, Subject::Installation | Subject::Account(_)) => None,
         (watch, Subject::Object(object)) => {
             let target = Target::Object(object);

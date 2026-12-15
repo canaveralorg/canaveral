@@ -26,15 +26,15 @@ async fn hostname_claim_verifies_replays_hides_and_withdraws_via_http() {
     ingress_cases::seed_hostnames(&f, false).await;
     let txt = Arc::new(TxtFixture::default());
     let diagnostics = Server::fixture_diagnostics::<_, false>(f.s.as_ref(), txt.clone()).await;
-    let app = canaverald::router_with_diagnostics(
-        Arc::clone(&f.s),
+    let app = canaverald::build(
+        refusing_ports(Arc::clone(&f.s), Some(diagnostics)),
         canaverald::ApiConfig {
             origin: "http://example.com".into(),
             secure: false,
             limits: Limits::default(),
             change_signal: canaverald::ChangeSignal::default(),
         },
-        diagnostics,
+        None,
     )
     .await
     .unwrap();

@@ -79,8 +79,8 @@ pub(in crate::apply) fn read_policy(
     scope: EphemeralScope,
 ) -> Decision<View> {
     let route = match scope {
-        EphemeralScope::Organisation { .. } => GET_ORG_EPHEMERAL_POLICY,
-        EphemeralScope::Project { .. } => GET_PROJECT_EPHEMERAL_POLICY,
+        EphemeralScope::Organisation { .. } => route(OperationId::GetOrganisationEphemeralPolicy),
+        EphemeralScope::Project { .. } => route(OperationId::GetProjectEphemeralPolicy),
     };
     // The grant is bound to `reader`, the snapshot the reads below use.
     let _grant: identity::Grant<'_> =

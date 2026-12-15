@@ -28,10 +28,7 @@ mod transport;
 mod watch;
 pub mod workload_host;
 
-pub use api::{
-    build, router, router_with_capability_channel, router_with_connector, router_with_diagnostics,
-    ApiConfig, ApiPorts, CapabilityPorts, HostnameTxtResolver, TxtLookup,
-};
+pub use api::{build, ApiConfig, ApiPorts, CapabilityPorts, HostnameTxtResolver, TxtLookup};
 pub use capability_host::{
     AgentConnection, CapabilityCall, CapabilityCaller, CapabilityFuture, CapabilityHop,
     CapabilityProvider, CapabilityResult, DisplayImage, DisplayStream, FileTransferRoute,
@@ -46,9 +43,7 @@ pub use capability_host::{
 pub use diagnostics::{ControlSetReport, Diagnostics, UnconfirmedMember};
 pub use host::{initialise, initialise_durable, inventory, Bootstrap, NodeIdentity};
 pub use limits::Limits;
-pub use transport::{
-    serve, serve_ports, serve_with_diagnostics, serve_with_workloads, BoundListener, ListenConfig,
-};
+pub use transport::{serve_ports, BoundListener, ListenConfig};
 pub use watch::ChangeSignal;
 
 use axum::{

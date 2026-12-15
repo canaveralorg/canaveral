@@ -63,16 +63,18 @@ test('the CLI links no workspace crate but the SDK outside its tests', () => {
   const edge = (pkg, ...kinds) => ({ pkg, dep_kinds: (kinds.length ? kinds : [null]).map(kind => ({ kind })) });
   const packageInfo = name => ({ id: name, name, dependencies: [] });
   const node = (id, deps = []) => ({ id, deps });
-  const names = ['canaverald', 'canaveral-cli', 'canaveral-sdk', 'canaveral-domain', 'canaveral-store'];
+  const names = ['canaverald', 'canaveral-cli', 'canaveral-sdk', 'canaveral-domain', 'canaveral-store', 'canaveral-api'];
   const metadata = cli => ({
     workspace_members: names,
     packages: names.map(packageInfo),
     resolve: { nodes: [
       node('canaverald'), node('canaveral-cli', cli), node('canaveral-sdk', [edge('canaveral-domain', 'dev')]),
-      node('canaveral-domain'), node('canaveral-store', [edge('canaveral-domain')]),
+      node('canaveral-domain', [edge('canaveral-api')]), node('canaveral-store', [edge('canaveral-domain')]),
+      node('canaveral-api'),
     ] },
   });
   // A test may check a copy against the domain's original.
+  // The contract crate the domain links comes with it.
   assert.deepEqual(coreDependencyViolations(metadata([
     edge('canaveral-sdk'), edge('canaveral-domain', 'dev'),
   ])), []);
@@ -85,6 +87,9 @@ test('the CLI links no workspace crate but the SDK outside its tests', () => {
     assert.ok(coreDependencyViolations(metadata(cli)).includes('canaveral-cli depends on canaveral-domain'),
       JSON.stringify(cli));
   }
+  // A build may not link the contract crate either.
+  assert.deepEqual(coreDependencyViolations(metadata([edge('canaveral-sdk'), edge('canaveral-api')])),
+    ['canaveral-cli depends on canaveral-api']);
   // Only the domain, and nothing behind it but the SDK.
   assert.deepEqual(coreDependencyViolations(metadata([edge('canaveral-store', 'dev')])),
     ['canaveral-cli depends on canaveral-store']);

@@ -26,8 +26,10 @@ const sdk = 'canaveral-sdk';
 const sdkTransport = 'sdk/rust/src/transport/http.rs';
 const clientWorkspaceDependencies = new Set([sdk]);
 // Development dependencies are not part of a build: the CLI's tests may link
-// these as well, and only through a development dependency of its own.
-const clientTestDependencies = new Set(['canaveral-domain']);
+// these as well, and only through a development dependency of its own. The
+// domain reads its routes from the contract crate, so a test that links the
+// domain links `canaveral-api` behind it.
+const clientTestDependencies = new Set(['canaveral-domain', 'canaveral-api']);
 const isClient = pkg => pkg.metadata?.canaveral?.component === 'client'
   || /(?:^|[-_])(?:cli|client|mcp|dashboard)(?:$|[-_])/.test(pkg.name);
 const httpClients = new Set(['reqwest', 'ureq', 'isahc', 'curl', 'awc', 'tokio-tungstenite']);

@@ -518,7 +518,7 @@ async fn control_api_discovers_remote_guest_and_prepares_only_file_operations() 
         lab.stop.subscribe(),
     )
     .await;
-    let router = crate::router_with_capability_channel(
+    let router = channel_router(
         ApiConfig {
             origin: format!("http://{address}"),
             secure: false,
@@ -1296,7 +1296,7 @@ async fn public_websocket_transfers_large_files_and_reports_uncertain_publish() 
         lab.stop.subscribe(),
     )
     .await;
-    let router = crate::router_with_capability_channel(
+    let router = channel_router(
         ApiConfig {
             origin: format!("http://{address}"),
             secure: false,
@@ -2392,4 +2392,22 @@ async fn real_agent_relay(upload: bool) {
         .unwrap()
         .unwrap()
         .success());
+}
+
+/// The control API built on the session registry shared with the host
+/// listener, as the daemon composes it.
+async fn channel_router<S: Store + 'static>(
+    config: ApiConfig,
+    local: Arc<LocalCapabilityHop<S>>,
+    client: Client<S>,
+) -> std::result::Result<axum::Router, ErrorCode> {
+    let ports = crate::ApiPorts {
+        store: local.store.clone(),
+        diagnostics: None,
+        capabilities: crate::CapabilityPorts::Channel {
+            client,
+            local: local.clone(),
+        },
+    };
+    crate::build(ports, config, local.shutdown.clone()).await
 }

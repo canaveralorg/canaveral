@@ -13,7 +13,7 @@ mod ssh_fixture;
 use canaveral_agent_protocol as wire;
 use canaveral_capability::{self as cap, conformance};
 use canaverald::{
-    router_with_connector, AgentConnection, ApiConfig, CapabilityCall, CapabilityFuture,
+    AgentConnection, ApiConfig, ApiPorts, CapabilityCall, CapabilityFuture, CapabilityPorts,
     ChangeSignal, TargetAdvertisement, TargetConnector,
 };
 use futures_util::SinkExt;
@@ -153,18 +153,20 @@ async fn start_with_store<S: Store + 'static>(
         change_signal: changes,
     };
     let (stopping, signals) = watch::channel(());
-    let app = router_with_connector(
-        store.clone(),
-        config,
-        NodeActor {
-            node_id,
-            incarnation: 1,
+    let ports = ApiPorts {
+        store: store.clone(),
+        diagnostics: None,
+        capabilities: CapabilityPorts::Local {
+            node: NodeActor {
+                node_id,
+                incarnation: 1,
+            },
+            connector,
         },
-        connector,
-        signals,
-    )
-    .await
-    .unwrap();
+    };
+    let app = canaverald::build(ports, config, Some(signals))
+        .await
+        .unwrap();
     let (shutdown, stop) = oneshot::channel();
     let task = tokio::spawn(async move {
         axum::serve(listener, app)

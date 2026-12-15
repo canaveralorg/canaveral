@@ -17,10 +17,10 @@ mod ingress;
 mod lease_scope;
 mod model;
 pub mod network;
+mod operation;
 mod permanent;
 pub mod persistence;
 mod remote_service;
-mod routes;
 mod store;
 mod wire;
 
@@ -44,7 +44,6 @@ pub use lease_scope::*;
 pub use model::*;
 pub use permanent::*;
 pub use remote_service::*;
-pub use routes::{HttpRoute, HTTP_ROUTES};
 pub use store::*;
 pub use wire::{WatchMessage, WatchRefusal};
 

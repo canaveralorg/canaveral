@@ -494,13 +494,12 @@ async fn project_watch_sees_dispatcher_changes_in_commit_order() {
     .unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, wait) = oneshot::channel();
-    let daemon = tokio::spawn(canaverald::serve_with_workloads(
+    let daemon = tokio::spawn(serve_with_reconciler(
         listener,
         store.clone(),
         async {
             let _ = wait.await;
         },
-        None,
         controller,
     ));
     let held = tokio::time::timeout(Duration::from_secs(10), async {

@@ -266,10 +266,13 @@ pub(in crate::apply::network) fn read(
                 Some(principal @ ReceiptPrincipal::Account(_)),
             ) = (query, identity.receipt_principal())
             {
-                let access = ingress::route_access(route, VERIFY_HOSTNAME)?;
+                let access =
+                    ingress::route_access(route, operation::route(OperationId::VerifyHostname))?;
                 let key = ReceiptKey {
                     principal,
-                    method: VERIFY_HOSTNAME.method.to_owned(),
+                    method: operation::route(OperationId::VerifyHostname)
+                        .method
+                        .to_owned(),
                     path: access.path,
                     operation_id,
                 };

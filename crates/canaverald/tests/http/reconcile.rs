@@ -1736,8 +1736,7 @@ async fn workload_server_refuses_a_store_without_clock_authority() {
     })
     .await
     .unwrap();
-    let result =
-        canaverald::serve_with_workloads(listener, store, async {}, None, f.reconciler()).await;
+    let result = serve_with_reconciler(listener, store, async {}, f.reconciler()).await;
     assert_eq!(
         result.unwrap_err().to_string(),
         ErrorCode::ServiceClockUnavailable.code()
@@ -1767,13 +1766,12 @@ async fn control_api_and_local_host_share_committed_notifications() {
     .unwrap();
     let mut changes = listener.change_signal().subscribe();
     let (stop, wait) = oneshot::channel();
-    let daemon = tokio::spawn(canaverald::serve_with_workloads(
+    let daemon = tokio::spawn(serve_with_reconciler(
         listener,
         store.clone(),
         async {
             let _ = wait.await;
         },
-        None,
         controller,
     ));
     let held = tokio::time::timeout(Duration::from_secs(10), async {

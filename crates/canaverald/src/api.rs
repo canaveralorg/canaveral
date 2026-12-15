@@ -398,70 +398,6 @@ pub async fn build<S: Store + 'static>(
         .route("/api/{*rest}", axum::routing::any(missing_api)))
 }
 
-/// Build the API against a caller-owned store.
-pub async fn router<S: Store + 'static>(
-    store: Arc<S>,
-    config: ApiConfig,
-) -> Result<Router, ErrorCode> {
-    router_with_shutdown(store, config, None, None).await
-}
-
-/// Build the API with the local control context supplied by the caller.
-pub async fn router_with_diagnostics<S: Store + 'static>(
-    store: Arc<S>,
-    config: ApiConfig,
-    diagnostics: Diagnostics<S>,
-) -> Result<Router, ErrorCode> {
-    router_with_shutdown(store, config, None, Some(diagnostics)).await
-}
-
-pub(crate) async fn router_with_shutdown<S: Store + 'static>(
-    store: Arc<S>,
-    config: ApiConfig,
-    shutdown: Option<tokio::sync::watch::Receiver<()>>,
-    diagnostics: Option<Diagnostics<S>>,
-) -> Result<Router, ErrorCode> {
-    let ports = ApiPorts {
-        store,
-        diagnostics,
-        capabilities: CapabilityPorts::Refusing,
-    };
-    build(ports, config, shutdown).await
-}
-
-/// Build an API with the local host's connector supplied by its supervisor.
-pub async fn router_with_connector<S: Store + 'static>(
-    store: Arc<S>,
-    config: ApiConfig,
-    node: NodeActor,
-    connector: Arc<dyn crate::TargetConnector>,
-    shutdown: tokio::sync::watch::Receiver<()>,
-) -> Result<Router, ErrorCode> {
-    let ports = ApiPorts {
-        store,
-        diagnostics: None,
-        capabilities: CapabilityPorts::Local { node, connector },
-    };
-    build(ports, config, Some(shutdown)).await
-}
-
-/// Build the control API using the session registry shared with the host listener.
-pub async fn router_with_capability_channel<S: Store + 'static>(
-    config: ApiConfig,
-    local: Arc<crate::capability_channel::LocalCapabilityHop<S>>,
-    channel: crate::capability_channel::Client<S>,
-) -> Result<Router, ErrorCode> {
-    let ports = ApiPorts {
-        store: local.store.clone(),
-        diagnostics: None,
-        capabilities: CapabilityPorts::Channel {
-            client: channel,
-            local: local.clone(),
-        },
-    };
-    build(ports, config, local.shutdown.clone()).await
-}
-
 #[cfg(test)]
 pub(crate) async fn build_state<S: Store + 'static>(
     store: Arc<S>,
@@ -1199,8 +1135,8 @@ mod tests {
     #[tokio::test]
     async fn every_capability_ports_variant_builds_a_router() {
         // The channel variant needs a control node's credentials and a host
-        // listener; the capability_host::remote tests build it through
-        // router_with_capability_channel, which is a wrapper over build.
+        // listener; the capability_host::remote tests build it through build
+        // with `CapabilityPorts::Channel`.
         let refusing = ApiPorts {
             store: Arc::new(MemoryStore::default()),
             diagnostics: None,
