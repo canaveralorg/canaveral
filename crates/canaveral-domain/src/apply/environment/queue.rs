@@ -681,3 +681,41 @@ pub(in crate::apply) fn relative_queue_deadline(
     }
     Ok(issuer_deadline(anchor, duration).ok_or(ErrorCode::InvalidRequest)?)
 }
+
+#[cfg(test)]
+mod tests {
+    const SOURCE: &str = include_str!("queue.rs");
+
+    /// The field lines of the stored struct `name`, trimmed.
+    fn fields(name: &str) -> Vec<&'static str> {
+        let opening = format!("pub struct {name} {{");
+        let lines: Vec<&str> = SOURCE.lines().map(str::trim).collect();
+        let start = lines
+            .iter()
+            .position(|line| *line == opening)
+            .unwrap_or_else(|| panic!("no struct {name}"));
+        lines[start + 1..]
+            .iter()
+            .take_while(|line| **line != "}")
+            .copied()
+            .collect()
+    }
+
+    // A `compile_fail` doctest runs outside the crate, so it cannot tell
+    // `pub(in crate::apply)` from `pub(in crate::apply::environment)`. This
+    // pins the narrowing instead: a sibling owner under `apply` cannot read
+    // or write the stored queue and service counters.
+    #[test]
+    fn stored_counters_are_private_to_environment() {
+        for (name, count) in [("Queue", 4), ("Service", 4)] {
+            let fields = fields(name);
+            assert_eq!(fields.len(), count, "{name}: {fields:?}");
+            for line in fields {
+                assert!(
+                    line.starts_with(concat!("pub(in crate::apply::", "environment) ")),
+                    "a stored {name} field is visible outside Environment: {line}"
+                );
+            }
+        }
+    }
+}

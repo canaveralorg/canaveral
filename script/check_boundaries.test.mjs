@@ -708,6 +708,23 @@ test('a stale or unnumbered record family exception fails', () => {
 });
 
 const committed = () => JSON.parse(readFileSync(new URL('./boundaries.json', import.meta.url), 'utf8'));
+
+test('the committed registry keeps Environment\'s records inside Environment', () => {
+  const registry = committed();
+  const families = Object.keys(registry.recordFamilies).filter(family => family.startsWith('Ephemeral'));
+  assert.ok(families.includes('EphemeralQueue') && families.includes('EphemeralService'), families.join());
+  for (const family of families) assert.equal(registry.recordFamilies[family], 'canaveral-domain::apply::environment', family);
+  const files = new Map([
+    ['crates/canaveral-domain/src/apply/cluster/x.rs', 'fn f(r: &impl Reader) { r.get(&RecordKey::EphemeralQueue); }'],
+    ['crates/canaveral-domain/src/apply/compute/x.rs', 'use crate::apply::RecordKey::EphemeralService;'],
+    ['crates/canaveral-domain/src/apply/environment/x.rs', 'fn f() { RecordKey::EphemeralQueue; }'],
+    ['crates/canaveral-domain/src/environment/x.rs', 'fn f() { RecordKey::EphemeralService(s); }'],
+  ]);
+  assert.deepEqual(recordFamilyViolations(files, { ...registry, recordFamilyExceptions: {} }), [
+    'crates/canaveral-domain/src/apply/cluster/x.rs names the record family RecordKey::EphemeralQueue, which canaveral-domain::apply::environment owns',
+    'crates/canaveral-domain/src/apply/compute/x.rs names the record family RecordKey::EphemeralService, which canaveral-domain::apply::environment owns',
+  ]);
+});
 const emptyMetadata = { workspace_root: '/w', workspace_members: [], packages: [] };
 const ownedPackage = (directory, dependencies = []) => ({
   id: directory, name: directory.split('/').pop(), manifest_path: `/w/${directory}/Cargo.toml`,

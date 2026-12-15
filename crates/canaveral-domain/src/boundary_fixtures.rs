@@ -99,10 +99,20 @@
 //! Environment's records are read through Environment's view. Another crate
 //! can name `RecordKey::EphemeralQueue` and fetch its row through the
 //! persistence facade, as a storage backend must, but cannot read the
-//! queue's counters out of it: the payload's fields are private to
-//! `apply::environment`. Inside this crate the same rule is the boundary
-//! check's `recordFamilies` entries in `script/boundaries.json`, which fail
-//! any domain file outside Environment that names one of its record keys.
+//! queue's counters out of it; it reads them through the query facade.
+//!
+//! These fixtures document the facade as another crate sees it. They cannot
+//! guard the rule inside this crate: the payload's fields were already
+//! private to every other crate before they were narrowed from
+//! `pub(in crate::apply)` to `pub(in crate::apply::environment)`, so the
+//! `compile_fail` block fails either way. Inside this crate the rule is
+//! pinned twice. The boundary check's `recordFamilies` entries in
+//! `script/boundaries.json` fail any domain file outside Environment that
+//! names one of its record keys (`check_boundaries.test.mjs`: "the committed
+//! registry keeps Environment's records inside Environment"), and the unit
+//! test
+//! `apply::environment::queue::tests::stored_counters_are_private_to_environment`
+//! fails when a stored queue or service field is visible to a sibling owner.
 //!
 //! ```compile_fail
 //! use canaveral_domain::persistence::{Reader, Record, RecordKey};
