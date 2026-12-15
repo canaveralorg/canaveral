@@ -681,7 +681,9 @@ On 15 December 2026 the following ready pull requests ran exactly
 The links point to the planner logs. Each `impact.core` list matched
 `node script/ci/ci-plan.mjs <base> <head>` with full commit IDs. These
 lists describe affected jobs. The ready stage deferred all core jobs
-to the queue.
+to the queue. To replay the comparison, use base `cdf223f1` and heads
+`0730f567` (#288), `b9ac1bfd` (#287) and `a12edd63` (#286). Expand each
+revision with `git rev-parse` first. Short IDs trigger the full-suite fallback.
 
 All three lists include `foundation`, `foundation-store`, `host-executor-native`,
 `linux-mesh-wire`, `lab-linux`, `lab-macos`, `installer`, `installer-no-default`,
