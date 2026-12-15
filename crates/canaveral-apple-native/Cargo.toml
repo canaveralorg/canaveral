@@ -8,6 +8,9 @@ repository.workspace = true
 rust-version.workspace = true
 description = "Apple ownership helper that removes an owned VM instance directory only while its ownership receipt still matches"
 
+[dependencies]
+libc = "0.2"
+
 [[bin]]
 name = "apple-native-helper"
 path = "src/main.rs"
