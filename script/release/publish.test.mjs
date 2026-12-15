@@ -10,7 +10,7 @@ import { ROOT, packageRelease } from './package.mjs';
 import { DirectoryDestination, GitHubDestination, checkAssets, publishRelease } from './publish.mjs';
 import { writePlaceholderBuild } from './test_data.mjs';
 
-const VERSION = '0.10.0-rc.1', TAG = 'v0.10.0-rc.1', COMMIT = 'c'.repeat(40);
+const VERSION = '0.10.0-rc.1', TAG = 'v0.10.0-rc.1', COMMIT = 'c'.repeat(40), MAIN = 'd'.repeat(40);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function temporary(t) {
@@ -38,11 +38,13 @@ const files = assets => readdirSync(assets).sort();
  * makes the named upload stop part way, leaving an unfinished asset.
  */
 function github({ digests = true } = {}) {
-  const releases = [], requests = [];
+  const releases = [], requests = [], drafts = [];
+  // Git tags by name: `{ type: 'commit' | 'tag', sha }`, and annotated tag objects by SHA.
+  const tags = new Map(), annotated = new Map();
   let next = 1;
   const state = { failUpload: null, uploads: 0 };
   const json = (status, value) => new Response(value === undefined ? null : JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
-  const view = release => ({ id: release.id, tag_name: release.tag, name: release.name, body: release.body, draft: release.draft, prerelease: release.prerelease });
+  const view = release => ({ id: release.id, tag_name: release.tag, name: release.name, body: release.body, draft: release.draft, prerelease: release.prerelease, target_commitish: release.target });
   const assetView = asset => ({ id: asset.id, name: asset.name, size: asset.bytes.length, state: asset.state, url: `https://api.github.com/repos/o/r/releases/assets/${asset.id}`, ...(digests ? { digest: `sha256:${sha256(asset.bytes)}` } : {}) });
   const fetch = async (url, { method = 'GET', headers, body } = {}) => {
     requests.push(`${method} ${url.replace(/[?&]per_page=100&page=\d+/, '')}`);
@@ -73,7 +75,9 @@ function github({ digests = true } = {}) {
     }
     if (pathname === '/repos/o/r/releases' && method === 'POST') {
       const request = JSON.parse(body);
-      const release = { id: next++, tag: request.tag_name, name: request.name, body: request.body, draft: request.draft, prerelease: request.prerelease, assets: [] };
+      drafts.push(request);
+      // GitHub targets the default branch when the request names no commit.
+      const release = { id: next++, tag: request.tag_name, name: request.name, body: request.body, draft: request.draft, prerelease: request.prerelease, target: request.target_commitish ?? 'main', assets: [] };
       releases.push(release);
       return json(201, view(release));
     }
@@ -90,12 +94,21 @@ function github({ digests = true } = {}) {
     }
     if ((match = /^\/repos\/o\/r\/releases\/(\d+)$/.exec(pathname))) {
       const release = byId(match[1]);
-      if (method === 'PATCH') Object.assign(release, JSON.parse(body));
+      if (method === 'PATCH') {
+        Object.assign(release, JSON.parse(body));
+        // Publishing a release whose tag is absent creates the tag at its target; `main` stands for the default branch head.
+        if (!release.draft && !tags.has(release.tag)) tags.set(release.tag, { type: 'commit', sha: release.target === 'main' ? MAIN : release.target });
+      }
       return json(200, view(release));
     }
+    if ((match = /^\/repos\/o\/r\/git\/ref\/tags\/(.+)$/.exec(pathname))) {
+      const object = tags.get(decodeURIComponent(match[1]));
+      return object ? json(200, { ref: `refs/tags/${decodeURIComponent(match[1])}`, object }) : json(404, { message: 'Not Found' });
+    }
+    if ((match = /^\/repos\/o\/r\/git\/tags\/([0-9a-f]{40})$/.exec(pathname)) && annotated.has(match[1])) return json(200, { sha: match[1], object: annotated.get(match[1]) });
     return json(404, { message: 'Not Found' });
   };
-  return { fetch, releases, requests, state, destination: new GitHubDestination({ repository: 'o/r', token: 'secret', fetch }) };
+  return { fetch, releases, requests, drafts, tags, annotated, state, destination: new GitHubDestination({ repository: 'o/r', token: 'secret', fetch }) };
 }
 
 test('the directory destination publishes once and a repeat changes nothing', async t => {
@@ -159,6 +172,10 @@ test('the GitHub destination drafts, uploads and publishes through the REST API'
   assert.ok(fake.requests.includes(`POST https://api.github.com/repos/o/r/releases`));
   assert.ok(fake.requests.some(request => request.startsWith(`POST https://uploads.github.com/repos/o/r/releases/${stored.id}/assets?name=`)));
   assert.equal(fake.requests.at(-1), `PATCH https://api.github.com/repos/o/r/releases/${stored.id}`);
+  // The draft targets the verified commit, so the tag GitHub creates on publishing is that commit and not the default branch head.
+  assert.equal(fake.drafts.length, 1);
+  assert.equal(fake.drafts[0].target_commitish, COMMIT);
+  assert.deepEqual(fake.tags.get(TAG), { type: 'commit', sha: COMMIT });
   // A repeat finds the published release and only reads.
   const before = fake.requests.length;
   assert.deepEqual(await publishRelease({ assets, destination: fake.destination, allowTestData: true }), { tag: TAG, state: 'published', uploaded: [] });
@@ -187,7 +204,7 @@ test('a GitHub upload that stopped part way is replaced on the next run', async 
 
 test('the GitHub destination refuses a draft asset with other bytes', async t => {
   const assets = release(t), fake = github();
-  const draft = await fake.destination.createDraft(TAG, { name: 'x', prerelease: true });
+  const draft = await fake.destination.createDraft(TAG, { name: 'x', prerelease: true, commit: COMMIT });
   await fake.destination.upload(draft, { name: SUMS, bytes: Buffer.from('not the sums\n') });
   await assert.rejects(publishRelease({ assets, destination: fake.destination, allowTestData: true }), /already has a different SHA256SUMS/);
   assert.equal(fake.releases[0].draft, true);
@@ -210,4 +227,42 @@ test('the publish command writes to a directory and refuses test data for GitHub
   assert.match(cli(['--assets', assets, '--destination', 'dir', '--root', root, '--allow-test-data']), /was published already/);
   assert.throws(() => cli(['--assets', assets, '--destination', 'github', '--repository', 'o/r', '--allow-test-data']), /works with --destination dir only/);
   assert.throws(() => cli(['--assets', assets, '--destination', 'ftp']), /Unknown destination ftp/);
+});
+
+test('the publisher refuses a tag or a draft at another commit', async t => {
+  const assets = release(t);
+  // A lightweight tag at another commit: nothing is drafted or uploaded.
+  const moved = github();
+  moved.tags.set(TAG, { type: 'commit', sha: MAIN });
+  await assert.rejects(publishRelease({ assets, destination: moved.destination, allowTestData: true }), /Tag v0\.10\.0-rc\.1 points at commit d{40}, but this release is of commit c{40}/);
+  assert.equal(moved.releases.length, 0);
+  // An annotated tag is followed to its commit.
+  const annotated = github(), object = 'a'.repeat(40);
+  annotated.tags.set(TAG, { type: 'tag', sha: object });
+  annotated.annotated.set(object, { type: 'commit', sha: MAIN });
+  await assert.rejects(publishRelease({ assets, destination: annotated.destination, allowTestData: true }), /points at commit d{40}/);
+  annotated.annotated.set(object, { type: 'commit', sha: COMMIT });
+  assert.equal((await publishRelease({ assets, destination: annotated.destination, allowTestData: true })).state, 'absent');
+  assert.equal(annotated.releases[0].draft, false);
+  // A tag pushed at another commit while the files upload stops the run before publishing.
+  const late = github();
+  const fetch = late.fetch;
+  late.destination.fetch = async (url, options) => {
+    if (options?.method === 'POST' && url.startsWith('https://uploads.github.com/')) late.tags.set(TAG, { type: 'commit', sha: MAIN });
+    return fetch(url, options);
+  };
+  await assert.rejects(publishRelease({ assets, destination: late.destination, allowTestData: true }), /points at commit d{40}/);
+  assert.equal(late.releases[0].draft, true);
+  // A draft made by hand against the default branch is not published.
+  const manual = github();
+  await manual.destination.fetch('https://api.github.com/repos/o/r/releases', { method: 'POST', headers: { authorization: 'Bearer secret' }, body: JSON.stringify({ tag_name: TAG, name: 'x', body: '', draft: true, prerelease: true }) });
+  await assert.rejects(publishRelease({ assets, destination: manual.destination, allowTestData: true }), /The draft for v0\.10\.0-rc\.1 targets main, but this release is of commit c{40}/);
+  assert.equal(manual.releases[0].draft, true);
+  // The directory destination records the commit and refuses a draft of another.
+  const root = temporary(t), directory = new DirectoryDestination(root);
+  await directory.createDraft(TAG, { name: 'x', prerelease: true, commit: MAIN });
+  await assert.rejects(publishRelease({ assets, destination: directory, allowTestData: true }), /targets d{40}/);
+  const recorded = new DirectoryDestination(temporary(t));
+  await publishRelease({ assets, destination: recorded, allowTestData: true });
+  assert.equal((await recorded.find(TAG)).commit, COMMIT);
 });

@@ -4,11 +4,14 @@
  * every asset matches SHA256SUMS, so a run that stopped part way converges
  * when it is repeated. See docs/core/releasing.md.
  *
- * A destination has four methods:
+ * A destination has five methods:
  * - `find(tag)` resolves to `{ state: 'absent' }` or `{ state: 'draft' |
- *   'published', id, assets: [{ name, size, sha256 }] }`;
- * - `createDraft(tag, { name, body, prerelease })` resolves to a draft as
- *   `find` describes it;
+ *   'published', id, commit, assets: [{ name, size, sha256 }] }`, where
+ *   `commit` is what the release targets when it has no tag yet;
+ * - `createDraft(tag, { name, body, prerelease, commit })` resolves to a
+ *   draft as `find` describes it, targeting `commit`;
+ * - `tagCommit(tag)` resolves to the commit the tag points at, or null when
+ *   the destination has no such tag;
  * - `upload(release, { name, bytes })` adds one asset and is idempotent: the
  *   same bytes under the same name do nothing, other bytes are refused;
  * - `publish(release, expected)` makes the draft public, only when its assets
@@ -59,14 +62,20 @@ export class DirectoryDestination {
       const bytes = readFileSync(join(directory, name));
       return { name, size: bytes.length, sha256: sha256(bytes) };
     });
-    return { state: meta.state, id: tag, tag, name: meta.name, prerelease: meta.prerelease, assets };
+    return { state: meta.state, id: tag, tag, name: meta.name, prerelease: meta.prerelease, commit: meta.commit, assets };
   }
 
-  async createDraft(tag, { name, body = '', prerelease }) {
+  /** A directory has no tags of its own; the release records its commit instead. */
+  async tagCommit(tag) {
+    if (!TAG.test(tag)) throw new Error(`Invalid tag ${tag}.`);
+    return null;
+  }
+
+  async createDraft(tag, { name, body = '', prerelease, commit }) {
     if ((await this.find(tag)).state !== 'absent') throw new Error(`Release ${tag} exists already.`);
     mkdirSync(join(this.root, tag, 'assets'), { recursive: true });
     writeFileSync(join(this.root, tag, 'notes.md'), body);
-    this.#write(tag, { state: 'draft', name, prerelease });
+    this.#write(tag, { state: 'draft', name, prerelease, ...(commit ? { commit } : {}) });
     return this.find(tag);
   }
 
@@ -148,7 +157,7 @@ export class GitHubDestination {
     const broken = all.filter(asset => asset.state !== 'uploaded');
     const assets = [];
     for (const asset of all.filter(asset => asset.state === 'uploaded')) assets.push(await this.#asset(asset));
-    return { state: release.draft ? 'draft' : 'published', id: release.id, tag: release.tag_name, name: release.name, prerelease: release.prerelease, assets: assets.sort((a, b) => a.name < b.name ? -1 : 1), broken: broken.map(asset => ({ id: asset.id, name: asset.name })) };
+    return { state: release.draft ? 'draft' : 'published', id: release.id, tag: release.tag_name, name: release.name, prerelease: release.prerelease, commit: release.target_commitish, assets: assets.sort((a, b) => a.name < b.name ? -1 : 1), broken: broken.map(asset => ({ id: asset.id, name: asset.name })) };
   }
 
   async find(tag) {
@@ -159,8 +168,19 @@ export class GitHubDestination {
     return release ? this.#describe(release) : { state: 'absent' };
   }
 
-  async createDraft(tag, { name, body = '', prerelease }) {
-    const release = await this.#json('POST', '/releases', { expect: [201], json: { tag_name: tag, name, body, draft: true, prerelease } });
+  /** The commit `tag` points at, following an annotated tag to its commit; null when there is no such tag. */
+  async tagCommit(tag) {
+    if (!TAG.test(tag)) throw new Error(`Invalid tag ${tag}.`);
+    let object = (await this.#json('GET', `/git/ref/tags/${encodeURIComponent(tag)}`, { expect: [200, 404] }))?.object;
+    for (let depth = 0; object?.type === 'tag' && depth < 8; depth++) object = (await this.#json('GET', `/git/tags/${object.sha}`)).object;
+    if (!object) return null;
+    if (object.type !== 'commit') throw new Error(`Tag ${tag} points at a ${object.type}, not a commit.`);
+    return object.sha;
+  }
+
+  /** The draft targets `commit`, so publishing it before the tag exists creates the tag there and not at the default branch. */
+  async createDraft(tag, { name, body = '', prerelease, commit }) {
+    const release = await this.#json('POST', '/releases', { expect: [201], json: { tag_name: tag, ...(commit ? { target_commitish: commit } : {}), name, body, draft: true, prerelease } });
     return this.#describe(release);
   }
 
@@ -198,6 +218,12 @@ export async function publishRelease({ assets, destination, notes = '', allowTes
   expected.set(SUMS, sha256(sums));
   for (const name of DETACHED_ASSETS) if (existsSync(join(assets, name))) expected.set(name, sha256(readFileSync(join(assets, name))));
 
+  // The tag must name the commit the verified assets were built from.
+  const checkTag = async () => {
+    const tagged = await destination.tagCommit(tag);
+    if (tagged !== null && tagged !== release.commit) throw new Error(`Tag ${tag} points at commit ${tagged}, but this release is of commit ${release.commit}.`);
+  };
+  await checkTag();
   let found = await destination.find(tag);
   const state = found.state;
   if (state === 'published') {
@@ -205,12 +231,16 @@ export async function publishRelease({ assets, destination, notes = '', allowTes
     checkAssets(found.assets, expected);
     return { tag, state, uploaded: [] };
   }
-  if (state === 'absent') found = await destination.createDraft(tag, { name: `Canaveral ${release.version}`, body: notes, prerelease: release.version.includes('-rc.') });
+  if (state === 'absent') found = await destination.createDraft(tag, { name: `Canaveral ${release.version}`, body: notes, prerelease: release.version.includes('-rc.'), commit: release.commit });
+  // A draft that targets another commit would publish its tag there.
+  else if (found.commit !== undefined && found.commit !== release.commit) throw new Error(`The draft for ${tag} targets ${found.commit}, but this release is of commit ${release.commit}.`);
   const uploaded = [];
   // SHA256SUMS goes last, so a draft that lists it has every other file.
   for (const name of [...expected.keys()].filter(name => name !== SUMS).sort().concat(SUMS)) {
     if ((await destination.upload(found, { name, bytes: readFileSync(join(assets, name)) })).uploaded) uploaded.push(name);
   }
+  // The tag may have been pushed while the files were uploading.
+  await checkTag();
   await destination.publish(found, expected);
   return { tag, state, uploaded };
 }

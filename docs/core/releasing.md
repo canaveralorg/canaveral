@@ -242,7 +242,12 @@ node script/release/cli.mjs publish --assets target/assets --destination github 
 The publisher verifies the directory, finds the release for tag
 `v<version>` and then:
 
-- creates a draft when there is none, marked as a prerelease for a candidate;
+- refuses to go on when tag `v<version>` exists and points at a commit other
+  than the one `release.json` names, checking again just before publishing;
+- creates a draft when there is none, marked as a prerelease for a candidate
+  and targeting the commit in `release.json`, so a tag GitHub creates on
+  publishing names that commit and not the default branch head. A draft
+  that targets another commit is refused;
 - uploads each missing file, `SHA256SUMS` last. A file already in the draft
   with the same bytes is kept, and one with other bytes is refused;
 - publishes the draft only when its files are exactly those `SHA256SUMS`
