@@ -17,26 +17,13 @@ use std::{
     path::{Component, Path},
 };
 
-#[cfg(target_os = "macos")]
-const DIRECTORY: i32 = 0x100000;
-#[cfg(target_os = "macos")]
-const NOFOLLOW: i32 = 0x100;
-#[cfg(target_os = "macos")]
-const CLOEXEC: i32 = 0x1000000;
-#[cfg(target_os = "macos")]
-const REMOVEDIR: i32 = 0x80;
-#[cfg(target_os = "macos")]
-const NONBLOCK: i32 = 4;
-#[cfg(target_os = "linux")]
-const DIRECTORY: i32 = 0x10000;
-#[cfg(target_os = "linux")]
-const NOFOLLOW: i32 = 0x20000;
-#[cfg(target_os = "linux")]
-const CLOEXEC: i32 = 0x80000;
-#[cfg(target_os = "linux")]
-const REMOVEDIR: i32 = 0x200;
-#[cfg(target_os = "linux")]
-const NONBLOCK: i32 = 0x800;
+// The flag values differ by platform and by architecture (Linux arm64 uses
+// other O_DIRECTORY and O_NOFOLLOW bits than x86-64), so they come from libc.
+const DIRECTORY: i32 = libc::O_DIRECTORY;
+const NOFOLLOW: i32 = libc::O_NOFOLLOW;
+const CLOEXEC: i32 = libc::O_CLOEXEC;
+const REMOVEDIR: i32 = libc::AT_REMOVEDIR;
+const NONBLOCK: i32 = libc::O_NONBLOCK;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 compile_error!("Native provider storage helper supports Darwin and Linux only.");
 

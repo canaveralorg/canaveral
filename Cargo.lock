@@ -475,6 +475,9 @@ dependencies = [
 [[package]]
 name = "canaveral-apple-native"
 version = "0.10.0-rc.1"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "canaveral-boot-bundle"
