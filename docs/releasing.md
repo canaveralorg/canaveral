@@ -667,25 +667,31 @@ The checksums alone detect a damaged download. They do not show who made the
 release. `cli.mjs verify` checks a complete set of files and also reads the
 archives, but it does not check the signature either.
 
+## Hosted rehearsal
+
+The [candidate](https://github.com/seventwo-studio/canaveral/actions/runs/49635020083)
+and [pre-tag dry run](https://github.com/seventwo-studio/canaveral/actions/runs/49637704521)
+ran on 15 December 2026 at `5ea4e998` for `0.10.0-rc.1`. The candidate
+installed, reported versions, signed in, restarted and uninstalled on Linux
+x86-64, Linux arm64 and macOS arm64. All three trial records matched the
+digests in the candidate record.
+
+The dry run checked provenance for each candidate file, accepted the pinned
+v0.9.0 image manifest and verified the keyless signature on `SHA256SUMS`
+with Cosign. The downloaded directory contained the signature bundle and
+all eight checksummed files. The three archives, three CycloneDX 1.6 SBOMs,
+installer and release record passed verification. The checksum file matched
+the candidate digest
+`63e49e3b38c4021f008586d93902fb6c2ed3c07c3d666c623a93aaaa697a4d48`.
+
 ## Not verified
 
-The [candidate on 15 December 2026](https://github.com/seventwo-studio/canaveral/actions/runs/49626898072)
-at `01e90d40` built and packaged all three targets. Installation, sign-in,
-restart and uninstall passed on every target. The workflow recorded trials
-and attestations. Upgrade needs a previous core release.
-
-The [first pre-tag dry run](https://github.com/seventwo-studio/canaveral/actions/runs/49629380163)
-verified the candidate and its provenance, then stopped at the legacy
-manifest. The corrected gate still needs a hosted dry run. The owner
-controls tagging and publication. The tag and post-publication checks
-remain outstanding.
-
+- The upgrade trial needs an earlier core release.
+- The owner controls tagging and publication. The dry run skipped
+  `publish` and `postcheck`.
 - The publisher has run against a directory and a fake of the GitHub API only.
 - The install script has run against a local fixture server, with stand-ins
   for `canaverald`, `sudo` and `cosign`.
-- No keyless signature has been made: it needs a GitHub OIDC token. The `sign`
-  job has run only as `actionlint`, and `cosign verify-blob` only as a stub
-  that checks its arguments.
 - No binary has been started on Debian 12 or macOS 15.0. Packaging checks the
   glibc and macOS versions the binaries declare, not that they run there.
 - No macOS binary has been signed with a Developer ID or notarised. The
