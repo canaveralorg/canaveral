@@ -3010,3 +3010,119 @@ async fn enrolment_bind_failure_keeps_control_plane_ready() {
     .expect("enrolment never rebound its listener");
     daemon.stop("-TERM").await;
 }
+
+#[tokio::test]
+async fn first_release_exchanges_survive_sigkill_and_restart() {
+    use common::exchanges::{self as corpus, Driver};
+    let work = WorkingDirectory::new();
+    let mut daemon = Daemon::start(&work, 0).await;
+    let setup = std::fs::read_to_string(daemon.setup_path().await).unwrap();
+    let mut driver = Driver::new(&daemon.origin());
+    let actors = corpus::accounts_and_tenancy(&mut driver, setup.trim()).await;
+    let query = corpus::project_query();
+    let (mut watch, status, _) =
+        corpus::open_watch(&daemon.origin(), &query, &actors.engineer).await;
+    assert_eq!(status, 101);
+    let checkpoint = corpus::next_frame(&mut watch).await;
+    assert_eq!(checkpoint["type"], "checkpoint");
+    corpus::permanent_and_housekeeping(&mut driver, &actors).await;
+    let mut seen =
+        corpus::frames_until(&mut watch, corpus::change("upsert", corpus::SERVICE, 2)).await;
+    seen.insert(0, checkpoint);
+    let cursor = seen.last().unwrap()["cursor"].as_str().unwrap().to_owned();
+    drop(watch);
+
+    let port = daemon.address.port();
+    daemon.kill().await;
+    daemon.logs.await.unwrap();
+    let daemon = Daemon::start(&work, port).await;
+    driver.set_origin(&daemon.origin());
+
+    // Every committed change replays its receipt, byte for byte.
+    let replayable: Vec<_> = driver.raw.iter().filter(|raw| raw.replayable()).collect();
+    assert!(replayable.len() >= 10);
+    for raw in replayable {
+        let again = driver.resend(raw).await;
+        assert_eq!(again.status, raw.status, "{} after restart", raw.name);
+        assert_eq!(
+            again.header("etag"),
+            raw.header("etag"),
+            "{} after restart",
+            raw.name
+        );
+        assert!(
+            again.response_body == raw.response_body,
+            "{} answered another body after restart",
+            raw.name
+        );
+    }
+
+    // Cursors are sealed with a key that lives as long as the process, so
+    // the cursor the watch reached expires with the daemon. The client is
+    // told so exactly once, relists, and resumes from the list's cursor
+    // without receiving any message again.
+    let (mut watch, status, _) = corpus::open_watch(
+        &daemon.origin(),
+        &format!("{query}&cursor={cursor}"),
+        &actors.engineer,
+    )
+    .await;
+    assert_eq!(status, 101);
+    let expired = corpus::frames_until(&mut watch, |_| false).await;
+    assert_eq!(expired[0]["problem"]["code"], "cursor_expired");
+    assert_eq!(expired[1], json!({"close": 4409}));
+    assert_eq!(expired.len(), 2);
+    drop(watch);
+    let listed = driver
+        .send(
+            corpus::step(
+                "listServices",
+                "listServices",
+                Method::GET,
+                format!("{}/services", corpus::project_path()),
+            )
+            .auth(&actors.engineer),
+        )
+        .await;
+    assert_eq!(listed.status, 200);
+    let listed = listed.json();
+    let relisted = listed["watchCursor"].as_str().unwrap();
+    let (mut watch, status, _) = corpus::open_watch(
+        &daemon.origin(),
+        &format!("{query}&cursor={relisted}"),
+        &actors.engineer,
+    )
+    .await;
+    assert_eq!(status, 101);
+    let renamed = driver
+        .send(
+            corpus::step(
+                "editProjectAgain",
+                "editProject",
+                Method::PATCH,
+                corpus::project_path(),
+            )
+            .auth(&actors.operator)
+            .if_match(2)
+            .body(json!({"name": "Web front end"})),
+        )
+        .await;
+    assert_eq!(renamed.status, 200);
+    let resumed =
+        corpus::frames_until(&mut watch, corpus::change("upsert", corpus::PROJECT, 3)).await;
+    assert!(
+        resumed.iter().all(|frame| frame.get("close").is_none()),
+        "the resumed watch closed: {resumed:?}"
+    );
+    for frame in &resumed {
+        assert!(
+            !seen.iter().any(|old| old["cursor"] == frame["cursor"]
+                || (old.get("subject").is_some()
+                    && old["subject"] == frame["subject"]
+                    && old["resourceVersion"] == frame["resourceVersion"])),
+            "the resumed watch repeated a message"
+        );
+    }
+    drop(watch);
+    daemon.stop("-TERM").await;
+}
