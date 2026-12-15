@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { isAlias, parse, parseDocument, visit } from 'yaml';
+import { validationTests } from './check-coverage.mjs';
 
 const directory = new URL('../../.github/workflows/', import.meta.url);
 const cargoCache = './.github/actions/cargo-cache';
@@ -492,7 +493,8 @@ test('the permission check rejects a callee that exceeds any caller, at any dept
 
 test('a change to a boundary input always runs boundary enforcement', () => {
   const validate = parse(readFileSync(new URL('validate.yaml', directory), 'utf8')).jobs.validate;
-  for (const command of ['npm run check:boundaries', 'node --test script/check-no-python.test.mjs script/check-boundaries.test.mjs']) {
+  assert.ok(validationTests.split(' ').includes('script/check-boundaries.test.mjs'));
+  for (const command of ['npm run check:boundaries', validationTests]) {
     const steps = validate.steps.filter(step => step.run === command);
     assert.equal(steps.length, 1, command);
     assert.equal(steps[0].if, undefined, command);
