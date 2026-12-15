@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { SUMS, TARGETS } from './assets.mjs';
-import { MANIFEST, checkGoldens, readManifest } from './goldens.mjs';
+import { MANIFEST, checkFrozen, readManifest } from './goldens.mjs';
 import { FORWARD_MIGRATION_FROM, readSupport } from './notes.mjs';
 import { ROOT, verifyRelease } from './package.mjs';
 import { checkWorkspaceVersion, compareVersions, parseVersion, versionFromTag } from './version.mjs';
@@ -53,15 +53,19 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 /**
  * Refuse a version at or above 0.10.0-rc.1 unless the state goldens in
- * `root` are frozen and unchanged, so the formats later releases migrate
- * from are pinned.
+ * `root` are frozen and unchanged, both against the manifest and against
+ * their bytes at the `frozen_at` tag, so the formats later releases migrate
+ * from are pinned. Only the frozen version itself may be planned before its
+ * tag exists; a later one without the tag in `root` is refused rather than
+ * left unchecked.
  */
 export function checkFrozenGoldens(version, root = ROOT) {
   if (compareVersions(version, FORWARD_MIGRATION_FROM) < 0) return;
   const manifest = readManifest(root);
   if (!manifest.frozen_at) throw new Error(`Version ${version} needs the state goldens frozen: from ${FORWARD_MIGRATION_FROM} every release migrates existing state forward. Run node script/release/goldens.mjs freeze v${FORWARD_MIGRATION_FROM} in the change that prepares ${FORWARD_MIGRATION_FROM}.`);
-  const problems = checkGoldens(root, manifest);
+  const { problems, untagged } = checkFrozen(root, manifest);
   if (problems.length) throw new Error(`The state goldens do not match ${MANIFEST}:\n${problems.join('\n')}`);
+  if (untagged.length && compareVersions(version, versionFromTag(manifest.frozen_at)) > 0) throw new Error(`Version ${version} is above ${manifest.frozen_at}, but that tag is not in the checkout, so the frozen goldens cannot be compared with it. Fetch the tags.`);
 }
 
 /** The value of the repository variable CANAVERAL_MACOS_SIGNING once Developer ID signing is set up. */

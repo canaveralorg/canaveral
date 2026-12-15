@@ -518,15 +518,21 @@ constant sits between `// golden:begin <name>` and `// golden:end <name>`
 comments, and the manifest hashes the lines between them.
 
 ```sh
-node script/release/goldens.mjs check                              # every golden matches
-node script/release/goldens.mjs check --against-tag v0.10.0-rc.1   # and matches its bytes at the tag
+node script/release/goldens.mjs check                              # every golden matches, and its bytes at frozen_at
+node script/release/goldens.mjs check --against-tag v0.10.0-rc.1   # and matches its bytes at this tag too
 node script/release/goldens.mjs update                             # rewrite the hashes, before the freeze only
 node script/release/goldens.mjs freeze v0.10.0-rc.1                # after a clean check
 ```
 
-- `check` runs in `core/tools` on every change to a golden, its markers or
-  the release tooling. It fails when a path or a marker is missing, naming the
-  entry, and when a hash differs.
+- `check --against-tag v0.10.0-rc.1` runs in `core/tools` on every change
+  to a golden, its markers or the release tooling, with the tags fetched. It
+  fails when a path or a marker is missing, naming the entry, and when a hash
+  differs.
+- The hashes in the manifest alone cannot hold the freeze, because a change
+  can edit a golden and its hash together. So `check` also compares every
+  golden with its bytes at the `frozen_at` tag, and at `--against-tag`,
+  which still applies when a change resets `frozen_at`. A golden listed at
+  the tag must stay in the manifest.
 - A frozen golden is never edited. A format change adds a new golden and a
   migration test next to it; the frozen one keeps proving that the old bytes
   still open. `update` refuses once `frozen_at` is set.
@@ -535,7 +541,9 @@ node script/release/goldens.mjs freeze v0.10.0-rc.1                # after a cle
   manifest at the tag, so a moved golden is still compared with its bytes
   there; a tag that does not exist yet is reported as not yet tagged.
 - `candidate.mjs plan` refuses any version at or above `0.10.0-rc.1` unless
-  the goldens are frozen and `check` passes. The change that prepares
+  the goldens are frozen and `check` passes, including the comparison with
+  the `frozen_at` tag. Only the frozen version itself is planned before that
+  tag exists; a later version without the tag in the checkout is refused. The change that prepares
   `0.10.0-rc.1` runs `freeze`, so that candidate is built frozen already.
 
 ## What later changes add

@@ -10,6 +10,10 @@
  *   node script/release/goldens.mjs update
  *   node script/release/goldens.mjs freeze <tag>
  *
+ * `check` also compares the goldens with their bytes at the `frozen_at` tag
+ * and at any `--against-tag`, so a change that edits a frozen golden together
+ * with its hash in goldens.json still fails once the tag exists.
+ *
  * goldens.json lists each golden by a stable name, its path, and the SHA-256
  * of the file or, with `marker`, of the lines between `// golden:begin <name>`
  * and `// golden:end <name>` in that file.
@@ -121,6 +125,9 @@ export function compareWithTag(root = ROOT, tag, manifest = readManifest(root)) 
   let tagged;
   try { tagged = readManifest(root, git(['cat-file', 'blob', `refs/tags/${tag}:${MANIFEST}`]).toString('utf8')); } catch { return { tagged: true, problems: [`Tag ${tag} has no ${MANIFEST}.`] }; }
   const problems = [];
+  for (const then of tagged.goldens) {
+    if (!manifest.goldens.some(entry => entry.name === then.name)) problems.push(`Golden ${then.name} is listed at ${tag} but no longer in ${MANIFEST}. A frozen golden is never removed.`);
+  }
   for (const entry of manifest.goldens) {
     const then = tagged.goldens.find(item => item.name === entry.name);
     if (!then) continue;
@@ -133,6 +140,23 @@ export function compareWithTag(root = ROOT, tag, manifest = readManifest(root)) 
   return { tagged: true, problems };
 }
 
+/**
+ * `checkGoldens` plus the comparison with each of `tags` and the
+ * `frozen_at` tag. The hashes in the manifest alone cannot hold a freeze: a
+ * change could edit a golden and its hash together. Returns the problems and
+ * the tags that do not exist yet.
+ */
+export function checkFrozen(root = ROOT, manifest = readManifest(root), tags = []) {
+  const problems = checkGoldens(root, manifest);
+  const untagged = [];
+  for (const tag of new Set([...tags, manifest.frozen_at].filter(Boolean))) {
+    const against = compareWithTag(root, tag, manifest);
+    if (against.tagged) problems.push(...against.problems);
+    else untagged.push(tag);
+  }
+  return { problems, untagged };
+}
+
 const USAGE = 'Usage: node script/release/goldens.mjs check [--against-tag <tag>] | update | freeze <tag>';
 
 export function main(args, root = ROOT) {
@@ -140,13 +164,8 @@ export function main(args, root = ROOT) {
   if (command === 'check') {
     if (rest.length && (rest.length !== 2 || rest[0] !== '--against-tag')) throw new Error(USAGE);
     const manifest = readManifest(root);
-    const problems = checkGoldens(root, manifest);
-    let note = '';
-    if (rest.length) {
-      const against = compareWithTag(root, rest[1], manifest);
-      if (!against.tagged) note = ` ${rest[1]} is not yet tagged.`;
-      else problems.push(...against.problems);
-    }
+    const { problems, untagged } = checkFrozen(root, manifest, rest.slice(1));
+    const note = untagged.map(tag => ` ${tag} is not yet tagged.`).join('');
     if (problems.length) throw new Error(problems.join('\n'));
     return `${manifest.goldens.length} goldens match ${MANIFEST}${manifest.frozen_at ? `, frozen at ${manifest.frozen_at}` : ', not frozen'}.${note}`;
   }

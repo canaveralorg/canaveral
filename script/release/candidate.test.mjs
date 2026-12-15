@@ -365,3 +365,25 @@ test('from 0.10.0-rc.1 a candidate needs the state goldens frozen and unchanged'
   writeFileSync(join(root, 'state.json'), '{"schema":50}\n');
   assert.equal((await plan()).tag, 'v0.10.0-rc.1');
 });
+
+test('a candidate compares the frozen goldens with their bytes at the frozen tag', t => {
+  const root = workspace(t, '0.10.0-rc.2');
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const manifest = state => {
+    mkdirSync(join(root, 'script/release'), { recursive: true });
+    writeFileSync(join(root, 'state.json'), state);
+    writeFileSync(join(root, 'script/release/goldens.json'), JSON.stringify({ frozen_at: 'v0.10.0-rc.1', goldens: [{ name: 'state', path: 'state.json', sha256: sha256(state) }] }, null, 2) + '\n');
+  };
+  manifest('{"schema":50}\n');
+  git('init', '-q');
+  git('add', '-A');
+  git('commit', '-q', '-m', 'freeze');
+  // The frozen version itself is planned before its tag exists; a later one needs the tag.
+  checkFrozenGoldens('0.10.0-rc.1', root);
+  assert.throws(() => checkFrozenGoldens('0.10.0-rc.2', root), /above v0\.10\.0-rc\.1, but that tag is not in the checkout[\s\S]*Fetch the tags/);
+  git('tag', 'v0.10.0-rc.1');
+  checkFrozenGoldens('0.10.0-rc.2', root);
+  // A golden edited together with its hash matches the manifest but not the tag.
+  manifest('{"schema":51}\n');
+  assert.throws(() => checkFrozenGoldens('0.10.0-rc.2', root), /do not match script\/release\/goldens\.json:\nGolden state differs from its bytes at v0\.10\.0-rc\.1\. A frozen golden is never edited\./);
+});

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { MANIFEST, ROOT, checkGoldens, compareWithTag, freezeGoldens, main, markedText, readManifest, updateGoldens } from './goldens.mjs';
+import { MANIFEST, ROOT, checkFrozen, checkGoldens, compareWithTag, freezeGoldens, main, markedText, readManifest, updateGoldens } from './goldens.mjs';
 
 const SOURCE = `fn current_frame_golden() {
     // golden:begin wire-frame
@@ -106,4 +107,35 @@ test('the goldens are compared with their bytes at the tag', t => {
   const manifest = readManifest(root);
   manifest.goldens[0].sha256 = 'f'.repeat(64);
   assert.deepEqual(compareWithTag(root, 'v0.10.0-rc.1', manifest).problems, ['Golden store-first-release differs from its bytes at v0.10.0-rc.1. A frozen golden is never edited.']);
+});
+
+test('check holds the freeze against the tag when a golden and its hash are edited together', t => {
+  const { root, write, git, read } = repository(t);
+  freezeGoldens(root, 'v0.10.0-rc.1');
+  git('commit', '-q', '-am', 'freeze');
+  // Before the tag exists the frozen check passes and says so.
+  assert.match(main(['check'], root), /frozen at v0\.10\.0-rc\.1\. v0\.10\.0-rc\.1 is not yet tagged\./);
+  git('tag', 'v0.10.0-rc.1');
+  assert.match(main(['check'], root), /2 goldens match script\/release\/goldens\.json, frozen at v0\.10\.0-rc\.1\.$/);
+  // Edit the marked golden and rewrite its hash so the manifest alone agrees.
+  const pristine = read(MANIFEST);
+  write('crates/store/src/wire.rs', SOURCE.replace('434e5656', '434e5657'));
+  const edited = readManifest(root);
+  edited.goldens[1].sha256 = createHash('sha256').update(markedText(SOURCE.replace('434e5656', '434e5657'), 'wire-frame').text).digest('hex');
+  writeFileSync(join(root, MANIFEST), JSON.stringify(edited, null, 2) + '\n');
+  assert.deepEqual(checkGoldens(root), []);
+  // `check` compares with the frozen_at tag without being asked, and with --against-tag.
+  assert.throws(() => main(['check'], root), /^Error: Golden wire-frame differs from its bytes at v0\.10\.0-rc\.1\. A frozen golden is never edited\.$/);
+  assert.throws(() => main(['check', '--against-tag', 'v0.10.0-rc.1'], root), /Golden wire-frame differs from its bytes at v0\.10\.0-rc\.1/);
+  // Unfreezing in the same change does not escape --against-tag.
+  writeFileSync(join(root, MANIFEST), JSON.stringify({ ...edited, frozen_at: null }, null, 2) + '\n');
+  assert.deepEqual(checkFrozen(root).problems, []);
+  assert.throws(() => main(['check', '--against-tag', 'v0.10.0-rc.1'], root), /Golden wire-frame differs from its bytes at v0\.10\.0-rc\.1/);
+  // Nor does dropping the golden from the manifest.
+  write('crates/store/src/wire.rs', SOURCE);
+  writeFileSync(join(root, MANIFEST), pristine);
+  const dropped = readManifest(root);
+  dropped.goldens = dropped.goldens.filter(entry => entry.name !== 'wire-frame');
+  writeFileSync(join(root, MANIFEST), JSON.stringify(dropped, null, 2) + '\n');
+  assert.throws(() => main(['check'], root), /Golden wire-frame is listed at v0\.10\.0-rc\.1 but no longer in script\/release\/goldens\.json\. A frozen golden is never removed\./);
 });
