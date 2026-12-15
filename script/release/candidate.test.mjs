@@ -284,6 +284,16 @@ test('the candidate workflow is dispatched, pinned and publishes nothing', () =>
   // The record is written once every trial passed and the candidate is attested.
   assert.match(WORKFLOW, /^ {2}record:\n {4}needs: \[plan, attest\]$/m);
   assert.match(WORKFLOW, /name: candidate-record\n/);
+  // The skipped optional signing job must not suppress the required stages.
+  for (const [stage, first, second] of [
+    ['trial', 'plan', 'package'],
+    ['attest', 'package', 'trial'],
+    ['record', 'plan', 'attest'],
+  ]) {
+    const body = WORKFLOW.split(`\n  ${stage}:\n`)[1].split(/\n  \S/)[0];
+    assert.ok(body.includes(`    needs: [${first}, ${second}]\n`), stage);
+    assert.ok(body.includes(`    if: \${{ !cancelled() && needs.${first}.result == 'success' && needs.${second}.result == 'success' }}\n`), stage);
+  }
 });
 
 test('Developer ID signing runs only once the repository variable enables it', () => {
