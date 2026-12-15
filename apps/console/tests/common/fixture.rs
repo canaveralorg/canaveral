@@ -333,6 +333,51 @@ pub fn control_set(pending: Value) -> Value {
     })
 }
 
+/// The ID of Ada Example's membership of Example Lab, as an owner.
+pub const ADA_IN_LAB: &str = "6a1b2c3d-0000-4000-8000-000000000003";
+/// Grace Example, a member of Example Lab.
+pub const GRACE: &str = "6a1b2c3d-0000-4000-8000-000000000004";
+/// A member of Example Lab whose setup is pending.
+pub const PENDING: &str = "6a1b2c3d-0000-4000-8000-000000000005";
+/// The setup credential of Grace Example in the audit.
+pub const GRACE_SETUP: &str = "5a000000-0000-4000-8000-000000000001";
+
+/// The members of Example Lab, as `listOrganisationMembers` answers.
+pub fn members() -> Value {
+    json!({
+        "items": [
+            { "id": ADA_IN_LAB, "createdAt": 1_765_756_800, "version": 1,
+              "organisationId": LAB, "accountId": ADA, "displayName": "Ada Example",
+              "role": "owner" },
+            { "id": GRACE, "createdAt": 1_765_756_800, "version": 2,
+              "organisationId": LAB, "accountId": "0b7d6c1e-3f2a-4c5d-8e9f-a0b1c2d3e4f6",
+              "displayName": "Grace Example", "role": "member" },
+            { "id": PENDING, "createdAt": 1_765_800_000, "version": 1,
+              "organisationId": LAB, "accountId": null, "displayName": null,
+              "role": "member" },
+        ],
+        "nextCursor": null,
+        "watchCursor": "m1",
+    })
+}
+
+/// The setup audit of Example Lab, as `listSetupAudit` answers.
+pub fn setup_audit() -> Value {
+    json!({
+        "items": [
+            { "id": GRACE_SETUP, "createdAt": 1_765_756_800, "version": 2,
+              "organisationId": LAB, "memberId": GRACE, "createdBy": ADA,
+              "redeemedBy": "0b7d6c1e-3f2a-4c5d-8e9f-a0b1c2d3e4f6",
+              "expiresAt": 1_765_843_200, "redeemedAt": 1_765_760_400 },
+            { "id": "5a000000-0000-4000-8000-000000000002", "createdAt": 1_765_800_000,
+              "version": 1, "organisationId": LAB, "memberId": PENDING, "createdBy": ADA,
+              "redeemedBy": null, "expiresAt": 1_765_886_400, "redeemedAt": null },
+        ],
+        "nextCursor": null,
+        "watchCursor": "s1",
+    })
+}
+
 impl Fixture {
     /// The reads of the Nodes screen, once each, with no change waiting in
     /// the control set.
@@ -364,5 +409,123 @@ impl Fixture {
         );
         self.api
             .reply("getNodeUsage", FakeResponse::new(200, node_usage()));
+    }
+
+    /// What an owner of Example Lab reads on its screen, once each: its
+    /// members and its setup audit.
+    pub fn answer_owner_reads(&self) {
+        self.api
+            .reply("listOrganisationMembers", FakeResponse::new(200, members()));
+        self.api
+            .reply("listSetupAudit", FakeResponse::new(200, setup_audit()));
+    }
+}
+
+/// The ID of Example Website, a project of Example Lab.
+pub const PROJECT: &str = "9b000000-0000-4000-8000-000000000001";
+/// Grace Example's access to Example Website.
+pub const GRACE_IN_PROJECT: &str = "8c000000-0000-4000-8000-000000000002";
+/// Lin Example, a member of Example Lab without access to Example Website.
+pub const LIN: &str = "6a1b2c3d-0000-4000-8000-000000000008";
+/// The ID of the deploy key of Example Website.
+pub const KEY: &str = "4b000000-0000-4000-8000-000000000001";
+
+/// Example Website, as `getProject` answers.
+pub fn project() -> Value {
+    json!({
+        "id": PROJECT, "name": "Example Website", "createdAt": 1_765_756_800, "version": 3,
+        "project": { "organisationId": LAB, "projectId": PROJECT },
+    })
+}
+
+/// The projects of Example Lab, as `listProjects` answers.
+pub fn projects() -> Value {
+    json!({
+        "items": [
+            project(),
+            { "id": "9b000000-0000-4000-8000-000000000002", "name": "Example Docs",
+              "createdAt": 1_765_843_200, "version": 1,
+              "project": { "organisationId": LAB,
+                           "projectId": "9b000000-0000-4000-8000-000000000002" } },
+        ],
+        "nextCursor": null,
+        "watchCursor": "p1",
+    })
+}
+
+/// Who has access to Example Website, as `listProjectMembers` answers.
+pub fn project_members() -> Value {
+    let scope = json!({ "organisationId": LAB, "projectId": PROJECT });
+    json!({
+        "items": [
+            { "id": "8c000000-0000-4000-8000-000000000001", "createdAt": 1_765_756_800,
+              "version": 1, "displayName": "Ada Example", "organisationMemberId": ADA_IN_LAB,
+              "project": scope, "role": "owner" },
+            { "id": GRACE_IN_PROJECT, "createdAt": 1_765_756_800, "version": 4,
+              "displayName": "Grace Example", "organisationMemberId": GRACE,
+              "project": scope, "role": "member" },
+        ],
+        "nextCursor": null,
+        "watchCursor": "g1",
+    })
+}
+
+/// Who can get access to Example Website, as `listGrantCandidates` answers.
+pub fn grant_candidates() -> Value {
+    json!({
+        "items": [ { "membershipId": LIN, "displayName": "Lin Example" } ],
+        "nextCursor": null,
+    })
+}
+
+/// The keys of Example Website, as `listProjectKeys` answers.
+pub fn project_keys() -> Value {
+    json!({
+        "items": [
+            { "id": KEY, "name": "Deploy", "createdAt": 1_765_756_800, "version": 2,
+              "actions": ["project:read", "permanent:write"],
+              "project": { "organisationId": LAB, "projectId": PROJECT } },
+        ],
+        "nextCursor": null,
+        "watchCursor": "k1",
+    })
+}
+
+impl Fixture {
+    /// The projects of Example Lab, once.
+    pub fn answer_projects(&self) {
+        self.api
+            .reply("listProjects", FakeResponse::new(200, projects()));
+    }
+
+    /// What the screen of Example Website reads, once each.
+    pub fn answer_project(&self) {
+        self.api
+            .reply("getProject", FakeResponse::new(200, project()));
+        self.api.reply(
+            "listProjectMembers",
+            FakeResponse::new(200, project_members()),
+        );
+        self.api.reply(
+            "listGrantCandidates",
+            FakeResponse::new(200, grant_candidates()),
+        );
+        self.api
+            .reply("listProjectKeys", FakeResponse::new(200, project_keys()));
+    }
+}
+
+impl Fixture {
+    /// Who has access to Example Website and who can get it, once each, as a
+    /// change to its access reads them again.
+    pub fn answer_project_access(&self) {
+        self.api.reply(
+            "listProjectMembers",
+            FakeResponse::new(200, project_members()),
+        );
+        self.api.reply(
+            "listGrantCandidates",
+            FakeResponse::new(200, grant_candidates()),
+        );
     }
 }

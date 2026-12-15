@@ -240,6 +240,38 @@ pub const YES_NO_INVALID: Wording = w(
     "Enter yes or no, or leave the field empty for no.",
 );
 
+/// A form that needs one of its choices made, such as a role.
+pub const CHOICE_MISSING: Wording = w("A choice is needed.", "Choose one of the options.");
+
+/// A project that still holds something cannot be deleted.
+pub const PROJECT_NOT_EMPTY: Wording = w(
+    "This project is not empty.",
+    "Remove what it still holds, such as its workloads, then delete it.",
+);
+
+/// A change that would leave an organisation without an owner.
+pub const LAST_OWNER: Wording = w(
+    "This is the organisation's last owner.",
+    "Make another member an owner first.",
+);
+
+/// The text for a failed change to a member of an organisation, or to the
+/// role of one.
+pub fn describe_member_change(error: &Error) -> Wording {
+    match error.code() {
+        Some(ErrorCode::LastOwner) => LAST_OWNER,
+        _ => describe_change(error),
+    }
+}
+
+/// The text for a failed deletion of a project.
+pub fn describe_project_deletion(error: &Error) -> Wording {
+    match error.code() {
+        Some(ErrorCode::ParentNotEmpty) => PROJECT_NOT_EMPTY,
+        _ => describe_change(error),
+    }
+}
+
 /// The text for a failed change in a dialog: [`describe`], except where the
 /// dialog has done something about it.
 pub fn describe_change(error: &Error) -> Wording {
@@ -1009,6 +1041,10 @@ mod tests {
             INVITATION_REFUSED,
             CHANGED_MEANWHILE,
             CHANGE_UNCERTAIN,
+            CHOICE_MISSING,
+            CREDENTIAL_UNAVAILABLE,
+            PROJECT_NOT_EMPTY,
+            LAST_OWNER,
             setup_uncertain("0b7d6c1e-3f2a-4c5d-8e9f-a0b1c2d3e4f5"),
         ] {
             sentences(&wording);

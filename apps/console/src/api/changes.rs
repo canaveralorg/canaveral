@@ -3,9 +3,14 @@
 //! lands even when the dialog that started it has closed.
 
 use canaveral_sdk::{
-    setup_account_id,
-    types::{AccountPatch, Installation, NamePatch, OrganisationPut},
-    Body, CanaveralClient, Error, ErrorCode, Uuid,
+    generate_credential, setup_account_id,
+    types::{
+        AccountPatch, FirstOwnerSetupPut, Id, Installation, KeyAction, NamePatch,
+        OrganisationMemberPatch, OrganisationMemberPut, OrganisationPut, OrganisationRole,
+        ProjectKeyPut, ProjectMemberPatch, ProjectMemberPut, ProjectPut, ProjectRole, SetupGrant,
+        SetupIssuePut,
+    },
+    Body, Call, CanaveralClient, CredentialKind, Error, ErrorCode, Secret, Uuid,
 };
 use gpui_kit::{App, Entity};
 use serde_json::json;
@@ -195,6 +200,295 @@ pub fn create_organisation(
             cx,
         )
     }))
+}
+
+/// Sends `call`, then calls `reload` once it is done, after a lost answer
+/// that cannot be tried again and, where `on_conflict`, after a version
+/// conflict. An expired session ends everywhere.
+fn send<R>(
+    call: Call<R>,
+    on_conflict: bool,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> MutationId {
+    Mutations::global(cx).update(cx, |mutations, cx| {
+        mutations.send_then(
+            call,
+            move |state, cx| {
+                if let MutationState::Failed(error) = state {
+                    report(error, cx);
+                }
+                if reads_again(state, on_conflict) {
+                    reload(cx);
+                }
+            },
+            cx,
+        )
+    })
+}
+
+/// A new credential of `kind`, made here as the command line tool makes it.
+/// The API keeps only what it needs to check it, so it is shown once.
+fn credential(kind: CredentialKind) -> Result<Secret, Wording> {
+    generate_credential(kind).map_err(|_| errors::CREDENTIAL_UNAVAILABLE)
+}
+
+/// Adds a member to an organisation: `createOrganisationMember`, with a new
+/// member ID and a new setup credential, which this returns to be shown once.
+/// The member redeems it to set up an account or to join with one.
+pub fn add_member(
+    organisation: Id,
+    role: OrganisationRole,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<(MutationId, Secret), Wording> {
+    let client = client(cx)?;
+    let setup = credential(CredentialKind::Setup)?;
+    let call = client.create_organisation_member(
+        organisation,
+        Uuid::new_v4(),
+        OrganisationMemberPut {
+            role,
+            setup: SetupGrant {
+                id: Uuid::new_v4(),
+                token: setup.expose().to_owned(),
+                ttl_seconds: None,
+            },
+        },
+    );
+    Ok((send(call, false, reload, cx), setup))
+}
+
+/// Gives a member of an organisation another role:
+/// `editOrganisationMember`, on the version that was read.
+pub fn change_member_role(
+    organisation: Id,
+    member: Id,
+    version: u64,
+    role: OrganisationRole,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<MutationId, Wording> {
+    let client = client(cx)?;
+    let call = client.edit_organisation_member(
+        organisation,
+        member,
+        version,
+        OrganisationMemberPatch { role },
+    );
+    Ok(send(call, true, reload, cx))
+}
+
+/// Removes a member from an organisation: `deleteOrganisationMember`, on the
+/// version that was read.
+pub fn remove_member(
+    organisation: Id,
+    member: Id,
+    version: u64,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<MutationId, Wording> {
+    let client = client(cx)?;
+    let call = client.delete_organisation_member(organisation, member, version);
+    Ok(send(call, true, reload, cx))
+}
+
+/// Issues a new setup credential to a member whose setup is pending:
+/// `issueSetupCredential`, which replaces one that was not redeemed. The
+/// credential is returned to be shown once.
+pub fn issue_setup(
+    organisation: Id,
+    member: Id,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<(MutationId, Secret), Wording> {
+    let client = client(cx)?;
+    let setup = credential(CredentialKind::Setup)?;
+    let call = client.issue_setup_credential(
+        organisation,
+        Uuid::new_v4(),
+        SetupIssuePut {
+            member_id: member,
+            note: None,
+            token: setup.expose().to_owned(),
+            ttl_seconds: None,
+        },
+    );
+    Ok((send(call, false, reload, cx), setup))
+}
+
+/// Issues the setup credential of an organisation's first owner, for an
+/// operator: `issueFirstOwnerSetup`, which replaces an earlier one. The
+/// credential is returned to be shown once.
+pub fn issue_first_owner_setup(
+    organisation: Id,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<(MutationId, Secret), Wording> {
+    let client = client(cx)?;
+    let setup = credential(CredentialKind::Setup)?;
+    let call = client.issue_first_owner_setup(
+        organisation,
+        FirstOwnerSetupPut {
+            id: Uuid::new_v4(),
+            note: None,
+            token: setup.expose().to_owned(),
+            ttl_seconds: None,
+        },
+    );
+    Ok((send(call, false, reload, cx), setup))
+}
+
+/// Creates a project in an organisation: `createProject`, with a new project
+/// ID and a new ID for the caller's own access as its first owner.
+pub fn create_project(
+    organisation: Id,
+    name: &str,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<MutationId, Wording> {
+    let name = forms::name(name)?;
+    let client = client(cx)?;
+    let call = client.create_project(
+        organisation,
+        Uuid::new_v4(),
+        ProjectPut {
+            first_owner_id: Uuid::new_v4(),
+            name,
+        },
+    );
+    Ok(send(call, false, reload, cx))
+}
+
+/// Renames a project: `editProject`, on the version that was read.
+pub fn rename_project(
+    organisation: Id,
+    project: Id,
+    version: u64,
+    name: &str,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<MutationId, Wording> {
+    let name = forms::name(name)?;
+    let client = client(cx)?;
+    let call = client.edit_project(organisation, project, version, NamePatch { name });
+    Ok(send(call, true, reload, cx))
+}
+
+/// Deletes an empty project: `deleteProject`, on the version that was read.
+pub fn delete_project(
+    organisation: Id,
+    project: Id,
+    version: u64,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<MutationId, Wording> {
+    let client = client(cx)?;
+    let call = client.delete_project(organisation, project, version);
+    Ok(send(call, true, reload, cx))
+}
+
+/// Gives a member of the organisation access to a project:
+/// `createProjectMember`, with a new ID for the access.
+pub fn grant_access(
+    organisation: Id,
+    project: Id,
+    organisation_member: Id,
+    role: ProjectRole,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<MutationId, Wording> {
+    let client = client(cx)?;
+    let call = client.create_project_member(
+        organisation,
+        project,
+        Uuid::new_v4(),
+        ProjectMemberPut {
+            organisation_member_id: organisation_member,
+            role,
+        },
+    );
+    Ok(send(call, false, reload, cx))
+}
+
+/// Gives someone with access to a project another role:
+/// `editProjectMember`, on the version that was read.
+pub fn change_access_role(
+    organisation: Id,
+    project: Id,
+    member: Id,
+    version: u64,
+    role: ProjectRole,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<MutationId, Wording> {
+    let client = client(cx)?;
+    let call = client.edit_project_member(
+        organisation,
+        project,
+        member,
+        version,
+        ProjectMemberPatch { role },
+    );
+    Ok(send(call, true, reload, cx))
+}
+
+/// Takes someone's access to a project away: `deleteProjectMember`, on the
+/// version that was read.
+pub fn remove_access(
+    organisation: Id,
+    project: Id,
+    member: Id,
+    version: u64,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<MutationId, Wording> {
+    let client = client(cx)?;
+    let call = client.delete_project_member(organisation, project, member, version);
+    Ok(send(call, true, reload, cx))
+}
+
+/// Creates a project key: `createProjectKey`, with a new key ID, its name,
+/// what it may do and a key made here, as `canaveral key create` makes it.
+/// The contract's request asks for the key itself, and the API keeps only
+/// what it needs to check it. The key is returned to be shown once, after
+/// the API has answered; Try again after a lost answer sends the same key.
+pub fn create_key(
+    organisation: Id,
+    project: Id,
+    name: &str,
+    actions: Vec<KeyAction>,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<(MutationId, Secret), Wording> {
+    let name = forms::name(name)?;
+    let client = client(cx)?;
+    let key = credential(CredentialKind::ProjectKey)?;
+    let call = client.create_project_key(
+        organisation,
+        project,
+        Uuid::new_v4(),
+        ProjectKeyPut {
+            actions,
+            name,
+            token: key.expose().to_owned(),
+        },
+    );
+    Ok((send(call, false, reload, cx), key))
+}
+
+/// Revokes a project key: `deleteProjectKey`, on the version that was read.
+pub fn revoke_key(
+    organisation: Id,
+    project: Id,
+    key: Id,
+    version: u64,
+    reload: impl Fn(&mut App) + 'static,
+    cx: &mut App,
+) -> Result<MutationId, Wording> {
+    let client = client(cx)?;
+    let call = client.delete_project_key(organisation, project, key, version);
+    Ok(send(call, true, reload, cx))
 }
 
 #[cfg(test)]

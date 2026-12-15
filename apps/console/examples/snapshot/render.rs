@@ -49,6 +49,17 @@ pub struct Snapshot {
 }
 
 /// Call this on the main thread, where GPUI expects the code for macOS to run.
+/// A screen of one thing of the fake API, by name: `organisation` is Example
+/// Lab and `project` is Example Website.
+pub fn detail(name: &str) -> Option<Route> {
+    let lab = fixture::LAB.parse().ok()?;
+    match name {
+        "organisation" => Some(Route::Organisation(lab)),
+        "project" => Some(Route::Project(lab, fixture::PROJECT.parse().ok()?)),
+        _ => None,
+    }
+}
+
 pub fn render(snapshot: &Snapshot) -> Result<RgbaImage> {
     let fixture = match snapshot.session {
         FakeSession::SignedOut => Fixture::signed_out(),
@@ -61,10 +72,19 @@ pub fn render(snapshot: &Snapshot) -> Result<RgbaImage> {
             let lab = fixture.save_profile("lab", "http://127.0.0.1:9");
             fixture.sign_in_profile("lab", &lab);
         }
-        // An operator, so the Installation and Nodes screens have data too.
+        // An operator, so the Installation and Nodes screens have data too,
+        // who owns Example Lab, so its screen and its projects have data as
+        // well.
         FakeSession::SignedIn => {
             fixture.answer_operator();
             fixture.answer_nodes();
+            fixture.api.reply(
+                "getOrganisation",
+                FakeResponse::new(200, fixture::organisation()),
+            );
+            fixture.answer_owner_reads();
+            fixture.answer_projects();
+            fixture.answer_project();
         }
         FakeSession::Connecting => fixture.api.hang("getMe"),
         FakeSession::Expired => fixture

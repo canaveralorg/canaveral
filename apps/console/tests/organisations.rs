@@ -160,6 +160,8 @@ async fn an_organisation_opens_and_back_and_forward_work(cx: &mut TestAppContext
         "getOrganisation",
         FakeResponse::new(200, common::organisation()),
     );
+    // Ada Example owns Example Lab, so its screen reads its members too.
+    fixture.answer_owner_reads();
     click(cx, window, format!("open-{LAB}"));
     let lab = Route::Organisation(LAB.parse().unwrap());
     assert_eq!(route(cx, &shell), lab);
@@ -225,6 +227,8 @@ async fn an_organisation_left_for_another_reads_nothing_more(cx: &mut TestAppCon
         "getOrganisation",
         FakeResponse::new(200, common::organisation()),
     );
+    // Ada Example owns Example Lab, so its screen reads its members too.
+    fixture.answer_owner_reads();
     visit(
         cx,
         window,

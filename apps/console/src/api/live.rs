@@ -11,11 +11,12 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use canaveral_sdk::{
     collect_pages,
     types::{
-        ControlSetReport, Id, Installation, InstallationDiagnostics, JoinMaterial, JoinToken, Node,
-        NodeDefaults, NodeUsage, Organisation, OrganisationListItem, PlacementExplanation,
+        ControlSetReport, GrantCandidate, Id, Installation, InstallationDiagnostics, JoinMaterial,
+        JoinToken, Node, NodeDefaults, NodeUsage, Organisation, OrganisationListItem,
+        OrganisationMember, PlacementExplanation, Project, ProjectKey, ProjectMember, SetupAudit,
     },
     Call, CanaveralClient, Error, ExplainPlacementBucket, ExplainPlacementOptions,
-    InvalidResponseError, ListOptions,
+    InvalidResponseError, ListGrantCandidatesOptions, ListOptions,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use serde_json::Value;
@@ -379,4 +380,183 @@ pub fn placement(query: PlacementQuery, cx: &mut App) -> Entity<Live<PlacementEx
             cx,
         )
     })
+}
+
+/// Reads a value of the contract from JSON.
+fn decode<T: Decode>(value: Value) -> Option<T> {
+    T::decode(value)
+}
+
+/// A generated type that a [`Live`] reads.
+trait Decode: Sized {
+    fn decode(value: Value) -> Option<Self>;
+}
+
+macro_rules! decode {
+    ($($type:ty),*) => {$(
+        impl Decode for $type {
+            fn decode(value: Value) -> Option<Self> {
+                serde_json::from_value(value).ok()
+            }
+        }
+    )*};
+}
+
+decode!(
+    OrganisationMember,
+    SetupAudit,
+    Project,
+    ProjectMember,
+    GrantCandidate,
+    ProjectKey
+);
+
+/// Every page of a list of `T`, read with `page` for a list option.
+fn list<T: Decode + Send + 'static, R: 'static>(
+    page: impl Fn(&CanaveralClient, ListOptions) -> Call<R> + Send + Sync + 'static,
+    cx: &mut App,
+) -> Entity<Live<Vec<T>>> {
+    cx.new(|cx| {
+        pages(
+            move |client, cursor| {
+                page(
+                    client,
+                    ListOptions {
+                        cursor,
+                        limit: None,
+                    },
+                )
+            },
+            decode::<T>,
+            cx,
+        )
+    })
+}
+
+/// One thing of type `T`, read with `call`.
+fn one<T: Decode + Send + 'static, R: Send + 'static>(
+    call: impl Fn(&CanaveralClient) -> Call<R> + Send + Sync + 'static,
+    cx: &mut App,
+) -> Entity<Live<T>> {
+    cx.new(|cx| Live::call(call, decode::<T>, |_| false, cx))
+}
+
+/// The members of an organisation: `listOrganisationMembers`, every page.
+pub fn organisation_members(
+    organisation: Id,
+    cx: &mut App,
+) -> Entity<Live<Vec<OrganisationMember>>> {
+    list(
+        move |client, page| client.list_organisation_members(organisation, page),
+        cx,
+    )
+}
+
+/// The setup credentials issued in an organisation: `listSetupAudit`, every
+/// page.
+pub fn setup_audit(organisation: Id, cx: &mut App) -> Entity<Live<Vec<SetupAudit>>> {
+    list(
+        move |client, page| client.list_setup_audit(organisation, page),
+        cx,
+    )
+}
+
+/// One setup credential of the audit: `getSetupAudit`.
+pub fn setup_audit_record(organisation: Id, setup: Id, cx: &mut App) -> Entity<Live<SetupAudit>> {
+    one(
+        move |client| client.get_setup_audit(organisation, setup),
+        cx,
+    )
+}
+
+/// The projects of the organisation that a screen shows last, shared by the
+/// Projects screen and a project's own, so a change reloads them once.
+struct Projects(Id, Entity<Live<Vec<Project>>>);
+
+impl Global for Projects {}
+
+/// The projects of an organisation that the account can see:
+/// `listProjects`, every page. The projects of the organisation asked for
+/// last are shared; another organisation replaces them.
+pub fn projects(organisation: Id, cx: &mut App) -> Entity<Live<Vec<Project>>> {
+    if let Some(Projects(kept, live)) = cx.try_global::<Projects>() {
+        if *kept == organisation {
+            return live.clone();
+        }
+    }
+    let live = list(
+        move |client, page| client.list_projects(organisation, page),
+        cx,
+    );
+    cx.set_global(Projects(organisation, live.clone()));
+    live
+}
+
+/// Reads the projects of `organisation` again, if a screen has read them.
+pub fn reload_projects(organisation: Id, cx: &mut App) {
+    if let Some(Projects(kept, live)) = cx.try_global::<Projects>() {
+        if *kept == organisation {
+            live.clone().update(cx, |live, cx| live.reload(cx));
+        }
+    }
+}
+
+/// One project: `getProject`.
+pub fn project(organisation: Id, project: Id, cx: &mut App) -> Entity<Live<Project>> {
+    one(move |client| client.get_project(organisation, project), cx)
+}
+
+/// Who has access to a project: `listProjectMembers`, every page.
+pub fn project_members(
+    organisation: Id,
+    project: Id,
+    cx: &mut App,
+) -> Entity<Live<Vec<ProjectMember>>> {
+    list(
+        move |client, page| client.list_project_members(organisation, project, page),
+        cx,
+    )
+}
+
+/// The members of the organisation who can be given access to a project:
+/// `listGrantCandidates`, every page.
+pub fn grant_candidates(
+    organisation: Id,
+    project: Id,
+    cx: &mut App,
+) -> Entity<Live<Vec<GrantCandidate>>> {
+    list(
+        move |client, page| {
+            client.list_grant_candidates(
+                project,
+                ListGrantCandidatesOptions {
+                    organisation_id: organisation,
+                    cursor: page.cursor,
+                    limit: page.limit,
+                },
+            )
+        },
+        cx,
+    )
+}
+
+/// The keys of a project: `listProjectKeys`, every page.
+pub fn project_keys(organisation: Id, project: Id, cx: &mut App) -> Entity<Live<Vec<ProjectKey>>> {
+    list(
+        move |client, page| client.list_project_keys(organisation, project, page),
+        cx,
+    )
+}
+
+/// One key of a project: `getProjectKey`.
+pub fn project_key(
+    organisation: Id,
+    project: Id,
+    key: Id,
+    cx: &mut App,
+) -> Entity<Live<ProjectKey>> {
+    one(
+        move |client| client.get_project_key(organisation, project, key),
+        cx,
+    )
 }

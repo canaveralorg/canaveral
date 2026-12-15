@@ -10,7 +10,9 @@ use render::{render, FakeSession, Snapshot};
 const USAGE: &str = "\
 Usage: cargo run --example snapshot -- <file.png> [options]
 
-  --route <name>         The screen, such as nodes or virtual-machines [connection]
+  --route <name>         The screen, such as nodes or virtual-machines, or
+                         organisation or project for one of the fake API's
+                         [connection]
   --appearance <name>    light or dark [light]
   --session <name>       signed-out, signed-in, connecting, expired or
                          unreachable, from a fake API [signed-out]
@@ -51,6 +53,7 @@ fn run(mut arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>
             "--route" => {
                 snapshot.route = Route::all()
                     .find(|route| route.title().to_lowercase().replace(' ', "-") == value)
+                    .or_else(|| render::detail(&value))
                     .ok_or_else(unknown)?;
             }
             "--appearance" => {

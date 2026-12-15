@@ -4,18 +4,20 @@ Canaveral Console is the native desktop application for Canaveral, written in
 Rust with GPUI ([D73](../architecture.md#decision-log)). It lives in
 `apps/console`, and its package and binary are called `canaveral-console`.
 
-**It reads five screens so far.** Today it is one window with the navigation,
+**It reads six screens so far.** Today it is one window with the navigation,
 the history and the theme. The connection screen signs in and out, chooses, adds
 and removes profiles and sets up an account, sharing the session with the
 command line tool. The account screen shows who is signed in, changes the name
 and accepts invitations. The installation screen shows its settings and
-diagnostics and renames it, and the organisations screen lists organisations,
-creates one and opens one. The nodes screen lists the nodes, the defaults for
-joining nodes, the join tokens and the control set, opens one node with its
-capacity, and explains placement. Every other screen says only that it is not
-built.
-There is no
-release, bundle or installer, and the application has not been accepted in a
+diagnostics and renames it. The organisations screen lists organisations,
+creates one and opens one, whose owner manages its members, their setup
+credentials and the audit of those. The nodes screen lists the nodes, the
+defaults for joining nodes, the join tokens and the control set, opens one node
+with its capacity, and explains placement. The projects screen lists the
+projects of an organisation, creates, renames and deletes one, and manages who
+has access to it and its keys. Every other screen says only that it is not
+built. There is no release, bundle or installer, and the application has not
+been accepted in a
 real window or against a real installation on any platform.
 
 ## Rules
@@ -80,7 +82,9 @@ real window or against a real installation on any platform.
   (`src/screens/secret_dialog.rs`) shows a credential with a warning that it is
   not shown again, and a Copy button. Only "I have saved it" closes it, not
   Escape or a click beside it, and the dialog then drops the credential, whose
-  memory the SDK's `Secret` wipes.
+  memory the SDK's `Secret` wipes. A change that issues a credential, such as
+  a new member or a project key, shows it only once the API has answered that
+  the change is done; a refusal or an outcome that stays unknown drops it.
 - **A dialog keeps the keyboard.** It is named by its title, takes the focus in
   its first field, keeps it inside, and gives it back to the control that
   opened it when it closes. Escape closes a change dialog.
@@ -98,8 +102,8 @@ real window or against a real installation on any platform.
 | `src/shell.rs` | Navigation, history, keys, menu and the current screen |
 | `src/model/` | Routes, history, session, account, form checks, palette, error text and every string |
 | `src/model/live.rs` | The states of data that a screen reads |
-| `src/model/text/` | Every string: shared ones in `mod.rs`, and one file for each screen with many |
-| `src/kit/` | The controls, such as buttons, text fields and dialogs, the states of read data, and the theme, on GPUI Kit |
+| `src/model/text/` | Every string: shared ones in `mod.rs`, and one file for each screen with many, such as `members.rs` and `projects.rs` |
+| `src/kit/` | The controls, such as buttons, text fields, choices, boxes to tick and dialogs, the states of read data, and the theme, on GPUI Kit |
 | `src/bridge.rs` | The tokio runtime and the step from an SDK future to a GPUI task |
 | `src/api/` | The SDK client, the session and the changes that were sent |
 | `src/api/live.rs` | Data that a screen reads, as an entity that follows the session |
@@ -111,7 +115,8 @@ real window or against a real installation on any platform.
 | `src/screens/connection.rs` | The connection screen: sign-in, profiles and setup |
 | `src/screens/account.rs` | The account, its name and organisations, and invitations |
 | `src/screens/installation.rs` | The installation's settings and diagnostics, for an operator |
-| `src/screens/organisations.rs` and `organisation.rs` | The organisations, a new one, and one organisation |
+| `src/screens/organisations.rs` and `organisation.rs` | The organisations, a new one, and one organisation with its members, setup credentials and audit |
+| `src/screens/projects.rs` and `project.rs` | The projects of a chosen organisation, a new one, and one project with its access and keys |
 | `src/screens/nodes.rs` | The nodes, the defaults for joining nodes, join tokens and the control set, for an operator |
 | `src/screens/node.rs` | One node, its capacity, and its edit, identity and removal |
 | `src/screens/placement.rs` | Where the installation would place a request, and why |
@@ -255,9 +260,28 @@ Who sees an action follows the operation's `x-authorization` in the contract.
   **Open** goes to the organisation's own screen, which reads
   `getOrganisation`. That screen is a route with the organisation's ID: the
   navigation highlights Organisations, and Back and Forward reach it like any
-  other screen. Its members, invitations and audit come in a later step. The
-  API cannot rename an organisation: `editOrganisation` only disables or
-  enables one, which the Console does not offer yet.
+  other screen. The API cannot rename an organisation: `editOrganisation` only
+  disables or enables one, which the Console does not offer yet.
+- **Members, invitations and audit**, on the organisation's screen. Only an
+  owner of the organisation may read or change them, so anybody else is told
+  so and nothing is read; an owner's reads start once the organisation has
+  been read. The members come from `listOrganisationMembers`, every page, with
+  their role and whether their setup is pending. **Add a member** asks for a
+  role and sends `createOrganisationMember` with a new member ID and a setup
+  credential that the Console makes, as `canaveral member create` does; once
+  the API answers, the one-time credential dialog shows the credential and when
+  it expires, from the answer's `Canaveral-Expires-At`. **Change role** sends
+  `editOrganisationMember` on the member's version, and **Remove** sends
+  `deleteOrganisationMember` through a dialog that says what removal means; the
+  last owner's refusal, `last_owner`, says to make another member an owner
+  first. A member whose setup is pending gets **New setup credential**, which
+  sends `issueSetupCredential` and replaces one that was not redeemed. An
+  operator gets **First owner setup** while the organisation has no owner,
+  which sends `issueFirstOwnerSetup`. The setup audit comes from
+  `listSetupAudit`, every page, and **Details** reads one record with
+  `getSetupAudit`: who issued it for whom, when, when it expires and whether it
+  was redeemed. Each change reads the members, the audit, the organisation and
+  the signed-in account again.
 - **Nodes.** Only an operator may read any part of it, as on the installation
   screen. It reads `listNodes` (every page, shared with the node screen),
   `getNodeDefaults`, `listJoinTokens`, `getJoinMaterial` and `getControlSet`.
@@ -304,6 +328,34 @@ Who sees an action follows the operation's `x-authorization` in the contract.
     failover and a required node. The form is checked before anything is sent.
     The answer lists each node's decision, in the API's UUID order, and the
     node chosen, if any. It reserves nothing, and the screen says so.
+- **Projects.** Projects belong to an organisation, so the screen first offers
+  the organisations from `listOrganisations` as a choice, the first one chosen,
+  then lists that organisation's projects with `listProjects`, every page. An
+  owner of the organisation gets **New project**, which sends `createProject`
+  with a new project ID and a new ID for the creator's own access as its first
+  owner. **Open** goes to the project's own screen, a route with the
+  organisation's and the project's IDs, which reads `getProject`. **Rename**
+  sends `editProject` on the project's version, and **Delete** sends
+  `deleteProject` through a dialog, then goes back to the projects; a project
+  that still holds something is refused with `parent_not_empty`, which says
+  so.
+- **Access**, on the project's screen. `listProjectMembers` lists who has
+  access and in which role. **Grant access** offers the organisation's members
+  from `listGrantCandidates` and a role, then sends `createProjectMember`;
+  **Change role** sends `editProjectMember` and **Remove** sends
+  `deleteProjectMember`, both on the version that was read. The project member
+  schema carries no ingress permission, so none is shown.
+- **Keys**, on the project's screen. `listProjectKeys` lists them with what each
+  may do, and **Details** reads one with `getProjectKey`. **New key** asks for a
+  name and what the key may do, makes the key in the Console as
+  `canaveral key create` does, and sends `createProjectKey` with exactly what
+  the contract's request asks for: the name, the actions and the key itself,
+  which the API keeps only as what it needs to check it. The key is shown once,
+  and only after the API has answered: a refusal, or an outcome that stays
+  unknown, never shows a key that the API may not know, and Try again after a
+  lost answer sends the same key with the same operation ID. **Revoke** sends
+  `deleteProjectKey` through a dialog that says programs using the key stop
+  working.
 
 ## Theme
 
@@ -405,8 +457,8 @@ Each step is one change, in this order.
   changes yet.
 - [x] Mutation and one-time credential dialogs, profile edit and invitations
 - [x] Installation, organisations and diagnostics
-- [ ] Organisation members, invitations and audit
-- [ ] Project, grants and keys
+- [x] Organisation members, invitations and audit
+- [x] Project, grants and keys
 - [x] Nodes, capacity and configuration
 - [x] Node defaults, control set, join tokens and placement
 - [ ] Virtual machines

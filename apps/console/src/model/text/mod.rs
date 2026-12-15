@@ -7,8 +7,10 @@ pub mod account;
 pub mod cluster;
 pub mod dialogs;
 pub mod installation;
+pub mod members;
 pub mod nodes;
 pub mod organisations;
+pub mod projects;
 
 use canaveral_sdk::types::OrganisationRole;
 

@@ -14,6 +14,8 @@ use crate::{kit, model::text};
 pub struct SecretDialog {
     /// Cleared when the dialog closes. [`Secret`] wipes its memory.
     secret: Option<Secret>,
+    /// What else to know about it, such as when it expires.
+    details: Vec<String>,
     copied: bool,
 }
 
@@ -25,8 +27,21 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<SecretDialog> {
+    open_with(title, secret, Vec::new(), window, cx)
+}
+
+/// Shows `secret` as [`open`] does, with `details` below it, such as when it
+/// expires.
+pub fn open_with(
+    title: &'static str,
+    secret: Secret,
+    details: Vec<String>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<SecretDialog> {
     let dialog = cx.new(|_| SecretDialog {
         secret: Some(secret),
+        details,
         copied: false,
     });
     kit::open_dialog(title, dialog.clone().into(), false, window, cx);
@@ -72,6 +87,9 @@ impl Render for SecretDialog {
                 cx,
             ))
             .child(kit::paragraphs("secret", vec![shown], cx))
+            .when(!self.details.is_empty(), |this| {
+                this.child(kit::paragraphs("details", self.details.clone(), cx))
+            })
             .child(kit::row(
                 "actions",
                 vec![

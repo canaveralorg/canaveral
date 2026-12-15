@@ -38,6 +38,9 @@ struct Entry {
     call: Call,
     state: MutationState,
     then: Option<Then>,
+    /// The `Canaveral-Expires-At` header of the answer: when a credential
+    /// that the change issued expires.
+    expires_at: Option<u64>,
     /// Owned here, so closing a view does not abort the request.
     _sending: Option<Task<()>>,
 }
@@ -95,6 +98,7 @@ impl Mutations {
                 call,
                 state: MutationState::Sending,
                 then,
+                expires_at: None,
                 _sending: None,
             },
         );
@@ -120,6 +124,12 @@ impl Mutations {
             .is_some_and(|entry| entry.call.may_have_committed())
     }
 
+    /// When a credential that a done change issued expires, as the API
+    /// said in its answer, in Unix seconds of the installation clock.
+    pub fn expires_at(&self, id: MutationId) -> Option<u64> {
+        self.entries.get(&id).and_then(|entry| entry.expires_at)
+    }
+
     pub fn forget(&mut self, id: MutationId) {
         self.entries.remove(&id);
     }
@@ -132,13 +142,14 @@ impl Mutations {
         // A clone of the call is the same operation.
         let sending = bridge::run(cx, entry.call.clone().send());
         entry._sending = Some(cx.spawn(async move |this, cx| {
-            let state = match sending.await {
-                Ok(response) => MutationState::Done(response.data),
-                Err(error) => MutationState::Failed(error),
+            let (state, expires_at) = match sending.await {
+                Ok(response) => (MutationState::Done(response.data), response.expires_at),
+                Err(error) => (MutationState::Failed(error), None),
             };
             let then = this.update(cx, |this, cx| {
                 let entry = this.entries.get_mut(&id)?;
                 entry.state = state.clone();
+                entry.expires_at = expires_at;
                 cx.notify();
                 entry.then.clone()
             });

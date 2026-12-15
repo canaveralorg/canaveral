@@ -17,6 +17,8 @@ pub enum Route {
     /// Where a request would be placed, below [`Route::Nodes`].
     Placement,
     Projects,
+    /// One project: its organisation and itself, below [`Route::Projects`].
+    Project(Id, Id),
     VirtualMachines,
     Queue,
     Routes,
@@ -69,6 +71,7 @@ impl Route {
             Route::Node(_) => "Node",
             Route::Placement => "Placement",
             Route::Projects => "Projects",
+            Route::Project(..) => "Project",
             Route::VirtualMachines => "Virtual machines",
             Route::Queue => "Queue",
             Route::Routes => "Routes",
@@ -80,6 +83,7 @@ impl Route {
         match self {
             Route::Organisation(_) => Route::Organisations,
             Route::Node(_) | Route::Placement => Route::Nodes,
+            Route::Project(..) => Route::Projects,
             route => route,
         }
     }
@@ -90,6 +94,7 @@ mod tests {
     use super::*;
 
     const LAB: &str = "7e000000-0000-4000-8000-000000000001";
+    const PROJECT: &str = "9b000000-0000-4000-8000-000000000001";
 
     #[test]
     fn the_navigation_lists_no_screen_twice() {
@@ -108,9 +113,10 @@ mod tests {
         titles.push(Route::Organisation(LAB.parse().unwrap()).title());
         titles.push(Route::Node(LAB.parse().unwrap()).title());
         titles.push(Route::Placement.title());
+        titles.push(Route::Project(LAB.parse().unwrap(), PROJECT.parse().unwrap()).title());
         titles.sort_unstable();
         titles.dedup();
-        assert_eq!(titles.len(), Route::all().count() + 3);
+        assert_eq!(titles.len(), Route::all().count() + 4);
     }
 
     #[test]
@@ -128,5 +134,9 @@ mod tests {
         // Two organisations are two screens.
         let other = Route::Organisation("7e000000-0000-4000-8000-000000000002".parse().unwrap());
         assert_ne!(lab, other);
+
+        let project = Route::Project(LAB.parse().unwrap(), PROJECT.parse().unwrap());
+        assert_eq!(project.parent(), Route::Projects);
+        assert!(!Route::all().any(|route| route == project));
     }
 }

@@ -4,13 +4,22 @@
 //! dialog never aborts a change, and what the change reads again afterwards
 //! happens anyway. When the answer is lost, Try again sends the same change,
 //! with the same operation ID and body, so the API does not make it twice.
+//!
+//! A change that issues a credential, such as a setup credential or a project
+//! key, shows it once in the one-time credential dialog with [`revealing`],
+//! and only after the API has answered that it is done: a refused change, or
+//! one whose outcome stays unknown, never shows a credential that the API may
+//! not know.
 
-use canaveral_sdk::Error;
+use std::{cell::RefCell, ops::Deref, rc::Rc};
+
+use canaveral_sdk::{Error, Secret};
 use gpui_kit::{
     div, prelude::FluentBuilder as _, App, AppContext as _, Context, Entity, IntoElement,
     ParentElement as _, Render, Styled as _, Subscription, Window,
 };
 
+use super::secret_dialog;
 use crate::{
     api::{MutationId, MutationState, Mutations},
     kit::{self, Field},
@@ -30,9 +39,50 @@ pub struct FieldSpec {
     pub value: String,
 }
 
-/// Sends the change with what the fields hold, in order. A form that does
-/// not check out gets its wording back, and nothing is sent.
-pub type SendChange = Box<dyn Fn(&[String], &mut App) -> Result<MutationId, Wording>>;
+/// One choice of the form, such as a role.
+pub struct ChoiceSpec {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// Each option's id and words.
+    pub options: Vec<(String, String)>,
+    /// The option chosen when the dialog opens, such as the current role.
+    pub selected: Option<usize>,
+}
+
+/// A box of the form to tick, such as one thing that a key may do.
+pub struct CheckSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub checked: bool,
+}
+
+/// What a form has besides its text fields: choices, and boxes to tick under
+/// a name.
+#[derive(Default)]
+pub struct Form {
+    pub choices: Vec<ChoiceSpec>,
+    pub checks: (&'static str, Vec<CheckSpec>),
+}
+
+/// What the form holds when it is sent: what the fields hold, in order, which
+/// it also reads as, then the option chosen of each choice and each box.
+pub struct Values {
+    pub text: Vec<String>,
+    pub choices: Vec<Option<usize>>,
+    pub checks: Vec<bool>,
+}
+
+impl Deref for Values {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        &self.text
+    }
+}
+
+/// Sends the change with what the form holds. A form that does not check
+/// out gets its wording back, and nothing is sent.
+pub type SendChange = Box<dyn Fn(&Values, &mut App) -> Result<MutationId, Wording>>;
 
 /// A change to ask for.
 pub struct Change {
@@ -46,6 +96,28 @@ pub struct Change {
     /// Empties the fields after a refusal, as for a credential that does not
     /// work.
     pub clear_on_refusal: bool,
+}
+
+impl Change {
+    /// A change whose failures are worded by [`describe`] and whose fields
+    /// are kept after a refusal.
+    pub fn new(
+        title: &'static str,
+        intro: &'static str,
+        fields: Vec<FieldSpec>,
+        submit: &'static str,
+        send: SendChange,
+    ) -> Self {
+        Self {
+            title,
+            intro,
+            fields,
+            submit,
+            send,
+            describe,
+            clear_on_refusal: false,
+        }
+    }
 }
 
 /// Where the dialog stands. A change that is done closes it.
@@ -67,6 +139,8 @@ pub struct ChangeDialog {
     describe: fn(&Error) -> Wording,
     clear_on_refusal: bool,
     fields: Vec<Field>,
+    choices: Vec<ChoiceSpec>,
+    checks: (&'static str, Vec<CheckSpec>),
     stage: Stage,
     mutation: Option<MutationId>,
     /// Runs once the change is done and the dialog has closed.
@@ -91,8 +165,20 @@ pub fn open_then(
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ChangeDialog> {
+    open_form(change, Form::default(), on_done, window, cx)
+}
+
+/// Opens the dialog for `change` with the choices and boxes of `form`, as
+/// [`open_then`] does.
+pub fn open_form(
+    change: Change,
+    form: Form,
+    on_done: Option<Done>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ChangeDialog> {
     let title = change.title;
-    let dialog = cx.new(|cx| ChangeDialog::new(change, on_done, window, cx));
+    let dialog = cx.new(|cx| ChangeDialog::new(change, form, on_done, window, cx));
     let weak = dialog.downgrade();
     kit::open_dialog_while(
         title,
@@ -114,6 +200,7 @@ pub fn open_then(
 impl ChangeDialog {
     fn new(
         change: Change,
+        form: Form,
         on_done: Option<Done>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -149,6 +236,8 @@ impl ChangeDialog {
             describe: change.describe,
             clear_on_refusal: change.clear_on_refusal,
             fields,
+            choices: form.choices,
+            checks: form.checks,
             stage: Stage::Editing(None),
             mutation: None,
             on_done,
@@ -178,6 +267,28 @@ impl ChangeDialog {
         self.mutation
     }
 
+    /// Chooses option `index` of choice `choice`, as a click on it does.
+    pub fn choose(&mut self, choice: usize, index: usize, cx: &mut Context<Self>) {
+        if !matches!(self.stage, Stage::Editing(_)) {
+            return;
+        }
+        if let Some(spec) = self.choices.get_mut(choice) {
+            spec.selected = Some(index);
+            cx.notify();
+        }
+    }
+
+    /// Ticks or clears box `check`, as a click on it does.
+    pub fn tick(&mut self, check: usize, checked: bool, cx: &mut Context<Self>) {
+        if !matches!(self.stage, Stage::Editing(_)) {
+            return;
+        }
+        if let Some(spec) = self.checks.1.get_mut(check) {
+            spec.checked = checked;
+            cx.notify();
+        }
+    }
+
     pub fn fields(&self) -> &[Field] {
         &self.fields
     }
@@ -188,7 +299,11 @@ impl ChangeDialog {
         }
         // The change sent before has settled: a new one replaces it.
         self.forget_settled(cx);
-        let values: Vec<_> = self.fields.iter().map(|field| field.value(cx)).collect();
+        let values = Values {
+            text: self.fields.iter().map(|field| field.value(cx)).collect(),
+            choices: self.choices.iter().map(|choice| choice.selected).collect(),
+            checks: self.checks.1.iter().map(|check| check.checked).collect(),
+        };
         match (self.send)(&values, cx) {
             Ok(id) => {
                 self.mutation = Some(id);
@@ -218,11 +333,12 @@ impl ChangeDialog {
         let state = Mutations::global(cx).read(cx).state(id).cloned();
         match state {
             Some(MutationState::Done(_)) => {
-                self.forget_settled(cx);
                 kit::close_dialog(window, cx);
                 if let Some(on_done) = self.on_done.take() {
                     on_done(window, cx);
                 }
+                // After `on_done`, which may read the answer's headers.
+                self.forget_settled(cx);
             }
             Some(MutationState::Failed(error)) => {
                 let wording = (self.describe)(&error);
@@ -323,6 +439,38 @@ impl Render for ChangeDialog {
             }),
         )
         .into_any_element();
+        let entity = cx.entity().downgrade();
+        let choices: Vec<_> = self
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(choice, spec)| {
+                let entity = entity.clone();
+                kit::choice(
+                    spec.id,
+                    spec.name,
+                    spec.options.clone(),
+                    spec.selected,
+                    move |option, _, cx| {
+                        let _ = entity.update(cx, |this, cx| this.choose(choice, option, cx));
+                    },
+                    cx,
+                )
+                .into_any_element()
+            })
+            .collect();
+        let (checks_name, checks) = &self.checks;
+        let checks: Vec<_> = checks
+            .iter()
+            .enumerate()
+            .map(|(check, spec)| {
+                let entity = entity.clone();
+                kit::check(spec.id, spec.label, spec.checked, move |checked, _, cx| {
+                    let _ = entity.update(cx, |this, cx| this.tick(check, checked, cx));
+                })
+                .into_any_element()
+            })
+            .collect();
         div()
             .flex()
             .flex_col()
@@ -330,6 +478,10 @@ impl Render for ChangeDialog {
             .px_4()
             .child(kit::paragraphs("intro", vec![self.intro.into()], cx))
             .children(self.fields.iter().map(|field| field.render(cx)))
+            .children(choices)
+            .when(!checks.is_empty(), |this| {
+                this.child(kit::group("checks", checks_name, checks, cx))
+            })
             .when_some(problem, |this, wording| {
                 this.child(kit::paragraphs(
                     "problem",
@@ -345,4 +497,33 @@ impl Render for ChangeDialog {
 /// The words for a failed change that needs nothing special.
 pub fn describe(error: &Error) -> Wording {
     errors::describe_change(error)
+}
+
+/// A change that issues a credential, shown once under `title` when the
+/// change is done, with when it expires if the answer says so. `send` returns
+/// the change and its credential. Give the returned [`Done`] to
+/// [`open_then`] or [`open_form`]. The dialog keeps the credential of the
+/// change sent last, so a refused change or one whose outcome stays unknown
+/// never shows it, and drops it when it closes; [`Secret`] wipes its memory.
+pub fn revealing(
+    title: &'static str,
+    send: impl Fn(&Values, &mut App) -> Result<(MutationId, Secret), Wording> + 'static,
+) -> (SendChange, Done) {
+    let made: Rc<RefCell<Option<(MutationId, Secret)>>> = Rc::default();
+    let sent = made.clone();
+    let send: SendChange = Box::new(move |values, cx| {
+        // A new change replaces the credential of the one sent before.
+        *sent.borrow_mut() = None;
+        let (id, secret) = send(values, cx)?;
+        *sent.borrow_mut() = Some((id, secret));
+        Ok(id)
+    });
+    let shown: Done = Box::new(move |window, cx| {
+        let Some((id, secret)) = made.borrow_mut().take() else {
+            return;
+        };
+        let expires_at = Mutations::global(cx).read(cx).expires_at(id);
+        secret_dialog::open_with(title, secret, text::dialogs::expiry(expires_at), window, cx);
+    });
+    (send, shown)
 }

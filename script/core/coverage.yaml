@@ -5022,6 +5022,59 @@ coverage:
           - canaveral_console::model::forms::tests::a_placement_query_is_checked_before_it_is_sent
           - canaveral_console::model::format::tests::typed_sizes_take_binary_units
   - capabilities:
+      - feature:console-organisation-members
+    checks:
+      - job: core/console
+        tests:
+          - members::an_owner_sees_the_members_and_the_audit
+          - members::someone_who_is_not_an_owner_reads_no_members
+          - members::a_new_member_gets_a_setup_credential_shown_once
+          - members::a_refused_member_shows_no_credential
+          - members::a_role_changed_meanwhile_is_read_again
+          - members::the_last_owner_cannot_be_removed
+          - members::a_pending_member_gets_a_new_setup_credential
+          - members::only_an_operator_issues_the_first_owner_setup
+          - members::a_role_is_chosen_from_the_keyboard
+          - canaveral_console::model::text::members::tests::a_member_reads_well_set_up_or_not
+  - capabilities:
+      - feature:console-setup-audit
+    checks:
+      - job: core/console
+        tests:
+          - members::an_audit_record_shows_its_details
+          - canaveral_console::model::text::members::tests::an_audit_record_names_people_it_knows
+  - capabilities:
+      - feature:console-projects
+    checks:
+      - job: core/console
+        tests:
+          - projects::an_organisation_is_chosen_and_its_projects_are_listed
+          - projects::without_organisations_there_is_nothing_to_choose
+          - projects::an_owner_creates_a_project
+          - projects::a_project_opens_and_back_and_forward_work
+          - projects::a_project_renamed_meanwhile_is_read_again
+          - projects::a_project_that_is_not_empty_is_not_deleted
+          - projects::the_organisation_is_chosen_from_the_keyboard
+  - capabilities:
+      - feature:console-project-grants
+    checks:
+      - job: core/console
+        tests:
+          - projects::access_is_granted_to_a_candidate
+          - projects::a_role_is_changed_and_access_removed
+          - canaveral_console::model::text::projects::tests::roles_and_actions_read_well
+  - capabilities:
+      - feature:console-project-keys
+    checks:
+      - job: core/console
+        tests:
+          - keys::a_new_key_is_registered_then_shown_once
+          - keys::a_lost_answer_sends_the_same_key_again_before_showing_it
+          - keys::a_refused_key_is_never_shown
+          - keys::a_key_is_revoked
+          - keys::a_project_without_keys_says_so
+          - keys::a_key_shows_its_details
+  - capabilities:
       - feature:release-reproducible-packages
     checks:
       - job: core/tools

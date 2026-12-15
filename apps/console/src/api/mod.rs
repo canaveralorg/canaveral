@@ -18,7 +18,12 @@ use canaveral_sdk::{
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
 
-pub use changes::{accept_invitation, create_organisation, edit_me, rename_installation};
+pub use changes::{
+    accept_invitation, add_member, change_access_role, change_member_role, create_key,
+    create_organisation, create_project, delete_project, edit_me, grant_access,
+    issue_first_owner_setup, issue_setup, remove_access, remove_member, rename_installation,
+    rename_project, revoke_key,
+};
 pub use live::Live;
 pub use mutations::{MutationId, MutationState, Mutations};
 pub use nodes::{

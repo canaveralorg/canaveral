@@ -35,6 +35,18 @@ pub fn date(unix_seconds: u64) -> String {
     format!("{day} {} {year}", MONTHS[month as usize - 1])
 }
 
+/// A Unix time as a date and a time of day in UTC, such as
+/// "15 December 2026, 14:05 UTC".
+pub fn moment(unix_seconds: u64) -> String {
+    let minutes = unix_seconds / 60 % 1_440;
+    format!(
+        "{}, {:02}:{:02} UTC",
+        date(unix_seconds),
+        minutes / 60,
+        minutes % 60
+    )
+}
+
 /// A size in bytes, in binary units above a kibibyte, such as "2.0 MiB".
 pub fn bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["KiB", "MiB", "GiB", "TiB", "PiB"];
@@ -188,6 +200,8 @@ mod tests {
         assert_eq!(date(1_765_756_800), "15 December 2025");
         assert_eq!(date(1_798_761_599), "31 December 2026");
         assert_eq!(date(1_798_761_600), "1 January 2027");
+        assert_eq!(moment(1_765_756_800), "15 December 2025, 00:00 UTC");
+        assert_eq!(moment(1_765_843_199), "15 December 2025, 23:59 UTC");
     }
 
     #[test]
