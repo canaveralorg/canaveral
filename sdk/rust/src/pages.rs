@@ -15,7 +15,7 @@ pub struct Page {
     pub watch_cursor: Option<String>,
 }
 
-impl ApiResponse {
+impl<R> ApiResponse<R> {
     /// Read the body of a list operation.
     pub fn page(self) -> Result<Page, Error> {
         self.decode()
@@ -30,14 +30,16 @@ impl ApiResponse {
 /// pages(move |cursor| client.list_organisations(ListOptions { cursor, limit: None }))
 /// # }
 /// ```
-pub fn pages(read: impl Fn(Option<String>) -> Call + Send + Sync + 'static) -> EventStream<Page> {
+pub fn pages<R: 'static>(
+    read: impl Fn(Option<String>) -> Call<R> + Send + Sync + 'static,
+) -> EventStream<Page> {
     let first = Some((read, None));
     EventStream::new(stream::try_unfold(first, |state| async move {
         let Some((read, cursor)) = state else {
             return Ok(None);
         };
         let call = read(cursor);
-        let page = call.send().await?.page()?;
+        let page = call.untyped().send().await?.page()?;
         let next = page.next_cursor.clone().map(|cursor| (read, Some(cursor)));
         Ok(Some((page, next)))
     }))
@@ -52,8 +54,8 @@ pub struct Collected {
 }
 
 /// Read all pages of a list. See [`pages`] for `read`.
-pub async fn collect_pages(
-    read: impl Fn(Option<String>) -> Call + Send + Sync + 'static,
+pub async fn collect_pages<R: 'static>(
+    read: impl Fn(Option<String>) -> Call<R> + Send + Sync + 'static,
 ) -> Result<Collected, Error> {
     let mut pages = pages(read);
     let mut collected = Collected::default();

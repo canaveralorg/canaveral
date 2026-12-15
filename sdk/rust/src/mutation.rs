@@ -413,7 +413,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn nothing_is_replayed_after_the_receipt_window() {
         let api = FakeApi::new();
-        let call = api.client().create_organisation(Uuid::new_v4(), json!({}));
+        let call = api
+            .client()
+            .create_organisation(Uuid::new_v4(), crate::Body::raw(json!({})));
         api.disconnect("createOrganisation");
         api.reply(
             "createOrganisation",
@@ -437,7 +439,9 @@ mod tests {
     async fn a_host_key_change_settles_only_the_attempt_it_refuses() {
         let changed = || FakeResponse::problem(502, "ssh_host_key_changed");
         let api = FakeApi::new();
-        let call = api.client().create_organisation(Uuid::new_v4(), json!({}));
+        let call = api
+            .client()
+            .create_organisation(Uuid::new_v4(), crate::Body::raw(json!({})));
         api.reply("createOrganisation", changed());
         let Err(Error::Api(error)) = call.clone().send().await else {
             panic!("the refusal before the change left the outcome unknown");
@@ -446,7 +450,9 @@ mod tests {
         assert!(!call.may_have_committed());
         assert_eq!(api.requests().len(), 1, "the refusal was sent again");
 
-        let call = api.client().create_organisation(Uuid::new_v4(), json!({}));
+        let call = api
+            .client()
+            .create_organisation(Uuid::new_v4(), crate::Body::raw(json!({})));
         api.disconnect("createOrganisation");
         api.reply("createOrganisation", changed());
         let Err(Error::UncertainMutation(error)) = call.clone().send().await else {

@@ -152,7 +152,7 @@ fn find_discriminators(value: &Value, at: &str, errors: &mut Vec<String>) {
 
 /// The JSON body schema of a request body or response, unless it lives in
 /// `components`.
-fn json_schema(holder: &Value) -> Option<&Value> {
+pub(crate) fn json_schema(holder: &Value) -> Option<&Value> {
     holder
         .get("content")?
         .as_object()?
@@ -283,7 +283,7 @@ fn is_typed(schema: &Value) -> bool {
     .any(|key| schema.get(*key).is_some())
 }
 
-fn ref_name(schema: &Value) -> Option<&str> {
+pub(crate) fn ref_name(schema: &Value) -> Option<&str> {
     schema
         .get("$ref")
         .and_then(Value::as_str)

@@ -26,7 +26,7 @@ test('core boundaries reject indirect internal crates and daemon HTTP clients', 
     ],
     resolve: { nodes: [
       node('canaverald', [edge('canaveral-container'), edge('reqwest', 'dev')]),
-      node('canaveral-cli', [edge('canaveral-domain')]),
+      node('canaveral-cli', [edge('canaveral-domain', 'dev')]),
       node('canaveral-container', [edge('reqwest')]),
       node('canaveral-domain'), node('reqwest'), node('canaveral-new-internal'),
       node('canaveral-mcp'), node('future-program'),
@@ -55,6 +55,37 @@ test('core boundaries reject indirect internal crates and daemon HTTP clients', 
     'canaverald has an HTTP client dependency on reqwest',
     'canaverald has an HTTP client dependency on tokio-tungstenite',
   ]);
+});
+
+test('the CLI links no workspace crate but the SDK outside its tests', () => {
+  const edge = (pkg, ...kinds) => ({ pkg, dep_kinds: (kinds.length ? kinds : [null]).map(kind => ({ kind })) });
+  const packageInfo = name => ({ id: name, name, dependencies: [] });
+  const node = (id, deps = []) => ({ id, deps });
+  const names = ['canaverald', 'canaveral-cli', 'canaveral-sdk', 'canaveral-domain', 'canaveral-store'];
+  const metadata = cli => ({
+    workspace_members: names,
+    packages: names.map(packageInfo),
+    resolve: { nodes: [
+      node('canaverald'), node('canaveral-cli', cli), node('canaveral-sdk', [edge('canaveral-domain', 'dev')]),
+      node('canaveral-domain'), node('canaveral-store', [edge('canaveral-domain')]),
+    ] },
+  });
+  // A test may check a copy against the domain's original.
+  assert.deepEqual(coreDependencyViolations(metadata([
+    edge('canaveral-sdk'), edge('canaveral-domain', 'dev'),
+  ])), []);
+  // A build may not link it, also when a test links it as well.
+  for (const cli of [
+    [edge('canaveral-sdk'), edge('canaveral-domain')],
+    [edge('canaveral-sdk'), edge('canaveral-domain', null, 'dev')],
+    [edge('canaveral-sdk'), edge('canaveral-domain', 'dev'), edge('canaveral-store')],
+  ]) {
+    assert.ok(coreDependencyViolations(metadata(cli)).includes('canaveral-cli depends on canaveral-domain'),
+      JSON.stringify(cli));
+  }
+  // Only the domain, and nothing behind it but the SDK.
+  assert.deepEqual(coreDependencyViolations(metadata([edge('canaveral-store', 'dev')])),
+    ['canaveral-cli depends on canaveral-store']);
 });
 
 test('clients reach the API only through the SDK', () => {

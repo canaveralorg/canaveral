@@ -2,8 +2,15 @@
 
 `canaveral` manages a running installation through the [public API](../../api/openapi.yaml).
 Every command and the MCP server reach it through the [SDK](../../docs/core/sdk.md).
+The CLI links no workspace crate but the SDK: its build has no store, driver
+or apply dependency. Its tests alone also link `canaveral-domain`, to check
+the CLI's copy of the output escape against the host's, and
+`npm run check:boundaries` refuses any other link.
 
-The CLI and MCP tools currently support Linux and macOS. Their private file handling requires Unix permissions.
+The CLI and MCP tools support Linux and macOS. Windows is not supported in the
+first release (decision of 15 December 2026): the stored sign-in needs Unix
+permissions, and the [SDK guide](../../docs/core/sdk.md#windows) lists what
+Windows would need.
 
 ## Run locally
 

@@ -3,9 +3,9 @@
 use canaveral_sdk::{
     collect_pages,
     testing::{FakeApi, FakeResponse, FakeStream},
-    ApiOrigin, CanaveralClient, CapabilityCall, CapabilitySession, ClientOptions, CredentialKind,
-    Credentials, Error, ErrorCode, ListOptions, UncertainMutationError, UncertainReason, Uuid,
-    WatchEvent, WatchKind, WatchScope,
+    ApiOrigin, Body, Call, CanaveralClient, CapabilityCall, CapabilitySession, ClientOptions,
+    CredentialKind, Credentials, Error, ErrorCode, ListOptions, UncertainMutationError,
+    UncertainReason, Uuid, WatchEvent, WatchKind, WatchScope,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -68,7 +68,7 @@ async fn a_refusal_is_typed_and_a_different_body_is_not_a_refusal() {
     let conflict = FakeResponse::problem(412, "version_conflict").header("ETag", "\"9\"");
     api.reply("editNode", conflict);
     let error = client
-        .edit_node(node, 4, json!({}))
+        .edit_node(node, 4, Body::raw(json!({})))
         .await
         .unwrap_err()
         .clone();
@@ -102,7 +102,7 @@ async fn an_unknown_outcome_stays_unknown_until_the_operation_succeeds() {
     let client = client(&api);
     let organisation = Uuid::new_v4();
     let body = json!({"name": "Research"});
-    let call = client.create_organisation(organisation, body.clone());
+    let call = client.create_organisation(organisation, Body::raw(body.clone()));
 
     api.disconnect("createOrganisation");
     let lost = uncertain(call.send().await);
@@ -192,7 +192,7 @@ async fn a_cancelled_mutation_can_be_asked_for_again() {
 #[tokio::test]
 async fn a_late_refusal_keeps_what_another_attempt_showed() {
     let api = FakeApi::new();
-    let call = client(&api).create_organisation(Uuid::new_v4(), json!({}));
+    let call = client(&api).create_organisation(Uuid::new_v4(), Body::raw(json!({})));
     let late = api.reply_later("createOrganisation");
     api.reply("createOrganisation", FakeResponse::new(201, json!({})));
     let first = tokio::spawn(call.clone().send());
@@ -211,7 +211,7 @@ async fn a_late_refusal_keeps_what_another_attempt_showed() {
 #[tokio::test]
 async fn no_retry_after_value_overflows_the_clock() {
     let api = FakeApi::new();
-    let call = client(&api).create_organisation(Uuid::new_v4(), json!({}));
+    let call = client(&api).create_organisation(Uuid::new_v4(), Body::raw(json!({})));
     let busy =
         FakeResponse::problem(503, "unavailable").header("retry-after", "18446744073709551615");
     api.reply("createOrganisation", busy.clone());
@@ -234,7 +234,7 @@ async fn no_retry_after_value_overflows_the_clock() {
 #[tokio::test]
 async fn a_definite_refusal_leaves_nothing_uncertain() {
     let api = FakeApi::new();
-    let call = client(&api).create_organisation(Uuid::new_v4(), json!({}));
+    let call = client(&api).create_organisation(Uuid::new_v4(), Body::raw(json!({})));
     for _ in 0..2 {
         let denied = FakeResponse::problem(403, "permission_denied");
         api.reply("createOrganisation", denied);
@@ -249,7 +249,7 @@ async fn sign_in_is_never_replayed() {
     let api = FakeApi::new();
     let call = api
         .client()
-        .sign_in(Uuid::new_v4(), json!({"password": "hunter2"}));
+        .sign_in(Uuid::new_v4(), Body::raw(json!({"password": "hunter2"})));
     assert!(!format!("{call:?}").contains("hunter2"));
     api.disconnect("signIn");
     let error = uncertain(call.clone().send().await);
@@ -272,7 +272,11 @@ async fn the_default_client_repeats_once() {
 
     api.disconnect("createOrganisation");
     api.disconnect("createOrganisation");
-    uncertain(client.create_organisation(Uuid::new_v4(), json!({})).await);
+    uncertain(
+        client
+            .create_organisation(Uuid::new_v4(), Body::raw(json!({})))
+            .await,
+    );
     let requests = api.requests();
     assert_eq!(requests.len(), 5);
     assert_eq!(requests[3], requests[4]);
@@ -777,25 +781,6 @@ async fn a_display_refuses_an_image_that_its_manifest_does_not_describe() {
     assert!(matches!(error, Err(Error::InvalidResponse(_))));
 }
 
-/// The option types keep, as deprecated aliases, the names they had before
-/// the methods were generated from the contract.
-#[test]
-#[allow(deprecated)]
-fn renamed_option_types_keep_their_old_names() {
-    use canaveral_sdk::{
-        ExplainPlacementOptions, GetServiceOptions, GetServiceOutput, GrantCandidateOptions,
-        ListGrantCandidatesOptions, PlacementOptions, ServiceOptions, ServiceOutput,
-    };
-    let service: ServiceOptions = GetServiceOptions {
-        output: Some(ServiceOutput::Running),
-    };
-    assert_eq!(service.output, Some(GetServiceOutput::Running));
-    let candidates: GrantCandidateOptions = ListGrantCandidatesOptions::default();
-    assert_eq!(candidates.organisation_id, Uuid::nil());
-    let placement: Option<PlacementOptions> = None::<ExplainPlacementOptions>;
-    assert!(placement.is_none());
-}
-
 /// `get_open_api` reads the contract that the daemon was built with.
 #[tokio::test]
 async fn the_daemon_contract_is_read_with_get_open_api() {
@@ -811,4 +796,91 @@ async fn the_daemon_contract_is_read_with_get_open_api() {
     assert_eq!(request.path, "/openapi.json");
     assert!(request.query.is_empty());
     assert_eq!(request.operation_id, None);
+}
+
+/// A generated method reads its response into the contract's type, and names
+/// the fields that a newer installation added.
+#[tokio::test]
+async fn a_typed_response_decodes_and_keeps_unknown_fields() {
+    let api = FakeApi::new();
+    let body = json!({
+        "account": {
+            "id": "0b7d6c1e-3f2a-4c5d-8e9f-a0b1c2d3e4f5", "createdAt": 1_765_756_800,
+            "version": 4, "displayName": "Ada Example", "operator": false,
+            "pronouns": "she/her",
+        },
+        "memberships": [],
+        "preferences": {"theme": "dark"},
+    });
+    api.reply("getMe", FakeResponse::new(200, body.clone()));
+    let call: Call<canaveral_sdk::types::Me> = client(&api).get_me();
+    let response = call.await.unwrap();
+    let me = response.value().unwrap();
+    assert_eq!(me.value.account.display_name.as_str(), "Ada Example");
+    assert!(me.value.memberships.is_empty());
+    assert_eq!(me.unknown_fields, ["/account/pronouns", "/preferences"]);
+    // The raw body keeps them for an edit.
+    assert_eq!(response.json(), &body);
+    assert_eq!(response.untyped().data, body);
+
+    api.reply("getMe", FakeResponse::new(200, json!({"account": 1})));
+    let wrong = client(&api).get_me().await.unwrap();
+    assert!(matches!(wrong.value(), Err(Error::InvalidResponse(_))));
+}
+
+/// `Body::raw` sends JSON as it is, also fields that the operation's type
+/// does not declare, and a generated type is accepted as itself.
+#[tokio::test]
+async fn a_raw_body_is_sent_as_it_is() {
+    let api = FakeApi::new();
+    let raw = json!({"displayName": "Ada", "pronouns": "she/her", "nested": {"a": [1, 2.5]}});
+    api.reply("editMe", FakeResponse::new(200, json!({})));
+    let call = client(&api).edit_me(4, Body::raw(raw.clone()));
+    assert_eq!(call.json_body(), Some(&raw));
+    call.await.unwrap();
+    assert_eq!(api.requests()[0].body, raw);
+
+    let typed = canaveral_sdk::types::AccountPatch {
+        display_name: "Ada".into(),
+    };
+    let call = client(&api).edit_me(4, typed);
+    assert_eq!(call.json_body(), Some(&json!({"displayName": "Ada"})));
+    assert!(
+        !format!("{:?}", Body::<Value>::raw(json!({"password": "hunter2"}))).contains("hunter2")
+    );
+}
+
+/// An operation that answers without a body has the response type `()`.
+#[tokio::test]
+async fn an_operation_without_a_response_body_returns_unit() {
+    let api = FakeApi::new();
+    api.reply("signOut", FakeResponse::new(204, Value::Null));
+    let call: Call<()> = client(&api).sign_out();
+    let response = call.await.unwrap();
+    assert_eq!(response.status, 204);
+    let decoded = response.value().unwrap();
+    assert!(decoded.is_complete());
+}
+
+/// `untyped` keeps what makes the call the same operation.
+#[tokio::test]
+async fn an_untyped_call_is_the_same_call() {
+    let api = FakeApi::new();
+    let operation = Uuid::new_v4();
+    let call = client(&api)
+        .edit_me(4, Body::raw(json!({"displayName": "Ada"})))
+        .operation_id(operation)
+        .credentials(credentials(CredentialKind::Session));
+    let debug = format!("{call:?}");
+    let untyped: Call = call.clone().untyped();
+    assert_eq!(format!("{untyped:?}"), debug);
+    assert_eq!(untyped.json_body(), call.json_body());
+    assert_eq!(untyped.route(), call.route());
+    assert_eq!(untyped.expected_version(), Some(4));
+    api.reply("editMe", FakeResponse::new(200, json!({})));
+    untyped.await.unwrap();
+    let sent = &api.requests()[0];
+    assert_eq!(sent.operation_id, Some(operation));
+    assert_eq!(sent.body, json!({"displayName": "Ada"}));
+    assert_eq!(sent.expected_version, Some(4));
 }

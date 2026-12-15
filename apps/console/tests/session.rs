@@ -16,7 +16,7 @@ use std::{
 };
 
 use canaveral_console::{
-    api::{MutationState, Mutations, Session},
+    api::{self, Connection, MutationState, Mutations, Session, Settings},
     bridge,
     model::{
         errors,
@@ -27,7 +27,10 @@ use canaveral_console::{
     shell::Shell,
 };
 use canaveral_sdk::{
-    testing::FakeResponse, ApiOrigin, ClientOptions, Credentials, Error, ErrorCode,
+    generate_credential,
+    stored::{Profile, ProfileName, SessionStore},
+    testing::FakeResponse,
+    ApiOrigin, Body, ClientOptions, ConfigError, CredentialKind, Credentials, Error, ErrorCode,
 };
 use common::{open, settle, Fixture};
 use gpui_kit::{
@@ -236,6 +239,252 @@ async fn an_unreachable_installation_loses_the_connection(cx: &mut TestAppContex
     );
 }
 
+fn address(cx: &mut TestAppContext) -> String {
+    cx.update(|cx| Session::global(cx).read(cx).address().to_owned())
+}
+
+fn profile(cx: &mut TestAppContext) -> Option<String> {
+    cx.update(|cx| Session::global(cx).read(cx).profile().map(str::to_owned))
+}
+
+/// One poll of the profiles: the clock moves on a second.
+fn poll(cx: &mut TestAppContext) {
+    cx.executor().advance_clock(Duration::from_secs(1));
+    settle(cx);
+}
+
+/// A profile with this origin and certificate authority, and no session.
+fn save_profile(fixture: &Fixture, name: &str, origin: &str, ca_certificate: Option<&[u8]>) {
+    fixture
+        .profiles
+        .save(&Profile {
+            name: ProfileName::new(name).unwrap(),
+            origin: ApiOrigin::new(origin.parse().unwrap()).unwrap(),
+            account: None,
+            ca_certificate: ca_certificate.map(<[u8]>::to_vec),
+        })
+        .unwrap();
+}
+
+/// Starts a session without a window, again for each connection.
+fn start(cx: &mut TestAppContext, connection: Connection) {
+    cx.executor().allow_parking();
+    cx.update(|cx| api::init(connection, cx));
+    settle(cx);
+}
+
+/// Settings that keep to the fixture's own profiles.
+fn settings(fixture: &Fixture) -> Settings {
+    Settings {
+        profiles_root: Some(fixture.profiles.root().to_owned()),
+        ..Settings::default()
+    }
+}
+
+#[gpui_kit::test]
+async fn a_named_profile_supplies_its_origin_and_its_session(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_out();
+    fixture.answer_me();
+    let origin = fixture.api.client().origin().clone();
+    save_profile(&fixture, "work", &origin.to_string(), None);
+    let work = ProfileName::new("work").unwrap();
+    let token = generate_credential(CredentialKind::Session).unwrap();
+    fixture
+        .profiles
+        .session(&work)
+        .save(&origin, token.expose())
+        .unwrap();
+    let connection = Connection::profile(fixture.api.client(), fixture.profiles.clone(), work);
+    open(cx, connection).await;
+    settle(cx);
+
+    assert!(
+        matches!(state(cx), model::Session::SignedIn(_)),
+        "{:?}",
+        state(cx)
+    );
+    assert_eq!(profile(cx).as_deref(), Some("work"));
+    assert_eq!(address(cx), origin.to_string());
+    // The profile `default` has no session; nothing was read from it.
+    assert_eq!(
+        fixture.store.load(&origin).unwrap_err(),
+        canaveral_sdk::stored::StoreError::NotSignedIn
+    );
+}
+
+#[gpui_kit::test]
+async fn the_settings_choose_origin_and_ca_in_order(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_out();
+    save_profile(&fixture, "work", "http://127.0.0.1:9", None);
+    save_profile(
+        &fixture,
+        "secure",
+        "https://canaveral.example",
+        Some(b"not a certificate"),
+    );
+    save_profile(&fixture, "bare", "https://canaveral.example", None);
+    let named = |name: &str| Settings {
+        profile: Some(name.into()),
+        ..settings(&fixture)
+    };
+    let missing = fixture.folder().join("missing.pem");
+    let cases = [
+        // The settings' origin beats the profile's.
+        (
+            Settings {
+                api: Some("http://127.0.0.1:7".into()),
+                ..named("work")
+            },
+            "http://127.0.0.1:7",
+            model::Session::SignedOut(SignedOut::NotSignedIn),
+        ),
+        // The profile's origin beats the local default, for `default` too.
+        (
+            named("work"),
+            "http://127.0.0.1:9",
+            model::Session::SignedOut(SignedOut::NotSignedIn),
+        ),
+        // A profile that does not exist yet has the local default.
+        (
+            named("other"),
+            "http://127.0.0.1:8080",
+            model::Session::SignedOut(SignedOut::NotSignedIn),
+        ),
+        // The profile's certificate authority lets an https address be used...
+        (
+            named("secure"),
+            "https://canaveral.example",
+            model::Session::SignedOut(SignedOut::NotSignedIn),
+        ),
+        // ...unless the settings name one.
+        (
+            Settings {
+                ca_certificate: Some(missing),
+                ..named("secure")
+            },
+            "http://127.0.0.1:8080",
+            model::Session::SignedOut(SignedOut::Unusable(
+                errors::store(canaveral_sdk::stored::StoreError::UnreadableCaCertificate).unwrap(),
+            )),
+        ),
+        // Without either, an https address cannot be used.
+        (
+            named("bare"),
+            "http://127.0.0.1:8080",
+            model::Session::SignedOut(SignedOut::Unusable(errors::config(
+                ConfigError::CaCertificateRequired,
+            ))),
+        ),
+    ];
+    for (settings, shown, expected) in cases {
+        start(cx, Connection::from_settings(settings));
+        // An unusable profile keeps the address shown before it was read.
+        assert_eq!((address(cx), state(cx)), (shown.to_owned(), expected));
+    }
+    // The profile `default` uses its recorded origin as well, unlike the
+    // command line tool.
+    save_profile(&fixture, "default", "http://127.0.0.1:9", None);
+    start(cx, Connection::from_settings(settings(&fixture)));
+    assert_eq!(address(cx), "http://127.0.0.1:9");
+    assert_eq!(profile(cx).as_deref(), Some("default"));
+}
+
+#[gpui_kit::test]
+async fn a_session_file_and_a_profile_together_are_unusable(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_in();
+    let connection = Connection::from_settings(Settings {
+        session_file: Some(fixture.store.path().to_owned()),
+        profile: Some("default".into()),
+        ..settings(&fixture)
+    });
+    open(cx, connection).await;
+    settle(cx);
+    assert_eq!(
+        state(cx),
+        model::Session::SignedOut(SignedOut::Unusable(errors::SESSION_FILE_AND_PROFILE))
+    );
+    assert!(fixture.api.requests().is_empty());
+}
+
+#[gpui_kit::test]
+async fn an_invalid_profile_name_is_unusable(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_out();
+    let connection = Connection::from_settings(Settings {
+        profile: Some("Not A Name".into()),
+        ..settings(&fixture)
+    });
+    open(cx, connection).await;
+    settle(cx);
+    assert_eq!(
+        state(cx),
+        model::Session::SignedOut(SignedOut::Unusable(
+            errors::store(canaveral_sdk::stored::StoreError::InvalidProfileName).unwrap()
+        ))
+    );
+    assert_eq!(profile(cx), None);
+}
+
+#[gpui_kit::test]
+async fn a_sign_in_by_another_program_is_noticed(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_out();
+    fixture.answer_me();
+    open(cx, fixture.connection()).await;
+    settle(cx);
+    assert_eq!(state(cx), model::Session::SignedOut(SignedOut::NotSignedIn));
+    poll(cx);
+    assert!(fixture.api.requests().is_empty(), "nothing changed");
+
+    // `canaveral login` in a terminal.
+    fixture.save_session_for(fixture.api.client().origin());
+    poll(cx);
+    assert!(
+        matches!(state(cx), model::Session::SignedIn(_)),
+        "{:?}",
+        state(cx)
+    );
+}
+
+#[gpui_kit::test]
+async fn a_sign_out_by_another_program_is_noticed(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_in();
+    fixture.answer_me();
+    open(cx, fixture.connection()).await;
+    settle(cx);
+    assert!(matches!(state(cx), model::Session::SignedIn(_)));
+
+    // `canaveral logout` in a terminal.
+    let origin = fixture.api.client().origin().clone();
+    let credentials = fixture.store.load(&origin).unwrap();
+    assert!(fixture.store.forget(&credentials).unwrap());
+    poll(cx);
+    assert_eq!(state(cx), model::Session::SignedOut(SignedOut::NotSignedIn));
+}
+
+#[gpui_kit::test]
+async fn a_lone_session_file_is_not_polled(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_out();
+    fixture.answer_me();
+    let store = SessionStore::new(fixture.folder().join("session.json"));
+    open(cx, Connection::new(fixture.api.client(), store.clone())).await;
+    settle(cx);
+    assert_eq!(profile(cx), None);
+
+    store
+        .save(
+            fixture.api.client().origin(),
+            generate_credential(CredentialKind::Session)
+                .unwrap()
+                .expose(),
+        )
+        .unwrap();
+    // A change to the profiles is not looked for either.
+    fixture.save_session_for(fixture.api.client().origin());
+    poll(cx);
+    poll(cx);
+    assert_eq!(state(cx), model::Session::SignedOut(SignedOut::NotSignedIn));
+    assert!(fixture.api.requests().is_empty());
+}
+
 /// A view that sends a change when it opens, like a dialog.
 struct Dialog;
 
@@ -260,7 +509,7 @@ async fn closing_a_view_after_sending_keeps_the_outcome(cx: &mut TestAppContext)
     let call = fixture
         .api
         .client()
-        .edit_me(4, json!({ "displayName": "Ada" }));
+        .edit_me(4, Body::raw(json!({ "displayName": "Ada" })));
     let sent = Rc::new(Cell::new(None));
     let slot = sent.clone();
     let dialog = cx
@@ -309,7 +558,7 @@ async fn a_change_with_an_unknown_outcome_is_sent_again_as_itself(cx: &mut TestA
         ..ClientOptions::new(origin, Credentials::anonymous())
     });
     fixture.api.disconnect("editMe");
-    let call = client.edit_me(4, json!({ "displayName": "Ada" }));
+    let call = client.edit_me(4, Body::raw(json!({ "displayName": "Ada" })));
     let mutations = cx.update(|cx| Mutations::global(cx));
     let id = mutations.update(cx, |store, cx| store.send(call, cx));
     settle(cx);

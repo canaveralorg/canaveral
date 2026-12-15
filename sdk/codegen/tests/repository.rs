@@ -212,15 +212,74 @@ components:
     Kind: {type: string, enum: [small, large]}
 "##;
 
+const TYPED: &str = r##"
+paths:
+  /things:
+    get:
+      operationId: getThing
+      summary: Read a thing.
+      responses:
+        "200": {description: The thing., content: {application/json: {schema: {$ref: "#/components/schemas/Thing"}}}}
+        "404": {$ref: "#/components/responses/Problem"}
+    put:
+      operationId: putThing
+      summary: Replace a thing.
+      requestBody: {content: {application/json: {schema: {$ref: "#/components/schemas/Thing"}}}}
+      responses:
+        "204": {description: Replaced.}
+    post:
+      operationId: countThings
+      summary: Count things.
+      requestBody: {content: {application/json: {schema: {type: object, properties: {kind: {type: string}}}}}}
+      responses:
+        "200": {description: The count., content: {application/json: {schema: {type: object, properties: {count: {type: integer}}}}}}
+    patch:
+      operationId: touchThing
+      summary: Touch a thing.
+      responses:
+        "200": {description: Touched., content: {application/json: {schema: {$ref: "#/components/schemas/Thing"}}}}
+        "202": {description: Later.}
+components:
+  responses:
+    Problem: {description: A problem., content: {application/problem+json: {schema: {type: object}}}}
+  schemas:
+    ErrorCode: {type: string, enum: [conflict]}
+    Thing: {type: object, properties: {name: {type: string}}}
+"##;
+
+/// A method returns the type of its successful response and takes the type
+/// of its request body.
+#[test]
+fn methods_name_their_request_and_response_types() {
+    let files = generate(TYPED).unwrap();
+    let methods = generated(&files, "operations.rs");
+    for line in [
+        "    get_thing: GET_THING\n        ()\n        -> crate::types::Thing;\n",
+        "    put_thing: PUT_THING\n        () json [body: crate::types::Thing]\n        -> ();\n",
+        "    count_things: COUNT_THINGS\n        () json [body: crate::types::CountThingsRequest]\n        -> crate::types::CountThingsResponse;\n",
+        // Two successes with different bodies stay JSON.
+        "    touch_thing: TOUCH_THING\n        ()\n        -> serde_json::Value;\n",
+    ] {
+        assert!(methods.contains(line), "{line}\n{methods}");
+    }
+    let types = generated(&files, "types.rs");
+    for name in ["CountThingsRequest", "CountThingsResponse", "Thing"] {
+        assert!(
+            types.contains(&format!("pub struct {name} ")),
+            "{name}\n{types}"
+        );
+    }
+}
+
 #[test]
 fn methods_and_options_follow_the_contract() {
     let files = generate(SMALL).unwrap();
     let methods = generated(&files, "operations.rs");
     assert!(methods.contains(
-        "    /// List the parts of a thing.\n    ///\n    /// `listThingParts`: `GET /things/{thingId}`\n    list_thing_parts: LIST_THING_PARTS\n        (thing_id) query [page: ListOptions];\n"
+        "    /// List the parts of a thing.\n    ///\n    /// `listThingParts`: `GET /things/{thingId}`\n    list_thing_parts: LIST_THING_PARTS\n        (thing_id) query [page: ListOptions]\n        -> serde_json::Value;\n"
     ), "{methods}");
     assert!(methods.contains(
-        "    /// Edit a thing.\n    ///\n    /// `editThing`: `PUT /things/{thingId}`\n    edit_thing: EDIT_THING\n        (thing_id) if_match [version] query [options: EditThingOptions] json [body];\n"
+        "    /// Edit a thing.\n    ///\n    /// `editThing`: `PUT /things/{thingId}`\n    edit_thing: EDIT_THING\n        (thing_id) if_match [version] query [options: EditThingOptions] json [body: crate::types::EditThingRequest]\n        -> serde_json::Value;\n"
     ), "{methods}");
 
     let options = generated(&files, "options.rs");

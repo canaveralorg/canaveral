@@ -2,7 +2,8 @@
 // Enforces the boundaries of the Rust core: the daemon links no client program,
 // makes no API calls, declares only local commands and serves no static assets.
 // Every client reaches the API through the SDK, the CLI links no workspace crate
-// but the domain and the SDK, and the SDK links none. No client but the SDK's
+// but the SDK (its tests may also link the domain, to check a copy against the
+// original), and the SDK links none. No client but the SDK's
 // transport opens a connection, and neither does the Console, a workspace of
 // its own.
 //
@@ -22,7 +23,10 @@ const daemon = 'canaverald';
 const client = 'canaveral-cli';
 const sdk = 'canaveral-sdk';
 const sdkTransport = 'sdk/rust/src/transport/http.rs';
-const clientWorkspaceDependencies = new Set(['canaveral-domain', sdk]);
+const clientWorkspaceDependencies = new Set([sdk]);
+// Development dependencies are not part of a build: the CLI's tests may link
+// these as well, and only through a development dependency of its own.
+const clientTestDependencies = new Set(['canaveral-domain']);
 const isClient = pkg => pkg.metadata?.canaveral?.component === 'client'
   || /(?:^|[-_])(?:cli|client|mcp|dashboard)(?:$|[-_])/.test(pkg.name);
 const httpClients = new Set(['reqwest', 'ureq', 'isahc', 'curl', 'awc', 'tokio-tungstenite']);
@@ -47,17 +51,28 @@ export function coreDependencyViolations(metadata, sources = []) {
     const pkg = metadata.packages.find(pkg => pkg.name === name && members.has(pkg.id));
     if (!pkg) throw new Error(`Missing core package ${name}`);
     const seen = new Set();
-    function visit(id) {
+    const devOnly = dependency => dependency.dep_kinds.every(({ kind }) => kind === 'dev');
+    function visit(id, testOnly = false) {
       if (seen.has(id)) return;
       seen.add(id);
       if (id !== pkg.id && members.has(id)) {
         const dependency = packages.get(id);
-        const allowed = name === client ? clientWorkspaceDependencies.has(dependency.name) : !isClient(dependency);
+        const allowed = name === client
+          ? clientWorkspaceDependencies.has(dependency.name)
+            || (testOnly && clientTestDependencies.has(dependency.name))
+          : !isClient(dependency);
         if (!allowed) violations.add(`${name} depends on ${dependency.name}`);
       }
+      // Cargo does not include transitive development dependencies in a build.
       for (const dependency of graph.get(id)) {
-        // Cargo does not include transitive development dependencies in a build.
-        if (id === pkg.id || dependency.dep_kinds.some(({ kind }) => kind !== 'dev')) visit(dependency.pkg);
+        if (!devOnly(dependency)) visit(dependency.pkg, testOnly);
+      }
+      // The root's own development dependencies come last, so that a crate
+      // that a build also reaches is judged as part of the build.
+      if (id === pkg.id) {
+        for (const dependency of graph.get(id)) {
+          if (devOnly(dependency)) visit(dependency.pkg, true);
+        }
       }
     }
     visit(pkg.id);

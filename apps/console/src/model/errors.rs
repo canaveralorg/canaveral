@@ -20,6 +20,13 @@ const fn w(what: &'static str, then: &'static str) -> Wording {
     }
 }
 
+/// Both a lone session file and a profile are set, which the command line tool
+/// refuses too.
+pub const SESSION_FILE_AND_PROFILE: Wording = w(
+    "Set CANAVERAL_CORE_SESSION_FILE or CANAVERAL_CORE_PROFILE, not both.",
+    "Unset one of them, then start the Console again.",
+);
+
 const TRY_AGAIN: &str = "Try again in a moment.";
 const ASK_OPERATOR: &str = "Ask the operator of the installation to look at it.";
 
@@ -714,6 +721,7 @@ mod tests {
         ] {
             sentences(&store(error).unwrap());
         }
+        sentences(&SESSION_FILE_AND_PROFILE);
     }
 }
 

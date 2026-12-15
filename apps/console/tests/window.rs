@@ -229,7 +229,7 @@ async fn a_screen_reader_gets_every_screen(cx: &mut TestAppContext) {
             let session = session.read(cx);
             let state = session.state();
             let mut expected = match route {
-                Route::Connection => text::connection(state, session.address()),
+                Route::Connection => text::connection(state, session.address(), session.profile()),
                 Route::Account => text::account_unavailable(state),
                 _ => text::not_built(route),
             };
@@ -238,7 +238,7 @@ async fn a_screen_reader_gets_every_screen(cx: &mut TestAppContext) {
                 r#""role": "Main""#.into(),
                 r#""role": "Heading""#.into(),
                 r#""role": "Status""#.into(),
-                text::session_status(state),
+                text::session_status(state, session.profile()),
             ]);
             for text in expected {
                 assert!(tree.contains(&text), "{route:?} lacks {text}: {tree}");

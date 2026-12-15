@@ -4,7 +4,7 @@ use canaveral_sdk::{
         HostnameLimits, IngressDelegationRangesItem, IngressLimits, IngressPublishBindsItem,
         SharedWebListeners,
     },
-    Call, CanaveralClient,
+    Body, Call, CanaveralClient,
 };
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
@@ -215,7 +215,7 @@ impl Command {
 impl Operator {
     fn call(self, client: &CanaveralClient) -> Result<Call, Failure> {
         Ok(match self {
-            Self::HostnameLimits => client.get_hostname_limits(),
+            Self::HostnameLimits => client.get_hostname_limits().untyped(),
             Self::SetHostnameLimits { settings } => {
                 let body = permanent::read_spec(&settings)?;
                 super::decode_known::<HostnameLimits>(&body)
@@ -230,9 +230,13 @@ impl Operator {
                         .all(fits_u16)
                     })
                     .ok_or_else(|| super::local("invalid hostname limits document"))?;
-                client.set_hostname_limits(body)
+                client
+                    .set_hostname_limits(Body::raw(body))
+                    .untyped()
+                    .untyped()
+                    .untyped()
             }
-            Self::SharedWebListeners { node } => client.get_shared_web_listeners(node),
+            Self::SharedWebListeners { node } => client.get_shared_web_listeners(node).untyped(),
             Self::SetSharedWebListeners {
                 node,
                 addresses,
@@ -242,9 +246,12 @@ impl Operator {
                     addresses: addresses.iter().map(ToString::to_string).collect(),
                     ports: ports.into_iter().map(u64::from).collect(),
                 });
-                client.set_shared_web_listeners(node, body)
+                client
+                    .set_shared_web_listeners(node, Body::raw(body))
+                    .untyped()
+                    .untyped()
             }
-            Self::Limits => client.get_ingress_limits(),
+            Self::Limits => client.get_ingress_limits().untyped(),
             Self::SetLimits { settings } => {
                 let body = permanent::read_spec(&settings)?;
                 super::decode_known::<IngressLimits>(&body)
@@ -263,20 +270,22 @@ impl Operator {
                                 .is_none_or(|seconds| u32::try_from(seconds).is_ok())
                     })
                     .ok_or_else(|| super::local("invalid ingress limits document"))?;
-                client.set_ingress_limits(body)
+                client.set_ingress_limits(Body::raw(body)).untyped()
             }
-            Self::Addresses { node } => client.get_ingress_addresses(node),
-            Self::SetAddresses { node, addresses } => {
-                client.set_ingress_addresses(node, json!({ "addresses": addresses }))
-            }
-            Self::Delegation { scope } => {
-                client.get_ingress_delegation(scope.organisation, scope.project)
-            }
-            Self::SetDelegation { scope, ranges } => client.set_ingress_delegation(
-                scope.organisation,
-                scope.project,
-                json!({ "ranges": ranges }),
-            ),
+            Self::Addresses { node } => client.get_ingress_addresses(node).untyped(),
+            Self::SetAddresses { node, addresses } => client
+                .set_ingress_addresses(node, Body::raw(json!({ "addresses": addresses })))
+                .untyped(),
+            Self::Delegation { scope } => client
+                .get_ingress_delegation(scope.organisation, scope.project)
+                .untyped(),
+            Self::SetDelegation { scope, ranges } => client
+                .set_ingress_delegation(
+                    scope.organisation,
+                    scope.project,
+                    Body::raw(json!({ "ranges": ranges })),
+                )
+                .untyped(),
         })
     }
 }
@@ -285,14 +294,31 @@ impl Project {
     fn call(self, client: &CanaveralClient, scope: &Scope) -> Call {
         let (org, project) = (scope.organisation, scope.project);
         let permit = |member, allowed: bool| {
-            client.set_ingress_permission(org, project, member, json!({ "allowed": allowed }))
+            client.set_ingress_permission(
+                org,
+                project,
+                member,
+                Body::raw(json!({ "allowed": allowed })),
+            )
         };
         match self {
-            Self::Hostname(command) => command.call(client, scope),
-            Self::Permission { member } => client.get_ingress_permission(org, project, member),
-            Self::Grant { member } => permit(member, true),
-            Self::Revoke { member } => permit(member, false),
-            Self::Show { route } => client.get_ingress_publication(org, project, route),
+            Self::Hostname(command) => command
+                .call(client, scope)
+                .untyped()
+                .untyped()
+                .untyped()
+                .untyped(),
+            Self::Permission { member } => client
+                .get_ingress_permission(org, project, member)
+                .untyped()
+                .untyped()
+                .untyped()
+                .untyped(),
+            Self::Grant { member } => permit(member, true).untyped(),
+            Self::Revoke { member } => permit(member, false).untyped(),
+            Self::Show { route } => client
+                .get_ingress_publication(org, project, route)
+                .untyped(),
             Self::Publish {
                 route,
                 generation,
@@ -310,11 +336,13 @@ impl Project {
                     })
                     .collect();
                 let body = json!({ "routeGeneration": generation, "binds": binds });
-                client.publish_ingress(org, project, route, body)
+                client
+                    .publish_ingress(org, project, route, Body::raw(body))
+                    .untyped()
             }
-            Self::Withdraw { route, generation } => {
-                client.withdraw_ingress(org, project, route, generation)
-            }
+            Self::Withdraw { route, generation } => client
+                .withdraw_ingress(org, project, route, generation)
+                .untyped(),
         }
     }
 }
@@ -329,17 +357,19 @@ impl Hostname {
                 nodes,
             } => {
                 let body = json!({ "routeGeneration": generation, "nodes": nodes });
-                client.claim_hostname(org, project, route, body)
+                client
+                    .claim_hostname(org, project, route, Body::raw(body))
+                    .untyped()
             }
             Self::Txt { route } | Self::Status { route } => {
-                client.get_hostname(org, project, route)
+                client.get_hostname(org, project, route).untyped()
             }
-            Self::Verify { route, generation } => {
-                client.verify_hostname(org, project, route, generation)
-            }
-            Self::Withdraw { route, generation } => {
-                client.withdraw_hostname(org, project, route, generation)
-            }
+            Self::Verify { route, generation } => client
+                .verify_hostname(org, project, route, generation)
+                .untyped(),
+            Self::Withdraw { route, generation } => client
+                .withdraw_hostname(org, project, route, generation)
+                .untyped(),
         }
     }
 }

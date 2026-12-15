@@ -131,7 +131,7 @@ pub struct CapabilitySession {
 
 impl CapabilitySession {
     /// Discover the target's channel, operations and limits.
-    pub fn get_capabilities(&self) -> Call {
+    pub fn get_capabilities(&self) -> Call<crate::types::TargetCapabilities> {
         self.client.get_capabilities(
             self.organisation_id,
             self.project_id,

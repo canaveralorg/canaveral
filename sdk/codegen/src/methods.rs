@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use crate::types::{pascal, snake};
+use crate::types::{json_schema, pascal, ref_name, snake};
 use crate::{constant, error, resolve, GenError, Operation, HEADER};
 
 /// The shared pagination parameters, by their references to
@@ -219,6 +219,68 @@ fn options(
     }))
 }
 
+/// Where an operation's JSON is read or written when no generated type fits.
+const UNTYPED: &str = "serde_json::Value";
+
+/// The generated type of an operation's JSON request body, named as
+/// `types.rs` names it.
+fn request_type(operation: &Operation) -> String {
+    match operation.described.get("requestBody").and_then(json_schema) {
+        Some(schema) => match ref_name(schema) {
+            Some(component) => format!("crate::types::{component}"),
+            None => format!("crate::types::{}Request", pascal(&operation.id)),
+        },
+        None => UNTYPED.to_owned(),
+    }
+}
+
+/// The type of an operation's successful response body: `()` when no
+/// success has a body, the generated type when every success has the same
+/// one, and JSON otherwise.
+fn response_type(contract: &Value, operation: &Operation) -> Result<String, GenError> {
+    let Some(responses) = operation
+        .described
+        .get("responses")
+        .and_then(Value::as_object)
+    else {
+        return Ok(UNTYPED.to_owned());
+    };
+    let base = pascal(&operation.id);
+    // The same count as the types emitter, which numbers inline bodies when
+    // an operation has several.
+    let several = responses
+        .values()
+        .filter(|response| response.get("$ref").is_none())
+        .filter_map(json_schema)
+        .filter(|schema| ref_name(schema).is_none())
+        .count()
+        > 1;
+    let mut types = BTreeSet::new();
+    for (status, response) in responses {
+        if !status.starts_with('2') {
+            continue;
+        }
+        let reference = response.get("$ref").is_some();
+        let response = resolve(contract, response)?;
+        let ty = match json_schema(response) {
+            Some(schema) => match ref_name(schema) {
+                Some(component) => format!("crate::types::{component}"),
+                // Only an operation's own inline bodies have a type.
+                None if reference => UNTYPED.to_owned(),
+                None if several => format!("crate::types::{base}Response{status}"),
+                None => format!("crate::types::{base}Response"),
+            },
+            None if response.get("content").is_some() => UNTYPED.to_owned(),
+            None => "()".to_owned(),
+        };
+        types.insert(ty);
+    }
+    Ok(match types.len() {
+        1 => types.pop_first().expect("one type"),
+        _ => UNTYPED.to_owned(),
+    })
+}
+
 fn doc_lines(out: &mut String, indent: &str, lines: &[String]) {
     for line in lines {
         if line.is_empty() {
@@ -287,9 +349,13 @@ pub(crate) fn methods(
             }
         }
         if operation.described.get("requestBody").is_some() {
-            calls.push_str(" json [body]");
+            let _ = write!(calls, " json [body: {}]", request_type(operation));
         }
-        calls.push_str(";\n");
+        let _ = write!(
+            calls,
+            "\n        -> {};\n",
+            response_type(contract, operation)?
+        );
     }
 
     let mut operations_rs = String::from(HEADER);

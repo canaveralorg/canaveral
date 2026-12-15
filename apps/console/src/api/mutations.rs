@@ -57,8 +57,10 @@ impl Mutations {
         cx.global::<MutationsGlobal>().0.clone()
     }
 
-    /// Sends a change and keeps it until [`Mutations::forget`].
-    pub fn send(&mut self, call: Call, cx: &mut Context<Self>) -> MutationId {
+    /// Sends a change and keeps it until [`Mutations::forget`]. The store
+    /// keeps the response as JSON, whatever the call's type.
+    pub fn send<R>(&mut self, call: Call<R>, cx: &mut Context<Self>) -> MutationId {
+        let call = call.untyped();
         let id = MutationId(self.next);
         self.next += 1;
         self.entries.insert(

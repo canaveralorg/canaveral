@@ -28,26 +28,6 @@ pub fn routes() -> impl Iterator<Item = &'static Route> {
     routes::ROUTES.iter()
 }
 
-/// The options of [`crate::CanaveralClient::get_service`], under the name
-/// they had before the methods were generated.
-#[deprecated(note = "use GetServiceOptions")]
-pub type ServiceOptions = crate::generated::options::GetServiceOptions;
-
-/// Which host-local output [`crate::CanaveralClient::get_service`] reads,
-/// under the name it had before the methods were generated.
-#[deprecated(note = "use GetServiceOutput")]
-pub type ServiceOutput = crate::generated::options::GetServiceOutput;
-
-/// The options of [`crate::CanaveralClient::explain_placement`], under the
-/// name they had before the methods were generated.
-#[deprecated(note = "use ExplainPlacementOptions")]
-pub type PlacementOptions = crate::generated::options::ExplainPlacementOptions;
-
-/// The options of [`crate::CanaveralClient::list_grant_candidates`], under
-/// the name they had before the methods were generated.
-#[deprecated(note = "use ListGrantCandidatesOptions")]
-pub type GrantCandidateOptions = crate::generated::options::ListGrantCandidatesOptions;
-
 /// Query parameters of an operation.
 pub(crate) trait QueryOptions {
     const NAMES: &'static [&'static str];
@@ -265,7 +245,8 @@ macro_rules! operations {
         $name:ident: $route:ident ($($param:ident),*)
         $(if_match [$version:ident])?
         $(query [$options:ident: $options_type:ident])?
-        $(json [$body:ident])?;
+        $(json [$body:ident: $body_type:ty])?
+        -> $response:ty;
     )+) => {
         $(
             const _: () = assert!(
@@ -290,12 +271,12 @@ macro_rules! operations {
                 $(, $param: $crate::Uuid)*
                 $(, $version: u64)?
                 $(, $options: $options_type)?
-                $(, $body: ::serde_json::Value)?
-            ) -> $crate::Call {
-                $crate::Call::new(self, &$crate::generated::routes::$route, &[$($param.to_string()),*])
+                $(, $body: impl Into<$crate::Body<$body_type>>)?
+            ) -> $crate::Call<$response> {
+                $crate::Call::typed_new(self, &$crate::generated::routes::$route, &[$($param.to_string()),*])
                     $(.version($version))?
                     $(.query($crate::operations::QueryOptions::pairs($options)))?
-                    $(.body($body))?
+                    $(.typed_body($body.into()))?
             }
         )+}
 
@@ -312,8 +293,9 @@ macro_rules! operations {
                         $($crate::operations::sample_id(&$crate::operations::camel(stringify!($param))),)*
                         $({ let _ = stringify!($version); 3 },)?
                         $(<$options_type>::sample(),)?
-                        $({ let _ = stringify!($body); ::serde_json::json!({"sample": $crate::generated::routes::$route.operation_id}) },)?
-                    ),
+                        $({ let _ = stringify!($body); $crate::Body::raw(::serde_json::json!({"sample": $crate::generated::routes::$route.operation_id})) },)?
+                    )
+                    .untyped(),
                 )+]
             }
         }

@@ -5,7 +5,7 @@ use canaveral_sdk::{
         RemotePlacementStep, RouteResource, RouteSpec, ServiceResource, ServiceSpec, VmResource,
         VmSpec, VolumeResource,
     },
-    Call, GetServiceOptions, GetServiceOutput, WatchKind, WatchScope,
+    Body, Call, GetServiceOptions, GetServiceOutput, WatchKind, WatchScope,
 };
 use clap::{Subcommand, ValueEnum};
 use serde::de::DeserializeOwned;
@@ -37,9 +37,9 @@ impl Kind {
 macro_rules! of_kind {
     ($kind:expr, $client:expr, $vm:ident, $service:ident, $route:ident, $arguments:tt) => {
         match $kind {
-            Kind::Vm => $client.$vm $arguments,
-            Kind::Service => $client.$service $arguments,
-            Kind::Route => $client.$route $arguments,
+            Kind::Vm => $client.$vm $arguments.untyped(),
+            Kind::Service => $client.$service $arguments.untyped(),
+            Kind::Route => $client.$route $arguments.untyped(),
         }
     };
 }
@@ -125,7 +125,7 @@ impl Command {
                 manage_vm,
                 manage_service,
                 manage_route,
-                (org, project, id, version, body)
+                (org, project, id, version, Body::raw(body))
             )
         };
         let list = matches!(&self, Self::List(_));
@@ -142,7 +142,7 @@ impl Command {
                     create_vm,
                     create_service,
                     create_route,
-                    (org, project, id, body)
+                    (org, project, id, Body::raw(body))
                 )
             }
             Self::List(page) => of_kind!(
@@ -154,9 +154,9 @@ impl Command {
                 (org, project, page.into())
             ),
             Self::Show { id } => match kind {
-                Kind::Vm => client.get_vm(org, project, id),
-                Kind::Service => service(id, GetServiceOutput::LastExit),
-                Kind::Route => client.get_route(org, project, id),
+                Kind::Vm => client.get_vm(org, project, id).untyped(),
+                Kind::Service => service(id, GetServiceOutput::LastExit).untyped(),
+                Kind::Route => client.get_route(org, project, id).untyped(),
             },
             Self::Logs { id } => {
                 if !matches!(kind, Kind::Service) {
@@ -179,7 +179,7 @@ impl Command {
                     edit_vm,
                     edit_service,
                     edit_route,
-                    (org, project, id, version, body)
+                    (org, project, id, version, Body::raw(body))
                 )
             }
             Self::Delete { id, version } => {

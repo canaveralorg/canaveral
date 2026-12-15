@@ -1,31 +1,35 @@
-//! A fake installation and a session file of its own, shared by the tests and
-//! by `examples/snapshot`. The people and organisations are made up.
+//! A fake installation and profiles of its own, shared by the tests and by
+//! `examples/snapshot`. The people and organisations are made up.
 
 use canaveral_console::api::Connection;
 use canaveral_sdk::{
     generate_credential,
-    stored::SessionStore,
+    stored::{ProfileName, ProfileStore, SessionStore},
     testing::{FakeApi, FakeResponse},
     ApiOrigin, CredentialKind,
 };
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
-/// A fake installation and a session file in a folder of its own.
+/// A fake installation and profiles in a folder of their own. `store` is the
+/// session of the profile `default`.
 pub struct Fixture {
     pub api: FakeApi,
+    pub profiles: ProfileStore,
     pub store: SessionStore,
-    _folder: TempDir,
+    folder: TempDir,
 }
 
 impl Fixture {
     /// Nobody has signed in.
     pub fn signed_out() -> Self {
         let folder = tempfile::tempdir().unwrap();
+        let profiles = ProfileStore::new(folder.path().join("profiles"));
         Self {
             api: FakeApi::new(),
-            store: SessionStore::new(folder.path().join("session.json")),
-            _folder: folder,
+            store: profiles.session(&ProfileName::default_profile()),
+            profiles,
+            folder,
         }
     }
 
@@ -41,8 +45,19 @@ impl Fixture {
         self.store.save(origin, token.expose()).unwrap();
     }
 
+    /// The fake installation and the profile `default`, which the Console
+    /// follows.
     pub fn connection(&self) -> Connection {
-        Connection::new(self.api.client(), self.store.clone())
+        Connection::profile(
+            self.api.client(),
+            self.profiles.clone(),
+            ProfileName::default_profile(),
+        )
+    }
+
+    /// The fixture's own folder, for files of a test's own.
+    pub fn folder(&self) -> &std::path::Path {
+        self.folder.path()
     }
 
     /// The API knows Ada Example, a member of two organisations.

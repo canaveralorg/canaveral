@@ -65,17 +65,43 @@ real window or against a real installation on any platform.
 
 ## Session
 
-The Console shares the session of the command line tool, so a person who ran
+The Console shares the profiles of the command line tool (see
+[the SDK](sdk.md#profiles-and-the-shared-sign-in)), so a person who ran
 `canaveral login` is signed in when the Console starts. It reads the same
 settings, when it starts:
 
 | Variable | Means | Without it |
 | --- | --- | --- |
-| `CANAVERAL_CORE_API` | The address of the installation | `http://127.0.0.1:8080` |
-| `CANAVERAL_CORE_CA_CERT` | The certificate authority for `https` | Required for `https` |
-| `CANAVERAL_CORE_SESSION_FILE` | The session file | The SDK's shared file, `SessionStore::shared()` |
+| `CANAVERAL_CORE_API` | The address of the installation | The profile's recorded origin, else `http://127.0.0.1:8080` |
+| `CANAVERAL_CORE_CA_CERT` | The certificate authority for `https` | The profile's CA certificate, else required for `https` |
+| `CANAVERAL_CORE_PROFILE` | The profile, by name | `default` |
+| `CANAVERAL_CORE_SESSION_FILE` | A lone session file, without a profile | The profile's session |
 
-The Console only reads the session file. It uses the session when the file holds
+`src/api/mod.rs` resolves them in this order, off the UI thread:
+
+1. `CANAVERAL_CORE_SESSION_FILE` and `CANAVERAL_CORE_PROFILE` together are
+   refused, as the command line tool refuses them.
+2. A lone session file is used as it is, with `CANAVERAL_CORE_API` or the local
+   default.
+3. Otherwise the Console opens the named profile, or `default`, from the
+   profiles the SDK shares (`ProfileStore::shared()`). An invalid name is
+   refused. The address is `CANAVERAL_CORE_API`, else the profile's recorded
+   origin, else `http://127.0.0.1:8080`; the certificate authority is
+   `CANAVERAL_CORE_CA_CERT`, else the profile's copy.
+
+Unlike the command line tool, which ignores the recorded origin of the unnamed
+`default` profile, the Console uses the recorded origin of whichever profile it
+opens, because a window has no `--api` flag (lead default, 15 December 2026).
+
+While it uses a profile, the Console reads the profiles' generation number
+(`ProfileStore::generation()`) once a second and connects again when another
+program has changed it, unless it is already connecting. That is how
+`canaveral login` or `canaveral logout` in a terminal reaches an open window.
+A lone session file is not polled: Try again reads it again. The connection
+screen and the foot of the navigation name the profile when it is not
+`default`.
+
+The Console only reads the session. It uses the session when the file holds
 one for the same address, and then asks the API who is signed in. The session
 model in `src/model/session.rs` has these states:
 

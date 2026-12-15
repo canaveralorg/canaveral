@@ -4398,11 +4398,27 @@ coverage:
           - types::the_error_code_type_is_the_sdk_error_code
           - types::the_service_member_output_shape_is_generated
   - capabilities:
+      - feature:sdk-typed-calls
+    checks:
+      - job: core/sdk
+        tests:
+          - client::a_typed_response_decodes_and_keeps_unknown_fields
+          - client::a_raw_body_is_sent_as_it_is
+          - client::an_operation_without_a_response_body_returns_unit
+          - client::an_untyped_call_is_the_same_call
+          - transport::a_raw_body_and_an_untyped_call_reach_the_wire_unchanged
+  - capabilities:
       - feature:clients-reach-the-api-only-through-the-sdk
     checks:
       - job: validate
         tests:
           - boundaries::clients reach the API only through the SDK
+  - capabilities:
+      - feature:clients-link-no-domain
+    checks:
+      - job: validate
+        tests:
+          - boundaries::the CLI links no workspace crate but the SDK outside its tests
   - capabilities:
       - feature:component-registry
     checks:
@@ -4614,6 +4630,20 @@ coverage:
           - session::a_list_refused_for_an_expired_session_ends_it
           - session::an_unreachable_installation_loses_the_connection
           - canaveral_console::model::text::tests::every_session_says_where_it_stands
+  - capabilities:
+      - feature:console-shares-cli-profiles
+    checks:
+      - job: core/console
+        tests:
+          - session::a_named_profile_supplies_its_origin_and_its_session
+          - session::the_settings_choose_origin_and_ca_in_order
+          - session::a_session_file_and_a_profile_together_are_unusable
+          - session::an_invalid_profile_name_is_unusable
+          - session::a_sign_in_by_another_program_is_noticed
+          - session::a_sign_out_by_another_program_is_noticed
+          - session::a_lone_session_file_is_not_polled
+          - canaveral_console::model::text::tests::a_profile_other_than_default_is_named
+          - canaveral_console::model::text::tests::a_profile_says_how_to_sign_in_to_it_again
   - capabilities:
       - feature:console-account-screen
     checks:

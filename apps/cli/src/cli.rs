@@ -5,8 +5,8 @@ use canaveral_sdk::{
         read_ca_certificate, read_credential, Profile, ProfileName, ProfileStore, SessionStore,
         StoreError,
     },
-    ApiOrigin, Call, CanaveralClient, ClientOptions, ConfigError, CredentialKind, Credentials,
-    Error, ErrorCode, ListOptions, Secret, UncertainReason, Url,
+    ApiOrigin, Body, Call, CanaveralClient, ClientOptions, ConfigError, CredentialKind,
+    Credentials, Error, ErrorCode, ListOptions, Secret, UncertainReason, Url,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
@@ -489,12 +489,14 @@ impl Api {
     }
 
     /// Send a call with the stored session.
-    async fn send(&self, call: Call) -> Result<Value, Failure> {
+    async fn send<R: 'static>(&self, call: Call<R>) -> Result<Value, Failure> {
         self.send_signed_out(call.credentials(self.session()?))
             .await
     }
 
-    async fn send_signed_out(&self, call: Call) -> Result<Value, Failure> {
+    async fn send_signed_out<R: 'static>(&self, call: Call<R>) -> Result<Value, Failure> {
+        // The command prints the JSON as the API sent it.
+        let call = call.untyped();
         let call = match self.operation_id {
             Some(id) => call.operation_id(id),
             None => call,
@@ -587,14 +589,16 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
                 .map_err(|_| Failure::Api(Refusal::invalid_credentials()))?;
             let result = if accept {
                 let body = json!({"token": credential.expose()});
-                api.send(client.redeem_setup(body)).await
+                api.send(client.redeem_setup(Body::raw(body))).await
             } else {
                 let password = secret(password_file.as_deref(), "New password: ")?;
                 let body = json!({
                     "token": credential.expose(), "displayName": display_name,
                     "password": password.expose(),
                 });
-                let result = api.send_signed_out(client.redeem_setup(body)).await;
+                let result = api
+                    .send_signed_out(client.redeem_setup(Body::raw(body)))
+                    .await;
                 if matches!(
                     result,
                     Err(Failure::Network
@@ -619,7 +623,7 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
                 "accountId": account_id, "password": password.expose(), "delivery": "bearer",
             });
             let result = api
-                .send_signed_out(client.sign_in(Uuid::new_v4(), body))
+                .send_signed_out(client.sign_in(Uuid::new_v4(), Body::raw(body)))
                 .await?;
             let token = result
                 .get("token")
@@ -779,7 +783,12 @@ mod outcome_tests {
         let fake = FakeApi::new();
         let directory = tempfile::tempdir().unwrap();
         let api = fake_api(&fake, directory.path());
-        let create = || api.send(api.client.create_organisation(Uuid::new_v4(), json!({})));
+        let create = || {
+            api.send(
+                api.client
+                    .create_organisation(Uuid::new_v4(), Body::raw(json!({}))),
+            )
+        };
 
         fake.reply(
             "createOrganisation",

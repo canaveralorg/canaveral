@@ -1,6 +1,6 @@
 use super::{Failure, Options};
 use canaveral_sdk::{
-    ApiResponse, Call, CanaveralClient, CapabilityCall, CapabilitySession, ClientOptions,
+    ApiResponse, Body, Call, CanaveralClient, CapabilityCall, CapabilitySession, ClientOptions,
     Credentials, Error,
 };
 use futures_util::{stream, StreamExt};
@@ -146,7 +146,8 @@ impl Client {
     }
 
     /// Read or change an environment. `id` names a change.
-    pub async fn environment(&self, call: Call, id: Option<Uuid>) -> Result<Value> {
+    pub async fn environment<R: 'static>(&self, call: Call<R>, id: Option<Uuid>) -> Result<Value> {
+        let call = call.untyped();
         let call = match id {
             Some(id) => call.operation_id(id),
             None => call,
@@ -261,7 +262,7 @@ impl Client {
                         self.project,
                         request,
                         lease,
-                        json!({"generation": claim.generation}),
+                        Body::raw(json!({"generation": claim.generation})),
                     )
                     .operation_id(id)
                     .await
@@ -302,7 +303,7 @@ impl Client {
 }
 
 /// An answer without a body reads as an empty object.
-fn body(response: ApiResponse) -> Value {
+fn body<R>(response: ApiResponse<R>) -> Value {
     match response.data {
         Value::Null => json!({}),
         body => body,

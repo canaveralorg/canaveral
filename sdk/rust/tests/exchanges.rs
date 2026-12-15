@@ -13,7 +13,7 @@ use axum::{
     Router,
 };
 use canaveral_sdk::{
-    generate_credential, ApiOrigin, ApiResponse, Call, CanaveralClient, ClientOptions,
+    generate_credential, ApiOrigin, ApiResponse, Body, Call, CanaveralClient, ClientOptions,
     CredentialKind, Credentials, Error, GetServiceOptions, ListOptions, Uuid, WatchScope,
 };
 use replay::{Replay, State};
@@ -103,30 +103,48 @@ fn call(client: &CanaveralClient, exchange: &Value) -> Option<Call> {
     let version = request["headers"]["if-match"]
         .as_str()
         .map(|tag| tag.trim_matches('"').parse::<u64>().unwrap());
-    let body = || request["body"].clone();
+    fn body<T>(request: &Value) -> Body<T> {
+        Body::raw(request["body"].clone())
+    }
     let call = match exchange["operationId"].as_str().unwrap() {
-        "redeemSetup" => client.redeem_setup(body()),
-        "signIn" => client.sign_in(id[0], body()),
-        "signOut" => client.sign_out(),
-        "getMe" => client.get_me(),
-        "editMe" => client.edit_me(version?, body()),
-        "getInstallation" => client.get_installation(),
-        "editInstallation" => client.edit_installation(version?, body()),
-        "getInstallationDiagnostics" => client.get_installation_diagnostics(),
-        "listNodes" => client.list_nodes(ListOptions::default()),
-        "createOrganisation" => client.create_organisation(id[0], body()),
-        "listOrganisations" => client.list_organisations(ListOptions::default()),
-        "getOrganisation" => client.get_organisation(id[0]),
-        "createOrganisationMember" => client.create_organisation_member(id[0], id[1], body()),
-        "createProject" => client.create_project(id[0], id[1], body()),
-        "editProject" => client.edit_project(id[0], id[1], version?, body()),
-        "createProjectMember" => client.create_project_member(id[0], id[1], id[2], body()),
-        "createProjectKey" => client.create_project_key(id[0], id[1], id[2], body()),
-        "deleteProjectKey" => client.delete_project_key(id[0], id[1], id[2], version?),
-        "createService" => client.create_service(id[0], id[1], id[2], body()),
-        "editService" => client.edit_service(id[0], id[1], id[2], version?, body()),
-        "getService" => client.get_service(id[0], id[1], id[2], GetServiceOptions::default()),
-        "getEphemeral" => client.get_ephemeral(id[0], id[1], id[2]),
+        "redeemSetup" => client.redeem_setup(body(request)).untyped(),
+        "signIn" => client.sign_in(id[0], body(request)).untyped(),
+        "signOut" => client.sign_out().untyped(),
+        "getMe" => client.get_me().untyped(),
+        "editMe" => client.edit_me(version?, body(request)).untyped(),
+        "getInstallation" => client.get_installation().untyped(),
+        "editInstallation" => client.edit_installation(version?, body(request)).untyped(),
+        "getInstallationDiagnostics" => client.get_installation_diagnostics().untyped(),
+        "listNodes" => client.list_nodes(ListOptions::default()).untyped(),
+        "createOrganisation" => client.create_organisation(id[0], body(request)).untyped(),
+        "listOrganisations" => client.list_organisations(ListOptions::default()).untyped(),
+        "getOrganisation" => client.get_organisation(id[0]).untyped(),
+        "createOrganisationMember" => client
+            .create_organisation_member(id[0], id[1], body(request))
+            .untyped(),
+        "createProject" => client.create_project(id[0], id[1], body(request)).untyped(),
+        "editProject" => client
+            .edit_project(id[0], id[1], version?, body(request))
+            .untyped(),
+        "createProjectMember" => client
+            .create_project_member(id[0], id[1], id[2], body(request))
+            .untyped(),
+        "createProjectKey" => client
+            .create_project_key(id[0], id[1], id[2], body(request))
+            .untyped(),
+        "deleteProjectKey" => client
+            .delete_project_key(id[0], id[1], id[2], version?)
+            .untyped(),
+        "createService" => client
+            .create_service(id[0], id[1], id[2], body(request))
+            .untyped(),
+        "editService" => client
+            .edit_service(id[0], id[1], id[2], version?, body(request))
+            .untyped(),
+        "getService" => client
+            .get_service(id[0], id[1], id[2], GetServiceOptions::default())
+            .untyped(),
+        "getEphemeral" => client.get_ephemeral(id[0], id[1], id[2]).untyped(),
         other => panic!("the SDK test has no call for {other}"),
     };
     Some(match request["headers"]["operation-id"].as_str() {

@@ -1,14 +1,15 @@
 use crate::{
     mutation::{self, Progress},
-    secret::Body,
+    secret::Body as Secret,
     transport::{Request, Response, Socket, Transport, Upgrade},
     ApiError, Credentials, Decoded, Error, InvalidResponseError, Problem, Route, Url,
 };
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::{
     fmt,
     future::{Future, IntoFuture},
+    marker::PhantomData,
     net::IpAddr,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -220,27 +221,103 @@ pub(crate) enum Identity {
 
 /// One prepared request. Await it, or call [`Call::send`].
 ///
+/// `R` is the type of a successful response body, which
+/// [`ApiResponse::value`] reads. A generated method names it; `()` means
+/// that the operation answers without a body, and [`serde_json::Value`]
+/// that the contract names no type. [`Call::untyped`] forgets it, for code
+/// that keeps calls of several operations together.
+///
 /// A mutation is one operation, and a clone of its call is the same operation.
 /// Keep a clone if your task can be cancelled: dropping the future ends only
 /// the wait, and the API may still carry out the request. Sending the clone
 /// then repeats the operation ID, preconditions and body, so it returns the
 /// outcome instead of making the change twice.
 #[must_use = "a call does nothing until it is awaited"]
-#[derive(Clone)]
-pub struct Call {
+pub struct Call<R = Value> {
     pub(crate) client: CanaveralClient,
     route: &'static Route,
     path: String,
     query: Vec<(&'static str, String)>,
-    body: Option<Arc<Body>>,
+    body: Option<Arc<Secret>>,
     version: Option<u64>,
     operation_id: Uuid,
     identity: Identity,
     progress: Arc<Mutex<Progress>>,
+    response: PhantomData<fn() -> R>,
+}
+
+/// A clone is the same operation; see [`Call`].
+impl<R> Clone for Call<R> {
+    fn clone(&self) -> Self {
+        Self {
+            client: self.client.clone(),
+            route: self.route,
+            path: self.path.clone(),
+            query: self.query.clone(),
+            body: self.body.clone(),
+            version: self.version,
+            operation_id: self.operation_id,
+            identity: self.identity,
+            progress: Arc::clone(&self.progress),
+            response: PhantomData,
+        }
+    }
+}
+
+/// A request body of type `T`, as JSON. A generated method takes
+/// `impl Into<Body<T>>`, so pass the generated type itself, or
+/// [`Body::raw`] to send JSON as it is: an edit that starts from a
+/// response's raw JSON keeps the fields that this version of the SDK does not
+/// know. Its `Debug` output leaves the body out and its memory is cleared
+/// when it is dropped, because a body can hold a password.
+pub struct Body<T> {
+    json: Secret,
+    body: PhantomData<fn(T)>,
+}
+
+impl<T> Body<T> {
+    /// Send this JSON as it is, without checking it against `T`.
+    pub fn raw(json: Value) -> Self {
+        Self {
+            json: Secret(json),
+            body: PhantomData,
+        }
+    }
+
+    /// The JSON that is sent.
+    pub fn json(&self) -> &Value {
+        &self.json.0
+    }
+}
+
+impl<T: Serialize> From<T> for Body<T> {
+    /// # Panics
+    ///
+    /// If `T` cannot be written as JSON, which no generated type does.
+    fn from(body: T) -> Self {
+        Self::raw(serde_json::to_value(body).expect("a request body is JSON"))
+    }
+}
+
+impl<T> fmt::Debug for Body<T> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("Body([redacted])")
+    }
 }
 
 impl Call {
     pub(crate) fn new(client: &CanaveralClient, route: &'static Route, params: &[String]) -> Self {
+        Self::typed_new(client, route, params)
+    }
+}
+
+impl<R> Call<R> {
+    /// A call whose response is read into `R`. The generated methods use it.
+    pub(crate) fn typed_new(
+        client: &CanaveralClient,
+        route: &'static Route,
+        params: &[String],
+    ) -> Self {
         let mut params = params.iter();
         let mut path = String::with_capacity(route.path.len());
         for segment in route.path.split('/').skip(1) {
@@ -266,6 +343,24 @@ impl Call {
                 Identity::Operation
             },
             progress: Arc::default(),
+            response: PhantomData,
+        }
+    }
+
+    /// The same call, with its response body left as JSON. It keeps the
+    /// operation ID, the body, the credentials and what earlier sends showed.
+    pub fn untyped(self) -> Call {
+        Call {
+            client: self.client,
+            route: self.route,
+            path: self.path,
+            query: self.query,
+            body: self.body,
+            version: self.version,
+            operation_id: self.operation_id,
+            identity: self.identity,
+            progress: self.progress,
+            response: PhantomData,
         }
     }
 
@@ -279,8 +374,12 @@ impl Call {
         self
     }
 
-    pub(crate) fn body(mut self, body: Value) -> Self {
-        self.body = Some(Arc::new(Body(body)));
+    pub(crate) fn body(self, body: Value) -> Self {
+        self.typed_body(Body::<Value>::raw(body))
+    }
+
+    pub(crate) fn typed_body<T>(mut self, body: Body<T>) -> Self {
+        self.body = Some(Arc::new(body.json));
         self
     }
 
@@ -368,17 +467,19 @@ impl Call {
     }
 
     /// Send the call.
-    pub async fn send(self) -> Result<ApiResponse, Error> {
-        if self.identity == Identity::Read {
-            mutation::read(&self).await
+    pub async fn send(self) -> Result<ApiResponse<R>, Error> {
+        let call = self.untyped();
+        let response = if call.identity == Identity::Read {
+            mutation::read(&call).await
         } else {
-            mutation::send(&self).await
-        }
+            mutation::send(&call).await
+        };
+        response.map(ApiResponse::typed)
     }
 }
 
 /// The body stays out, because it can hold a credential.
-impl fmt::Debug for Call {
+impl<R> fmt::Debug for Call<R> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.debug_struct("Call")
             .field("operation", &self.route.operation_id)
@@ -389,8 +490,8 @@ impl fmt::Debug for Call {
     }
 }
 
-impl IntoFuture for Call {
-    type Output = Result<ApiResponse, Error>;
+impl<R: 'static> IntoFuture for Call<R> {
+    type Output = Result<ApiResponse<R>, Error>;
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
 
     fn into_future(self) -> Self::IntoFuture {
@@ -398,9 +499,8 @@ impl IntoFuture for Call {
     }
 }
 
-/// A successful response.
-#[derive(Clone, PartialEq)]
-pub struct ApiResponse {
+/// A successful response. `R` is the type of its body; see [`Call`].
+pub struct ApiResponse<R = Value> {
     pub status: u16,
     /// The body as the API sent it, including fields that this version of the
     /// SDK does not know. Null when the response has no body.
@@ -411,10 +511,36 @@ pub struct ApiResponse {
     pub logical_time: Option<u64>,
     pub expires_at: Option<u64>,
     pub remaining_seconds: Option<u64>,
+    body: PhantomData<fn() -> R>,
+}
+
+impl<R> Clone for ApiResponse<R> {
+    fn clone(&self) -> Self {
+        Self {
+            status: self.status,
+            data: self.data.clone(),
+            version: self.version,
+            logical_time: self.logical_time,
+            expires_at: self.expires_at,
+            remaining_seconds: self.remaining_seconds,
+            body: PhantomData,
+        }
+    }
+}
+
+impl<R> PartialEq for ApiResponse<R> {
+    fn eq(&self, other: &Self) -> bool {
+        self.status == other.status
+            && self.data == other.data
+            && self.version == other.version
+            && self.logical_time == other.logical_time
+            && self.expires_at == other.expires_at
+            && self.remaining_seconds == other.remaining_seconds
+    }
 }
 
 /// The body stays out, because it can hold a new credential.
-impl fmt::Debug for ApiResponse {
+impl<R> fmt::Debug for ApiResponse<R> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.debug_struct("ApiResponse")
             .field("status", &self.status)
@@ -423,7 +549,31 @@ impl fmt::Debug for ApiResponse {
     }
 }
 
-impl ApiResponse {
+impl<R> ApiResponse<R> {
+    /// The same response, read as `S`.
+    pub(crate) fn typed<S>(self) -> ApiResponse<S> {
+        ApiResponse {
+            status: self.status,
+            data: self.data,
+            version: self.version,
+            logical_time: self.logical_time,
+            expires_at: self.expires_at,
+            remaining_seconds: self.remaining_seconds,
+            body: PhantomData,
+        }
+    }
+
+    /// The same response, with its body left as JSON.
+    pub fn untyped(self) -> ApiResponse {
+        self.typed()
+    }
+
+    /// The body as the API sent it, including fields that this version of the
+    /// SDK does not know. Start an edit from it to keep them.
+    pub fn json(&self) -> &Value {
+        &self.data
+    }
+
     /// Read the body into your own type. A field that the type does not declare
     /// is lost, so start an edit from `data` instead.
     pub fn decode<T: DeserializeOwned>(self) -> Result<T, Error> {
@@ -435,6 +585,15 @@ impl ApiResponse {
     /// fields, or start the edit from `data`.
     pub fn decode_checked<T: DeserializeOwned>(&self) -> Result<Decoded<T>, Error> {
         Decoded::from_json(&self.data).map_err(|_| invalid(self.status, None))
+    }
+}
+
+impl<R: DeserializeOwned> ApiResponse<R> {
+    /// Read the body into the operation's type, and name the fields that the
+    /// type does not declare. A field that the type does not declare is not
+    /// kept in `value`; edit from [`ApiResponse::json`] to keep it.
+    pub fn value(&self) -> Result<Decoded<R>, Error> {
+        self.decode_checked()
     }
 }
 
@@ -465,6 +624,7 @@ pub(crate) fn interpret(response: Response) -> Result<ApiResponse, Error> {
             logical_time: number("canaveral-logical-time"),
             expires_at: number("canaveral-expires-at"),
             remaining_seconds: number("canaveral-remaining-seconds"),
+            body: PhantomData,
         });
     }
     let retry_after = response.header("retry-after").map(str::to_owned);

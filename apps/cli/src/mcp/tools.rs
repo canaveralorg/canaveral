@@ -1,6 +1,6 @@
 use super::client::{Client, Problem, Target};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use canaveral_sdk::ListOptions;
+use canaveral_sdk::{Body, ListOptions};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 use tokio::time::{sleep, timeout, Instant};
@@ -424,18 +424,18 @@ async fn environment(client: &Client, name: &str, mut args: Map<String, Value>) 
             .unwrap_or_else(|_| Err(Problem::local("wait_timeout")))
         }
         "environment_request" => {
-            let call = api.submit_ephemeral(organisation, project, request, args.into());
+            let call = api.submit_ephemeral(organisation, project, request, Body::raw(args.into()));
             client.environment(call, operation).await
         }
         "environment_renew" => {
-            let call = api.renew_ephemeral(organisation, project, request, args.into());
+            let call = api.renew_ephemeral(organisation, project, request, Body::raw(args.into()));
             client.environment(call, operation).await
         }
         "environment_release" | "environment_cancel" => {
             let call = if name == "environment_release" {
-                api.release_ephemeral(organisation, project, request, args.into())
+                api.release_ephemeral(organisation, project, request, Body::raw(args.into()))
             } else {
-                api.cancel_ephemeral(organisation, project, request, args.into())
+                api.cancel_ephemeral(organisation, project, request, Body::raw(args.into()))
             };
             let ended = client.environment(call, operation).await?;
             client.forget(request, &ended).await;

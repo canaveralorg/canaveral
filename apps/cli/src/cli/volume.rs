@@ -1,5 +1,8 @@
 use super::{permanent, resources::Page, Api, Failure};
-use canaveral_sdk::types::{VolumePlacement, VolumeSpec};
+use canaveral_sdk::{
+    types::{VolumePlacement, VolumeSpec},
+    Body,
+};
 use clap::Subcommand;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -59,27 +62,41 @@ impl Command {
                 let spec: VolumeSpec = super::decode_known(&permanent::read_spec(&spec)?)
                     .filter(placement_known)
                     .ok_or_else(|| crate::local("invalid volume spec"))?;
-                client.create_volume(org, project, id, json!(spec))
+                client
+                    .create_volume(org, project, id, Body::raw(json!(spec)))
+                    .untyped()
+                    .untyped()
+                    .untyped()
             }
-            Self::List(page) => client.list_volumes(org, project, page.into()),
-            Self::Show { id } => client.get_volume(org, project, id),
+            Self::List(page) => client
+                .list_volumes(org, project, page.into())
+                .untyped()
+                .untyped()
+                .untyped(),
+            Self::Show { id } => client.get_volume(org, project, id).untyped(),
             Self::Grow {
                 id,
                 version,
                 size_bytes,
             } => {
                 let body = json!({"sizeBytes": size_bytes});
-                client.grow_volume(org, project, id, version, body)
+                client
+                    .grow_volume(org, project, id, version, Body::raw(body))
+                    .untyped()
             }
             Self::Delete { id, version } => client.delete_volume(org, project, id, version),
-            Self::Recovery { id } => client.get_volume_recovery(org, project, id),
+            Self::Recovery { id } => client.get_volume_recovery(org, project, id).untyped(),
             Self::ClearHold { id, copy_id, epoch } => {
                 let body = json!({"copyId": copy_id, "epoch": epoch});
-                client.clear_volume_hold(org, project, id, body)
+                client
+                    .clear_volume_hold(org, project, id, Body::raw(body))
+                    .untyped()
             }
             Self::DiscardCopy { id, copy_id, epoch } => {
                 let body = json!({"copyId": copy_id, "epoch": epoch});
-                client.discard_volume_copy(org, project, id, body)
+                client
+                    .discard_volume_copy(org, project, id, Body::raw(body))
+                    .untyped()
             }
             Self::Watch { cursor } => {
                 return permanent::watch(api, "volume", org, project, cursor).await

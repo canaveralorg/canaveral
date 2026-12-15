@@ -3,7 +3,7 @@ use crate::local;
 use canaveral_sdk::{
     compose_join_string,
     types::{HostRoleV1, NodeBudgets, NodeRoles, NodeTenancy},
-    CredentialKind, JoinMaterial, JoinStringError, ListOptions, RemoveNodeOptions,
+    Body, CredentialKind, JoinMaterial, JoinStringError, ListOptions, RemoveNodeOptions,
 };
 use clap::Subcommand;
 use serde::de::DeserializeOwned;
@@ -145,16 +145,30 @@ impl Node {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
         let client = &api.client;
         let call = match self {
-            Self::ControlSet => client.get_control_set(),
+            Self::ControlSet => client
+                .get_control_set()
+                .untyped()
+                .untyped()
+                .untyped()
+                .untyped(),
             Self::Membership { request_file } => {
                 if api.operation_id.is_none() {
                     return Err(local("node membership requires --operation-id"));
                 }
-                client.manage_control_membership(load::<Value>(&request_file)?)
+                client
+                    .manage_control_membership(Body::raw(load::<Value>(&request_file)?))
+                    .untyped()
+                    .untyped()
+                    .untyped()
+                    .untyped()
             }
-            Self::List { limit, cursor } => client.list_nodes(ListOptions { cursor, limit }),
-            Self::Usage { node_id } => client.get_node_usage(node_id),
-            Self::Show { node_id } => client.get_node(node_id),
+            Self::List { limit, cursor } => client
+                .list_nodes(ListOptions { cursor, limit })
+                .untyped()
+                .untyped()
+                .untyped(),
+            Self::Usage { node_id } => client.get_node_usage(node_id).untyped(),
+            Self::Show { node_id } => client.get_node(node_id).untyped(),
             Self::Update {
                 node_id,
                 version,
@@ -181,13 +195,17 @@ impl Node {
                         "specify a node name, roles file, budgets file or tenancy file",
                     ));
                 }
-                client.edit_node(node_id, version, Value::Object(patch))
+                client
+                    .edit_node(node_id, version, Body::raw(Value::Object(patch)))
+                    .untyped()
             }
             Self::Remove {
                 node_id,
                 version,
                 force,
-            } => client.remove_node(node_id, version, RemoveNodeOptions { force: Some(force) }),
+            } => client
+                .remove_node(node_id, version, RemoveNodeOptions { force: Some(force) })
+                .untyped(),
             Self::Identity {
                 node_id,
                 version,
@@ -195,7 +213,9 @@ impl Node {
                 endpoint,
             } => {
                 let body = json!({"meshPublicKey": mesh_public_key, "endpoints": endpoint});
-                client.rotate_node_identity(node_id, version, body)
+                client
+                    .rotate_node_identity(node_id, version, Body::raw(body))
+                    .untyped()
             }
         };
         api.send(call).await
@@ -215,7 +235,7 @@ impl Defaults {
                     "roles": roles(&roles_file)?,
                     "budgets": load::<NodeBudgets>(&budgets_file)?,
                 });
-                api.client.set_node_defaults(version, body)
+                api.client.set_node_defaults(version, Body::raw(body))
             }
         };
         api.send(call).await
@@ -226,9 +246,12 @@ impl Token {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
         let client = &api.client;
         let call = match self {
-            Self::Material => client.get_join_material(),
-            Self::List { limit, cursor } => client.list_join_tokens(ListOptions { cursor, limit }),
-            Self::Revoke { id, version } => client.revoke_join_token(id, version),
+            Self::Material => client.get_join_material().untyped(),
+            Self::List { limit, cursor } => client
+                .list_join_tokens(ListOptions { cursor, limit })
+                .untyped()
+                .untyped(),
+            Self::Revoke { id, version } => client.revoke_join_token(id, version).untyped(),
             Self::Create {
                 id,
                 name,
@@ -258,7 +281,9 @@ impl Token {
                 if let Some(ttl_seconds) = ttl_seconds {
                     body["ttlSeconds"] = json!(ttl_seconds);
                 }
-                let metadata = api.send(client.create_join_token(id, body)).await?;
+                let metadata = api
+                    .send(client.create_join_token(id, Body::raw(body)))
+                    .await?;
                 return Ok(json!({"joinToken": metadata, "joinString": join_string.expose()}));
             }
         };

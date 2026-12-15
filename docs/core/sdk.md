@@ -21,14 +21,38 @@ let organisations = collect_pages({
 .await?;
 ```
 
-A response body is JSON as the API sent it, so a field that this version does
-not know is still there. `decode` reads it into a type of your own, and drops
-the fields that the type does not declare. `decode_checked` also returns their
-JSON Pointers in `Decoded::unknown_fields`, and `Decoded::from_json` does the
-same for any JSON, such as the resource of a watch message. An editor that
-sends a whole resource back should refuse to save while that list is not
-empty, or start the edit from the JSON. Nothing checks a body against the
-schema.
+Calls and responses are typed. A generated method returns a `Call<R>` whose
+`R` is the operation's response type from `canaveral_sdk::types`: `()` when
+the operation answers without a body, and `serde_json::Value` when its
+successes have no single type. Awaiting it gives an `ApiResponse<R>`, and:
+
+- `value()` reads the body into `R` and returns a `Decoded<R>`, whose
+  `unknown_fields` holds the JSON Pointers of the fields that `R` does not
+  declare, such as those a newer installation added.
+- `json()` (and the `data` field) is the body as the API sent it, so a field
+  that this version does not know is still there.
+- `decode` and `decode_checked` read the body into a type of your own, as
+  before, and `Decoded::from_json` does the same for any JSON, such as the
+  resource of a watch message.
+
+A method that takes a JSON body takes `impl Into<Body<T>>`, where `T` is the
+operation's request type: pass the generated type itself, or `Body::raw(value)`
+to send JSON as it is, field for field and without a check against `T`.
+`Body` leaves its content out of `Debug` and clears its memory when dropped.
+
+Two paths, then. The typed path is for programs that build a request or read a
+response: the compiler checks the names. The raw path is for editing: an
+editor that sends a whole resource back starts from `json()` and sends it with
+`Body::raw`, so that fields this version does not know are never dropped;
+one that edits the typed value should refuse to save while `unknown_fields`
+is not empty. The CLI's `edit` commands and its other JSON input take the raw
+path. Nothing checks a body against the schema.
+
+`Call::untyped` (and `ApiResponse::untyped`) forget the type, for code that
+keeps calls of several operations together, such as a store of pending
+changes; the call keeps its operation ID, body, version and credentials, so it
+is still the same operation. `collect_pages` and `pages` take calls of any
+type.
 
 The client runs on your tokio runtime. It starts no runtime and no task, and it
 never blocks a thread. Its clones are cheap and share their connections. Calls
@@ -121,7 +145,9 @@ The store does not check:
 
 ### Windows
 
-The module is built only on Unix. Windows would need:
+The module is built only on Unix, and neither the stored sign-in nor the CLI is
+supported on Windows in the first release (owner decision, 15 December 2026).
+Supporting it later would need:
 
 - an access control list that grants the user alone access, set on each file
   and directory and checked on read in place of mode bits and the owner;
@@ -239,6 +265,13 @@ also reads `apps/console/Cargo.toml` and the Console's `src` and `examples`,
 because the Console is a workspace of its own: it may not name such a library
 or `std::net` at all. It keeps the SDK free of Canaveral's server crates.
 
+The SDK links no workspace crate, and the CLI none but the SDK: neither build
+has a store, driver or apply dependency (D72). Development dependencies are
+not part of a build, so the SDK's tests link `canaveral-domain` to compare the
+credentials it generates with the daemon's, and the CLI's tests link it to
+compare the CLI's copy of the output escape with the host's. The check refuses
+a normal or build dependency of either on any other workspace crate.
+
 ## Open points
 
 - A reply on a capability stream names no call, so a connection carries one
@@ -261,8 +294,11 @@ The crate `canaveral-sdk-codegen` (`sdk/codegen`) writes
   its `operationId` in snake case (`getOpenApi` is `get_open_api`). Its
   arguments are the path parameters in the order of the path template, each a
   `Uuid`; then `version` when the operation takes `If-Match`; then the query
-  options; then the JSON body as a `serde_json::Value`. The doc comment is the
-  operation's summary and its request line. The compiler also checks each
+  options; then the JSON body as `impl Into<Body<T>>`, `T` being the request
+  body's type. It returns `Call<R>`, `R` being the type of every successful
+  response body: `()` when none has a body, and `serde_json::Value` when the
+  successes differ or the contract names no generated type. The doc comment is
+  the operation's summary and its request line. The compiler also checks each
   signature against its route.
 - `options.rs`: the query options. An operation whose only query parameters
   are the shared `ListCursor` and `Limit` takes `ListOptions`; any other
@@ -321,8 +357,8 @@ same check.
 ### Names that changed when the methods were generated
 
 Every method kept its name and arguments. Four option types took the name the
-rule above gives them; the old names stay as deprecated aliases of the new
-types, so code that uses them still builds with a warning:
+rule above gives them. Their old names were deprecated aliases while the callers
+moved, and are now removed, together with the untyped signatures (CVRL-106):
 
 | Before | Now |
 | --- | --- |

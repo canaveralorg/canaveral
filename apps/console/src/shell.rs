@@ -160,7 +160,10 @@ impl Shell {
         kit::navigation(
             text::NAVIGATION,
             groups.collect(),
-            text::session_status(self.session.read(cx).state()),
+            {
+                let session = self.session.read(cx);
+                text::session_status(session.state(), session.profile())
+            },
             cx,
         )
     }
@@ -228,7 +231,7 @@ impl Shell {
                 let session = self.session.read(cx);
                 let state = session.state();
                 let retry = state.can_retry();
-                let paragraphs = text::connection(state, session.address());
+                let paragraphs = text::connection(state, session.address(), session.profile());
                 let session = self.session.clone();
                 div()
                     .flex()

@@ -28,7 +28,7 @@ pub use capability::{
     ByteRange, CapabilityCall, CapabilityConnection, CapabilitySession, CommandStatus,
     DisplayFrame, TerminalOutput,
 };
-pub use client::{ApiOrigin, ApiResponse, Call, CanaveralClient, ClientOptions, ConfigError};
+pub use client::{ApiOrigin, ApiResponse, Body, Call, CanaveralClient, ClientOptions, ConfigError};
 pub use credentials::{
     generate_credential, setup_account_id, CredentialError, CredentialKind, Credentials,
 };
@@ -46,10 +46,7 @@ pub use mutation::{
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub use operations::sample_id;
-#[allow(deprecated)]
-pub use operations::{
-    routes, GrantCandidateOptions, PlacementOptions, Route, ServiceOptions, ServiceOutput,
-};
+pub use operations::{routes, Route};
 pub use pages::{collect_pages, pages, Collected, Page};
 pub use secret::Secret;
 pub use stream::EventStream;

@@ -58,7 +58,7 @@ async fn a_request_carries_its_headers_query_and_body() {
     };
     let (client, token) = serve(Router::new().fallback(echo), |_| {}).await;
     let (node, operation) = (Uuid::new_v4(), Uuid::new_v4());
-    let call = client.edit_node(node, 4, json!({"name": "mac-1"}));
+    let call = client.edit_node(node, 4, canaveral_sdk::Body::raw(json!({"name": "mac-1"})));
     let response = call.operation_id(operation).await.unwrap();
     assert_eq!(
         response.data,
@@ -86,6 +86,34 @@ async fn a_request_carries_its_headers_query_and_body() {
     for absent in ["authorization", "ifMatch", "operationId", "contentType"] {
         assert_eq!(seen[absent], Value::Null, "{absent}");
     }
+}
+
+/// `Body::raw` reaches the wire as `serde_json` writes the value, and
+/// `untyped` keeps a call's own credentials, operation ID and version.
+#[tokio::test]
+async fn a_raw_body_and_an_untyped_call_reach_the_wire_unchanged() {
+    let echo = async |headers: HeaderMap, body: Bytes| {
+        let header = |name| Some(headers.get(name)?.to_str().unwrap().to_owned());
+        axum::Json(json!({
+            "authorization": header("authorization"),
+            "ifMatch": header("if-match"),
+            "operationId": header("operation-id"),
+            "bytes": String::from_utf8(body.to_vec()).unwrap(),
+        }))
+    };
+    let (client, _) = serve(Router::new().fallback(echo), |_| {}).await;
+    let other = generate_credential(CredentialKind::Session).unwrap();
+    let raw = json!({"displayName": "Ada", "pronouns": "she/her", "n": [1, 2.5, -3]});
+    let operation = Uuid::new_v4();
+    let call = client
+        .edit_me(7, canaveral_sdk::Body::raw(raw.clone()))
+        .operation_id(operation)
+        .credentials(Credentials::bearer(other.expose().to_owned()).unwrap());
+    let seen = call.untyped().await.unwrap().data;
+    assert_eq!(seen["bytes"], raw.to_string());
+    assert_eq!(seen["authorization"], format!("Bearer {}", other.expose()));
+    assert_eq!(seen["operationId"], operation.to_string());
+    assert_eq!(seen["ifMatch"], "\"7\"");
 }
 
 #[tokio::test]
@@ -119,7 +147,7 @@ async fn an_unreadable_answer_to_a_mutation_leaves_its_outcome_unknown() {
         Body::from_stream(futures_util::stream::iter(chunks))
     };
     let (client, _) = serve(Router::new().route(path, any(broken)), |_| {}).await;
-    let call = client.create_organisation(Uuid::new_v4(), json!({}));
+    let call = client.create_organisation(Uuid::new_v4(), canaveral_sdk::Body::raw(json!({})));
     let Err(Error::UncertainMutation(error)) = call.send().await else {
         panic!("expected an unknown outcome");
     };

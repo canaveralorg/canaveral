@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.22"
-canaveral-domain = { path = "../../crates/canaveral-domain" }
 canaveral-sdk = { path = "../../sdk/rust", features = ["stored-credentials"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -24,6 +23,8 @@ uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 axum = "0.8"
+# Only to check the CLI's copy of the output escape against the host's.
+canaveral-domain = { path = "../../crates/canaveral-domain" }
 canaveral-sdk = { path = "../../sdk/rust", features = ["stored-credentials", "testing"] }
 tempfile = "3"
 tokio = { version = "1", features = ["net"] }
