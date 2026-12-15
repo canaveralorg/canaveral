@@ -1,5 +1,6 @@
 #![cfg(unix)]
 #![forbid(unsafe_code)]
+#![warn(unreachable_pub)]
 
 //! HTTP control plane and local host supervision for Canaveral.
 
@@ -17,17 +18,27 @@ pub use control_membership::{ControlDomainEffect, ControlMembershipRequest, Memb
 pub mod control_proof;
 pub mod control_renewal;
 mod cursor;
-pub use access::remote as capability_channel;
+use access::remote as capability_channel;
 
 mod diagnostics;
 mod host;
 pub mod ingress;
 mod limits;
 pub mod openapi;
+// The local reconciler and the workload driver it steps are public only to
+// the integration tests, through the `testing` feature.
+#[cfg(feature = "testing")]
 pub mod reconcile;
+#[cfg(not(feature = "testing"))]
+#[allow(dead_code, unreachable_pub, unused_imports)]
+mod reconcile;
 mod transport;
 mod watch;
+#[cfg(feature = "testing")]
 pub mod workload_host;
+#[cfg(not(feature = "testing"))]
+#[allow(dead_code, unreachable_pub, unused_imports)]
+mod workload_host;
 
 pub use access::{
     AgentConnection, CapabilityCall, CapabilityFuture, CapabilityHop, CapabilityProvider,

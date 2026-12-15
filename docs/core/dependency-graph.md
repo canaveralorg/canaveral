@@ -20,12 +20,12 @@ matches the Cargo graph.
 flowchart LR
   subgraph ws_root["root workspace"]
     canaveral_cli["canaveral-cli"]
-    canaveral_apple_native["canaveral-apple-native"]
-    canaveral_boot_bundle["canaveral-boot-bundle"]
     canaveral_agent["canaveral-agent"]
     canaveral_agent_protocol["canaveral-agent-protocol"]
     canaveral_api["canaveral-api"]
     canaveral_api_gen["canaveral-api-gen"]
+    canaveral_apple_native["canaveral-apple-native"]
+    canaveral_boot_bundle["canaveral-boot-bundle"]
     canaveral_capability["canaveral-capability"]
     canaveral_container["canaveral-container"]
     canaveral_contract_probe["canaveral-contract-probe"]
@@ -41,13 +41,13 @@ flowchart LR
     canaveral_install["canaveral-install"]
     canaveral_mesh["canaveral-mesh"]
     canaveral_mobile["canaveral-mobile"]
+    canaveral_mobile_native["canaveral-mobile-native"]
     canaveral_network["canaveral-network"]
     canaveral_store["canaveral-store"]
     canaveral_supervisor["canaveral-supervisor"]
     canaveral_vm["canaveral-vm"]
     canaveral_volume["canaveral-volume"]
     canaverald["canaverald"]
-    canaveral_mobile_native["canaveral-mobile-native"]
     canaveral_sdk_codegen["canaveral-sdk-codegen"]
     canaveral_sdk["canaveral-sdk"]
   end
@@ -57,10 +57,10 @@ flowchart LR
   canaveral_cli -.-> canaveral_domain
   canaveral_cli --> canaveral_sdk
   canaveral_console --> canaveral_sdk
-  canaveral_boot_bundle --> canaveral_agent_protocol
   canaveral_agent --> canaveral_agent_protocol
   canaveral_agent --> canaveral_capability
   canaveral_agent_protocol --> canaveral_capability
+  canaveral_boot_bundle --> canaveral_agent_protocol
   canaveral_container --> canaveral_domain
   canaveral_contract_probe --> canaveral_api
   canaveral_contract_probe --> canaveral_api_gen
@@ -85,6 +85,7 @@ flowchart LR
   canaveral_domain_storage --> canaveral_domain_cluster
   canaveral_domain_storage --> canaveral_domain_foundation
   canaveral_install --> canaveral_store
+  canaveral_mobile_native -.-> canaveral_mobile
   canaveral_network -.-> canaveral_mesh
   canaveral_store --> canaveral_domain
   canaveral_supervisor --> canaveral_vm
@@ -100,7 +101,6 @@ flowchart LR
   canaverald --> canaveral_store
   canaverald --> canaveral_supervisor
   canaverald --> canaveral_vm
-  canaveral_mobile_native -.-> canaveral_mobile
   canaveral_sdk -.-> canaveral_domain
 ```
 
@@ -108,12 +108,12 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | `canaveral-cli` | `apps/cli/` | root | `canaveral-domain (dev)`, `canaveral-sdk` |  |
 | `canaveral-console` | `apps/console/` | `apps/console/` | `canaveral-sdk` |  |
-| `canaveral-apple-native` | `crates/apple-native/` | root |  |  |
-| `canaveral-boot-bundle` | `crates/boot-bundle/` | root | `canaveral-agent-protocol` |  |
 | `canaveral-agent` | `crates/canaveral-agent/` | root | `canaveral-agent-protocol`, `canaveral-capability` |  |
-| `canaveral-agent-protocol` | `crates/canaveral-agent-protocol/` | root | `canaveral-capability` | `canaveral-boot-bundle`, `canaveral-agent`, `canaveral-domain-access`, `canaverald` |
+| `canaveral-agent-protocol` | `crates/canaveral-agent-protocol/` | root | `canaveral-capability` | `canaveral-agent`, `canaveral-boot-bundle`, `canaveral-domain-access`, `canaverald` |
 | `canaveral-api` | `crates/canaveral-api/` | root |  | `canaveral-contract-probe`, `canaveral-domain`, `canaverald` |
 | `canaveral-api-gen` | `crates/canaveral-api-gen/` | root |  | `canaveral-contract-probe` |
+| `canaveral-apple-native` | `crates/canaveral-apple-native/` | root |  |  |
+| `canaveral-boot-bundle` | `crates/canaveral-boot-bundle/` | root | `canaveral-agent-protocol` |  |
 | `canaveral-capability` | `crates/canaveral-capability/` | root |  | `canaveral-agent`, `canaveral-agent-protocol`, `canaveral-domain-access`, `canaverald` |
 | `canaveral-container` | `crates/canaveral-container/` | root | `canaveral-domain` | `canaverald` |
 | `canaveral-contract-probe` | `crates/canaveral-contract-probe/` | root | `canaveral-api`, `canaveral-api-gen` |  |
@@ -129,13 +129,13 @@ flowchart LR
 | `canaveral-install` | `crates/canaveral-install/` | root | `canaveral-store` | `canaverald` |
 | `canaveral-mesh` | `crates/canaveral-mesh/` | root |  | `canaveral-network (dev)`, `canaverald` |
 | `canaveral-mobile` | `crates/canaveral-mobile/` | root |  | `canaveral-mobile-native (dev)` |
+| `canaveral-mobile-native` | `crates/canaveral-mobile-native/` | root | `canaveral-mobile (dev)` |  |
 | `canaveral-network` | `crates/canaveral-network/` | root | `canaveral-mesh (dev)` | `canaverald` |
 | `canaveral-store` | `crates/canaveral-store/` | root | `canaveral-domain` | `canaveral-install`, `canaverald` |
 | `canaveral-supervisor` | `crates/canaveral-supervisor/` | root | `canaveral-vm` | `canaverald` |
 | `canaveral-vm` | `crates/canaveral-vm/` | root |  | `canaveral-supervisor`, `canaverald` |
 | `canaveral-volume` | `crates/canaveral-volume/` | root |  |  |
 | `canaverald` | `crates/canaverald/` | root | `canaveral-agent-protocol`, `canaveral-api`, `canaveral-capability`, `canaveral-container`, `canaveral-domain`, `canaveral-domain-access`, `canaveral-install`, `canaveral-mesh`, `canaveral-network`, `canaveral-store`, `canaveral-supervisor`, `canaveral-vm` |  |
-| `canaveral-mobile-native` | `crates/mobile-native/` | root | `canaveral-mobile (dev)` |  |
 | `canaveral-sdk-codegen` | `sdk/codegen/` | root |  |  |
 | `canaveral-sdk` | `sdk/rust/` | root | `canaveral-domain (dev)` | `canaveral-cli`, `canaveral-console` |
 

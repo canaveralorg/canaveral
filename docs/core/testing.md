@@ -98,7 +98,13 @@ crate below Access, and `core/foundation` tests
 links only lower owners in the order of
 [ownership](ownership.md#permitted-dependencies), and `npm run
 check:boundaries` in `validate` fails on an upward, sibling or coordinator
-edge. `core/foundation` tests the default daemon and standalone CLI, and runs
+edge. The same check holds every component to its kind in
+`script/boundaries.json`: a `contract` component depends only on contracts,
+and a `test` component only on contracts and tools. The daemon's integration
+tests reach its local reconciler and workload driver through the daemon's
+`testing` feature, which a self development dependency turns on for every
+test build, so `cargo test -p canaverald` needs no feature flag.
+`core/foundation` tests the default daemon and standalone CLI, and runs
 Clippy and the tests of `canaveral-api-gen`, which fail when
 `api/openapi.yaml` no longer matches its fragments. It builds the test agent
 and CLI before the HTTP tests run. The `validate` job has 15 minutes,

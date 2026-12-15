@@ -1,10 +1,12 @@
 [package]
 name = "canaveral-sdk"
 version.workspace = true
-description = "The Canaveral SDK: the one client of the Canaveral API"
 edition.workspace = true
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The Canaveral SDK: the one client of the Canaveral API"
 
 # Marks the crate as client code, which the daemon must never link. See
 # script/check_boundaries.mjs.

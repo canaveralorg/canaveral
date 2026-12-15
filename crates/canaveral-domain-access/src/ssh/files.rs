@@ -82,7 +82,7 @@ impl Files {
         Ok(())
     }
 
-    pub async fn invoke(
+    pub(super) async fn invoke(
         &mut self,
         dialer: &Dialer,
         request: Request,

@@ -1,0 +1,13 @@
+[package]
+name = "canaveral-apple-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Apple ownership helper that removes an owned VM instance directory only while its ownership receipt still matches"
+
+[[bin]]
+name = "apple-native-helper"
+path = "src/main.rs"

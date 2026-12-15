@@ -159,7 +159,7 @@ pub(super) struct Pin {
 }
 
 impl Pin {
-    pub fn new(
+    pub(super) fn new(
         directory: &Path,
         execution: Uuid,
         attested: Option<SshHostKey>,
@@ -181,12 +181,12 @@ impl Pin {
         })
     }
 
-    pub fn directory(&self) -> Arc<File> {
+    pub(super) fn directory(&self) -> Arc<File> {
         self.directory.clone()
     }
 
     /// Remove the pin of an ended execution. A missing pin is already removed.
-    pub fn retire(&self) -> io::Result<()> {
+    pub(super) fn retire(&self) -> io::Result<()> {
         let filename = self.path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         match rustix::fs::unlinkat(&*self.directory, filename, rustix::fs::AtFlags::empty()) {
             Ok(()) | Err(rustix::io::Errno::NOENT) => {}
@@ -494,7 +494,7 @@ impl Dialer {
 
     /// Reserve a transport within both bounds, then attach, verify the host
     /// key and authenticate it.
-    pub async fn connect(&self) -> CapabilityResult<Connection> {
+    pub(super) async fn connect(&self) -> CapabilityResult<Connection> {
         let permits = self.reserve()?;
         let key = self.credential.key(self.target).await?;
         Connection::connect(
@@ -574,7 +574,7 @@ pub(super) async fn deadline<T>(
 }
 
 impl Connection {
-    pub async fn connect(
+    pub(super) async fn connect(
         endpoint: &dyn SshEndpoint,
         target: LeaseTarget,
         execution: Uuid,
@@ -631,7 +631,7 @@ impl Connection {
         })
     }
 
-    pub async fn channel(&self) -> CapabilityResult<russh::Channel<client::Msg>> {
+    pub(super) async fn channel(&self) -> CapabilityResult<russh::Channel<client::Msg>> {
         deadline(self.handle.channel_open_session())
             .await
             .map_err(|_| ErrorCode::CapabilityChannelLost)?
@@ -641,7 +641,7 @@ impl Connection {
     /// Disconnect and let the attachment flush within the phase deadline,
     /// then drop it. Dropping without this still closes the attachment, but
     /// can cut off the final channel close and disconnect messages.
-    pub async fn close(mut self) {
+    pub(super) async fn close(mut self) {
         if !self.handle.is_closed() {
             let _ = deadline(
                 self.handle

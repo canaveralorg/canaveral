@@ -2,8 +2,10 @@
 name = "canaveral-domain-access"
 version.workspace = true
 edition.workspace = true
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 description = "Access owner of the Canaveral domain: capability dispatch over authorised targets, lifecycle delegation, network channels, providers, the remote relay, RFB and SSH"
 
 # An owner crate at the top of the owner order. It links the Environment,

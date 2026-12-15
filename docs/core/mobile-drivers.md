@@ -10,11 +10,11 @@ proven](#what-is-proven).
 | Crate | Role |
 | --- | --- |
 | `crates/canaveral-mobile` | The library. Decides what to create, launch, fence and remove. |
-| `crates/mobile-native` | The lease supervisor. A small process per device that outlives the daemon and stops the device at its deadline. |
+| `crates/canaveral-mobile-native` | The lease supervisor. A small process per device that outlives the daemon and stops the device at its deadline. |
 
 The library is a separate crate so that the supervisor stays small. They share
 JSON files in the device's private storage and one request line, not Rust
-types. `crates/mobile-native/tests/drivers.rs` runs the library against the
+types. `crates/canaveral-mobile-native/tests/drivers.rs` runs the library against the
 real supervisor binary, so the two cannot drift apart unnoticed.
 
 The supervisor changed in two ways since 0.9. It publishes the deadline it

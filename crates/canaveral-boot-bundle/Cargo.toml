@@ -2,6 +2,11 @@
 name = "canaveral-boot-bundle"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Assembles Linux boot bundles and builds the guest bootstrap"
 
 [dependencies]
 canaveral-agent-protocol = { path = "../canaveral-agent-protocol" }

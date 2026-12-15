@@ -135,7 +135,7 @@ core replaces it (D19). Read it at the tag for behaviour and edge cases.
 | `coordination/package-lock.json` | retired under D67 | Deleted in `703904fc` | CVRL-121 |
 | `coordination/package.json` | retired under D67 | Deleted in `703904fc` | CVRL-121 |
 | `coordination/src` | replaced by D19 | The Rust core: `crates/canaverald`, `crates/canaveral-domain`, `crates/canaveral-store` and the crates beside them. See [modules](#coordination-modules) | CVRL-121 |
-| `coordination/test` | retired under D67 | The mobile lease tests were carried into `crates/canaveral-mobile` and `crates/mobile-native` ([which ones](mobile-drivers.md#the-09-tests)) | CVRL-121, CVRL-133 |
+| `coordination/test` | retired under D67 | The mobile lease tests were carried into `crates/canaveral-mobile` and `crates/canaveral-mobile-native` ([which ones](mobile-drivers.md#the-09-tests)) | CVRL-121, CVRL-133 |
 | `coordination/tsconfig.json` | retired under D67 | Deleted in `703904fc` | CVRL-121 |
 
 ### Coordination modules
@@ -158,12 +158,12 @@ The 25 files of `coordination/src/providers` at the tag.
 
 | Path | Disposition | Destination or decision | Issue |
 | --- | --- | --- | --- |
-| `coordination/src/providers/android.ts`, `ios.ts`, `mobile.ts`, `mobile-native.ts`, `mobile-runtimes.ts`, `lease-supervision.ts` | kept and ported | The Android and iOS lease logic, in `crates/canaveral-mobile` beside the supervisor in `crates/mobile-native` ([changes](mobile-drivers.md#changed-from-09)) | CVRL-114, CVRL-133 |
+| `coordination/src/providers/android.ts`, `ios.ts`, `mobile.ts`, `mobile-native.ts`, `mobile-runtimes.ts`, `lease-supervision.ts` | kept and ported | The Android and iOS lease logic, in `crates/canaveral-mobile` beside the supervisor in `crates/canaveral-mobile-native` ([changes](mobile-drivers.md#changed-from-09)) | CVRL-114, CVRL-133 |
 | `coordination/src/providers/android-baselines.ts` | retired under D67 | Device baselines. Subsumed by snapshots in the architecture | CVRL-121 |
 | `coordination/src/providers/android-tunnels.ts`, `android-video.ts`, `ios-video.ts`, `simulator-display.ts` | retired under D67 | Recording, live view and tunnels, set aside by D33 | CVRL-121 |
 | `coordination/src/providers/ios-apps.ts`, `ios-artifact.ts` | retired under D67 | App operations return as contract operations when the mobile drivers are bound (D70) | CVRL-121 |
 | `coordination/src/providers/apple.ts`, `apple-binding.ts`, `apple-cold.ts`, `apple-nat.ts` | replaced by D27 | The Apple VM driver, `crates/canaveral-vm/src/apple.rs`, with the Swift helper | CVRL-113 |
-| `coordination/src/providers/apple-native.rs` | kept and ported | `crates/apple-native/src/native.rs` (`a1514c6f`) | CVRL-113 |
+| `coordination/src/providers/apple-native.rs` | kept and ported | `crates/canaveral-apple-native/src/native.rs` (`a1514c6f`) | CVRL-113 |
 | `coordination/src/providers/guest-tls.ts` | retired under D67 | Launch TLS identities for macOS guests. The Swift side has no test until the new driver issues launch identities ([why](apple-vms.md#evidence)) | CVRL-121 |
 | `coordination/src/providers/hyperv.ts` | retired under D67 | Windows machines are not hosts (D8) | CVRL-121 |
 | `coordination/src/providers/libvirt.ts`, `libvirt-native.ts`, `libvirt-ownership.ts`, `libvirt-process.ts` | replaced by D27 | QEMU driven directly by the daemon, in `crates/canaveral-vm` | CVRL-121 |
@@ -198,16 +198,16 @@ added after it.
 
 | Path | Disposition | Destination or decision | Issue |
 | --- | --- | --- | --- |
-| `crates/apple-native` | kept and ported | `crates/apple-native` (package `canaveral-apple-native`, binary `apple-native-helper`), standalone since `a1514c6f`. Not bound to the `Driver` contract | CVRL-113 |
+| `crates/apple-native` | kept and ported | `crates/canaveral-apple-native` (package `canaveral-apple-native`, binary `apple-native-helper`), standalone since `a1514c6f`. Not bound to the `Driver` contract | CVRL-113 |
 | `crates/apple-satellite` | replaced by D9 | The runner's job merges into the host role of `crates/canaverald`. Deleted in `19d47a39` | CVRL-120 |
-| `crates/boot-bundle` | kept and ported | `crates/boot-bundle` (packages `canaveral-boot-bundle` and `canaveral-bootstrap`). Boot manifest and launch format version 3 in `406a609a` | CVRL-132 |
+| `crates/boot-bundle` | kept and ported | `crates/canaveral-boot-bundle` (packages `canaveral-boot-bundle` and `canaveral-bootstrap`). Boot manifest and launch format version 3 in `406a609a` | CVRL-132 |
 | `crates/execution-core` | replaced by D9 | As `crates/apple-satellite`. Deleted in `19d47a39` | CVRL-120 |
 | `crates/guest-agent` | kept and ported | Its vsock channel, Linux boot and workspace disk checks moved into `crates/canaveral-agent`; the crate was deleted in `406a609a` ([what was ported and dropped](guest-agent.md#release-09-agent)) | CVRL-115, CVRL-132 |
 | `crates/guest-protocol` | kept and ported | `crates/canaveral-agent-protocol`; the crate and its wire document were deleted in `406a609a` | CVRL-115, CVRL-132 |
 | `crates/host-installer` | replaced by D22 | The install command in `crates/canaveral-install`. Its container runtime pins moved to `crates/canaveral-container/runtime-pins.json` (`4b13042c`). Deleted in `703904fc` | CVRL-119, CVRL-121 |
 | `crates/libvirt-native` | replaced by D27 | QEMU driven directly, in `crates/canaveral-vm`. Deleted in `19d47a39` | CVRL-120 |
-| `crates/mobile-native` | kept and ported | `crates/mobile-native` (package `canaveral-mobile-native`), with `crates/canaveral-mobile` beside it | CVRL-114, CVRL-133 |
-| `crates/model-execution` | replaced by D20 | Managed model endpoints, not built. Its `socket_owner` sources moved into `crates/mobile-native` in `fdff4163`; the rest was deleted in `19d47a39` | CVRL-120, CVRL-133 |
+| `crates/mobile-native` | kept and ported | `crates/canaveral-mobile-native` (package `canaveral-mobile-native`), with `crates/canaveral-mobile` beside it | CVRL-114, CVRL-133 |
+| `crates/model-execution` | replaced by D20 | Managed model endpoints, not built. Its `socket_owner` sources moved into `crates/mobile-native` (now `crates/canaveral-mobile-native`) in `fdff4163`; the rest was deleted in `19d47a39` | CVRL-120, CVRL-133 |
 | `crates/runner-client` | replaced by D9 | As `crates/apple-satellite`. Deleted in `19d47a39` | CVRL-120 |
 
 ## dashboard

@@ -2,8 +2,10 @@
 name = "canaveral-domain-cluster"
 version.workspace = true
 edition.workspace = true
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 description = "Cluster owner of the Canaveral domain: nodes, capacity, placement, protected-execution leases and the execution permit"
 
 # An owner crate. It links only canaveral-domain-foundation. See

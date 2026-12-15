@@ -27,7 +27,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-pub type ServerError = Box<dyn Error + Send + Sync>;
+pub(crate) type ServerError = Box<dyn Error + Send + Sync>;
 
 #[derive(Clone, Debug)]
 pub struct ListenConfig {

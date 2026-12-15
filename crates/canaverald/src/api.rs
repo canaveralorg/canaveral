@@ -82,7 +82,7 @@ pub(crate) struct State<S> {
 }
 
 impl<S: Store> State<S> {
-    pub async fn read(&self, actor: Actor, kind: QueryKind) -> ApiResult<Versioned<View>> {
+    pub(crate) async fn read(&self, actor: Actor, kind: QueryKind) -> ApiResult<Versioned<View>> {
         Ok(self
             .store
             .read(Query {
@@ -93,7 +93,7 @@ impl<S: Store> State<S> {
             .await??)
     }
 
-    pub async fn propose(self: &Arc<Self>, command: CommandV2) -> ApiResult<Applied>
+    pub(crate) async fn propose(self: &Arc<Self>, command: CommandV2) -> ApiResult<Applied>
     where
         S: 'static,
     {
@@ -121,7 +121,7 @@ impl<S: Store> State<S> {
 
     /// The committed outcome of `command`'s operation, without proposing it.
     /// `None` means the operation has not committed and would be new work.
-    pub async fn replay(&self, command: CommandV2) -> ApiResult<Option<Applied>> {
+    pub(crate) async fn replay(&self, command: CommandV2) -> ApiResult<Option<Applied>> {
         let View::Replay(outcome) = self
             .read(command.actor, QueryKind::Replay(Box::new(command)))
             .await?
@@ -136,7 +136,7 @@ impl<S: Store> State<S> {
         }
     }
 
-    pub async fn owner(&self, actor: Actor) -> ApiResult<Owner> {
+    pub(crate) async fn owner(&self, actor: Actor) -> ApiResult<Owner> {
         match actor {
             Actor::Session(_) => match self.read(actor, QueryKind::Session).await?.value {
                 View::Session(session) => Ok(Owner::Account(session.account_id)),

@@ -113,7 +113,7 @@ pub(super) struct Held {
 }
 
 impl Held {
-    pub fn packet(&mut self, packet: &[u8]) {
+    pub(super) fn packet(&mut self, packet: &[u8]) {
         match packet {
             [4, pressed, _, _, a, b, c, d] => {
                 let key = u32::from_be_bytes([*a, *b, *c, *d]);
@@ -130,7 +130,7 @@ impl Held {
         }
     }
 
-    pub fn release(&self) -> Vec<u8> {
+    pub(super) fn release(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         for &key in &self.keys {
             key_event(&mut bytes, key, false);
@@ -144,7 +144,7 @@ impl Held {
         bytes
     }
 
-    pub fn encode(&self, input: Input, size: Size) -> Result<Events, ErrorCode> {
+    pub(super) fn encode(&self, input: Input, size: Size) -> Result<Events, ErrorCode> {
         match input {
             Input::Pointer(args) => pointer(args, size),
             Input::Keys(args) => keys(args),

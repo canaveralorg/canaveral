@@ -2,8 +2,11 @@
 name = "canaveral-api-gen"
 version.workspace = true
 edition.workspace = true
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Assembles, validates and emits the public OpenAPI contract and its Rust server bindings"
 
 [dependencies]
 regex = "1"

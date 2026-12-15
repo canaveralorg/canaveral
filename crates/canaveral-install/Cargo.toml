@@ -2,8 +2,11 @@
 name = "canaveral-install"
 version.workspace = true
 edition.workspace = true
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Installs the running Canaveral binary as a single-node system service"
 
 [features]
 testing = ["dep:canaveral-store", "dep:tempfile"]

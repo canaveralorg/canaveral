@@ -1,5 +1,6 @@
 #![cfg(unix)]
 #![forbid(unsafe_code)]
+#![warn(unreachable_pub)]
 
 //! Access, at the top of the owner order of
 //! [docs/core/ownership.md](../../../docs/core/ownership.md): capability

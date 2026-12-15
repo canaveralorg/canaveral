@@ -1,9 +1,0 @@
-[package]
-name = "canaveral-apple-native"
-version.workspace = true
-edition.workspace = true
-publish = false
-
-[[bin]]
-name = "apple-native-helper"
-path = "src/main.rs"

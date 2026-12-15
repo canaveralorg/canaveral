@@ -1,11 +1,3 @@
-[graph]
-# Audit the new core. The kept 0.9 crates are not audited yet.
-exclude = [
-    "canaveral-apple-native",
-    "canaveral-boot-bundle",
-    "canaveral-mobile-native",
-]
-
 [advisories]
 unused-ignored-advisory = "deny"
 ignore = [
@@ -40,3 +32,9 @@ exceptions = [
 # listed here fails the check.
 unknown-registry = "deny"
 unknown-git = "deny"
+
+[bans]
+# Every dependency names a version. A path dependency inside this private
+# workspace may leave it out.
+wildcards = "deny"
+allow-wildcard-paths = true

@@ -6,10 +6,10 @@
 use super::*;
 use canaveral_capability as contract;
 use canaveral_domain_access::remote::testing::{large_transfer_actions, Loopback, CONTROL};
-use canaveral_domain_access::{RefusingConnector, CAPABILITY_CONNECT_TIMEOUT};
-use canaverald::capability_channel::{
+use canaveral_domain_access::remote::{
     AdmissionLimits, Client as ControlClient, LocalCapabilityHop, Refusal,
 };
+use canaveral_domain_access::{RefusingConnector, CAPABILITY_CONNECT_TIMEOUT};
 use canaverald::{CapabilityCall, FileTransferRoute};
 use std::sync::atomic::Ordering::SeqCst;
 

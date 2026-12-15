@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(unreachable_pub)]
 
 //! Foundation, the bottom of the owner order in
 //! [docs/core/ownership.md](../../../docs/core/ownership.md): the IDs,

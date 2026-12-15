@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(unreachable_pub)]
 
 //! Identity, above Foundation in the owner order of
 //! [docs/core/ownership.md](../../../docs/core/ownership.md): the Identity

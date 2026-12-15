@@ -179,11 +179,11 @@ test('input discovery requires explicit sharing for Rust, script, workflow and f
   // An input or reader that the area map does not place selects the full set by
   // itself. A workflow selects its readers, so it must declare what it shares.
   const shared = new Map([['tools/shared.json', new Set(['crates/canaveral-vm/apple-helper/reader.swift', '.github/workflows/test.yaml', 'unplaced/reader.mjs'])],
-    ['unplaced/data.json', new Set(['tools/reader.mjs'])], ['crates/canaveral-vm/data.json', new Set(['crates/boot-bundle/src/lib.rs'])]]);
+    ['unplaced/data.json', new Set(['tools/reader.mjs'])], ['crates/canaveral-vm/data.json', new Set(['crates/canaveral-boot-bundle/src/lib.rs'])]]);
   assert.deepEqual(undeclaredInputs(shared, [], scopedPath), [
     '.github/workflows/test.yaml reads undeclared input tools/shared.json',
     'crates/canaveral-vm/apple-helper/reader.swift reads undeclared input tools/shared.json',
-    'crates/boot-bundle/src/lib.rs reads undeclared input crates/canaveral-vm/data.json',
+    'crates/canaveral-boot-bundle/src/lib.rs reads undeclared input crates/canaveral-vm/data.json',
   ]);
   for (const path of ['unplaced/reader.mjs', 'unplaced/data.json']) assert.equal(classify([path], new Map()).full, true, path);
 });

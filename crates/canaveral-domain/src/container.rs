@@ -7,7 +7,7 @@ use crate::{
     ImageRef, PermanentSpec, PermanentWork, Resources, SecretRef, Timestamp, Version, VolumeRef,
 };
 mod visit;
-pub use visit::{cleanup_ready, plan_visit, slot_withdrawing, VisitAction, VisitPlacement};
+pub use visit::{plan_visit, slot_withdrawing, VisitAction, VisitPlacement};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

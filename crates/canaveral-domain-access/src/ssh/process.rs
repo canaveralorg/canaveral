@@ -209,7 +209,7 @@ impl View {
 }
 
 impl Job {
-    pub async fn open(
+    pub(super) async fn open(
         dialer: &Dialer,
         spec: Process,
         dimensions: Option<(u16, u16)>,
@@ -320,7 +320,7 @@ impl Job {
         Ok(job)
     }
 
-    pub fn drained(&self) -> bool {
+    pub(super) fn drained(&self) -> bool {
         self.status.lock().is_ok_and(|status| {
             status.exit.is_some()
                 && status.state != ProcessState::Running
@@ -329,7 +329,12 @@ impl Job {
         })
     }
 
-    pub fn inspect(&self, stdout: u64, stderr: u64, limit: u32) -> CapabilityResult<CommandStatus> {
+    pub(super) fn inspect(
+        &self,
+        stdout: u64,
+        stderr: u64,
+        limit: u32,
+    ) -> CapabilityResult<CommandStatus> {
         let mut state = self.status.lock().map_err(|_| ErrorCode::Internal)?;
         let done = state.state != ProcessState::Running;
         let stdout_range = state.stdout.read(stdout, limit, done)?;
@@ -347,7 +352,7 @@ impl Job {
         })
     }
 
-    pub fn attach(
+    pub(super) fn attach(
         &mut self,
         cursor: u64,
         limit: u32,
@@ -362,7 +367,7 @@ impl Job {
         Ok(TerminalOutput { earliest, output })
     }
 
-    pub async fn cancel(&self) -> CapabilityResult<()> {
+    pub(super) async fn cancel(&self) -> CapabilityResult<()> {
         {
             let mut state = self.status.lock().map_err(|_| ErrorCode::Internal)?;
             if state.finish_cancelled() {
@@ -397,20 +402,20 @@ impl Job {
         .map_err(|_| ErrorCode::CapabilityChannelLost)?
     }
 
-    pub async fn resize(&self, rows: u16, cols: u16) -> CapabilityResult<()> {
+    pub(super) async fn resize(&self, rows: u16, cols: u16) -> CapabilityResult<()> {
         window(rows, cols)?;
         deadline(self.writer.window_change(cols.into(), rows.into(), 0, 0))
             .await?
             .map_err(|_| ErrorCode::CapabilityIo)
     }
 
-    pub async fn write(&self, data: Vec<u8>) -> CapabilityResult<()> {
+    pub(super) async fn write(&self, data: Vec<u8>) -> CapabilityResult<()> {
         deadline(self.writer.data_bytes(data))
             .await?
             .map_err(|_| ErrorCode::CapabilityChannelLost)
     }
 
-    pub async fn close(&self) -> CapabilityResult<()> {
+    pub(super) async fn close(&self) -> CapabilityResult<()> {
         deadline(self.writer.close())
             .await?
             .map_err(|_| ErrorCode::CapabilityChannelLost)

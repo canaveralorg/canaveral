@@ -2,8 +2,10 @@
 name = "canaveral-domain-network"
 version.workspace = true
 edition.workspace = true
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 description = "Network owner of the Canaveral domain: ingress, hostnames and project networks"
 
 # An owner crate. It links only canaveral-domain-foundation. See

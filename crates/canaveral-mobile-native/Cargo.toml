@@ -1,12 +1,16 @@
 [package]
 name = "canaveral-mobile-native"
 version.workspace = true
-edition = "2021"
-publish = false
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Native helper for mobile devices: the lease supervisor and descriptor-confined file and PTY adapters"
 
 [dependencies]
 libc = "0.2"
-serde_json = "1"
+serde_json.workspace = true
 base64 = "0.22"
 
 [build-dependencies]

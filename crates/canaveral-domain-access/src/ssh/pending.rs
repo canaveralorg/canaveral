@@ -16,7 +16,7 @@ pub(super) struct Pending<const N: usize> {
 }
 
 impl<const N: usize> Pending<N> {
-    pub fn new(directory: Arc<File>, execution: Uuid, kind: &str) -> Arc<Self> {
+    pub(super) fn new(directory: Arc<File>, execution: Uuid, kind: &str) -> Arc<Self> {
         Arc::new(Self {
             directory,
             names: std::array::from_fn(|slot| name(execution, kind, slot)),
@@ -24,7 +24,7 @@ impl<const N: usize> Pending<N> {
         })
     }
 
-    pub fn check(&self) -> CapabilityResult<()> {
+    pub(super) fn check(&self) -> CapabilityResult<()> {
         let live = self.live.lock().map_err(|_| ErrorCode::Internal)?;
         self.free_slot(&live).map(|_| ())
     }
@@ -44,7 +44,7 @@ impl<const N: usize> Pending<N> {
         available.ok_or(ErrorCode::CapabilityLimitExceeded)
     }
 
-    pub fn begin(self: &Arc<Self>, record: &[u8]) -> CapabilityResult<Attempt<N>> {
+    pub(super) fn begin(self: &Arc<Self>, record: &[u8]) -> CapabilityResult<Attempt<N>> {
         let mut live = self.live.lock().map_err(|_| ErrorCode::Internal)?;
         let slot = self.free_slot(&live)?;
         let fd = openat(
@@ -73,7 +73,7 @@ pub(super) struct Attempt<const N: usize> {
 }
 
 impl<const N: usize> Attempt<N> {
-    pub fn settle(self) -> CapabilityResult<()> {
+    pub(super) fn settle(self) -> CapabilityResult<()> {
         unlinkat(
             &*self.pending.directory,
             self.pending.names[self.slot].as_str(),

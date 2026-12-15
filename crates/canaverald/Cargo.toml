@@ -2,12 +2,18 @@
 name = "canaverald"
 version.workspace = true
 edition.workspace = true
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The Canaveral daemon: the HTTP control plane and local host supervision"
 
 [features]
 default = ["installer"]
 installer = ["dep:canaveral-install"]
+# Opens the local reconciler and the workload driver to the integration tests.
+# The self development dependency below turns it on for every test build.
+testing = []
 native-host-fixture = ["canaveral-container/native-fixture", "canaveral-network/native-fixture"]
 
 [dependencies]
@@ -32,7 +38,6 @@ canaveral-supervisor = { path = "../canaveral-supervisor" }
 canaveral-vm = { path = "../canaveral-vm" }
 getrandom = "0.4"
 libc = "0.2"
-httpdate = "1"
 instant-acme = { version = "0.8.6", default-features = false, features = ["ring"] }
 http-body-util = "0.1"
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "native-tokio"] }
@@ -62,6 +67,7 @@ rustix = { version = "1", features = ["mount", "thread"] }
 socket2 = { version = "0.6", features = ["all"] }
 
 [target.'cfg(unix)'.dev-dependencies]
+canaverald = { path = ".", default-features = false, features = ["testing"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-manual-roots"] }
 # The handler traits of the generated contract, for tests/generated_handler.rs.
 canaveral-api = { path = "../canaveral-api", features = ["server"] }

@@ -3,7 +3,7 @@
 A boot bundle is what a node needs to boot a Linux guest directly: a kernel,
 an initrd that holds the bootstrap, a read-only root filesystem that holds
 the [guest agent](core/guest-agent.md), and a manifest that pins them.
-`crates/boot-bundle` assembles bundles and contains the bootstrap. The
+`crates/canaveral-boot-bundle` assembles bundles and contains the bootstrap. The
 manifest and launch formats are in `canaveral_agent_protocol::boot`.
 
 The assembler, the formats and the agent's boot decisions have portable

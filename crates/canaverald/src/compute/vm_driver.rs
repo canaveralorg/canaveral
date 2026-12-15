@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 /// The VM instance ID of one execution: its installation, object, replica,
 /// permit and lifecycle generation.
-pub fn instance_id(installation: Uuid, work: Execution) -> Uuid {
+pub(super) fn instance_id(installation: Uuid, work: Execution) -> Uuid {
     let bytes = serde_json::to_vec(&(
         "vm-instance-v1",
         installation,

@@ -33,13 +33,13 @@ test('Cargo selection follows transitive, target-specific and development depend
 
 const cargo = new Map([
   ['crates/canaveral-domain/', new Set(['foundation', 'installer'])],
-  ['crates/mobile-native/', new Set(['mobile-native'])],
+  ['crates/canaveral-mobile-native/', new Set(['mobile-native'])],
 ]);
 for (const [label, paths, enabled, full, inputs] of [
   ['docs', ['docs/core/testing.md', 'crates/canaveral-domain/README.md'], [], false],
   ['test-read docs', ['docs/core/mesh.md'], ['lab'], false, new Map([['docs/core/mesh.md', ['script/lab/lab.test.mjs']]])],
   ['core dependency', ['crates/canaveral-domain/src/lib.rs'], ['foundation', 'installer'], false],
-  ['native helper', ['crates/mobile-native/src/lib.rs'], ['mobile-native'], false],
+  ['native helper', ['crates/canaveral-mobile-native/src/lib.rs'], ['mobile-native'], false],
   ['release tooling', ['script/release/package.mjs'], ['release'], false],
   ['Renovate configuration selects the tooling checks only', ['renovate.json'], ['tooling'], false],
   ['guest agent build and trial', ['tools/linux-agent/build.sh', 'tools/linux-agent/build-static.sh', 'tools/linux-guest-builder/build-rust.sh', 'tools/image-trial/guest.sh'], ['linux-agent', 'tooling'], false],

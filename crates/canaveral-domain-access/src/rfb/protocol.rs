@@ -45,7 +45,7 @@ pub(super) struct Size {
 }
 
 impl Size {
-    pub fn new(width: u32, height: u32) -> Result<Self> {
+    pub(super) fn new(width: u32, height: u32) -> Result<Self> {
         if width == 0
             || height == 0
             || width > u32::from(MAX_WIDTH)
@@ -130,7 +130,7 @@ fn valid_pixel_format(format: &[u8]) -> bool {
 }
 
 impl Framebuffer {
-    pub async fn handshake(
+    pub(super) async fn handshake(
         socket: &mut (impl AsyncRead + AsyncWrite + Unpin),
         allowed: Size,
     ) -> Result<Self> {
@@ -201,7 +201,7 @@ impl Framebuffer {
         .map_err(|_| ErrorCode::CapabilityDeadlineExceeded)?
     }
 
-    pub fn request(&self, incremental: bool) -> [u8; 10] {
+    pub(super) fn request(&self, incremental: bool) -> [u8; 10] {
         let [w1, w2] = self.size.width.to_be_bytes();
         let [h1, h2] = self.size.height.to_be_bytes();
         [3, u8::from(incremental), 0, 0, 0, 0, w1, w2, h1, h2]
@@ -209,7 +209,7 @@ impl Framebuffer {
 
     /// An unchanged incremental screen can stay silent indefinitely. Once a
     /// message starts, its complete body must arrive within the I/O deadline.
-    pub async fn update(
+    pub(super) async fn update(
         &mut self,
         reader: &mut (impl AsyncRead + Unpin),
         incremental: bool,
