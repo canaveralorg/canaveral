@@ -7,6 +7,7 @@
 mod attached_network;
 #[cfg(any(target_os = "linux", test))]
 mod journal;
+pub mod launch;
 #[cfg(target_os = "linux")]
 mod native;
 #[cfg(any(target_os = "linux", test))]

@@ -505,6 +505,25 @@ fn engine_unavailable(_: impl std::fmt::Debug) -> Failure {
     local("host_executor_engine_unavailable")
 }
 
+/// The host executor error for a replica the container engine refuses to launch.
+fn launch_refused(refusal: containers::launch::LaunchRefusal) -> Failure {
+    use containers::launch::LaunchRefusal;
+    match refusal {
+        LaunchRefusal::AttachedInputs => local("host_executor_attached_inputs_unsupported"),
+        LaunchRefusal::ImageMissing(_) => local("host_executor_committed_image_missing"),
+        LaunchRefusal::ImageProcess(refusal) => {
+            tracing::warn!(
+                condition = "host_executor_image_process_unsupported",
+                field = refusal.field(),
+                "image process configuration refused"
+            );
+            local("host_executor_image_process_unsupported")
+        }
+        LaunchRefusal::ProcessInvalid => local("host_executor_process_invalid"),
+        LaunchRefusal::InvalidMember => engine_unavailable(refusal),
+    }
+}
+
 #[cfg(all(test, feature = "native-host-fixture"))]
 #[derive(Default)]
 pub(crate) struct FixtureControl {
@@ -2046,76 +2065,30 @@ impl Host {
         };
         let client = self.registry_client(scope)?;
         let mut pulled = BTreeMap::new();
-        let mut containers = Vec::new();
-        for member in &service.containers {
-            if !member.volumes.is_empty()
-                || !member.secrets.is_empty()
-                || member.resources.gpu_memory_bytes != 0
-            {
-                return Err(local("host_executor_attached_inputs_unsupported"));
+        // Translation checks members in order and stops at the first image
+        // not yet pulled, so each image is pulled only once every earlier
+        // member has been checked.
+        let replica = loop {
+            match containers::launch::replica_spec(service, &pulled, self.settings.process_limit) {
+                Ok(replica) => break replica,
+                Err(containers::launch::LaunchRefusal::ImageMissing(image)) => {
+                    let pin = intent
+                        .dispatch
+                        .images
+                        .get(&image)
+                        .ok_or_else(|| local("host_executor_committed_image_missing"))?;
+                    pulled.insert(
+                        image,
+                        client
+                            .pull(&registry::ResolvedImage::from(pin))
+                            .await
+                            .map_err(|_| local("host_executor_registry_pull_refused"))?,
+                    );
+                }
+                Err(refusal) => return Err(launch_refused(refusal)),
             }
-            if let std::collections::btree_map::Entry::Vacant(slot) = pulled.entry(member.image.id)
-            {
-                let pin = intent
-                    .dispatch
-                    .images
-                    .get(&member.image.id)
-                    .ok_or_else(|| local("host_executor_committed_image_missing"))?;
-                let resolved =
-                    serde_json::from_value(serde_json::to_value(pin).map_err(engine_unavailable)?)
-                        .map_err(engine_unavailable)?;
-                slot.insert(
-                    client
-                        .pull(&resolved)
-                        .await
-                        .map_err(|_| local("host_executor_registry_pull_refused"))?,
-                );
-            }
-            let image = &pulled[&member.image.id];
-            let launch = image.checked_process().map_err(|refusal| {
-                tracing::warn!(
-                    condition = "host_executor_image_process_unsupported",
-                    field = refusal.field(),
-                    "image process configuration refused"
-                );
-                local("host_executor_image_process_unsupported")
-            })?;
-            // The Kubernetes override rule over the verified image config. The merged vector
-            // is checked again with the rule the control API applies.
-            let command = member.launch_arguments(&launch.entrypoint, &launch.cmd);
-            if !canaveral_domain::process_arguments_valid(&command) {
-                return Err(local("host_executor_process_invalid"));
-            }
-            containers.push(containers::ContainerSpec {
-                name: member.name.clone().try_into().map_err(engine_unavailable)?,
-                image: image.image_digest().clone(),
-                command,
-                environment: launch.environment.clone(),
-                limits: containers::Limits {
-                    cpu_millis: member
-                        .resources
-                        .cpu_millicores
-                        .try_into()
-                        .map_err(engine_unavailable)?,
-                    memory_bytes: member.resources.memory_bytes,
-                    processes: self.settings.process_limit,
-                },
-                ports: member
-                    .ports
-                    .iter()
-                    .map(|port| containers::Port {
-                        number: port.port,
-                        protocol: containers::Protocol::Tcp,
-                    })
-                    .collect(),
-                volumes: Vec::new(),
-                secrets: Vec::new(),
-            });
-        }
-        Ok((
-            containers::ReplicaSpec { containers },
-            pulled.into_values().collect(),
-        ))
+        };
+        Ok((replica, pulled.into_values().collect()))
     }
 
     fn registry_client(

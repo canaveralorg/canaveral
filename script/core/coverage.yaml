@@ -7625,6 +7625,14 @@ coverage:
           - http::reconcile_cases::protected_and_superseded_grants_cannot_dispatch
           - http::reconcile_cases::committed_protection_is_refused_before_any_host_call
           - http::reconcile_cases::supersession_between_observation_and_effect_blocks_the_driver
+          - canaverald::reconcile::slot::tests::a_slot_held_by_another_node_is_remote_dispatch
+          - canaverald::reconcile::slot::tests::a_volume_condition_that_no_longer_matches_is_refreshed_first
+          - canaverald::reconcile::slot::tests::an_older_permit_still_running_keeps_the_slot_idle
+          - canaverald::reconcile::slot::tests::a_permitted_slot_refreshes_readiness_before_it_drives
+          - canaverald::reconcile::slot::tests::an_untracked_start_waits_for_its_volumes
+          - canaverald::reconcile::slot::tests::a_stopped_untracked_permit_is_forgotten_before_the_local_node_is_read
+          - canaverald::reconcile::owner::tests::each_permanent_kind_maps_to_its_execution_owner
+          - canaverald::reconcile::compute::tests::restart_back_off_doubles_per_exit_up_to_sixty_four_ticks
 
   - capabilities:
       - trait:WorkloadDriver.observe
@@ -9569,6 +9577,15 @@ coverage:
           - canaverald-bin::node_enrolment::placement::tests::rejects_stale_and_foreign_dispatch_before_acceptance
           - canaverald-bin::node_enrolment::placement::tests::uncertain_execution_reopens_for_observation_only
           - canaverald-bin::remote_placement::tests::imports_are_private_scoped_and_digest_pinned
+          - canaverald-bin::remote_placement::plan::tests::a_slot_outside_the_service_is_done
+          - canaverald-bin::remote_placement::plan::tests::a_withdrawn_slot_cleans_up_its_permit_then_releases
+          - canaverald-bin::remote_placement::plan::tests::an_older_generation_permit_is_cleaned_up_before_a_start
+          - canaverald-bin::remote_placement::plan::tests::an_unused_reservation_is_released
+          - canaverald-bin::remote_placement::plan::tests::unpinned_images_are_resolved_by_replica_zero_only
+          - canaverald-bin::remote_placement::plan::tests::pinned_images_reserve_a_host_then_offer_it
+      - job: core/container
+        tests:
+          - canaveral_container::registry::tests::resolved_images_convert_to_and_from_committed_pins_field_by_field
       - job: core/foundation-store
         tests:
           - command_roundtrip::command_roundtrip
@@ -9837,6 +9854,12 @@ coverage:
           - canaveral_container::registry::tests::pull_exposes_process_defaults_from_pinned_config
           - canaveral_container::registry::tests::process_projection_refuses_ambiguous_or_unsupported_defaults
           - canaveral_container::registry::tests::nginx_unprivileged_linux_config_preserves_the_exact_argument_vector
+          - canaveral_container::launch::tests::a_member_launches_its_image_process_with_the_declared_override
+          - canaveral_container::launch::tests::attached_inputs_are_refused_before_the_image_is_needed
+          - canaveral_container::launch::tests::a_missing_image_names_the_first_member_that_needs_it
+          - canaveral_container::launch::tests::a_refused_image_process_names_its_field
+          - canaveral_container::launch::tests::an_invalid_merged_process_is_refused
+          - canaveral_container::launch::tests::a_member_the_engine_cannot_name_or_limit_is_refused
       - job: core/host-executor-native
         tests:
           - canaverald-bin::node_enrolment::control::renewal_tests::host_executor_native::enrolled_container_stops_when_its_control_grants_end

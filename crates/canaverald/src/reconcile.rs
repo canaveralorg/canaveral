@@ -1,18 +1,24 @@
+mod compute;
+mod container;
+mod journal;
+mod owner;
+mod slot;
+
 use crate::workload_host::*;
 use canaveral_domain::{
-    permanent_assignment, Actor, Applied, Command, CommandV2, ErrorCode, Fingerprint, Mutation,
-    NodeActor, Object, Operation, Outcome, PermanentConditionType, PermanentConfig,
-    PermanentExecution, PermanentHold, PermanentObservation, PermanentObservationState,
-    PermanentProtection, PermanentResolution, PermanentResource, PermanentRun, PermanentRunUpdate,
-    PermanentState, PlacementDecision, Query, QueryKind, ReplicaReport, ReplicaState, Resource,
-    StopEvidence, Store, StoreError, Version, View, VolumeAccess,
+    permanent_assignment, Actor, Applied, Command, CommandV2, ErrorCode, Mutation, Node, NodeActor,
+    Object, Outcome, PermanentExecution, PermanentHold, PermanentObservation,
+    PermanentObservationState, PermanentProtection, PermanentResolution, PermanentResource,
+    PermanentRun, PermanentRunUpdate, PermanentState, PlacementDecision, Query, QueryKind,
+    ReplicaReport, ReplicaState, Resource, StopEvidence, Store, StoreError, Version, View,
+    VolumeAccess,
 };
-use serde::{Deserialize, Serialize};
-use std::{
-    io,
-    path::{Path, PathBuf},
-    time::Duration,
+use journal::{
+    held_step, journal_operation, operation_id, pending_reason, read_journal, save_journal, Journal,
 };
+use owner::ExecutionOwner;
+use slot::{plan_slot, SlotAction, SlotInput};
+use std::{io, path::PathBuf, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
@@ -83,15 +89,6 @@ impl RunView {
             resource: Some(view.resource),
         }
     }
-}
-
-#[derive(Default, Deserialize, Serialize)]
-struct Journal {
-    pending: Option<DriverOperation>,
-    held: bool,
-    attempt: u32,
-    created: bool,
-    started: bool,
 }
 
 enum HoldRequest {
@@ -711,8 +708,8 @@ impl<D: WorkloadDriver> Reconciler<D> {
         replica: u16,
         view: PermanentExecution,
     ) -> Result<ReconcileStep> {
-        let resource = &view.resource;
-        let revision = resource.version;
+        let revision = view.resource.version;
+        let generation = view.resource.generation;
         let workload_id = permanent_assignment(object, replica);
         let View::AssignmentNode(assignment) = self
             .read(store, QueryKind::AssignmentNode { workload_id })
@@ -720,100 +717,160 @@ impl<D: WorkloadDriver> Reconciler<D> {
         else {
             return Err(StoreError::Corrupt.into());
         };
-        if assignment.is_some_and(|node| node != self.node)
-            || view.permit.is_some_and(|permit| permit.node != self.node)
-        {
-            return Err(ReconcileError::RemoteDispatchUnavailable);
-        }
-        let deleting = resource.state == PermanentState::Deleting;
-        let scaling_down = replica >= resource.spec.replica_count()
-            && view.retiring_replica.is_some_and(|last| replica <= last);
-        let protected = view.protection != PermanentProtection::Local;
-        if !deleting && !scaling_down && !protected {
-            let desired = match view.volumes.access {
-                VolumeAccess::Blocked(ErrorCode::VolumeWriterBusy) => {
-                    Some(PermanentConditionType::VolumeWriterBusy)
-                }
-                VolumeAccess::Blocked(ErrorCode::VolumeDetachHeld) => {
-                    Some(PermanentConditionType::VolumeDetachHeld)
-                }
-                VolumeAccess::Blocked(_) | VolumeAccess::RequiresAttachment => {
-                    Some(PermanentConditionType::VolumeNotReady)
-                }
-                VolumeAccess::Ready => None,
-            };
-            let replica_label = format!("Replica {replica}");
-            let current = resource.conditions.iter().find(|condition| {
-                matches!(
-                    condition.kind,
-                    PermanentConditionType::VolumeWriterBusy
-                        | PermanentConditionType::VolumeDetachHeld
-                        | PermanentConditionType::VolumeNotReady
-                ) && condition.message.as_deref() == Some(replica_label.as_str())
-            });
-            if desired != current.map(|condition| condition.kind) {
-                self.propose(
-                    store,
-                    Mutation::RefreshPermanentVolumes { object, replica },
-                    revision,
-                )
-                .await?;
-                return Ok(ReconcileStep::Progress);
-            }
-        }
-        if view
-            .runs
-            .iter()
-            .any(|run| run.work.replica == replica && Some(run.work.permit) != view.permit)
-        {
-            return Ok(ReconcileStep::Idle);
-        }
-        if let Some(permit) = view.permit {
-            let execution = Execution {
+        let mut local = None;
+        loop {
+            let action = plan_slot(&SlotInput {
+                node: self.node,
                 object,
                 replica,
-                permit,
-            };
-            if view.refresh_service_readiness {
-                self.propose(
-                    store,
-                    Mutation::RefreshServiceReadiness { work: execution },
-                    revision,
-                )
-                .await?;
-                return Ok(ReconcileStep::Progress);
-            }
-            let tracked = view.runs.iter().any(|run| run.work == execution);
-            let stopped = resource.observed.iter().any(|report| {
-                report.replica == replica
-                    && report.permit_id == permit.id
-                    && report.state == ReplicaState::Stopped
+                view: &view,
+                assignment,
+                local: local.as_ref(),
             });
-            if tracked || !stopped {
-                if !tracked && can_start(&view, execution) {
-                    match view.volumes.access {
-                        VolumeAccess::Blocked(reason) => {
-                            return Ok(ReconcileStep::PlacementBlocked(reason))
+            match action {
+                SlotAction::RemoteDispatch => {
+                    return Err(ReconcileError::RemoteDispatchUnavailable)
+                }
+                SlotAction::RefreshVolumes => {
+                    self.propose(
+                        store,
+                        Mutation::RefreshPermanentVolumes { object, replica },
+                        revision,
+                    )
+                    .await?;
+                    return Ok(ReconcileStep::Progress);
+                }
+                SlotAction::RefreshReadiness(work) => {
+                    self.propose(store, Mutation::RefreshServiceReadiness { work }, revision)
+                        .await?;
+                    return Ok(ReconcileStep::Progress);
+                }
+                SlotAction::GrantAttachments(work) => {
+                    self.propose(store, Mutation::GrantVolumeAttachments { work }, revision)
+                        .await?;
+                    return Ok(ReconcileStep::Idle);
+                }
+                SlotAction::Drive(execution) => {
+                    return self
+                        .drive(store, execution, RunView::for_slot(view, execution))
+                        .await;
+                }
+                SlotAction::Forget(execution) => {
+                    self.remove_journal(execution)?;
+                    local = Some(self.local_node(store).await?);
+                }
+                SlotAction::ReadLocalNode => local = Some(self.local_node(store).await?),
+                SlotAction::Release => return self.release(store, workload_id, revision).await,
+                SlotAction::FinishScaleDown => {
+                    return match self
+                        .propose(
+                            store,
+                            Mutation::FinishServiceScaleDown { object, replica },
+                            revision,
+                        )
+                        .await
+                    {
+                        Ok(_) => Ok(ReconcileStep::Progress),
+                        Err(ReconcileError::Rejected(ErrorCode::PermanentBusy)) => {
+                            Ok(ReconcileStep::Idle)
                         }
-                        VolumeAccess::RequiresAttachment => {
+                        Err(error) => Err(error),
+                    };
+                }
+                SlotAction::ConfirmRemoval => {
+                    return match self
+                        .propose(
+                            store,
+                            Mutation::ConfirmPermanentRemoval { object },
+                            revision,
+                        )
+                        .await
+                    {
+                        Ok(_) => Ok(ReconcileStep::Progress),
+                        Err(ReconcileError::Rejected(ErrorCode::PermanentBusy)) => {
+                            Ok(ReconcileStep::Idle)
+                        }
+                        Err(error) => Err(error),
+                    };
+                }
+                SlotAction::ProtectionUnavailable => {
+                    return Err(ReconcileError::ProtectionUnavailable)
+                }
+                SlotAction::Place(request) => {
+                    let View::PlacementDecision(decision) = self
+                        .read(
+                            store,
+                            QueryKind::PlanPlacement {
+                                workload_id,
+                                request,
+                            },
+                        )
+                        .await?
+                    else {
+                        return Err(StoreError::Corrupt.into());
+                    };
+                    match decision {
+                        PlacementDecision::Place {
+                            node,
+                            expected_revision,
+                            ..
+                        } if node == self.node => {
                             self.propose(
                                 store,
-                                Mutation::GrantVolumeAttachments { work: execution },
+                                Mutation::AssignPermanent {
+                                    node,
+                                    expected_revision,
+                                    object,
+                                    replica,
+                                    generation,
+                                },
                                 revision,
                             )
                             .await?;
-                            return Ok(ReconcileStep::Idle);
                         }
-                        VolumeAccess::Ready => {}
+                        PlacementDecision::Blocked { reason, .. } => {
+                            return Ok(ReconcileStep::PlacementBlocked(reason))
+                        }
+                        _ => return Err(ReconcileError::RemoteDispatchUnavailable),
                     }
+                    return Ok(ReconcileStep::Progress);
                 }
-                return self
-                    .drive(store, execution, RunView::for_slot(view, execution))
-                    .await;
+                SlotAction::Permit => {
+                    // The grant is durable and binds the reservation revision. A
+                    // delayed or replayed reply never goes straight to the driver.
+                    let result = self
+                        .propose(
+                            store,
+                            Mutation::PermitPermanentReport {
+                                object,
+                                replica,
+                                generation,
+                                node: self.node,
+                            },
+                            revision,
+                        )
+                        .await;
+                    if matches!(
+                        result,
+                        Err(ReconcileError::Rejected(
+                            ErrorCode::PermanentReportAuthority
+                        ))
+                    ) {
+                        // A node policy change can invalidate the reservation shape.
+                        // The domain refuses release unless there is stop evidence.
+                        return self.release(store, workload_id, revision).await;
+                    }
+                    result?;
+                    return Ok(ReconcileStep::Progress);
+                }
+                SlotAction::Blocked(reason) => return Ok(ReconcileStep::PlacementBlocked(reason)),
+                SlotAction::Idle => return Ok(ReconcileStep::Idle),
             }
-            self.remove_journal(execution)?;
         }
-        let View::Resource(Resource::Node(node)) = self
+    }
+
+    async fn local_node(&self, store: &impl Store) -> Result<Node> {
+        match self
             .read(
                 store,
                 QueryKind::LocalNode {
@@ -821,150 +878,10 @@ impl<D: WorkloadDriver> Reconciler<D> {
                 },
             )
             .await?
-        else {
-            return Err(StoreError::Corrupt.into());
-        };
-        let eligible_role = resource
-            .spec
-            .placement_for(resource.project, &node)
-            .is_some_and(|request| node.cluster.roles.host.contains(&request.role));
-        let current_reservation = view.reservation.is_some_and(|reserved| {
-            reserved.node == self.node && reserved.generation == resource.generation
-        });
-        if assignment.is_some()
-            && (deleting
-                || scaling_down
-                || protected
-                || view.permit.is_some_and(|permit| {
-                    !view.restart_reserved
-                        && permit.reservation_revision == view.reservation_revision
-                })
-                || !current_reservation
-                || !eligible_role
-                || node.cluster.placement.draining
-                || node.cluster.placement.fenced)
         {
-            return self.release(store, workload_id, revision).await;
+            View::Resource(Resource::Node(node)) => Ok(node),
+            _ => Err(StoreError::Corrupt.into()),
         }
-        if scaling_down {
-            // Cleanup and capacity release are independent. The committed span
-            // and its project quota still contract from the highest ordinal.
-            if view.retiring_replica != Some(replica) {
-                return Ok(ReconcileStep::Idle);
-            }
-            return match self
-                .propose(
-                    store,
-                    Mutation::FinishServiceScaleDown { object, replica },
-                    revision,
-                )
-                .await
-            {
-                Ok(_) => Ok(ReconcileStep::Progress),
-                Err(ReconcileError::Rejected(ErrorCode::PermanentBusy)) => Ok(ReconcileStep::Idle),
-                Err(error) => Err(error),
-            };
-        }
-        if deleting {
-            if replica + 1 == resource.spec.replica_count() {
-                return match self
-                    .propose(
-                        store,
-                        Mutation::ConfirmPermanentRemoval { object },
-                        revision,
-                    )
-                    .await
-                {
-                    Ok(_) => Ok(ReconcileStep::Progress),
-                    Err(ReconcileError::Rejected(ErrorCode::PermanentBusy)) => {
-                        Ok(ReconcileStep::Idle)
-                    }
-                    Err(error) => Err(error),
-                };
-            }
-            return Ok(ReconcileStep::Idle);
-        }
-        if protected {
-            return Err(ReconcileError::ProtectionUnavailable);
-        }
-        if view.restart_blocked {
-            return Ok(ReconcileStep::Idle);
-        }
-        let Some(mut request) = resource.spec.placement_for(resource.project, &node) else {
-            return Ok(ReconcileStep::Idle); // ingress owns routes
-        };
-        if let VolumeAccess::Blocked(reason) = view.volumes.access {
-            return Ok(ReconcileStep::PlacementBlocked(reason));
-        }
-        if view.volumes.node.is_some_and(|node| node != self.node) {
-            return Ok(ReconcileStep::PlacementBlocked(ErrorCode::VolumeNotReady));
-        }
-        request.required_node = Some(self.node.node_id);
-        if assignment.is_none() {
-            let View::PlacementDecision(decision) = self
-                .read(
-                    store,
-                    QueryKind::PlanPlacement {
-                        workload_id,
-                        request,
-                    },
-                )
-                .await?
-            else {
-                return Err(StoreError::Corrupt.into());
-            };
-            match decision {
-                PlacementDecision::Place {
-                    node,
-                    expected_revision,
-                    ..
-                } if node == self.node => {
-                    self.propose(
-                        store,
-                        Mutation::AssignPermanent {
-                            node,
-                            expected_revision,
-                            object,
-                            replica,
-                            generation: resource.generation,
-                        },
-                        revision,
-                    )
-                    .await?;
-                }
-                PlacementDecision::Blocked { reason, .. } => {
-                    return Ok(ReconcileStep::PlacementBlocked(reason))
-                }
-                _ => return Err(ReconcileError::RemoteDispatchUnavailable),
-            }
-        } else {
-            // The grant is durable and binds the reservation revision. A
-            // delayed or replayed reply never goes straight to the driver.
-            let result = self
-                .propose(
-                    store,
-                    Mutation::PermitPermanentReport {
-                        object,
-                        replica,
-                        generation: resource.generation,
-                        node: self.node,
-                    },
-                    revision,
-                )
-                .await;
-            if matches!(
-                result,
-                Err(ReconcileError::Rejected(
-                    ErrorCode::PermanentReportAuthority
-                ))
-            ) {
-                // A node policy change can invalidate the reservation shape.
-                // The domain refuses release unless there is stop evidence.
-                return self.release(store, workload_id, revision).await;
-            }
-            result?;
-        }
-        Ok(ReconcileStep::Progress)
     }
 
     async fn release(
@@ -1162,18 +1079,6 @@ impl<D: WorkloadDriver> Reconciler<D> {
                 ));
         self.observe_skips.remove(&execution.permit.id);
 
-        let container_index = |name: &str| match view
-            .resource
-            .as_ref()
-            .map(|resource| &resource.spec.workload)
-        {
-            Some(PermanentConfig::Service(service)) => service
-                .containers
-                .iter()
-                .position(|item| item.name == name)
-                .and_then(|index| u16::try_from(index).ok()),
-            _ => None,
-        };
         let state = match &observed.state {
             DriverState::Running { ready } => PermanentObservationState::Running { ready: *ready },
             DriverState::Absent => PermanentObservationState::Absent,
@@ -1181,7 +1086,7 @@ impl<D: WorkloadDriver> Reconciler<D> {
             DriverState::Exited { container, failed } => PermanentObservationState::Exited {
                 container: match (container, runnable) {
                     (Some(name), true) => Some(
-                        container_index(name)
+                        container::container_index(view.resource.as_ref(), name)
                             .ok_or(ReconcileError::Rejected(ErrorCode::InvalidRequest))?,
                     ),
                     // For a retiring permit, only distinguish a component
@@ -1229,48 +1134,17 @@ impl<D: WorkloadDriver> Reconciler<D> {
             _ => version,
         };
         let mut changed = projected.is_some();
-        if runnable && state == (PermanentObservationState::Running { ready: true }) {
-            if let Some(PermanentConfig::Service(service)) = view
-                .resource
-                .as_ref()
-                .map(|resource| &resource.spec.workload)
-            {
-                if service
-                    .containers
-                    .iter()
-                    .any(|container| container.health_check.is_some())
-                {
-                    if let Ok(Ok(reports)) = tokio::time::timeout(
-                        self.driver_timeout,
-                        self.driver.probe_service(execution, service),
-                    )
-                    .await
-                    {
-                        if reports.len() > service.containers.len() {
-                            return Err(ReconcileError::Rejected(ErrorCode::InvalidRequest));
-                        }
-                        for report in reports {
-                            match self
-                                .propose(
-                                    store,
-                                    Mutation::ReportServiceProbe {
-                                        work: execution,
-                                        report,
-                                    },
-                                    version,
-                                )
-                                .await
-                            {
-                                Ok(Applied::Resource(_)) => changed = true,
-                                Ok(_)
-                                | Err(ReconcileError::Rejected(ErrorCode::PermanentReportStale)) => {
-                                }
-                                Err(error) => return Err(error),
-                            }
-                        }
-                    }
-                }
-            }
+        let owner = view
+            .resource
+            .as_ref()
+            .and_then(|resource| ExecutionOwner::of(resource.spec.kind()));
+        if runnable
+            && state == (PermanentObservationState::Running { ready: true })
+            && owner == Some(ExecutionOwner::Container)
+        {
+            changed |= self
+                .report_probes(store, execution, view.resource.as_ref(), version)
+                .await?;
         }
         let stopped = state == PermanentObservationState::Absent
             && projected.is_some_and(|resource| {
@@ -1307,13 +1181,10 @@ impl<D: WorkloadDriver> Reconciler<D> {
         }
         let effect = if runnable {
             if view.volume_access == VolumeAccess::Ready {
-                let service = view.resource.as_ref().is_some_and(|resource| {
-                    resource.spec.kind() == canaveral_domain::PermanentKind::Service
-                });
                 self.next_running_effect(
                     store,
                     tracked,
-                    service,
+                    owner,
                     state,
                     observed.exits,
                     uncertain_if_live,
@@ -1386,7 +1257,7 @@ impl<D: WorkloadDriver> Reconciler<D> {
         &self,
         store: &impl Store,
         run: Option<PermanentRun>,
-        service: bool,
+        owner: Option<ExecutionOwner>,
         state: PermanentObservationState,
         exits: u32,
         uncertain: bool,
@@ -1396,20 +1267,10 @@ impl<D: WorkloadDriver> Reconciler<D> {
             PermanentObservationState::Stopped if !uncertain => Some((DriverStep::Start, None)),
             PermanentObservationState::Exited { container, .. } => {
                 // A service restarts through a fresh permit after its run retires.
-                if service {
+                if owner == Some(ExecutionOwner::Container) {
                     return Ok(None);
                 }
-                let Some(exit) = run
-                    .and_then(|run| run.exit)
-                    .filter(|exit| exit.count == exits && exit.restart)
-                else {
-                    return Ok(None);
-                };
-                let View::Clock(now) = self.read(store, QueryKind::Clock).await? else {
-                    return Err(StoreError::Corrupt.into());
-                };
-                (now.saturating_sub(exit.observed_at) >= 1u64 << exits.min(6))
-                    .then_some((DriverStep::Start, container))
+                self.restart_effect(store, run, exits, container).await?
             }
             _ => None,
         })
@@ -1577,78 +1438,9 @@ impl<D: WorkloadDriver> Reconciler<D> {
     }
 }
 
-fn pending_reason(journal: &Journal) -> PermanentHold {
-    match journal.pending.map(|operation| operation.step) {
-        Some(DriverStep::Create) => PermanentHold::Create,
-        Some(DriverStep::Start) => PermanentHold::Start,
-        Some(DriverStep::Stop) => PermanentHold::Stop,
-        Some(DriverStep::Destroy) => PermanentHold::Destroy,
-        None => PermanentHold::Observe,
-    }
-}
-
-fn journal_operation(
-    execution: Execution,
-    step: DriverStep,
-    restart_container: Option<u16>,
-    exits: u32,
-    attempt: u32,
-) -> DriverOperation {
-    let (id, _) = operation_id(&(execution, step, restart_container, exits, attempt));
-    DriverOperation {
-        execution,
-        step,
-        id,
-        restart_container,
-    }
-}
-
-fn held_step(journal: &Journal) -> ReconcileStep {
-    journal
-        .pending
-        .filter(|_| journal.held)
-        .map_or(ReconcileStep::Idle, |operation| {
-            ReconcileStep::Held(operation.step)
-        })
-}
-
 fn can_start(view: &PermanentExecution, execution: Execution) -> bool {
     view.runnable
         && view.reservation.is_some_and(|reservation| {
             reservation.node == execution.node() && reservation.generation == execution.generation()
         })
-}
-
-fn operation_id(value: &impl Serialize) -> (Uuid, Operation) {
-    let bytes = serde_json::to_vec(value).expect("serializable execution identity");
-    let fingerprint = Fingerprint::of(&bytes);
-    let id = Uuid::from_bytes(fingerprint.bytes()[..16].try_into().expect("fixed length"));
-    (id, Operation { id, fingerprint })
-}
-
-fn read_journal(path: &Path) -> io::Result<Journal> {
-    match std::fs::File::open(path) {
-        Ok(file) => serde_json::from_reader(file).map_err(io::Error::other),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Journal::default()),
-        Err(error) => Err(error),
-    }
-}
-
-fn save_journal(path: &Path, journal: &Journal) -> io::Result<()> {
-    use std::{io::Write, os::unix::fs::DirBuilderExt};
-    let directory = path.parent().expect("journal parent");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .recursive(true)
-        .create(directory)?;
-    let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-    temporary.write_all(&serde_json::to_vec(journal).map_err(io::Error::other)?)?;
-    temporary.as_file().sync_all()?;
-    temporary.persist(path)?;
-    std::fs::File::open(directory)?.sync_all()?;
-    // The directory itself may be new.
-    if let Some(parent) = directory.parent() {
-        std::fs::File::open(parent)?.sync_all()?;
-    }
-    Ok(())
 }

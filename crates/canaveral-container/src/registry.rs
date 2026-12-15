@@ -314,6 +314,56 @@ impl ResolvedImage {
     }
 }
 
+/// The committed control record of a resolved image. A resolved image never
+/// carries external URLs or inline data: resolution validates each blob.
+impl From<&ResolvedImage> for canaveral_domain::RegistryImageDescriptor {
+    fn from(image: &ResolvedImage) -> Self {
+        let blob = |blob: &Blob| canaveral_domain::RegistryBlob {
+            digest: blob.digest.clone(),
+            size: blob.size,
+            media_type: blob.media_type.clone(),
+        };
+        Self {
+            name: canaveral_domain::RegistryRepository {
+                registry: image.name.registry.clone(),
+                repository: image.name.repository.clone(),
+            },
+            root: blob(&image.root),
+            manifest: blob(&image.manifest),
+            platform: match image.platform {
+                Platform::Amd64 => canaveral_domain::RegistryPlatform::Amd64,
+                Platform::Arm64 => canaveral_domain::RegistryPlatform::Arm64,
+            },
+        }
+    }
+}
+
+/// The image a worker pulls for a committed pin. [`RegistryClient::pull`]
+/// revalidates every field.
+impl From<&canaveral_domain::RegistryImageDescriptor> for ResolvedImage {
+    fn from(pin: &canaveral_domain::RegistryImageDescriptor) -> Self {
+        let blob = |blob: &canaveral_domain::RegistryBlob| Blob {
+            digest: blob.digest.clone(),
+            size: blob.size,
+            media_type: blob.media_type.clone(),
+            urls: Vec::new(),
+            data: None,
+        };
+        Self {
+            name: Repository {
+                registry: pin.name.registry.clone(),
+                repository: pin.name.repository.clone(),
+            },
+            root: blob(&pin.root),
+            manifest: blob(&pin.manifest),
+            platform: match pin.platform {
+                canaveral_domain::RegistryPlatform::Amd64 => Platform::Amd64,
+                canaveral_domain::RegistryPlatform::Arm64 => Platform::Arm64,
+            },
+        }
+    }
+}
+
 /// An opaque, one-use input that carries proof this project fetched every
 /// referenced blob. The staged OCI archive has no name in the filesystem.
 pub struct PulledImage {
@@ -839,10 +889,19 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) fn fixture_image(project: RegistryProject, image: ImageDigest) -> PulledImage {
+    fixture_image_with_process(project, image, Err(ImageProcessRefusal::Config))
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_image_with_process(
+    project: RegistryProject,
+    image: ImageDigest,
+    process: Result<ImageProcess, ImageProcessRefusal>,
+) -> PulledImage {
     PulledImage {
         project,
         image,
-        process: Err(ImageProcessRefusal::Config),
+        process,
         archive: tempfile::tempfile().unwrap(),
         archive_bytes: 0,
         compressed: 0,
