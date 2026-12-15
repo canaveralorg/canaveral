@@ -1,7 +1,10 @@
 use crate::database::{decode, encode, sql_error, sql_index};
+use canaveral_domain::persistence::{
+    node_row, object_index, Reader, Record, RecordKey, Transaction,
+};
 use canaveral_domain::{
-    Change, ChangeRecord, Collection, Cursor, Node, Object, Reader, Record, RecordKey, Resource,
-    StorageResult, StoreError, Subject, Transaction, PHASE_ZERO_CHANGE_RETENTION,
+    Change, ChangeRecord, Collection, Cursor, Node, Object, StorageResult, StoreError, Subject,
+    PHASE_ZERO_CHANGE_RETENTION,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::BTreeMap;
@@ -38,14 +41,7 @@ impl<'db> Rows<'db> {
     }
 
     pub(crate) fn node(&self, id: Uuid) -> StorageResult<Option<Node>> {
-        match self.get(&RecordKey::Subject(Subject::Object(Object {
-            collection: Collection::Nodes,
-            id,
-        })))? {
-            Some(Record::Resource(Resource::Node(node))) => Ok(Some(node)),
-            Some(Record::Tombstone) | None => Ok(None),
-            _ => Err(StoreError::Corrupt),
-        }
+        node_row(self, id)
     }
 }
 
@@ -196,12 +192,13 @@ impl Transaction for Rows<'_> {
                 .map_err(sql_error)?;
             return Ok(());
         }
-        let (collection, object_id) = match &key {
-            RecordKey::Subject(Subject::Object(object)) => (
+        let object = object_index(&key);
+        let (collection, object_id) = match &object {
+            Some(object) => (
                 Some(encode(&object.collection)?),
                 Some(object.id.as_bytes().as_slice()),
             ),
-            _ => (None, None),
+            None => (None, None),
         };
         self.connection
             .execute(

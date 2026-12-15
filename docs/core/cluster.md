@@ -277,6 +277,40 @@ key and requires separately recoverable wrapping authority. Keeping a single
 CA on the bootstrap node was rejected because loss of that node could halt
 issuance before custody was transferred.
 
+## Forwarded commands and control-role effects
+
+Cluster decides who may relay a command to the replicated log and what a
+control membership change does to node rows. The store and the daemon call
+these rules; they hold none of them.
+
+`relay_authority` names, for every mutation, what the forwarding member must
+be: `OwnNode` when the command acts as the sender's own node and incarnation,
+`Voter` for control-node authority, `Credential` for a command that carries a
+client credential, and `Report` when a voter relays the inventory report of a
+node outside the replication membership. Every replica holds the credential
+verifiers, so a credential proves only that the sender holds a replica; every
+rule other than `OwnNode` therefore needs a voter of every voter set. A
+mutation without a rule is refused, so a new mutation needs a decision here.
+A relative lifetime takes the rule of the mutation it wraps, one level deep.
+The store checks the rule against the membership committed before the
+command, both before it proposes a forwarded command and when the command
+applies. `control_relay_allows` is the narrower rule the daemon's consensus
+gate applies when a control voter relays a host's own report, checkpoint
+confirmation, host observation or mesh identity rotation.
+
+The control-role effect has the version `canaveral-control-role/2`, which
+every replica must provision. `eligible_control_learner` admits a learner or a
+new voter only for an active control node of the same incarnation whose
+recorded CA, if any, is the one presented and whose enrolment key is the
+pinned leaf key. `remove_control_authority` clears the control role and the
+recorded CA of a departing control member, bumps the node version and records
+the change, in the membership apply transaction. Between membership changes,
+an ordinary command that writes a member's node row is refused with
+`control_membership_required` when `member_write_needs_membership` holds (the
+row would move to another incarnation, be removed or be deleted), or, for a
+voter or trusted learner, when `control_authority_lost` holds (the node would
+leave the active state, lose the control role, or drop or replace its CA).
+
 ## Deferred decisions
 
 This slice covers identity, roles, budgets, placement and reservation accounting.

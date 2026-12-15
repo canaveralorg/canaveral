@@ -1,7 +1,8 @@
 use crate::{
     records::Rows, snapshot, OpenError, OpenIdentity, OpenOptions, SnapshotLimits, StoreMarker,
 };
-use canaveral_domain::{Reader, Record, RecordKey, Resource, StorageResult, StoreError, Subject};
+use canaveral_domain::persistence::installation_row;
+use canaveral_domain::{StorageResult, StoreError};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
@@ -987,17 +988,11 @@ fn check_local_state(db: &Connection, identity: StoreMarker) -> Result<(), OpenE
         #[cfg(test)]
         None,
     );
-    let installation = rows
-        .get(&RecordKey::Subject(Subject::Installation))
-        .map_err(OpenError::Storage)?;
-    match installation {
-        None => Ok(()),
-        Some(Record::Resource(Resource::Installation(installation)))
-            if installation.id == identity.installation_id =>
-        {
-            Ok(())
-        }
-        _ => Err(OpenError::CorruptDatabase),
+    match installation_row(&rows) {
+        Ok(None) => Ok(()),
+        Ok(Some(installation)) if installation.id == identity.installation_id => Ok(()),
+        Ok(Some(_)) | Err(StoreError::Corrupt) => Err(OpenError::CorruptDatabase),
+        Err(error) => Err(OpenError::Storage(error)),
     }
 }
 

@@ -1,7 +1,7 @@
-use base64::{engine::general_purpose::STANDARD, Engine};
+use canaveral_domain::persistence::Transaction;
 use canaveral_domain::{
-    Actor, Change, Collection, Command, ErrorCode, Mutation, Node, NodeActor, NodeState, Object,
-    PublicControlCa, Record, RecordKey, Resource, StorageResult, StoreError, Subject, Transaction,
+    control_relay_allows, eligible_control_learner, remove_control_authority, Command, ErrorCode,
+    Node, NodeActor, PublicControlCa, StorageResult, CONTROL_ROLE_EFFECT_VERSION,
 };
 use canaveral_store::{
     replication::{
@@ -226,12 +226,13 @@ async fn validate_learner(
 }
 
 /// Projects the loss of control authority into the node resource in the
-/// membership apply transaction.
+/// membership apply transaction. Cluster holds the rules; see
+/// [`eligible_control_learner`] and [`remove_control_authority`].
 pub struct ControlDomainEffect;
 
 impl MembershipDomainEffect for ControlDomainEffect {
     fn version(&self) -> &str {
-        "canaveral-control-role/2"
+        CONTROL_ROLE_EFFECT_VERSION
     }
 
     fn eligible_learner(
@@ -241,19 +242,7 @@ impl MembershipDomainEffect for ControlDomainEffect {
         ca: &PublicControlCa,
         leaf_spki: Option<&[u8]>,
     ) -> bool {
-        node.zip(leaf_spki).is_some_and(|(node, leaf_spki)| {
-            node.id == peer.identity.node_id
-                && node.cluster.incarnation == peer.identity.incarnation
-                && node.cluster.state == NodeState::Active
-                && node.cluster.roles.control
-                && node
-                    .cluster
-                    .control_ca
-                    .as_ref()
-                    .is_none_or(|recorded| recorded == ca)
-                && node.cluster.identity.enrolment_public_key.as_ref()
-                    == Some(&STANDARD.encode(leaf_spki))
-        })
+        eligible_control_learner(node, node_actor(peer.identity), ca, leaf_spki)
     }
 
     fn remove_control_authority(
@@ -262,35 +251,21 @@ impl MembershipDomainEffect for ControlDomainEffect {
         identity: PeerIdentity,
         _: LogPosition,
     ) -> StorageResult<()> {
-        let subject = Subject::Object(Object {
-            collection: Collection::Nodes,
-            id: identity.node_id,
-        });
-        let key = RecordKey::Subject(subject);
-        match rows.get(&key)? {
-            Some(Record::Resource(Resource::Node(mut node))) => {
-                if node.cluster.incarnation != identity.incarnation
-                    || (!node.cluster.roles.control && node.cluster.control_ca.is_none())
-                {
-                    return Ok(());
-                }
-                node.cluster.roles.control = false;
-                node.cluster.control_ca = None;
-                node.version = node.version.checked_add(1).ok_or(StoreError::Corrupt)?;
-                let resource = Resource::Node(node);
-                rows.put(key, Record::Resource(resource.clone()))?;
-                rows.append_change(subject, Change::Upsert { resource })
-            }
-            None | Some(Record::Tombstone) => Ok(()),
-            _ => Err(StoreError::Corrupt),
-        }
+        remove_control_authority(rows, node_actor(identity))
     }
 }
 
-/// A control voter may relay an authenticated host's report and the
-/// checkpoint confirmation or mesh identity rotation from the enrolment
-/// connection. The store binds
-/// the sender to a committed voter before it consults this gate.
+fn node_actor(identity: PeerIdentity) -> NodeActor {
+    NodeActor {
+        node_id: identity.node_id,
+        incarnation: identity.incarnation,
+    }
+}
+
+/// A control voter may relay an authenticated host's own report, checkpoint
+/// confirmation or mesh identity rotation, as Cluster decides
+/// ([`control_relay_allows`]). The store binds the sender to a committed
+/// voter before it consults this gate.
 pub struct ControlRelayGate;
 
 impl ConsensusGate for ControlRelayGate {
@@ -300,30 +275,16 @@ impl ConsensusGate for ControlRelayGate {
 
     fn allow_node_relay(&self, _: PeerIdentity, actor: NodeActor, command: &Command) -> bool {
         let Command::V2(command) = command;
-        if command.actor != Actor::Node(actor) {
-            return false;
-        }
-        match &command.mutation {
-            Mutation::ReportInventory {
-                node_id,
-                incarnation,
-                ..
-            } => *node_id == actor.node_id && *incarnation == actor.incarnation,
-            Mutation::ObserveHost { node, .. } | Mutation::ConfirmControlSet { node, .. } => {
-                *node == actor
-            }
-            Mutation::RotateNodeIdentity { node, identity } => {
-                *node == actor && command.if_match.is_some() && identity.mesh_endpoint().is_some()
-            }
-            _ => false,
-        }
+        control_relay_allows(actor, command)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use canaveral_domain::{CommandV2, ControlSetConfirmation, HostPlatform, NodeInventory};
+    use canaveral_domain::{
+        Actor, CommandV2, ControlSetConfirmation, HostPlatform, Mutation, NodeInventory,
+    };
 
     fn identity(id: u128) -> PeerIdentity {
         PeerIdentity {

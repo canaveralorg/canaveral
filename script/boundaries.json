@@ -33,10 +33,5 @@
     "sdk": ["library"],
     "tool": ["contract", "library"]
   },
-  "recordAccessExceptions": {
-    "crates/canaverald/src/acme/custody.rs": "CVRL-92",
-    "crates/canaverald/src/control_membership.rs": "CVRL-92",
-    "crates/canaverald/src/control_renewal.rs": "CVRL-92",
-    "crates/canaverald/src/node_enrolment/renewal_tests.rs": "CVRL-92"
-  }
+  "recordAccessExceptions": {}
 }

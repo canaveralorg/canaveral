@@ -1,9 +1,10 @@
 use super::*;
+use canaveral_domain::persistence::{Reader, ReceiptKey, ReceiptPrincipal, Record, RecordKey};
 use canaveral_domain::{
     testing::store_conformance_at_with_clock, Actor, Collection, CredentialKind, Fingerprint,
     HostPlatform, Installation, KeyAction, NodeInventory, Object, Operation, PasswordHash,
-    PermanentKind, ProjectScope, QueryKind, Reader, ReceiptKey, ReceiptPrincipal, Record,
-    RecordKey, Resource, SetupGrant, Subject, Verifier, RECEIPT_QUOTA, RECEIPT_REPLAY_WINDOW,
+    PermanentKind, ProjectScope, QueryKind, Resource, SetupGrant, Subject, Verifier, RECEIPT_QUOTA,
+    RECEIPT_REPLAY_WINDOW,
 };
 use futures_util::{stream, StreamExt};
 use records::Rows;
@@ -99,7 +100,7 @@ pub(crate) fn assert_ephemeral_invariants(
     tx: &rusqlite::Transaction<'_>,
     after: &canaveral_domain::Outcome,
 ) {
-    use canaveral_domain::{Record, RecordKey};
+    use canaveral_domain::persistence::{Record, RecordKey};
     let mut statement = tx.prepare("SELECT key, data FROM records").unwrap();
     let rows = statement
         .query_map([], |row| {
@@ -1980,8 +1981,9 @@ async fn rejects_invalid_snapshots_without_replacing_state() {
 
 #[tokio::test]
 async fn snapshot_install_checks_the_ordinary_reservation_limit_by_provenance() {
+    use canaveral_domain::persistence::Transaction;
     use canaveral_domain::{
-        Bucket, CapacityLedger, HostRole, ReservationRequest, Resources, Transaction, WorkloadKind,
+        Bucket, CapacityLedger, HostRole, ReservationRequest, Resources, WorkloadKind,
         MAX_NODE_RESERVATIONS,
     };
     let dir = tempdir().unwrap();
@@ -2670,9 +2672,8 @@ async fn kill_during_snapshot_publication_and_purge() {
 #[tokio::test]
 #[ignore = "local phase 1 snapshot and compaction measurement"]
 async fn measure_snapshot_storage() {
-    use canaveral_domain::{
-        Collection, Object, Organisation, OrganisationState, OwnerSetup, Transaction,
-    };
+    use canaveral_domain::persistence::Transaction;
+    use canaveral_domain::{Collection, Object, Organisation, OrganisationState, OwnerSetup};
     let policy = CompactionOptions {
         entries: None,
         bytes: None,
@@ -3230,10 +3231,10 @@ async fn kill_on_both_sides_of_snapshot_install_commit() {
 
 #[tokio::test]
 async fn plan_placement_loads_full_sqlite_snapshot() {
+    use canaveral_domain::persistence::Transaction;
     use canaveral_domain::{
         Bucket, CapacityLedger, Collection, HostRole, Node, NodeActor, NodeBudgets, NodeCluster,
-        Object, PlacementDecision, PlacementRequest, ReservationRequest, Resources, Transaction,
-        WorkloadKind,
+        Object, PlacementDecision, PlacementRequest, ReservationRequest, Resources, WorkloadKind,
     };
 
     let directory = tempdir().unwrap();
@@ -3384,7 +3385,8 @@ async fn plan_placement_loads_full_sqlite_snapshot() {
 
 #[tokio::test]
 async fn fresh_store_reaches_the_scheduler_format_with_earlier_state() {
-    use canaveral_domain::{NodeActor, Transaction};
+    use canaveral_domain::persistence::Transaction;
+    use canaveral_domain::NodeActor;
 
     let directory = tempdir().unwrap();
     let path = directory.path().join("store.db");
@@ -3782,10 +3784,11 @@ async fn hostname_records_survive_snapshot_install() {
 
 #[tokio::test]
 async fn sealed_hostname_keys_survive_snapshot_without_plaintext() {
+    use canaveral_domain::persistence::Transaction;
     use canaveral_domain::{
         AcmeEnvironment, HostnameAcmeAccountUpdate, HostnameCertificate,
         HostnameCertificateLifetime, HostnameCertificateMaterial, HostnameWrappingKeyCheck,
-        HostnameWrappingKeyIssue, HostnameWrappingKeyStatus, Transaction, WrappedHostnameKey,
+        HostnameWrappingKeyIssue, HostnameWrappingKeyStatus, WrappedHostnameKey,
     };
     use std::io::{Read, Seek};
 

@@ -277,7 +277,7 @@ impl ConsensusGate for TestGate {
         &self,
         admission: &LossAdmission<'_>,
         _: &Command,
-        _: &dyn canaveral_domain::Reader,
+        _: &dyn canaveral_domain::persistence::Reader,
     ) -> bool {
         // The fixture expects two protected executions. The third is unprotected.
         let wait = match *self.loss_bounds.lock().unwrap() {
@@ -306,7 +306,7 @@ impl ConsensusGate for TestGate {
         &self,
         subject: LossSubject,
         _: &Command,
-        _: &dyn canaveral_domain::Reader,
+        _: &dyn canaveral_domain::persistence::Reader,
     ) -> bool {
         *self.loss_subject.lock().unwrap() == Some(subject)
     }
@@ -315,9 +315,10 @@ impl ConsensusGate for TestGate {
         &self,
         evidence: &LossApplyEvidence,
         command: &Command,
-        rows: &mut dyn canaveral_domain::Transaction,
+        rows: &mut dyn canaveral_domain::persistence::Transaction,
     ) -> StorageResult<Option<Outcome>> {
-        use canaveral_domain::{Applied, Mutation, Record, RecordKey, Session};
+        use canaveral_domain::persistence::{Record, RecordKey};
+        use canaveral_domain::{Applied, Mutation, Session};
         if !self.record_loss_evidence.load(Ordering::Acquire) {
             return Ok(None);
         }
@@ -364,9 +365,10 @@ impl ConsensusGate for TestGate {
     fn lookup_loss_outcome(
         &self,
         command: &Command,
-        rows: &dyn canaveral_domain::Reader,
+        rows: &dyn canaveral_domain::persistence::Reader,
     ) -> StorageResult<Option<Outcome>> {
-        use canaveral_domain::{Applied, ErrorCode, Mutation, Record, RecordKey};
+        use canaveral_domain::persistence::{Record, RecordKey};
+        use canaveral_domain::{Applied, ErrorCode, Mutation};
         let Command::V2(body) = command;
         let Mutation::SignIn {
             account_id,
@@ -406,7 +408,11 @@ impl ConsensusGate for TestGate {
         Some(now)
     }
 
-    fn validate_renewal_signing(&self, _: &Command, _: &dyn canaveral_domain::Reader) -> bool {
+    fn validate_renewal_signing(
+        &self,
+        _: &Command,
+        _: &dyn canaveral_domain::persistence::Reader,
+    ) -> bool {
         !self.refuse_renewal_signing.load(Ordering::Acquire)
     }
 
@@ -3031,7 +3037,8 @@ fn at(command: Command, at: u64) -> Command {
 
 /// The domain's durable clock on `store`.
 async fn durable_clock(store: &SqliteStore) -> canaveral_domain::Maintenance {
-    use canaveral_domain::{Maintenance, Reader, Record, RecordKey};
+    use canaveral_domain::persistence::{Reader, Record, RecordKey};
+    use canaveral_domain::Maintenance;
     store
         .database
         .snapshot(|rows| {
@@ -6809,7 +6816,7 @@ impl MembershipDomainEffect for UnexpectedDomainEffect {
 
     fn remove_control_authority(
         &self,
-        _: &mut dyn canaveral_domain::Transaction,
+        _: &mut dyn canaveral_domain::persistence::Transaction,
         _: PeerIdentity,
         _: LogPosition,
     ) -> canaveral_domain::StorageResult<()> {
@@ -6988,7 +6995,7 @@ async fn seeded_managed_membership_round(seed: u64) {
 
 #[tokio::test(start_paused = true)]
 async fn inherited_intent_cannot_authorize_a_leader_command() {
-    use canaveral_domain::{Reader, RecordKey};
+    use canaveral_domain::persistence::{Reader, RecordKey};
     let seed = 257;
     let group = Group::start_group(seed, 3, GateMode::Test, false).await;
     let source = group.node(0);
@@ -7125,7 +7132,7 @@ async fn leader_command_apply_rolls_back_local_cutoff() {
         "seed {}: roll back the gate and domain outcome together",
         review_seed(258)
     );
-    use canaveral_domain::{Reader, RecordKey};
+    use canaveral_domain::persistence::{Reader, RecordKey};
     let group = Group::start_group(review_seed(258), 1, GateMode::Test, false).await;
     let store = group.node(0);
     let command = leader_test_command();
@@ -7304,11 +7311,12 @@ impl MembershipDomainEffect for EligibleControlFixture {
 
     fn remove_control_authority(
         &self,
-        rows: &mut dyn canaveral_domain::Transaction,
+        rows: &mut dyn canaveral_domain::persistence::Transaction,
         identity: PeerIdentity,
         _: LogPosition,
     ) -> canaveral_domain::StorageResult<()> {
-        use canaveral_domain::{Record, Resource};
+        use canaveral_domain::persistence::Record;
+        use canaveral_domain::Resource;
         let key = test_node_key(identity.node_id);
         let Some(Record::Resource(Resource::Node(mut node))) = rows.get(&key)? else {
             return Err(StoreError::Corrupt);
@@ -7319,8 +7327,9 @@ impl MembershipDomainEffect for EligibleControlFixture {
     }
 }
 
-fn test_node_key(id: Uuid) -> canaveral_domain::RecordKey {
-    use canaveral_domain::{Collection, Object, RecordKey, Subject};
+fn test_node_key(id: Uuid) -> canaveral_domain::persistence::RecordKey {
+    use canaveral_domain::persistence::RecordKey;
+    use canaveral_domain::{Collection, Object, Subject};
     RecordKey::Subject(Subject::Object(Object {
         collection: Collection::Nodes,
         id,
@@ -7329,9 +7338,8 @@ fn test_node_key(id: Uuid) -> canaveral_domain::RecordKey {
 
 #[tokio::test(start_paused = true)]
 async fn learner_eligibility_and_control_node_writes_share_the_membership_order() {
-    use canaveral_domain::{
-        Applied, ErrorCode, Mutation, NodeActor, Reader, Record, Resource, Transaction,
-    };
+    use canaveral_domain::persistence::{Reader, Record, Transaction};
+    use canaveral_domain::{Applied, ErrorCode, Mutation, NodeActor, Resource};
     let mut group = Group::start_group(271, 1, GateMode::Test, true).await;
     group.stop(0).await;
     group
@@ -8638,7 +8646,7 @@ async fn invalid_pending_intent_and_archived_signature_refuse_snapshot_preflight
 
 #[tokio::test(start_paused = true)]
 async fn bare_classified_command_is_refused_by_apply_on_every_replica() {
-    use canaveral_domain::{Reader, RecordKey};
+    use canaveral_domain::persistence::{Reader, RecordKey};
     let seed = review_seed(287);
     println!("seed {seed}: bypass transport admission for a classified command");
     let group = Group::start_group(seed, 3, GateMode::Test, false).await;
@@ -8769,9 +8777,8 @@ async fn retiring_a_remote_pin_requires_the_new_key_to_be_served() {
 
 #[tokio::test(start_paused = true)]
 async fn revoked_raft_learner_fences_domain_removal_and_reenrolment_until_departure() {
-    use canaveral_domain::{
-        Actor, Applied, ErrorCode, Mutation, NodeActor, NodeState, Record, Resource, Transaction,
-    };
+    use canaveral_domain::persistence::{Record, Transaction};
+    use canaveral_domain::{Actor, Applied, ErrorCode, Mutation, NodeActor, NodeState, Resource};
     let seed = review_seed(290);
     println!("seed {seed}: revoked learner still receives Raft entries");
     let group = Group::start_group(seed, 2, GateMode::Test, true).await;
@@ -9834,8 +9841,8 @@ async fn append_gate_screens_only_new_entries_and_refuses_applied_conflicts() {
     group.close().await;
 }
 
-fn loss_fixture_key(operation_id: Uuid) -> canaveral_domain::RecordKey {
-    use canaveral_domain::{ReceiptKey, ReceiptPrincipal, RecordKey};
+fn loss_fixture_key(operation_id: Uuid) -> canaveral_domain::persistence::RecordKey {
+    use canaveral_domain::persistence::{ReceiptKey, ReceiptPrincipal, RecordKey};
     RecordKey::Receipt(ReceiptKey {
         principal: ReceiptPrincipal::Internal,
         method: "INTERNAL".to_owned(),
@@ -11109,7 +11116,7 @@ async fn loss_operation_replays_through_raft_compaction_and_snapshot_install() {
         .database
         .snapshot({
             let key = key.clone();
-            move |rows| canaveral_domain::Reader::get(rows, &key)
+            move |rows| canaveral_domain::persistence::Reader::get(rows, &key)
         })
         .await
         .unwrap()
@@ -11152,7 +11159,7 @@ async fn loss_operation_replays_through_raft_compaction_and_snapshot_install() {
     let restored = group.node(learner);
     let restored_record = restored
         .database
-        .snapshot(move |rows| canaveral_domain::Reader::get(rows, &key))
+        .snapshot(move |rows| canaveral_domain::persistence::Reader::get(rows, &key))
         .await
         .unwrap()
         .unwrap();
@@ -11209,7 +11216,7 @@ async fn loss_apply_receives_identical_assigned_evidence_on_every_replica() {
         intent: loss_entry_identity(&entries[0]),
         confirmation: loss_entry_identity(&entries[1]),
     };
-    let expected = canaveral_domain::Record::Receipt {
+    let expected = canaveral_domain::persistence::Record::Receipt {
         at: observed,
         fingerprint: loss_fixture_fingerprint(&expected, observed).unwrap(),
         outcome: receipt.outcome,
@@ -11220,7 +11227,7 @@ async fn loss_apply_receives_identical_assigned_evidence_on_every_replica() {
             .node(replica)
             .database
             .snapshot(move |rows| {
-                canaveral_domain::Reader::get(rows, &loss_fixture_key(operation_id))
+                canaveral_domain::persistence::Reader::get(rows, &loss_fixture_key(operation_id))
             })
             .await
             .unwrap();

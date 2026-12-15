@@ -903,6 +903,10 @@ coverage:
           - canaveral_store::tests::existing_store_refuses_missing_and_empty_files
           - canaveral_store::tests::corrupt_store_refused
           - canaveral_store::tests::current_layout_can_snapshot_and_restore
+          - canaveral_store::tests::replay::golden_formats_are_the_first_release_formats
+          - canaveral_store::tests::replay::first_release_records_are_stable
+          - canaveral_store::tests::replay::raft_log_entry_golden
+          - canaveral_store::replication::wire::current_frame_golden
   - capabilities:
       - feature:snapshot-format
     checks:
@@ -910,6 +914,24 @@ coverage:
         tests:
           - canaveral_store::snapshot::format_version_is_checked_independently_of_checksum
           - canaveral_store::tests::independently_applied_log_produces_identical_snapshot
+          - canaveral_store::tests::replay::first_release_snapshot_is_byte_stable
+  - capabilities:
+      - feature:first-release-transcript
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::testing::journal::tests::memory_store_matches_the_first_release_transcript
+          - canaveral_store::tests::replay::sqlite_store_matches_the_first_release_transcript_across_restart
+  - capabilities:
+      - feature:persistence-facade
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::persistence::tests::persistence_installation_row_reads_the_installation_or_refuses_corruption
+          - canaveral_domain::persistence::tests::persistence_node_row_matches_the_store_node_read
+          - canaveral_domain::persistence::tests::persistence_object_index_covers_object_subjects_only
+          - canaveral_domain::persistence::tests::persistence_snapshot_row_checks_keep_the_store_reasons
+          - canaveral_domain::persistence::tests::persistence_ingress_fence_maintenance_issue_reads_none_and_some
   - capabilities:
       - feature:snapshot-build-during-apply
     checks:
@@ -1088,6 +1110,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::learner_eligibility_and_control_node_writes_share_the_membership_order
+          - canaveral_domain::cluster::control::tests::cluster_control_learner_needs_an_active_control_row_and_its_pin
   - capabilities:
       - trait:ConsensusGate.allow_node_relay
       - feature:forwarded-node-actor-provenance
@@ -1097,6 +1120,7 @@ coverage:
         tests:
           - canaveral_store::replication::tests::forwarded_node_actors_require_self_or_an_explicit_committed_voter_relay
           - canaveral_store::replication::tests::committed_voter_can_still_forward_a_replicated_session_verifier
+          - canaveral_domain::cluster::relay::tests::cluster_relay_control_gate_takes_only_the_hosts_own_reports
   - capabilities:
       - trait:ConsensusGate.requires_single_voter
       - feature:assigned-index-single-voter-command
@@ -1111,6 +1135,8 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::revoked_raft_learner_fences_domain_removal_and_reenrolment_until_departure
+          - canaveral_domain::cluster::consensus::tests::cluster_consensus_member_writes_keep_the_incarnation_and_the_row
+          - canaveral_domain::cluster::control::tests::cluster_control_authority_loss_covers_state_role_and_ca
   - capabilities:
       - feature:tls-prebound-listener
     checks:
@@ -1370,6 +1396,9 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::tls_processes::control_membership_sigkill_preserves_atomic_trust
+          - canaveral_domain::cluster::control::tests::cluster_control_effect_version_is_pinned
+          - canaveral_domain::cluster::control::tests::cluster_control_removal_clears_the_role_and_records_the_change
+          - canaveral_domain::cluster::control::tests::cluster_control_removal_ignores_absent_and_refuses_corrupt_rows
           - canaveral_store::replication::tests::replica_refuses_membership_with_a_different_domain_effect_version
   - capabilities:
       - trait:Transport.apply_trust
@@ -1565,6 +1594,9 @@ coverage:
         tests:
           - canaveral_store::replication::admission::tests::every_forwarded_mutation_has_a_rule_and_its_denials
           - canaveral_store::replication::admission::tests::only_a_voter_relays_a_non_member_report
+          - canaveral_domain::cluster::relay::tests::cluster_relay_binds_node_commands_to_the_sender
+          - canaveral_domain::cluster::relay::tests::cluster_relay_unwraps_one_relative_lifetime
+          - canaveral_domain::cluster::relay::tests::cluster_relay_needs_a_voter_for_everything_but_own_node
           - canaveral_store::replication::tests::peer_cannot_propose_node_authority_for_another_node
           - canaveral_store::replication::tests::forwarded_control_authority_needs_a_committed_voter
           - canaveral_store::replication::tests::learner_refuses_what_needs_a_voter_before_forwarding
@@ -2445,6 +2477,16 @@ coverage:
           - canaveral_domain::apply::cluster_tests::cluster_authority_matrix_and_indistinguishable_node_errors
           - canaveral_store::tests::domain_conformance
           - command_roundtrip::command_roundtrip
+  - capabilities:
+      - feature:identity-authority-matrix
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::identity_tests::identity_mutation_matrix_for_every_actor
+          - canaveral_domain::apply::identity_tests::identity_read_matrix_for_every_actor
+          - canaveral_domain::apply::identity_tests::foreign_and_missing_tenants_are_indistinguishable
+          - canaveral_domain::apply::identity_tests::receipts_replay_after_their_target_is_revoked_but_not_after_the_actor_is
+          - canaveral_domain::apply::identity_tests::stale_lease_grants_are_refused
   - capabilities:
       - state:NodeState.joining
       - state:NodeState.active

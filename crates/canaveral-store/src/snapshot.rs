@@ -4,10 +4,10 @@ use crate::{
     records::Rows,
     StoreMarker,
 };
-use canaveral_domain::{
-    ChangeRecord, Record, RecordKey, Resource, StoredLedgerFault, Subject, Transaction,
-    PHASE_ZERO_CHANGE_RETENTION,
-};
+use canaveral_domain::persistence::{check_snapshot_row, Record, RecordKey, Transaction};
+use canaveral_domain::{ChangeRecord, PHASE_ZERO_CHANGE_RETENTION};
+#[cfg(test)]
+use canaveral_domain::{Resource, Subject};
 use openraft::type_config::alias::{SnapshotMetaOf, SnapshotOf};
 use rusqlite::{params, Connection};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -863,27 +863,11 @@ fn visit(
         match &row {
             Row::Record { key, value } => {
                 let encoded = encode(key).map_err(io_error)?;
-                if changes || encoded <= previous_key || *value == Record::Pruned {
+                if changes || encoded <= previous_key {
                     return Err(invalid("invalid record ordering or type in snapshot"));
                 }
-                if *key == RecordKey::Subject(Subject::Installation)
-                    && !matches!(value, Record::Resource(Resource::Installation(installation)) if installation.id == header.installation)
-                {
-                    return Err(invalid("snapshot installation row does not match header"));
-                }
-                // Cluster owns the stored-ledger rules.
-                if let Record::CapacityLedger(ledger) = value {
-                    ledger.check_stored().map_err(|fault| {
-                        invalid(match fault {
-                            StoredLedgerFault::InvalidReservation => {
-                                "snapshot ledger holds an invalid reservation"
-                            }
-                            StoredLedgerFault::OverLimit => {
-                                "snapshot ledger exceeds the node reservation limit"
-                            }
-                        })
-                    })?;
-                }
+                // The domain decides what a snapshot row may hold.
+                check_snapshot_row(key, value, header.installation).map_err(invalid)?;
                 previous_key = encoded;
                 records += 1;
             }

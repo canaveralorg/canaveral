@@ -45,13 +45,13 @@ impl MembershipDomainEffect for DomainRemovalFixture {
 
     fn remove_control_authority(
         &self,
-        rows: &mut dyn canaveral_domain::Transaction,
+        rows: &mut dyn canaveral_domain::persistence::Transaction,
         identity: PeerIdentity,
         _: LogPosition,
     ) -> canaveral_domain::StorageResult<()> {
         rows.put(
-            canaveral_domain::RecordKey::AssignmentNode(identity.node_id),
-            canaveral_domain::Record::AssignmentNode(identity.node_id),
+            canaveral_domain::persistence::RecordKey::AssignmentNode(identity.node_id),
+            canaveral_domain::persistence::Record::AssignmentNode(identity.node_id),
         )
     }
 }
@@ -1482,9 +1482,9 @@ async fn control_membership_sigkill_preserves_atomic_trust() {
             assert_eq!(config.get_node(&removed).is_none(), finished, "{point}");
             let rows = crate::records::Rows::new(&db, None);
             assert_eq!(
-                canaveral_domain::Reader::get(
+                canaveral_domain::persistence::Reader::get(
                     &rows,
-                    &canaveral_domain::RecordKey::AssignmentNode(removed)
+                    &canaveral_domain::persistence::RecordKey::AssignmentNode(removed)
                 )
                 .unwrap()
                 .is_some(),
