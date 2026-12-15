@@ -3,12 +3,13 @@
 Thank you for helping. Canaveral is MIT licensed. Start with the
 [architecture](docs/architecture.md) and the
 [technical guide](docs/project-guidance.md), which links the contract for each
-area.
+area. Report a vulnerability privately, not in an issue; see
+[security](SECURITY.md).
 
 ## Checks
 
-Run `node script/tasks.mjs install` once in a clone to install the checker
-dependencies and the Git hooks, or `npm run hooks` for just the hooks. The
+Run `npm run setup` once in a clone to install the checker dependencies and
+the Git hooks, or `npm run hooks` for just the hooks. The
 commit message hook checks the PR message rules. Pre-commit formats staged Rust
 sources with rustfmt, using the toolchain and edition of the workspace each file
 is in, and a missing rustfmt blocks those commits. Formatting updates the index
@@ -30,8 +31,13 @@ first run in the merge queue, so run them yourself.
 | --- | --- |
 | A Rust crate | `cargo clippy -p <crate> --all-targets --locked -- -D warnings` and `cargo test -p <crate> --locked` |
 | `VirtualMachines/` | `swift test --package-path VirtualMachines` |
-| `script/` | `npm run test:tools` |
+| `script/*.mjs` or `script/release/` | `npm run test:tools` |
+| `script/lab/` | `node --test script/lab/lab.test.mjs` |
 | `script/core/` or `.github/workflows/` | `npm --prefix script/core ci`, `node --test script/core/*.test.mjs`, `node script/core/check-coverage.mjs` and `actionlint -shellcheck=shellcheck` |
+| `tools/linux-guest-builder/` | `node --test tools/linux-guest-builder/*.test.mjs` |
+| Any other directory under `tools/`, `script/lib/` or the shell scripts in `script/` | No automated check exists; `bash -n` and `shellcheck` on the changed scripts are optional |
+| `apps/console/` | In that directory: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked`, `cargo deny check` (see [Console](docs/core/console.md#build-run-and-test)) |
+| `models/lease/` | `models/lease/check.sh fast` (needs Java; see [models/lease](models/lease/README.md#run)) |
 | Documentation only | Nothing beyond the hooks |
 
 These checks do not prove that a guest boots, native input works or owned resources are reclaimed.

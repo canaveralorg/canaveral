@@ -21,9 +21,9 @@ and documents are at tag
 [`v0.9.0`](https://github.com/seventwo-studio/canaveral/tree/v0.9.0). There is no
 compatibility between 0.x and the new core.
 
-The web client and the TypeScript SDK were removed on 2026-12-15; a Rust and GPUI
-dashboard on the Rust SDK replaces them
-([D72 and D73](docs/architecture.md#decision-log)).
+The web client and the TypeScript SDK were removed on 2026-12-15.
+[Canaveral Console](docs/core/console.md) replaces the web client and the
+[Rust SDK](docs/core/sdk.md) replaces the TypeScript SDK (D72, D73).
 
 ## Where to read
 
@@ -32,6 +32,7 @@ dashboard on the Rust SDK replaces them
 | [Architecture](docs/architecture.md) | Concepts, system shape, decisions and build order |
 | [Technical guide](docs/project-guidance.md) | An index of the core's contract documents in `docs/core/` |
 | [Contributing](CONTRIBUTING.md) | Checks, commits and pull requests |
+| [Security](SECURITY.md) | Supported versions and how to report a vulnerability |
 
 | Path | Contains |
 | --- | --- |
@@ -51,12 +52,15 @@ You need the Rust toolchain pinned in `rust-toolchain.toml`. The repository
 scripts need Node.js 24.11 or later.
 
 ```sh
-npm run hooks                     # Git hooks, once per clone
+npm run setup                     # checker dependencies and Git hooks, once per clone
 cargo build --locked -p canaverald -p canaveral-cli
 cargo clippy -p <crate> --all-targets --locked -- -D warnings
 cargo test -p <crate> --locked
-npm run test:tools                # changes under script/
+npm run test:tools                # script/*.mjs and script/release/
 ```
+
+`npm run hooks` installs only the Git hooks. The Console is its own workspace;
+see [docs/core/console.md](docs/core/console.md#build-run-and-test).
 
 A pull request gets fast checks only, and the merge queue runs
 [full validation](docs/core/testing.md#the-pipeline), so run the checks for what you

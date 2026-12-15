@@ -2,7 +2,7 @@
 
 Read the [architecture](docs/architecture.md) first. It defines what Canaveral is and the target design, and it wins over every other document. New work follows it. Do not extend a 0.9 design that it retires, and do not build on one of its open decisions as if it were settled; put the question to the owner.
 
-Before your first commit in a clone, run `npm run hooks`, and follow [commits and pull requests](CONTRIBUTING.md#commits-and-pull-requests) so every pull request stays one clean, conventional change.
+Before your first commit in a clone, run `npm run setup` (or `npm run hooks` for just the hooks), and follow [commits and pull requests](CONTRIBUTING.md#commits-and-pull-requests) so every pull request stays one clean, conventional change.
 
 Every core functional change extends the tests and the coverage map. See the
 [core testing guide](docs/core/testing.md).

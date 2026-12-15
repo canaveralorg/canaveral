@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -57,6 +57,16 @@ test('reads the wire section up to its end', () => {
   // The section can be the last one before GitHub's trailers.
   assert.deepEqual(readCommit('feat: x\n\n## Wire and export changes\n\nNew route.\n\n---------\n\nCo-authored-by: A <a@example.com>').compatibility, ['New route.']);
   assert.deepEqual(readCommit('feat: x\n\nBREAKING-CHANGE: one\nBREAKING CHANGE: two\nRefs: #1').compatibility, ['one', 'two']);
+});
+
+test('the pull request template is not a compatibility change as written', () => {
+  // GitHub puts the pull request body, with the template's comments, into the squash commit.
+  const template = readFileSync(new URL('../../.github/pull_request_template.md', import.meta.url), 'utf8');
+  const wire = /^## Wire and export changes\n\n([\s\S]*?)\n\n## /m.exec(template)?.[1];
+  assert.match(wire, /^<!--[\s\S]*-->\n\nNone\.$/);
+  assert.deepEqual(readCommit('feat: x (#1)\n\n' + template).compatibility, []);
+  assert.deepEqual(readCommit('feat: x\n\n' + body(wire)).compatibility, []);
+  assert.deepEqual(readCommit('feat: x\n\n' + body(wire.replace(/None\.$/, 'New route.'))).compatibility, ['New route.']);
 });
 
 test('reads first-parent commits between two revisions', t => {
