@@ -1,0 +1,21 @@
+[package]
+name = "canaveral-domain-storage"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish = false
+description = "Storage owner of the Canaveral domain: volume specs, copies, recovery and engine floors"
+
+# An owner crate. It links only canaveral-domain-foundation and
+# canaveral-domain-cluster. The volume engine is canaveral-volume. See
+# docs/core/ownership.md and script/check_boundaries.mjs.
+[package.metadata.canaveral]
+component = "owner"
+owner = "storage"
+
+[dependencies]
+canaveral-domain-cluster = { path = "../canaveral-domain-cluster" }
+canaveral-domain-foundation = { path = "../canaveral-domain-foundation" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

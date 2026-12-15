@@ -6,6 +6,10 @@ Replaying the same operation ID returns its recorded outcome, which may be
 older than the current request. No command in this package starts or stops
 an environment.
 
+The ephemeral contract (specs, policies, capacity and the lease scope
+published to Access) lives in the `canaveral-domain-environment` crate,
+which `canaveral-domain` re-exports.
+
 Each submission that creates a record gets a generation: a per-project
 number that starts at 1 and is never reused, even after the record is
 forgotten or the project is deleted. Every lifecycle command names the

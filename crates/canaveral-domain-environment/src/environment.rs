@@ -51,7 +51,8 @@ pub struct EphemeralSpec {
 }
 
 impl EphemeralSpec {
-    pub(crate) fn placement(&self, project: ProjectScope) -> PlacementRequest {
+    /// The placement request the scheduler admits this spec under.
+    pub fn placement(&self, project: ProjectScope) -> PlacementRequest {
         PlacementRequest {
             architecture: self.architecture.clone(),
             role: match self.kind {
@@ -70,7 +71,9 @@ impl EphemeralSpec {
         }
     }
 
-    pub(crate) fn validate(&self, project: ProjectScope) -> Result<(), ErrorCode> {
+    /// Whether the spec is well formed for `project`: a valid placement, a
+    /// bounded image name, a nonzero duration and a priority up to 7.
+    pub fn validate(&self, project: ProjectScope) -> Result<(), ErrorCode> {
         self.placement(project).validate()?;
         if self.image.is_empty()
             || self.image.len() > 512
@@ -99,7 +102,9 @@ pub enum EphemeralScope {
 }
 
 impl EphemeralScope {
-    pub(crate) fn for_project(project: ProjectScope) -> [Self; 2] {
+    /// The scopes a project request counts against: its organisation, then
+    /// the project.
+    pub fn for_project(project: ProjectScope) -> [Self; 2] {
         [
             Self::Organisation {
                 organisation_id: project.organisation_id,
@@ -117,19 +122,24 @@ pub struct EphemeralCapacity {
 }
 
 impl EphemeralCapacity {
-    pub(crate) fn add(self, resources: Resources) -> Self {
+    /// One more request of `resources`, saturating. Named for what it does
+    /// rather than as `std::ops::Add`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn add(self, resources: Resources) -> Self {
         Self {
             count: self.count.saturating_add(1),
             resources: self.resources.add(resources),
         }
     }
-    pub(crate) fn remove(self, resources: Resources) -> Option<Self> {
+    /// One request of `resources` fewer, or `None` when it would underflow.
+    pub fn remove(self, resources: Resources) -> Option<Self> {
         Some(Self {
             count: self.count.checked_sub(1)?,
             resources: self.resources.subtract(resources).ok()?,
         })
     }
-    pub(crate) fn fits(self, limit: Self) -> bool {
+    /// Whether this usage stays within `limit`.
+    pub fn fits(self, limit: Self) -> bool {
         self.count <= limit.count && self.resources.shortage(limit.resources).is_none()
     }
 }
@@ -181,7 +191,8 @@ impl Default for EphemeralPolicy {
 }
 
 impl EphemeralPolicy {
-    pub(crate) fn valid(&self) -> bool {
+    /// Whether every bound of the policy is within its wire limits.
+    pub fn valid(&self) -> bool {
         (1..=MAX_EPHEMERAL_LIFETIME).contains(&self.max_lifetime_seconds)
             && (1..=MAX_EPHEMERAL_LIFETIME).contains(&self.max_queue_seconds)
             && self.waiting.count <= 100_000
@@ -191,7 +202,9 @@ impl EphemeralPolicy {
                 .all(|r| r == r.min_wire_limit())
     }
 
-    pub(crate) fn narrowed(&self, parent: &Self) -> Self {
+    /// This policy narrowed by `parent`: the lower of each bound and the
+    /// common image sources and network access.
+    pub fn narrowed(&self, parent: &Self) -> Self {
         let cap = |a: EphemeralCapacity, b: EphemeralCapacity| EphemeralCapacity {
             count: a.count.min(b.count),
             resources: a.resources.component_min(b.resources),
@@ -215,7 +228,8 @@ impl EphemeralPolicy {
         }
     }
 
-    pub(crate) fn permits(&self, spec: &EphemeralSpec) -> bool {
+    /// Whether `spec` is within this policy.
+    pub fn permits(&self, spec: &EphemeralSpec) -> bool {
         spec.duration_seconds <= self.max_lifetime_seconds
             && spec.resources.shortage(self.max_size).is_none()
             && self.image_sources.contains(&spec.image_source)
@@ -249,7 +263,8 @@ pub enum EphemeralState {
 }
 
 impl EphemeralState {
-    pub(crate) fn running(self) -> bool {
+    /// Whether a request in this state holds a lease on a node.
+    pub fn running(self) -> bool {
         matches!(self, Self::Admitted | Self::Ready | Self::PreemptionNotice)
     }
 }
@@ -285,8 +300,10 @@ pub struct EphemeralRequest {
     pub project: ProjectScope,
     pub spec: EphemeralSpec,
     pub created_at: Timestamp,
-    pub(crate) sequence: u64,
-    pub(crate) submitted_turn: u64,
+    /// The queue sequence number assigned at submission.
+    pub sequence: u64,
+    /// The project's count of served turns at submission, for fair ordering.
+    pub submitted_turn: u64,
     pub version: Version,
     pub state: EphemeralState,
     pub refusal: Option<ErrorCode>,

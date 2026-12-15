@@ -1,0 +1,20 @@
+[package]
+name = "canaveral-domain-environment"
+version.workspace = true
+edition.workspace = true
+license = "MIT"
+publish = false
+description = "Environment owner of the Canaveral domain: ephemeral specs, policies, capacity and the lease scope published to Access"
+
+# An owner crate. It links only canaveral-domain-foundation and
+# canaveral-domain-cluster. See docs/core/ownership.md and
+# script/check_boundaries.mjs.
+[package.metadata.canaveral]
+component = "owner"
+owner = "environment"
+
+[dependencies]
+canaveral-domain-cluster = { path = "../canaveral-domain-cluster" }
+canaveral-domain-foundation = { path = "../canaveral-domain-foundation" }
+serde.workspace = true
+uuid.workspace = true

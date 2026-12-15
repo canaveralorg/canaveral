@@ -1,12 +1,12 @@
 //! Network: project network state and the reads a host needs from it.
 //!
-//! The values live in `network::project`. The committed records are read by
-//! the adapter in `apply`; the functions here are the Network owner's public
-//! reads over that adapter.
+//! The values live in Network's crate, `canaveral_domain_network::project`,
+//! and are re-exported here. The committed records are read by the adapter in
+//! `apply`; the functions here are the Network owner's public reads over
+//! that adapter.
 
 pub(crate) mod endpoints;
 pub(crate) mod mesh;
-pub(crate) mod project;
 pub(crate) mod route;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
@@ -14,14 +14,16 @@ pub mod testing;
 use crate::{NodeActor, PermanentWork, Reader, StorageResult};
 use std::net::Ipv4Addr;
 
-pub(crate) use endpoints::endpoint_snapshot;
-pub use endpoints::{EndpointCandidate, ProjectEndpoint, ProjectEndpointSnapshot};
-pub use mesh::MeshPlacementAdmission;
-pub use project::{
+pub use canaveral_domain_network::project::{
     disjoint_workload_range, HostProjectNetwork, ProjectNetwork, ProjectNetworkSlice,
     RetiredProjectAddress, MAX_HOST_PROJECT_NETWORKS,
 };
-pub(crate) use project::{ingress_address_conflicts, Slice, ENDPOINT_OFFSETS, HOST_SLOTS};
+pub(crate) use canaveral_domain_network::project::{
+    ingress_address_conflicts, Slice, ENDPOINT_OFFSETS, HOST_SLOTS,
+};
+pub(crate) use endpoints::endpoint_snapshot;
+pub use endpoints::{EndpointCandidate, ProjectEndpoint, ProjectEndpointSnapshot};
+pub use mesh::MeshPlacementAdmission;
 
 /// Prefixes visible to one host: routed, nonempty slices of the projects in
 /// which that exact incarnation has an active slice.

@@ -156,8 +156,11 @@
         "canaveral-api-gen",
         "canaveral-domain",
         "canaveral-domain-cluster",
+        "canaveral-domain-environment",
         "canaveral-domain-foundation",
         "canaveral-domain-identity",
+        "canaveral-domain-network",
+        "canaveral-domain-storage",
         "canaveral-store",
         "canaveral-cli",
         "canaverald"

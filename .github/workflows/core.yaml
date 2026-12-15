@@ -102,9 +102,9 @@ jobs:
         with:
           platform: ${{ matrix.os }}
           build: domain-store-all-features
-      - run: cargo fmt -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-store -p canaverald -p canaveral-cli -p canaveral-api-gen -p canaveral-api --check
-      - run: cargo clippy -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-store --all-targets --all-features --locked -- -D warnings
-      - run: cargo test -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-store --all-features --locked
+      - run: cargo fmt -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store -p canaverald -p canaveral-cli -p canaveral-api-gen -p canaveral-api --check
+      - run: cargo clippy -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store --all-targets --all-features --locked -- -D warnings
+      - run: cargo test -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store --all-features --locked
       - name: Install checksum-pinned cargo-deny
         env:
           DENY_TARGET: ${{ matrix.deny-target }}

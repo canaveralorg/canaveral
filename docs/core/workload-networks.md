@@ -5,6 +5,10 @@ of that project a private IPv4 subnet and resolves ready services and replicas
 inside the project. Local operation needs a trusted caller on the node.
 Enrolled Linux hosts can also use committed routed project slices.
 
+The project network contract (the cluster pool, host slices and retired
+addresses) lives in the `canaveral-domain-network` crate; `canaveral-domain`
+re-exports it at `canaveral_domain::network` and keeps the records.
+
 | Operation | Local contract |
 | --- | --- |
 | Ensure | Install the project generation on a subnet selected deterministically from the configured private range. Probe other subnets in a deterministic order when a live project already holds the first choice. |

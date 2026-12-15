@@ -12,10 +12,12 @@ testing = ["canaveral-domain-cluster/testing"]
 base64 = "0.22.1"
 canaveral-api = { path = "../canaveral-api" }
 canaveral-domain-cluster = { path = "../canaveral-domain-cluster" }
+canaveral-domain-environment = { path = "../canaveral-domain-environment" }
 canaveral-domain-foundation = { path = "../canaveral-domain-foundation" }
 canaveral-domain-identity = { path = "../canaveral-domain-identity" }
+canaveral-domain-network = { path = "../canaveral-domain-network" }
+canaveral-domain-storage = { path = "../canaveral-domain-storage" }
 getrandom = "0.4"
-idna = "1.1.0"
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10.9"

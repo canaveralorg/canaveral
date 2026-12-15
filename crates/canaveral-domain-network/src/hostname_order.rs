@@ -193,12 +193,14 @@ impl std::fmt::Debug for HostnameChallengeResponse {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HostnameOrderChallenge {
     pub response: HostnameChallengeResponse,
-    pub(crate) grants: Vec<HostnameChallengeReceipt>,
+    /// The hosts granted the challenge response, one receipt each.
+    pub grants: Vec<HostnameChallengeReceipt>,
 }
 
+/// A host's receipt for a challenge response it was offered.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct HostnameChallengeReceipt {
+pub struct HostnameChallengeReceipt {
     pub node: NodeActor,
     pub identity_revision: Version,
     pub projection: Version,

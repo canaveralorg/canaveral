@@ -12317,7 +12317,7 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_domain::hostname::tests::canonical_hostname_accepts_exact_names_and_refuses_non_dns_inputs
+          - canaveral_domain_network::hostname::tests::canonical_hostname_accepts_exact_names_and_refuses_non_dns_inputs
   - capabilities:
       - feature:hostname-txt-verification
     checks:

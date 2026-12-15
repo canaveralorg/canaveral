@@ -8,12 +8,6 @@ mod boundary_fixtures;
 mod cluster_records;
 mod compute;
 mod container;
-mod environment;
-mod hostname;
-mod hostname_keys;
-mod hostname_order;
-mod ingress;
-mod lease_scope;
 mod model;
 pub mod network;
 mod operation;
@@ -41,15 +35,17 @@ pub(crate) use canaveral_domain_cluster as cluster;
 pub(crate) use canaveral_domain_cluster::{
     allocation, explain_node, runs_direct, summarize, summarize_spread, AdmissionRefusal,
 };
+pub use canaveral_domain_environment::*;
+pub use canaveral_domain_network::{hostname::*, hostname_keys::*, hostname_order::*, ingress::*};
+pub use canaveral_domain_storage::*;
 pub use cluster_records::*;
 pub use compute::{VmBoot, VmSpec};
 pub use container::*;
-pub use environment::*;
-pub use hostname::*;
-pub use hostname_keys::*;
-pub use hostname_order::*;
-pub use ingress::*;
-pub use lease_scope::*;
+// The challenge receipt is public in Network's crate for the hostname
+// handlers. This named import shadows the glob above, so the crate root
+// keeps it crate-private, as it was before the lift.
+#[allow(unused_imports, hidden_glob_reexports)]
+pub(crate) use canaveral_domain_network::HostnameChallengeReceipt;
 pub use model::*;
 pub use permanent::*;
 pub use remote_service::*;
@@ -58,8 +54,5 @@ pub use wire::{WatchMessage, WatchRefusal};
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
-
-mod storage;
-pub use storage::*;
 
 pub mod container_output;

@@ -1,9 +1,9 @@
 //! Network contract fixtures: project networks with slices and members, and
 //! endpoint candidates, built without committed records.
 
-use super::project::{ProjectNetwork, Slice};
 use super::EndpointCandidate;
 use crate::{NodeActor, Version};
+use canaveral_domain_network::project::{ProjectNetwork, Slice};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 

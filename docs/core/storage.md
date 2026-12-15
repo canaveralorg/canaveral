@@ -12,6 +12,10 @@ The reserved replicated placement class returns `volume_topology_unsupported`.
 Volume permissions apply only to volumes. Each future kind has its own
 permission boundary before it gets routes or project-key grants.
 
+The volume contract lives in the `canaveral-domain-storage` crate, which
+`canaveral-domain` re-exports; the volume engine is the separate
+`canaveral-volume` crate.
+
 Project members and owners can write. Viewers and project read keys can
 read. The permanent-write key action covers volume writes and carries only
 a version receipt when the key lacks read authority. Watches expose volume

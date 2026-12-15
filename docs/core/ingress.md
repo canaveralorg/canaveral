@@ -2,6 +2,8 @@
 
 Use an enrolled Linux ingress node with [routed networking](workload-networks.md#routed-linux-hosts) and an existing service with a named TCP port. The control cluster needs a stable single voter for committed ingress projections. The operator, project owner and publisher each sign in to the public API with their own session. The project member's permission to publish is independent of permission to edit services and routes.
 
+The ingress contract (limits, claims, publications, projections and the hostname values they serve) lives in the `canaveral-domain-network` crate, which `canaveral-domain` re-exports.
+
 The commands use the `canaveral` client.
 
 ~~~bash

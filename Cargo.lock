@@ -563,10 +563,12 @@ dependencies = [
  "base64 0.22.1",
  "canaveral-api",
  "canaveral-domain-cluster",
+ "canaveral-domain-environment",
  "canaveral-domain-foundation",
  "canaveral-domain-identity",
+ "canaveral-domain-network",
+ "canaveral-domain-storage",
  "getrandom 0.4.3",
- "idna",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -586,6 +588,16 @@ dependencies = [
  "sha2 0.10.9",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "canaveral-domain-environment"
+version = "0.10.0-rc.1"
+dependencies = [
+ "canaveral-domain-cluster",
+ "canaveral-domain-foundation",
+ "serde",
+ "uuid",
 ]
 
 [[package]]
@@ -609,6 +621,29 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "subtle",
+ "uuid",
+]
+
+[[package]]
+name = "canaveral-domain-network"
+version = "0.10.0-rc.1"
+dependencies = [
+ "base64 0.22.1",
+ "canaveral-domain-foundation",
+ "idna",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "canaveral-domain-storage"
+version = "0.10.0-rc.1"
+dependencies = [
+ "canaveral-domain-cluster",
+ "canaveral-domain-foundation",
+ "serde",
+ "serde_json",
  "uuid",
 ]
 

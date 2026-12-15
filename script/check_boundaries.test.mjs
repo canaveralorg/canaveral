@@ -801,6 +801,9 @@ test('the committed registry keeps Environment\'s records inside Environment', (
   assert.deepEqual(recordFamilyViolations(files, { ...registry, recordFamilyExceptions: {} }), [
     'crates/canaveral-domain/src/apply/cluster/x.rs names the record family RecordKey::EphemeralQueue, which canaveral-domain::apply::environment owns',
     'crates/canaveral-domain/src/apply/compute/x.rs names the record family RecordKey::EphemeralService, which canaveral-domain::apply::environment owns',
+    // Environment's contract left the domain for its own crate, so a domain
+    // module named environment is no longer Environment's.
+    'crates/canaveral-domain/src/environment/x.rs names the record family RecordKey::EphemeralService, which canaveral-domain::apply::environment owns',
   ]);
 });
 const emptyMetadata = { workspace_root: '/w', workspace_members: [], packages: [] };

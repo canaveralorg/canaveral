@@ -10,35 +10,49 @@ use uuid::Uuid;
 
 /// The dedicated cluster pool gives 256 projects one /20 each. A project
 /// has 64 host slices (/26), with 61 workload addresses per slice.
-pub(crate) const POOL: u32 = u32::from_be_bytes([10, 128, 0, 0]);
-pub(crate) const PROJECT_PREFIX: u8 = 20;
-pub(crate) const HOST_PREFIX: u8 = 26;
-pub(crate) const HOST_SLOTS: u8 = 1 << (HOST_PREFIX - PROJECT_PREFIX);
-pub(crate) const ENDPOINT_OFFSETS: std::ops::Range<u8> = 2..63;
+///
+/// The first address of the cluster pool.
+pub const POOL: u32 = u32::from_be_bytes([10, 128, 0, 0]);
+/// The prefix length of one project network.
+pub const PROJECT_PREFIX: u8 = 20;
+/// The prefix length of one host slice.
+pub const HOST_PREFIX: u8 = 26;
+/// The number of host slices in one project network.
+pub const HOST_SLOTS: u8 = 1 << (HOST_PREFIX - PROJECT_PREFIX);
+/// The offsets inside a host slice that workloads may hold.
+pub const ENDPOINT_OFFSETS: std::ops::Range<u8> = 2..63;
 pub const MAX_HOST_PROJECT_NETWORKS: usize = 8;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectNetwork {
-    pub(crate) slot: u8,
+    /// The project slot in the cluster pool.
+    pub slot: u8,
+    /// The host slices, by host slot.
     #[serde(deserialize_with = "numbered_slots")]
-    pub(crate) slices: BTreeMap<u8, Slice>,
+    pub slices: BTreeMap<u8, Slice>,
 }
 
+/// One host slice of a project network.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Slice {
-    pub(crate) node: NodeActor,
-    pub(crate) generation: Version,
-    pub(crate) members: BTreeMap<Uuid, u8>,
+pub struct Slice {
+    /// The host incarnation the slice belongs to.
+    pub node: NodeActor,
+    /// The slice generation, which binds authority and cleanup to it.
+    pub generation: Version,
+    /// Member reservations and their address offsets.
+    pub members: BTreeMap<Uuid, u8>,
+    /// Whether the slice is routed.
     #[serde(default)]
-    pub(crate) routed: bool,
+    pub routed: bool,
+    /// Retired address offsets and the revision that retired each.
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
         deserialize_with = "numbered_slots"
     )]
-    pub(crate) retired: BTreeMap<u8, Version>,
+    pub retired: BTreeMap<u8, Version>,
 }
 
 // Snapshot rows are tagged envelopes. Their buffered maps retain JSON
@@ -85,12 +99,14 @@ pub struct RetiredProjectAddress {
 }
 
 impl ProjectNetwork {
-    pub(crate) fn base(&self, host_slot: u8) -> u32 {
+    /// The first address of host slot `host_slot`, as an integer.
+    pub fn base(&self, host_slot: u8) -> u32 {
         POOL + (u32::from(self.slot) << (32 - PROJECT_PREFIX))
             + (u32::from(host_slot) << (32 - HOST_PREFIX))
     }
 
-    pub(crate) fn slice(&self, node: Uuid) -> Option<(u8, &Slice)> {
+    /// The host slot and slice of node `node`, whatever its incarnation.
+    pub fn slice(&self, node: Uuid) -> Option<(u8, &Slice)> {
         self.slices
             .iter()
             .find_map(|(&slot, slice)| (slice.node.node_id == node).then_some((slot, slice)))
@@ -128,7 +144,8 @@ impl ProjectNetwork {
             })
     }
 
-    pub(crate) fn assignments(&self) -> impl Iterator<Item = (NodeActor, Uuid)> + '_ {
+    /// Every member reservation, with the incarnation that holds it.
+    pub fn assignments(&self) -> impl Iterator<Item = (NodeActor, Uuid)> + '_ {
         self.slices.values().flat_map(|slice| {
             slice
                 .members
@@ -169,6 +186,7 @@ pub fn disjoint_workload_range(base: Ipv4Addr, prefix: u8) -> bool {
         && u32::from(base) >> 20 != POOL >> 20
 }
 
-pub(crate) fn ingress_address_conflicts(address: Ipv4Addr) -> bool {
+/// Whether an ingress address falls inside the cluster pool.
+pub fn ingress_address_conflicts(address: Ipv4Addr) -> bool {
     u32::from(address) >> 20 == POOL >> 20
 }
