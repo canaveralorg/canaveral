@@ -308,6 +308,7 @@ coverage:
       - job: core/mcp
         tests:
           - canaveral-bin::cli::mcp::client::tests::mcp_preserves_stable_api_errors
+          - canaveral-bin::cli::mcp::client::tests::mcp_reports_unreadable_answers
   - capabilities:
       - feature:mcp-credential-redaction
     checks:
@@ -4164,13 +4165,77 @@ coverage:
           - coverage-checker::the local Cargo cache action follows the required workflow policy
   # Native helpers and tools without a derived capability surface. Each job must
   # run these commands unconditionally.
+  # The Rust SDK, the one client of the API.
   - capabilities:
-      - feature:rust-sdk
+      - feature:sdk-transport
     checks:
       - job: core/sdk
-        commands:
-          - cargo clippy -p canaveral-sdk --all-targets --locked -- -D warnings
-          - cargo test -p canaveral-sdk --locked
+        tests:
+          - transport::a_redirect_is_not_followed
+          - transport::a_request_carries_its_headers_query_and_body
+          - transport::a_response_is_limited_in_size_and_time
+          - transport::a_watch_uses_its_protocol_and_closes_when_it_is_dropped
+          - transport::an_unreadable_answer_to_a_mutation_leaves_its_outcome_unknown
+          - transport::an_upgrade_is_refused_in_http_or_with_the_wrong_protocol
+          - transport::https_trusts_the_given_authority_and_no_other
+          - canaveral_sdk::client::tests::https_trusts_only_the_given_authority
+          - canaveral_sdk::client::tests::origins_are_https_or_loopback_http
+  - capabilities:
+      - feature:sdk-operations-and-streams
+    checks:
+      - job: core/sdk
+        tests:
+          - client::a_capability_connection_carries_calls_in_turn
+          - client::a_capability_request_has_one_time_limit
+          - client::a_command_is_followed_until_its_output_ends
+          - client::a_display_refuses_an_image_that_its_manifest_does_not_describe
+          - client::a_display_yields_complete_images_and_grants_credit_for_each
+          - client::a_response_keeps_unknown_fields_and_reports_its_headers
+          - client::a_terminal_is_followed_to_its_end
+          - client::a_watch_ends_without_access_and_on_a_message_it_cannot_read
+          - client::a_watch_relists_resumes_and_reports_its_state
+          - client::capability_operations_carry_the_identity_they_need
+          - client::dropping_a_stream_closes_it
+          - client::pages_are_collected_with_the_first_checkpoint
+          - canaveral_sdk::client::tests::clients_calls_and_their_futures_cross_threads
+  - capabilities:
+      - feature:sdk-mutation-outcomes-and-retries
+    checks:
+      - job: core/sdk
+        tests:
+          - client::a_cancelled_mutation_can_be_asked_for_again
+          - client::a_definite_refusal_leaves_nothing_uncertain
+          - client::a_refusal_is_typed_and_a_different_body_is_not_a_refusal
+          - client::an_unknown_outcome_stays_unknown_until_the_operation_succeeds
+          - client::sign_in_is_never_replayed
+          - client::the_default_client_repeats_once
+          - canaveral_sdk::backoff::tests::delays_grow_with_jitter_to_the_cap
+          - canaveral_sdk::backoff::tests::retry_after_takes_seconds_and_dates
+          - canaveral_sdk::mutation::tests::nothing_is_replayed_after_the_receipt_window
+  - capabilities:
+      - feature:sdk-credentials-and-secrets
+    checks:
+      - job: core/sdk
+        tests:
+          - canaveral_sdk::credentials::tests::credentials_check_their_kind_and_hide_the_token
+          - canaveral_sdk::credentials::tests::generated_credentials_match_the_daemon
+          - canaveral_sdk::secret::tests::secrets_stay_out_of_debug_output_and_bodies_are_cleared
+          - canaveral_sdk::stored::tests::a_session_belongs_to_its_origin_and_its_owner
+          - canaveral_sdk::stored::tests::credential_files_are_private
+  - capabilities:
+      - feature:sdk-api-contract
+    checks:
+      - job: core/sdk
+        tests:
+          - contract::error_codes_match_the_api_description
+          - contract::every_operation_matches_the_api_description
+          - contract::the_guide_lists_every_operation
+  - capabilities:
+      - feature:clients-reach-the-api-only-through-the-sdk
+    checks:
+      - job: validate
+        tests:
+          - boundaries::clients reach the API only through the SDK
   - capabilities:
       - feature:boot-bundle-crate
     checks:
@@ -10724,6 +10789,8 @@ coverage:
     checks:
       - job: core/foundation
         tests: ["canaverald-bin::node_enrolment::join_string_matches_shared_wire_golden"]
+      - job: core/sdk
+        tests: ["canaveral_sdk::join::tests::join_string_matches_the_shared_wire_fixture"]
 
   - capabilities:
       - cli:ingress

@@ -782,10 +782,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/cargo-cache
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.11.0'
+      - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
       # The tests turn on both features of the crate.
       - run: cargo fmt -p canaveral-sdk --check
       - run: cargo clippy -p canaveral-sdk --all-targets --locked -- -D warnings
       - run: cargo test -p canaveral-sdk --locked
+      - run: node script/core/check-coverage.mjs --job core/sdk
 
   boot-bundle:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['boot-bundle'] == true
