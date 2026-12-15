@@ -8,6 +8,7 @@ mod hostname;
 pub use hostname::{hostname_conformance, hostname_project_fixture};
 mod ingress;
 pub use ingress::{ingress_conformance, ingress_conformance_at_checkpoint};
+pub mod journal;
 
 const AT: Timestamp = 1_000;
 

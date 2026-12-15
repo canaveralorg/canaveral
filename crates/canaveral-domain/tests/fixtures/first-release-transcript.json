@@ -1,0 +1,2015 @@
+{
+  "steps": [
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "node",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000000200",
+              "name": "node-1",
+              "createdAt": 1000000,
+              "version": 1,
+              "inventory": {
+                "platform": "linux",
+                "architecture": "aarch64",
+                "logicalCpus": 4,
+                "memoryBytes": 8589934592,
+                "reportedAt": 1000000
+              },
+              "cluster": {
+                "state": "active",
+                "incarnation": 1,
+                "roles": {
+                  "control": true,
+                  "host": [
+                    "vm"
+                  ]
+                },
+                "budgets": {
+                  "permanent": {
+                    "cpuMillicores": 0,
+                    "memoryBytes": 0,
+                    "diskBytes": 0,
+                    "gpuMemoryBytes": 0
+                  },
+                  "ephemeral": {
+                    "cpuMillicores": 0,
+                    "memoryBytes": 0,
+                    "diskBytes": 0,
+                    "gpuMemoryBytes": 0
+                  },
+                  "headroom": {
+                    "cpuMillicores": 0,
+                    "memoryBytes": 0,
+                    "diskBytes": 0,
+                    "gpuMemoryBytes": 0
+                  },
+                  "failoverReserve": null
+                },
+                "identity": {
+                  "certificateFingerprint": null,
+                  "certificateIssuer": null,
+                  "meshPublicKey": "",
+                  "endpoints": [],
+                  "revision": 0
+                },
+                "controlCa": null,
+                "joinedAt": 1000000,
+                "updatedAt": 1000000,
+                "ledgerRevision": 1,
+                "overCommitted": false,
+                "placement": {
+                  "fenced": false,
+                  "draining": false
+                },
+                "tenancy": {
+                  "kind": "shared"
+                }
+              }
+            }
+          }
+        }
+      },
+      "cursor": 2
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "account",
+            "value": {
+              "id": "426fd306-b755-8a2a-ba19-bd68508aa942",
+              "displayName": "Operator",
+              "operator": true,
+              "createdAt": 1000000,
+              "version": 1
+            }
+          }
+        }
+      },
+      "cursor": 2
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "session",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000000400",
+            "accountId": "426fd306-b755-8a2a-ba19-bd68508aa942",
+            "createdAt": 1000000,
+            "expiresAt": 1003600
+          }
+        }
+      },
+      "cursor": 2
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "installation",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000000100",
+              "name": "First release installation",
+              "createdAt": 1000000,
+              "version": 2
+            }
+          }
+        }
+      },
+      "cursor": 3
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "rejected",
+          "value": "version_conflict"
+        }
+      },
+      "cursor": 3
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "organisation",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000001000",
+              "name": "Example organisation",
+              "state": "active",
+              "createdAt": 1000000,
+              "version": 1,
+              "memberCount": 1,
+              "projectCount": 0,
+              "ownerSetup": "pending"
+            }
+          }
+        }
+      },
+      "cursor": 6
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "account",
+            "value": {
+              "id": "423eeeb7-dd49-87a1-a8db-fd386917fbbe",
+              "displayName": "Owner",
+              "operator": false,
+              "createdAt": 1000000,
+              "version": 1
+            }
+          }
+        }
+      },
+      "cursor": 9
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "session",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000000401",
+            "accountId": "423eeeb7-dd49-87a1-a8db-fd386917fbbe",
+            "createdAt": 1000000,
+            "expiresAt": 1003600
+          }
+        }
+      },
+      "cursor": 9
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "rejected",
+          "value": "forbidden"
+        }
+      },
+      "cursor": 9
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "organisation_member",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000001002",
+              "organisationId": "00000000-0000-0000-0000-000000001000",
+              "accountId": null,
+              "role": "member",
+              "createdAt": 1000005,
+              "version": 1
+            }
+          }
+        }
+      },
+      "cursor": 12
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "account",
+            "value": {
+              "id": "5c4bb0f3-8e44-82c8-ac01-5b8811b3a4ee",
+              "displayName": "Engineer",
+              "operator": false,
+              "createdAt": 1000005,
+              "version": 1
+            }
+          }
+        }
+      },
+      "cursor": 14
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "project",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000002000",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "name": "Web",
+              "createdAt": 1000005,
+              "version": 1
+            }
+          }
+        }
+      },
+      "cursor": 17
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "rejected",
+          "value": "already_exists"
+        }
+      },
+      "cursor": 17
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "project",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000002000",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "name": "Web application",
+              "createdAt": 1000005,
+              "version": 2
+            }
+          }
+        }
+      },
+      "cursor": 18
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "project_member",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000002002",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "organisationMemberId": "00000000-0000-0000-0000-000000001002",
+              "displayName": "Engineer",
+              "role": "member",
+              "createdAt": 1000005,
+              "version": 1
+            }
+          }
+        }
+      },
+      "cursor": 19
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "project_key",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000002003",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "name": "deploy",
+              "actions": [
+                "project:read",
+                "permanent:write"
+              ],
+              "createdAt": 1000005,
+              "version": 1
+            }
+          }
+        }
+      },
+      "cursor": 20
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "empty"
+        }
+      },
+      "cursor": 20
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "permanent",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000003000",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "spec": {
+                "schemaVersion": 1,
+                "name": "web",
+                "workload": {
+                  "kind": "service",
+                  "config": {
+                    "architecture": "aarch64",
+                    "containers": [
+                      {
+                        "name": "web",
+                        "image": {
+                          "id": "00000000-0000-0000-0000-000000003002"
+                        },
+                        "resources": {
+                          "cpuMillicores": 100,
+                          "memoryBytes": 0,
+                          "diskBytes": 0,
+                          "gpuMemoryBytes": 0
+                        },
+                        "ports": [
+                          {
+                            "name": "http",
+                            "port": 8080
+                          }
+                        ],
+                        "healthCheck": null,
+                        "restartPolicy": "never",
+                        "volumes": [],
+                        "secrets": []
+                      }
+                    ],
+                    "replicas": 2
+                  }
+                }
+              },
+              "version": 1,
+              "generation": 1,
+              "state": "desired",
+              "managedBy": {
+                "kind": "direct"
+              },
+              "drift": null,
+              "observed": [],
+              "conditions": [
+                {
+                  "type": "readiness_pending",
+                  "reason": "observation_pending"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "cursor": 21
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "permanent",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000003001",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "spec": {
+                "schemaVersion": 1,
+                "name": "web-route",
+                "workload": {
+                  "kind": "route",
+                  "config": {
+                    "listener": {
+                      "kind": "https",
+                      "hostname": "app.example.com"
+                    },
+                    "backend": {
+                      "kind": "service",
+                      "serviceId": "00000000-0000-0000-0000-000000003000",
+                      "port": "http"
+                    },
+                    "audience": "public"
+                  }
+                }
+              },
+              "version": 1,
+              "generation": 1,
+              "state": "desired",
+              "managedBy": {
+                "kind": "direct"
+              },
+              "drift": null,
+              "observed": [],
+              "conditions": [
+                {
+                  "type": "publication_pending",
+                  "reason": "ingress_pending"
+                },
+                {
+                  "type": "readiness_pending",
+                  "reason": "observation_pending"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "cursor": 22
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "permanent",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000003000",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "spec": {
+                "schemaVersion": 1,
+                "name": "web",
+                "workload": {
+                  "kind": "service",
+                  "config": {
+                    "architecture": "aarch64",
+                    "containers": [
+                      {
+                        "name": "web",
+                        "image": {
+                          "id": "00000000-0000-0000-0000-000000003002"
+                        },
+                        "resources": {
+                          "cpuMillicores": 100,
+                          "memoryBytes": 0,
+                          "diskBytes": 0,
+                          "gpuMemoryBytes": 0
+                        },
+                        "ports": [
+                          {
+                            "name": "http",
+                            "port": 8080
+                          }
+                        ],
+                        "healthCheck": null,
+                        "restartPolicy": "never",
+                        "volumes": [],
+                        "secrets": []
+                      }
+                    ],
+                    "replicas": 1
+                  }
+                }
+              },
+              "version": 2,
+              "generation": 1,
+              "state": "desired",
+              "managedBy": {
+                "kind": "direct"
+              },
+              "drift": null,
+              "observed": [],
+              "conditions": [
+                {
+                  "type": "readiness_pending",
+                  "reason": "observation_pending"
+                },
+                {
+                  "type": "scaling_down",
+                  "reason": "replica_retirement_pending"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "cursor": 23
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "permanent",
+            "value": {
+              "id": "00000000-0000-0000-0000-000000003001",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "spec": {
+                "schemaVersion": 1,
+                "name": "web-route",
+                "workload": {
+                  "kind": "route",
+                  "config": {
+                    "listener": {
+                      "kind": "https",
+                      "hostname": "www.example.com"
+                    },
+                    "backend": {
+                      "kind": "service",
+                      "serviceId": "00000000-0000-0000-0000-000000003000",
+                      "port": "http"
+                    },
+                    "audience": "public"
+                  }
+                }
+              },
+              "version": 2,
+              "generation": 2,
+              "state": "desired",
+              "managedBy": {
+                "kind": "direct"
+              },
+              "drift": null,
+              "observed": [],
+              "conditions": [
+                {
+                  "type": "publication_pending",
+                  "reason": "ingress_pending"
+                },
+                {
+                  "type": "readiness_pending",
+                  "reason": "observation_pending"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "cursor": 24
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "permanent_version_conflict",
+          "value": {
+            "version": 2
+          }
+        }
+      },
+      "cursor": 24
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "account",
+            "value": {
+              "id": "426fd306-b755-8a2a-ba19-bd68508aa942",
+              "displayName": "Installation operator",
+              "operator": true,
+              "createdAt": 1000000,
+              "version": 2
+            }
+          }
+        }
+      },
+      "cursor": 24
+    },
+    {
+      "outcome": {
+        "version": "1",
+        "outcome": {
+          "kind": "empty"
+        }
+      },
+      "cursor": 25
+    }
+  ],
+  "receipts": [
+    {
+      "replay": null
+    },
+    {
+      "error": "invalid_credentials"
+    },
+    {
+      "replay": null
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "installation",
+            "value": {
+              "createdAt": 1000000,
+              "id": "00000000-0000-0000-0000-000000000100",
+              "name": "First release installation",
+              "version": 2
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "rejected",
+          "value": "version_conflict"
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "organisation",
+            "value": {
+              "createdAt": 1000000,
+              "id": "00000000-0000-0000-0000-000000001000",
+              "memberCount": 1,
+              "name": "Example organisation",
+              "ownerSetup": "pending",
+              "projectCount": 0,
+              "state": "active",
+              "version": 1
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "error": "invalid_credentials"
+    },
+    {
+      "replay": null
+    },
+    {
+      "error": "forbidden"
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "organisation_member",
+            "value": {
+              "accountId": null,
+              "createdAt": 1000005,
+              "id": "00000000-0000-0000-0000-000000001002",
+              "organisationId": "00000000-0000-0000-0000-000000001000",
+              "role": "member",
+              "version": 1
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "error": "invalid_credentials"
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "project",
+            "value": {
+              "createdAt": 1000005,
+              "id": "00000000-0000-0000-0000-000000002000",
+              "name": "Web",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "version": 1
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "rejected",
+          "value": "already_exists"
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "project",
+            "value": {
+              "createdAt": 1000005,
+              "id": "00000000-0000-0000-0000-000000002000",
+              "name": "Web application",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "version": 2
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "project_member",
+            "value": {
+              "createdAt": 1000005,
+              "displayName": "Engineer",
+              "id": "00000000-0000-0000-0000-000000002002",
+              "organisationMemberId": "00000000-0000-0000-0000-000000001002",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "role": "member",
+              "version": 1
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "project_key",
+            "value": {
+              "actions": [
+                "project:read",
+                "permanent:write"
+              ],
+              "createdAt": 1000005,
+              "id": "00000000-0000-0000-0000-000000002003",
+              "name": "deploy",
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "version": 1
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "empty"
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "permanent",
+            "value": {
+              "conditions": [
+                {
+                  "reason": "observation_pending",
+                  "type": "readiness_pending"
+                }
+              ],
+              "drift": null,
+              "generation": 1,
+              "id": "00000000-0000-0000-0000-000000003000",
+              "managedBy": {
+                "kind": "direct"
+              },
+              "observed": [],
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "spec": {
+                "name": "web",
+                "schemaVersion": 1,
+                "workload": {
+                  "config": {
+                    "architecture": "aarch64",
+                    "containers": [
+                      {
+                        "healthCheck": null,
+                        "image": {
+                          "id": "00000000-0000-0000-0000-000000003002"
+                        },
+                        "name": "web",
+                        "ports": [
+                          {
+                            "name": "http",
+                            "port": 8080
+                          }
+                        ],
+                        "resources": {
+                          "cpuMillicores": 100,
+                          "diskBytes": 0,
+                          "gpuMemoryBytes": 0,
+                          "memoryBytes": 0
+                        },
+                        "restartPolicy": "never",
+                        "secrets": [],
+                        "volumes": []
+                      }
+                    ],
+                    "replicas": 2
+                  },
+                  "kind": "service"
+                }
+              },
+              "state": "desired",
+              "version": 1
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "permanent",
+            "value": {
+              "conditions": [
+                {
+                  "reason": "ingress_pending",
+                  "type": "publication_pending"
+                },
+                {
+                  "reason": "observation_pending",
+                  "type": "readiness_pending"
+                }
+              ],
+              "drift": null,
+              "generation": 1,
+              "id": "00000000-0000-0000-0000-000000003001",
+              "managedBy": {
+                "kind": "direct"
+              },
+              "observed": [],
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "spec": {
+                "name": "web-route",
+                "schemaVersion": 1,
+                "workload": {
+                  "config": {
+                    "audience": "public",
+                    "backend": {
+                      "kind": "service",
+                      "port": "http",
+                      "serviceId": "00000000-0000-0000-0000-000000003000"
+                    },
+                    "listener": {
+                      "hostname": "app.example.com",
+                      "kind": "https"
+                    }
+                  },
+                  "kind": "route"
+                }
+              },
+              "state": "desired",
+              "version": 1
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "permanent",
+            "value": {
+              "conditions": [
+                {
+                  "reason": "observation_pending",
+                  "type": "readiness_pending"
+                },
+                {
+                  "reason": "replica_retirement_pending",
+                  "type": "scaling_down"
+                }
+              ],
+              "drift": null,
+              "generation": 1,
+              "id": "00000000-0000-0000-0000-000000003000",
+              "managedBy": {
+                "kind": "direct"
+              },
+              "observed": [],
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "spec": {
+                "name": "web",
+                "schemaVersion": 1,
+                "workload": {
+                  "config": {
+                    "architecture": "aarch64",
+                    "containers": [
+                      {
+                        "healthCheck": null,
+                        "image": {
+                          "id": "00000000-0000-0000-0000-000000003002"
+                        },
+                        "name": "web",
+                        "ports": [
+                          {
+                            "name": "http",
+                            "port": 8080
+                          }
+                        ],
+                        "resources": {
+                          "cpuMillicores": 100,
+                          "diskBytes": 0,
+                          "gpuMemoryBytes": 0,
+                          "memoryBytes": 0
+                        },
+                        "restartPolicy": "never",
+                        "secrets": [],
+                        "volumes": []
+                      }
+                    ],
+                    "replicas": 1
+                  },
+                  "kind": "service"
+                }
+              },
+              "state": "desired",
+              "version": 2
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "permanent",
+            "value": {
+              "conditions": [
+                {
+                  "reason": "ingress_pending",
+                  "type": "publication_pending"
+                },
+                {
+                  "reason": "observation_pending",
+                  "type": "readiness_pending"
+                }
+              ],
+              "drift": null,
+              "generation": 2,
+              "id": "00000000-0000-0000-0000-000000003001",
+              "managedBy": {
+                "kind": "direct"
+              },
+              "observed": [],
+              "project": {
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "projectId": "00000000-0000-0000-0000-000000002000"
+              },
+              "spec": {
+                "name": "web-route",
+                "schemaVersion": 1,
+                "workload": {
+                  "config": {
+                    "audience": "public",
+                    "backend": {
+                      "kind": "service",
+                      "port": "http",
+                      "serviceId": "00000000-0000-0000-0000-000000003000"
+                    },
+                    "listener": {
+                      "hostname": "www.example.com",
+                      "kind": "https"
+                    }
+                  },
+                  "kind": "route"
+                }
+              },
+              "state": "desired",
+              "version": 2
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "permanent_version_conflict",
+          "value": {
+            "version": 2
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "resource",
+          "value": {
+            "kind": "account",
+            "value": {
+              "createdAt": 1000000,
+              "displayName": "Installation operator",
+              "id": "426fd306-b755-8a2a-ba19-bd68508aa942",
+              "operator": true,
+              "version": 2
+            }
+          }
+        },
+        "version": "1"
+      }
+    },
+    {
+      "replay": {
+        "outcome": {
+          "kind": "empty"
+        },
+        "version": "1"
+      }
+    }
+  ],
+  "state": [
+    {
+      "read": "installation",
+      "cursor": 25,
+      "result": {
+        "resource": {
+          "kind": "installation",
+          "value": {
+            "createdAt": 1000000,
+            "id": "00000000-0000-0000-0000-000000000100",
+            "name": "First release installation",
+            "version": 2
+          }
+        }
+      }
+    },
+    {
+      "read": "operator",
+      "cursor": 25,
+      "result": {
+        "me": {
+          "account": {
+            "createdAt": 1000000,
+            "displayName": "Installation operator",
+            "id": "426fd306-b755-8a2a-ba19-bd68508aa942",
+            "operator": true,
+            "version": 2
+          },
+          "memberships": []
+        }
+      }
+    },
+    {
+      "read": "owner",
+      "cursor": 25,
+      "result": {
+        "me": {
+          "account": {
+            "createdAt": 1000000,
+            "displayName": "Owner",
+            "id": "423eeeb7-dd49-87a1-a8db-fd386917fbbe",
+            "operator": false,
+            "version": 1
+          },
+          "memberships": [
+            {
+              "accountId": "423eeeb7-dd49-87a1-a8db-fd386917fbbe",
+              "createdAt": 1000000,
+              "displayName": "Owner",
+              "id": "00000000-0000-0000-0000-000000001001",
+              "organisationId": "00000000-0000-0000-0000-000000001000",
+              "role": "owner",
+              "version": 2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "read": "nodes",
+      "cursor": 25,
+      "result": {
+        "page": {
+          "items": [
+            {
+              "kind": "node",
+              "value": {
+                "cluster": {
+                  "budgets": {
+                    "ephemeral": {
+                      "cpuMillicores": 0,
+                      "diskBytes": 0,
+                      "gpuMemoryBytes": 0,
+                      "memoryBytes": 0
+                    },
+                    "failoverReserve": null,
+                    "headroom": {
+                      "cpuMillicores": 0,
+                      "diskBytes": 0,
+                      "gpuMemoryBytes": 0,
+                      "memoryBytes": 0
+                    },
+                    "permanent": {
+                      "cpuMillicores": 0,
+                      "diskBytes": 0,
+                      "gpuMemoryBytes": 0,
+                      "memoryBytes": 0
+                    }
+                  },
+                  "controlCa": null,
+                  "identity": {
+                    "certificateFingerprint": null,
+                    "certificateIssuer": null,
+                    "endpoints": [],
+                    "meshPublicKey": "",
+                    "revision": 0
+                  },
+                  "incarnation": 1,
+                  "joinedAt": 1000000,
+                  "ledgerRevision": 1,
+                  "overCommitted": false,
+                  "placement": {
+                    "draining": false,
+                    "fenced": false
+                  },
+                  "roles": {
+                    "control": true,
+                    "host": [
+                      "vm"
+                    ]
+                  },
+                  "state": "active",
+                  "tenancy": {
+                    "kind": "shared"
+                  },
+                  "updatedAt": 1000000
+                },
+                "createdAt": 1000000,
+                "id": "00000000-0000-0000-0000-000000000200",
+                "inventory": {
+                  "architecture": "aarch64",
+                  "logicalCpus": 4,
+                  "memoryBytes": 8589934592,
+                  "platform": "linux",
+                  "reportedAt": 1000000
+                },
+                "name": "node-1",
+                "version": 1
+              }
+            }
+          ],
+          "nextAfter": null
+        }
+      }
+    },
+    {
+      "read": "organisations",
+      "cursor": 25,
+      "result": {
+        "page": {
+          "items": [
+            {
+              "kind": "organisation",
+              "value": {
+                "createdAt": 1000000,
+                "id": "00000000-0000-0000-0000-000000001000",
+                "memberCount": 2,
+                "name": "Example organisation",
+                "ownerSetup": "complete",
+                "projectCount": 1,
+                "state": "active",
+                "version": 4
+              }
+            }
+          ],
+          "nextAfter": null
+        }
+      }
+    },
+    {
+      "read": "organisation members",
+      "cursor": 25,
+      "result": {
+        "page": {
+          "items": [
+            {
+              "kind": "organisation_member",
+              "value": {
+                "accountId": "423eeeb7-dd49-87a1-a8db-fd386917fbbe",
+                "createdAt": 1000000,
+                "displayName": "Owner",
+                "id": "00000000-0000-0000-0000-000000001001",
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "role": "owner",
+                "version": 2
+              }
+            },
+            {
+              "kind": "organisation_member",
+              "value": {
+                "accountId": "5c4bb0f3-8e44-82c8-ac01-5b8811b3a4ee",
+                "createdAt": 1000005,
+                "displayName": "Engineer",
+                "id": "00000000-0000-0000-0000-000000001002",
+                "organisationId": "00000000-0000-0000-0000-000000001000",
+                "role": "member",
+                "version": 2
+              }
+            }
+          ],
+          "nextAfter": null
+        }
+      }
+    },
+    {
+      "read": "projects",
+      "cursor": 25,
+      "result": {
+        "page": {
+          "items": [
+            {
+              "kind": "project",
+              "value": {
+                "createdAt": 1000005,
+                "id": "00000000-0000-0000-0000-000000002000",
+                "name": "Web application",
+                "project": {
+                  "organisationId": "00000000-0000-0000-0000-000000001000",
+                  "projectId": "00000000-0000-0000-0000-000000002000"
+                },
+                "version": 2
+              }
+            }
+          ],
+          "nextAfter": null
+        }
+      }
+    },
+    {
+      "read": "project members",
+      "cursor": 25,
+      "result": {
+        "page": {
+          "items": [
+            {
+              "kind": "project_member",
+              "value": {
+                "createdAt": 1000005,
+                "displayName": "Owner",
+                "id": "00000000-0000-0000-0000-000000002001",
+                "organisationMemberId": "00000000-0000-0000-0000-000000001001",
+                "project": {
+                  "organisationId": "00000000-0000-0000-0000-000000001000",
+                  "projectId": "00000000-0000-0000-0000-000000002000"
+                },
+                "role": "owner",
+                "version": 1
+              }
+            },
+            {
+              "kind": "project_member",
+              "value": {
+                "createdAt": 1000005,
+                "displayName": "Engineer",
+                "id": "00000000-0000-0000-0000-000000002002",
+                "organisationMemberId": "00000000-0000-0000-0000-000000001002",
+                "project": {
+                  "organisationId": "00000000-0000-0000-0000-000000001000",
+                  "projectId": "00000000-0000-0000-0000-000000002000"
+                },
+                "role": "member",
+                "version": 1
+              }
+            }
+          ],
+          "nextAfter": null
+        }
+      }
+    },
+    {
+      "read": "project keys",
+      "cursor": 25,
+      "result": {
+        "page": {
+          "items": [],
+          "nextAfter": null
+        }
+      }
+    },
+    {
+      "read": "services",
+      "cursor": 25,
+      "result": {
+        "page": {
+          "items": [
+            {
+              "kind": "permanent",
+              "value": {
+                "conditions": [
+                  {
+                    "reason": "observation_pending",
+                    "type": "readiness_pending"
+                  },
+                  {
+                    "reason": "replica_retirement_pending",
+                    "type": "scaling_down"
+                  }
+                ],
+                "drift": null,
+                "generation": 1,
+                "id": "00000000-0000-0000-0000-000000003000",
+                "managedBy": {
+                  "kind": "direct"
+                },
+                "observed": [],
+                "project": {
+                  "organisationId": "00000000-0000-0000-0000-000000001000",
+                  "projectId": "00000000-0000-0000-0000-000000002000"
+                },
+                "spec": {
+                  "name": "web",
+                  "schemaVersion": 1,
+                  "workload": {
+                    "config": {
+                      "architecture": "aarch64",
+                      "containers": [
+                        {
+                          "healthCheck": null,
+                          "image": {
+                            "id": "00000000-0000-0000-0000-000000003002"
+                          },
+                          "name": "web",
+                          "ports": [
+                            {
+                              "name": "http",
+                              "port": 8080
+                            }
+                          ],
+                          "resources": {
+                            "cpuMillicores": 100,
+                            "diskBytes": 0,
+                            "gpuMemoryBytes": 0,
+                            "memoryBytes": 0
+                          },
+                          "restartPolicy": "never",
+                          "secrets": [],
+                          "volumes": []
+                        }
+                      ],
+                      "replicas": 1
+                    },
+                    "kind": "service"
+                  }
+                },
+                "state": "desired",
+                "version": 2
+              }
+            }
+          ],
+          "nextAfter": null
+        }
+      }
+    },
+    {
+      "read": "routes",
+      "cursor": 25,
+      "result": {
+        "page": {
+          "items": [
+            {
+              "kind": "permanent",
+              "value": {
+                "conditions": [
+                  {
+                    "reason": "ingress_pending",
+                    "type": "publication_pending"
+                  },
+                  {
+                    "reason": "observation_pending",
+                    "type": "readiness_pending"
+                  }
+                ],
+                "drift": null,
+                "generation": 2,
+                "id": "00000000-0000-0000-0000-000000003001",
+                "managedBy": {
+                  "kind": "direct"
+                },
+                "observed": [],
+                "project": {
+                  "organisationId": "00000000-0000-0000-0000-000000001000",
+                  "projectId": "00000000-0000-0000-0000-000000002000"
+                },
+                "spec": {
+                  "name": "web-route",
+                  "schemaVersion": 1,
+                  "workload": {
+                    "config": {
+                      "audience": "public",
+                      "backend": {
+                        "kind": "service",
+                        "port": "http",
+                        "serviceId": "00000000-0000-0000-0000-000000003000"
+                      },
+                      "listener": {
+                        "hostname": "www.example.com",
+                        "kind": "https"
+                      }
+                    },
+                    "kind": "route"
+                  }
+                },
+                "state": "desired",
+                "version": 2
+              }
+            }
+          ],
+          "nextAfter": null
+        }
+      }
+    },
+    {
+      "read": "a tenant reads the installation",
+      "cursor": null,
+      "result": {
+        "error": "forbidden"
+      }
+    }
+  ],
+  "replays": [
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "empty"
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "rejected",
+        "value": "invalid_credentials"
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "rejected",
+        "value": "invalid_credentials"
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "installation",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000000100",
+            "name": "First release installation",
+            "createdAt": 1000000,
+            "version": 2
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "rejected",
+        "value": "version_conflict"
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "organisation",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000001000",
+            "name": "Example organisation",
+            "state": "active",
+            "createdAt": 1000000,
+            "version": 1,
+            "memberCount": 1,
+            "projectCount": 0,
+            "ownerSetup": "pending"
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "rejected",
+        "value": "invalid_credentials"
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "rejected",
+        "value": "already_exists"
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "rejected",
+        "value": "forbidden"
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "organisation_member",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000001002",
+            "organisationId": "00000000-0000-0000-0000-000000001000",
+            "accountId": null,
+            "role": "member",
+            "createdAt": 1000005,
+            "version": 1
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "rejected",
+        "value": "invalid_credentials"
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "project",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000002000",
+            "project": {
+              "organisationId": "00000000-0000-0000-0000-000000001000",
+              "projectId": "00000000-0000-0000-0000-000000002000"
+            },
+            "name": "Web",
+            "createdAt": 1000005,
+            "version": 1
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "rejected",
+        "value": "already_exists"
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "project",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000002000",
+            "project": {
+              "organisationId": "00000000-0000-0000-0000-000000001000",
+              "projectId": "00000000-0000-0000-0000-000000002000"
+            },
+            "name": "Web application",
+            "createdAt": 1000005,
+            "version": 2
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "project_member",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000002002",
+            "project": {
+              "organisationId": "00000000-0000-0000-0000-000000001000",
+              "projectId": "00000000-0000-0000-0000-000000002000"
+            },
+            "organisationMemberId": "00000000-0000-0000-0000-000000001002",
+            "displayName": "Engineer",
+            "role": "member",
+            "createdAt": 1000005,
+            "version": 1
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "project_key",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000002003",
+            "project": {
+              "organisationId": "00000000-0000-0000-0000-000000001000",
+              "projectId": "00000000-0000-0000-0000-000000002000"
+            },
+            "name": "deploy",
+            "actions": [
+              "project:read",
+              "permanent:write"
+            ],
+            "createdAt": 1000005,
+            "version": 1
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "empty"
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "permanent",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000003000",
+            "project": {
+              "organisationId": "00000000-0000-0000-0000-000000001000",
+              "projectId": "00000000-0000-0000-0000-000000002000"
+            },
+            "spec": {
+              "schemaVersion": 1,
+              "name": "web",
+              "workload": {
+                "kind": "service",
+                "config": {
+                  "architecture": "aarch64",
+                  "containers": [
+                    {
+                      "name": "web",
+                      "image": {
+                        "id": "00000000-0000-0000-0000-000000003002"
+                      },
+                      "resources": {
+                        "cpuMillicores": 100,
+                        "memoryBytes": 0,
+                        "diskBytes": 0,
+                        "gpuMemoryBytes": 0
+                      },
+                      "ports": [
+                        {
+                          "name": "http",
+                          "port": 8080
+                        }
+                      ],
+                      "healthCheck": null,
+                      "restartPolicy": "never",
+                      "volumes": [],
+                      "secrets": []
+                    }
+                  ],
+                  "replicas": 2
+                }
+              }
+            },
+            "version": 1,
+            "generation": 1,
+            "state": "desired",
+            "managedBy": {
+              "kind": "direct"
+            },
+            "drift": null,
+            "observed": [],
+            "conditions": [
+              {
+                "type": "readiness_pending",
+                "reason": "observation_pending"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "permanent",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000003001",
+            "project": {
+              "organisationId": "00000000-0000-0000-0000-000000001000",
+              "projectId": "00000000-0000-0000-0000-000000002000"
+            },
+            "spec": {
+              "schemaVersion": 1,
+              "name": "web-route",
+              "workload": {
+                "kind": "route",
+                "config": {
+                  "listener": {
+                    "kind": "https",
+                    "hostname": "app.example.com"
+                  },
+                  "backend": {
+                    "kind": "service",
+                    "serviceId": "00000000-0000-0000-0000-000000003000",
+                    "port": "http"
+                  },
+                  "audience": "public"
+                }
+              }
+            },
+            "version": 1,
+            "generation": 1,
+            "state": "desired",
+            "managedBy": {
+              "kind": "direct"
+            },
+            "drift": null,
+            "observed": [],
+            "conditions": [
+              {
+                "type": "publication_pending",
+                "reason": "ingress_pending"
+              },
+              {
+                "type": "readiness_pending",
+                "reason": "observation_pending"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "permanent",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000003000",
+            "project": {
+              "organisationId": "00000000-0000-0000-0000-000000001000",
+              "projectId": "00000000-0000-0000-0000-000000002000"
+            },
+            "spec": {
+              "schemaVersion": 1,
+              "name": "web",
+              "workload": {
+                "kind": "service",
+                "config": {
+                  "architecture": "aarch64",
+                  "containers": [
+                    {
+                      "name": "web",
+                      "image": {
+                        "id": "00000000-0000-0000-0000-000000003002"
+                      },
+                      "resources": {
+                        "cpuMillicores": 100,
+                        "memoryBytes": 0,
+                        "diskBytes": 0,
+                        "gpuMemoryBytes": 0
+                      },
+                      "ports": [
+                        {
+                          "name": "http",
+                          "port": 8080
+                        }
+                      ],
+                      "healthCheck": null,
+                      "restartPolicy": "never",
+                      "volumes": [],
+                      "secrets": []
+                    }
+                  ],
+                  "replicas": 1
+                }
+              }
+            },
+            "version": 2,
+            "generation": 1,
+            "state": "desired",
+            "managedBy": {
+              "kind": "direct"
+            },
+            "drift": null,
+            "observed": [],
+            "conditions": [
+              {
+                "type": "readiness_pending",
+                "reason": "observation_pending"
+              },
+              {
+                "type": "scaling_down",
+                "reason": "replica_retirement_pending"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "permanent",
+          "value": {
+            "id": "00000000-0000-0000-0000-000000003001",
+            "project": {
+              "organisationId": "00000000-0000-0000-0000-000000001000",
+              "projectId": "00000000-0000-0000-0000-000000002000"
+            },
+            "spec": {
+              "schemaVersion": 1,
+              "name": "web-route",
+              "workload": {
+                "kind": "route",
+                "config": {
+                  "listener": {
+                    "kind": "https",
+                    "hostname": "www.example.com"
+                  },
+                  "backend": {
+                    "kind": "service",
+                    "serviceId": "00000000-0000-0000-0000-000000003000",
+                    "port": "http"
+                  },
+                  "audience": "public"
+                }
+              }
+            },
+            "version": 2,
+            "generation": 2,
+            "state": "desired",
+            "managedBy": {
+              "kind": "direct"
+            },
+            "drift": null,
+            "observed": [],
+            "conditions": [
+              {
+                "type": "publication_pending",
+                "reason": "ingress_pending"
+              },
+              {
+                "type": "readiness_pending",
+                "reason": "observation_pending"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "permanent_version_conflict",
+        "value": {
+          "version": 2
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "resource",
+        "value": {
+          "kind": "account",
+          "value": {
+            "id": "426fd306-b755-8a2a-ba19-bd68508aa942",
+            "displayName": "Installation operator",
+            "operator": true,
+            "createdAt": 1000000,
+            "version": 2
+          }
+        }
+      }
+    },
+    {
+      "version": "1",
+      "outcome": {
+        "kind": "empty"
+      }
+    }
+  ]
+}

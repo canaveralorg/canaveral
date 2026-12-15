@@ -20,6 +20,8 @@ use std::{
 };
 use tempfile::tempdir;
 
+mod replay;
+
 const AT: u64 = 10;
 const PASSWORD: &str = "Canaveral fixture password / never used outside this test";
 const TOKEN_BODY: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
