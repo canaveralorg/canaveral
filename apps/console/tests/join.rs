@@ -4,6 +4,7 @@ mod common;
 
 use canaveral_console::{
     model::{route::Route, text::cluster},
+    screens::change_dialog::Stage,
     shell::Shell,
 };
 use canaveral_sdk::{compose_join_string, testing::FakeResponse, JoinMaterial};
@@ -11,7 +12,9 @@ use common::{
     click, click_far, dialog_open, open, operations, retype, settle, spoken, visit, Fixture,
     NODE_TWO, RACK_TOKEN,
 };
-use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
+use gpui_kit::{
+    test::TestWindowExt as _, AnyWindowHandle, AppContext as _, Entity, TestAppContext,
+};
 use serde_json::json;
 
 async fn on_nodes(cx: &mut TestAppContext, fixture: &Fixture) -> (AnyWindowHandle, Entity<Shell>) {
@@ -119,6 +122,69 @@ async fn a_new_token_shows_its_join_string_once(cx: &mut TestAppContext) {
     assert!(!dialog_open(cx, window));
     assert!(!cx.update(|cx| secret.read(cx).holds_secret()));
     assert!(!spoken(cx, window).contains(expected.expose()));
+}
+
+#[gpui_kit::test]
+async fn a_new_token_on_its_way_keeps_its_dialog_open(cx: &mut TestAppContext) {
+    let fixture = Fixture::signed_in();
+    let (window, shell) = on_nodes(cx, &fixture).await;
+    click_far(cx, window, "new-token");
+    let dialog = cx.update(|cx| {
+        let screen = shell.read(cx).screens().nodes().unwrap().read(cx);
+        screen.dialog().expect("the dialog is open")
+    });
+    let fields = cx.update(|cx| dialog.read(cx).fields().to_vec());
+    retype(cx, window, &fields[0], "Rack three");
+    let answer = fixture.api.reply_later("createJoinToken");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("submit", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| dialog.read(cx).stage().clone()),
+        Stage::Sending
+    );
+    assert!(!cx.update(|cx| dialog.read(cx).can_close()));
+
+    // Neither Cancel nor Escape closes it: the token is made anyway, and its
+    // join string would be lost.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("cancel", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(dialog_open(cx, window));
+    assert_eq!(
+        cx.update(|cx| dialog.read(cx).stage().clone()),
+        Stage::Sending
+    );
+
+    fixture.api.reply(
+        "listJoinTokens",
+        FakeResponse::new(200, common::join_tokens()),
+    );
+    answer.send(FakeResponse::new(
+        201,
+        json!({
+            "id": "3b000000-0000-4000-8000-000000000003", "name": "Rack three",
+            "createdAt": 1_765_756_800, "expiresAt": 1_765_760_400,
+            "roles": { "control": false, "host": ["vm"] },
+            "state": "available", "usedBy": null, "version": 1,
+        }),
+    ));
+    settle(cx);
+    let secret = cx.update(|cx| {
+        let screen = shell.read(cx).screens().nodes().unwrap().read(cx);
+        screen.secret().expect("the join string is shown")
+    });
+    assert!(cx.update(|cx| secret.read(cx).holds_secret()));
+    assert!(spoken(cx, window).contains(cluster::JOIN_STRING_TITLE));
 }
 
 #[gpui_kit::test]

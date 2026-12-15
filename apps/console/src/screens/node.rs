@@ -105,7 +105,7 @@ impl NodeScreen {
     /// Opens the dialog that edits the node's name, roles and budgets. It
     /// starts with what the node has.
     pub fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(live) = self.node().cloned() else {
+        let (Some(live), Some(usage)) = (self.node().cloned(), self.usage().cloned()) else {
             return;
         };
         let node = live.read(cx).state().loaded().cloned();
@@ -143,7 +143,7 @@ impl NodeScreen {
                     ephemeral: &values[3],
                     headroom: &values[4],
                 };
-                api::edit_node(&live, &values[0], &values[1], &budgets, cx)
+                api::edit_node(&live, &usage, &values[0], &values[1], &budgets, cx)
             }),
             describe: change_dialog::describe,
             clear_on_refusal: false,

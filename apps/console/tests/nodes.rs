@@ -56,6 +56,14 @@ fn stage(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Stage {
     })
 }
 
+/// How often `operation` was sent.
+fn reads(fixture: &Fixture, operation: &str) -> usize {
+    operations(fixture)
+        .iter()
+        .filter(|asked| *asked == operation)
+        .count()
+}
+
 /// The request of `operation`, the last one sent.
 fn request(fixture: &Fixture, operation: &str) -> canaveral_sdk::testing::FakeRequest {
     fixture
@@ -172,8 +180,14 @@ async fn an_edit_sends_only_what_changed(cx: &mut TestAppContext) {
     fixture
         .api
         .reply("listNodes", FakeResponse::new(200, common::nodes()));
+    fixture
+        .api
+        .reply("getNodeUsage", FakeResponse::new(200, common::node_usage()));
+    let usage_reads = reads(&fixture, "getNodeUsage");
     // Enter in a field sends the form, as Submit does.
     press(cx, window, &["enter"]);
+    // The Capacity section reports the budgets, so it is read again too.
+    assert_eq!(reads(&fixture, "getNodeUsage"), usage_reads + 1);
 
     let edit = request(&fixture, "editNode");
     assert_eq!(edit.path, format!("/nodes/{NODE_ONE}"));
@@ -210,6 +224,9 @@ async fn an_edit_on_an_old_version_says_so_and_reads_again(cx: &mut TestAppConte
     fixture
         .api
         .reply("listNodes", FakeResponse::new(200, common::nodes()));
+    fixture
+        .api
+        .reply("getNodeUsage", FakeResponse::new(200, common::node_usage()));
     click(cx, window, "submit");
     assert_eq!(
         stage(cx, &shell),

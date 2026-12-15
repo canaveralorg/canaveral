@@ -83,7 +83,8 @@ pub fn open(change: Change, window: &mut Window, cx: &mut App) -> Entity<ChangeD
 }
 
 /// Opens the dialog for `change`, as [`open`] does, and runs `on_done` once the
-/// change is done and the dialog has closed.
+/// change is done and the dialog has closed. While the change is on its way,
+/// the dialog cannot be closed, so that `on_done` is not lost.
 pub fn open_then(
     change: Change,
     on_done: Option<Done>,
@@ -92,7 +93,17 @@ pub fn open_then(
 ) -> Entity<ChangeDialog> {
     let title = change.title;
     let dialog = cx.new(|cx| ChangeDialog::new(change, on_done, window, cx));
-    kit::open_dialog(title, dialog.clone().into(), true, window, cx);
+    let weak = dialog.downgrade();
+    kit::open_dialog_while(
+        title,
+        dialog.clone().into(),
+        move |cx| {
+            weak.upgrade()
+                .is_none_or(|dialog| dialog.read(cx).can_close())
+        },
+        window,
+        cx,
+    );
     // Opening a dialog focuses only the dialog itself.
     if let Some(first) = dialog.read(cx).fields.first().cloned() {
         first.focus(window, cx);
@@ -151,6 +162,15 @@ impl ChangeDialog {
 
     pub fn stage(&self) -> &Stage {
         &self.stage
+    }
+
+    /// Whether the person can close the dialog. Not while a change whose
+    /// outcome only this dialog shows is on its way: the change would still
+    /// be made, and what it made, such as a join string that exists only
+    /// here, would be lost. A change whose answer was lost can be left: it
+    /// is made again only by Try again, here.
+    pub fn can_close(&self) -> bool {
+        self.on_done.is_none() || self.stage != Stage::Sending
     }
 
     /// The change this dialog sent last, if any.
@@ -291,9 +311,17 @@ impl Render for ChangeDialog {
             )
             .into_any_element()
         };
-        let cancel = kit::action("cancel", text::CANCEL, None, true, |_, window, cx| {
-            kit::close_dialog(window, cx)
-        })
+        let cancel = kit::action(
+            "cancel",
+            text::CANCEL,
+            None,
+            self.can_close(),
+            cx.listener(|this, _, window, cx| {
+                if this.can_close() {
+                    kit::close_dialog(window, cx);
+                }
+            }),
+        )
         .into_any_element();
         div()
             .flex()

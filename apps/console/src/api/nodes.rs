@@ -5,7 +5,10 @@
 
 use canaveral_sdk::{
     compose_join_string, generate_credential,
-    types::{ControlSetReport, Id, JoinMaterial, JoinToken, Node, NodeDefaults, NodeIdentityPatch},
+    types::{
+        ControlSetReport, Id, JoinMaterial, JoinToken, Node, NodeDefaults, NodeIdentityPatch,
+        NodeUsage,
+    },
     Body, CredentialKind, JoinStringError, RemoveNodeOptions, Secret, Uuid,
 };
 use gpui_kit::{App, Entity};
@@ -20,12 +23,21 @@ use crate::model::{
     forms::{self, BudgetForm},
 };
 
+/// Reads one entity again.
+type Reload = Box<dyn Fn(&mut App)>;
+
+/// Reads `live` again, as part of what a change reloads.
+fn again<T: Send + 'static>(live: &Entity<Live<T>>) -> Reload {
+    let live = live.clone();
+    Box::new(move |cx| live.update(cx, |live, cx| live.reload(cx)))
+}
+
 /// Sends `call`, then reads every entity in `reload` again where
 /// [`reads_again`] says so, with `on_conflict` for a version conflict, and the
 /// shared nodes too where `nodes`.
-fn send<R: 'static, T: Send + 'static>(
+fn send<R: 'static>(
     call: canaveral_sdk::Call<R>,
-    reload: Vec<Entity<Live<T>>>,
+    reload: Vec<Reload>,
     nodes: bool,
     on_conflict: bool,
     cx: &mut App,
@@ -38,8 +50,8 @@ fn send<R: 'static, T: Send + 'static>(
                     report(error, cx);
                 }
                 if reads_again(state, on_conflict) {
-                    for live in &reload {
-                        live.update(cx, |live, cx| live.reload(cx));
+                    for reload in &reload {
+                        reload(cx);
                     }
                     if nodes {
                         live::reload_nodes(cx);
@@ -61,10 +73,12 @@ fn loaded_node(live: &Entity<Live<Node>>, cx: &App) -> Result<Node, Wording> {
 }
 
 /// Edits a node's name, roles or budgets: `editNode`, on the version that
-/// `live` read, with only what changed. Then the node and the list are read
-/// again, also after a version conflict.
+/// `live` read, with only what changed. Then the node, its `usage`, which
+/// reports the budgets, and the list are read again, also after a version
+/// conflict.
 pub fn edit_node(
     live: &Entity<Live<Node>>,
+    usage: &Entity<Live<NodeUsage>>,
     name: &str,
     roles: &str,
     budgets: &BudgetForm<'_>,
@@ -73,7 +87,7 @@ pub fn edit_node(
     let node = loaded_node(live, cx)?;
     let patch = forms::node_edit(&node, name, roles, budgets)?;
     let call = client(cx)?.edit_node(node.id, node.version, patch);
-    Ok(send(call, vec![live.clone()], true, true, cx))
+    Ok(send(call, vec![again(live), again(usage)], true, true, cx))
 }
 
 /// Replaces a node's public mesh key and endpoints: `rotateNodeIdentity`, on
@@ -94,7 +108,7 @@ pub fn rotate_identity(
             mesh_public_key,
         },
     );
-    Ok(send(call, vec![live.clone()], false, true, cx))
+    Ok(send(call, vec![again(live)], false, true, cx))
 }
 
 /// Removes a node: `removeNode`, on the version that `live` read, with
@@ -111,7 +125,7 @@ pub fn remove_node(
         node.version,
         RemoveNodeOptions { force: Some(force) },
     );
-    Ok(send(call, vec![live.clone()], true, true, cx))
+    Ok(send(call, vec![again(live)], true, true, cx))
 }
 
 /// Sets the defaults for joining nodes: `setNodeDefaults`, on the version that
@@ -130,7 +144,7 @@ pub fn set_node_defaults(
         .ok_or(errors::NOT_LOADED)?;
     let patch = forms::defaults_patch(&current, roles, budgets)?;
     let call = client(cx)?.set_node_defaults(current.version, patch);
-    Ok(send(call, vec![live.clone()], false, true, cx))
+    Ok(send(call, vec![again(live)], false, true, cx))
 }
 
 /// Makes a join token as `canaveral node token create` does: a new join
@@ -174,7 +188,7 @@ pub fn create_join_token(
     }
     let call = client(cx)?.create_join_token(Uuid::new_v4(), Body::raw(body));
     Ok((
-        send(call, vec![tokens.clone()], false, false, cx),
+        send(call, vec![again(tokens)], false, false, cx),
         join_string,
     ))
 }
@@ -188,7 +202,7 @@ pub fn revoke_join_token(
     cx: &mut App,
 ) -> Result<MutationId, Wording> {
     let call = client(cx)?.revoke_join_token(id, version);
-    Ok(send(call, vec![tokens.clone()], false, true, cx))
+    Ok(send(call, vec![again(tokens)], false, true, cx))
 }
 
 /// A step of a control membership change.
@@ -255,5 +269,5 @@ pub fn manage_control(
     if let Some(operation) = operation {
         call = call.operation_id(operation);
     }
-    Ok(send(call, vec![live.clone()], true, true, cx))
+    Ok(send(call, vec![again(live)], true, true, cx))
 }

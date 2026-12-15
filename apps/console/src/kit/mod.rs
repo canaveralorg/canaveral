@@ -501,7 +501,21 @@ pub fn open_dialog(
     window: &mut Window,
     cx: &mut App,
 ) {
-    window.open_dialog(cx, move |dialog, _, _| {
+    open_dialog_while(title, content, move |_| dismissable, window, cx);
+}
+
+/// Opens a dialog as [`open_dialog`] does, which is dismissable only while
+/// `dismissable` says so, such as not while a change that it shows the
+/// outcome of is on its way. It is asked each time the dialog is drawn.
+pub fn open_dialog_while(
+    title: &'static str,
+    content: gpui_kit::AnyView,
+    dismissable: impl Fn(&App) -> bool + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let dismissable = dismissable(cx);
         dialog
             .title(title)
             .close_button(dismissable)
