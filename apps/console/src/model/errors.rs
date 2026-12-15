@@ -124,6 +124,122 @@ pub const CHANGE_UNCERTAIN: Wording = w(
     "The Console has read it again. If the change is not there, make it again.",
 );
 
+/// A role that the installation does not define. The command line tool
+/// refuses it too.
+pub const ROLES_INVALID: Wording = w(
+    "A role is not one the installation knows.",
+    "Use control and the host roles vm, container, mobile-device, browser, model, volume, bucket, database, share, ingress and relay, separated by commas.",
+);
+
+/// Resource amounts that are not CPU millicores and three sizes.
+pub const AMOUNTS_INVALID: Wording = w(
+    "The amounts are not in the expected form.",
+    "Write CPU millicores, memory, disk and GPU memory, separated by commas, such as 4000, 8 GiB, 100 GiB, 0 bytes.",
+);
+
+/// An edit that changes nothing, which the command line tool refuses too.
+pub const NOTHING_CHANGED: Wording = w(
+    "Nothing was changed.",
+    "Change the name, the roles or a budget.",
+);
+
+/// A new node identity without its mesh public key.
+pub const MESH_KEY_MISSING: Wording = w(
+    "A mesh public key is needed.",
+    "Enter the node's new mesh public key.",
+);
+
+/// A lifetime that is not a whole number of seconds.
+pub const LIFETIME_INVALID: Wording = w(
+    "The lifetime is not a whole number of seconds.",
+    "Enter the seconds the token stays valid, or leave the field empty for the installation's default.",
+);
+
+/// The installation offers no address or authority that a node can join
+/// through, so no join string can be made.
+pub const JOIN_MATERIAL_INVALID: Wording = w(
+    "The installation does not offer what a node needs to join.",
+    "Check that a control node advertises an enrolment address, then try again.",
+);
+
+/// The Console could not make a random token.
+pub const CREDENTIAL_UNAVAILABLE: Wording = w(
+    "The Console could not make a token.",
+    "Try again. If it happens again, this computer may not offer random numbers to programs.",
+);
+
+/// The join string would be larger than a node accepts.
+pub const JOIN_STRING_TOO_LARGE: Wording = w(
+    "The join string would be larger than a node accepts.",
+    ASK_OPERATOR,
+);
+
+/// A prepared membership change that is not JSON.
+pub const CHANGE_NOT_JSON: Wording = w(
+    "The change is not valid JSON.",
+    "Paste the change as the command canaveral node membership takes it.",
+);
+
+/// The control set has no intent to apply, archive or withdraw.
+pub const NO_PENDING_INTENT: Wording = w(
+    "No membership change is waiting.",
+    "Prepare a change first.",
+);
+
+/// The control set has no checkpoint to archive.
+pub const NO_CHECKPOINT_REQUIRED: Wording = w(
+    "The waiting change needs no checkpoint.",
+    "Apply the change instead.",
+);
+
+/// A placement query without an architecture.
+pub const ARCHITECTURE_INVALID: Wording = w(
+    "An architecture is needed, of at most 64 characters.",
+    "Enter one, such as x86_64 or aarch64.",
+);
+
+/// A placement query whose role is not one host role.
+pub const ROLE_INVALID: Wording = w(
+    "The role is not a host role the installation knows.",
+    "Enter one of vm, container, mobile-device, browser, model, volume, bucket, database, share, ingress and relay.",
+);
+
+/// A placement query whose bucket is neither permanent nor ephemeral.
+pub const BUCKET_INVALID: Wording = w(
+    "The bucket is neither permanent nor ephemeral.",
+    "Enter permanent or ephemeral.",
+);
+
+/// A placement query whose CPU is not a whole number of millicores.
+pub const CPU_INVALID: Wording = w(
+    "The CPU is not a whole number of millicores.",
+    "Enter millicores, such as 2000 for two CPUs.",
+);
+
+/// A size that is not a number of bytes, with or without a binary unit.
+pub const SIZE_INVALID: Wording = w(
+    "A size is not one the Console can read.",
+    "Write a whole number of bytes, or a number with KiB, MiB, GiB or TiB, such as 8 GiB.",
+);
+
+/// An organisation ID that is not a UUID.
+pub const ORGANISATION_ID_INVALID: Wording = w(
+    "The organisation is not an organisation ID.",
+    "Enter the organisation's ID, or leave the field empty.",
+);
+
+/// A node ID that is not a UUID.
+pub const NODE_ID_INVALID: Wording = w(
+    "The required node is not a node ID.",
+    "Enter the node's ID, or leave the field empty.",
+);
+
+/// A yes-or-no field with something else in it.
+pub const YES_NO_INVALID: Wording = w(
+    "Failover takes yes or no.",
+    "Enter yes or no, or leave the field empty for no.",
+);
+
 /// The text for a failed change in a dialog: [`describe`], except where the
 /// dialog has done something about it.
 pub fn describe_change(error: &Error) -> Wording {

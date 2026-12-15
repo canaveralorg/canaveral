@@ -76,6 +76,87 @@ pub fn duration(seconds: u64) -> String {
         .join(" ")
 }
 
+/// Processor capacity in millicores, as CPUs, such as "1.5 CPUs".
+pub fn cpu(millicores: u64) -> String {
+    let (whole, part) = (millicores / 1000, millicores % 1000);
+    if part == 0 {
+        return match whole {
+            1 => "1 CPU".into(),
+            whole => format!("{whole} CPUs"),
+        };
+    }
+    let part = format!("{part:03}");
+    format!("{whole}.{} CPUs", part.trim_end_matches('0'))
+}
+
+/// The binary units that a size may be written in, from the largest.
+const SIZE_UNITS: [(&str, u64); 5] = [
+    ("PiB", 1 << 50),
+    ("TiB", 1 << 40),
+    ("GiB", 1 << 30),
+    ("MiB", 1 << 20),
+    ("KiB", 1 << 10),
+];
+
+/// The largest size the API accepts, 2^53 - 1 bytes.
+pub const MAX_AMOUNT: u64 = 9_007_199_254_740_991;
+
+/// A size in bytes, exactly, in the largest binary unit that divides it, such
+/// as "8 GiB" or "1536 bytes". [`parse_bytes`] reads it back.
+pub fn exact_bytes(bytes: u64) -> String {
+    if bytes > 0 {
+        for (unit, size) in SIZE_UNITS {
+            if bytes.is_multiple_of(size) {
+                return format!("{} {unit}", bytes / size);
+            }
+        }
+    }
+    match bytes {
+        1 => "1 byte".into(),
+        bytes => format!("{bytes} bytes"),
+    }
+}
+
+/// A size that a person typed: a whole number of bytes, or a number with a
+/// binary unit, such as "8 GiB", "1.5 MiB" or "512". The unit's case does not
+/// matter. `None` for anything else, for a size that is not a whole number of
+/// bytes, and for one larger than the API accepts.
+pub fn parse_bytes(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let split = text
+        .find(|character: char| !(character.is_ascii_digit() || character == '.'))
+        .unwrap_or(text.len());
+    let (number, unit) = (&text[..split], text[split..].trim());
+    let size = match unit.to_ascii_lowercase().as_str() {
+        "" | "b" | "byte" | "bytes" => 1,
+        unit => {
+            SIZE_UNITS
+                .iter()
+                .find(|(name, _)| name.to_ascii_lowercase() == unit)?
+                .1
+        }
+    };
+    let (whole, part) = number.split_once('.').unwrap_or((number, ""));
+    if whole.is_empty() || number.ends_with('.') || part.len() > 18 {
+        return None;
+    }
+    let whole: u128 = whole.parse().ok()?;
+    let (part, scale) = if part.is_empty() {
+        (0, 1)
+    } else {
+        (part.parse::<u128>().ok()?, 10u128.pow(part.len() as u32))
+    };
+    let size = u128::from(size);
+    // Only a whole number of bytes.
+    if part * size % scale != 0 {
+        return None;
+    }
+    let bytes = whole.checked_mul(size)? + part * size / scale;
+    u64::try_from(bytes)
+        .ok()
+        .filter(|bytes| *bytes <= MAX_AMOUNT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +188,54 @@ mod tests {
         assert_eq!(date(1_765_756_800), "15 December 2025");
         assert_eq!(date(1_798_761_599), "31 December 2026");
         assert_eq!(date(1_798_761_600), "1 January 2027");
+    }
+
+    #[test]
+    fn processors_are_counted_in_cpus() {
+        assert_eq!(cpu(0), "0 CPUs");
+        assert_eq!(cpu(1000), "1 CPU");
+        assert_eq!(cpu(4000), "4 CPUs");
+        assert_eq!(cpu(1500), "1.5 CPUs");
+        assert_eq!(cpu(250), "0.25 CPUs");
+        assert_eq!(cpu(1), "0.001 CPUs");
+    }
+
+    #[test]
+    fn exact_sizes_read_back() {
+        for (bytes, text) in [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (1536, "1536 bytes"),
+            (8 << 30, "8 GiB"),
+            (3 << 20, "3 MiB"),
+            (5 << 50, "5 PiB"),
+        ] {
+            assert_eq!(exact_bytes(bytes), text);
+            assert_eq!(parse_bytes(text), Some(bytes), "{text}");
+        }
+    }
+
+    #[test]
+    fn typed_sizes_take_binary_units() {
+        assert_eq!(parse_bytes("512"), Some(512));
+        assert_eq!(parse_bytes(" 8 gib "), Some(8 << 30));
+        assert_eq!(parse_bytes("8GiB"), Some(8 << 30));
+        assert_eq!(parse_bytes("1.5 MiB"), Some(1536 << 10));
+        assert_eq!(parse_bytes("2 KiB"), Some(2048));
+        assert_eq!(parse_bytes("9007199254740991"), Some(MAX_AMOUNT));
+        for text in [
+            "",
+            "GiB",
+            "8 GB",
+            "-1",
+            "1.5",
+            "0.1 KiB",
+            "8.",
+            "1.2.3 MiB",
+            "9007199254740992",
+            "8 PiB 1",
+        ] {
+            assert_eq!(parse_bytes(text), None, "{text}");
+        }
     }
 }

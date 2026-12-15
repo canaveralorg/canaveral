@@ -4,8 +4,10 @@
 //! words has a module of its own.
 
 pub mod account;
+pub mod cluster;
 pub mod dialogs;
 pub mod installation;
+pub mod nodes;
 pub mod organisations;
 
 use canaveral_sdk::types::OrganisationRole;

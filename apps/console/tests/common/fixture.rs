@@ -216,3 +216,153 @@ pub fn setup_credential() -> String {
         .expose()
         .to_owned()
 }
+
+/// The ID of Node One, the control node of [`nodes`].
+pub const NODE_ONE: &str = "4d000000-0000-4000-8000-000000000001";
+/// The ID of Node Two, a host that joined later.
+pub const NODE_TWO: &str = "4d000000-0000-4000-8000-000000000002";
+
+fn amounts(cpu: u64, memory: u64, disk: u64) -> Value {
+    json!({ "cpuMillicores": cpu, "memoryBytes": memory, "diskBytes": disk, "gpuMemoryBytes": 0 })
+}
+
+/// Budgets, made up: four CPUs and 8 GiB permanent, two CPUs and 4 GiB
+/// ephemeral.
+pub fn budgets() -> Value {
+    json!({
+        "permanent": amounts(4000, 8 << 30, 100 << 30),
+        "ephemeral": amounts(2000, 4 << 30, 50 << 30),
+        "headroom": amounts(500, 1 << 30, 10 << 30),
+    })
+}
+
+/// A node as `getNode` answers, made up.
+pub fn node(id: &str, name: &str, control: bool) -> Value {
+    json!({
+        "id": id, "name": name, "createdAt": 1_765_756_800, "version": 5,
+        "inventory": {
+            "architecture": "aarch64", "platform": "linux", "logicalCpus": 8,
+            "memoryBytes": 17_179_869_184_u64, "reportedAt": 1_765_756_800,
+            "osName": "Debian", "osVersion": "12",
+            "disk": { "availableBytes": 107_374_182_400_u64, "totalBytes": 214_748_364_800_u64 },
+        },
+        "cluster": {
+            "budgets": budgets(), "controlCa": null,
+            "identity": {
+                "certificateFingerprint": null, "endpoints": ["192.0.2.10:7000"],
+                "meshPublicKey": "mesh-key-one", "revision": 2,
+            },
+            "incarnation": 1, "joinedAt": 1_765_756_800, "ledgerRevision": 12,
+            "overCommitted": false, "placement": { "draining": false, "fenced": false },
+            "reservationLimit": 1024,
+            "roles": { "control": control, "host": ["vm", "container"] },
+            "state": "active", "tenancy": { "kind": "shared" }, "updatedAt": 1_765_756_800,
+        },
+    })
+}
+
+pub fn nodes() -> Value {
+    json!({
+        "items": [node(NODE_ONE, "Node One", true), node(NODE_TWO, "Node Two", false)],
+        "nextCursor": null,
+        "watchCursor": "n1",
+    })
+}
+
+/// What the budgets of Node One hold, made up.
+pub fn node_usage() -> Value {
+    json!({
+        "permanent": {
+            "configured": amounts(4000, 8 << 30, 100 << 30),
+            "reserved": amounts(1500, 2 << 30, 20 << 30),
+            "free": amounts(2500, 6 << 30, 80 << 30),
+        },
+        "ephemeral": {
+            "configured": amounts(2000, 4 << 30, 50 << 30),
+            "reserved": amounts(0, 0, 0),
+            "free": amounts(2000, 4 << 30, 50 << 30),
+        },
+        "headroom": amounts(500, 1 << 30, 10 << 30),
+        "ledgerRevision": 12,
+    })
+}
+
+pub fn node_defaults() -> Value {
+    json!({ "roles": { "control": false, "host": ["container"] }, "budgets": budgets(), "version": 2 })
+}
+
+/// The join material, with a made-up address and authority.
+pub fn join_material() -> Value {
+    json!({
+        "installationId": "1a000000-0000-4000-8000-000000000001",
+        "endpoints": ["192.0.2.10:7443"],
+        "authorities": [{ "fingerprint": "ab".repeat(32), "certificate": "Q0VSVElGSUNBVEU=" }],
+    })
+}
+
+/// The ID of the available join token of [`join_tokens`].
+pub const RACK_TOKEN: &str = "3b000000-0000-4000-8000-000000000001";
+
+pub fn join_tokens() -> Value {
+    json!({
+        "items": [
+            { "id": RACK_TOKEN, "name": "Rack two", "createdAt": 1_765_756_800,
+              "expiresAt": 1_765_843_200, "roles": { "control": false, "host": ["vm"] },
+              "state": "available", "usedBy": null, "version": 1 },
+            { "id": "3b000000-0000-4000-8000-000000000002", "name": null,
+              "createdAt": 1_765_756_800, "expiresAt": 1_765_843_200, "roles": null,
+              "state": "used", "usedBy": NODE_TWO, "version": 2 },
+        ],
+        "nextCursor": null,
+        "watchCursor": null,
+    })
+}
+
+/// A control set of Node One alone, with Node Two awaiting confirmation.
+pub fn control_set(pending: Value) -> Value {
+    json!({
+        "current": { "epoch": 3, "index": 412, "term": 2, "leader": NODE_ONE,
+                     "voterSets": [[NODE_ONE]] },
+        "awaitingConfirmation": [{
+            "nodeId": NODE_TWO,
+            "lastConfirmed": { "epoch": 2, "index": 40, "term": 1, "leader": NODE_ONE,
+                               "voterSets": [[NODE_ONE]] },
+        }],
+        "pending": pending,
+        "progress": [],
+    })
+}
+
+impl Fixture {
+    /// The reads of the Nodes screen, once each, with no change waiting in
+    /// the control set.
+    pub fn answer_nodes(&self) {
+        self.answer_nodes_with(Value::Null);
+    }
+
+    /// The reads of the Nodes screen, once each, with `pending` as the change
+    /// waiting in the control set.
+    pub fn answer_nodes_with(&self, pending: Value) {
+        self.api.reply("listNodes", FakeResponse::new(200, nodes()));
+        self.api
+            .reply("getNodeDefaults", FakeResponse::new(200, node_defaults()));
+        self.api
+            .reply("listJoinTokens", FakeResponse::new(200, join_tokens()));
+        self.api
+            .reply("getJoinMaterial", FakeResponse::new(200, join_material()));
+        self.api.reply(
+            "getControlSet",
+            FakeResponse::new(200, control_set(pending)),
+        );
+    }
+
+    /// The reads of the Node screen of Node One, once each.
+    pub fn answer_node(&self) {
+        self.api.reply(
+            "getNode",
+            FakeResponse::new(200, node(NODE_ONE, "Node One", true)),
+        );
+        self.api
+            .reply("getNodeUsage", FakeResponse::new(200, node_usage()));
+    }
+}

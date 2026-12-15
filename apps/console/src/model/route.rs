@@ -12,6 +12,10 @@ pub enum Route {
     /// One organisation, below [`Route::Organisations`].
     Organisation(Id),
     Nodes,
+    /// One node, below [`Route::Nodes`].
+    Node(Id),
+    /// Where a request would be placed, below [`Route::Nodes`].
+    Placement,
     Projects,
     VirtualMachines,
     Queue,
@@ -62,6 +66,8 @@ impl Route {
             Route::Organisations => "Organisations",
             Route::Organisation(_) => "Organisation",
             Route::Nodes => "Nodes",
+            Route::Node(_) => "Node",
+            Route::Placement => "Placement",
             Route::Projects => "Projects",
             Route::VirtualMachines => "Virtual machines",
             Route::Queue => "Queue",
@@ -73,6 +79,7 @@ impl Route {
     pub fn parent(self) -> Route {
         match self {
             Route::Organisation(_) => Route::Organisations,
+            Route::Node(_) | Route::Placement => Route::Nodes,
             route => route,
         }
     }
@@ -99,9 +106,11 @@ mod tests {
     fn every_screen_has_its_own_name() {
         let mut titles: Vec<_> = Route::all().map(Route::title).collect();
         titles.push(Route::Organisation(LAB.parse().unwrap()).title());
+        titles.push(Route::Node(LAB.parse().unwrap()).title());
+        titles.push(Route::Placement.title());
         titles.sort_unstable();
         titles.dedup();
-        assert_eq!(titles.len(), Route::all().count() + 1);
+        assert_eq!(titles.len(), Route::all().count() + 3);
     }
 
     #[test]
@@ -111,6 +120,10 @@ mod tests {
         assert!(!Route::all().any(|route| route == lab));
         for route in Route::all() {
             assert_eq!(route.parent(), route);
+        }
+        for detail in [Route::Node(LAB.parse().unwrap()), Route::Placement] {
+            assert_eq!(detail.parent(), Route::Nodes);
+            assert!(!Route::all().any(|route| route == detail));
         }
         // Two organisations are two screens.
         let other = Route::Organisation("7e000000-0000-4000-8000-000000000002".parse().unwrap());

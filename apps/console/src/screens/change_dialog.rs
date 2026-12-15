@@ -69,13 +69,29 @@ pub struct ChangeDialog {
     fields: Vec<Field>,
     stage: Stage,
     mutation: Option<MutationId>,
+    /// Runs once the change is done and the dialog has closed.
+    on_done: Option<Done>,
     _subscriptions: Vec<Subscription>,
 }
 
+/// What happens once a change is done, such as showing a secret that it made.
+pub type Done = Box<dyn FnOnce(&mut Window, &mut App)>;
+
 /// Opens the dialog for `change`, with the focus in its first field.
 pub fn open(change: Change, window: &mut Window, cx: &mut App) -> Entity<ChangeDialog> {
+    open_then(change, None, window, cx)
+}
+
+/// Opens the dialog for `change`, as [`open`] does, and runs `on_done` once the
+/// change is done and the dialog has closed.
+pub fn open_then(
+    change: Change,
+    on_done: Option<Done>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<ChangeDialog> {
     let title = change.title;
-    let dialog = cx.new(|cx| ChangeDialog::new(change, window, cx));
+    let dialog = cx.new(|cx| ChangeDialog::new(change, on_done, window, cx));
     kit::open_dialog(title, dialog.clone().into(), true, window, cx);
     // Opening a dialog focuses only the dialog itself.
     if let Some(first) = dialog.read(cx).fields.first().cloned() {
@@ -85,7 +101,12 @@ pub fn open(change: Change, window: &mut Window, cx: &mut App) -> Entity<ChangeD
 }
 
 impl ChangeDialog {
-    fn new(change: Change, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        change: Change,
+        on_done: Option<Done>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let fields: Vec<_> = change
             .fields
             .iter()
@@ -119,6 +140,7 @@ impl ChangeDialog {
             fields,
             stage: Stage::Editing(None),
             mutation: None,
+            on_done,
             _subscriptions: subscriptions,
         }
     }
@@ -178,6 +200,9 @@ impl ChangeDialog {
             Some(MutationState::Done(_)) => {
                 self.forget_settled(cx);
                 kit::close_dialog(window, cx);
+                if let Some(on_done) = self.on_done.take() {
+                    on_done(window, cx);
+                }
             }
             Some(MutationState::Failed(error)) => {
                 let wording = (self.describe)(&error);

@@ -17,7 +17,7 @@ use crate::model::{
 };
 
 /// The client of the session, while someone is signed in.
-fn client(cx: &App) -> Result<CanaveralClient, Wording> {
+pub(super) fn client(cx: &App) -> Result<CanaveralClient, Wording> {
     Session::global(cx)
         .read(cx)
         .client
@@ -40,7 +40,7 @@ fn lost_for_good(error: &Error) -> bool {
 /// Whether a settled send of a change leaves the data it changed to be read
 /// again: once it is done, after a lost answer that cannot be tried again, and
 /// after a version conflict where `on_conflict`.
-fn reads_again(state: &MutationState, on_conflict: bool) -> bool {
+pub(super) fn reads_again(state: &MutationState, on_conflict: bool) -> bool {
     match state {
         MutationState::Done(_) => true,
         MutationState::Failed(error) => lost_for_good(error) || (on_conflict && conflict(error)),
@@ -50,7 +50,7 @@ fn reads_again(state: &MutationState, on_conflict: bool) -> bool {
 
 /// Records what a failed change says about the session: an expired session
 /// ends everywhere.
-fn report(error: &Error, cx: &mut App) {
+pub(super) fn report(error: &Error, cx: &mut App) {
     Session::global(cx).update(cx, |session, cx| session.report(error, cx));
 }
 

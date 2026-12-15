@@ -10,8 +10,12 @@ use std::{future::Future, pin::Pin, sync::Arc};
 
 use canaveral_sdk::{
     collect_pages,
-    types::{Id, Installation, InstallationDiagnostics, Organisation, OrganisationListItem},
-    Call, CanaveralClient, Error, InvalidResponseError, ListOptions,
+    types::{
+        ControlSetReport, Id, Installation, InstallationDiagnostics, JoinMaterial, JoinToken, Node,
+        NodeDefaults, NodeUsage, Organisation, OrganisationListItem, PlacementExplanation,
+    },
+    Call, CanaveralClient, Error, ExplainPlacementBucket, ExplainPlacementOptions,
+    InvalidResponseError, ListOptions,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
 use serde_json::Value;
@@ -19,7 +23,11 @@ use serde_json::Value;
 use super::Session;
 use crate::{
     bridge,
-    model::{errors, live::LiveState},
+    model::{
+        errors,
+        forms::{Bucket, PlacementQuery},
+        live::LiveState,
+    },
 };
 
 type Answer<T> = Pin<Box<dyn Future<Output = Result<T, Error>> + Send>>;
@@ -223,6 +231,150 @@ pub fn organisation(id: Id, cx: &mut App) -> Entity<Live<Organisation>> {
         Live::call(
             move |client| client.get_organisation(id),
             |value| serde_json::from_value::<Organisation>(value).ok(),
+            |_| false,
+            cx,
+        )
+    })
+}
+
+/// The nodes of the installation, shared by every screen that lists them, so
+/// a change reloads them once.
+struct Nodes(Entity<Live<Vec<Node>>>);
+
+impl Global for Nodes {}
+
+/// The nodes of the installation: `listNodes`, every page. The first call
+/// creates it; later calls share it.
+pub fn nodes(cx: &mut App) -> Entity<Live<Vec<Node>>> {
+    if let Some(Nodes(live)) = cx.try_global::<Nodes>() {
+        return live.clone();
+    }
+    let live = cx.new(|cx| {
+        pages(
+            |client, cursor| {
+                client.list_nodes(ListOptions {
+                    cursor,
+                    limit: None,
+                })
+            },
+            |item| serde_json::from_value::<Node>(item).ok(),
+            cx,
+        )
+    });
+    cx.set_global(Nodes(live.clone()));
+    live
+}
+
+/// Reads the shared nodes again, if a screen has read them.
+pub(super) fn reload_nodes(cx: &mut App) {
+    if let Some(Nodes(live)) = cx.try_global::<Nodes>() {
+        live.clone().update(cx, |live, cx| live.reload(cx));
+    }
+}
+
+/// One node: `getNode`.
+pub fn node(id: Id, cx: &mut App) -> Entity<Live<Node>> {
+    cx.new(|cx| {
+        Live::call(
+            move |client| client.get_node(id),
+            |value| serde_json::from_value::<Node>(value).ok(),
+            |_| false,
+            cx,
+        )
+    })
+}
+
+/// What a node's budgets hold and what is reserved in them: `getNodeUsage`.
+pub fn node_usage(id: Id, cx: &mut App) -> Entity<Live<NodeUsage>> {
+    cx.new(|cx| {
+        Live::call(
+            move |client| client.get_node_usage(id),
+            |value| serde_json::from_value::<NodeUsage>(value).ok(),
+            |_| false,
+            cx,
+        )
+    })
+}
+
+/// The roles and budgets that joining nodes get: `getNodeDefaults`.
+pub fn node_defaults(cx: &mut App) -> Entity<Live<NodeDefaults>> {
+    cx.new(|cx| {
+        Live::call(
+            |client| client.get_node_defaults(),
+            |value| serde_json::from_value::<NodeDefaults>(value).ok(),
+            |_| false,
+            cx,
+        )
+    })
+}
+
+/// The join tokens: `listJoinTokens`, every page.
+pub fn join_tokens(cx: &mut App) -> Entity<Live<Vec<JoinToken>>> {
+    cx.new(|cx| {
+        pages(
+            |client, cursor| {
+                client.list_join_tokens(ListOptions {
+                    cursor,
+                    limit: None,
+                })
+            },
+            |item| serde_json::from_value::<JoinToken>(item).ok(),
+            cx,
+        )
+    })
+}
+
+/// What a join string carries besides its token: `getJoinMaterial`.
+pub fn join_material(cx: &mut App) -> Entity<Live<JoinMaterial>> {
+    cx.new(|cx| {
+        Live::call(
+            |client| client.get_join_material(),
+            |value| serde_json::from_value::<JoinMaterial>(value).ok(),
+            |_| false,
+            cx,
+        )
+    })
+}
+
+/// The committed control set and the members' confirmations:
+/// `getControlSet`.
+pub fn control_set(cx: &mut App) -> Entity<Live<ControlSetReport>> {
+    cx.new(|cx| {
+        Live::call(
+            |client| client.get_control_set(),
+            |value| serde_json::from_value::<ControlSetReport>(value).ok(),
+            |_| false,
+            cx,
+        )
+    })
+}
+
+/// Where the installation would place a request like `query`, and why:
+/// `explainPlacement`. It reads at once, and reserves nothing.
+pub fn placement(query: PlacementQuery, cx: &mut App) -> Entity<Live<PlacementExplanation>> {
+    cx.new(|cx| {
+        Live::call(
+            move |client| {
+                client.explain_placement(ExplainPlacementOptions {
+                    architecture: query.architecture.clone(),
+                    role: query.role.clone(),
+                    bucket: match query.bucket {
+                        Bucket::Permanent => ExplainPlacementBucket::Permanent,
+                        Bucket::Ephemeral => ExplainPlacementBucket::Ephemeral,
+                    },
+                    cpu_millicores: query.amounts.cpu_millicores,
+                    memory_bytes: query.amounts.memory_bytes,
+                    disk_bytes: query.amounts.disk_bytes,
+                    gpu_memory_bytes: query.amounts.gpu_memory_bytes,
+                    organisation_id: query.organisation,
+                    workload_kind: None,
+                    preemptible: None,
+                    failover: Some(query.failover),
+                    required_node: query.required_node,
+                    excluded_nodes: Vec::new(),
+                })
+            },
+            |value| serde_json::from_value::<PlacementExplanation>(value).ok(),
             |_| false,
             cx,
         )

@@ -4971,6 +4971,57 @@ coverage:
           - canaveral_console::model::history::tests::detail_screens_are_retraced_too
           - canaveral_console::model::text::organisations::tests::counts_read_well
   - capabilities:
+      - feature:console-nodes
+    checks:
+      - job: core/console
+        tests:
+          - nodes::an_operator_lists_the_nodes_and_opens_one
+          - nodes::only_an_operator_reads_the_nodes
+          - nodes::an_edit_sends_only_what_changed
+          - nodes::an_edit_on_an_old_version_says_so_and_reads_again
+          - nodes::a_removal_says_why_it_was_refused
+          - canaveral_console::model::text::nodes::tests::capacity_is_written_with_units
+          - canaveral_console::model::format::tests::processors_are_counted_in_cpus
+          - canaveral_console::model::format::tests::exact_sizes_read_back
+          - canaveral_console::model::forms::tests::roles_are_known_kept_once_and_in_order
+          - canaveral_console::model::forms::tests::amounts_are_millicores_and_three_sizes
+  - capabilities:
+      - feature:console-node-defaults
+    checks:
+      - job: core/console
+        tests:
+          - control::an_operator_reads_and_sets_the_defaults
+          - control::an_operator_rotates_a_node_identity
+          - canaveral_console::model::forms::tests::the_small_fields_check_what_the_tool_checks
+  - capabilities:
+      - feature:console-control-set
+    checks:
+      - job: core/console
+        tests:
+          - control::the_control_set_shows_voters_and_members_awaiting_confirmation
+          - control::a_prepare_is_sent_against_the_committed_control_set
+          - control::each_step_of_a_waiting_change_sends_its_own_body
+          - control::a_refused_step_is_worded
+  - capabilities:
+      - feature:console-join-tokens
+    checks:
+      - job: core/console
+        tests:
+          - join::the_tokens_are_listed_with_what_the_schema_has
+          - join::a_new_token_shows_its_join_string_once
+          - join::a_new_token_checks_its_fields_first
+          - join::an_operator_revokes_a_token
+  - capabilities:
+      - feature:console-placement
+    checks:
+      - job: core/console
+        tests:
+          - placement::a_query_is_sent_as_the_contract_encodes_it
+          - placement::no_node_selected_says_why
+          - placement::the_form_is_checked_before_anything_is_sent
+          - canaveral_console::model::forms::tests::a_placement_query_is_checked_before_it_is_sent
+          - canaveral_console::model::format::tests::typed_sizes_take_binary_units
+  - capabilities:
       - feature:release-reproducible-packages
     checks:
       - job: core/tools

@@ -4,13 +4,16 @@ Canaveral Console is the native desktop application for Canaveral, written in
 Rust with GPUI ([D73](../architecture.md#decision-log)). It lives in
 `apps/console`, and its package and binary are called `canaveral-console`.
 
-**It reads four screens so far.** Today it is one window with the navigation,
+**It reads five screens so far.** Today it is one window with the navigation,
 the history and the theme. The connection screen signs in and out, chooses, adds
 and removes profiles and sets up an account, sharing the session with the
 command line tool. The account screen shows who is signed in, changes the name
 and accepts invitations. The installation screen shows its settings and
 diagnostics and renames it, and the organisations screen lists organisations,
-creates one and opens one. Every other screen says only that it is not built.
+creates one and opens one. The nodes screen lists the nodes, the defaults for
+joining nodes, the join tokens and the control set, opens one node with its
+capacity, and explains placement. Every other screen says only that it is not
+built.
 There is no
 release, bundle or installer, and the application has not been accepted in a
 real window or against a real installation on any platform.
@@ -101,6 +104,7 @@ real window or against a real installation on any platform.
 | `src/api/` | The SDK client, the session and the changes that were sent |
 | `src/api/live.rs` | Data that a screen reads, as an entity that follows the session |
 | `src/api/changes.rs` | The changes that the screens send, and what each reads again |
+| `src/api/nodes.rs` | The changes of the node screens: a node, its identity and removal, the defaults, join tokens and the control membership |
 | `src/api/sign_in.rs` | Signing in and out, and setting up an account |
 | `src/api/profiles.rs` | Listing, choosing, adding and removing profiles |
 | `src/screens/` | Screens with data of their own. `mod.rs` keeps one entity per built route, made on its first visit, so a screen that is never opened reads nothing |
@@ -108,6 +112,9 @@ real window or against a real installation on any platform.
 | `src/screens/account.rs` | The account, its name and organisations, and invitations |
 | `src/screens/installation.rs` | The installation's settings and diagnostics, for an operator |
 | `src/screens/organisations.rs` and `organisation.rs` | The organisations, a new one, and one organisation |
+| `src/screens/nodes.rs` | The nodes, the defaults for joining nodes, join tokens and the control set, for an operator |
+| `src/screens/node.rs` | One node, its capacity, and its edit, identity and removal |
+| `src/screens/placement.rs` | Where the installation would place a request, and why |
 | `src/screens/change_dialog.rs` and `secret_dialog.rs` | The dialog that sends a change, and the one that shows a secret once |
 | `tests/` | Tests of the whole window, without a display |
 | `examples/snapshot/` | Draws a screen to a PNG file, for development |
@@ -251,6 +258,52 @@ Who sees an action follows the operation's `x-authorization` in the contract.
   other screen. Its members, invitations and audit come in a later step. The
   API cannot rename an organisation: `editOrganisation` only disables or
   enables one, which the Console does not offer yet.
+- **Nodes.** Only an operator may read any part of it, as on the installation
+  screen. It reads `listNodes` (every page, shared with the node screen),
+  `getNodeDefaults`, `listJoinTokens`, `getJoinMaterial` and `getControlSet`.
+  Each node's row shows its state, roles and architecture, and **Open** goes to
+  the node's own screen, a route with its ID below Nodes.
+  - **Node.** `getNode`, every field under a plain label, and `getNodeUsage`,
+    each budget beside what is reserved in it and what is free, in CPUs and
+    binary units. **Edit** starts with the node's name, roles and budgets and
+    sends `editNode` on the node's version with only what changed, as the
+    command line tool sends only what it is given; an edit that changes nothing
+    is refused before sending, and so is a role the API does not define. Roles
+    are typed as `control` and host roles, separated by commas; a budget as CPU
+    millicores, memory, disk and GPU memory, such as `4000, 8 GiB, 100 GiB, 0
+    bytes`. The failover reserve and the volume budget are kept as read, and the
+    tenancy is not offered yet. **Rotate identity** sends `rotateNodeIdentity`
+    with a new mesh public key and endpoints. **Remove** and **Remove with
+    reservations** send `removeNode` with `force` false or true. A refusal such
+    as `role_has_reservations`, `node_has_reservations` or `last_control_node`
+    is worded in the dialog.
+  - **Defaults for joining nodes.** **Change defaults** sends `setNodeDefaults`
+    on the defaults' version, with the roles and the three budgets typed as on
+    the node.
+  - **Join tokens.** The list shows each token's name, state, roles, expiry and
+    the node that used it; an available token can be revoked with
+    `revokeJoinToken`. **New join token** does what `canaveral node token
+    create` does: it makes a join credential, composes the join string from the
+    material read with `compose_join_string`, and sends `createJoinToken` with a
+    new token ID, the credential and the optional name, roles and lifetime. Once
+    the token is made, the one-time credential dialog shows the join string.
+    Closing the dialog before the answer drops the join string; the token can
+    then be revoked. The command's override of the enrolment addresses is not
+    offered.
+  - **Control set.** The committed voters, the leader and the position, the
+    change waiting, if any, and the members that have not confirmed the
+    committed set, with the position each last confirmed. **Prepare a change**
+    takes the change as JSON, as `canaveral node membership` takes it in a
+    file, and sends it against the committed position. **Apply**, **Archive
+    checkpoint** (while the waiting change needs one) and **Withdraw** (before
+    its joint step) are built from the waiting change and reuse its operation
+    ID, as the contract asks.
+  - **Placement.** **Explain placement** goes to a form for `explainPlacement`:
+    architecture, host role, bucket, CPU millicores, memory, disk and GPU
+    memory with binary units, and optionally an organisation, a simulated
+    failover and a required node. The form is checked before anything is sent.
+    The answer lists each node's decision, in the API's UUID order, and the
+    node chosen, if any. It reserves nothing, and the screen says so.
 
 ## Theme
 
@@ -312,9 +365,10 @@ The default is the connection screen in light, 1280 by 800 points, with one
 pixel for each point. `--scale 2` matches a Retina display. `--keys` presses keys
 first, which shows the keyboard focus. `--session` picks the session of a fake
 API, with invented data: `signed-out` (the default, with two made-up
-profiles), `signed-in` (an operator, so the installation screen has data too),
-`connecting`, `expired` or `unreachable`. Look at both appearances when you
-change what a screen looks like, and do not commit the images. A dialog opened
+profiles), `signed-in` (an operator, so the installation and nodes screens
+have data too), `connecting`, `expired` or `unreachable`. Look at both
+appearances when you change what a screen looks like, and do not commit the
+images. A dialog opened
 with `--keys` is not drawn yet: the image is taken before its entrance ends.
 
 The image has the window's content, without the title bar that the system draws.
@@ -353,8 +407,8 @@ Each step is one change, in this order.
 - [x] Installation, organisations and diagnostics
 - [ ] Organisation members, invitations and audit
 - [ ] Project, grants and keys
-- [ ] Nodes, capacity and configuration
-- [ ] Node defaults, control set, join tokens and placement
+- [x] Nodes, capacity and configuration
+- [x] Node defaults, control set, join tokens and placement
 - [ ] Virtual machines
 - [ ] Queue and routes. This reaches parity with the deleted web client.
 - [ ] macOS bundle, signing and notarisation

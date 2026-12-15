@@ -5,6 +5,7 @@
 mod changes;
 pub mod live;
 mod mutations;
+mod nodes;
 mod profiles;
 mod sign_in;
 
@@ -20,6 +21,10 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
 pub use changes::{accept_invitation, create_organisation, edit_me, rename_installation};
 pub use live::Live;
 pub use mutations::{MutationId, MutationState, Mutations};
+pub use nodes::{
+    create_join_token, edit_node, manage_control, remove_node, revoke_join_token, rotate_identity,
+    set_node_defaults, Membership,
+};
 
 use crate::{
     bridge,

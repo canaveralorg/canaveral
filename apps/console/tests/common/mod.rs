@@ -221,3 +221,30 @@ pub fn focused(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
     })
     .unwrap()
 }
+
+/// Scrolls the screen to its end, then clicks the control with this id and
+/// waits for the SDK, for a control below the fold.
+pub fn click_far(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    id: impl Into<gpui_kit::ElementId>,
+) {
+    let id = id.into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        // A wheel over the middle of the screen, right of the navigation.
+        let event = gpui_kit::ScrollEvent {
+            position: gpui_kit::point(gpui_kit::px(800.), gpui_kit::px(400.)),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                gpui_kit::px(0.),
+                gpui_kit::px(-100_000.),
+            )),
+            ..Default::default()
+        };
+        window.dispatch_event(gpui_kit::InputEvent::to_platform_input(event), cx);
+        window.render_frame(cx);
+        window.click(id, cx);
+    })
+    .unwrap();
+    settle(cx);
+}

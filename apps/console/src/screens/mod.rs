@@ -5,14 +5,17 @@
 //! so a screen that is never opened reads nothing. Of the organisations it
 //! keeps only the last one visited: the list and that organisation do not read
 //! again as the person goes back and forth, and an organisation left for
-//! another reads nothing more.
+//! another reads nothing more. The same holds for the nodes.
 
 pub mod account;
 pub mod change_dialog;
 pub mod connection;
 pub mod installation;
+pub mod node;
+pub mod nodes;
 pub mod organisation;
 pub mod organisations;
+pub mod placement;
 pub mod secret_dialog;
 
 use std::rc::Rc;
@@ -28,7 +31,8 @@ use crate::{
 
 use self::{
     account::AccountScreen, connection::ConnectionScreen, installation::InstallationScreen,
-    organisation::OrganisationScreen, organisations::OrganisationsScreen,
+    node::NodeScreen, nodes::NodesScreen, organisation::OrganisationScreen,
+    organisations::OrganisationsScreen, placement::PlacementScreen,
 };
 
 /// Goes to a screen, as the navigation does.
@@ -43,6 +47,10 @@ pub struct Screens {
     organisations: Option<Entity<OrganisationsScreen>>,
     /// The last organisation visited.
     organisation: Option<(Id, Entity<OrganisationScreen>)>,
+    nodes: Option<Entity<NodesScreen>>,
+    /// The last node visited.
+    node: Option<(Id, Entity<NodeScreen>)>,
+    placement: Option<Entity<PlacementScreen>>,
 }
 
 impl Screens {
@@ -55,6 +63,9 @@ impl Screens {
             installation: None,
             organisations: None,
             organisation: None,
+            nodes: None,
+            node: None,
+            placement: None,
         }
     }
 
@@ -93,11 +104,27 @@ impl Screens {
                 let (_, screen) = self.organisation.as_ref().expect("just kept");
                 screen.clone().into_any_element()
             }
-            Route::Nodes
-            | Route::Projects
-            | Route::VirtualMachines
-            | Route::Queue
-            | Route::Routes => return None,
+            Route::Nodes => {
+                let navigate = self.navigate.clone();
+                self.nodes
+                    .get_or_insert_with(|| cx.new(|cx| NodesScreen::new(navigate, cx)))
+                    .clone()
+                    .into_any_element()
+            }
+            Route::Node(id) => {
+                // Another node replaces the one kept, which stops reading.
+                if self.node.as_ref().is_none_or(|(kept, _)| *kept != id) {
+                    self.node = Some((id, cx.new(|cx| NodeScreen::new(id, cx))));
+                }
+                let (_, screen) = self.node.as_ref().expect("just kept");
+                screen.clone().into_any_element()
+            }
+            Route::Placement => self
+                .placement
+                .get_or_insert_with(|| cx.new(PlacementScreen::new))
+                .clone()
+                .into_any_element(),
+            Route::Projects | Route::VirtualMachines | Route::Queue | Route::Routes => return None,
         })
     }
 
@@ -116,6 +143,22 @@ impl Screens {
 
     pub fn organisations(&self) -> Option<&Entity<OrganisationsScreen>> {
         self.organisations.as_ref()
+    }
+
+    pub fn nodes(&self) -> Option<&Entity<NodesScreen>> {
+        self.nodes.as_ref()
+    }
+
+    /// The screen of node `id`, if it is the one kept.
+    pub fn node(&self, id: Id) -> Option<&Entity<NodeScreen>> {
+        self.node
+            .as_ref()
+            .filter(|(kept, _)| *kept == id)
+            .map(|(_, screen)| screen)
+    }
+
+    pub fn placement(&self) -> Option<&Entity<PlacementScreen>> {
+        self.placement.as_ref()
     }
 
     /// The screen of organisation `id`, if it is the one kept.

@@ -239,7 +239,9 @@ async fn a_screen_reader_gets_every_screen(cx: &mut TestAppContext) {
             let mut expected = match route {
                 Route::Connection => text::connection(state, session.address(), session.profile()),
                 Route::Account => text::account_unavailable(state),
-                Route::Installation | Route::Organisations => text::unavailable(state),
+                Route::Installation | Route::Organisations | Route::Nodes => {
+                    text::unavailable(state)
+                }
                 _ => text::not_built(route),
             };
             expected.extend([
