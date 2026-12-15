@@ -11,11 +11,15 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Annotated release tag, vX.Y.Z-rc.N, with Candidate-Run and Candidate-Digest trailers.
-        required: true
+        description: Annotated release tag vX.Y.Z-rc.N. Leave blank for a pre-tag dry run on main.
+        required: false
         type: string
       candidate_run:
-        description: Run id of the release candidate workflow. When set it must match the tag's Candidate-Run trailer.
+        description: Candidate workflow run ID. Required without a tag. With a tag it must match Candidate-Run.
+        required: false
+        type: string
+      candidate_digest:
+        description: SHA256SUMS digest (sha256:<hex>) from the candidate record. Required without a tag.
         required: false
         type: string
       dry_run:
@@ -29,6 +33,7 @@ concurrency:
   cancel-in-progress: false
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
+  PRE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' }}
   CANDIDATE_RUN: ${{ inputs.candidate_run }}
 jobs:
   resolve:
@@ -49,26 +54,41 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           DRY_RUN: ${{ inputs.dry_run }}
+          CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
         run: |
           if [ "$DRY_RUN" != "true" ]; then
             echo "A dispatch signs as a branch, which install.sh rejects. Push the annotated tag to publish; dispatch with dry_run true." >&2
             exit 1
           fi
+          if [ "$PRE_TAG" = "true" ]; then
+            if [ "$GITHUB_REF" != "refs/heads/main" ] || [ -z "$CANDIDATE_RUN" ] || [ -z "$CANDIDATE_DIGEST" ]; then
+              echo "Dispatch a pre-tag dry run on main with candidate_run and candidate_digest." >&2
+              exit 1
+            fi
+          elif [ -n "$CANDIDATE_DIGEST" ]; then
+            echo "With a tag, the Candidate-Digest trailer supplies the digest. Omit candidate_digest." >&2
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          ref: ${{ env.PRE_TAG == 'true' && github.sha || format('refs/tags/{0}', env.TAG) }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24.11.0'
-      - name: Resolve the tag to its candidate run
+      - name: Resolve the release candidate
         id: resolve
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
         run: |
-          args=(resolve --tag "$TAG" --repository "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT")
-          if [ -n "$CANDIDATE_RUN" ]; then args+=(--candidate-run "$CANDIDATE_RUN"); fi
-          node script/release/candidate.mjs "${args[@]}"
+          if [ "$PRE_TAG" = "true" ]; then
+            args=(resolve-pre-tag --candidate-run "$CANDIDATE_RUN" --candidate-digest "$CANDIDATE_DIGEST")
+          else
+            args=(resolve --tag "$TAG")
+            if [ -n "$CANDIDATE_RUN" ]; then args+=(--candidate-run "$CANDIDATE_RUN"); fi
+          fi
+          node script/release/candidate.mjs "${args[@]}" --repository "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT"
 
   verify:
     needs: resolve
@@ -108,7 +128,17 @@ jobs:
           npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
           node script/ci/check-evidence.mjs --release "$VERSION"
       - name: Verify the candidate and its record
+        env:
+          RESOLVED_RUN: ${{ needs.resolve.outputs.candidate_run }}
         run: |
+          if [ "$PRE_TAG" = "true" ]; then
+            test "$(git rev-parse HEAD)" = "$COMMIT"
+            node script/release/cli.mjs version "$VERSION" --matches-workspace
+            if [ "$(jq -er .candidate_run record/candidate.json)" != "$RESOLVED_RUN" ]; then
+              echo "candidate.json names a different candidate run than $RESOLVED_RUN." >&2
+              exit 1
+            fi
+          fi
           node script/release/cli.mjs verify --assets candidate --version "$VERSION" --commit "$COMMIT"
           node script/release/candidate.mjs check-record --assets candidate --record record/candidate.json \
             --digest "$DIGEST" --version "$VERSION" --commit "$COMMIT"
@@ -116,10 +146,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          source=(--source-digest "$COMMIT")
+          if [ "$PRE_TAG" = "true" ]; then source+=(--source-ref refs/heads/main); fi
           for file in candidate/*; do
             gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-candidate.yaml" \
-              --source-digest "$COMMIT"
+              "${source[@]}"
           done
       # The notes run from the previous release tag. When that release
       # published a release.json, the gate checks that the notes describe
