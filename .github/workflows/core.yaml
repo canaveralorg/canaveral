@@ -905,6 +905,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.11.0'
+      - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
+      # The agent's own tests, on the architecture the guests run.
+      - run: cargo test -p canaveral-agent-protocol -p canaveral-agent --locked
+      - run: node script/core/check-coverage.mjs --job core/linux-agent
       - run: bash tools/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent"
       # boot.sh runs guest.sh inside a built image, which takes an image build
       # and a boot under software emulation: this runner has no KVM. Here the
@@ -929,10 +936,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A Linux leg goes here and in script/core/console.coverage.mjs. GPUI is
+        # A Linux leg goes here and in script/core/console.coverage.mjs, with
+        # the x86_64-unknown-linux-musl cargo-deny of foundation-store. GPUI is
         # unverified there and first needs fontconfig, freetype, xkbcommon, xcb,
         # Wayland headers and a Vulkan loader installed.
-        os: [macos-26]
+        include:
+          - os: macos-26
+            deny-target: aarch64-apple-darwin
+            deny-sha256: aa23e2f32eaf0b92efb36de3fc925f3e1b841fdafcc555ddab43d4d146cec251
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -961,6 +972,19 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
         working-directory: apps/console
       - run: cargo test --locked
+        working-directory: apps/console
+      - name: Install checksum-pinned cargo-deny
+        env:
+          DENY_TARGET: ${{ matrix.deny-target }}
+          DENY_SHA256: ${{ matrix.deny-sha256 }}
+        run: |
+          release="cargo-deny-0.22.0-${DENY_TARGET}"
+          curl --fail --location --retry 3 -o "$RUNNER_TEMP/$release.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.0/$release.tar.gz"
+          printf '%s  %s\n' "$DENY_SHA256" "$RUNNER_TEMP/$release.tar.gz" | shasum -a 256 --check
+          tar -xzf "$RUNNER_TEMP/$release.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$release" >> "$GITHUB_PATH"
+      # Its own policy: the root deny.toml does not see this workspace.
+      - run: cargo deny --locked check
         working-directory: apps/console
       - run: node script/core/check-coverage.mjs --job core/console
       - if: github.ref == 'refs/heads/main' && steps.console-cache.outputs.cache-hit != 'true'

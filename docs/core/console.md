@@ -118,7 +118,7 @@ when to remove it. [The notices](../../apps/console/NOTICES.md) list what the
 application must ship beyond the generated licence list.
 
 The [`console` job](testing.md#full-validation-jobs) runs all of these on macOS
-except `cargo run` and `cargo deny check`.
+except `cargo run`.
 
 ## Plan
 

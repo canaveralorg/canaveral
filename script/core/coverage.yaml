@@ -4279,6 +4279,61 @@ coverage:
   # The image trial's agent check, without an image or a guest. It proves that
   # the shipped binary starts as an unprivileged user on its own mount and
   # writes its generation, not that a built image boots.
+  # The one guest agent (#282). core/capability-agent lists these on x86-64
+  # Linux, and core/linux-agent on ARM64 Linux, where the guests run. The
+  # listener test that a started command inherits no connection exists only on
+  # Linux.
+  - capabilities:
+      - feature:guest-boot-manifest
+    checks:
+      - job: core/capability-agent
+        tests:
+          - canaveral_agent_protocol::boot::tests::artifacts_need_a_digest_and_stay_inside_the_bundle
+          - canaveral_agent_protocol::boot::tests::boot_attempt_needs_one_canonical_nonce
+          - canaveral_agent_protocol::boot::tests::command_line_tokens_and_arm64_bound
+          - canaveral_agent_protocol::boot::tests::launch_is_bound_to_its_manifest_and_workspace
+          - canaveral_agent_protocol::boot::tests::published_bytes_digest_and_strict_schema
+      - job: core/linux-agent
+        tests:
+          - canaveral_agent_protocol::boot::tests::artifacts_need_a_digest_and_stay_inside_the_bundle
+          - canaveral_agent_protocol::boot::tests::boot_attempt_needs_one_canonical_nonce
+          - canaveral_agent_protocol::boot::tests::command_line_tokens_and_arm64_bound
+          - canaveral_agent_protocol::boot::tests::launch_is_bound_to_its_manifest_and_workspace
+          - canaveral_agent_protocol::boot::tests::published_bytes_digest_and_strict_schema
+  - capabilities:
+      - feature:guest-agent-boot-and-workspace
+    checks:
+      - job: core/capability-agent
+        tests:
+          - canaveral_agent::boot::tests::a_stopped_or_ended_agent_ends_the_watch
+          - canaveral_agent::boot::tests::baked_and_writable_launch_mounts_are_refused
+          - canaveral_agent::boot::tests::formatting_discards_nothing
+          - canaveral_agent::boot::tests::only_a_blank_disk_passes_the_bounded_scan
+          - canaveral_agent::boot::tests::workspace_needs_one_unused_disk_of_the_exact_size
+          - agent_conformance::executable_refuses_a_missing_workspace_and_ambiguous_transports
+      - job: core/linux-agent
+        tests:
+          - canaveral_agent::boot::tests::a_stopped_or_ended_agent_ends_the_watch
+          - canaveral_agent::boot::tests::baked_and_writable_launch_mounts_are_refused
+          - canaveral_agent::boot::tests::formatting_discards_nothing
+          - canaveral_agent::boot::tests::only_a_blank_disk_passes_the_bounded_scan
+          - canaveral_agent::boot::tests::workspace_needs_one_unused_disk_of_the_exact_size
+          - agent_conformance::executable_refuses_a_missing_workspace_and_ambiguous_transports
+  - capabilities:
+      - feature:guest-agent-listener
+    checks:
+      - job: core/capability-agent
+        tests:
+          - canaveral_agent::listener::tests::a_stale_generation_opens_no_channel
+          - canaveral_agent::listener::tests::guest_connections_held_open_leave_room_for_the_host
+          - canaveral_agent::listener::tests::only_the_host_opens_channels_and_it_can_reconnect
+          - canaveral_agent::listener::tests::a_command_started_during_an_accept_inherits_no_connection
+      - job: core/linux-agent
+        tests:
+          - canaveral_agent::listener::tests::a_stale_generation_opens_no_channel
+          - canaveral_agent::listener::tests::guest_connections_held_open_leave_room_for_the_host
+          - canaveral_agent::listener::tests::only_the_host_opens_channels_and_it_can_reconnect
+          - canaveral_agent::listener::tests::a_command_started_during_an_accept_inherits_no_connection
   - capabilities:
       - feature:linux-agent-release-build
       - feature:linux-agent-announces-generation

@@ -7,7 +7,14 @@ export const rustRuns = [
   {
     job: 'core/capability-agent',
     command,
-    targets: ['contracts', 'protocol', 'node_driver', 'crossings', 'admission', 'agent_conformance', 'canaveral_agent'],
+    targets: ['contracts', 'protocol', 'node_driver', 'crossings', 'admission', 'agent_conformance', 'canaveral_agent', 'canaveral_agent_protocol'],
+  },
+  // The agent's tests on ARM64 Linux, the architecture of the guests.
+  {
+    job: 'core/linux-agent',
+    command: 'cargo test -p canaveral-agent-protocol -p canaveral-agent --locked',
+    targets: ['canaveral_agent_protocol', 'canaveral_agent', 'agent_conformance'],
+    platformJob: true,
   },
   {
     job: 'core/capability-windows',

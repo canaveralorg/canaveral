@@ -114,8 +114,10 @@ runners:
 [release tooling](releasing.md) tests, then the guest builder tests and the
 Linux desktop helper tests.
 
-`linux-agent` builds the shipped guest agent with `tools/linux-agent/build.sh`
-on an ARM64 runner and runs the agent check of `tools/image-trial` on it. The
+`linux-agent` runs the tests of the guest agent and its protocol on an ARM64
+runner, the architecture of the guests, then builds the shipped agent with
+`tools/linux-agent/build.sh` and runs the agent check of `tools/image-trial` on
+it. `capability-agent` runs the same tests on x86-64 Linux and macOS. The
 check proves that the binary starts as an unprivileged user on its own mount
 and writes its generation. It builds and boots no image: an image build
 downloads a Debian disk and packages, and these runners have no KVM, so the
@@ -126,8 +128,9 @@ built image for that.
 [Canaveral Console](console.md) in its own workspace and on its own toolchain.
 The tests open no window. A change under `apps/console/` selects only this job,
 and no core change selects it, because the Console uses no core crate yet.
-`cargo deny check` does not run there yet. Linux and Windows builds are
-unverified; a Linux leg first needs the system packages named in the job.
+It checks the Console's own licence and advisory policy with the same pinned
+`cargo-deny` as `foundation-store`. Linux and Windows builds are unverified;
+a Linux leg first needs the system packages named in the job.
 
 The lease protocol model runs proofs, projections, mutations and witnesses
 in four required Linux jobs, each with a 15-minute bound. Each job

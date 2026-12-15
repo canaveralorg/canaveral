@@ -956,13 +956,11 @@ test('every workspace member belongs to an area that a job covers', () => {
   const members = [.../^members\s*=\s*\[([^\]]*)\]/m.exec(read('Cargo.toml'))[1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
   assert.ok(members.length > 10);
   const covered = new Set(Object.values(config.jobs).flat());
-  // Retired with release 0.9. Other jobs build the protocol as a dependency.
-  const retired = new Set(['canaveral-guest-agent', 'canaveral-guest-protocol']);
   for (const directory of members) {
     const name = /^\[package\]\s[^[]*?^name\s*=\s*"([^"]+)"/m.exec(read(directory + '/Cargo.toml'))?.[1];
     assert.ok(name, directory);
     const areas = Object.entries(config.cargo).filter(([, { packages, prefixes }]) => packages.includes(name)
       || prefixes?.some(prefix => name.startsWith(prefix))).map(([area]) => area);
-    assert.ok(retired.has(name) || areas.some(area => covered.has(area)), directory + ' needs a row in script/core/ci-areas.json');
+    assert.ok(areas.some(area => covered.has(area)), directory + ' needs a row in script/core/ci-areas.json');
   }
 });
