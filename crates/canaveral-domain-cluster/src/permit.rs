@@ -56,3 +56,147 @@ pub fn permanent_assignment(object: Object, replica: u16) -> Uuid {
     )
     .into_uuid()
 }
+
+use crate::Timestamp;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermanentHold {
+    Create,
+    Start,
+    Stop,
+    Destroy,
+    Observe,
+}
+
+impl PermanentHold {
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Create => "execution_create_indeterminate",
+            Self::Start => "execution_start_indeterminate",
+            Self::Stop => "execution_stop_indeterminate",
+            Self::Destroy => "execution_destroy_indeterminate",
+            Self::Observe => "execution_observation_indeterminate",
+        }
+    }
+
+    /// A remote start hold whose host accepted the launch but never
+    /// confirmed a start.
+    pub const LAUNCH_UNCONFIRMED: &'static str = "execution_launch_unconfirmed";
+    /// A remote start hold whose host reported a start and then stopped
+    /// confirming that it still supervises the replica.
+    pub const SUPERVISION_LOST: &'static str = "execution_supervision_lost";
+
+    /// Whether a condition reason names a start hold. Remote start holds
+    /// stored before the two remote reasons existed carry the generic start
+    /// reason, which a local start hold still uses.
+    pub fn is_start_reason(reason: &str) -> bool {
+        [
+            Self::Start.reason(),
+            Self::LAUNCH_UNCONFIRMED,
+            Self::SUPERVISION_LOST,
+        ]
+        .contains(&reason)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermanentResolution {
+    Running,
+    Stopped,
+    Absent,
+    Operator,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PermanentRunUpdate {
+    Track { retiring: bool },
+    MarkDispatched { operation_id: Uuid, unstarted: bool },
+    Hold(PermanentHold),
+    Resolve(PermanentResolution),
+    Observe(PermanentObservation),
+    Cleaned,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermanentRun {
+    pub work: PermanentWork,
+    pub retiring: bool,
+    pub first_dispatch: Option<Uuid>,
+    pub hold: Option<PermanentHold>,
+    pub resolution: Option<PermanentResolution>,
+    pub sample: Option<PermanentObservation>,
+    pub exit: Option<PermanentExit>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermanentObservation {
+    pub sequence: Version,
+    pub exits: u32,
+    pub restarts: u32,
+    pub state: PermanentObservationState,
+    /// A known absence or stop outside initial creation is uncertain unless
+    /// it matches an accepted exit or a retiring permit.
+    pub uncertain_if_live: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PermanentObservationState {
+    Running {
+        ready: bool,
+    },
+    Stopped,
+    Absent,
+    Exited {
+        container: Option<u16>,
+        failed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_hold: Option<PermanentHold>,
+    },
+    Indeterminate {
+        reason: PermanentHold,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermanentExit {
+    pub count: u32,
+    pub observed_at: Timestamp,
+    pub restart: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermanentRestart {
+    pub generation: Version,
+    /// Exit attempts accumulated across permits at this generation.
+    #[serde(default)]
+    pub attempts: u32,
+    /// None means the policy suppresses another execution at this generation.
+    pub retry_at: Option<Timestamp>,
+}
+
+/// Immutable identity of a committed declarative reservation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermanentReservation {
+    pub object: Object,
+    pub replica: u16,
+    pub generation: Version,
+    pub node: NodeActor,
+}

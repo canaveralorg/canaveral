@@ -1,0 +1,20 @@
+[package]
+name = "canaveral-domain-container"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Canaveral Container owner"
+
+[package.metadata.canaveral]
+component = "owner"
+
+
+[dependencies]
+canaveral-domain-cluster = { path = "../canaveral-domain-cluster" }
+canaveral-domain-foundation = { path = "../canaveral-domain-foundation" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

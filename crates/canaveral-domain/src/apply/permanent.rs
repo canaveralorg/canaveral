@@ -961,25 +961,15 @@ fn accept_observation(
         } = sample.state
         {
             let value = value.as_ref().ok_or(StoreError::Corrupt)?;
-            let restarts = |policy| {
-                policy == RestartPolicy::Always || (policy == RestartPolicy::OnFailure && failed)
-            };
             let restart = match (&value.spec.workload, container) {
-                (PermanentConfig::Vm(_), container) => compute::vm_exit_restarts(container)?,
-                (PermanentConfig::Service(service), Some(index)) => {
-                    let member = service
-                        .containers
-                        .get(usize::from(index))
-                        .ok_or(ErrorCode::InvalidRequest)?;
-                    if exit_observation == ExitObservation::RemoteReplica {
-                        service
-                            .containers
-                            .iter()
-                            .any(|member| restarts(member.restart_policy))
-                    } else {
-                        restarts(member.restart_policy)
-                    }
+                (PermanentConfig::Vm(_), container) => {
+                    canaveral_domain_compute::vm_exit_restarts(container)?
                 }
+                (PermanentConfig::Service(service), Some(index)) => service.exit_restarts(
+                    index,
+                    failed,
+                    exit_observation == ExitObservation::RemoteReplica,
+                )?,
                 _ => return Err(ErrorCode::InvalidRequest.into()),
             };
             if sample.exits == 0 {

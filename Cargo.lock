@@ -566,6 +566,8 @@ dependencies = [
  "base64 0.22.1",
  "canaveral-api",
  "canaveral-domain-cluster",
+ "canaveral-domain-compute",
+ "canaveral-domain-container",
  "canaveral-domain-environment",
  "canaveral-domain-foundation",
  "canaveral-domain-identity",
@@ -621,6 +623,27 @@ dependencies = [
  "sha2 0.10.9",
  "uuid",
  "x509-parser",
+]
+
+[[package]]
+name = "canaveral-domain-compute"
+version = "0.10.0-rc.1"
+dependencies = [
+ "canaveral-domain-cluster",
+ "canaveral-domain-foundation",
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "canaveral-domain-container"
+version = "0.10.0-rc.1"
+dependencies = [
+ "canaveral-domain-cluster",
+ "canaveral-domain-foundation",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

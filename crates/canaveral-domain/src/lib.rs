@@ -6,7 +6,6 @@ mod apply;
 #[cfg(doctest)]
 mod boundary_fixtures;
 mod cluster_records;
-mod compute;
 mod container;
 mod model;
 pub mod network;
@@ -27,13 +26,12 @@ pub(crate) use apply::{Reader, Record, RecordKey, Transaction};
 pub(crate) use canaveral_domain_cluster::*;
 // Cluster's crate, at the module path domain code names it by.
 pub(crate) use canaveral_domain_cluster as cluster;
+pub use canaveral_domain_compute::{VmBoot, VmSpec};
 pub(crate) use canaveral_domain_environment::*;
 pub(crate) use canaveral_domain_network::{hostname::*, hostname_order::*, ingress::*};
 pub(crate) use canaveral_domain_storage::*;
 pub(crate) use cluster_records::*;
-pub use compute::{VmBoot, VmSpec};
 pub(crate) use container::*;
-pub(crate) use permanent::*;
 pub(crate) use store::*;
 pub use wire::{WatchMessage, WatchRefusal};
 // The coordinator surface. Owner items stay reachable at the crate root through

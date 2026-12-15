@@ -106,7 +106,10 @@ pub(super) fn consumer_project(
     else {
         return Err(ErrorCode::NotFound.into());
     };
-    if !container::placement::eligible(&mutation::cluster_view::node_at(reader, actor)?, project) {
+    if !canaveral_domain_container::eligible(
+        &mutation::cluster_view::node_at(reader, actor)?,
+        project,
+    ) {
         return Err(ErrorCode::NotFound.into());
     }
     let execution = permanent::execution(reader, identity, consumer.object, consumer.replica)?;

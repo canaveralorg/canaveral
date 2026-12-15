@@ -8,7 +8,7 @@ export function derive(add, rustMembers) {
   ).map(method => `RemoteExecutor.${method}`));
   for (const name of ['RemoteResult', 'RemoteRefusal']) {
     add('state', rustMembers(
-      'crates/canaveral-domain/src/remote_service.rs',
+      'crates/canaveral-domain-container/src/remote.rs',
       `pub enum ${name}`,
       variants,
     ).map(state => `${name}.${state}`));

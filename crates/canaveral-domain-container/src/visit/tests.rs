@@ -1,10 +1,6 @@
 use super::*;
-use crate::{
-    Collection, ErrorCode, ImageRef, Object, PermanentConfig, PermanentHold, PermanentKind,
-    PermanentManager, PermanentProtection, PermanentReservation, PermanentResolution,
-    PermanentResource, PermanentRun, PermanentSpec, PermanentWork, ProjectScope, Resources,
-    RestartPolicy, ServiceContainer, ServiceSpec, VolumeAccess, VolumeRequirements,
-};
+use canaveral_domain_cluster::{PermanentHold, PermanentProtection, PermanentWork, Resources};
+use canaveral_domain_foundation::{Collection, ErrorCode, Object, PermanentKind, ProjectScope};
 use uuid::Uuid;
 
 const HOST: NodeActor = NodeActor {
@@ -26,65 +22,17 @@ fn object() -> Object {
 }
 
 /// A desired service with two replicas at generation 3.
-fn view() -> PermanentExecution {
-    let object = object();
-    let Collection::Permanent { project, .. } = object.collection else {
-        unreachable!()
-    };
-    PermanentExecution {
-        resource: PermanentResource {
-            id: object.id,
-            project,
-            spec: PermanentSpec {
-                schema_version: 1,
-                name: "fixture-service".into(),
-                workload: PermanentConfig::Service(ServiceSpec {
-                    architecture: "x86_64".into(),
-                    replicas: 2,
-                    containers: vec![ServiceContainer {
-                        name: "web".into(),
-                        image: ImageRef {
-                            id: Uuid::from_u128(5),
-                        },
-                        resources: Resources {
-                            cpu_millicores: 100,
-                            ..Default::default()
-                        },
-                        ports: Vec::new(),
-                        health_check: None,
-                        restart_policy: RestartPolicy::OnFailure,
-                        volumes: Vec::new(),
-                        secrets: Vec::new(),
-                        command: None,
-                        args: None,
-                    }],
-                }),
-            },
-            version: 9,
-            generation: 3,
-            state: PermanentState::Desired,
-            managed_by: PermanentManager::Direct,
-            drift: None,
-            observed: Vec::new(),
-            conditions: Vec::new(),
-            replica_steps: Vec::new(),
-            ingress_routes: Vec::new(),
-        },
+fn view() -> ServiceSlot<Vec<PermanentRun>> {
+    ServiceSlot {
+        state: PermanentState::Desired,
+        generation: 3,
+        replicas: 2,
+        retiring_replica: None,
         permit: None,
-        runnable: false,
         reservation: None,
-        reservation_revision: None,
-        protection: PermanentProtection::Local,
         runs: Vec::new(),
         restart_blocked: false,
         restart_reserved: false,
-        refresh_service_readiness: false,
-        retiring_replica: None,
-        restart_due: false,
-        volumes: VolumeRequirements {
-            node: None,
-            access: VolumeAccess::Ready,
-        },
     }
 }
 
@@ -152,7 +100,7 @@ fn a_slot_outside_the_service_is_done() {
 #[test]
 fn a_withdrawn_slot_cleans_up_its_permit_then_releases() {
     let mut view = view();
-    view.resource.state = PermanentState::Deleting;
+    view.state = PermanentState::Deleting;
     // The last replica of a deleted service releases even without a reservation.
     assert_eq!(
         plan_visit(&view, None, 1),
@@ -291,12 +239,12 @@ fn a_permit_is_cleanup_ready_only_when_its_execution_is_done() {
     view.runs.push(unstarted(current));
     assert!(!cleanup_ready(&view, current));
     // Once its generation is replaced it is.
-    view.resource.generation = 4;
+    view.generation = 4;
     assert!(cleanup_ready(&view, current));
     // Another permit's run says nothing about this one.
     assert!(!cleanup_ready(&view, permit(2)));
     // A retired run is ready once its absence is proven and nothing holds it.
-    view.resource.generation = 3;
+    view.generation = 3;
     view.runs[0].retiring = true;
     assert!(!cleanup_ready(&view, current));
     view.runs[0].resolution = Some(PermanentResolution::Absent);

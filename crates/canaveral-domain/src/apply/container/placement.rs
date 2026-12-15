@@ -2,6 +2,7 @@ use crate::apply::mutation::PlacementHolds;
 use crate::apply::network::Gate;
 use crate::apply::permanent::TenantQuota;
 use crate::apply::*;
+use canaveral_domain_container::eligible;
 use std::collections::BTreeMap;
 
 pub(in crate::apply) const IMAGE_RESOLUTION_UNCONFIRMED: &str = "registry_resolution_unconfirmed";
@@ -33,19 +34,6 @@ fn admitted(
     time: PlacementTime,
 ) -> StorageResult<bool> {
     network::mesh_admitted(reader, node, clock, Gate::Controller { controller, time })
-}
-
-pub(in crate::apply) fn eligible(node: &Node, project: ProjectScope) -> bool {
-    node.inventory.platform == HostPlatform::Linux
-        && node.cluster.tenancy
-            == NodeTenancy::Dedicated {
-                organisation_id: project.organisation_id,
-            }
-        && node.cluster.roles.host.contains(&HostRole::Container)
-        && node.cluster.state == NodeState::Active
-        && node.cluster.identity.enrolment_public_key.is_some()
-        && !node.cluster.placement.draining
-        && !node.cluster.placement.fenced
 }
 
 fn registry_allowed(

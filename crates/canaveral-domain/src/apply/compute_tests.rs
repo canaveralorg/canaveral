@@ -3,7 +3,7 @@
 //! apply; only the stale-permit and foreign-object cases write one record
 //! directly to stand for state no single command produces.
 
-use super::*;
+use crate::apply::*;
 use crate::cluster_records::protected::check_admission;
 use crate::store::MemoryTransaction;
 use crate::testing::compute::{vm_object, VmExecutionFixture, VmExecutionPlan};
@@ -508,7 +508,7 @@ fn the_vm_view_stages_only_vm_records_as_compute() {
         view.restart(1, None),
         view.protection(Some(PermanentProtection::Local)),
     ]
-    .map(super::scope::Staged::into_write);
+    .map(scope::Staged::into_write);
     assert_eq!(
         writes,
         [
@@ -525,15 +525,6 @@ fn the_vm_view_stages_only_vm_records_as_compute() {
         ]
     );
     for (key, _) in &writes {
-        assert_eq!(super::scope::key_owner(key), super::scope::Owner::Compute);
+        assert_eq!(scope::key_owner(key), scope::Owner::Compute);
     }
-}
-
-#[test]
-fn a_vm_exit_restarts_unless_it_names_a_container() {
-    assert!(matches!(super::vm_exit_restarts(None), Ok(true)));
-    assert!(matches!(
-        super::vm_exit_restarts(Some(0)),
-        Err(Failure::Rejected(ErrorCode::InvalidRequest))
-    ));
 }
