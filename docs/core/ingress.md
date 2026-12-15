@@ -2,7 +2,7 @@
 
 Use an enrolled Linux ingress node with [routed networking](workload-networks.md#routed-linux-hosts) and an existing service with a named TCP port. The control cluster needs a stable single voter for committed ingress projections. The operator, project owner and publisher each sign in to the public API with their own session. The project member's permission to publish is independent of permission to edit services and routes.
 
-The commands use the `canaveral` client. On a build that still bundles the client with the daemon binary, set `CANAVERAL_CLIENT=canaverald`.
+The commands use the `canaveral` client.
 
 ~~~bash
 : "${CONTROL_API:?set the control API origin}"
@@ -20,7 +20,7 @@ The commands use the `canaveral` client. On a build that still bundles the clien
 
 PUBLIC_PORT=9000
 ROUTE_ID=${ROUTE_ID:-$(uuidgen)}
-common=( "${CANAVERAL_CLIENT:-canaveral}" --api "$CONTROL_API" --ca-cert "$CONTROL_CA" --output json )
+common=( canaveral --api "$CONTROL_API" --ca-cert "$CONTROL_CA" --output json )
 operator=( "${common[@]}" --session-file "$OPERATOR_SESSION" )
 owner=( "${common[@]}" --session-file "$OWNER_SESSION" )
 publisher=( "${common[@]}" --session-file "$PUBLISHER_SESSION" )

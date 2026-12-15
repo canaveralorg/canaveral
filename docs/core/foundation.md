@@ -13,9 +13,9 @@ OS name and version, virtualisation capability and timestamped health when
 available. The [OpenAPI description](../../api/openapi.yaml)
 defines the wire format.
 
-The web client and the TypeScript SDK were removed on 2026-12-15; a Rust and
-GPUI dashboard on the Rust SDK replaces them
-([D72 and D73](../architecture.md#decision-log)).
+The web client and the TypeScript SDK were removed on 2026-12-15. The
+[Console](console.md) replaces the web client and the [Rust SDK](sdk.md)
+replaces the TypeScript SDK ([D72 and D73](../architecture.md#decision-log)).
 
 For browser sessions, the API accepts one exact configured origin, issues a
 host-only, `HttpOnly; SameSite=Strict; Path=/api/v1` cookie with `Secure` on
@@ -315,24 +315,26 @@ session or setup credential stops authenticating at its expiry, revocation
 or redemption even while its row awaits cleanup. The permanent
 setup audit and resource tombstones are retained. The transaction's put
 operation removes keys physically when passed Record::Pruned, and persists
-Record::Tombstone as a reservation. The first implementation of the SQLite
-backend must implement both behaviours.
+Record::Tombstone as a reservation. The SQLite backend implements both
+behaviours.
 
 Backend tests can enable the domain's `testing` feature and
 `await canaveral_domain::testing::store_conformance(&store)` with a fresh store.
 Use `store_conformance_at(&store, initial_time)` to choose the fixture clock.
 A real backend still needs restart, crash, durability and native acceptance
-tests. The version 2 command and version 1 outcome fixture in `tests/command_v2.json`
-guards the replicated wire format.
+tests. The version 2 command and version 1 outcome fixture in
+`crates/canaveral-domain/tests/command_v2.json` guards the replicated wire
+format.
 
-## Remaining phase 0 work
+## Deferred
 
-The SQLite and one-voter Raft backend, HTTP daemon, CLI and installer are
-separate implementation slices. This contract does not establish
-a native installation or a working network service. Project secrets and their
-encryption key, OpenID Connect, broader invitations, durable watch replay,
-break-glass, clustering and compaction, MCP, automatic updates and Windows
-hosting are deferred. Until there is an account-scoped watch for a person's
-membership changes, clients poll GET /me. Until installation health is an API
-resource, clients derive it from node reports and apply a staleness rule to
-`reportedAt` before using a report as evidence of current health.
+Project secrets and their encryption key, OpenID Connect, broader invitations,
+durable watch replay, break-glass, automatic updates and Windows hosting are
+deferred. Clustering is in the [cluster domain contract](cluster.md) and log
+compaction in the
+[store README](../../crates/canaveral-store/README.md#snapshots-and-compaction),
+and the MCP server is in [Canaveral MCP over stdio](mcp.md). Until there is an
+account-scoped watch for a person's membership changes, clients poll GET /me.
+Until installation health is an API resource, clients derive it from node
+reports and apply a staleness rule to `reportedAt` before using a report as
+evidence of current health.

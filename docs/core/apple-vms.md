@@ -16,6 +16,8 @@ over, what they were seen to do on a real Mac, and what only fixtures cover.
 | VM helper | `CanaveralVMHelper` in `VirtualMachines/` | Yes, over helper protocol v1 and v2. The Swift and Rust tests read the same golden frames in `crates/canaveral-vm/tests/`. |
 | macOS guest helpers | `CanaveralGuest` and `CanaveralAssignedGuest` in `VirtualMachines/` | No. See [macOS guest helpers](../../VirtualMachines/Documentation/MacGuestHelper.md) and the [desktop image](../../VirtualMachines/Documentation/MacGuestImage.md). |
 | 0.9 VM runner | `CanaveralVMRunner` and the `CanaveralMachines` library in `VirtualMachines/` | No. It reads and writes files in a machine directory and has its own lease guard. |
+| 0.9 manager apps | `CanaveralMachinesApp` (`Apps/Manager`) and `CanaveralMachineHost` (`Apps/MachineHost`) in `VirtualMachines/`, with the desktop registry in `DesktopModel.swift`, `DesktopsView.swift` and `DesktopTarget` | No. Release 0.9 standalone manager. It registers guests by their Tailscale `.ts.net` address. |
+| 0.9 configuration check | `CanaveralVMCheck` (`Tests/VMConfigurationCheck`) in `VirtualMachines/` | No. 0.9 configuration check. |
 | Ownership helper | `crates/apple-native`, binary `apple-native-helper` | No. See [ownership helper](#ownership-helper). |
 
 ## Evidence

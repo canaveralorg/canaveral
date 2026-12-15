@@ -71,18 +71,15 @@ per minute. After 50 failed verifications across prefixes, the daemon
 paces subsequent verifications for that account at one every 1.2 seconds.
 Setup checks the credential before using its separate password hashing pool.
 
-## Dashboard
+## Removed web dashboard
 
-The web client and the TypeScript SDK were removed on 2026-12-15; a Rust and
-GPUI dashboard on the Rust SDK replaces them
-([D72 and D73](../../docs/architecture.md#decision-log)). The daemon serves no
-dashboard files. The [foundation contract](../../docs/core/foundation.md)
-describes the cookie sessions the API still offers to browsers.
+The daemon serves no dashboard files. The desktop client is the
+[Console](../../docs/core/console.md). The
+[foundation contract](../../docs/core/foundation.md) describes the cookie
+sessions the API still offers to browsers.
 
 Remove the `dashboard` key from any existing daemon JSON configuration.
 The daemon reports `dashboard_config_removed` in JSON error output.
-
-## Installer builds
 
 ## Install and remove the system service
 
@@ -196,10 +193,9 @@ The bind is fixed at creation. On restart, omit it or repeat the saved
 address. Startup refuses missing replica provisioning, a missing provisioned
 database, and requests to open a standalone store with a replication bind.
 
-Replicated mode freezes the logical clock until same-term leader commands
-land ([#206](https://github.com/seventwo-studio/canaveral/issues/206)).
-Credentials, leases and holds do not expire, and clock-driven ephemeral
-maintenance pauses.
+In replicated mode only a stable single voter with the consensus gate advances
+the replicated clock; joint and multi-voter configurations leave it unchanged
+(see the [cluster domain contract](../../docs/core/cluster.md)).
 
 ## Enrol an inventory-only member
 
@@ -267,9 +263,10 @@ Set the renewal window below the configured lifetime for normal operation.
 Keep clocks synchronised within 60 seconds. A certificate outside its
 validity interval produces a clock-synchronisation diagnostic.
 
-The logical clock driver requires a standalone Raft voter. On a replicated store, even with one voter,
-the clock stands still until the store can prove the issuing node
-led the term that committed the tick. Leases, sessions, setup credentials,
+A standalone store advances the logical clock. On a replicated store, only a
+stable single voter with the consensus gate advances it, by proving that the
+issuing node led the term that committed the tick. In joint and multi-voter
+configurations the clock stands still. Leases, sessions, setup credentials,
 join tokens, preemption holds and notices do not expire while it stands
 still. Refusal windows do not reopen. The daemon refuses new ephemeral
 submissions, renewals and placement explanations with

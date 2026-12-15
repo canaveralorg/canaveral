@@ -23,7 +23,7 @@ Keep it out of the agent's prompt and the server's command arguments.
 
 ```json
 {
-  "command": "canaverald",
+  "command": "canaveral",
   "args": [
     "--api", "http://127.0.0.1:8080",
     "mcp",

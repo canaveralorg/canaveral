@@ -1007,7 +1007,7 @@ record and is deferred.
 The daemon supervisor starts one `LocalCapabilityHop` and passes it to
 both the control router and receiving host service. They share the guest
 session registry and its admission limits. The fixture uses two loopback
-endpoints and independent authority views. The default CLI on this branch requires a host supervisor
+endpoints and independent authority views. By default the daemon CLI requires a host supervisor
 with a private mesh listener, enrolled node credentials and an
 authoritative lease reader before it can enable remote discovery.
 Native assembly needs both mesh-private addresses keyed by enrolled host

@@ -114,8 +114,8 @@ type, runtime and data path are what the lease asked for.
 | Queues, HTTP, SDK, CLI, dashboard, MCP | Replaced by the new control plane |
 | Physical devices | Out of scope |
 
-The reference for the 0.9 behaviour is tag `v0.9.0` plus commit `95ddff64`, the
-last one on `main` that still contains `coordination/`. Which area owns this
+The reference for the 0.9 behaviour is tag `v0.9.0` plus commit `740d1e6d`, as
+in the [architecture](../architecture.md#existing-code). Which area owns this
 crate is decided by the ownership map once it merges.
 
 ## What is proven
@@ -175,7 +175,7 @@ must not kill the supervisors (`KillMode=process` with systemd).
 
 ## The 0.9 tests
 
-Paths are under `coordination/test/` at commit `95ddff64`.
+Paths are under `coordination/test/` at commit `740d1e6d`.
 
 Carried over, for the lease rules above:
 

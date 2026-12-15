@@ -1,8 +1,8 @@
 # SDK
 
 The Canaveral SDK is the Rust crate [`canaveral-sdk`](../../sdk/rust). It is the
-only way a first-party program reaches the API. The CLI and the MCP server use
-it, and so will the Console. None of them builds its own requests. The
+only way a first-party program reaches the API. The CLI, the MCP server and the
+Console use it. None of them builds its own requests. The
 architecture sets this rule under [clients and the API](../architecture.md#clients-and-the-api).
 
 ## Use it
