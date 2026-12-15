@@ -1,9 +1,6 @@
 {
   "paths": {
     "core": [],
-    "linux-capabilities": [
-      "script/core/check-linux.sh"
-    ],
     "soak": [
       "script/core/repeat-tests.sh"
     ],
@@ -182,13 +179,6 @@
       "foundation",
       "capability"
     ],
-    "core/linux-capabilities": [
-      "core",
-      "linux-capabilities",
-      "foundation",
-      "mesh",
-      "vm"
-    ],
     "core/vm-driver": [
       "vm"
     ],
@@ -309,7 +299,8 @@
       "capability"
     ],
     "core/console": [
-      "console"
+      "console",
+      "sdk"
     ],
     "core/sdk": [
       "sdk"
@@ -318,13 +309,14 @@
   "sharedInputs": [
     ".github/workflows/core.yaml",
     ".github/workflows/validate.yaml",
-    "VirtualMachines/GuestHelpers/linux_desktop.test.ts",
     "api/fixtures/join-string-v1.json",
     "api/openapi.yaml",
     "apps/cli/Cargo.toml",
+    "apps/cli/src/cli.rs",
     "apps/console/Cargo.lock",
     "apps/console/Cargo.toml",
     "apps/console/rust-toolchain.toml",
+    "apps/console/src/shell.rs",
     "crates/canaveral-container/runtime-pins.json",
     "crates/canaveral-container/tests/support/registry.rs",
     "crates/canaveral-domain/tests/command_v2.json",
@@ -343,7 +335,6 @@
     "script/check_boundaries.test.mjs",
     "script/check_no_python.test.mjs",
     "script/core/build-firecracker-fixture.sh",
-    "script/core/check-linux.sh",
     "script/core/container-fixture.sh",
     "script/core/coverage.yaml",
     "script/core/host-executor-fixture.sh",
@@ -354,6 +345,8 @@
     "script/test_mesh_linux.sh",
     "script/test_mesh_macos.sh",
     "sdk/rust/src/client.rs",
+    "sdk/rust/src/lib.rs",
+    "sdk/rust/src/stream.rs",
     "sdk/rust/src/transport/http.rs",
     "sdk/rust/src/watch.rs",
     "tools/image-trial/guest.sh",

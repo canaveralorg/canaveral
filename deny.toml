@@ -34,3 +34,9 @@ exceptions = [
     # 2026-12-06: Permissive BSD-2-Clause, pulled in only by GotaTun.
     { name = "ip_network_table", allow = ["BSD-2-Clause"] },
 ]
+
+[sources]
+# Crates come only from crates.io: a registry or git source that is not
+# listed here fails the check.
+unknown-registry = "deny"
+unknown-git = "deny"

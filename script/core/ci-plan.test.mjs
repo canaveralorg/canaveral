@@ -80,18 +80,18 @@ test('checker helpers and tests select inventory jobs and no product-only jobs',
   const core = { jobs: {
     foundation: { steps: [{ run: 'node ./script/core/check-coverage.mjs --job core/foundation' }] },
     'storage-local': { steps: [{ run: 'echo node script/core/check-coverage.mjs' }] },
-    'linux-capabilities': { steps: [{ run: 'bash script/core/check-linux.sh' }] },
+    'vm-firecracker': { steps: [{ run: 'bash script/core/build-firecracker-fixture.sh' }] },
   } };
   for (const file of ['check-coverage.test.mjs', 'vm.coverage.mjs', 'linux-mesh.coverage.mjs']) {
     const scope = classify(['script/core/' + file], cargo);
     assert.equal(scope.full, false, file);
     const plan = planJobs(scope, validate, core);
     assert.deepEqual(plan.jobs, ['validate', 'core/foundation'], file);
-    assert.deepEqual(plan.core, { foundation: true, 'storage-local': false, 'linux-capabilities': false }, file);
+    assert.deepEqual(plan.core, { foundation: true, 'storage-local': false, 'vm-firecracker': false }, file);
     assert.equal(plan.validate['workflow-lint'], true, file);
   }
-  const combined = planJobs(classify(['script/core/vm.coverage.mjs', 'script/core/check-linux.sh'], cargo), validate, core);
-  assert.equal(combined.core['linux-capabilities'], true);
+  const combined = planJobs(classify(['script/core/vm.coverage.mjs', 'script/core/build-firecracker-fixture.sh'], cargo), validate, core);
+  assert.equal(combined.core['vm-firecracker'], true);
 });
 
 test('lease models and lab harness select their own core jobs when present', () => {
@@ -112,19 +112,13 @@ test('lease models and lab harness select their own core jobs when present', () 
   }
 });
 
-test('standalone Linux probe and soak scripts are scoped to their workflows', () => {
+test('the soak script is scoped to its own workflow', () => {
   const validate = { jobs: { validate: {} } };
-  const core = { jobs: { foundation: {}, 'linux-capabilities': {} } };
-  for (const [file, area, probe] of [
-    ['check-linux.sh', 'linux-capabilities', true],
-    ['repeat-tests.sh', 'soak', false],
-  ]) {
-    const scope = classify(['script/core/' + file], cargo);
-    assert.equal(scope.full, false, file);
-    assert.equal(scope.areas[area], true, file);
-    const plan = planJobs(scope, validate, core);
-    assert.deepEqual(plan.core, { foundation: false, 'linux-capabilities': probe }, file);
-  }
+  const core = { jobs: { foundation: {} } };
+  const scope = classify(['script/core/repeat-tests.sh'], cargo);
+  assert.equal(scope.full, false);
+  assert.equal(scope.areas.soak, true);
+  assert.deepEqual(planJobs(scope, validate, core).core, { foundation: false });
 });
 
 test('platform-specific harnesses select their consuming jobs and enter their input proofs', () => {
@@ -140,7 +134,7 @@ test('platform-specific harnesses select their consuming jobs and enter their in
     ['script/core/build-firecracker-fixture.sh', ['vm-firecracker']],
     ['script/core/run-firecracker-fixture.sh', ['vm-firecracker']],
     ['script/core/container-fixture.sh', ['container-native', 'host-executor-native']],
-    ['crates/canaveral-container/runtime-pins.json', ['container-native', 'host-executor-native', 'linux-capabilities']],
+    ['crates/canaveral-container/runtime-pins.json', ['container-native', 'host-executor-native']],
     ['tools/macos-image/build-guest-app.sh', ['apple-helper', 'swift-package', 'tools']],
     ['tools/linux-guest-builder/install.mjs', ['tools']],
   ]) {

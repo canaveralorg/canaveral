@@ -37,17 +37,15 @@ A missing, renamed, skipped or failed job fails the gate. See
 | Multi-process integration | Start the real `canaverald` executable on loopback with an ephemeral port and isolated state. Drive it with the real CLI and prove that acknowledged writes survive kill and restart. Wait for structured readiness and verify the restarted state independently. | Core foundation |
 | Installer | Use a fake root and service manager to verify install, repair, upgrade and rollback, permissions, bootstrap credential delivery and removal. Run the daemon separately to check the contract at the service boundary. | Core installer on Linux and macOS. Windows runs CLI feature gating and unsupported-platform checks. |
 | Model checking | Run bounded TLA+ configurations for node and lease protocols. Check invariants for fencing and forced recovery, and keep counterexamples as replayable regressions. | Core lease protocol model, Linux. Four jobs run the proof, projection, mutation and witness suites. |
-| Privileged Linux | Create a disposable network namespace and verify loopback inside it. Add mesh dataplane tests in isolated namespaces and KVM smoke tests on runners where the device is usable. | Core Linux capability job |
+| Privileged Linux | Create a disposable network namespace and verify loopback inside it. Add mesh dataplane tests in isolated namespaces and KVM smoke tests on runners where the device is usable. | Not run in hosted CI yet. See the [Linux rehearsal lab](lab.md). |
 | Hardware trials | Record real boot, guest isolation, host loss, suspend and resume, partition, failover timing and storage writer exclusion as specified in the architecture. | Explicit trials on real Linux and Apple hardware, recorded separately from CI coverage |
 
 Standard fully virtualized `ubuntu-24.04` runners provide passwordless
 `sudo` and the namespace tooling. Nested virtualization on GitHub-hosted
 runners is experimental and GitHub provides no availability or stability
-guarantee. The Linux capability job tries the namespace operation and reports
-whether `/dev/kvm` is absent, opens read-write with runner `sudo`, or is
-present but unusable. The probe records runner capabilities. A future KVM
-smoke test must report an explicit skip when the device is absent and fail
-when an available device cannot run the test. [GitHub-hosted runner support](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)
+guarantee. No hosted CI job creates a namespace or probes `/dev/kvm` yet. A
+future KVM smoke test must report an explicit skip when the device is absent
+and fail when an available device cannot run the test. [GitHub-hosted runner support](https://docs.github.com/en/actions/concepts/runners/github-hosted-runners)
 and [Ubuntu 24.04 runner image](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md).
 
 The [Linux rehearsal lab](lab.md) runs privileged Linux suites in disposable
@@ -58,7 +56,7 @@ Lima guests on Apple silicon, including nested KVM when available.
 [Validate Canaveral](../../.github/workflows/validate.yaml) calls the
 [core workflow](../../.github/workflows/core.yaml) during full validation.
 `ci-required` requires every job below on every listed runner. A full run
-uses 63 runners: 58 for the core jobs, one smoke test and four for
+uses 62 runners: 57 for the core jobs, one smoke test and four for
 `detect`, `validate`, `workflow-lint` and the gate.
 
 | Area | Jobs in `core.yaml` | Runners |
@@ -75,7 +73,7 @@ uses 63 runners: 58 for the core jobs, one smoke test and four for
 | | `project-network-native` | Linux |
 | Storage and images | `storage-local`, `storage-image` | Linux, macOS |
 | Virtual machines | `vm-driver` | Linux, macOS, Windows |
-| | `vm-linux`, `vm-firecracker`, `linux-capabilities` | Linux |
+| | `vm-linux`, `vm-firecracker` | Linux |
 | | `apple-helper`, `swift-package` | macOS 26 |
 | | `host-supervisor`, `boot-bundle`, `apple-native` | Linux, macOS |
 | Rust SDK | `sdk` | Linux, macOS |
@@ -92,11 +90,10 @@ Each crate's job runs Clippy with warnings denied and the crate's tests. The
 `validate` job checks the formatting of the whole workspace.
 
 On Linux and macOS, `core/foundation-store` tests the domain and store and
-checks licenses and advisories. `core/foundation` tests the default daemon
-and standalone CLI. It builds the test agent and CLI before the HTTP tests run.
-The Linux capability job is bounded to 5 minutes. The
-`validate` job has 15 minutes, including compilation of test binaries to
-list their names. The jobs run in parallel.
+checks advisories, licenses, sources and bans. `core/foundation` tests the
+default daemon and standalone CLI. It builds the test agent and CLI before the
+HTTP tests run. The `validate` job has 15 minutes, including compilation of
+test binaries to list their names. The jobs run in parallel.
 
 `swift-package` builds the whole `VirtualMachines/` package and packages the
 guest app with an ad-hoc signature, which uses no identity or entitlement and
@@ -111,8 +108,7 @@ runners:
 | `CloudDiskTests`, `CommandTests`, `GuestAccessibilityTests`, `GuestDisplayInputTests`, `GuestDisplayStreamTests`, `GuestFilesTests`, `GuestInputStateJournalTests`, `GuestServiceLockTests`, `GuestShellsTests`, `LeaseExecutionTests`, `MachinesAndDesktopTests`, `MacOSRestoreTests`, `RestoreStreamingTests`, `ServerMachineTests`, `StorageLocationTests` | Not run in CI. Run `swift test --package-path VirtualMachines` on a Mac and say so in the pull request. |
 
 `tools` runs `npm run test:tools`, which includes the
-[release tooling](releasing.md) tests, then the guest builder tests and the
-Linux desktop helper tests.
+[release tooling](releasing.md) tests, then the guest builder tests.
 
 `linux-agent` runs the tests of the guest agent and its protocol on an ARM64
 runner, the architecture of the guests, then builds the shipped agent with
@@ -126,11 +122,10 @@ Linux and macOS.
 
 `console` checks formatting, runs Clippy and runs the tests of
 [Canaveral Console](console.md) in its own workspace and on its own toolchain.
-The tests open no window. A change under `apps/console/` selects only this job,
-and no core change selects it, because the Console uses no core crate yet.
-It checks the Console's own licence and advisory policy with the same pinned
-`cargo-deny` as `foundation-store`. Linux and Windows builds are unverified;
-a Linux leg first needs the system packages named in the job.
+The tests open no window. A change under `apps/console/` or `sdk/rust/` selects
+this job. It checks the Console's own licence and advisory policy with the same
+pinned `cargo-deny` as `foundation-store`. Linux and Windows builds are
+unverified; a Linux leg first needs the system packages named in the job.
 
 The lease protocol model runs proofs, projections, mutations and witnesses
 in four required Linux jobs, each with a 15-minute bound. Each job
@@ -172,9 +167,9 @@ Then follow the case that applies:
 - **An app with its own Cargo workspace.** Give it an area whose `paths` row is
   its directory, such as `apps/<name>/`, and no `cargo` selector: the planner
   reads only the root workspace graph. Add the areas of the root crates it
-  uses to its job. For the Console, that is one entry: add the area of
-  `sdk/rust/` to `core/console` when it depends on the SDK. Its job runs Cargo
-  from that directory, where it may omit `-p`, and must run its own format
+  uses to its job. For the Console, that is one entry: `core/console`
+  carries the `sdk` area, because the Console builds against `sdk/rust/`. Its
+  job runs Cargo from that directory, where it may omit `-p`, and must run its own format
   check, because `validate` formats only the root workspace. `cargo deny` in
   `foundation-store` does not read its lockfile either. A cache for it needs
   its own key and its own refresh job in `main.yaml`. The `console` job is the
@@ -528,9 +523,14 @@ A newer push never cancels or replaces a run on `main`.
   administrator or automation bypass for this gate.
 - Require review from Code Owners for `.github/workflows/**`,
   `.github/actions/**`, `script/core/**` and the CODEOWNERS file itself.
-  Include the root Cargo and npm manifests and lockfiles, toolchain pins, and
-  license policy. [`.github/CODEOWNERS`](../../.github/CODEOWNERS) sets
-  owners for those paths and for the pinned container runtime assets. The file
+  Include the other gate tooling (`script/check_no_python.mjs`,
+  `script/check_boundaries.mjs`, `script/githooks.mjs` and
+  `models/lease/check.sh`), the root Cargo and npm manifests and lockfiles,
+  toolchain pins, and license policy.
+  [`.github/CODEOWNERS`](../../.github/CODEOWNERS) sets owners for those
+  paths, for the pinned container runtime assets, and for the guest image
+  signature policy and formatter pins, the browser pins and the image build
+  scripts under `tools/`. The file
   alone enforces nothing: GitHub requires these reviews only when the target
   branch's protection or ruleset turns on "Require review from Code Owners",
   and that setting is not enabled yet. Dismiss stale approvals when code

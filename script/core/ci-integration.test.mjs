@@ -624,20 +624,22 @@ test('core jobs from main run only when their own inputs change', () => {
     assert.equal(plan.full, false, paths.join());
     return selectedCore(plan);
   };
-  assert.deepEqual(jobsFor(['crates/canaveral-vm/src/lib.rs']), ['apple-helper', 'linux-capabilities', 'vm-driver', 'vm-firecracker', 'vm-linux']);
+  assert.deepEqual(jobsFor(['crates/canaveral-vm/src/lib.rs']), ['apple-helper', 'vm-driver', 'vm-firecracker', 'vm-linux']);
   assert.deepEqual(jobsFor(['script/core/build-firecracker-fixture.sh']), ['vm-firecracker']);
-  assert.deepEqual(jobsFor(['crates/canaveral-capability/src/lib.rs']), ['capability-agent', 'capability-windows', 'foundation', 'foundation-store', 'installer', 'installer-no-default', 'linux-agent', 'linux-capabilities', 'mcp']);
-  assert.deepEqual(jobsFor(['crates/canaveral-mesh/src/relay.rs']), ['linux-capabilities', 'linux-mesh-wire', 'macos-mesh-wire', 'mesh-control']);
+  assert.deepEqual(jobsFor(['crates/canaveral-capability/src/lib.rs']), ['capability-agent', 'capability-windows', 'foundation', 'foundation-store', 'installer', 'installer-no-default', 'linux-agent', 'mcp']);
+  assert.deepEqual(jobsFor(['crates/canaveral-mesh/src/relay.rs']), ['linux-mesh-wire', 'macos-mesh-wire', 'mesh-control']);
   assert.deepEqual(jobsFor(['script/test_mesh_linux.sh']), ['linux-mesh-wire']);
   assert.deepEqual(jobsFor(['script/core/linux-mesh-fixture.test.mjs']), ['linux-mesh-wire']);
-  assert.deepEqual(jobsFor(['crates/canaveral-supervisor/src/lib.rs']), ['host-supervisor', 'linux-capabilities']);
+  assert.deepEqual(jobsFor(['crates/canaveral-supervisor/src/lib.rs']), ['host-supervisor']);
   assert.deepEqual(jobsFor(['VirtualMachines/Sources/CanaveralVMHelper/Wire.swift']), ['apple-helper', 'swift-package', 'tools']);
   assert.deepEqual(jobsFor(['models/lease/RaftLease.tla']), ['lease-mutations', 'lease-projection', 'lease-proofs', 'lease-witnesses']);
   assert.deepEqual(jobsFor(['script/lab/lab']), ['lab-linux', 'lab-macos']);
   assert.deepEqual(jobsFor(['script/release/package.mjs']), ['tools']);
   assert.deepEqual(jobsFor(['tools/image-trial/guest.sh']), ['linux-agent', 'tools']);
-  // The Console is another workspace: nothing in the core reads it.
+  // The Console is another workspace: nothing in the core reads it. It builds
+  // against the SDK, so an SDK change selects it too.
   assert.deepEqual(jobsFor(['apps/console/src/main.rs', 'apps/console/Cargo.lock', 'apps/console/Cargo.toml']), ['console']);
+  assert.ok(jobsFor(['sdk/rust/src/lib.rs']).includes('console'));
   // Quarantine entries are read by every inventory, including the platform jobs.
   const quarantine = jobsFor(['script/core/quarantine.yaml']);
   for (const id of ['foundation', 'vm-driver', 'vm-linux', 'mesh-control', 'linux-mesh-wire', 'apple-helper']) assert.ok(quarantine.includes(id), id);
@@ -921,7 +923,7 @@ test('documents, one crate and shared inputs select their own checks', () => {
     assert.deepEqual(selectedCore(docs.impact), []);
     const crate = stage(['crates/canaveral-storage/src/lib.rs'], draft);
     assert.deepEqual([selected(crate), crate.smoke], [['validate', 'workflow-lint'], draft ? [] : ['rust']]);
-    assert.deepEqual(selectedCore(crate.impact), ['linux-capabilities', 'storage-local']);
+    assert.deepEqual(selectedCore(crate.impact), ['storage-local']);
     for (const path of ['rust-toolchain.toml', '.github/workflows/core.yaml', 'script/core/ci-areas.json']) {
       const shared = stage([path], draft);
       assert.equal(shared.impact.full, true, path);

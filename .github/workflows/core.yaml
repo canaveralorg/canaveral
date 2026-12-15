@@ -110,7 +110,7 @@ jobs:
           printf '%s  %s\n' "$DENY_SHA256" "$RUNNER_TEMP/$release.tar.gz" | shasum -a 256 --check
           tar -xzf "$RUNNER_TEMP/$release.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/$release" >> "$GITHUB_PATH"
-      - run: cargo deny --locked check advisories licenses
+      - run: cargo deny --locked check advisories licenses sources bans
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24.11.0'
@@ -120,16 +120,6 @@ jobs:
           mode: save
           build-key: ${{ steps.cargo-cache.outputs.build-key }}
       - run: node script/core/check-coverage.mjs --job core/foundation-store
-
-  linux-capabilities:
-    if: inputs.jobs == '' || fromJSON(inputs.jobs)['linux-capabilities'] == true
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          persist-credentials: false
-      - run: bash script/core/check-linux.sh
 
   vm-driver:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['vm-driver'] == true
@@ -894,7 +884,6 @@ jobs:
           echo "$go_path/bin" >> "$GITHUB_PATH"
       - run: npm run test:tools
       - run: node --test tools/linux-guest-builder/*.test.mjs
-      - run: node --test VirtualMachines/GuestHelpers/linux_desktop.test.ts
 
   linux-agent:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['linux-agent'] == true
@@ -928,8 +917,8 @@ jobs:
       - run: sudo grep -qx passed /root/trial/result
 
   # Canaveral Console is its own workspace: rustup installs the toolchain that
-  # apps/console/rust-toolchain.toml pins. When the Console depends on the SDK,
-  # add the area of sdk/rust to core/console in script/core/ci-areas.json.
+  # apps/console/rust-toolchain.toml pins. The Console builds against sdk/rust,
+  # so core/console carries the sdk area in script/core/ci-areas.json.
   console:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['console'] == true
     name: Canaveral Console (${{ matrix.os }})

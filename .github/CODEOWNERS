@@ -8,6 +8,10 @@
 /.github/workflows/ @lucasilverentand
 /.github/actions/ @lucasilverentand
 /script/core/ @lucasilverentand
+/script/check_no_python.mjs @lucasilverentand
+/script/check_boundaries.mjs @lucasilverentand
+/script/githooks.mjs @lucasilverentand
+/models/lease/check.sh @lucasilverentand
 
 # Root manifests, lockfiles, toolchain pin and license policy.
 /Cargo.toml @lucasilverentand
@@ -22,3 +26,11 @@
 
 # Container runtime release assets the fixtures download and verify.
 /crates/canaveral-container/runtime-pins.json @lucasilverentand
+
+# Guest image signature policy, formatter pins, browser pins and image builds.
+/tools/linux-guest-builder/signature-policy.sh @lucasilverentand
+/tools/linux-guest-builder/formatter-pins.json @lucasilverentand
+/tools/browser-image/browsers.lock @lucasilverentand
+/tools/browser-image/package-lock.json @lucasilverentand
+/tools/browser-image/build.sh @lucasilverentand
+/tools/desktop-image/build.sh @lucasilverentand
