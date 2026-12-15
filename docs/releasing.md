@@ -197,9 +197,13 @@ gh workflow run release-candidate.yaml --ref main -f version=0.10.0-rc.1
 | `record` | Writes [`candidate.json`](#the-candidate-record) from the assets and the trial evidence, uploads it as `candidate-record` and puts the tag command in the job summary |
 
 The jobs pass the bytes on as workflow artifacts, so the trial installs the
-packaged archives and the attested files are the trialled ones. Runs for one
-version queue behind each other and are never cancelled. Every action is
-pinned to a full commit SHA. Builds use no cache.
+packaged archives and the attested files are the trialled ones. Even when
+optional signing is skipped, a successful package must go through all three
+trials. Attestation requires all trials to pass, and the record requires
+successful attestation. Check those jobs before using the candidate.
+
+For each version, a new dispatch leaves the running job alone but replaces
+any pending run. Every action is pinned to a full commit SHA. Builds use no cache.
 
 Until `CANAVERAL_MACOS_SIGNING` is `enabled`, macOS binaries keep the ad-hoc
 signature the linker gives them, and a final release is refused.
