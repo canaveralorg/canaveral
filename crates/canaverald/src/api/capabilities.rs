@@ -562,8 +562,7 @@ mod tests {
             ErrorCode::CapabilityLeaseEnded,
         ));
         Arc::get_mut(&mut state).unwrap().access_authority = authority.clone();
-        let bound =
-            super::super::bind(canaveral_domain::HTTP_ROUTES, super::super::BINDINGS).unwrap();
+        let bound = super::super::bind(canaveral_api::OPERATIONS, super::super::BINDINGS).unwrap();
         let router = super::super::register(&bound).with_state(state);
         let service = TowerToHyperService::new(router.layer(axum::Extension(
             axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 1))),

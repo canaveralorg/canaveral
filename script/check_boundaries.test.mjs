@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { before, describe, test } from 'node:test';
 import {
-  consolePackage, consoleViolations, coreDependencyViolations, daemonAssetViolations,
+  consolePackage, consoleViolations, coreDependencyViolations, daemonAssetViolations, startupPolicyViolations,
   daemonCommandViolations, declaredModules, formatRegistry, kinds, moduleMapViolations, moduleReport,
   networkPeerViolations, parseModuleEntry, persistenceAccessViolations, recordAccessViolations, recordFamilyNames,
   recordFamilyViolations, registryViolations, rustPaths,
@@ -326,6 +326,46 @@ test('the registry rejects an edge its kind does not allow and keeps contracts l
     'crates/canaveral-store (persistence) depends on crates/canaveral-api-gen (tool)',
     'sdk/rust (sdk) depends on crates/canaveral-api (contract)',
   ]);
+});
+
+test('startup and transport name no policy', () => {
+  const seed = (file, source) => startupPolicyViolations([[`crates/canaverald/src/${file}`, source]]);
+  assert.deepEqual(seed('transport.rs', 'fn serve() { let who = Principal::Anonymous; }'), [
+    'crates/canaverald/src/transport.rs names policy (Principal); decide it in the API or an owner',
+  ]);
+  assert.deepEqual(seed('config/compose.rs', 'if require_operator(&actor) {}').length, 1);
+  assert.deepEqual(seed('main.rs', 'let a = Action::Read;').length, 1);
+  assert.deepEqual(seed('config.rs', 'fn f(role: ProjectRole) {}').length, 1);
+  assert.deepEqual(seed('local_cli.rs', 'x.authorise(y);').length, 1);
+  // Clap's ArgAction is not policy, nor is a comment, a test or another file.
+  assert.deepEqual(seed('local_cli.rs', '#[arg(action = clap::ArgAction::Set)] flag: String'), []);
+  assert.deepEqual(seed('transport.rs', '// the API decides Visibility and authorise\nfn serve() {}'), []);
+  assert.deepEqual(seed('transport.rs', '#[cfg(test)] mod tests { fn t() { let _ = Visibility::Open; } }'), []);
+  assert.deepEqual(seed('api.rs', 'fn f() { authorise(); Principal::A; }'), []);
+});
+
+test('the API contract is server-only: the daemon and the domain may use it, clients and the SDK may not', () => {
+  const registry = {
+    components: {
+      'apps/cli': 'client', 'crates/canaveral-api': 'contract', 'crates/canaveral-domain': 'library',
+      'crates/canaverald': 'daemon', 'sdk/rust': 'sdk',
+    },
+    kinds: registryKinds,
+  };
+  const edges = {
+    'apps/cli': ['sdk/rust'], 'crates/canaveral-api': [], 'crates/canaveral-domain': ['crates/canaveral-api'],
+    'crates/canaverald': ['crates/canaveral-api', 'crates/canaveral-domain'], 'sdk/rust': [],
+  };
+  assert.deepEqual(registryViolations(registryMetadata(edges), null, registry), []);
+  assert.deepEqual(registryViolations(registryMetadata({
+    ...edges, 'apps/cli': ['crates/canaveral-api'], 'sdk/rust': ['crates/canaveral-api'],
+  }), null, registry), [
+    'apps/cli (client) depends on crates/canaveral-api (contract)',
+    'sdk/rust (sdk) depends on crates/canaveral-api (contract)',
+  ]);
+  assert.deepEqual(registryViolations(registryMetadata({
+    ...edges, 'crates/canaveral-api': ['crates/canaveral-domain'], 'crates/canaveral-domain': [],
+  }), null, registry), ['crates/canaveral-api (contract) depends on crates/canaveral-domain (library)']);
 });
 
 test('the registry rejects component cycles', () => {

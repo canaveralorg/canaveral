@@ -14,6 +14,8 @@
 //! the `server` feature, [`server`] adds one handler trait per operation and
 //! their registration.
 
+#[cfg(all(doctest, feature = "server"))]
+mod compile_fail;
 pub mod operation;
 #[cfg(feature = "server")]
 pub mod server;

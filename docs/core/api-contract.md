@@ -103,8 +103,49 @@ apart, and a required nullable field must be present.
 
 The emitter refuses a pattern the `regex` crate cannot compile unless the
 crate's validator implements it by name, as it does for the capability path
-patterns. The daemon does not use the crate yet, and the SDK keeps its own
-tolerant types.
+patterns. The daemon takes its route table from the crate's `OPERATIONS`, and
+the SDK keeps its own tolerant types.
+
+## One operation, definition to handler
+
+`crates/canaverald/tests/generated_handler.rs` implements the generated
+`GetInstallation` trait over the real read path (the domain store), registers
+it with `register_get_installation` through a test `Registrar` and checks that
+its JSON equals what the daemon's router answers to a signed-in caller. The
+doctests in `crates/canaveral-api/src/compile_fail.rs` (run with
+`cargo test -p canaveral-api --doc --features server`) show that a handler
+with a wrong signature does not implement its trait and that
+`register_foundation` refuses a type without `GetOpenApi`, each beside a twin
+that compiles. `canaveral-api` has no workspace dependency, so its public types
+carry no store, driver or apply code (`cargo tree -p canaveral-api --edges
+normal`). The boundary registry keeps it so: the `contract` kind may depend
+only on contracts, and the SDK and the clients may not depend on it. The
+daemon and the domain library may.
+
+## Temporary duplicates and re-exports
+
+These remain until the unit named in the last column removes them.
+
+| Item | Location | Why it remains | Removed by |
+| --- | --- | --- | --- |
+| Glob `pub use` of the domain modules (`cluster::*`, `container::*`, `ephemeral::*`, `hostname::*`, `identity::*`, `ingress::*`, `model::*`, `permanent::*`, `store::*`, `storage::*` and others) | `crates/canaveral-domain/src/lib.rs` | Daemon, tests and owners still import domain types from the crate root. | narrow-visibility, at the end of the program |
+| `HTTP_ROUTES` and `HttpRoute` | `crates/canaveral-domain/src/routes.rs`, re-exported at the root | The daemon no longer reads it: the router takes method, path and operation id from the generated `OPERATIONS`. The domain tests and `contract_lint.rs` still compare it with the contract. | domain-routes-from-contract |
+| The router constructors (`router`, `router_with_diagnostics`, `router_with_connector`, `router_with_capability_channel`) and the `serve` wrappers over `build` and `serve_ports` | `crates/canaverald/src/api.rs`, `transport.rs` | Tests call the wrappers. | api-legacy-wrappers-removal |
+| `ErrorCode` generated beside the domain `ErrorCode` macro | `crates/canaveral-api/src/generated/types.rs`, `crates/canaveral-domain/src/model.rs` (`errors!`) | The daemon answers with the domain code; the contract's enum is the public form. | domain-routes-from-contract |
+| Handwritten capability types | `crates/canaveral-capability/src/types.rs` | The capability crate predates the generated types and the SDK reads them. | A later unit; no owner yet |
+| The `input!` request structs | `crates/canaverald/src/api.rs` (macro) and `crates/canaverald/src/api/input.rs` | Request bodies are still decoded by hand, not by the generated request types. | The owners' adapters, as each takes its generated request type |
+| The CLI's import of domain wire types | `apps/cli/src/cli/output.rs` (test module only) | Done: the CLI's runtime code imports no domain type. One test compares the CLI's output escape with the domain's copy, which is why `canaveral-domain` is still a development dependency of the CLI. | The test goes when the escape has one home |
+
+## Internal contracts
+
+CVRL-91 slice 8 asked for a `canaveral-ports` crate. It is superseded and not
+built. The contracts between owners are crate-internal ports inside the owner
+modules (modules now, crates last). The persistence-side facts, grants and
+reservations are in `crates/canaveral-domain/src/apply/ports.rs`. The Access
+target ports come from the Access target units and later the Access host
+ports. Each port has an in-memory fake under the `testing` feature. The
+crate lift moves a port with its owner. These ports are separate from the
+public API, and no public type refers to them.
 
 ## Daemon bindings
 
@@ -114,11 +155,18 @@ owner's fragment: an owner with an HTTP adapter keeps its group in its own
 module (`api/identity.rs`, `api/cluster.rs`, `api/network/mod.rs` and the
 `Access` group in `api/capabilities.rs`), together with the code that
 decodes its reads and commands. At startup the daemon pairs every operation of
-the contract's route table with exactly one binding. An operation without a
-binding, a binding listed twice or a binding that names no operation stops
-the daemon from starting, so it never serves a partial API, and the unit test
-`owner_groups_match_fragments` checks that each group names exactly the
-operations of its fragment.
+the generated `canaveral_api::OPERATIONS` with exactly one binding, and the
+router takes each operation's method and path template from that table. An
+operation without a binding, a binding listed twice, a binding that names no
+operation and a binding in the group of an owner that does not define its
+operation (`Operation::owner`) stop the daemon from starting, so it never
+serves a partial API. The unit test `owner_groups_match_fragments` also checks
+that each group names exactly the operations of its fragment.
+
+The API is built from one explicit `ApiPorts` value (the store, the optional
+local diagnostics and `CapabilityPorts`) through `build`, and `serve_ports`
+serves it. `CapabilityPorts::Refusing` is named where no connector exists, as
+the composition root does until a production connector is bound.
 
 Adding an operation therefore edits one fragment and adds one binding to that
 owner's group. The request handling that the owners share (the order of the

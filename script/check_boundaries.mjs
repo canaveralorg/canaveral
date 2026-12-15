@@ -213,6 +213,30 @@ export function daemonCommandViolations(source) {
     .map(variant => `${daemon} declares non-local command ${variant}`);
 }
 
+// Startup and transport carry bytes and wire the pieces together. Who may do
+// what is decided in the API and the owners, never here, so these files name
+// none of the policy vocabulary. The word boundary keeps clap's ArgAction::Set
+// from matching Action::.
+export const startupFiles = [
+  'crates/canaverald/src/transport.rs',
+  'crates/canaverald/src/config.rs',
+  'crates/canaverald/src/config/compose.rs',
+  'crates/canaverald/src/main.rs',
+  'crates/canaverald/src/local_cli.rs',
+];
+const policyWord = /\b(?:(?:authorise|Principal|Visibility|require_operator|ProjectRole|OrganisationRole)\b|Action::)/;
+
+export function startupPolicyViolations(sourceFiles) {
+  const violations = [];
+  for (const [file, source] of sourceFiles) {
+    if (!startupFiles.includes(file)) continue;
+    const code = withoutTests(source).replace(/\/\/.*$/gm, '');
+    const found = policyWord.exec(code);
+    if (found) violations.push(`${file} names policy (${found[0]}); decide it in the API or an owner`);
+  }
+  return violations;
+}
+
 export function daemonAssetViolations(pkg, sourceFiles) {
   const violations = [];
   if (Object.keys(pkg.features).some(feature => /dashboard/i.test(feature))) {
@@ -1335,6 +1359,7 @@ export function checkRepository({ root = ROOT, metadata, consoleMetadata, overla
   const core = [
     ...daemonAssetViolations(daemonPackage, daemonSources),
     ...coreDependencyViolations(metadata, daemonSources),
+    ...startupPolicyViolations(daemonSources),
     ...sdkViolations(metadata, sdkSources, clientSources),
     ...(hasConsole ? consoleViolations(files.read(consoleManifest), consoleSources) : []),
     ...daemonCommandViolations(files.read('crates/canaverald/src/local_cli.rs')),

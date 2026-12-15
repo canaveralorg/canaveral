@@ -59,6 +59,7 @@ flowchart LR
   canaveral_store --> canaveral_domain
   canaveral_supervisor --> canaveral_vm
   canaverald --> canaveral_agent_protocol
+  canaverald --> canaveral_api
   canaverald --> canaveral_capability
   canaverald --> canaveral_container
   canaverald --> canaveral_domain
@@ -80,7 +81,7 @@ flowchart LR
 | `canaveral-boot-bundle` | `crates/boot-bundle/` | root | `canaveral-agent-protocol` |  |
 | `canaveral-agent` | `crates/canaveral-agent/` | root | `canaveral-agent-protocol`, `canaveral-capability` |  |
 | `canaveral-agent-protocol` | `crates/canaveral-agent-protocol/` | root | `canaveral-capability` | `canaveral-boot-bundle`, `canaveral-agent`, `canaverald` |
-| `canaveral-api` | `crates/canaveral-api/` | root |  |  |
+| `canaveral-api` | `crates/canaveral-api/` | root |  | `canaverald` |
 | `canaveral-api-gen` | `crates/canaveral-api-gen/` | root |  |  |
 | `canaveral-capability` | `crates/canaveral-capability/` | root |  | `canaveral-agent`, `canaveral-agent-protocol`, `canaverald` |
 | `canaveral-container` | `crates/canaveral-container/` | root | `canaveral-domain` | `canaverald` |
@@ -94,7 +95,7 @@ flowchart LR
 | `canaveral-store` | `crates/canaveral-store/` | root | `canaveral-domain` | `canaveral-install`, `canaverald` |
 | `canaveral-supervisor` | `crates/canaveral-supervisor/` | root | `canaveral-vm` | `canaverald` |
 | `canaveral-vm` | `crates/canaveral-vm/` | root |  | `canaveral-supervisor`, `canaverald` |
-| `canaverald` | `crates/canaverald/` | root | `canaveral-agent-protocol`, `canaveral-capability`, `canaveral-container`, `canaveral-domain`, `canaveral-install`, `canaveral-mesh`, `canaveral-network`, `canaveral-store`, `canaveral-supervisor`, `canaveral-vm` |  |
+| `canaverald` | `crates/canaverald/` | root | `canaveral-agent-protocol`, `canaveral-api`, `canaveral-capability`, `canaveral-container`, `canaveral-domain`, `canaveral-install`, `canaveral-mesh`, `canaveral-network`, `canaveral-store`, `canaveral-supervisor`, `canaveral-vm` |  |
 | `canaveral-mobile-native` | `crates/mobile-native/` | root | `canaveral-mobile (dev)` |  |
 | `canaveral-sdk-codegen` | `sdk/codegen/` | root |  |  |
 | `canaveral-sdk` | `sdk/rust/` | root | `canaveral-domain (dev)` | `canaveral-cli`, `canaveral-console` |

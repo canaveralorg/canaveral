@@ -15,8 +15,8 @@ use crate::{
 use canaveral_domain::ErrorCode;
 use canaveral_store::{SnapshotLimits, SqliteStore};
 use canaverald::{
-    control_features::OrdinaryRenewal, initialise_durable, serve_with_diagnostics, Bootstrap,
-    BoundListener, Diagnostics, Limits, ListenConfig,
+    control_features::OrdinaryRenewal, initialise_durable, serve_ports, ApiPorts, Bootstrap,
+    BoundListener, CapabilityPorts, Diagnostics, Limits, ListenConfig,
 };
 use std::{env, fs::File, net::SocketAddr, path::PathBuf, sync::Arc, time::Instant};
 
@@ -594,13 +594,16 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                             })
                         }));
                 }
-                serve_with_diagnostics(
-                    listener,
-                    Arc::clone(&store),
-                    signals.wait(),
-                    Some(diagnostics),
-                )
-                .await
+                let ports = ApiPorts {
+                    store: Arc::clone(&store),
+                    diagnostics: Some(diagnostics),
+                    // No production TargetConnector exists yet, so capability
+                    // calls are refused. The gap is named here, in the
+                    // composition root, until one is bound.
+                    capabilities: CapabilityPorts::Refusing,
+                };
+                serve_ports(listener, ports, signals.wait())
+                    .await
                 .map_err(|_| local("control role stopped"))?;
             } else {
                 signals.wait().await;

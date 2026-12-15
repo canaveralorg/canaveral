@@ -19,6 +19,7 @@ serde_json.workspace = true
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 canaveral-agent-protocol = { path = "../canaveral-agent-protocol" }
+canaveral-api = { path = "../canaveral-api" }
 canaveral-capability = { path = "../canaveral-capability" }
 canaveral-container = { path = "../canaveral-container" }
 canaveral-domain = { path = "../canaveral-domain" }
@@ -63,6 +64,8 @@ socket2 = { version = "0.6", features = ["all"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-manual-roots"] }
+# The handler traits of the generated contract, for tests/generated_handler.rs.
+canaveral-api = { path = "../canaveral-api", features = ["server"] }
 canaveral-domain = { path = "../canaveral-domain", features = ["testing"] }
 canaveral-install = { path = "../canaveral-install", features = ["testing"] }
 # The executor's portable fence-floor tests use the real resolver snapshot.

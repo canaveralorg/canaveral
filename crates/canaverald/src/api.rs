@@ -246,6 +246,9 @@ enum UnboundKind {
     Duplicate,
     /// A binding names an operation the contract does not have.
     Unknown,
+    /// A binding sits in the group of an owner that does not define its
+    /// operation.
+    WrongOwner,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -254,67 +257,65 @@ struct Unbound {
     kind: UnboundKind,
 }
 
-/// Pair every route with its endpoint by operation ID, in route order. The
-/// table must bind each operation exactly once and nothing else.
+/// An operation of the generated contract and the endpoint that serves it.
+type Bound = (&'static canaveral_api::Operation, Endpoint);
+
+/// Pair every operation of the contract with its endpoint by operation ID, in
+/// the contract's order. The table must bind each operation exactly once, in
+/// the group of the owner whose fragment defines it, and bind nothing else.
 fn bind(
-    routes: &'static [HttpRoute],
+    operations: &'static [canaveral_api::Operation],
     bindings: &[(&str, &[Binding])],
-) -> Result<Vec<(HttpRoute, Endpoint)>, Unbound> {
+) -> Result<Vec<Bound>, Unbound> {
     let mut bound = std::collections::BTreeMap::new();
-    for &(operation_id, endpoint) in bindings.iter().flat_map(|(_, group)| group.iter()) {
-        let Some(route) = routes
-            .iter()
-            .find(|route| route.operation_id == operation_id)
-        else {
-            return Err(Unbound {
-                operation_id,
-                kind: UnboundKind::Unknown,
-            });
-        };
-        if bound.insert(route.operation_id, endpoint).is_some() {
-            return Err(Unbound {
-                operation_id: route.operation_id,
-                kind: UnboundKind::Duplicate,
-            });
+    for &(owner, group) in bindings {
+        for &(operation_id, endpoint) in group {
+            let Some(operation) = operations
+                .iter()
+                .find(|operation| operation.id.as_str() == operation_id)
+            else {
+                return Err(Unbound {
+                    operation_id,
+                    kind: UnboundKind::Unknown,
+                });
+            };
+            if operation.owner != owner {
+                return Err(Unbound {
+                    operation_id,
+                    kind: UnboundKind::WrongOwner,
+                });
+            }
+            if bound.insert(operation_id, endpoint).is_some() {
+                return Err(Unbound {
+                    operation_id,
+                    kind: UnboundKind::Duplicate,
+                });
+            }
         }
     }
-    routes
+    operations
         .iter()
-        .map(|route| match bound.get(route.operation_id) {
-            Some(&endpoint) => Ok((*route, endpoint)),
+        .map(|operation| match bound.get(operation.id.as_str()) {
+            Some(&endpoint) => Ok((operation, endpoint)),
             None => Err(Unbound {
-                operation_id: route.operation_id,
+                operation_id: operation.id.as_str(),
                 kind: UnboundKind::Missing,
             }),
         })
         .collect()
 }
 
-/// Method and path inventory, relative to /api/v1, of the bound operations.
-/// It is empty when the binding table is inconsistent, as the router then
-/// refuses to start.
-pub fn api_routes() -> Vec<(&'static str, &'static str)> {
-    bind(HTTP_ROUTES, BINDINGS)
-        .map(|bound| {
-            bound
-                .iter()
-                .map(|(route, _)| (route.method, route.template))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn register<S: Store + 'static>(bound: &[(HttpRoute, Endpoint)]) -> Router<Arc<State<S>>> {
+fn register<S: Store + 'static>(bound: &[Bound]) -> Router<Arc<State<S>>> {
     bound
         .iter()
-        .fold(Router::new(), |router, &(route, endpoint)| {
-            let expected =
-                Method::from_bytes(route.method.as_bytes()).expect("contract method is valid");
+        .fold(Router::new(), |router, &(operation, endpoint)| {
+            let expected = Method::from_bytes(operation.method.as_str().as_bytes())
+                .expect("contract method is valid");
             let filter = MethodFilter::try_from(expected.clone()).expect("routable method");
             // Axum merges the method routers of one path, so every method of a
             // path reaches its own endpoint.
             router.route(
-                route.template,
+                operation.path,
                 on(filter, move |state, request| {
                     let expected = expected.clone();
                     async move {
@@ -333,82 +334,44 @@ fn register<S: Store + 'static>(bound: &[(HttpRoute, Endpoint)]) -> Router<Arc<S
         })
 }
 
-/// Build the API against a caller-owned store.
-pub async fn router<S: Store + 'static>(
-    store: Arc<S>,
-    config: ApiConfig,
-) -> Result<Router, ErrorCode> {
-    router_with_shutdown(store, config, None, None).await
+/// How the API reaches capability targets.
+pub enum CapabilityPorts<S: Store> {
+    /// No connector: every capability call is refused with
+    /// `capability_unavailable`. The caller names this on purpose; there is no
+    /// silent default.
+    Refusing,
+    /// This node's own host connector, supervised by the caller.
+    Local {
+        node: NodeActor,
+        connector: Arc<dyn crate::TargetConnector>,
+    },
+    /// The session registry shared with the host listener.
+    Channel {
+        local: Arc<crate::capability_channel::LocalCapabilityHop<S>>,
+        client: crate::capability_channel::Client<S>,
+    },
 }
 
-/// Build the API with the local control context supplied by the caller.
-pub async fn router_with_diagnostics<S: Store + 'static>(
-    store: Arc<S>,
-    config: ApiConfig,
-    diagnostics: Diagnostics<S>,
-) -> Result<Router, ErrorCode> {
-    router_with_shutdown(store, config, None, Some(diagnostics)).await
+/// Everything the API is built from.
+pub struct ApiPorts<S: Store> {
+    pub store: Arc<S>,
+    pub diagnostics: Option<Diagnostics<S>>,
+    pub capabilities: CapabilityPorts<S>,
 }
 
-pub(crate) async fn router_with_shutdown<S: Store + 'static>(
-    store: Arc<S>,
-    config: ApiConfig,
-    shutdown: Option<tokio::sync::watch::Receiver<()>>,
-    diagnostics: Option<Diagnostics<S>>,
-) -> Result<Router, ErrorCode> {
-    make_router(store, config, shutdown, diagnostics, None, None).await
-}
-
-/// Build an API with the local host's connector supplied by its supervisor.
-pub async fn router_with_connector<S: Store + 'static>(
-    store: Arc<S>,
-    config: ApiConfig,
-    node: NodeActor,
-    connector: Arc<dyn crate::TargetConnector>,
-    shutdown: tokio::sync::watch::Receiver<()>,
-) -> Result<Router, ErrorCode> {
-    let local = crate::capability_channel::LocalCapabilityHop::start(
-        store.clone(),
-        node,
-        connector,
-        config.change_signal.clone(),
-        shutdown.clone(),
-    )
-    .await;
-    make_router(store, config, Some(shutdown), None, Some(local), None).await
-}
-
-/// Build the control API using the session registry shared with the host listener.
-pub async fn router_with_capability_channel<S: Store + 'static>(
+/// Build the API from its ports.
+pub async fn build<S: Store + 'static>(
+    ports: ApiPorts<S>,
     mut config: ApiConfig,
-    local: Arc<crate::capability_channel::LocalCapabilityHop<S>>,
-    channel: crate::capability_channel::Client<S>,
-) -> Result<Router, ErrorCode> {
-    config.change_signal = local.changes.clone();
-    make_router(
-        local.store.clone(),
-        config,
-        local.shutdown.clone(),
-        None,
-        Some(local),
-        Some(channel),
-    )
-    .await
-}
-
-async fn make_router<S: Store + 'static>(
-    store: Arc<S>,
-    config: ApiConfig,
     shutdown: Option<tokio::sync::watch::Receiver<()>>,
-    diagnostics: Option<Diagnostics<S>>,
-    local: Option<Arc<crate::capability_channel::LocalCapabilityHop<S>>>,
-    remote: Option<crate::capability_channel::Client<S>>,
 ) -> Result<Router, ErrorCode> {
+    if let CapabilityPorts::Channel { local, .. } = &ports.capabilities {
+        config.change_signal = local.changes.clone();
+    }
     let limits = config.limits;
-    let state =
-        build_state_with_connector(store, config, shutdown, diagnostics, local, remote).await?;
+    let state = build_state_with_connector(ports, config, shutdown).await?;
     let missing = || async { crate::ApiError(ErrorCode::NotFound) };
-    let bound = bind(HTTP_ROUTES, BINDINGS).map_err(|unbound| {
+    let bound = bind(canaveral_api::OPERATIONS, BINDINGS).map_err(|unbound| {
         tracing::error!(
             ?unbound,
             "the API binding table does not match the contract"
@@ -435,6 +398,70 @@ async fn make_router<S: Store + 'static>(
         .route("/api/{*rest}", axum::routing::any(missing_api)))
 }
 
+/// Build the API against a caller-owned store.
+pub async fn router<S: Store + 'static>(
+    store: Arc<S>,
+    config: ApiConfig,
+) -> Result<Router, ErrorCode> {
+    router_with_shutdown(store, config, None, None).await
+}
+
+/// Build the API with the local control context supplied by the caller.
+pub async fn router_with_diagnostics<S: Store + 'static>(
+    store: Arc<S>,
+    config: ApiConfig,
+    diagnostics: Diagnostics<S>,
+) -> Result<Router, ErrorCode> {
+    router_with_shutdown(store, config, None, Some(diagnostics)).await
+}
+
+pub(crate) async fn router_with_shutdown<S: Store + 'static>(
+    store: Arc<S>,
+    config: ApiConfig,
+    shutdown: Option<tokio::sync::watch::Receiver<()>>,
+    diagnostics: Option<Diagnostics<S>>,
+) -> Result<Router, ErrorCode> {
+    let ports = ApiPorts {
+        store,
+        diagnostics,
+        capabilities: CapabilityPorts::Refusing,
+    };
+    build(ports, config, shutdown).await
+}
+
+/// Build an API with the local host's connector supplied by its supervisor.
+pub async fn router_with_connector<S: Store + 'static>(
+    store: Arc<S>,
+    config: ApiConfig,
+    node: NodeActor,
+    connector: Arc<dyn crate::TargetConnector>,
+    shutdown: tokio::sync::watch::Receiver<()>,
+) -> Result<Router, ErrorCode> {
+    let ports = ApiPorts {
+        store,
+        diagnostics: None,
+        capabilities: CapabilityPorts::Local { node, connector },
+    };
+    build(ports, config, Some(shutdown)).await
+}
+
+/// Build the control API using the session registry shared with the host listener.
+pub async fn router_with_capability_channel<S: Store + 'static>(
+    config: ApiConfig,
+    local: Arc<crate::capability_channel::LocalCapabilityHop<S>>,
+    channel: crate::capability_channel::Client<S>,
+) -> Result<Router, ErrorCode> {
+    let ports = ApiPorts {
+        store: local.store.clone(),
+        diagnostics: None,
+        capabilities: CapabilityPorts::Channel {
+            client: channel,
+            local: local.clone(),
+        },
+    };
+    build(ports, config, local.shutdown.clone()).await
+}
+
 #[cfg(test)]
 pub(crate) async fn build_state<S: Store + 'static>(
     store: Arc<S>,
@@ -442,17 +469,24 @@ pub(crate) async fn build_state<S: Store + 'static>(
     shutdown: Option<tokio::sync::watch::Receiver<()>>,
     diagnostics: Option<Diagnostics<S>>,
 ) -> Result<Arc<State<S>>, ErrorCode> {
-    build_state_with_connector(store, config, shutdown, diagnostics, None, None).await
+    let ports = ApiPorts {
+        store,
+        diagnostics,
+        capabilities: CapabilityPorts::Refusing,
+    };
+    build_state_with_connector(ports, config, shutdown).await
 }
 
 async fn build_state_with_connector<S: Store + 'static>(
-    store: Arc<S>,
+    ports: ApiPorts<S>,
     config: ApiConfig,
     shutdown: Option<tokio::sync::watch::Receiver<()>>,
-    diagnostics: Option<Diagnostics<S>>,
-    local: Option<Arc<crate::capability_channel::LocalCapabilityHop<S>>>,
-    remote: Option<crate::capability_channel::Client<S>>,
 ) -> Result<Arc<State<S>>, ErrorCode> {
+    let ApiPorts {
+        store,
+        diagnostics,
+        capabilities,
+    } = ports;
     if !config.limits.valid() {
         return Err(ErrorCode::InvalidRequest);
     }
@@ -463,23 +497,37 @@ async fn build_state_with_connector<S: Store + 'static>(
     .await
     .map_err(|_| ErrorCode::Internal)?
     .map_err(|_| ErrorCode::Internal)?;
-    let local = match local {
-        Some(local) => local,
-        None => {
+    let (local, remote) = match capabilities {
+        CapabilityPorts::Channel { local, client } => (local, Some(client)),
+        CapabilityPorts::Local { node, connector } => (
+            crate::capability_channel::LocalCapabilityHop::start(
+                store.clone(),
+                node,
+                connector,
+                config.change_signal.clone(),
+                shutdown.clone().ok_or(ErrorCode::Internal)?,
+            )
+            .await,
+            None,
+        ),
+        CapabilityPorts::Refusing => {
             let node = diagnostics.as_ref().map(|context| NodeActor {
                 node_id: context.node_id,
                 incarnation: context.incarnation,
             });
             let clock =
                 crate::capability_host::ClockProgress::start(&store, shutdown.clone()).await;
-            Arc::new(crate::capability_host::LocalCapabilityHop::new(
-                store.clone(),
-                node,
-                clock,
-                Arc::new(crate::capability_host::RefusingConnector),
-                config.change_signal.clone(),
-                shutdown.clone(),
-            ))
+            (
+                Arc::new(crate::capability_host::LocalCapabilityHop::new(
+                    store.clone(),
+                    node,
+                    clock,
+                    Arc::new(crate::capability_host::RefusingConnector),
+                    config.change_signal.clone(),
+                    shutdown.clone(),
+                )),
+                None,
+            )
         }
     };
     let access_authority = local.authority.clone();
@@ -1131,6 +1179,96 @@ mod tests {
         .unwrap()
     }
 
+    fn config() -> ApiConfig {
+        ApiConfig {
+            origin: "http://127.0.0.1".into(),
+            secure: false,
+            limits: Limits::default(),
+            change_signal: ChangeSignal::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn every_capability_ports_variant_builds_a_router() {
+        // The channel variant needs a control node's credentials and a host
+        // listener; the capability_host::remote tests build it through
+        // router_with_capability_channel, which is a wrapper over build.
+        let refusing = ApiPorts {
+            store: Arc::new(MemoryStore::default()),
+            diagnostics: None,
+            capabilities: CapabilityPorts::Refusing,
+        };
+        let _router = build(refusing, config(), None).await.unwrap();
+        let (_stop, shutdown) = tokio::sync::watch::channel(());
+        let local = ApiPorts {
+            store: Arc::new(MemoryStore::default()),
+            diagnostics: None,
+            capabilities: CapabilityPorts::Local {
+                node: NodeActor {
+                    node_id: Uuid::from_u128(1),
+                    incarnation: 1,
+                },
+                connector: Arc::new(crate::capability_host::RefusingConnector),
+            },
+        };
+        let _router = build(local, config(), Some(shutdown)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_local_connector_needs_a_shutdown_signal() {
+        let local = ApiPorts {
+            store: Arc::new(MemoryStore::default()),
+            diagnostics: None,
+            capabilities: CapabilityPorts::Local {
+                node: NodeActor {
+                    node_id: Uuid::from_u128(1),
+                    incarnation: 1,
+                },
+                connector: Arc::new(crate::capability_host::RefusingConnector),
+            },
+        };
+        assert!(matches!(
+            build(local, config(), None).await,
+            Err(ErrorCode::Internal)
+        ));
+    }
+
+    #[tokio::test]
+    async fn refusing_ports_name_the_refusing_connector() {
+        use crate::capability_host::{RefusingConnector, TargetConnector};
+        // A lease check precedes the connector in an advertisement, and the
+        // fixture store holds no lease, so the connector that the Refusing
+        // variant installs is asked directly. The state builds without any
+        // connector being supplied.
+        let ports = ApiPorts {
+            store: Arc::new(MemoryStore::default()),
+            diagnostics: None,
+            capabilities: CapabilityPorts::Refusing,
+        };
+        build_state_with_connector(ports, config(), None)
+            .await
+            .unwrap();
+        let target = LeaseTarget {
+            scope: LeaseScope {
+                project: ProjectScope {
+                    organisation_id: Uuid::from_u128(1),
+                    project_id: Uuid::from_u128(2),
+                },
+                request_id: Uuid::from_u128(3),
+                lease_id: Uuid::from_u128(4),
+            },
+            node: NodeActor {
+                node_id: Uuid::from_u128(5),
+                incarnation: 1,
+            },
+        };
+        let refusal = RefusingConnector.connect(target).await;
+        assert_eq!(
+            refusal.err().map(|code| code.code()),
+            Some(ErrorCode::CapabilityUnavailable.code())
+        );
+    }
+
     #[tokio::test]
     async fn saturated_setup_pool_cannot_starve_sign_in_or_spend_account_budget() {
         let state = state().await;
@@ -1191,42 +1329,58 @@ mod tests {
     }
 
     #[test]
-    fn bind_reports_missing_duplicate_and_unknown_bindings() {
-        let routes = &HTTP_ROUTES[..2];
-        let first = (routes[0].operation_id, Endpoint::Watch);
-        let second = (routes[1].operation_id, Endpoint::Watch);
+    fn bind_reports_missing_duplicate_unknown_and_misplaced_bindings() {
+        let operations = &canaveral_api::OPERATIONS[..2];
+        let (one, two) = (operations[0].id.as_str(), operations[1].id.as_str());
+        let (owner_one, owner_two) = (operations[0].owner, operations[1].owner);
+        let first = (one, Endpoint::Watch);
+        let second = (two, Endpoint::Watch);
         let unbound = |operation_id, kind| Err(Unbound { operation_id, kind });
         assert_eq!(
-            bind(routes, &[("one", &[first])]),
-            unbound(routes[1].operation_id, UnboundKind::Missing)
-        );
-        assert_eq!(
-            bind(routes, &[("one", &[first, second]), ("two", &[first])]),
-            unbound(routes[0].operation_id, UnboundKind::Duplicate)
+            bind(operations, &[(owner_one, &[first])]),
+            unbound(two, UnboundKind::Missing)
         );
         assert_eq!(
             bind(
-                routes,
-                &[("one", &[first, ("noSuchOperation", Endpoint::Watch)])]
+                operations,
+                &[(owner_one, &[first, second]), (owner_one, &[first])]
+            ),
+            unbound(one, UnboundKind::Duplicate)
+        );
+        assert_eq!(
+            bind(
+                operations,
+                &[(owner_one, &[first, ("noSuchOperation", Endpoint::Watch)])]
             ),
             unbound("noSuchOperation", UnboundKind::Unknown)
         );
-        let bound = bind(routes, &[("one", &[second, first])]).unwrap();
+        assert_eq!(
+            bind(operations, &[("noSuchOwner", &[first])]),
+            unbound(one, UnboundKind::WrongOwner)
+        );
+        let groups: Vec<(&str, Vec<Binding>)> = if owner_one == owner_two {
+            vec![(owner_one, vec![second, first])]
+        } else {
+            vec![(owner_one, vec![first]), (owner_two, vec![second])]
+        };
+        let groups: Vec<(&str, &[Binding])> = groups
+            .iter()
+            .map(|(owner, group)| (*owner, group.as_slice()))
+            .collect();
+        let bound = bind(operations, &groups).unwrap();
         assert_eq!(
             bound,
-            vec![(routes[0], Endpoint::Watch), (routes[1], Endpoint::Watch)]
+            vec![
+                (&operations[0], Endpoint::Watch),
+                (&operations[1], Endpoint::Watch)
+            ]
         );
     }
 
     #[test]
     fn every_contract_operation_is_bound() {
-        let bound = bind(HTTP_ROUTES, BINDINGS).unwrap();
-        assert_eq!(bound.len(), HTTP_ROUTES.len());
-        let inventory: Vec<_> = HTTP_ROUTES
-            .iter()
-            .map(|route| (route.method, route.template))
-            .collect();
-        assert_eq!(api_routes(), inventory);
+        let bound = bind(canaveral_api::OPERATIONS, BINDINGS).unwrap();
+        assert_eq!(bound.len(), canaveral_api::OPERATIONS.len());
     }
 
     /// Each owner group binds exactly the operations of its fragment, read
@@ -1295,11 +1449,11 @@ mod tests {
         operation_id: &str,
         endpoint: Endpoint,
     ) -> bool {
-        let route = HTTP_ROUTES
+        let operation = canaveral_api::OPERATIONS
             .iter()
-            .find(|route| route.operation_id == operation_id)
+            .find(|operation| operation.id.as_str() == operation_id)
             .unwrap();
-        let method = Method::from_bytes(route.method.as_bytes()).unwrap();
+        let method = Method::from_bytes(operation.method.as_str().as_bytes()).unwrap();
         let ids = all_ids();
         let actor = Actor::Anonymous;
         if method == Method::GET {
@@ -1449,9 +1603,9 @@ mod tests {
             assert_eq!(group_ids(group), operations);
             for (operation_id, _) in group {
                 assert!(
-                    HTTP_ROUTES
+                    canaveral_api::OPERATIONS
                         .iter()
-                        .any(|route| route.operation_id == *operation_id),
+                        .any(|operation| operation.id.as_str() == *operation_id),
                     "{operation_id} has no route"
                 );
             }

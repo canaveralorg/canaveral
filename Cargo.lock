@@ -748,6 +748,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "canaveral-agent-protocol",
+ "canaveral-api",
  "canaveral-capability",
  "canaveral-container",
  "canaveral-domain",

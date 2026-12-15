@@ -36,6 +36,17 @@ crate except another contract. `npm run check:boundaries` rejects a manifest
 without a component, a component without a manifest, an edge its kind does not
 allow and a cycle between components.
 
+## Startup names no policy
+
+`crates/canaverald/src/transport.rs`, `config.rs`, `config/compose.rs`,
+`main.rs` and `local_cli.rs` carry bytes and wire the pieces together. They
+may not name `authorise`, `Principal`, `Visibility`, `require_operator`,
+`Action::`, `ProjectRole` or `OrganisationRole` outside test code and
+comments. The words are matched on word boundaries, so clap's
+`ArgAction::Set` passes. Who may do what is decided in the API and in the
+owners. The API is built from one `ApiPorts` value, and the composition root
+names `CapabilityPorts::Refusing` where no connector exists yet.
+
 ## The owner order
 
 Decision 8 orders the owners: Access > Environment > {Compute, Container} >

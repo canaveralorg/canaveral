@@ -1,5 +1,8 @@
 use crate::auth::Prefix;
-use crate::{api::router_with_shutdown, ApiConfig, ChangeSignal, Diagnostics, Limits};
+use crate::{
+    api::{build, ApiPorts, CapabilityPorts},
+    ApiConfig, ChangeSignal, Diagnostics, Limits,
+};
 use axum::extract::ConnectInfo;
 use canaveral_domain::{ErrorCode, Problem, Store};
 use hyper::server::conn::http1;
@@ -145,6 +148,11 @@ where
     S: Store + 'static,
     D: crate::workload_host::WorkloadDriver,
 {
+    let ports = ApiPorts {
+        store: Arc::clone(&store),
+        diagnostics,
+        capabilities: CapabilityPorts::Refusing,
+    };
     if !store
         .ephemeral_clock_available()
         .await
@@ -154,7 +162,7 @@ where
     }
     let signal = listener.change_signal();
     tokio::select! {
-        result = serve_with_diagnostics(listener, Arc::clone(&store), shutdown, diagnostics) => result,
+        result = serve_ports(listener, ports, shutdown) => result,
         () = reconciler.run(&*store, &signal) => unreachable!("reconciliation runs until cancellation"),
     }
 }
@@ -166,12 +174,26 @@ pub async fn serve_with_diagnostics<S: Store + 'static>(
     shutdown: impl Future<Output = ()>,
     diagnostics: Option<Diagnostics<S>>,
 ) -> Result<(), ServerError> {
+    let ports = ApiPorts {
+        store,
+        diagnostics,
+        capabilities: CapabilityPorts::Refusing,
+    };
+    serve_ports(listener, ports, shutdown).await
+}
+
+/// Serve the API built from `ports` until shutdown is ready.
+pub async fn serve_ports<S: Store + 'static>(
+    listener: BoundListener,
+    ports: ApiPorts<S>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), ServerError> {
     let limits = listener.api.limits;
     let slots = ConnectionLimit::new(limits);
     let response = connection_refusal();
     let mut next_refusal = Instant::now();
     let (active, stop) = tokio::sync::watch::channel(());
-    let app = router_with_shutdown(store, listener.api, Some(stop), diagnostics)
+    let app = build(ports, listener.api, Some(stop))
         .await
         .map_err(|code| code.title())?;
     let mut connections = JoinSet::new();

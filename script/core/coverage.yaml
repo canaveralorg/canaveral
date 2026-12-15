@@ -49,6 +49,7 @@ coverage:
           - boundaries::daemon boundary rejects API subcommands
           - boundaries::boundary runner reports when cargo is missing
           - boundaries::a seeded daemon link to a client and an HTTP client fails
+          - boundaries::the API contract is server-only: the daemon and the domain may use it, clients and the SDK may not
           - coverage-checker::client and daemon status commands have separate coverage IDs
           - coverage-checker::Windows installer inventory never invokes Unix command discovery
   - capabilities:
@@ -75,6 +76,23 @@ coverage:
           - server::a_get_operation_decodes_its_query_and_encodes_its_success
           - server::a_parameter_out_of_bounds_is_refused_with_its_pointer
           - server::an_operation_with_a_body_decodes_it_and_refuses_a_value_out_of_bounds
+  - capabilities:
+      - feature:api-ports-builder
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::api::tests::every_capability_ports_variant_builds_a_router
+          - canaverald::api::tests::a_local_connector_needs_a_shutdown_signal
+          - canaverald::api::tests::refusing_ports_name_the_refusing_connector
+      - job: validate
+        tests:
+          - boundaries::startup and transport name no policy
+  - capabilities:
+      - feature:api-generated-handler
+    checks:
+      - job: core/foundation
+        tests:
+          - generated_handler::generated_get_installation_matches_the_router
   - capabilities:
       - feature:container-runtime-pins
     checks:
@@ -417,7 +435,7 @@ coverage:
           - http::tenant_matrix
           - http::discovery_serves_the_contract_to_signed_in_callers
           - http::every_bound_route_reaches_its_handler
-          - canaverald::api::tests::bind_reports_missing_duplicate_and_unknown_bindings
+          - canaverald::api::tests::bind_reports_missing_duplicate_unknown_and_misplaced_bindings
           - canaverald::api::tests::every_contract_operation_is_bound
           - canaverald::api::tests::owner_groups_match_fragments
           - canaverald::api::tests::identity_adapter_serves_every_identity_operation

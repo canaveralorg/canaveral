@@ -10,8 +10,8 @@ use canaveral_store::{
     OpenOptions, SqliteStore, StoreHealth, StoreMarker,
 };
 use canaverald::{
-    api_routes, initialise, serve, serve_with_diagnostics, BoundListener, ControlSetReport,
-    Diagnostics, Limits, ListenConfig,
+    initialise, serve, serve_with_diagnostics, BoundListener, ControlSetReport, Diagnostics,
+    Limits, ListenConfig,
 };
 use futures_util::StreamExt;
 use reqwest::{header::HeaderMap, Client, Method};
@@ -1838,9 +1838,9 @@ async fn openapi_conformance() {
     let openapi: BTreeSet<_> = operations()
         .map(|(method, path, _)| (method.to_ascii_uppercase(), path))
         .collect();
-    let router: BTreeSet<_> = api_routes()
+    let router: BTreeSet<_> = canaveral_api::OPERATIONS
         .iter()
-        .map(|(method, path)| ((*method).to_owned(), *path))
+        .map(|operation| (operation.method.as_str().to_owned(), operation.path))
         .collect();
     let pending: BTreeSet<_> = operations()
         .filter(|(_, _, operation)| {
@@ -1950,9 +1950,10 @@ async fn every_bound_route_reaches_its_handler() {
         async move { request.send().await.unwrap().status().as_u16() }
     };
     assert_eq!(unused("/no-such-path".into()).await, 404);
-    let routes = api_routes();
+    let routes = canaveral_api::OPERATIONS;
     assert_eq!(routes.len(), HTTP_ROUTES.len());
-    for (method, template) in routes {
+    for operation in routes {
+        let (method, template) = (operation.method.as_str(), operation.path);
         let path = template
             .split('/')
             .enumerate()
