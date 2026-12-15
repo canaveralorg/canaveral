@@ -217,6 +217,11 @@ ran the full suite on 15 December 2026. Job names below refer to that run
 unless a row links a later trial. Hosted fixtures establish the behavior
 they exercise. Native trials remain separate under [mandatory proof](#mandatory-proof).
 
+The original local evidence was collected on 15 December 2026 on base
+`6d1538b5`. The [local verification](#local-verification) section records
+the later pass on base `241a12b8`. Updating the hosted results did not
+repeat every command marked “Met locally”.
+
 | Status | Items |
 | --- | --- |
 | Met by document | 12 |
@@ -344,7 +349,7 @@ crate paths in ownership.
 | CVRL-109 | Missing mandatory proof blocks acceptance | Met locally | `node script/ci/check-evidence.mjs --release 0.10.0` exits 1 with three blockers; `node --test script/ci/check-evidence.test.mjs` |
 | CVRL-109 | Clean builds, matching offline and HTTP discovery, SDK operations versus contract | Met locally | `offline_and_http_discovery_match_on_loopback`; `cargo test -p canaveral-sdk --test contract`; [extending the core](extending.md) demonstrates one operation |
 | CVRL-117 | Each builder runs without `coordination/` | Met locally | `git grep coordination/ -- tools` finds nothing |
-| CVRL-117 | A built Linux image boots and the agent answers | Met on GitHub | [Desktop and browser boot](https://github.com/seventwo-studio/canaveral/actions/runs/49600299558) at `7e85705f`. Both agents answered `files.stat`. Chromium, Firefox and WebKit each rendered all 6,144 expected pixels. |
+| CVRL-117 | A built Linux image boots and the agent answers | Met on GitHub | [Desktop and browser boot](https://github.com/seventwo-studio/canaveral/actions/runs/49600299558) on [#293](https://github.com/seventwo-studio/canaveral/pull/293) branch commit `7e85705f`. Both guests passed the [session probe](../crates/canaveral-agent/tests/support/session_probe.rs), which requires a successful `files.stat` reply. Chromium, Firefox and WebKit each rendered all 6,144 expected pixels. |
 | CVRL-117 | `docs/canaveral-os.md` and `docs/images.md` describe the new inputs | Met by document | [Canaveral OS](canaveral-os.md), [images](images.md) |
 | CVRL-122 | Median targets over five real runs | Needs hosted run | the median targets in [core testing](testing.md) |
 | CVRL-122 | No `schedule` trigger and no deleted path | Met locally | `git grep schedule: -- .github/workflows` finds nothing; `node --test script/ci/workflow-startup.test.mjs` |
