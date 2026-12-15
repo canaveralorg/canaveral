@@ -383,9 +383,17 @@ coverage:
           - http::openapi_conformance
           - http::tenant_matrix
           - http::discovery_serves_the_contract_to_signed_in_callers
+          - durable::offline_and_http_discovery_match_on_loopback
       - job: core/foundation-store
         tests:
           - contract_lint::contract_lint
+  - capabilities:
+      - cli:openapi
+    checks:
+      - job: core/foundation
+        tests:
+          - client_binary::openapi_prints_the_served_contract
+          - durable::offline_and_http_discovery_match_on_loopback
   - capabilities:
       - error:invalid_request
       - error:method_not_allowed

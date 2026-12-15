@@ -28,6 +28,9 @@ As an operator, use `org replace-setup <organisation-id>` while `ownerSetup`
 is `pending`. The command invalidates the previous credential and prints
 the new one once in `setupCredential`. As an organisation owner, pass the
 pending member ID as the second argument to replace that member's setup.
+
+`canaveral openapi` prints the API contract that the daemon serves to a
+signed-in caller: the same document as `canaverald --openapi` of that build.
 A session file belongs to the exact API origin that issued it. Without
 `--session-file`, the CLI shares its sign-in with the other first-party programs.
 

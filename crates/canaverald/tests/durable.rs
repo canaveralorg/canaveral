@@ -453,6 +453,62 @@ async fn acknowledged_cli_writes_survive_sigkill() {
 }
 
 #[tokio::test]
+async fn offline_and_http_discovery_match_on_loopback() {
+    let offline = std::process::Command::new(BIN)
+        .arg("--openapi")
+        .env_clear()
+        .output()
+        .unwrap();
+    assert!(offline.status.success());
+    let contract =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api/openapi.json"))
+            .unwrap();
+    assert_eq!(offline.stdout, contract);
+    let offline: Value = serde_json::from_slice(&offline.stdout).unwrap();
+
+    let work = WorkingDirectory::new();
+    let mut daemon = Daemon::start(&work, 0).await;
+    daemon.login(&work).await;
+    assert_eq!(daemon.cli(&work, &["openapi"]).await, offline);
+
+    // A caller that never signed in is refused.
+    let stranger = WorkingDirectory::new();
+    let refused = Command::new(common::client_binary())
+        .args([
+            "--output",
+            "json",
+            "--api",
+            &daemon.origin(),
+            "--session-file",
+        ])
+        .arg(&stranger.session)
+        .arg("openapi")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(refused.stdout.is_empty());
+    let problem: Value = serde_json::from_slice(&refused.stderr).unwrap();
+    assert_eq!(problem["code"], "unauthenticated");
+    let anonymous = Client::new()
+        .get(format!("{}/api/v1/openapi.json", daemon.origin()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous.status(), 401);
+
+    // A restart on the same state serves the same contract.
+    let port = daemon.address.port();
+    daemon.kill().await;
+    daemon.logs.await.unwrap();
+    let daemon = Daemon::start(&work, port).await;
+    assert_eq!(daemon.cli(&work, &["openapi"]).await, offline);
+    daemon.stop("-TERM").await;
+}
+
+#[tokio::test]
 #[ignore = "run in release mode to measure durable loopback request latency"]
 async fn durable_request_latency() {
     let work = WorkingDirectory::new();

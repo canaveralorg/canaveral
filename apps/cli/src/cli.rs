@@ -104,6 +104,8 @@ enum Operation {
     Logout,
     Whoami,
     Status,
+    #[command(about = "Print the API contract that the daemon serves, as JSON")]
+    Openapi,
     Org {
         #[command(subcommand)]
         command: resources::Org,
@@ -204,18 +206,36 @@ impl Refusal {
         }
         problem
     }
+
+    /// The problem that the API reports for a body it cannot read, which the
+    /// CLI also reports for an input that it refuses before sending it.
+    fn invalid_request() -> Self {
+        Self::local(ErrorCode::InvalidRequest, 400, "Invalid request")
+    }
 }
 
-/// A problem that the CLI checks locally with the API's own rules.
-impl From<canaveral_domain::Problem> for Refusal {
-    fn from(problem: canaveral_domain::Problem) -> Self {
-        Self {
-            code: problem.code.code().into(),
-            status: problem.status,
-            title: problem.title.to_owned(),
-            field: problem.field.map(str::to_owned),
+/// Reads `value` into a generated SDK type, or `None` when it does not
+/// decode or has a field that the type does not declare. A field that the
+/// type leaves out when it is absent may be `null`.
+fn decode_known<T: serde::de::DeserializeOwned + serde::Serialize>(value: &Value) -> Option<T> {
+    fn known(input: &Value, typed: &Value) -> bool {
+        match (input, typed) {
+            (Value::Object(input), Value::Object(typed)) => {
+                input.iter().all(|(key, value)| match typed.get(key) {
+                    Some(typed) => known(value, typed),
+                    None => value.is_null(),
+                })
+            }
+            (Value::Array(input), Value::Array(typed)) => input
+                .iter()
+                .zip(typed)
+                .all(|(value, typed)| known(value, typed)),
+            _ => true,
         }
     }
+    let decoded = serde_json::from_value(value.clone()).ok()?;
+    let typed = serde_json::to_value(&decoded).ok()?;
+    known(value, &typed).then_some(decoded)
 }
 
 impl fmt::Display for Refusal {
@@ -646,6 +666,7 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
             }
         }
         Operation::Whoami => api.send(client.get_me()).await?,
+        Operation::Openapi => api.send(client.get_open_api()).await?,
         Operation::Status => {
             let installation = api.send(client.get_installation()).await?;
             let nodes = api.send(client.list_nodes(ListOptions::default())).await?;
@@ -817,5 +838,35 @@ mod outcome_tests {
         assert!(failure
             .to_string()
             .ends_with("Read the current state before you repeat it."));
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::decode_known;
+    use canaveral_sdk::types::{IngressLimits, VolumeSpec};
+    use serde_json::json;
+
+    #[test]
+    fn inputs_decode_into_generated_types_and_refuse_unknown_fields() {
+        let node = "00000000-0000-0000-0000-000000000001";
+        let spec = json!({"sizeBytes": 1024, "placement": {"kind": "local", "nodeId": node}});
+        let decoded: VolumeSpec = decode_known(&spec).unwrap();
+        assert_eq!(json!(decoded), spec);
+        // A field the type does not declare is refused, also inside a union.
+        let mut unknown = spec.clone();
+        unknown["placement"]["future"] = json!(1);
+        assert!(decode_known::<VolumeSpec>(&unknown).is_none());
+        unknown = spec.clone();
+        unknown["future"] = json!(1);
+        assert!(decode_known::<VolumeSpec>(&unknown).is_none());
+        assert!(decode_known::<VolumeSpec>(&json!({"sizeBytes": 1024})).is_none());
+        // An optional field may be left out or be null.
+        let limits = json!({"projectRoutes": 1, "projectConnections": 1, "nodeListeners": 1,
+            "nodeConnections": 1, "nodeRefreshesPerFiveSeconds": 1});
+        assert!(decode_known::<IngressLimits>(&limits).is_some());
+        let mut null = limits.clone();
+        null["connectionIdleSeconds"] = json!(null);
+        assert!(decode_known::<IngressLimits>(&null).is_some());
     }
 }

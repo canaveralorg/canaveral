@@ -1,5 +1,5 @@
 use super::{permanent, resources::Page, Api, Failure};
-use canaveral_domain::VolumeSpec;
+use canaveral_sdk::types::{VolumePlacement, VolumeSpec};
 use clap::Subcommand;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -56,8 +56,9 @@ impl Command {
         let client = &api.client;
         let call = match self {
             Self::Create { id, spec } => {
-                let spec: VolumeSpec = serde_json::from_value(permanent::read_spec(&spec)?)
-                    .map_err(|_| crate::local("invalid volume spec"))?;
+                let spec: VolumeSpec = super::decode_known(&permanent::read_spec(&spec)?)
+                    .filter(placement_known)
+                    .ok_or_else(|| crate::local("invalid volume spec"))?;
                 client.create_volume(org, project, id, json!(spec))
             }
             Self::List(page) => client.list_volumes(org, project, page.into()),
@@ -85,5 +86,17 @@ impl Command {
             }
         };
         api.send(call).await
+    }
+}
+
+/// Whether the placement is one that the API defines, with a copy count that
+/// fits the 16 bits the API keeps for it.
+fn placement_known(spec: &VolumeSpec) -> bool {
+    match &spec.placement {
+        VolumePlacement::Local(local) => local.kind == "local",
+        VolumePlacement::Scheduled(scheduled) => scheduled.kind == "scheduled",
+        VolumePlacement::Replicated(replicated) => {
+            replicated.kind == "replicated" && u16::try_from(replicated.copies).is_ok()
+        }
     }
 }

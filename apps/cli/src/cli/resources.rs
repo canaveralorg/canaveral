@@ -1,7 +1,6 @@
 use super::{token, Api, Failure};
 use crate::local;
-use canaveral_domain::KeyAction;
-use canaveral_sdk::{CredentialKind, ListOptions};
+use canaveral_sdk::{types::KeyAction, CredentialKind, ListOptions};
 use clap::{Args, Subcommand, ValueEnum};
 use serde_json::{json, Value};
 use uuid::Uuid;

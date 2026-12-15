@@ -1,8 +1,9 @@
 use super::{Api, Failure};
 use crate::local;
-use canaveral_domain::{JoinMaterial, NodeBudgets, NodeRoles, NodeTenancy};
 use canaveral_sdk::{
-    compose_join_string, CredentialKind, JoinStringError, ListOptions, RemoveNodeOptions,
+    compose_join_string,
+    types::{HostRoleV1, NodeBudgets, NodeRoles, NodeTenancy},
+    CredentialKind, JoinMaterial, JoinStringError, ListOptions, RemoveNodeOptions,
 };
 use clap::Subcommand;
 use serde::de::DeserializeOwned;
@@ -110,6 +111,36 @@ fn load<T: DeserializeOwned>(path: &Path) -> Result<T, Failure> {
     serde_json::from_slice(&bytes).map_err(|_| local("invalid node configuration input"))
 }
 
+/// Node roles from a file, each host role once and in the API's order. A
+/// role that the API does not define is refused here.
+fn roles(path: &Path) -> Result<NodeRoles, Failure> {
+    let mut roles = load::<NodeRoles>(path)?;
+    if roles
+        .host
+        .iter()
+        .any(|role| matches!(role, HostRoleV1::Unknown(_)))
+    {
+        return Err(local("invalid node configuration input"));
+    }
+    roles.host.sort();
+    roles.host.dedup();
+    Ok(roles)
+}
+
+/// A node tenancy from a file. A kind that the API does not define is
+/// refused here.
+fn tenancy(path: &Path) -> Result<NodeTenancy, Failure> {
+    let tenancy = load::<NodeTenancy>(path)?;
+    let known = match &tenancy {
+        NodeTenancy::Shared(shared) => shared.kind == "shared",
+        NodeTenancy::Dedicated(dedicated) => dedicated.kind == "dedicated",
+    };
+    if !known {
+        return Err(local("invalid node configuration input"));
+    }
+    Ok(tenancy)
+}
+
 impl Node {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
         let client = &api.client;
@@ -137,13 +168,13 @@ impl Node {
                     patch.insert("name".into(), json!(name));
                 }
                 if let Some(path) = roles_file {
-                    patch.insert("roles".into(), json!(load::<NodeRoles>(&path)?));
+                    patch.insert("roles".into(), json!(roles(&path)?));
                 }
                 if let Some(path) = budgets_file {
                     patch.insert("budgets".into(), json!(load::<NodeBudgets>(&path)?));
                 }
                 if let Some(path) = tenancy_file {
-                    patch.insert("tenancy".into(), json!(load::<NodeTenancy>(&path)?));
+                    patch.insert("tenancy".into(), json!(tenancy(&path)?));
                 }
                 if patch.is_empty() {
                     return Err(local(
@@ -181,7 +212,7 @@ impl Defaults {
                 budgets_file,
             } => {
                 let body = json!({
-                    "roles": load::<NodeRoles>(&roles_file)?,
+                    "roles": roles(&roles_file)?,
                     "budgets": load::<NodeBudgets>(&budgets_file)?,
                 });
                 api.client.set_node_defaults(version, body)
@@ -205,16 +236,14 @@ impl Token {
                 roles_file,
                 endpoint,
             } => {
-                // The domain type also checks the authorities, so a string that a
-                // node would refuse is never shown.
+                // The joining node checks the authorities; the SDK checks the
+                // endpoints and the size before it composes the string.
                 let material = api.send(client.get_join_material()).await?;
                 let mut material: JoinMaterial =
                     serde_json::from_value(material).map_err(|_| Failure::Network)?;
                 if !endpoint.is_empty() {
                     material.endpoints = endpoint;
                 }
-                let material =
-                    serde_json::from_value(json!(material)).map_err(|_| Failure::Network)?;
                 let token = super::token(CredentialKind::Join)?;
                 let join_string =
                     compose_join_string(material, token.expose()).map_err(|error| {
@@ -223,7 +252,7 @@ impl Token {
                             JoinStringError::TooLarge => "join string exceeds the size limit",
                         })
                     })?;
-                let roles = roles_file.as_deref().map(load::<NodeRoles>).transpose()?;
+                let roles = roles_file.as_deref().map(roles).transpose()?;
                 let id = id.unwrap_or_else(Uuid::new_v4);
                 let mut body = json!({"token": token.expose(), "name": name, "roles": roles});
                 if let Some(ttl_seconds) = ttl_seconds {

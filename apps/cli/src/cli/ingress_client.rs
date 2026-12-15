@@ -1,8 +1,11 @@
 use super::{permanent, Api, Failure};
-use canaveral_domain::{
-    HostnameLimits, IngressBind, IngressLimits, IngressPortRange, SharedWebListeners,
+use canaveral_sdk::{
+    types::{
+        HostnameLimits, IngressDelegationRangesItem, IngressLimits, IngressPublishBindsItem,
+        SharedWebListeners,
+    },
+    Call, CanaveralClient,
 };
-use canaveral_sdk::{Call, CanaveralClient};
 use clap::{Args, Subcommand};
 use serde_json::{json, Value};
 use std::{
@@ -70,7 +73,7 @@ pub(super) enum Operator {
         #[command(flatten)]
         scope: Scope,
         #[arg(long = "range", value_parser = port_range, value_name = "FIRST-LAST")]
-        ranges: Vec<IngressPortRange>,
+        ranges: Vec<IngressDelegationRangesItem>,
     },
 }
 
@@ -156,15 +159,23 @@ impl Service {
     }
 }
 
-fn port_range(value: &str) -> Result<IngressPortRange, String> {
+/// Whether a limit fits the 16 bits that the API keeps for it.
+fn fits_u16(value: u64) -> bool {
+    u16::try_from(value).is_ok()
+}
+
+fn port_range(value: &str) -> Result<IngressDelegationRangesItem, String> {
     let invalid = || "expected an inclusive port range FIRST-LAST within 1-65535".to_owned();
     let (first, last) = value.split_once('-').ok_or_else(invalid)?;
-    let first = first.parse().map_err(|_| invalid())?;
-    let last = last.parse().map_err(|_| invalid())?;
+    let first: u16 = first.parse().map_err(|_| invalid())?;
+    let last: u16 = last.parse().map_err(|_| invalid())?;
     if first == 0 || last < first {
         return Err(invalid());
     }
-    Ok(IngressPortRange { first, last })
+    Ok(IngressDelegationRangesItem {
+        first: first.into(),
+        last: last.into(),
+    })
 }
 
 fn bind(value: &str) -> Result<(Uuid, IpAddr), String> {
@@ -207,8 +218,18 @@ impl Operator {
             Self::HostnameLimits => client.get_hostname_limits(),
             Self::SetHostnameLimits { settings } => {
                 let body = permanent::read_spec(&settings)?;
-                serde_json::from_value::<HostnameLimits>(body.clone())
-                    .map_err(|_| super::local("invalid hostname limits document"))?;
+                super::decode_known::<HostnameLimits>(&body)
+                    .filter(|limits| {
+                        [
+                            limits.project_hostnames,
+                            limits.hostname_connections_per_node,
+                            limits.project_orders_per_day,
+                            limits.installation_orders_per_day,
+                        ]
+                        .into_iter()
+                        .all(fits_u16)
+                    })
+                    .ok_or_else(|| super::local("invalid hostname limits document"))?;
                 client.set_hostname_limits(body)
             }
             Self::SharedWebListeners { node } => client.get_shared_web_listeners(node),
@@ -217,14 +238,31 @@ impl Operator {
                 addresses,
                 ports,
             } => {
-                let body = json!(SharedWebListeners { addresses, ports });
+                let body = json!(SharedWebListeners {
+                    addresses: addresses.iter().map(ToString::to_string).collect(),
+                    ports: ports.into_iter().map(u64::from).collect(),
+                });
                 client.set_shared_web_listeners(node, body)
             }
             Self::Limits => client.get_ingress_limits(),
             Self::SetLimits { settings } => {
                 let body = permanent::read_spec(&settings)?;
-                serde_json::from_value::<IngressLimits>(body.clone())
-                    .map_err(|_| super::local("invalid ingress limits document"))?;
+                super::decode_known::<IngressLimits>(&body)
+                    .filter(|limits| {
+                        [
+                            limits.project_routes,
+                            limits.project_connections,
+                            limits.node_listeners,
+                            limits.node_connections,
+                            limits.node_refreshes_per_five_seconds,
+                        ]
+                        .into_iter()
+                        .all(fits_u16)
+                            && limits
+                                .connection_idle_seconds
+                                .is_none_or(|seconds| u32::try_from(seconds).is_ok())
+                    })
+                    .ok_or_else(|| super::local("invalid ingress limits document"))?;
                 client.set_ingress_limits(body)
             }
             Self::Addresses { node } => client.get_ingress_addresses(node),
@@ -266,9 +304,9 @@ impl Project {
                 }
                 let binds: Vec<_> = by_node
                     .into_iter()
-                    .map(|(node_id, addresses)| IngressBind {
+                    .map(|(node_id, addresses)| IngressPublishBindsItem {
                         node_id,
-                        addresses: addresses.into_iter().collect(),
+                        addresses: addresses.iter().map(ToString::to_string).collect(),
                     })
                     .collect();
                 let body = json!({ "routeGeneration": generation, "binds": binds });
