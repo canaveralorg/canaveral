@@ -211,6 +211,9 @@ jobs:
   trial:
     name: trial (${{ matrix.target }})
     needs: [plan, package]
+    # Optional signing can be skipped upstream. Check direct dependencies
+    # explicitly at every subsequent stage instead of inheriting that skip.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.package.result == 'success' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.trial) }}
@@ -244,6 +247,7 @@ jobs:
 
   attest:
     needs: [package, trial]
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.trial.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -276,6 +280,7 @@ jobs:
 
   record:
     needs: [plan, attest]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.attest.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

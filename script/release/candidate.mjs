@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Plan, record and resolve release candidates. The release candidate workflow
- * calls `plan` first and `record` last; the release workflow calls `resolve`
- * and `check-record`. See docs/releasing.md.
+ * calls `plan` first and `record` last; the release workflow resolves a tag
+ * or a pre-tag dry run, then calls `check-record`. See docs/releasing.md.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -254,6 +254,33 @@ export function tagTrailers(message) {
   return { candidateRun: runs[0], digest: digests[0].slice('sha256:'.length) };
 }
 
+async function readCandidateRun(fetch, options, repository, candidateRun, taggedCommit) {
+  const run = await githubOk(fetch, `/repos/${repository}/actions/runs/${candidateRun}`, options, `candidate run ${candidateRun}`);
+  if (String(run.path).replace(/@.*$/, '') !== CANDIDATE_WORKFLOW) throw new Error(`Run ${candidateRun} is of ${run.path}, not ${CANDIDATE_WORKFLOW}.`);
+  if (taggedCommit !== undefined && run.head_sha !== taggedCommit) throw new Error(`Candidate run ${candidateRun} built ${run.head_sha}, not the tagged commit ${taggedCommit}.`);
+  if (run.status !== 'completed' || run.conclusion !== 'success') throw new Error(`Candidate run ${candidateRun} is ${run.status}${run.conclusion ? ` with conclusion ${run.conclusion}` : ''}, not a success.`);
+  return run;
+}
+
+async function resolveArtifacts(fetch, options, { repository, candidateRun, digest, version }) {
+  const { artifacts = [] } = await githubOk(fetch, `/repos/${repository}/actions/runs/${candidateRun}/artifacts?per_page=100`, options, `the artifacts of run ${candidateRun}`);
+  const unexpired = artifacts.filter(artifact => !artifact.expired);
+  if (version === undefined) {
+    const candidates = unexpired.map(artifact => /^canaveral-(.+)-candidate$/.exec(artifact.name)).filter(Boolean);
+    if (candidates.length !== 1) throw new Error(`Candidate run ${candidateRun} must have exactly one unexpired canaveral-<version>-candidate artifact.`);
+    const parsed = parseVersion(candidates[0][1]);
+    if (parsed.rc === undefined) throw new Error(`Version ${parsed.version} is final. The release workflow promotes candidates only.`);
+    version = parsed.version;
+  }
+  const assets = `canaveral-${version}-candidate`;
+  for (const name of [assets, 'candidate-record']) {
+    if (!unexpired.some(artifact => artifact.name === name)) throw new Error(`Candidate run ${candidateRun} has no unexpired artifact ${name}.`);
+  }
+  const attestation = await github(fetch, `/repos/${repository}/attestations/sha256:${digest}`, options);
+  if (attestation.status !== 200 || !attestation.value?.attestations?.length) throw new Error(`${SUMS} with digest ${digest} has no attestation in ${repository}.`);
+  return { version, candidate_run: candidateRun, digest, assets };
+}
+
 /**
  * Resolve a release tag to the candidate run it promotes. The tag must be an
  * annotated tag of a candidate version that the tagged workspace in `root`
@@ -276,25 +303,37 @@ export async function resolveRelease({ tag, candidateRun, repository, root = ROO
   if (checkedOut !== commit) throw new Error(`The checkout is ${checkedOut}, not the tagged commit ${commit}.`);
   const trailers = tagTrailers(annotated.message);
   if (candidateRun && String(candidateRun) !== trailers.candidateRun) throw new Error(`Tag ${tag} names candidate run ${trailers.candidateRun}, not ${candidateRun}.`);
-  const run = await githubOk(fetch, `/repos/${repository}/actions/runs/${trailers.candidateRun}`, options, `candidate run ${trailers.candidateRun}`);
-  if (String(run.path).replace(/@.*$/, '') !== CANDIDATE_WORKFLOW) throw new Error(`Run ${trailers.candidateRun} is of ${run.path}, not ${CANDIDATE_WORKFLOW}.`);
-  if (run.head_sha !== commit) throw new Error(`Candidate run ${trailers.candidateRun} built ${run.head_sha}, not the tagged commit ${commit}.`);
-  if (run.status !== 'completed' || run.conclusion !== 'success') throw new Error(`Candidate run ${trailers.candidateRun} is ${run.status}${run.conclusion ? ` with conclusion ${run.conclusion}` : ''}, not a success.`);
-  const { artifacts = [] } = await githubOk(fetch, `/repos/${repository}/actions/runs/${trailers.candidateRun}/artifacts?per_page=100`, options, `the artifacts of run ${trailers.candidateRun}`);
-  const assets = `canaveral-${version}-candidate`;
-  for (const name of [assets, 'candidate-record']) {
-    if (!artifacts.some(artifact => artifact.name === name && !artifact.expired)) throw new Error(`Candidate run ${trailers.candidateRun} has no unexpired artifact ${name}.`);
-  }
-  const attestation = await github(fetch, `/repos/${repository}/attestations/sha256:${trailers.digest}`, options);
-  if (attestation.status !== 200 || !attestation.value?.attestations?.length) throw new Error(`${SUMS} with digest ${trailers.digest} has no attestation in ${repository}.`);
-  return { version, tag, commit, candidate_run: trailers.candidateRun, digest: trailers.digest, assets };
+  await readCandidateRun(fetch, options, repository, trailers.candidateRun, commit);
+  const candidate = await resolveArtifacts(fetch, options, { repository, version, ...trailers });
+  return { ...candidate, tag, commit };
 }
 
-/** Verify a downloaded candidate against its record and, when given, the tag's digest. */
+/**
+ * Resolve a pre-tag dry run to a successful candidate dispatch on this
+ * repository's main. The verify job checks the workspace at the returned
+ * commit and verifies the downloaded files against the record and provenance.
+ */
+export async function resolvePreTag({ candidateRun, candidateDigest, repository, fetch = globalThis.fetch, token, api }) {
+  if (!RUN_ID.test(candidateRun ?? '')) throw new Error('Provide --candidate-run as a workflow run id.');
+  if (!/^sha256:[0-9a-f]{64}$/.test(candidateDigest ?? '')) throw new Error('Provide --candidate-digest as sha256:<SHA256SUMS digest>.');
+  const options = { token, api };
+  const run = await readCandidateRun(fetch, options, repository, candidateRun);
+  if (String(run.id) !== candidateRun || run.head_repository?.full_name !== repository
+      || run.head_branch !== 'main' || run.event !== 'workflow_dispatch') {
+    throw new Error(`Candidate run ${candidateRun} must be a dispatch on main in ${repository}.`);
+  }
+  const commit = run.head_sha;
+  if (!/^[0-9a-f]{40}$/.test(commit ?? '')) throw new Error(`Candidate run ${candidateRun} did not report a full commit SHA.`);
+  const digest = candidateDigest.slice('sha256:'.length);
+  const candidate = await resolveArtifacts(fetch, options, { repository, candidateRun, digest });
+  return { ...candidate, commit };
+}
+
+/** Verify a downloaded candidate against its record and, when given, the expected digest. */
 export function checkCandidate({ assets, record, digest, version, commit, allowTestData = false }) {
   const release = verifyRelease({ directory: assets, version, commit, allowTestData });
   const parsed = checkCandidateRecord(JSON.parse(readFileSync(record, 'utf8')), release, readFileSync(join(assets, SUMS)));
-  if (digest !== undefined && parsed.sums_sha256 !== digest) throw new Error(`The tag names ${SUMS} digest ${digest}, but the candidate has ${parsed.sums_sha256}.`);
+  if (digest !== undefined && parsed.sums_sha256 !== digest) throw new Error(`Expected ${SUMS} digest ${digest}, but the candidate has ${parsed.sums_sha256}.`);
   return parsed;
 }
 
@@ -308,6 +347,7 @@ const USAGE = `Usage: node script/release/candidate.mjs <command>
   plan --version <X.Y.Z[-rc.N]> --ref <ref> --commit <sha> --repository <owner/name> [--macos-signing <value of CANAVERAL_MACOS_SIGNING>] [--github-output <file>]
   record --assets <directory> --trials <directory> --candidate-run <run id> --validation-run <url> --output <file> [--summary <file>] [--allow-test-data]
   resolve --tag <vX.Y.Z-rc.N> [--candidate-run <run id>] --repository <owner/name> [--github-output <file>]
+  resolve-pre-tag --candidate-run <run id> --candidate-digest <sha256:digest> --repository <owner/name> [--github-output <file>]
   check-record --assets <directory> --record <file> [--digest <sha256>] [--version <version>] [--commit <sha>] [--allow-test-data]
 GitHub calls use the token in GITHUB_TOKEN.`;
 
@@ -345,6 +385,11 @@ const commands = {
     const lines = outputLines(await resolveRelease({ tag: values.tag, candidateRun: values['candidate-run'], repository: values.repository, checkedOut, token: process.env.GITHUB_TOKEN }));
     return { printed: lines, output: lines };
   },
+  async 'resolve-pre-tag'(values) {
+    required(values, ['candidate-run', 'candidate-digest', 'repository']);
+    const lines = outputLines(await resolvePreTag({ candidateRun: values['candidate-run'], candidateDigest: values['candidate-digest'], repository: values.repository, token: process.env.GITHUB_TOKEN }));
+    return { printed: lines, output: lines };
+  },
   async 'check-record'(values) {
     required(values, ['assets', 'record']);
     const record = checkCandidate({ assets: resolve(values.assets), record: resolve(values.record), digest: values.digest, version: values.version, commit: values.commit, allowTestData: values['allow-test-data'] });
@@ -354,7 +399,7 @@ const commands = {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const strings = ['version', 'ref', 'commit', 'repository', 'github-output', 'assets', 'trials', 'candidate-run', 'validation-run', 'output', 'summary', 'tag', 'record', 'digest', 'macos-signing'];
+    const strings = ['version', 'ref', 'commit', 'repository', 'github-output', 'assets', 'trials', 'candidate-run', 'candidate-digest', 'validation-run', 'output', 'summary', 'tag', 'record', 'digest', 'macos-signing'];
     const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...Object.fromEntries(strings.map(name => [name, { type: 'string' }])), 'allow-test-data': { type: 'boolean' } } });
     if (positionals.length !== 1 || !Object.hasOwn(commands, positionals[0])) throw new Error(USAGE);
     const { printed, output } = await commands[positionals[0]](values);
