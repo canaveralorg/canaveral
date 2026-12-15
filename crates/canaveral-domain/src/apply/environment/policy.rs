@@ -5,29 +5,21 @@ pub(in crate::apply) fn ceiling(
     organisation: Uuid,
 ) -> Decision<EphemeralPolicy> {
     required(reader, obj(Collection::Organisations, organisation))?;
-    match reader.get(&RecordKey::EphemeralCeiling(organisation))? {
-        None => Ok(EphemeralPolicy::default()),
-        Some(Record::EphemeralPolicy(value)) => Ok(value),
-        _ => Err(StoreError::Corrupt.into()),
-    }
+    Ok(records::get(reader, &CeilingKey::new(organisation))?.unwrap_or_default())
 }
 
 fn configured_policy(
     reader: &impl Reader,
     scope: EphemeralScope,
 ) -> StorageResult<EphemeralPolicy> {
-    match reader.get(&RecordKey::EphemeralPolicy(scope))? {
-        None => Ok(EphemeralPolicy::default()),
-        Some(Record::EphemeralPolicy(value)) => Ok(value),
-        _ => Err(StoreError::Corrupt),
-    }
+    Ok(records::get(reader, &PolicyKey::new(scope))?.unwrap_or_default())
 }
 
 pub(in crate::apply) fn usage(
     reader: &impl Reader,
     scope: EphemeralScope,
 ) -> StorageResult<EphemeralUsage> {
-    usage_row(reader.get(&RecordKey::EphemeralUsage(scope))?)
+    Ok(records::get(reader, &UsageKey::new(scope))?.unwrap_or_default())
 }
 
 pub(in crate::apply) fn policy(
@@ -71,14 +63,6 @@ impl permanent::TenantQuota for Quota {
         scope: EphemeralScope,
     ) -> StorageResult<EphemeralCapacity> {
         Ok(usage(reader, scope)?.held)
-    }
-}
-
-fn usage_row(record: Option<Record>) -> StorageResult<EphemeralUsage> {
-    match record {
-        None => Ok(EphemeralUsage::default()),
-        Some(Record::EphemeralUsage(value)) => Ok(value),
-        _ => Err(StoreError::Corrupt),
     }
 }
 

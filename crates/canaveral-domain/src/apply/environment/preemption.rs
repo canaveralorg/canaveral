@@ -242,11 +242,9 @@ pub(super) fn withdraw_request_hold(
     value: &EphemeralRequest,
     at: Timestamp,
 ) -> Decision<()> {
-    let key = RecordKey::EphemeralTrigger(request_object(value.project, value.id));
-    let reference = match reader.get(&key)? {
-        None => return Ok(()),
-        Some(Record::EphemeralHoldRef(reference)) => reference,
-        _ => return Err(StoreError::Corrupt.into()),
+    let key = TriggerKey::new(request_object(value.project, value.id));
+    let Some(reference) = records::get(reader, &key)? else {
+        return Ok(());
     };
     match resolve_hold(reader, reference, at)? {
         // Clearing the hold also removes this index entry.
@@ -258,7 +256,7 @@ pub(super) fn withdraw_request_hold(
         // earlier generation took. It must not act on this request; drop the
         // entry alone.
         _ => {
-            plan.put(key, Record::Pruned);
+            records::stage_prune(plan, key);
             Ok(())
         }
     }

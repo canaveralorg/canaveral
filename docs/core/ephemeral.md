@@ -436,16 +436,41 @@ at 2 and the outcome envelope at 1.
 ## Ownership and handoffs
 
 Environment owns the ephemeral queue, its quota and the leases it grants.
-Its code is `crates/canaveral-domain/src/apply/ephemeral.rs`, which holds the
-ports other owners call, and one child module per concern: `hold`, `policy`,
-`queue`, `lifecycle`, `preemption`, `cleanup` and the test-build
-`invariants` check.
+Its code is the `environment` module of `canaveral-domain`: the public
+request, policy and lease types in `src/environment.rs` and
+`src/lease_scope.rs`, and the handlers in `src/apply/environment.rs`, which
+holds the ports other owners call, with one child module per concern:
+`hold`, `policy`, `queue`, `lifecycle`, `preemption`, `cleanup`,
+`records` and the test-build `invariants` check. Wire, record and route
+names keep their `Ephemeral` prefix. CVRL-108 lifts the module into its own
+crate.
 
 Environment is the only writer of every `Ephemeral*` record family: the
 request records and their waiting, priority, rank, shape, terminal and
 history indexes, the queue, service, usage, generation and refusal rows, the
 holds and their indexes, `EphemeralAssignment`, `EphemeralPolicy` and
 `EphemeralCeiling`. Identity writes `LeaseCredential`.
+
+Environment reads and writes its record families only through its own view
+and stage, `apply/environment/records.rs`. Each family has a typed key built
+inside Environment (`QueueKey`, `ServiceKey`, `UsageKey`, `PolicyKey`,
+`CeilingKey`, `AssignmentKey`, `HoldKey`, `TriggerKey`, `HistoryKey`,
+`ShapeCountKey`, `ShapeIdKey`, `RefusalsKey` and `GenerationKey`) with the
+one stored encoding of its value. Reads go through the owner view
+(`OwnerView`) and commands stage writes through `Plan::stage`; the
+maintenance sweep writes the same typed keys to its transaction. Keys and
+values map to the same `RecordKey` and `Record` variants as before, so the
+SQLite rows, the snapshot format and its magic are unchanged. The fields of
+the stored queue, service and hold payloads are private to
+`apply::environment`, so another owner reads them only through
+Environment's queries and ports. The request subjects and their waiting,
+priority, rank, shape, terminal and hold-deadline indexes are still read and
+written as subjects. The `recordFamilies` entries in `script/boundaries.json`
+fail any domain file outside Environment that names one of these families;
+only the ownership table in `apply/scope.rs` is excepted, until CVRL-92
+closes. The invariant check (`check_invariants`, run after every command in
+tests, in the memory store and in the SQLite store's test hook) still scans
+the raw rows, so it also catches a row no typed key would decode.
 
 Environment alone advances a request's generation and publishes it as a
 lease generation event in its plan (`LeaseGeneration`, part of Foundation's
@@ -509,3 +534,32 @@ Handoffs to the host and to Compute:
 - Environment keeps the shared quota. Compute, Container and Identity read
   the effective `policy` and the held `usage` and never write them; removing
   a project drops its queue state through `drop_project`.
+
+Handoffs to Access:
+
+- `LeaseScope` names a lease by project, request and lease ID, and
+  `LeaseTarget` is what Access learns about a live lease: its target,
+  generation and deadline. Access never reads Environment's records. It asks
+  through the `LeaseTarget` and `LifecycleLeaseTarget` queries, which
+  Identity's lease-key check (`apply/identity/lease_key.rs`) answers with
+  `lease_facts` and `live_lease`; the daemon's capability host keeps no
+  liveness rule of its own.
+- The capability host revalidates the lease on keepalives and polls, so a
+  session whose lease ended or whose key was revoked stops dispatching, and a
+  call queued before the revocation never reaches the provider
+  ([`capability_host/heartbeat_tests.rs`](../../crates/canaverald/src/capability_host/heartbeat_tests.rs)).
+
+Scope limits:
+
+- Environment does not enable ephemeral work on several voters. The single
+  voter guard (`require_ephemeral_clock` and the store's
+  `ephemeral_clock_available`) belongs to Cluster, and Environment consumes
+  it. While the clock is unavailable the API refuses renew, explain and
+  protected submissions with `ephemeral_clock_unavailable`; a command whose
+  receipt already committed still replays it.
+- Mobile and browser leases are future Environment adapters: host-role
+  drivers that report ready, failure and destroy evidence to Environment as
+  the Linux and macOS drivers do. `crates/canaveral-mobile` holds the ported
+  lease logic and `crates/mobile-native` the native helper. No browser
+  driver exists yet ([lab](lab.md)), and no launch path or device port is
+  added for either.

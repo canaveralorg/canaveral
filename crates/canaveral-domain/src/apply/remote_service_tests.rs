@@ -904,7 +904,7 @@ fn container_lease_binds_accepted_work_without_vm_fallback() {
     let scope = EphemeralScope::Project {
         project: object.collection.project().unwrap(),
     };
-    let allowed = ephemeral::policy(&tx, scope).ok().unwrap();
+    let allowed = environment::policy(&tx, scope).ok().unwrap();
     let mut denied = allowed.clone();
     denied.image_sources.remove(&ImageSource::Registry);
     tx.put(
@@ -2864,7 +2864,7 @@ impl permanent::TenantQuota for WithoutRegistry {
         reader: &impl Reader,
         scope: EphemeralScope,
     ) -> Decision<permanent::TenantLimits> {
-        let mut limits = ephemeral::Quota.limits(reader, scope)?;
+        let mut limits = environment::Quota.limits(reader, scope)?;
         limits.image_sources.remove(&ImageSource::Registry);
         Ok(limits)
     }
@@ -2874,7 +2874,7 @@ impl permanent::TenantQuota for WithoutRegistry {
         reader: &impl Reader,
         scope: EphemeralScope,
     ) -> StorageResult<EphemeralCapacity> {
-        ephemeral::Quota.ephemeral_held(reader, scope)
+        environment::Quota.ephemeral_held(reader, scope)
     }
 }
 
@@ -2883,13 +2883,18 @@ fn service_registry_gate_reads_the_quota_fact() {
     let (tx, object, owner) = status_fixture(&[HOST], 1);
     let value = shown(&tx, owner, object);
     // The stored policy allows registry images; only the fact decides.
-    let allowed =
-        remote_service::replica_steps(&tx, &ephemeral::Quota, &ephemeral::Holds, object, &value)
-            .ok()
-            .unwrap();
+    let allowed = remote_service::replica_steps(
+        &tx,
+        &environment::Quota,
+        &environment::Holds,
+        object,
+        &value,
+    )
+    .ok()
+    .unwrap();
     assert_eq!(allowed[0].remote_placement, PENDING);
     let denied =
-        remote_service::replica_steps(&tx, &WithoutRegistry, &ephemeral::Holds, object, &value)
+        remote_service::replica_steps(&tx, &WithoutRegistry, &environment::Holds, object, &value)
             .ok()
             .unwrap();
     assert_eq!(
@@ -2904,7 +2909,7 @@ fn service_registry_gate_reads_the_quota_fact() {
     } = remote_service::placement(
         &tx,
         &WithoutRegistry,
-        &ephemeral::Holds,
+        &environment::Holds,
         Identity::Node(CONTROL),
         object,
         0,
@@ -3299,7 +3304,7 @@ fn every_placement_block_reason_is_reachable_and_shown() {
     let verdict = |required| {
         host_verdict(
             &tx,
-            &ephemeral::Holds,
+            &environment::Holds,
             &host,
             &value,
             permanent_assignment(object, 0),
@@ -3338,7 +3343,7 @@ fn every_placement_block_reason_is_reachable_and_shown() {
 
     // Project policy without registry images, then images not yet pinned.
     let policy_scope = EphemeralScope::Project { project: scope };
-    let allowed = ephemeral::policy(&tx, policy_scope).ok().unwrap();
+    let allowed = environment::policy(&tx, policy_scope).ok().unwrap();
     let mut denied = allowed.clone();
     denied.image_sources.remove(&ImageSource::Registry);
     tx.put(

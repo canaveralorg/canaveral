@@ -173,6 +173,9 @@ there is no adapter. The contract needs:
 The calls belong on blocking threads. On Linux, restarting the daemon's service
 must not kill the supervisors (`KillMode=process` with systemd).
 
+Binding the mobile lease library to a driver contract has moved out of
+CVRL-97 and waits for ephemeral execution.
+
 ## The 0.9 tests
 
 Paths are under `coordination/test/` at commit `740d1e6d`.

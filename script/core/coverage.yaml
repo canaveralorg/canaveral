@@ -6063,6 +6063,7 @@ coverage:
         tests:
           - canaveral_store::tests::foreign_or_newer_store_refused
           - canaveral_store::tests::ephemeral_queue_and_lease_survive_sqlite_restart
+          - canaveral_store::tests::ephemeral_cleanup_sweep_resumes_after_sqlite_restart
           - canaveral_store::tests::ephemeral_queue_cancel_and_generation_survive_sqlite_restart
           - canaveral_store::tests::ephemeral_lease_capacity_returns_once_across_sqlite_restart
 
@@ -10210,6 +10211,8 @@ coverage:
           - canaverald::control_features::tests::ephemeral_clock_requires_a_stable_single_voter
           - http::ephemeral_permit_requires_the_same_membership_at_submission
           - http::production_relay_gate_refuses_ephemeral_submission
+          - http::ephemeral::production_relay_gate_refuses_ephemeral_renew_and_explain
+          - http::ephemeral::multi_voter_membership_refuses_ephemeral_renew_and_explain_but_replays_receipts
           - http::revoke_during_watch
           - durable::enrolment_advertisement_requires_a_concrete_address
       - job: core/foundation-store

@@ -32,6 +32,8 @@ use uuid::Uuid;
 
 #[path = "http/capability_routes.rs"]
 mod capability_routes;
+#[path = "http/ephemeral.rs"]
+mod ephemeral;
 #[path = "http/exchanges.rs"]
 mod exchanges;
 #[path = "http/hostname.rs"]

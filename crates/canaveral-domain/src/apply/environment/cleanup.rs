@@ -4,15 +4,8 @@ const HISTORY_COUNT: usize = 1_024;
 const HISTORY_SECONDS: u64 = 86_400;
 const SWEEP_BATCH: usize = 32;
 
-pub(super) fn history(
-    tx: &impl Reader,
-    project: ProjectScope,
-) -> StorageResult<std::collections::VecDeque<(Uuid, Object)>> {
-    match tx.get(&RecordKey::EphemeralHistory(project))? {
-        None => Ok(Default::default()),
-        Some(Record::EphemeralHistory(history)) => Ok(history),
-        _ => Err(StoreError::Corrupt),
-    }
+pub(super) fn history(tx: &impl Reader, project: ProjectScope) -> StorageResult<records::History> {
+    Ok(records::get(tx, &HistoryKey::new(project))?.unwrap_or_default())
 }
 
 pub(super) fn terminal_key(position: Uuid) -> RecordKey {
@@ -77,10 +70,7 @@ pub(in crate::apply) fn record_terminal(
     if !history.iter().any(|(entry, _)| *entry == position) {
         return Ok(());
     }
-    tx.put(
-        RecordKey::EphemeralHistory(value.project),
-        Record::EphemeralHistory(history),
-    )?;
+    records::put_now(tx, HistoryKey::new(value.project), history)?;
     tx.put(terminal_key(position), Record::EphemeralObject(object))
 }
 
@@ -136,15 +126,12 @@ fn sweep(
             return Err(StoreError::Corrupt);
         }
         forget(tx, position, object)?;
-        let key = RecordKey::EphemeralHistory(project);
-        tx.put(
-            key,
-            if history.is_empty() {
-                Record::Pruned
-            } else {
-                Record::EphemeralHistory(history)
-            },
-        )?;
+        let key = HistoryKey::new(project);
+        if history.is_empty() {
+            records::prune_now(tx, key)?;
+        } else {
+            records::put_now(tx, key, history)?;
+        }
     }
 
     let mut state = queue(tx)?;
@@ -231,7 +218,7 @@ fn sweep(
     }
     state = queue(tx)?;
     state.sweep_after = after;
-    tx.put(RecordKey::EphemeralQueue, Record::EphemeralQueue(state))
+    records::put_now(tx, QueueKey, state)
 }
 
 fn commit_maintenance(
@@ -268,14 +255,10 @@ pub(in crate::apply) fn drop_project(
         plan.put(terminal_key(position), Record::Pruned);
     }
     let scope = EphemeralScope::Project { project };
-    for key in [
-        RecordKey::EphemeralHistory(project),
-        RecordKey::EphemeralRefusals(project),
-        RecordKey::EphemeralUsage(scope),
-        RecordKey::EphemeralPolicy(scope),
-        RecordKey::EphemeralService(scope),
-    ] {
-        plan.put(key, Record::Pruned);
-    }
+    records::stage_prune(plan, HistoryKey::new(project));
+    records::stage_prune(plan, RefusalsKey::new(project));
+    records::stage_prune(plan, UsageKey::new(scope));
+    records::stage_prune(plan, PolicyKey::new(scope));
+    records::stage_prune(plan, ServiceKey::new(scope));
     Ok(())
 }

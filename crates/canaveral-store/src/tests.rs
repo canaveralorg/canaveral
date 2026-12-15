@@ -1664,6 +1664,165 @@ async fn ephemeral_queue_and_lease_survive_sqlite_restart() {
     store.shutdown().await.unwrap();
 }
 
+/// The terminal-history sweep forgets at most one batch of expired requests
+/// per maintenance pass. A restart between passes resumes where it stopped:
+/// every expired terminal request is forgotten once, and the held usage,
+/// the capacity ledger and the queue end as they do without a restart.
+#[tokio::test]
+async fn ephemeral_cleanup_sweep_resumes_after_sqlite_restart() {
+    // More than one sweep batch (32) of expired terminal requests.
+    const TERMINAL: u64 = 40;
+    let expired_at = canaveral_domain::issuer_deadline(AT, 86_400).unwrap();
+
+    async fn seed(store: &SqliteStore) {
+        use canaveral_domain::EphemeralState;
+        let (_, project, _, spec) = seed_ephemeral_queue(store).await;
+        for i in 0..TERMINAL {
+            let request_id = Uuid::from_u128(1_000 + u128::from(i));
+            let submitted = store
+                .propose(command(
+                    operator(),
+                    100 + 2 * i,
+                    None,
+                    Mutation::SubmitEphemeral {
+                        project,
+                        request_id,
+                        spec: spec.clone(),
+                    },
+                ))
+                .await
+                .unwrap();
+            let Outcome::V1(Applied::Resource(Resource::Ephemeral(value))) = submitted else {
+                panic!("{submitted:?}");
+            };
+            let cancelled = store
+                .propose(command(
+                    operator(),
+                    101 + 2 * i,
+                    None,
+                    Mutation::CancelEphemeral {
+                        project,
+                        request_id,
+                        generation: value.generation,
+                    },
+                ))
+                .await
+                .unwrap();
+            assert!(
+                matches!(cancelled, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+                    if value.state == EphemeralState::Cancelled),
+                "{cancelled:?}"
+            );
+        }
+    }
+
+    /// The Environment and ledger rows a sweep may touch, as JSON, and the
+    /// positions of the terminal rows that are already expired.
+    async fn state(store: &SqliteStore) -> (std::collections::BTreeMap<String, String>, Vec<Uuid>) {
+        // Each store has its own node ID; compare rows without it.
+        let node = store.identity().node_id.to_string();
+        store
+            .database
+            .run(move |handle| {
+                let transaction = handle
+                    .connection
+                    .unchecked_transaction()
+                    .map_err(database::sql_error)?;
+                assert_ephemeral_invariants(&transaction, &Applied::Empty.into());
+                let mut statement = transaction
+                    .prepare("SELECT key, data FROM records")
+                    .unwrap();
+                let rows = statement
+                    .query_map([], |row| {
+                        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+                    })
+                    .unwrap()
+                    .map(|row| {
+                        let (key, data) = row.unwrap();
+                        (
+                            database::decode::<RecordKey>(&key).unwrap(),
+                            database::decode::<Record>(&data).unwrap(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let mut kept = std::collections::BTreeMap::new();
+                let mut expired = Vec::new();
+                for (key, record) in rows {
+                    let swept = match &key {
+                        RecordKey::EphemeralUsage(_)
+                        | RecordKey::EphemeralHistory(_)
+                        | RecordKey::EphemeralQueue
+                        | RecordKey::CapacityLedger(_) => true,
+                        RecordKey::Subject(Subject::Object(object)) => match object.collection {
+                            Collection::EphemeralTerminal => {
+                                if (object.id.as_u128() >> 64) as u64 <= AT {
+                                    expired.push(object.id);
+                                }
+                                true
+                            }
+                            Collection::Ephemeral { .. } => true,
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if swept {
+                        kept.insert(
+                            serde_json::to_string(&key).unwrap().replace(&node, "node"),
+                            serde_json::to_string(&record)
+                                .unwrap()
+                                .replace(&node, "node"),
+                        );
+                    }
+                }
+                expired.sort();
+                Ok((kept, expired))
+            })
+            .await
+            .unwrap()
+    }
+
+    // The reference run sweeps without a restart.
+    let reference = tempdir().unwrap();
+    let store = create(&reference.path().join("store.db")).await;
+    bootstrap(&store).await;
+    seed(&store).await;
+    let (_, before) = state(&store).await;
+    assert_eq!(before.len() as u64, TERMINAL);
+    let mut at = expired_at;
+    loop {
+        seed_clock(&store, at).await;
+        if state(&store).await.1.is_empty() {
+            break;
+        }
+        at += 1;
+        assert!(at < expired_at + 8, "the sweep did not finish");
+    }
+    let (expected, _) = state(&store).await;
+    let passes = at - expired_at + 1;
+    assert!(passes > 1, "the fixture must need more than one batch");
+    store.shutdown().await.unwrap();
+
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let store = create(&path).await;
+    bootstrap(&store).await;
+    seed(&store).await;
+    seed_clock(&store, expired_at).await;
+    let (_, left) = state(&store).await;
+    // One batch ran: the oldest 32 expired requests are gone, the rest wait.
+    assert_eq!(left.as_slice(), &before[32..]);
+    store.shutdown().await.unwrap();
+
+    let store = open(&path).await;
+    for at in expired_at + 1..expired_at + passes {
+        seed_clock(&store, at).await;
+    }
+    let (after, left) = state(&store).await;
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(after, expected);
+    store.shutdown().await.unwrap();
+}
+
 /// The admission the scheduler would make next, read as `node`.
 async fn next_admission(
     store: &SqliteStore,

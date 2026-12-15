@@ -31,14 +31,10 @@ pub(super) fn live(
 }
 
 fn next_generation(plan: &mut Plan, reader: &impl Reader, project: ProjectScope) -> Decision<u64> {
-    let key = RecordKey::EphemeralGeneration(project);
-    let last = match reader.get(&key)? {
-        None => 0,
-        Some(Record::EphemeralGeneration(last)) => last,
-        _ => return Err(StoreError::Corrupt.into()),
-    };
+    let key = GenerationKey::new(project);
+    let last = records::get(reader, &key)?.unwrap_or(0);
     let next = last.checked_add(1).ok_or(StoreError::Corrupt)?;
-    plan.put(key, Record::EphemeralGeneration(next));
+    records::stage(plan, key, next);
     Ok(next)
 }
 
@@ -178,16 +174,13 @@ impl HeldReturn {
                 .remove(value.spec.resources)
                 .ok_or(StoreError::Corrupt)?;
         }
-        plan.put(RecordKey::EphemeralAssignment(lease_id), Record::Pruned);
+        records::stage_prune(plan, AssignmentKey::new(lease_id));
         Ok(())
     }
 
     pub(in crate::apply) fn write(self, plan: &mut Plan) {
         for (scope, usage) in self.0 {
-            plan.put(
-                RecordKey::EphemeralUsage(scope),
-                Record::EphemeralUsage(usage),
-            );
+            records::stage(plan, UsageKey::new(scope), usage);
         }
     }
 }
@@ -198,10 +191,8 @@ impl HeldReturn {
 /// entry is removed when the lease's capacity returns, so a mismatch is
 /// corruption.
 pub(super) fn assigned(reader: &impl Reader, lease_id: Uuid) -> Decision<Option<EphemeralRequest>> {
-    let object = match reader.get(&RecordKey::EphemeralAssignment(lease_id))? {
-        None => return Ok(None),
-        Some(Record::EphemeralObject(object)) => object,
-        _ => return Err(StoreError::Corrupt.into()),
+    let Some(object) = records::get(reader, &AssignmentKey::new(lease_id))? else {
+        return Ok(None);
     };
     match object_resource(reader, object)? {
         Some(Resource::Ephemeral(value))
@@ -258,10 +249,7 @@ pub(in crate::apply) fn prepare(
                 organisation_id: *organisation_id,
             };
             plan.outcome = policy_impact(reader, scope, policy)?;
-            plan.put(
-                RecordKey::EphemeralCeiling(*organisation_id),
-                Record::EphemeralPolicy(policy.clone()),
-            );
+            records::stage(&mut plan, CeilingKey::new(*organisation_id), policy.clone());
         }
         Mutation::SetEphemeralPolicy {
             scope,
@@ -287,10 +275,7 @@ pub(in crate::apply) fn prepare(
                 return Err(ErrorCode::EphemeralPolicyDenied.into());
             }
             plan.outcome = policy_impact(reader, *scope, policy)?;
-            plan.put(
-                RecordKey::EphemeralPolicy(*scope),
-                Record::EphemeralPolicy(policy.clone()),
-            );
+            records::stage(&mut plan, PolicyKey::new(*scope), policy.clone());
         }
         Mutation::SubmitEphemeral {
             project,
@@ -364,24 +349,18 @@ pub(in crate::apply) fn prepare(
                 {
                     let mut usage = scope.usage;
                     usage.waiting = usage.waiting.add(spec.resources);
-                    plan.put(
-                        RecordKey::EphemeralUsage(key),
-                        Record::EphemeralUsage(usage),
-                    );
+                    records::stage(&mut plan, UsageKey::new(key), usage);
                     if usage.waiting.count == 1 {
                         let mut service = scope.service;
                         service.active = Some(value.sequence);
                         if let Some(rank) = rank_key(key, service) {
                             plan.put(rank, Record::EphemeralRank(key));
                         }
-                        plan.put(
-                            RecordKey::EphemeralService(key),
-                            Record::EphemeralService(service),
-                        );
+                        records::stage(&mut plan, ServiceKey::new(key), service);
                     }
                 }
             }
-            plan.put(RecordKey::EphemeralQueue, Record::EphemeralQueue(queue));
+            records::stage(&mut plan, QueueKey, queue);
             put_request(&mut plan, value)?;
         }
         Mutation::AdmitEphemeral { expected, lease_id } => {
@@ -426,9 +405,10 @@ pub(in crate::apply) fn prepare(
             remove_waiting(&mut plan, reader, &value, queue, true)?;
             value.state = EphemeralState::Admitted;
             value.lease = Some(lease);
-            plan.put(
-                RecordKey::EphemeralAssignment(*lease_id),
-                Record::EphemeralObject(request_object(value.project, value.id)),
+            records::stage(
+                &mut plan,
+                AssignmentKey::new(*lease_id),
+                request_object(value.project, value.id),
             );
             put_request(&mut plan, value)?;
         }
@@ -646,7 +626,7 @@ pub(in crate::apply) fn prepare(
                 let mut queue = queue(reader)?;
                 let position = (u128::from(expires_at) << 64) | u128::from(queue.sequence);
                 queue.sequence = queue.sequence.checked_add(1).ok_or(StoreError::Corrupt)?;
-                plan.put(RecordKey::EphemeralQueue, Record::EphemeralQueue(queue));
+                records::stage(&mut plan, QueueKey, queue);
                 let hold = Hold {
                     trigger: trigger.clone(),
                     expires_at,
@@ -662,7 +642,7 @@ pub(in crate::apply) fn prepare(
                         })
                         .collect::<StorageResult<_>>()?,
                 };
-                let reference = Record::EphemeralHoldRef(HoldRef::of(node, &hold));
+                let reference = HoldRef::of(node, &hold);
                 // An expired hold for the same trigger can still be recorded
                 // on another node, awaiting the sweep. The trigger index now
                 // names this hold, and clearing the old one leaves it alone.
@@ -672,19 +652,17 @@ pub(in crate::apply) fn prepare(
                     ..
                 } = trigger
                 {
-                    plan.put(
-                        RecordKey::EphemeralTrigger(request_object(*project, *request_id)),
-                        reference.clone(),
+                    records::stage(
+                        &mut plan,
+                        TriggerKey::new(request_object(*project, *request_id)),
+                        reference,
                     );
                 }
                 plan.put(
                     RecordKey::Subject(Subject::Object(hold.deadline_key)),
-                    reference,
+                    Record::EphemeralHoldRef(reference),
                 );
-                plan.put(
-                    RecordKey::EphemeralHold(node),
-                    Record::EphemeralHold(hold.clone()),
-                );
+                records::stage(&mut plan, HoldKey::new(node), hold.clone());
                 hold
             };
             for mut value in selected {
@@ -720,23 +698,22 @@ fn charge_refusal(
     project: ProjectScope,
     at: Timestamp,
 ) -> Decision<()> {
-    let key = RecordKey::EphemeralRefusals(project);
+    let key = RefusalsKey::new(project);
     let minute = at / 60;
-    let count = match reader.get(&key)? {
-        None => 0,
-        Some(Record::EphemeralRefusals {
+    let count = match records::get(reader, &key)? {
+        Some(RefusalRow {
             minute: previous,
             count,
         }) if previous == minute => count,
-        Some(Record::EphemeralRefusals { .. }) => 0,
-        _ => return Err(StoreError::Corrupt.into()),
+        _ => 0,
     };
     if count >= REFUSALS_PER_MINUTE {
         return Err(ErrorCode::RateLimited.into());
     }
-    plan.put(
+    records::stage(
+        plan,
         key,
-        Record::EphemeralRefusals {
+        RefusalRow {
             minute,
             count: count + 1,
         },

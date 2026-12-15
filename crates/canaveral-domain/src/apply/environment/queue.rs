@@ -6,25 +6,48 @@ const PAGE: usize = 512;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Queue {
-    pub(in crate::apply) sequence: u64,
-    pub(in crate::apply) waiting: u64,
-    pub(in crate::apply) floor: u64,
-    pub(in crate::apply) sweep_after: Option<Uuid>,
+    pub(in crate::apply::environment) sequence: u64,
+    pub(in crate::apply::environment) waiting: u64,
+    pub(in crate::apply::environment) floor: u64,
+    pub(in crate::apply::environment) sweep_after: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Service {
-    pub(in crate::apply) active: Option<u64>,
-    pub(in crate::apply) work: u64,
-    pub(in crate::apply) turns: u64,
-    pub(in crate::apply) floor: u64,
+    pub(in crate::apply::environment) active: Option<u64>,
+    pub(in crate::apply::environment) work: u64,
+    pub(in crate::apply::environment) turns: u64,
+    pub(in crate::apply::environment) floor: u64,
 }
 
 pub(in crate::apply) fn queue(reader: &impl Reader) -> StorageResult<Queue> {
-    match reader.get(&RecordKey::EphemeralQueue)? {
-        None => Ok(Queue::default()),
-        Some(Record::EphemeralQueue(value)) => Ok(value),
-        _ => Err(StoreError::Corrupt),
+    Ok(records::get(reader, &QueueKey)?.unwrap_or_default())
+}
+
+/// How many requests wait in the queue, for the queue summary.
+pub(in crate::apply) fn waiting(reader: &impl Reader) -> StorageResult<u64> {
+    Ok(queue(reader)?.waiting)
+}
+
+#[cfg(test)]
+impl Queue {
+    /// Sets the counters a test seeds by hand.
+    pub(in crate::apply) fn seed(&mut self, waiting: u64, sequence: u64) {
+        self.waiting = waiting;
+        self.sequence = sequence;
+    }
+}
+
+#[cfg(test)]
+impl Service {
+    /// A scope's counters, as a test seeds them by hand.
+    pub(in crate::apply) fn seeded(active: Option<u64>, work: u64, turns: u64, floor: u64) -> Self {
+        Self {
+            active,
+            work,
+            turns,
+            floor,
+        }
     }
 }
 
@@ -32,11 +55,7 @@ pub(super) fn service(
     reader: &impl Reader,
     scope: EphemeralScope,
 ) -> StorageResult<Option<Service>> {
-    match reader.get(&RecordKey::EphemeralService(scope))? {
-        None => Ok(None),
-        Some(Record::EphemeralService(value)) => Ok(Some(value)),
-        _ => Err(StoreError::Corrupt),
-    }
+    records::get(reader, &ServiceKey::new(scope))
 }
 
 pub(super) fn request_object(project: ProjectScope, request_id: Uuid) -> Object {
@@ -175,7 +194,7 @@ fn charge(amount: Resources) -> u64 {
         + amount.gpu_memory_bytes.div_ceil(64 << 20)
 }
 
-pub(super) fn fit_key(value: &EphemeralRequest) -> StorageResult<RecordKey> {
+pub(super) fn fit_key(value: &EphemeralRequest) -> StorageResult<ShapeIdKey> {
     // All admission predicates other than queue expiry and aging are identical
     // within this group. Keep base priority so each group's FIFO can age.
     let spec = &value.spec;
@@ -189,26 +208,18 @@ pub(super) fn fit_key(value: &EphemeralRequest) -> StorageResult<RecordKey> {
         spec.queue_deadline.saturating_sub(value.created_at),
     ))
     .map_err(|_| StoreError::Corrupt)?;
-    Ok(RecordKey::EphemeralShapeId { project, fit })
+    Ok(ShapeIdKey::new(project, fit))
 }
 
-pub(super) fn shape_id(reader: &impl Reader, key: &RecordKey) -> StorageResult<Option<Uuid>> {
-    match reader.get(key)? {
-        None => Ok(None),
-        Some(Record::EphemeralShapeId(id)) => Ok(Some(id)),
-        _ => Err(StoreError::Corrupt),
-    }
+pub(super) fn shape_id(reader: &impl Reader, key: &ShapeIdKey) -> StorageResult<Option<Uuid>> {
+    records::get(reader, key)
 }
 
 pub(in crate::apply) fn shape_count(
     reader: &impl Reader,
     project: ProjectScope,
 ) -> StorageResult<u32> {
-    match reader.get(&RecordKey::EphemeralShapeCount(project))? {
-        None => Ok(0),
-        Some(Record::EphemeralShapeCount(count)) => Ok(count),
-        _ => Err(StoreError::Corrupt),
-    }
+    Ok(records::get(reader, &ShapeCountKey::new(project))?.unwrap_or(0))
 }
 
 pub(super) fn shape_key(collection: Collection, id: Uuid) -> RecordKey {
@@ -227,7 +238,7 @@ pub(in crate::apply) fn index_shape(
     let shape = match shape_id(reader, &key)? {
         Some(id) => id,
         None if insert => {
-            plan.put(key.clone(), Record::EphemeralShapeId(sequence));
+            records::stage(plan, key.clone(), sequence);
             sequence
         }
         None => return Ok(()), // A waiting row without its fit-index entry.
@@ -248,18 +259,15 @@ pub(in crate::apply) fn index_shape(
         plan.put(member, Record::Pruned);
         if reader.objects(group, None, 2)?.len() == 1 {
             plan.put(representative, Record::Pruned);
-            plan.put(key, Record::Pruned);
+            records::stage_prune(plan, key);
         }
         count.checked_sub(1).ok_or(StoreError::Corrupt)?
     };
-    plan.put(
-        RecordKey::EphemeralShapeCount(project),
-        if next == 0 {
-            Record::Pruned
-        } else {
-            Record::EphemeralShapeCount(next)
-        },
-    );
+    if next == 0 {
+        records::stage_prune(plan, ShapeCountKey::new(project));
+    } else {
+        records::stage(plan, ShapeCountKey::new(project), next);
+    }
     Ok(())
 }
 
@@ -636,16 +644,10 @@ pub(super) fn remove_waiting(
         if let Some(rank) = rank_key(key, service) {
             plan.put(rank, Record::EphemeralRank(key));
         }
-        plan.put(
-            RecordKey::EphemeralService(key),
-            Record::EphemeralService(service),
-        );
-        plan.put(
-            RecordKey::EphemeralUsage(key),
-            Record::EphemeralUsage(usage),
-        );
+        records::stage(plan, ServiceKey::new(key), service);
+        records::stage(plan, UsageKey::new(key), usage);
     }
-    plan.put(RecordKey::EphemeralQueue, Record::EphemeralQueue(queue));
+    records::stage(plan, QueueKey, queue);
     index_shape(plan, reader, value, false)?;
     plan.put(waiting_key(value.sequence), Record::Pruned);
     plan.put(

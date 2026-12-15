@@ -6,7 +6,7 @@ mod compose;
 pub(crate) mod compute;
 mod container;
 mod endpoint_projection;
-mod ephemeral;
+mod environment;
 use identity::lease_key;
 pub use identity::lease_key::LeaseCredential;
 mod identity;
@@ -55,7 +55,14 @@ pub(crate) fn committed_container_work(
     work: PermanentWork,
     launch: Fingerprint,
 ) -> StorageResult<bool> {
-    remote_service::committed_container_work(reader, &ephemeral::Quota, node, project, work, launch)
+    remote_service::committed_container_work(
+        reader,
+        &environment::Quota,
+        node,
+        project,
+        work,
+        launch,
+    )
 }
 
 /// Keys define the storage indexes. Scoped IDs are always looked up with their
@@ -271,7 +278,7 @@ fn receipt_budget(
         | Mutation::PermitPermanentReport { .. }
         | Mutation::SetPermanentProtection { .. }
         | Mutation::UpdatePermanentRun { .. } => ReceiptBudget::Scheduler(node),
-        _ if ephemeral::internal_command(mutation) => ReceiptBudget::Scheduler(node),
+        _ if environment::internal_command(mutation) => ReceiptBudget::Scheduler(node),
         _ => ReceiptBudget::Ordinary(principal),
     })
 }
@@ -374,10 +381,10 @@ pub enum Record {
     PermanentProtection(PermanentProtection),
     ExecutionRevision(Version),
     EphemeralUsage(EphemeralUsage),
-    EphemeralService(ephemeral::Service),
-    EphemeralQueue(ephemeral::Queue),
-    EphemeralHold(ephemeral::Hold),
-    EphemeralHoldRef(ephemeral::HoldRef),
+    EphemeralService(environment::Service),
+    EphemeralQueue(environment::Queue),
+    EphemeralHold(environment::Hold),
+    EphemeralHoldRef(environment::HoldRef),
     EphemeralRank(EphemeralScope),
     EphemeralShapeCount(u32),
     EphemeralShapeId(Uuid),
@@ -682,7 +689,7 @@ fn project_object(project: ProjectScope) -> Object {
 /// invariants. Test and fixture stores run it after every command they apply.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn assert_invariants(tx: &crate::store::MemoryTransaction, after: &dyn std::fmt::Debug) {
-    if let Err(problem) = ephemeral::check_invariants(tx) {
+    if let Err(problem) = environment::check_invariants(tx) {
         panic!("ephemeral invariant broken after {after:?}: {problem}");
     }
     if let Err(problem) = permanent::check_invariants(tx) {
@@ -706,7 +713,7 @@ pub(crate) fn advance_fixture_clock(tx: &mut impl Transaction, at: Timestamp) ->
 /// transaction. Maintenance never starts a generation.
 fn maintain_environment(tx: &mut impl Transaction, at: Timestamp) -> StorageResult<()> {
     let mut plan = Plan::new(Applied::Empty);
-    for event in ephemeral::maintain(tx, at)? {
+    for event in environment::maintain(tx, at)? {
         match event {
             LeaseGeneration::Ended { object } => lease_key::remove(&mut plan, object),
             LeaseGeneration::Started { .. } => return Err(StoreError::Corrupt),
@@ -798,7 +805,7 @@ fn settle(tx: &impl Reader, command: &CommandV2) -> Decision<Settled> {
     let access = mutation_access(&command.mutation)?;
     identity::guard(tx, identity, command)?;
     network::guard(tx, identity, &command.mutation)?;
-    ephemeral::guard(tx, identity, &command.mutation)?;
+    environment::guard(tx, identity, &command.mutation)?;
     permanent::guard(tx, identity, &command.mutation)?;
     storage::guard(tx, identity, &command.mutation)?;
     let binding_replay = mutation::cluster_guard(tx, identity, command)?;
@@ -970,7 +977,7 @@ fn apply_command(tx: &mut impl Transaction, command: &CommandV2) -> Decision<Out
     // A lifecycle command's live lookup runs only after its receipt is
     // checked, so a retried command returns its recorded outcome even once
     // the request it named has been forgotten.
-    ephemeral::bind(tx, identity, &command.mutation)?;
+    environment::bind(tx, identity, &command.mutation)?;
     let (normalised, expiry) = relative_time(tx, command)?;
     let command = normalised.as_ref().unwrap_or(command);
     let mut plan = match binding_replay {
@@ -1036,7 +1043,7 @@ fn apply_command(tx: &mut impl Transaction, command: &CommandV2) -> Decision<Out
     }
     let outcome = applied.into();
     for (subject, mut change) in plan.events {
-        ephemeral::record_terminal(tx, subject, &change, command.at)?;
+        environment::record_terminal(tx, subject, &change, command.at)?;
         if let Change::Upsert { resource } = &mut change {
             project_member_name(tx, resource).map_err(projection_failure)?;
         }
@@ -1096,7 +1103,7 @@ fn relative_time(
             spec,
         } => {
             spec.queue_deadline =
-                ephemeral::relative_queue_deadline(reader, *project, *request_id, at, *seconds)?;
+                environment::relative_queue_deadline(reader, *project, *request_id, at, *seconds)?;
             spec.queue_deadline
         }
         Mutation::RenewEphemeral { deadline, .. } => {
@@ -1174,8 +1181,8 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             if let Resource::Permanent(permanent) = &mut value {
                 remote_service::project_status(
                     reader,
-                    &ephemeral::Quota,
-                    &ephemeral::Holds,
+                    &environment::Quota,
+                    &environment::Holds,
                     object,
                     permanent,
                 )
@@ -1241,7 +1248,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             request.validate()?;
             View::Placement(placement_explanation(
                 reader,
-                &ephemeral::Holds,
+                &environment::Holds,
                 &request,
                 at,
                 None,
@@ -1253,8 +1260,8 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             time,
         } => remote_service::placement(
             reader,
-            &ephemeral::Quota,
-            &ephemeral::Holds,
+            &environment::Quota,
+            &environment::Holds,
             identity,
             object,
             replica,
@@ -1267,7 +1274,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             time,
         } => remote_service::dispatch(
             reader,
-            &ephemeral::Quota,
+            &environment::Quota,
             identity,
             after,
             enrolment_key,
@@ -1287,7 +1294,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
                 None => {
                     placement_explanation(
                         reader,
-                        &ephemeral::Holds,
+                        &environment::Holds,
                         &request,
                         at,
                         Some(workload_id),
@@ -1454,7 +1461,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
                 GET_ORG_EPHEMERAL_CEILING.action(),
                 Target::Organisation(organisation_id),
             )?;
-            View::EphemeralPolicy(ephemeral::ceiling(reader, organisation_id)?)
+            View::EphemeralPolicy(environment::ceiling(reader, organisation_id)?)
         }
         QueryKind::BulkLease {
             control,
@@ -1478,7 +1485,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
                 reader, at, scope, verifier, lifecycle,
             )?)
         }
-        QueryKind::EphemeralPolicy(scope) => ephemeral::read_policy(reader, identity, scope)?,
+        QueryKind::EphemeralPolicy(scope) => environment::read_policy(reader, identity, scope)?,
         QueryKind::EphemeralQueue => {
             check(
                 reader,
@@ -1487,16 +1494,16 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
                 Target::Installation,
             )?;
             View::EphemeralQueue(EphemeralQueueSummary {
-                waiting: ephemeral::queue(reader)?.waiting,
+                waiting: environment::waiting(reader)?,
             })
         }
         QueryKind::ExplainEphemeral {
             project,
             request_id,
-        } => ephemeral::explain(reader, identity, at, project, request_id)?,
+        } => environment::explain(reader, identity, at, project, request_id)?,
         QueryKind::PlanEphemeralAdmission => {
             scheduler_control(reader, identity)?;
-            View::EphemeralAdmission(ephemeral::choose(reader, at)?)
+            View::EphemeralAdmission(environment::choose(reader, at)?)
         }
         QueryKind::NodeDefaults => {
             check(

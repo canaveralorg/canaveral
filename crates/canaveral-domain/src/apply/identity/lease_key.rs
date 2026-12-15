@@ -128,7 +128,7 @@ fn claimable(
     if Owner::of(identity) != Some(credential.owner) {
         return Err(ErrorCode::NotFound.into());
     }
-    ephemeral::live_lease(reader, at, scope, credential.generation)?;
+    environment::live_lease(reader, at, scope, credential.generation)?;
     Ok(credential)
 }
 
@@ -217,7 +217,7 @@ pub(in crate::apply) fn check_key(
         return Err(ErrorCode::NotFound.into());
     }
     // Environment owns the liveness rule for the lease.
-    let (state, lease) = ephemeral::live_lease(reader, at, scope, record.generation)?;
+    let (state, lease) = environment::live_lease(reader, at, scope, record.generation)?;
     record.owner.check_access(reader, scope.project)?;
     if lifecycle && lease.notice_deadline.is_some() {
         return Err(ErrorCode::CapabilityLeaseEnded.into());
@@ -258,7 +258,7 @@ pub(in crate::apply) fn check_bulk(
 
     let scope = target.scope;
     // Environment owns the lease facts and the liveness rule.
-    let Some(request) = ephemeral::lease_facts(reader, scope)? else {
+    let Some(request) = environment::lease_facts(reader, scope)? else {
         return Ok(Err(WrongTenant));
     };
     let Some(lease) = request.lease else {

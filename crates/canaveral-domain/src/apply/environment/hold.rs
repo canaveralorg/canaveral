@@ -52,11 +52,7 @@ impl HoldRef {
 /// Every command that acts through a hold uses [`active_hold`] or
 /// [`resolve_hold`].
 pub(super) fn stored_hold(reader: &impl Reader, node: Uuid) -> StorageResult<Option<Hold>> {
-    match reader.get(&RecordKey::EphemeralHold(node))? {
-        None => Ok(None),
-        Some(Record::EphemeralHold(hold)) => Ok(Some(hold)),
-        _ => Err(StoreError::Corrupt),
-    }
+    records::get(reader, &HoldKey::new(node))
 }
 
 /// The stored hold a reference names, expired or not. For the sweep and the
@@ -217,16 +213,16 @@ fn clear_hold(plan: &mut Plan, reader: &impl Reader, node: Uuid, hold: &Hold) ->
         RecordKey::Subject(Subject::Object(hold.deadline_key)),
         Record::Pruned,
     );
-    plan.put(RecordKey::EphemeralHold(node), Record::Pruned);
+    records::stage_prune(plan, HoldKey::new(node));
     if let EphemeralPreemption::HigherPriority {
         project,
         request_id,
         ..
     } = hold.trigger
     {
-        let key = RecordKey::EphemeralTrigger(request_object(project, request_id));
-        if reader.get(&key)? == Some(Record::EphemeralHoldRef(HoldRef::of(node, hold))) {
-            plan.put(key, Record::Pruned);
+        let key = TriggerKey::new(request_object(project, request_id));
+        if records::get(reader, &key)? == Some(HoldRef::of(node, hold)) {
+            records::stage_prune(plan, key);
         }
     }
     Ok(())
@@ -348,8 +344,6 @@ impl mutation::PlacementHolds for Holds {
     }
 
     fn is_lease(&self, reader: &impl Reader, workload: Uuid) -> StorageResult<bool> {
-        Ok(reader
-            .get(&RecordKey::EphemeralAssignment(workload))?
-            .is_some())
+        records::contains(reader, &AssignmentKey::new(workload))
     }
 }

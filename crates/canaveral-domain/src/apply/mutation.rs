@@ -544,8 +544,8 @@ pub(super) fn prepare(
             action,
         } => remote_service::prepare(
             reader,
-            &ephemeral::Quota,
-            &ephemeral::Holds,
+            &environment::Quota,
+            &environment::Holds,
             identity,
             command,
             *controller,
@@ -575,7 +575,7 @@ pub(super) fn prepare(
         | Mutation::FencePermanentExecution { .. }
         | Mutation::FinishServiceScaleDown { .. }
         | Mutation::ConfirmPermanentRemoval { .. } => {
-            permanent::prepare(reader, &ephemeral::Quota, identity, command)
+            permanent::prepare(reader, &environment::Quota, identity, command)
         }
         Mutation::RelativeTime { .. } | Mutation::AdvanceClock { .. } => {
             Err(StoreError::Corrupt.into())
@@ -687,7 +687,7 @@ pub(super) fn prepare(
         | Mutation::Delete { .. }
         | Mutation::IssueLeaseKey { .. } => tenant(reader, identity, command),
         mutation
-            if ephemeral::internal_command(mutation)
+            if environment::internal_command(mutation)
                 || matches!(
                     mutation,
                     Mutation::SetEphemeralCeiling { .. }
@@ -698,11 +698,15 @@ pub(super) fn prepare(
                         | Mutation::ReleaseEphemeral { .. }
                 ) =>
         {
-            ephemeral::prepare(reader, identity, command)
+            environment::prepare(reader, identity, command)
         }
-        mutation => {
-            super::compose::cluster::prepare(reader, &ephemeral::Holds, identity, command, mutation)
-        }
+        mutation => super::compose::cluster::prepare(
+            reader,
+            &environment::Holds,
+            identity,
+            command,
+            mutation,
+        ),
     }
 }
 
@@ -764,7 +768,7 @@ fn tenant(reader: &impl Reader, identity: Identity, command: &CommandV2) -> Deci
                     project_id: id,
                 },
             };
-            let usage = ephemeral::usage(reader, scope)?;
+            let usage = environment::usage(reader, scope)?;
             if usage.waiting.count != 0
                 || usage.held.count != 0
                 || storage::project_volume_usage(&super::scope::OwnerView::reader(reader), scope)?
@@ -790,7 +794,7 @@ fn tenant(reader: &impl Reader, identity: Identity, command: &CommandV2) -> Deci
     match removed_project {
         Some(project) => {
             network::forget_project(&mut plan, project, &removed_members);
-            ephemeral::drop_project(&mut plan, reader, project)?;
+            environment::drop_project(&mut plan, reader, project)?;
         }
         None => {
             for member in removed_members {

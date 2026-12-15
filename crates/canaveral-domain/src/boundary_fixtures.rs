@@ -93,3 +93,42 @@
 //! assert_eq!(id.get(), 1);
 //! assert_eq!(serde_json::to_string(&key).unwrap(), json);
 //! ```
+//!
+//! # environment-owner-view
+//!
+//! Environment's records are read through Environment's view. Another crate
+//! can name `RecordKey::EphemeralQueue` and fetch its row through the
+//! persistence facade, as a storage backend must, but cannot read the
+//! queue's counters out of it: the payload's fields are private to
+//! `apply::environment`. Inside this crate the same rule is the boundary
+//! check's `recordFamilies` entries in `script/boundaries.json`, which fail
+//! any domain file outside Environment that names one of its record keys.
+//!
+//! ```compile_fail
+//! use canaveral_domain::persistence::{Reader, Record, RecordKey};
+//! fn waiting(reader: &impl Reader) -> u64 {
+//!     match reader.get(&RecordKey::EphemeralQueue) {
+//!         Ok(Some(Record::EphemeralQueue(queue))) => queue.waiting,
+//!         _ => 0,
+//!     }
+//! }
+//! ```
+//!
+//! ```
+//! use canaveral_domain::persistence::Reader;
+//! use canaveral_domain::{read_view, Actor, Query, QueryKind, StorageResult, View};
+//! fn waiting(reader: &impl Reader, actor: Actor) -> StorageResult<Option<u64>> {
+//!     let query = Query {
+//!         actor,
+//!         at: 0,
+//!         kind: QueryKind::EphemeralQueue,
+//!     };
+//!     Ok(match read_view(reader, query)? {
+//!         Ok(versioned) => match versioned.value {
+//!             View::EphemeralQueue(summary) => Some(summary.waiting),
+//!             _ => None,
+//!         },
+//!         Err(_) => None,
+//!     })
+//! }
+//! ```

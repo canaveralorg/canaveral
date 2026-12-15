@@ -24,6 +24,7 @@ mod lifecycle;
 mod policy;
 mod preemption;
 mod queue;
+mod records;
 
 use hold::*;
 // Shadows the Identity `grant` that `super::*` brings in.
@@ -32,6 +33,10 @@ use lifecycle::*;
 use policy::*;
 use preemption::*;
 use queue::*;
+use records::{
+    AssignmentKey, CeilingKey, GenerationKey, HistoryKey, HoldKey, PolicyKey, QueueKey, RefusalRow,
+    RefusalsKey, ServiceKey, ShapeCountKey, ShapeIdKey, TriggerKey, UsageKey,
+};
 
 // Foundation coordinator: the apply loop, receipts, queries and the
 // maintenance clock.
@@ -40,7 +45,7 @@ pub(super) use cleanup::{maintain, record_terminal};
 pub(super) use invariants::check_invariants;
 pub(super) use lifecycle::{bind, guard, internal_command};
 pub(super) use policy::{ceiling, read_policy};
-pub(super) use queue::{choose, explain, queue, relative_queue_deadline};
+pub(super) use queue::{choose, explain, queue, relative_queue_deadline, waiting};
 // The records the store keeps for Environment.
 pub(super) use hold::{Hold, HoldRef};
 pub(super) use queue::{Queue, Service};
