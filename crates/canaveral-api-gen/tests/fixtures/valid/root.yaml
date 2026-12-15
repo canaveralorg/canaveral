@@ -1,0 +1,48 @@
+openapi: 3.1.0
+info:
+  title: Fixture API
+  version: 1.0.0
+  description: |
+    A root with shared primitives and one route.
+    The fragments add the rest.
+servers:
+  - url: /api/v1
+security:
+  - bearer: []
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      responses:
+        "200":
+          description: Healthy.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+        "500": {$ref: '#/components/responses/Problem500'}
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+  responses:
+    Problem500:
+      description: Internal error.
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+  schemas:
+    Id: {type: string, format: uuid}
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status: {enum: [ok, degraded]}
+        uptime: {type: number, minimum: 0.5}
+        instance: {$ref: '#/components/schemas/Id'}
+    Problem:
+      type: object
+      properties:
+        code: {type: string}
+        status: {type: integer, minimum: 100, maximum: 599}
+    InternalOnly:
+      description: Named only by readers of the contract, so it is not an orphan.
+      type: string

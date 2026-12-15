@@ -1,0 +1,20 @@
+openapi: 3.1.0
+info: {title: Orphan root component, version: 1.0.0}
+paths:
+  /things:
+    get:
+      operationId: listThings
+      responses:
+        "200":
+          description: Things.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Thing'}
+components:
+  schemas:
+    Thing: {type: object}
+    Leftover:
+      description: Left behind when its route moved; nothing reaches it.
+      type: object
+      properties:
+        self: {$ref: '#/components/schemas/Leftover'}

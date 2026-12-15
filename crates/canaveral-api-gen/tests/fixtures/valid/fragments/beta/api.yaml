@@ -1,0 +1,13 @@
+components:
+  schemas:
+    Gadget:
+      description: Reached only through alpha's Widget.
+      type: object
+      properties:
+        parts:
+          type: array
+          items: {$ref: '#/components/schemas/Part'}
+    Part:
+      oneOf:
+        - {$ref: '#/components/schemas/Gadget'}
+        - {type: string}

@@ -1,0 +1,6 @@
+paths:
+  /things:
+    get:
+      operationId: listThings
+      responses:
+        "200": {description: Things.}

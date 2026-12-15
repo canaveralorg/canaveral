@@ -1,0 +1,7 @@
+paths:
+  one:
+    get:
+      operationId: getOne
+      responses:
+        204: {description: Done.}
+        "500": {$ref: '#/components/responses/Problem500'}

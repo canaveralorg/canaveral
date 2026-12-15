@@ -1,0 +1,12 @@
+paths:
+  /one:
+    get:
+      operationId: getOne
+      responses:
+        "204": {description: Done.}
+components:
+  schemas:
+    Unused:
+      type: object
+      properties:
+        self: {$ref: '#/components/schemas/Unused'}

@@ -1,0 +1,15 @@
+paths:
+  /projects/{projectId}:
+    delete:
+      operationId: deleteProject
+      parameters:
+        - {in: path, name: projectId, required: true, schema: {type: string}}
+      responses:
+        "204": {description: Deleted.}
+  /projects/{projectId}/members:
+    get:
+      operationId: listMembers
+      parameters:
+        - {in: path, name: projectId, required: true, schema: {type: string}}
+      responses:
+        "200": {description: The members.}

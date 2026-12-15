@@ -116,6 +116,7 @@
     },
     "foundation": {
       "packages": [
+        "canaveral-api-gen",
         "canaveral-domain",
         "canaveral-store",
         "canaveral-cli",

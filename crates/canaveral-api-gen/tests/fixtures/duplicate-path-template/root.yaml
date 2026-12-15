@@ -1,0 +1,10 @@
+openapi: 3.1.0
+info: {title: Duplicate path template, version: 1.0.0}
+paths:
+  /projects/{project}:
+    get:
+      operationId: getProject
+      parameters:
+        - {in: path, name: project, required: true, schema: {type: string}}
+      responses:
+        "200": {description: The project.}

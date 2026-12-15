@@ -1,8 +1,10 @@
 # Capability contract definitions
 
 The capability contract is part of the API. [`api/openapi.yaml`](../../api/openapi.yaml)
-holds the only definition of each operation, owned by Access. This document
-says where to find it and how it differs from the release 0.9
+holds the only definition of each operation, owned by Access. That file is
+generated from `api/root.yaml` and the owner fragments; the
+[API contract](api-contract.md) says how. This document
+says where to find each part and how it differs from the release 0.9
 [capability contracts](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/capability-contracts.md), which it replaces for the
 new core. [Target capabilities](capabilities.md) describes how targets behave.
 
@@ -18,10 +20,12 @@ new core. [Target capabilities](capabilities.md) describes how targets behave.
 The Rust types in `crates/canaveral-capability` are written by hand, because
 the repository generates no Rust from the API. The tests in that crate's
 `tests/api` compare both sides and fail on a difference in operations, fields,
-types, bounds, errors or results. To change the contract, edit the API first,
-then the Rust types, and run:
+types, bounds, errors or results. To change the contract, edit the API source
+and regenerate it as the [API contract](api-contract.md#change-the-contract)
+describes, then change the Rust types, and run:
 
 ```sh
+cargo run --locked -p canaveral-api-gen -- write
 cargo test -p canaveral-capability --locked
 ```
 

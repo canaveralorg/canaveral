@@ -1,0 +1,27 @@
+paths:
+  /widgets/{widgetId}:
+    get:
+      operationId: getWidget
+      parameters:
+        - {in: path, name: widgetId, required: true, schema: {$ref: '#/components/schemas/Id'}}
+      responses:
+        "200":
+          description: The widget.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Widget'}
+    delete:
+      operationId: deleteWidget
+      security:
+        - widgetKey: []
+      responses:
+        "204": {description: Deleted.}
+components:
+  securitySchemes:
+    widgetKey: {type: apiKey, in: header, name: Widget-Key}
+  schemas:
+    Widget:
+      type: object
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        gadget: {$ref: '#/components/schemas/Gadget'}

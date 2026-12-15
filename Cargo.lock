@@ -453,6 +453,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "canaveral-api-gen"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+]
+
+[[package]]
 name = "canaveral-apple-native"
 version = "0.1.0"
 
