@@ -1,8 +1,8 @@
 use crate::{
     records::Rows, snapshot, OpenError, OpenIdentity, OpenOptions, SnapshotLimits, StoreMarker,
 };
-use canaveral_domain::persistence::installation_row;
-use canaveral_domain::{StorageResult, StoreError};
+use canaveral_domain::persistence::{Reader, Record, RecordKey};
+use canaveral_domain::{Resource, StorageResult, StoreError, Subject};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
@@ -988,11 +988,19 @@ fn check_local_state(db: &Connection, identity: StoreMarker) -> Result<(), OpenE
         #[cfg(test)]
         None,
     );
-    match installation_row(&rows) {
-        Ok(None) => Ok(()),
-        Ok(Some(installation)) if installation.id == identity.installation_id => Ok(()),
-        Ok(Some(_)) | Err(StoreError::Corrupt) => Err(OpenError::CorruptDatabase),
-        Err(error) => Err(OpenError::Storage(error)),
+    // A row that cannot be read or decoded is a storage error; a readable row
+    // of the wrong type or for another installation is a corrupt database.
+    let installation = rows
+        .get(&RecordKey::Subject(Subject::Installation))
+        .map_err(OpenError::Storage)?;
+    match installation {
+        None => Ok(()),
+        Some(Record::Resource(Resource::Installation(installation)))
+            if installation.id == identity.installation_id =>
+        {
+            Ok(())
+        }
+        _ => Err(OpenError::CorruptDatabase),
     }
 }
 

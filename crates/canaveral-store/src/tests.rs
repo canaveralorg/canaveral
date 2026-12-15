@@ -680,6 +680,42 @@ async fn corrupt_store_refused() {
 }
 
 #[tokio::test]
+async fn open_keeps_undecodable_and_wrong_installation_rows_apart() {
+    let key = database::encode(&RecordKey::Subject(Subject::Installation)).unwrap();
+    let cases: [(Vec<u8>, OpenError); 2] = [
+        (
+            b"not a record".to_vec(),
+            OpenError::Storage(StoreError::Corrupt),
+        ),
+        (
+            database::encode(&Record::Tombstone).unwrap(),
+            OpenError::CorruptDatabase,
+        ),
+    ];
+    for (data, expected) in cases {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("store.db");
+        let store = create(&path).await;
+        bootstrap(&store).await;
+        store.shutdown().await.unwrap();
+
+        let db = Connection::open(&path).unwrap();
+        let changed = db
+            .execute(
+                "UPDATE records SET data = ?1 WHERE key = ?2",
+                rusqlite::params![data, key],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        drop(db);
+        assert_eq!(
+            SqliteStore::open(&path, OpenOptions::default()).await.err(),
+            Some(expected)
+        );
+    }
+}
+
+#[tokio::test]
 async fn effective_durability_settings() {
     let directory = tempdir().unwrap();
     let path = directory.path().join("store.db");
