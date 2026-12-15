@@ -62,7 +62,8 @@
     ],
     "linux-agent": [
       "tools/linux-agent/",
-      "tools/image-trial/"
+      "tools/image-trial/",
+      "tools/linux-guest-builder/build-rust.sh"
     ],
     "console": [
       "apps/console/"
@@ -305,7 +306,8 @@
     ],
     "core/linux-agent": [
       "linux-agent",
-      "capability"
+      "capability",
+      "boot-bundle"
     ],
     "core/console": [
       "console",
@@ -368,7 +370,9 @@
     "sdk/rust/src/stream.rs",
     "sdk/rust/src/transport/http.rs",
     "sdk/rust/src/watch.rs",
+    "tools/image-trial/boot.sh",
     "tools/image-trial/guest.sh",
+    "tools/linux-agent/build-static.sh",
     "tools/linux-agent/build.sh",
     "tools/macos-image/build-guest-app.sh"
   ],

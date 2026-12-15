@@ -891,7 +891,7 @@ jobs:
     if: inputs.jobs == '' || fromJSON(inputs.jobs)['linux-agent'] == true
     name: Guest agent (ARM64 Linux)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -903,7 +903,12 @@ jobs:
       # The agent's own tests, on the architecture the guests run.
       - run: cargo test -p canaveral-agent-protocol -p canaveral-agent --locked
       - run: node script/core/check-coverage.mjs --job core/linux-agent
-      - run: bash tools/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent"
+      - run: bash tools/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent" "$RUNNER_TEMP/session-probe"
+      # The static musl build that the Linux guest builder ships, with its
+      # fully-static checks. Its kernel, root file system and erofs steps stay
+      # operator-run.
+      - run: rustup target add aarch64-unknown-linux-musl
+      - run: bash tools/linux-agent/build-static.sh "$RUNNER_TEMP/static"
       # boot.sh runs guest.sh inside a built image, which takes an image build
       # and a boot under software emulation: this runner has no KVM. Here the
       # same check runs on the runner itself.
@@ -911,6 +916,7 @@ jobs:
         run: |
           sudo install -m 0755 "$RUNNER_TEMP/canaveral-agent" /usr/sbin/canaveral-agent
           sudo mkdir /root/trial
+          sudo install -m 0755 "$RUNNER_TEMP/session-probe" /root/trial/session-probe
           echo desktop | sudo tee /root/trial/kind
       # guest.sh powers its disposable guest off when it ends. An empty
       # systemctl ahead of the real one keeps the runner up to report.

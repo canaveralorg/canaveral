@@ -1,0 +1,55 @@
+name: linux-images
+
+# Builds the Linux desktop and browser images on an ARM64 runner and boots each
+# one under software emulation, because this runner class has no KVM. A boot
+# takes 15 to 75 minutes, so nothing triggers this workflow but a person: it is
+# not part of validation, is not called by validate.yaml and gates nothing.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: linux-images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    name: ${{ matrix.kind }} image
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [desktop, browser]
+    env:
+      KIND: ${{ matrix.kind }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # rustup installs the toolchain that rust-toolchain.toml pins on first use.
+      # This workflow saves no cache: only main saves caches.
+      - name: Install the build and boot tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential qemu-utils cloud-guest-utils gdisk fdisk e2fsprogs util-linux mount udev \
+            systemd-container curl ca-certificates coreutils bash imagemagick libguestfs-tools \
+            qemu-system-arm qemu-efi-aarch64 linux-image-generic
+      - name: Build the guest agent and its session probe
+        run: bash tools/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent" "$RUNNER_TEMP/session-probe"
+      - name: Build the image
+        run: sudo bash "tools/$KIND-image/build.sh" "$RUNNER_TEMP/$KIND.qcow2" "$RUNNER_TEMP/canaveral-agent"
+      - name: Boot the image and check it from inside
+        run: sudo TRIAL_SERIAL_LOG="$RUNNER_TEMP/serial-$KIND.log" bash tools/image-trial/boot.sh "$RUNNER_TEMP/$KIND.qcow2" "$KIND" "$RUNNER_TEMP/session-probe"
+      # Only the console log: no disk leaves the runner.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: serial-${{ matrix.kind }}
+          path: ${{ runner.temp }}/serial-${{ matrix.kind }}.log
+          if-no-files-found: ignore
+          retention-days: 14

@@ -78,6 +78,12 @@ an existing VM. Limit concurrent work to this VM's
    BUILD="$PWD" bash recipe/export-inputs.sh
    ```
 
+   The Rust step builds through `tools/linux-agent/build-static.sh`, which the
+   `core/linux-agent` job also runs on every change to the agent, so the static
+   musl agent and boot bundle binary and their fully-static checks have hosted
+   evidence. The kernel, root file system and erofs steps stay operator-run in
+   Lima.
+
    Kernel `6.12.117` starts with allnoconfig and the committed `arm64.config`;
    every requested built-in is checked after Kconfig resolution. Record the
    resolved config too. There are no patches or modules. Rust uses locked source,

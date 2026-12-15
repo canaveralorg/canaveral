@@ -21,7 +21,7 @@ and none publishes a release or deploys.
 | Ready pull request | The same checks, then a smoke test of the built CLI when a crate is affected | `ci-required`, which admits it to the queue |
 | Merge queue candidate | Every job, once for each candidate | `ci-required`, which merges it |
 | Push to `main` | A lookup of the queue result for the exact SHA. The jobs that save a shared cache also run when one of its keys changed. | Verification summary |
-| Manual | [Validate Canaveral](../../.github/workflows/validate.yaml) for a full run, [Canaveral core soak](../../.github/workflows/core-soak.yaml) for a full run with repeated and extended suites | The dispatched run |
+| Manual | [Validate Canaveral](../../.github/workflows/validate.yaml) for a full run, [Canaveral core soak](../../.github/workflows/core-soak.yaml) for a full run with repeated and extended suites, [Linux images](../../.github/workflows/linux-images.yaml) to build and boot the desktop and browser images (not gating) | The dispatched run |
 | Manual, release | [Release candidate](../../.github/workflows/release-candidate.yaml) builds each target, packages, verifies, runs the install trial on both Linux runners and attests the candidate. It is not part of validation and the gate does not read it. See [releasing](releasing.md#build-a-candidate). | The dispatched run and its `canaveral-<version>-candidate` artifact |
 
 A missing, renamed, skipped or failed job fails the gate. See
@@ -131,11 +131,24 @@ runners:
 runner, the architecture of the guests, then builds the shipped agent with
 `tools/linux-agent/build.sh` and runs the agent check of `tools/image-trial` on
 it. The check proves that the binary starts as an unprivileged user on its
-own mount and writes its generation. It builds and boots no image: an image build
+own mount, writes its generation and serves one protocol session: a session
+probe, built with the agent, takes its advertisement, asks one `files.stat` of
+the workspace and sees the agent exit cleanly. The job also builds the static
+musl agent and boot bundle binary that the guest builder ships, and checks that
+both are fully static. It builds and boots no image: an image build
 downloads a Debian disk and packages, and these runners have no KVM, so the
 boot would run under software emulation. Run `tools/image-trial/boot.sh` on a
-built image for that. `capability-agent` runs the same agent tests on x86-64
+built image for that, or dispatch the [linux-images workflow](../../.github/workflows/linux-images.yaml),
+which has not run yet. `capability-agent` runs the same agent tests on x86-64
 Linux and macOS.
+
+| Image builder | How it is checked |
+| --- | --- |
+| Desktop and browser images | `linux-images.yaml`: manual dispatch, not gating |
+| Guest builder, Rust step | `core/linux-agent` builds the same static binaries and checks them |
+| Guest builder, kernel, root file system and erofs | Operator run in Lima |
+| Canaveral OS lab and dev loop | Operator run; needs nested KVM, deferred with Canaveral OS from 0.10.0 |
+| macOS image | The Swift package job |
 
 `console` checks formatting, runs Clippy and runs the tests of
 [Canaveral Console](console.md) in its own workspace and on its own toolchain.
@@ -258,7 +271,8 @@ Run locally from the repository root.
 
 ```sh
 npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
-node --test script/core/check-coverage.test.mjs script/core/workflow-startup.test.mjs
+node --test script/core/check-coverage.test.mjs script/core/workflow-startup.test.mjs script/core/renovate.test.mjs script/core/check-links.test.mjs
+node script/core/check-links.mjs   # every relative Markdown link and heading anchor resolves
 node script/core/check-coverage.mjs
 ```
 
@@ -541,42 +555,52 @@ A newer push never cancels or replaces a run on `main`.
 
 ### Repository settings this depends on
 
-- Apply active protection to the default branch and other merge targets.
-  Require a pull request, block direct pushes and force pushes, and avoid
-  administrator or automation bypass for this gate.
-- Require review from Code Owners for `.github/workflows/**`,
-  `.github/actions/**`, `script/core/**` and the CODEOWNERS file itself.
-  Include the other gate tooling (`script/check_no_python.mjs`,
-  `script/check_boundaries.mjs`, `script/githooks.mjs` and
-  `models/lease/check.sh`), the root Cargo and npm manifests and lockfiles,
-  toolchain pins, and license policy.
-  [`.github/CODEOWNERS`](../../.github/CODEOWNERS) sets owners for those
-  paths, for the pinned container runtime assets, and for the guest image
-  signature policy and formatter pins, the browser pins and the image build
-  scripts under `tools/`. The file
-  alone enforces nothing: GitHub requires these reviews only when the target
-  branch's protection or ruleset turns on "Require review from Code Owners",
-  and that setting is not enabled yet. Dismiss stale approvals when code
-  changes and require approval of the most recent reviewable push from
-  someone other than its author.
+State recorded on 15 December 2026.
+
+| Setting | State | Who changes it |
+| --- | --- | --- |
+| Default workflow token read-only, and Actions cannot create or approve pull requests | Set. A workflow token cannot supply the required review or write a check named `ci-required` | Repository administrator |
+| `ci-required` is the required check, pinned to GitHub Actions as its source | Set | Repository administrator |
+| `main` requires a pull request and squash merges through the merge queue (all-green grouping), and forbids force pushes and deletion | Set | Repository administrator |
+| Immutable releases | On | Repository administrator |
+| Code-owner review | Advisory. [`.github/CODEOWNERS`](../../.github/CODEOWNERS) names owners, but no ruleset requires their review. The rule is switched on once agents open pull requests from their own GitHub App identity, so the owner's approval counts, and CODEOWNERS is narrowed to the CI trust boundary | Repository administrator, after that change |
+| Allowed-actions list | Set at organisation level | Organisation administrator |
+| Secret scanning and push protection | Blocked by an enterprise policy | Enterprise owner |
+
+CODEOWNERS covers the workflows and local actions, `script/core/**`, the other
+gate tooling (`script/check_no_python.mjs`, `script/check_boundaries.mjs`,
+`script/githooks.mjs` and `models/lease/check.sh`), the root Cargo and npm
+manifests and lockfiles, toolchain pins and license policy, the pinned
+container runtime assets, the guest image signature policy and formatter pins,
+the browser pins and the image build scripts under `tools/`. The file alone
+enforces nothing: GitHub requires these reviews only when the target branch's
+protection or ruleset turns on "Require review from Code Owners". When that
+happens, also dismiss stale approvals when code changes and require approval of
+the most recent reviewable push from someone other than its author.
+
 - To make the gate a trust boundary, use an organization or repository
   ruleset that requires a full validation workflow from the default branch or
   another protected source outside the candidate branch. That workflow and its
   gate must come from the protected source and use the candidate tree only as
   test input. It must not import the candidate's planner, gate implementation
   or policy to decide what must pass. This is not configured. Until it is,
-  require the exact `ci-required` check from GitHub Actions and rely on
-  code-owner review for changes to the gate's own files.
+  require the exact `ci-required` check from GitHub Actions; code-owner
+  review of the gate's own files stays advisory.
 - Either require branches to be up to date before merging or require the merge
   queue with full validation on `merge_group`. An older green check must not
   satisfy a check for a new merge base. The gate re-reads the base only while
   it runs; this rule covers a base that moves after the gate has finished.
-- Do not allow GitHub Actions to create or approve pull requests, and make
-  the default workflow token read-only. Otherwise a workflow token could supply
-  the required review, or write a check named `ci-required`.
 
 See [ruleset rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
 and [merge queue configuration](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
+
+### Failure alerts
+
+Failed runs on `main` and dispatched runs reach people through GitHub's
+Actions notifications only: there is no notifier workflow and no secret.
+GitHub notifies the user who triggered the run: the merger for a queue push to
+`main`, the dispatcher for a manual run. Each maintainer sets "Actions: notify
+on failed workflows only" in their own GitHub notification settings.
 
 ### Dependency updates
 
@@ -587,6 +611,16 @@ pull request that goes through the same checks and review as any other change.
 The file sits in the `tooling` area, so a change to it runs `core/tools` and
 the always-on checks rather than the full suite. Installing the Renovate app on
 the repository is the owner's step.
+
+Some updates stay manual, because a bump needs more than the manifest
+change. `actions/cache` is pinned by its commit in `workflow-startup.test.mjs`
+and `check-coverage.mjs` as well as the workflows, so a bump is one deliberate
+change to all three files. The organisation's PR-message workflow follows its
+`main` branch on purpose. Runner labels and the `node-version` input are chosen
+with the toolchain, not by a bot. `tools/browser-image` is excluded because
+its Playwright version is tied to `browsers.lock`. A Cargo update changes only
+the lockfiles, and every action pin keeps its version comment, which
+`script/core/renovate.test.mjs` and `workflow-startup.test.mjs` check.
 
 ### Runner use
 
@@ -617,3 +651,24 @@ feature-disabled installer (639 s).
   suite on a new SHA after changing the base or batch.
 - [ ] Merge a lockfile change and confirm that `refresh-caches` saves the new keys
   and that the next candidate restores them.
+- [ ] Take the median over at least five real runs each: a draft under 1
+  minute, a ready pull request under 5, the merge queue under 15 and `main`
+  after a verified queue run under 1. Measure with
+  `gh run list --workflow validate.yaml --event pull_request --limit 20 --json databaseId,createdAt,updatedAt,conclusion`
+  and `--event merge_group`, then
+  `jq '[.[] | select(.conclusion=="success") | ((.updatedAt|fromdate)-(.createdAt|fromdate))] | sort | .[length/2|floor]'`.
+  For `main`, use `--workflow main.yaml --branch main`.
+- [ ] A change confined to one crate selects only that crate's jobs. A change
+  to a shared input (`api/openapi.yaml` or `sdk/rust/src/client.rs`) selects
+  its declared readers. Locally, `node script/core/ci-plan.mjs <base> <head>`
+  shows the plan.
+- [ ] A dispatched core soak completes the `ubuntu-24.04` and `macos-15`
+  repeat legs inside 50 minutes and the lease soak inside 15.
+- [ ] The Renovate onboarding or Dependency Dashboard shows no config error.
+- [ ] The first grouped Actions pull request updates the SHA and the version
+  comment together and does not automerge.
+- [ ] No Renovate pull request touches `actions/cache`, the PR-message caller,
+  runner labels, `node-version` or `tools/browser-image`, and a Cargo pull
+  request changes only lockfiles.
+- [ ] A deliberately failing dispatched run on a test branch produces the
+  GitHub failure notification.

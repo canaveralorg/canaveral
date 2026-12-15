@@ -82,6 +82,7 @@ jobs:
           node-version: '24.11.0'
       - run: npm run check:no-python
       - run: npm run check:boundaries
+      - run: node script/core/check-links.mjs
       - run: node --test script/check_no_python.test.mjs script/check_boundaries.test.mjs
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
       - uses: ./.github/actions/cargo-cache
@@ -90,7 +91,7 @@ jobs:
           platform: ubuntu-24.04
           build: daemon-default
       - run: node --test script/core/ci-plan.test.mjs script/core/ci-gate.test.mjs script/core/ci-integration.test.mjs
-      - run: node --test script/core/check-coverage.test.mjs script/core/workflow-startup.test.mjs
+      - run: node --test script/core/check-coverage.test.mjs script/core/workflow-startup.test.mjs script/core/renovate.test.mjs script/core/check-links.test.mjs
       - run: node --test script/core/check-evidence.test.mjs script/core/dependency-graph.test.mjs
       - name: Check the evidence matrix against the coverage map
         run: node script/core/check-evidence.mjs

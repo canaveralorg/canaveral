@@ -51,7 +51,7 @@ later fixes in the history up to commit `740d1e6d`.
 | [Guest agent](core/guest-agent.md) and [Linux boot bundle](linux-boot-bundle.md) | How the agent starts, boots a Linux guest and is reached, and the bundle it boots from |
 | [Guest agent crate](../crates/canaveral-agent/README.md) and [agent protocol](../crates/canaveral-agent-protocol/README.md) | The Linux and macOS guest adapter and the framed protocol between node and guest |
 | [Canaveral OS](canaveral-os.md) | The node image |
-| [Desktop image](../tools/desktop-image/README.md), [browser image](../tools/browser-image/README.md) and [Linux guest builder](../tools/linux-guest-builder/README.md) | Building the Linux guest images |
+| [Linux images](images.md), with the [desktop image](../tools/desktop-image/README.md), [browser image](../tools/browser-image/README.md) and [Linux guest builder](../tools/linux-guest-builder/README.md) | Building the Linux guest images |
 
 ## Working on the repository
 

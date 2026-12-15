@@ -62,6 +62,89 @@ test('repository workflows use full action pins and valid reusable calls', () =>
   assert.deepEqual(startupErrors(workflows), []);
 });
 
+// The one reference that follows a branch on purpose: the organisation's
+// reusable pull request message workflow, which its policy keeps on @main.
+const branchReference = 'seventwo-studio/.github/.github/workflows/pr-message.yml@main';
+
+// Raw-text check: the YAML parser drops comments, so a pin's version comment
+// is only visible here. Every pin is "owner/repo[/path]@<40 hex> # vX.Y.Z" and
+// every pin of one action (all of its paths) uses one commit and one version.
+export function pinCommentErrors(files) {
+  const issues = [];
+  const seen = new Map();
+  for (const [file, text] of Object.entries(files)) {
+    text.split('\n').forEach((line, index) => {
+      const match = /^\s*(?:-\s+)?uses:\s*(\S+?)(?:\s+#\s*(.*?))?\s*$/.exec(line);
+      if (!match || match[1].startsWith('./') || match[1].startsWith('docker://')) return;
+      const [, reference, comment] = match;
+      const label = file + ':' + (index + 1) + ' ' + reference;
+      if (reference === branchReference) return;
+      const pin = /^([\w.-]+\/[\w.-]+)(?:\/[\w./-]+)?@([\da-f]{40})$/i.exec(reference);
+      if (!pin) return; // startupErrors reports a reference that is not a full SHA
+      if (!/^v\d+\.\d+\.\d+$/.test(comment ?? '')) {
+        issues.push(label + ' must end with a version comment such as # v1.2.3');
+        return;
+      }
+      const [, action, commit] = pin;
+      const known = seen.get(action);
+      if (!known) seen.set(action, { commit, version: comment, label });
+      else if (known.commit !== commit || known.version !== comment) {
+        issues.push(label + ' disagrees with ' + known.label + ' on the commit or version of ' + action);
+      }
+    });
+  }
+  return issues;
+}
+
+function pinFiles() {
+  const root = new URL('../../.github/', import.meta.url);
+  const files = {};
+  for (const file of readdirSync(new URL('workflows/', root)).filter(file => /\.ya?ml$/.test(file))) {
+    files['workflows/' + file] = readFileSync(new URL('workflows/' + file, root), 'utf8');
+  }
+  for (const entry of readdirSync(new URL('actions/', root), { withFileTypes: true }).filter(entry => entry.isDirectory())) {
+    for (const name of ['action.yaml', 'action.yml']) {
+      const path = 'actions/' + entry.name + '/' + name;
+      try { files[path] = readFileSync(new URL(path, root), 'utf8'); } catch { /* not this extension */ }
+    }
+  }
+  return files;
+}
+
+test('every action pin carries one version comment, and one commit per action', () => {
+  const files = pinFiles();
+  assert.ok(Object.keys(files).length > 5);
+  assert.deepEqual(pinCommentErrors(files), []);
+  const cache = Object.values(files).join('\n').match(/actions\/cache\/(?:restore|save)@[\da-f]{40}/g);
+  assert.ok(cache.length > 0 && cache.every(use => use.endsWith(cacheCommit)));
+});
+
+test('the only branch reference is the organisation pull request message workflow', () => {
+  const sha = 'a'.repeat(40);
+  assert.deepEqual(pinCommentErrors({ 'a.yaml': '    uses: ' + branchReference + '\n' }), []);
+  assert.deepEqual(pinCommentErrors({ 'a.yaml': '      - uses: actions/checkout@' + sha + ' # v4.4.0\n' }), []);
+  // Any other branch reference is rejected by startupErrors, not here.
+  const startup = startupErrors({ 'a.yaml': { jobs: { j: { steps: [{ uses: 'other/repo@main' }] } } } });
+  assert.equal(startup.length, 1);
+});
+
+test('a pin without a version comment, with a non-semver comment or with two versions fails', () => {
+  const a = 'a'.repeat(40);
+  const b = 'b'.repeat(40);
+  assert.equal(pinCommentErrors({ 'a.yaml': '      - uses: actions/checkout@' + a + '\n' }).length, 1);
+  assert.equal(pinCommentErrors({ 'a.yaml': '      - uses: actions/checkout@' + a + ' # main\n' }).length, 1);
+  assert.equal(pinCommentErrors({ 'a.yaml': '      - uses: actions/checkout@' + a + ' # v4\n' }).length, 1);
+  const two = pinCommentErrors({
+    'a.yaml': '      - uses: actions/cache/save@' + a + ' # v4.3.0\n',
+    'b.yaml': '      - uses: actions/cache/restore@' + b + ' # v4.2.0\n',
+  });
+  assert.equal(two.length, 1);
+  assert.deepEqual(pinCommentErrors({
+    'a.yaml': '      - uses: actions/cache/save@' + a + ' # v4.3.0\n',
+    'b.yaml': '      - uses: actions/cache/restore@' + a + ' # v4.3.0\n',
+  }), []);
+});
+
 function cargoCacheAction() {
   const file = new URL('../actions/cargo-cache/action.yaml', directory);
   const document = parseDocument(readFileSync(file, 'utf8'));

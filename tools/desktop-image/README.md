@@ -35,5 +35,22 @@ sudo bash tools/image-trial/boot.sh desktop-arm64.qcow2 desktop
 The output is an uncompressed standalone QCOW2. Verify its SHA-256 value before
 installing it on a host. The trial needs QEMU with its ARM64 firmware and
 libguestfs. It boots the image on a throwaway overlay and passes when the agent
-starts as an unprivileged user and announces its generation. It does not test a
-desktop session or a node's channel to the agent.
+starts as an unprivileged user and answers one protocol session. It does not
+test a desktop session or a node's channel to the agent.
+
+## Boot trial
+
+Build the session probe with the agent and pass it to the trial, which then
+checks a protocol session and not only the agent's generation. Set
+`TRIAL_SERIAL_LOG` to keep the guest's console output; a failed trial prints
+its last 200 lines.
+
+```sh
+bash tools/linux-agent/build.sh canaveral-agent session-probe
+sudo TRIAL_SERIAL_LOG=serial.log bash tools/image-trial/boot.sh desktop-arm64.qcow2 desktop session-probe
+```
+
+The [linux-images workflow](../../.github/workflows/linux-images.yaml) builds
+and boots both images on an ARM64 runner. It runs on manual dispatch only, gates
+nothing, and has not run yet: its first hosted run is still outstanding. See
+[Linux images](../../docs/images.md).

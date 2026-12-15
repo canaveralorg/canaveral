@@ -4246,6 +4246,34 @@ coverage:
           - coverage-checker::a verified main push refreshes the shared caches when one of their keys changed
           - coverage-checker::one core job fetches the complete lockfile before saving a main download miss
           - coverage-checker::the local Cargo cache action follows the required workflow policy
+  - capabilities:
+      - feature:dependency-update-policy
+    checks:
+      - job: validate
+        tests:
+          - coverage-checker::every action pin carries one version comment, and one commit per action
+          - coverage-checker::the only branch reference is the organisation pull request message workflow
+          - coverage-checker::a pin without a version comment, with a non-semver comment or with two versions fails
+          - coverage-checker::renovate never automerges
+          - coverage-checker::the last rule turns automerge off for every package
+          - coverage-checker::cargo updates change only the lockfiles
+          - coverage-checker::action updates keep their pins and arrive as one group
+          - coverage-checker::hand-managed dependencies and paths are disabled
+          - coverage-checker::the browser image path is a package rule, so the default ignored paths survive
+          - coverage-checker::only the chosen managers are enabled
+  - capabilities:
+      - feature:documentation-links
+    checks:
+      - job: validate
+        tests:
+          - coverage-checker::slugs follow the GitHub rules
+          - coverage-checker::repeated headings get numbered suffixes and explicit anchors count
+          - coverage-checker::code fences and inline code hide headings and links
+          - coverage-checker::inline links, images, reference definitions and href attributes are collected
+          - coverage-checker::relative targets must resolve to a tracked file or a directory with tracked files
+          - coverage-checker::heading anchors are checked in the target document
+          - coverage-checker::line anchors are accepted on files that exist, and rejected elsewhere
+          - coverage-checker::every relative link in the repository resolves
   # Native helpers and tools without a derived capability surface. Each job must
   # run these commands unconditionally.
   # The Rust SDK, the one client of the API.
@@ -4498,12 +4526,24 @@ coverage:
   - capabilities:
       - feature:linux-agent-release-build
       - feature:linux-agent-announces-generation
+      - feature:linux-agent-answers-a-session
     checks:
       - job: core/linux-agent
         commands:
-          - bash tools/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent"
+          - bash tools/linux-agent/build.sh "$RUNNER_TEMP/canaveral-agent" "$RUNNER_TEMP/session-probe"
           - sudo env PATH="$RUNNER_TEMP/trial:$PATH" bash tools/image-trial/guest.sh
           - sudo grep -qx passed /root/trial/result
+        tests:
+          - agent_conformance::session_probe::session_probe_completes_a_files_stat_round_trip
+  # The musl build that the Linux guest builder ships, which its operator-run
+  # steps (kernel, root file system, erofs) never check in a hosted job.
+  - capabilities:
+      - feature:linux-guest-builder-static-agent
+    checks:
+      - job: core/linux-agent
+        commands:
+          - rustup target add aarch64-unknown-linux-musl
+          - bash tools/linux-agent/build-static.sh "$RUNNER_TEMP/static"
   # The tests open no real window and read the accessibility tree, not a screen
   # reader. The session tests reach a fake API through the SDK, on the SDK's own
   # runtime as in the application.

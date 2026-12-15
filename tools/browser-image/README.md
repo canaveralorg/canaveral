@@ -44,9 +44,17 @@ vary across builds.
 
 The trial needs QEMU with its ARM64 firmware, libguestfs and ImageMagick. It
 boots the disk on a throwaway overlay without a network, checks that the agent
-starts as an unprivileged user and announces its generation, and launches each
+starts as an unprivileged user and answers a protocol session, and launches each
 engine in its sandbox to render a known page:
 
 ```sh
-sudo bash tools/image-trial/boot.sh browser.qcow2 browser
+bash tools/linux-agent/build.sh canaveral-agent session-probe
+sudo TRIAL_SERIAL_LOG=serial.log bash tools/image-trial/boot.sh browser.qcow2 browser session-probe
 ```
+
+The optional session probe makes the agent check a protocol session. A failed
+trial prints the last 200 lines of the guest's console log, which
+`TRIAL_SERIAL_LOG` keeps. The
+[linux-images workflow](../../.github/workflows/linux-images.yaml) builds and
+boots both images on an ARM64 runner. It runs on manual dispatch only, gates
+nothing, and has not run yet: its first hosted run is still outstanding.

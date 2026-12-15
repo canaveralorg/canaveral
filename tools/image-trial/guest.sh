@@ -11,13 +11,23 @@ as_user() { setpriv --reuid="$user" --regid="$user" --clear-groups "$@"; }
 # The agent serves one channel on standard input and output. It starts only as
 # the unprivileged user it is given and on a workspace that is its own mount,
 # and first writes its generation as eight bytes. It ends when its input does.
+# When the trial carries the session probe, the check is a protocol session:
+# the probe starts the agent, reads its generation, takes its advertisement,
+# asks one files.stat and sees the agent exit cleanly. Without it, the check
+# reads the generation only.
 echo agent > /root/trial/result
 workspace=/run/trial-workspace
 mkdir "$workspace"
 mount -t tmpfs -o "nosuid,nodev,size=16m,mode=0700,uid=$user,gid=$user" tmpfs "$workspace"
 target=$(cat /proc/sys/kernel/random/uuid)
-generation=$(sleep 2 | as_user /usr/sbin/canaveral-agent "$workspace" "$user" "$user" "$target" | od -An -tx1 -N8 | tr -d ' \n')
-[[ $generation =~ ^[0-9a-f]{16}$ ]]
+if [[ -x /root/trial/session-probe ]]; then
+  # /root is closed to the unprivileged user, so the probe runs from /run.
+  install -m 0755 /root/trial/session-probe /run/trial-session-probe
+  as_user /run/trial-session-probe /usr/sbin/canaveral-agent "$workspace" "$user" "$user" "$target"
+else
+  generation=$(sleep 2 | as_user /usr/sbin/canaveral-agent "$workspace" "$user" "$user" "$target" | od -An -tx1 -N8 | tr -d ' \n')
+  [[ $generation =~ ^[0-9a-f]{16}$ ]]
+fi
 
 if [[ $kind == browser ]]; then
   for engine in chromium firefox webkit; do

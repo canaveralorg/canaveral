@@ -1803,6 +1803,9 @@ async fn live_agent_expires_idle_and_absolute_transfers_and_terminals() {
 #[path = "agent_conformance/network.rs"]
 mod network;
 
+#[path = "agent_conformance/session_probe.rs"]
+mod session_probe;
+
 /// The agent's own aborts must be acknowledged within the documented 10 s,
 /// even while the node keeps the channel alive with Ping.
 #[tokio::test(start_paused = true)]

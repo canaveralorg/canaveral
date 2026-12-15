@@ -50,8 +50,8 @@ const nodeRuns = [
   },
   {
     job: 'validate',
-    command: 'node --test script/core/check-coverage.test.mjs script/core/workflow-startup.test.mjs',
-    files: ['script/core/check-coverage.test.mjs', 'script/core/workflow-startup.test.mjs'],
+    command: 'node --test script/core/check-coverage.test.mjs script/core/workflow-startup.test.mjs script/core/renovate.test.mjs script/core/check-links.test.mjs',
+    files: ['script/core/check-coverage.test.mjs', 'script/core/workflow-startup.test.mjs', 'script/core/renovate.test.mjs', 'script/core/check-links.test.mjs'],
     target: 'coverage-checker',
   },
   {
