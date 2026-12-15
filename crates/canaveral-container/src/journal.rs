@@ -393,6 +393,7 @@ mod tests {
     /// constant alone.
     #[test]
     fn cnvrepl4_golden() {
+        // golden:begin container-cnvrepl4
         const HEADER: &str = concat!(
             // CNVREPL4
             "434e565245504c34",
@@ -401,6 +402,7 @@ mod tests {
         );
         const PAYLOAD: &str = r#"{"organisation":"00000000-0000-0000-0000-000000000011","replicas":["web","sidecar"],"floor":4,"sequence":9}"#;
         const ANCHOR_JSON: &str = r#"{"root":"00000000-0000-0000-0000-000000000021","device":7,"inode":8,"digest":[161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161],"initializing":false}"#;
+        // golden:end container-cnvrepl4
         let sample = Sample {
             organisation: Uuid::from_u128(0x11),
             replicas: vec!["web".into(), "sidecar".into()],

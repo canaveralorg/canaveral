@@ -125,7 +125,9 @@ runners:
 | `GuestAccessibilityTests`, `GuestDisplayInputTests`, `GuestDisplayStreamTests`, `GuestFilesTests`, `GuestInputStateJournalTests`, `GuestServiceLockTests`, `GuestShellsTests` | Not run in CI. Run `swift test --package-path VirtualMachines` on a Mac and say so in the pull request. |
 
 `tools` runs `npm run test:tools`, which includes the
-[release tooling](releasing.md) tests, then the guest builder tests.
+[release tooling](releasing.md) tests, then `node script/release/goldens.mjs check`,
+which fails when a [state golden](releasing.md#state-compatibility-from-0100)
+changed or moved without its manifest, then the guest builder tests.
 
 `linux-agent` runs the tests of the guest agent and its protocol on an ARM64
 runner, the architecture of the guests, then builds the shipped agent with

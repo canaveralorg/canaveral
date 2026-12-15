@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { checkCompatibility, commitMessages, renderNotes } from './notes.mjs';
+import { checkCompatibility, commitMessages, renderNotes, renderReleaseNotes } from './notes.mjs';
 import { ROOT, cleanCommit, describeBuild, packageRelease, parseRecord, verifyRelease } from './package.mjs';
 import { DirectoryDestination, GitHubDestination, publishRelease } from './publish.mjs';
 import { checkWorkspaceVersion, parseVersion, versionFromTag, workspaceVersion } from './version.mjs';
@@ -14,7 +14,7 @@ const USAGE = `Usage: node script/release/cli.mjs <command>
   describe --build <directory> --target <os-arch>
   package --builds <directory> --output <new directory> --version <version> --commit <sha> --run <identifier> [--allow-test-data]
   verify --assets <directory> [--version <version>] [--commit <sha>] [--allow-test-data]
-  notes --from <revision> --to <revision> [--output <file>]
+  notes --from <revision> --to <revision> [--version <version> [--candidate <candidate.json>]] [--output <file>]
   gate --previous <release.json> --next <release.json> --notes <file>
   publish --assets <directory> --destination dir --root <directory> [--notes <file>] [--allow-test-data]
   publish --assets <directory> --destination github --repository <owner/name> [--notes <file>]   (token in GITHUB_TOKEN)`;
@@ -61,8 +61,11 @@ const commands = {
     return `Release ${release.version} of commit ${release.commit} is complete and unaltered${release.test_data ? ', and is test data' : ''}.`;
   },
   notes(args) {
-    const { from, to, output } = options(args, ['from', 'to'], ['output']);
-    const notes = renderNotes(commitMessages({ root: ROOT, from, to }));
+    const { from, to, output, version, candidate } = options(args, ['from', 'to'], ['output', 'version', 'candidate']);
+    if (candidate && !version) throw new Error(`--candidate needs --version.\n${USAGE}`);
+    const messages = commitMessages({ root: ROOT, from, to });
+    // With a version, the notes add the support statement and how to verify the release.
+    const notes = version ? renderReleaseNotes({ version, messages, candidate: candidate ? JSON.parse(readFileSync(candidate, 'utf8')) : undefined }) : renderNotes(messages);
     if (!output) return notes.trimEnd();
     writeFileSync(output, notes);
     return `Wrote ${output}.`;

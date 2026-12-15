@@ -11,6 +11,8 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { SUMS, TARGETS } from './assets.mjs';
+import { MANIFEST, checkGoldens, readManifest } from './goldens.mjs';
+import { FORWARD_MIGRATION_FROM, readSupport } from './notes.mjs';
 import { ROOT, verifyRelease } from './package.mjs';
 import { checkWorkspaceVersion, compareVersions, parseVersion, versionFromTag } from './version.mjs';
 
@@ -31,11 +33,11 @@ export const BUILDERS = {
  */
 export const TRIAL_RUNNERS = { 'linux-x86_64': 'ubuntu-24.04', 'linux-arm64': 'ubuntu-24.04-arm', 'macos-arm64': 'macos-15' };
 /**
- * The targets 0.10.0 supports: a single-node install that passed the trial.
- * Linux arm64 is trialled when its runner is available and is otherwise
- * recorded as built but not trialled.
+ * The targets a release supports, from support.json: a single-node install
+ * that passed the trial. Linux arm64 is trialled when its runner is available
+ * and is otherwise recorded as built but not trialled.
  */
-export const REQUIRED_TRIALS = ['linux-x86_64', 'macos-arm64'];
+export const REQUIRED_TRIALS = readSupport().supported;
 /** The targets a candidate may record without a trial. */
 export const OPTIONAL_TRIALS = Object.keys(TARGETS).filter(target => !REQUIRED_TRIALS.includes(target));
 export const CANDIDATE_RECORD = 'candidate.json';
@@ -50,12 +52,30 @@ const RUN_ID = /^[1-9]\d*$/;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 /**
- * Check that `version` is a release candidate, `X.Y.Z-rc.N`, and the version
- * the workspace carries, and return the plan of the run.
+ * Refuse a version at or above 0.10.0-rc.1 unless the state goldens in
+ * `root` are frozen and unchanged, so the formats later releases migrate
+ * from are pinned.
  */
-export function planCandidate({ version, root = ROOT }) {
+export function checkFrozenGoldens(version, root = ROOT) {
+  if (compareVersions(version, FORWARD_MIGRATION_FROM) < 0) return;
+  const manifest = readManifest(root);
+  if (!manifest.frozen_at) throw new Error(`Version ${version} needs the state goldens frozen: from ${FORWARD_MIGRATION_FROM} every release migrates existing state forward. Run node script/release/goldens.mjs freeze v${FORWARD_MIGRATION_FROM} in the change that prepares ${FORWARD_MIGRATION_FROM}.`);
+  const problems = checkGoldens(root, manifest);
+  if (problems.length) throw new Error(`The state goldens do not match ${MANIFEST}:\n${problems.join('\n')}`);
+}
+
+/** The value of the repository variable CANAVERAL_MACOS_SIGNING once Developer ID signing is set up. */
+export const MACOS_SIGNING_ENABLED = 'enabled';
+
+/**
+ * Check that `version` is the version the workspace carries, and return the
+ * plan of the run. A final version, without -rc.N, needs `macosSigning`, the
+ * value of CANAVERAL_MACOS_SIGNING, to be 'enabled': candidates may ship
+ * ad-hoc signed macOS binaries, a final release may not.
+ */
+export function planCandidate({ version, root = ROOT, macosSigning }) {
   const parsed = parseVersion(version);
-  if (parsed.rc === undefined) throw new Error(`Version ${version} is not a release candidate. The candidate workflow builds X.Y.Z-rc.N only.`);
+  if (parsed.rc === undefined && macosSigning !== MACOS_SIGNING_ENABLED) throw new Error(`Version ${version} is final. A final release needs Developer ID signing of the macOS binaries; candidates (-rc.N) may be ad-hoc signed.`);
   checkWorkspaceVersion(version, root);
   if (JSON.stringify(Object.keys(BUILDERS)) !== JSON.stringify(Object.keys(TARGETS))) throw new Error('Every release target needs one builder.');
   return {
@@ -102,16 +122,18 @@ export async function readMainVerification({ repository, commit, fetch = globalT
 }
 
 /**
- * Everything that must hold before a candidate is built: an rc version the
- * workspace carries, dispatched on main, not tagged yet and above every
+ * Everything that must hold before a candidate is built: a version the
+ * workspace carries, final only with Developer ID signing enabled, with the
+ * state goldens frozen from 0.10.0-rc.1 on, dispatched on main, not tagged yet and above every
  * release tag, on a commit whose main validation passed. `listTags` resolves
  * to the names of the remote tags and `readVerification(commit)` to the main
  * validation run; both are called only once the local checks pass.
  */
-export async function checkPlan({ version, ref, commit, root = ROOT, listTags, readVerification }) {
-  const plan = planCandidate({ version, root });
+export async function checkPlan({ version, ref, commit, root = ROOT, macosSigning, goldens = checkFrozenGoldens, listTags, readVerification }) {
+  const plan = planCandidate({ version, root, macosSigning });
   if (ref !== 'refs/heads/main') throw new Error(`Candidates are built from refs/heads/main, not ${ref}.`);
   if (!/^[0-9a-f]{40}$/.test(commit ?? '')) throw new Error(`Commit ${commit} is not a full SHA.`);
+  goldens(version, root);
   const tags = await listTags();
   if (tags.includes(plan.tag)) throw new Error(`Tag ${plan.tag} exists already. Raise the rc number for a new candidate.`);
   for (const tag of tags.filter(name => name.startsWith('v'))) {
@@ -279,7 +301,7 @@ function remoteTags(root) {
 }
 
 const USAGE = `Usage: node script/release/candidate.mjs <command>
-  plan --version <X.Y.Z-rc.N> --ref <ref> --commit <sha> --repository <owner/name> [--github-output <file>]
+  plan --version <X.Y.Z[-rc.N]> --ref <ref> --commit <sha> --repository <owner/name> [--macos-signing <value of CANAVERAL_MACOS_SIGNING>] [--github-output <file>]
   record --assets <directory> --trials <directory> --candidate-run <run id> --validation-run <url> --output <file> [--summary <file>] [--allow-test-data]
   resolve --tag <vX.Y.Z-rc.N> [--candidate-run <run id>] --repository <owner/name> [--github-output <file>]
   check-record --assets <directory> --record <file> [--digest <sha256>] [--version <version>] [--commit <sha>] [--allow-test-data]
@@ -294,7 +316,7 @@ const commands = {
   async plan(values) {
     required(values, ['version', 'ref', 'commit', 'repository']);
     const plan = await checkPlan({
-      version: values.version, ref: values.ref, commit: values.commit,
+      version: values.version, ref: values.ref, commit: values.commit, macosSigning: values['macos-signing'],
       listTags: async () => remoteTags(ROOT),
       readVerification: commit => readMainVerification({ repository: values.repository, commit, token: process.env.GITHUB_TOKEN }),
     });
@@ -328,7 +350,7 @@ const commands = {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const strings = ['version', 'ref', 'commit', 'repository', 'github-output', 'assets', 'trials', 'candidate-run', 'validation-run', 'output', 'summary', 'tag', 'record', 'digest'];
+    const strings = ['version', 'ref', 'commit', 'repository', 'github-output', 'assets', 'trials', 'candidate-run', 'validation-run', 'output', 'summary', 'tag', 'record', 'digest', 'macos-signing'];
     const { values, positionals } = parseArgs({ allowPositionals: true, options: { ...Object.fromEntries(strings.map(name => [name, { type: 'string' }])), 'allow-test-data': { type: 'boolean' } } });
     if (positionals.length !== 1 || !Object.hasOwn(commands, positionals[0])) throw new Error(USAGE);
     const { printed, output } = await commands[positionals[0]](values);

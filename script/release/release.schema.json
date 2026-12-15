@@ -46,7 +46,11 @@
         "archive": { "$ref": "#/$defs/file" },
         "sbom": { "$ref": "#/$defs/file" },
         "binaries": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/file" } },
-        "state_format": { "$ref": "#/$defs/state_format" }
+        "state_format": { "$ref": "#/$defs/state_format" },
+        "signature": {
+          "description": "Code signature of the macOS binaries: the linker's ad-hoc signature or Developer ID. Present for macOS targets only. A final release needs developer-id.",
+          "enum": ["adhoc", "developer-id"]
+        }
       }
     },
     "state_format": {

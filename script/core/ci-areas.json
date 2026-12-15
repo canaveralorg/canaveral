@@ -58,6 +58,23 @@
       "tools/"
     ],
     "release": [
+      "api/fixtures/exchanges/first-release.json",
+      "crates/canaveral-container/src/journal.rs",
+      "crates/canaveral-container/tests/fixtures/oci.json",
+      "crates/canaveral-domain/tests/fixtures/first-release-journal.json",
+      "crates/canaveral-domain/tests/fixtures/first-release-transcript.json",
+      "crates/canaveral-image-cache/tests/fixtures/image-journal-cnvimg02.json",
+      "crates/canaveral-mesh/src/journal.rs",
+      "crates/canaveral-mesh/tests/fixtures/mesh-revision-cmr2.json",
+      "crates/canaveral-storage/src/local.rs",
+      "crates/canaveral-storage/tests/fixtures/volume-journal-cnvol03.json",
+      "crates/canaveral-store/src/replication/wire.rs",
+      "crates/canaveral-store/src/tests/first-release-log.json",
+      "crates/canaveral-store/src/tests/first-release-records.jsonl",
+      "crates/canaveral-store/src/tests/first-release.snapshot",
+      "crates/canaveral-supervisor/src/record.rs",
+      "crates/canaveral-supervisor/tests/fixtures/record-cnvs-v6.json",
+      "crates/canaveral-supervisor/tests/fixtures/transition-cnvt.json",
       "script/release/"
     ],
     "linux-agent": [
@@ -364,6 +381,8 @@
     "script/lab/lab.test.mjs",
     "script/release/candidate.mjs",
     "script/release/cli.mjs",
+    "script/release/goldens.mjs",
+    "script/release/sign-macos.sh",
     "script/release/trial.mjs",
     "script/test_mesh_linux.sh",
     "script/test_mesh_macos.sh",
@@ -444,6 +463,12 @@
         "tooling"
       ],
       "reason": "Runs git, rustfmt, yq and actionlint from the paths it finds them at, on a temporary snapshot of the proposed tree. It starts no Cargo command."
+    },
+    "script/release/sign-macos.test.mjs": {
+      "areas": [
+        "release"
+      ],
+      "reason": "Runs script/release/sign-macos.sh by resolved path with bash, with every signing tool replaced by a stub in a temporary directory. It starts no Cargo command."
     }
   }
 }

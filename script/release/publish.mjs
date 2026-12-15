@@ -212,11 +212,14 @@ export class GitHubDestination {
  */
 export async function publishRelease({ assets, destination, notes = '', allowTestData = false }) {
   const release = verifyRelease({ directory: assets, allowTestData });
+  // Every release is signed: nothing starts without the signature beside SHA256SUMS.
+  const unsigned = DETACHED_ASSETS.filter(name => !existsSync(join(assets, name)));
+  if (unsigned.length) throw new Error(`The release directory has no ${unsigned.join(', ')}. Sign ${SUMS} before publishing.`);
   const tag = `v${release.version}`;
   const sums = readFileSync(join(assets, SUMS));
   const expected = new Map(sums.toString('latin1').trimEnd().split('\n').map(line => line.split('  ')).map(([digest, name]) => [name, digest]));
   expected.set(SUMS, sha256(sums));
-  for (const name of DETACHED_ASSETS) if (existsSync(join(assets, name))) expected.set(name, sha256(readFileSync(join(assets, name))));
+  for (const name of DETACHED_ASSETS) expected.set(name, sha256(readFileSync(join(assets, name))));
 
   // The tag must name the commit the verified assets were built from.
   const checkTag = async () => {
@@ -235,8 +238,9 @@ export async function publishRelease({ assets, destination, notes = '', allowTes
   // A draft that targets another commit would publish its tag there.
   else if (found.commit !== undefined && found.commit !== release.commit) throw new Error(`The draft for ${tag} targets ${found.commit}, but this release is of commit ${release.commit}.`);
   const uploaded = [];
-  // SHA256SUMS goes last, so a draft that lists it has every other file.
-  for (const name of [...expected.keys()].filter(name => name !== SUMS).sort().concat(SUMS)) {
+  // SHA256SUMS and then its signature go last, so a draft that lists either has every file they cover.
+  const covered = [...expected.keys()].filter(name => name !== SUMS && !DETACHED_ASSETS.includes(name)).sort();
+  for (const name of [...covered, SUMS, ...DETACHED_ASSETS]) {
     if ((await destination.upload(found, { name, bytes: readFileSync(join(assets, name)) })).uploaded) uploaded.push(name);
   }
   // The tag may have been pushed while the files were uploading.

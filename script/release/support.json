@@ -1,0 +1,6 @@
+{
+  "scope": "single-node install",
+  "supported": ["linux-x86_64", "macos-arm64"],
+  "trial_once": ["linux-arm64"],
+  "otherwise": "preview: fixture evidence only"
+}

@@ -4,10 +4,16 @@
 #   curl -fsSL https://github.com/seventwo-studio/canaveral/releases/latest/download/install.sh | sh
 #   sh install.sh --version X.Y.Z
 #
-# The script picks the archive for this machine, checks it against the
-# release's SHA256SUMS and runs the archive's own installer, `canaverald
+# The script picks the archive for this machine, checks the keyless Sigstore
+# signature over the release's SHA256SUMS with cosign, checks the archive
+# against SHA256SUMS and runs the archive's own installer, `canaverald
 # install`, as root. It embeds no version: without --version it installs the
 # latest release. See docs/core/releasing.md.
+#
+# The signature must come from the release workflow of
+# seventwo-studio/canaveral at the release tag. --checksum-only skips it when
+# cosign is not available: the checksums then prove the download is intact,
+# not who made it.
 #
 # CANAVERAL_RELEASES_URL replaces the releases address, for a mirror or a test
 # server. CANAVERAL_SUDO names the command that gains root; set it empty when
@@ -16,9 +22,12 @@ set -eu
 
 releases=${CANAVERAL_RELEASES_URL:-https://github.com/seventwo-studio/canaveral/releases}
 version=
+checksum_only=
+repository=seventwo-studio/canaveral
+issuer=https://token.actions.githubusercontent.com
 
 usage() {
-  echo 'Usage: install.sh [--version X.Y.Z[-rc.N]]'
+  echo 'Usage: install.sh [--version X.Y.Z[-rc.N]] [--checksum-only]'
 }
 
 fail() {
@@ -35,6 +44,10 @@ while [ $# -gt 0 ]; do
       ;;
     --version=*)
       version=${1#--version=}
+      shift
+      ;;
+    --checksum-only)
+      checksum_only=1
       shift
       ;;
     -h | --help)
@@ -75,6 +88,11 @@ elif command -v shasum > /dev/null 2>&1; then
 else
   fail 'sha256sum or shasum is required.'
 fi
+if [ -n "$checksum_only" ]; then
+  echo 'install.sh: warning: --checksum-only skips the signature. The checksums prove the download is intact, not who made it.' >&2
+elif ! command -v cosign > /dev/null 2>&1; then
+  fail 'cosign is required to check the release signature: see https://docs.sigstore.dev/cosign/system_config/installation/. Use --checksum-only to install without it; the checksums then prove integrity, not origin.'
+fi
 
 # Never follow a redirect from an https address to plain http.
 case $releases in
@@ -110,6 +128,16 @@ trap 'exit 1' HUP INT TERM
 download=$releases/download/v$version
 echo "Downloading Canaveral $version for $target."
 fetch --output "$work/SHA256SUMS" "$download/SHA256SUMS" || fail "Could not download SHA256SUMS of release $version."
+if [ -z "$checksum_only" ]; then
+  fetch --output "$work/SHA256SUMS.sigstore.json" "$download/SHA256SUMS.sigstore.json" ||
+    fail "Could not download SHA256SUMS.sigstore.json of release $version."
+  # Only the release workflow at the release tag signs a release.
+  cosign verify-blob --bundle "$work/SHA256SUMS.sigstore.json" \
+    --certificate-identity "https://github.com/$repository/.github/workflows/release.yaml@refs/tags/v$version" \
+    --certificate-oidc-issuer "$issuer" "$work/SHA256SUMS" > /dev/null ||
+    fail "The signature over SHA256SUMS of release $version does not verify as the release workflow of $repository at tag v$version."
+  echo "SHA256SUMS of release $version is signed by the release workflow at tag v$version."
+fi
 fetch --output "$work/$archive" "$download/$archive" || fail "Could not download $archive."
 
 listed=$(awk -v file="$archive" 'NF == 2 && $2 == file { count++ } END { print count + 0 }' "$work/SHA256SUMS")

@@ -14,7 +14,7 @@ The core is being rewritten in Rust. It is under construction and **not
 released**: nothing can be installed from `main` as a supported product, and a
 passing test here does not show that a guest boots or a machine fails over on real
 hardware. The contract documents say what is implemented and what is not accepted
-yet.
+yet. [Support](SUPPORT.md) says what 0.10.0 will support once it is published.
 
 Release 0.9, the earlier TypeScript controller, is no longer on `main`. Its code
 and documents are at tag
@@ -49,14 +49,19 @@ The web client and the TypeScript SDK were removed on 2026-12-15.
 ## Install
 
 Once a release is published, this installs the daemon on Linux x86-64, Linux
-arm64 or macOS on Apple silicon. The script checks the archive against the
-release's `SHA256SUMS` and runs `canaverald install` with `sudo`:
+arm64 or macOS on Apple silicon. It needs
+[cosign](https://docs.sigstore.dev/cosign/system_config/installation/): the
+script checks the keyless Sigstore signature over the release's `SHA256SUMS`,
+checks the archive against `SHA256SUMS` and runs `canaverald install` with
+`sudo`:
 
 ```sh
 curl -fsSL https://github.com/seventwo-studio/canaveral/releases/latest/download/install.sh | sh
 ```
 
-Add `-s -- --version X.Y.Z` after `sh` for a particular release. No release of
+Add `-s -- --version X.Y.Z` after `sh` for a particular release.
+`--checksum-only` installs without cosign; the checksums then prove the
+download is intact, not who made it. No release of
 the new core is published yet; [releasing](docs/core/releasing.md#the-install-script)
 describes the script, the release candidate workflow and the publisher.
 

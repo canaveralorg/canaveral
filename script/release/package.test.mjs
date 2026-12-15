@@ -9,9 +9,9 @@ import { pack, unpack } from './archive.mjs';
 import { EXTRA_ASSETS, RECORD, STD_NOTICES, SUMS, TARGETS, archiveName, coveredAssets, sbomName } from './assets.mjs';
 import { REGISTRY, combine, lockChecksums, parseTree } from './cargo.mjs';
 import { createLicenses } from './licenses.mjs';
-import { ROOT, checkPlatformFloor, checkRelease, describeBuild, elfVersionNeeds, machoMinimums, packageRelease, parseRecord, parseStateFormat, verifyRelease } from './package.mjs';
+import { ROOT, checkPlatformFloor, checkRelease, describeBuild, elfVersionNeeds, machoMinimums, macosSignature, packageRelease, parseRecord, parseStateFormat, verifyRelease } from './package.mjs';
 import { createSbom } from './sbom.mjs';
-import { placeholderBinary, writePlaceholderBuild } from './test_data.mjs';
+import { codeSignature, placeholderBinary, withCodeSignature, writePlaceholderBuild } from './test_data.mjs';
 import { rustStdNotices, toolchainChannel } from './toolchain.mjs';
 
 const VERSION = '0.10.0-rc.1', COMMIT = 'a'.repeat(40);
@@ -27,7 +27,7 @@ function temporary(t) {
 }
 
 /** A source tree with two registry packages, and placeholder builds for every target. */
-function fixture(t) {
+function fixture(t, { version = VERSION } = {}) {
   const root = temporary(t), builds = join(root, 'builds');
   writeFileSync(join(root, 'LICENSE'), 'MIT License\n');
   // The files copied into every release, as the repository has them.
@@ -37,7 +37,7 @@ function fixture(t) {
     mkdirSync(join(root, name));
     writeFileSync(join(root, name, 'LICENSE'), `Licence of ${name}\n`);
   }
-  for (const target of Object.keys(TARGETS)) writePlaceholderBuild({ builds, target, version: VERSION, commit: COMMIT, stateFormat: FORMAT });
+  for (const target of Object.keys(TARGETS)) writePlaceholderBuild({ builds, target, version, commit: COMMIT, stateFormat: FORMAT });
   const item = (name, version, registry, license = 'MIT') => ({ name, version, license, source: registry ? REGISTRY : null, manifest_path: join(root, name, 'Cargo.toml'), repository: null, license_file: null });
   const closure = combine(
     { packages: [item('canaverald', '0.1.0'), item('canaveral-cli', '0.1.0'), item('alpha', '1.0.0', true, 'MIT/Apache-2.0'), item('beta', '2.0.0', true), item('unused', '1.0.0', true)] },
@@ -47,7 +47,7 @@ function fixture(t) {
     },
     new Map([['alpha@1.0.0', '1'.repeat(64)], ['beta@2.0.0', '2'.repeat(64)]]),
   );
-  const run = (output, overrides = {}) => packageRelease({ builds, output: join(root, output), version: VERSION, commit: COMMIT, candidateRun: 'test-1', allowTestData: true, root, closureOf: () => closure, stdNotices: () => STD, ...overrides });
+  const run = (output, overrides = {}) => packageRelease({ builds, output: join(root, output), version, commit: COMMIT, candidateRun: 'test-1', allowTestData: true, root, closureOf: () => closure, stdNotices: () => STD, ...overrides });
   const verify = (output, overrides = {}) => verifyRelease({ directory: join(root, output), allowTestData: true, ...overrides });
   return { root, builds, closure, run, verify };
 }
@@ -116,7 +116,9 @@ test('verify fails on a missing, extra or altered asset', t => {
   }
   assert.throws(broken(at => rmSync(join(at, SUMS))), /ENOENT/);
   assert.throws(broken(at => writeFileSync(join(at, 'notes.txt'), '')), /notes\.txt is not listed in SHA256SUMS/);
-  assert.throws(broken(at => writeFileSync(join(at, 'SHA256SUMS.sigstore.json'), '')), /is not listed in SHA256SUMS/);
+  // The Sigstore bundle signs SHA256SUMS, so it sits beside it unlisted; nothing else may.
+  broken(at => writeFileSync(join(at, 'SHA256SUMS.sigstore.json'), '{}'))();
+  assert.throws(broken(at => writeFileSync(join(at, 'SHA256SUMS.sig'), '')), /SHA256SUMS\.sig is not listed in SHA256SUMS/);
   assert.throws(broken(at => appendFileSync(join(at, SUMS), readFileSync(join(at, SUMS), 'utf8').split('\n')[0] + '\n')), /invalid or repeated line/);
   assert.throws(broken(at => appendFileSync(join(at, SUMS), `${'0'.repeat(64)}  ../outside\n`)), /invalid or repeated line/);
 });
@@ -466,4 +468,63 @@ test('package and describe refuse binaries above the platform floors', t => {
   assert.throws(() => describeBuild({ directory: join(builds, 'macos-arm64'), target: 'macos-arm64', commit: COMMIT }), /canaverald for macos-arm64 needs macOS 26\.0/);
   rebuild('linux-x86_64', elf({ 'libc.so.6': ['GLIBC_2.38'] }));
   assert.throws(() => describeBuild({ directory: join(builds, 'linux-x86_64'), target: 'linux-x86_64', commit: COMMIT }), /needs glibc 2\.38/);
+});
+
+/** Mark one target's placeholder build as signed with `signature`, as describe records it. */
+function recordSignature(builds, target, signature) {
+  const path = join(builds, target, 'build.json'), record = JSON.parse(readFileSync(path, 'utf8'));
+  record.signature = signature;
+  writeFileSync(path, JSON.stringify(record, null, 2) + '\n');
+}
+
+test('describe records the macOS signature and refuses one without Developer ID', t => {
+  const signed = kind => withCodeSignature(macho([buildVersion(15, 0)]), codeSignature(kind));
+  const calls = [];
+  const codesign = authority => (command, args) => { calls.push([command, ...args]); return `Executable=${args.at(-1)}\nAuthority=${authority}\n`; };
+  const files = kinds => kinds.map((kind, index) => ({ name: ['canaverald', 'canaveral'][index], path: `/build/${index}`, bytes: signed(kind) }));
+  assert.equal(macosSignature(files(['adhoc', 'adhoc']), codesign('unused')), 'adhoc');
+  assert.deepEqual(calls, [], 'an ad-hoc signature needs no codesign');
+  assert.equal(macosSignature(files(['signed', 'signed']), codesign('Developer ID Application: Example (TEAM123456)')), 'developer-id');
+  assert.deepEqual(calls.map(call => call.slice(0, 3)), [['codesign', '-dv', '--verbose=2'], ['codesign', '-dv', '--verbose=2']]);
+  assert.throws(() => macosSignature(files(['signed', 'signed']), codesign('Apple Development: Someone (ABCDE12345)')), /canaverald is signed, but not with a Developer ID Application certificate/);
+  assert.throws(() => macosSignature(files(['adhoc', 'signed']), codesign('Developer ID Application: Example (TEAM123456)')), /signed differently: adhoc and developer-id/);
+  // describe reads the signature before it runs a binary.
+  const { builds } = fixture(t), directory = join(builds, 'macos-arm64');
+  for (const name of ['canaverald', 'canaveral']) writeFileSync(join(directory, name), signed('signed'));
+  assert.throws(() => describeBuild({ directory, target: 'macos-arm64', commit: COMMIT, exec: codesign('Apple Development: Someone (ABCDE12345)') }), /not with a Developer ID Application certificate/);
+  for (const name of ['canaverald', 'canaveral']) writeFileSync(join(directory, name), macho([buildVersion(15, 0)]));
+  assert.throws(() => describeBuild({ directory, target: 'macos-arm64', commit: COMMIT }), /is unsigned/);
+});
+
+test('a candidate may be ad-hoc signed and a final release may not', t => {
+  const candidate = fixture(t);
+  const release = candidate.run('out');
+  assert.deepEqual(release.targets.map(item => item.signature), [undefined, undefined, 'adhoc']);
+  candidate.verify('out');
+
+  const final = fixture(t, { version: '0.10.0' });
+  assert.throws(() => final.run('adhoc'), /Release 0\.10\.0 is final, but its macos-arm64 binaries are not Developer ID signed/);
+  assert.ok(!existsSync(join(final.root, 'adhoc')));
+  recordSignature(final.builds, 'macos-arm64', 'developer-id');
+  assert.equal(final.run('signed').targets[2].signature, 'developer-id');
+  final.verify('signed', { version: '0.10.0' });
+  // Verify, and so publish, refuse a final release that records ad-hoc binaries, even with consistent checksums.
+  const copy = join(final.root, 'edited');
+  cpSync(join(final.root, 'signed'), copy, { recursive: true });
+  const record = JSON.parse(readFileSync(join(copy, RECORD), 'utf8'));
+  record.targets[2].signature = 'adhoc';
+  writeFileSync(join(copy, RECORD), JSON.stringify(record, null, 2) + '\n');
+  resum(copy);
+  assert.throws(() => final.verify('edited'), /is final, but its macos-arm64 binaries are not Developer ID signed/);
+});
+
+test('only macOS targets record a signature', t => {
+  const { builds, run } = fixture(t);
+  const release = run('out');
+  const changed = change => { const copy = structuredClone(release); change(copy); return () => checkRelease(copy); };
+  assert.throws(changed(copy => { copy.targets[0].signature = 'adhoc'; }), /records a signature for linux-x86_64; only macOS targets have one/);
+  assert.throws(changed(copy => { delete copy.targets[2].signature; }), /must record the signature of the macos-arm64 binaries/);
+  assert.throws(changed(copy => { copy.targets[2].signature = 'signed'; }), /signature must be one of adhoc, developer-id/);
+  recordSignature(builds, 'linux-arm64', 'adhoc');
+  assert.throws(() => run('linux'), /records a signature for linux-arm64/);
 });

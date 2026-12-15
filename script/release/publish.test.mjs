@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { SUMS, TARGETS } from './assets.mjs';
+import { SIGNATURE, SUMS, TARGETS } from './assets.mjs';
 import { ROOT, packageRelease } from './package.mjs';
 import { DirectoryDestination, GitHubDestination, checkAssets, publishRelease } from './publish.mjs';
 import { writePlaceholderBuild } from './test_data.mjs';
@@ -19,14 +19,15 @@ function temporary(t) {
   return directory;
 }
 
-/** A packaged test-data release directory. */
-function release(t) {
+/** A packaged test-data release directory, with a stand-in for the Sigstore bundle the sign job writes. */
+function release(t, { signed = true } = {}) {
   const root = temporary(t), builds = join(root, 'builds');
   for (const target of Object.keys(TARGETS)) writePlaceholderBuild({ builds, target, version: VERSION, commit: COMMIT, stateFormat: { schema: 50, raft: 47, snapshot: 'CNVSNP42' } });
   packageRelease({
     builds, output: join(root, 'assets'), version: VERSION, commit: COMMIT, candidateRun: 'publish-1', allowTestData: true, root: ROOT,
     closureOf: () => ({ roots: {}, packages: new Map() }), stdNotices: () => ({ version: '1.99.1', bytes: Buffer.from('notices\n') }),
   });
+  if (signed) writeFileSync(join(root, 'assets', SIGNATURE), '{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json"}\n');
   return join(root, 'assets');
 }
 
@@ -117,7 +118,8 @@ test('the directory destination publishes once and a repeat changes nothing', as
   assert.equal(first.tag, TAG);
   assert.equal(first.state, 'absent');
   assert.deepEqual([...first.uploaded].sort(), files(assets));
-  assert.equal(first.uploaded.at(-1), SUMS);
+  // SHA256SUMS and then its signature go last.
+  assert.deepEqual(first.uploaded.slice(-2), [SUMS, SIGNATURE]);
   const found = await destination.find(TAG);
   assert.equal(found.state, 'published');
   assert.equal(found.prerelease, true);
@@ -184,8 +186,8 @@ test('the GitHub destination drafts, uploads and publishes through the REST API'
 
 test('a GitHub upload that stopped part way is replaced on the next run', async t => {
   const assets = release(t), fake = github({ digests: false });
-  // The publisher uploads SHA256SUMS last.
-  const order = files(assets).filter(name => name !== SUMS).concat(SUMS), failing = order[3];
+  // The publisher uploads SHA256SUMS and then its signature last.
+  const order = files(assets).filter(name => name !== SUMS && name !== SIGNATURE).concat(SUMS, SIGNATURE), failing = order[3];
   fake.state.failUpload = failing;
   await assert.rejects(publishRelease({ assets, destination: fake.destination, allowTestData: true }), /502/);
   assert.equal(fake.releases[0].draft, true);
@@ -265,4 +267,29 @@ test('the publisher refuses a tag or a draft at another commit', async t => {
   const recorded = new DirectoryDestination(temporary(t));
   await publishRelease({ assets, destination: recorded, allowTestData: true });
   assert.equal((await recorded.find(TAG)).commit, COMMIT);
+});
+
+test('the publisher refuses to start without the signature', async t => {
+  const assets = release(t, { signed: false }), root = temporary(t), destination = new DirectoryDestination(root);
+  await assert.rejects(publishRelease({ assets, destination, allowTestData: true }), /has no SHA256SUMS\.sigstore\.json\. Sign SHA256SUMS before publishing/);
+  assert.equal((await destination.find(TAG)).state, 'absent');
+  const fake = github();
+  await assert.rejects(publishRelease({ assets, destination: fake.destination, allowTestData: true }), /has no SHA256SUMS\.sigstore\.json/);
+  assert.deepEqual(fake.requests, []);
+});
+
+test('a run that stopped between SHA256SUMS and its signature converges', async t => {
+  const assets = release(t), fake = github();
+  fake.state.failUpload = SIGNATURE;
+  await assert.rejects(publishRelease({ assets, destination: fake.destination, allowTestData: true }), /502/);
+  const [draft] = fake.releases;
+  assert.equal(draft.draft, true);
+  assert.ok(draft.assets.some(asset => asset.name === SUMS && asset.state === 'uploaded'));
+  // The draft has SHA256SUMS but no finished signature, so it stays a draft.
+  assert.notEqual(draft.assets.find(asset => asset.name === SIGNATURE)?.state, 'uploaded');
+  const result = await publishRelease({ assets, destination: fake.destination, allowTestData: true });
+  assert.equal(result.state, 'draft');
+  assert.deepEqual(result.uploaded, [SIGNATURE]);
+  assert.equal(fake.releases[0].draft, false);
+  assert.deepEqual(fake.releases[0].assets.map(asset => asset.name).sort(), files(assets));
 });

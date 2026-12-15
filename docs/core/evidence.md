@@ -11,17 +11,23 @@ works ([principle 8](../architecture.md#principles)). **Nothing in this matrix
 is marked supported.** A `trial record` cell says that a recorded run on real
 hardware exists and what it showed; no cell is one yet, because every recorded
 run of the new core is a single-machine rehearsal. Which records are enough to
-call a capability supported is the [mandatory proof](#mandatory-proof) list,
-which the owner has not chosen.
+call a capability supported is the [mandatory proof](#mandatory-proof) list:
+for 0.10.0, a single-node install only.
 
 ## How it is checked
 
 [`check-evidence.mjs`](../../script/core/check-evidence.mjs) reads this page and
 the coverage map in the `validate` job. It fails when a coverage capability
 matches no family, a family matches no capability, a hosted job has no owning
-family, a cell uses a word outside the vocabulary, a `trial record` cell links
-no tracked record file or gives no revision of 7 to 40 hexadecimal digits, or a
-[mandatory proof](#mandatory-proof) row has no `trial record` in its cell. Keep
+family, a cell uses a word outside the vocabulary, or a `trial record` cell
+links no tracked record file or gives no revision of 7 to 40 hexadecimal
+digits. A [mandatory proof](#mandatory-proof) row whose cell has neither a
+`trial record` nor the alternative the row names is a release blocker: the
+checker lists it, also in the job summary, and passes. With
+`--release <version>` it refuses a final version while any blocker is left; for
+a candidate (`-rc.N`) it only reports, because candidates produce the trial
+evidence. The [release workflow](releasing.md#promote-a-candidate-dry-run)
+runs it that way before it signs or publishes anything. Keep
 the tables in the form they have: one family per row, terms in code spans and
 each detail in parentheses.
 
@@ -36,6 +42,8 @@ parentheses. No other words appear as terms.
 | `fixture only` | Tests, fixtures or single-machine rehearsals for this platform exist, but no required job runs them on it and no run on real hardware of this platform is recorded. The detail says where they run; for a rehearsal it links the record and gives the revision it ran. |
 | `trial record` | A recorded run on real hardware of this platform: separate physical machines of that platform, not virtual machines sharing one host. The detail links the record and gives the revision it ran. A single-machine rehearsal, such as a run in the guests of the [Linux lab](lab.md), is never a trial record. |
 | `not claimed` | Nothing on this platform shows the family works. The detail gives the reason when there is one, such as a family that applies to another platform only. |
+| `builds, not trialled` | The release builds and packages the family for this platform, but no trial run of it is recorded. It meets a [mandatory proof](#mandatory-proof) only where that row names it as the alternative. The detail names the build. |
+| `preview: fixture evidence only` | A release calls the family a preview on this platform: whatever else the cell says, no support is claimed. Every family without a mandatory proof row ships as this. |
 
 ## Runners
 
@@ -182,15 +190,21 @@ and gated ones under `uncovered`. None is proven on any platform.
 
 ## Mandatory proof
 
-The owner has not yet chosen which families need a trial record on which
-platform before the first release may call them supported. Until that list is
-chosen this table stays empty, and the evidence checker, which already applies
-the rule, enforces nothing. Each row will name one family, one platform and the proof required.
+"Supported" in 0.10.0 means a single-node install only, on Linux x86-64 and
+macOS on Apple silicon; Linux arm64 needs one run or is listed as "builds, not
+trialled" (owner decision of 15 December 2026, in the
+[decision log](../architecture.md#decision-log)). Each row names one family,
+one platform, the proof required and, where the decision allows one, the term
+that also meets it. Every other family, and every other platform of these
+families, ships as `preview: fixture evidence only`.
 
-Only a `trial record` cell meets a required proof. A `fixture only` cell never
-does, and neither does a single-machine rehearsal, whatever it showed; the
-checker must count a row as met only when the cell for its family and platform
-is a `trial record`.
+Only a `trial record` cell, or the alternative its row names, meets a required
+proof. A `fixture only` cell never does, and neither does a single-machine
+rehearsal, whatever it showed. An unmet row blocks a final release, not a pull
+request; see [how it is checked](#how-it-is-checked).
 
-| Family | Platform | Required proof |
-| --- | --- | --- |
+| Family | Platform | Required proof | Also met by |
+| --- | --- | --- | --- |
+| `installer` | `linux-x86_64` | A single-node install on a real machine: the [installer trial](../../crates/canaveral-install/TRIAL.md) installs the daemon, signs in with the CLI and uninstalls | |
+| `installer` | `macos-arm64` | The same single-node install trial on a real Mac with Apple silicon | |
+| `installer` | `linux-arm64` | The same single-node install trial on a real Linux arm64 machine | `builds, not trialled` |

@@ -886,6 +886,7 @@ jobs:
           go_path=$(go env GOPATH)
           echo "$go_path/bin" >> "$GITHUB_PATH"
       - run: npm run test:tools
+      - run: node script/release/goldens.mjs check
       - run: node --test tools/linux-guest-builder/*.test.mjs
 
   linux-agent:

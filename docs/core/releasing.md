@@ -5,10 +5,11 @@ of `canaverald` and the `canaveral` CLI. **Nothing publishes a release yet.**
 The [release candidate workflow](#build-a-candidate) builds, trials, attests
 and records a candidate and keeps it as workflow artifacts. The
 [release workflow](#promote-a-candidate-dry-run) resolves an administrator's
-tag to that candidate, verifies it and publishes it to a directory only. The
-[publisher](#publish-a-release) and the [install script](#the-install-script)
-exist, but no workflow runs the publisher against GitHub. The
-[later changes](#what-later-changes-add) add signing and publishing.
+tag to that candidate, verifies it, signs its `SHA256SUMS` and publishes it to
+a directory only. The [publisher](#publish-a-release) and the
+[install script](#the-install-script) exist, but no workflow runs the
+publisher against GitHub. The [later changes](#what-later-changes-add) add
+publishing.
 
 ## What a release contains
 
@@ -27,7 +28,8 @@ it.
 | `<archive>.cdx.json` | CycloneDX 1.6 bill of materials for that archive |
 | `release.json` | The release record described below |
 | `install.sh` | The [install script](#the-install-script), copied byte for byte from [`script/release/install.sh`](../../script/release/install.sh) |
-| `SHA256SUMS` | SHA-256 of every other file |
+| `SHA256SUMS` | SHA-256 of every other file except the signature |
+| `SHA256SUMS.sigstore.json` | Keyless Sigstore bundle that signs `SHA256SUMS` as the [release workflow](#promote-a-candidate-dry-run) at the release tag. It is made from `SHA256SUMS`, so `SHA256SUMS` does not list it (`DETACHED_ASSETS` in [`assets.mjs`](../../script/release/assets.mjs)). |
 
 `release.json` follows
 [`release.schema.json`](../../script/release/release.schema.json). It records
@@ -85,7 +87,8 @@ placeholders for the Linux targets.
 2. Describe the build **on the target's own system**. The command runs both
    binaries and writes their versions, digests and state formats to
    `build.json` beside them. Sign macOS binaries before this step, because
-   signing changes their digests.
+   signing changes their digests. For macOS it also records the
+   [signature](#macos-signing-and-final-releases), `adhoc` or `developer-id`.
 
    ```sh
    node script/release/cli.mjs describe --build target/builds/macos-arm64 --target macos-arm64
@@ -117,8 +120,9 @@ placeholders for the Linux targets.
 - it was described at another commit, or its binaries changed afterwards;
 - its binaries are for another system or processor;
 - its binaries need a newer system than the [platform floor](#platform-floors);
-- a binary reports another version than the release; or
-- the targets disagree about the state format.
+- a binary reports another version than the release;
+- the targets disagree about the state format; or
+- the release is final and its macOS binaries are not Developer ID signed.
 
 
 Packaging the same inputs twice with the same Node version and Rust toolchain
@@ -184,9 +188,10 @@ gh workflow run release-candidate.yaml --ref main -f version=0.10.0-rc.1
 
 | Job | Does |
 | --- | --- |
-| `plan` | `cli.mjs version <version> --matches-workspace`, then [`candidate.mjs plan`](../../script/release/candidate.mjs). It refuses a version without `-rc.N` or other than the workspace version, a ref other than `refs/heads/main`, a version whose tag exists or that is not above every `v*` tag on `origin`, and a commit whose latest `Verify main validation` run for a push to `main` did not conclude `success`. It names the runner of each build and trial and the validation run. |
-| `build` | One job per target on GitHub-hosted runners: `cargo build --release --locked` with the path remapping above, then `describe` on the same machine. Linux builds run in a `debian:12` container so the binaries need glibc 2.36 at most; `macos-arm64` builds on `macos-15` with `MACOSX_DEPLOYMENT_TARGET=15.0`. |
-| `package` | `package` and `verify` over the three builds, at the dispatched commit |
+| `plan` | `cli.mjs version <version> --matches-workspace`, then [`candidate.mjs plan`](../../script/release/candidate.mjs). It refuses a version other than the workspace version, a final version (without `-rc.N`) unless `CANAVERAL_MACOS_SIGNING` is `enabled`, a version at or above `0.10.0-rc.1` unless the [state goldens](#state-compatibility-from-0100) are frozen and match, a ref other than `refs/heads/main`, a version whose tag exists or that is not above every `v*` tag on `origin`, and a commit whose latest `Verify main validation` run for a push to `main` did not conclude `success`. It names the runner of each build and trial and the validation run. |
+| `build` | One job per target on GitHub-hosted runners: `cargo build --release --locked` with the path remapping above, then `describe` on the same machine. Linux builds run in a `debian:12` container so the binaries need glibc 2.36 at most; `macos-arm64` builds on `macos-15` with `MACOSX_DEPLOYMENT_TARGET=15.0`. With signing enabled, the macOS build skips `describe` and uploads `unsigned-macos-arm64` instead. |
+| `sign-macos` | Only when `CANAVERAL_MACOS_SIGNING` is `enabled`: [Developer ID signing](#macos-signing-and-final-releases) and notarisation of the macOS binaries, then `describe` on `macos-15`, uploading `build-macos-arm64` |
+| `package` | `package` and `verify` over the three builds, at the dispatched commit. It runs when every build passed and `sign-macos` passed or was skipped. |
 | `trial` | The [install trial](#the-install-trial) on `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`, each uploading its evidence as `trial-<target>` |
 | `attest` | Verifies the packaged bytes again, records GitHub build provenance for every file and uploads them as the artifact `canaveral-<version>-candidate` |
 | `record` | Writes [`candidate.json`](#the-candidate-record) from the assets and the trial evidence, uploads it as `candidate-record` and puts the tag command in the job summary |
@@ -196,10 +201,75 @@ packaged archives and the attested files are the trialled ones. Runs for one
 version queue behind each other and are never cancelled. Every action is
 pinned to a full commit SHA. Builds use no cache.
 
-macOS binaries keep the ad-hoc signature the linker gives them. Developer ID
-signing needs credentials the workflow does not have, and a final release is
-refused until it is in place. `release.json` does not record the signature
-yet: its schema has no field for it.
+Until `CANAVERAL_MACOS_SIGNING` is `enabled`, macOS binaries keep the ad-hoc
+signature the linker gives them, and a final release is refused.
+
+### macOS signing and final releases
+
+A release candidate (`X.Y.Z-rc.N`) may ship macOS binaries with the linker's
+ad-hoc signature. A final release (`X.Y.Z`) needs Developer ID signing of the
+macOS binaries ([decision log](../architecture.md#decision-log)).
+
+`describe` reads the code signature of each macOS binary from its
+`LC_CODE_SIGNATURE` load command
+([`signing.mjs`](../../script/release/signing.mjs)). It records `adhoc` for the
+linker's signature and `developer-id` when `codesign -dv` names a
+`Developer ID Application` authority. It refuses an unsigned binary, binaries
+signed differently and a signature by any other certificate. `release.json`
+carries that `signature` for each macOS target and never for a Linux one; the
+[schema](../../script/release/release.schema.json) allows `adhoc` and
+`developer-id`. The rule is enforced in three places:
+
+| Where | Refuses |
+| --- | --- |
+| `candidate.mjs plan` | A final version unless the repository variable `CANAVERAL_MACOS_SIGNING` is `enabled`, which the workflow passes as `--macos-signing` through the environment |
+| `cli.mjs package` | A final release whose macOS target records `adhoc` |
+| `cli.mjs verify` | The same, so `publish.mjs` and the release workflow refuse it too |
+
+A final version is also refused while a
+[mandatory proof](evidence.md#mandatory-proof) lacks a trial record: for
+0.10.0, a single-node install on Linux x86-64 and macOS on Apple silicon, and
+on Linux arm64 a trial or a build that is listed as not trialled. The `verify`
+job of the release workflow runs
+`node script/core/check-evidence.mjs --release "$VERSION"` before anything is
+signed or published. For a candidate the command only lists the blockers.
+
+The `sign-macos` job of the candidate workflow signs and notarises. It runs on
+`macos-15` in the `release-signing` environment, only when the variable is
+`enabled`. The macOS build then uploads its binaries undescribed as
+`unsigned-macos-arm64`, and
+[`sign-macos.sh`](../../script/release/sign-macos.sh):
+
+1. checks every credential first and stops, naming the missing ones, before
+   it calls any tool;
+2. imports the certificate into a temporary keychain with a random password,
+   which a trap deletes however the script ends;
+3. runs `codesign --force --options runtime --timestamp` with the
+   `Developer ID Application` identity on both binaries, then
+   `codesign --verify --strict --verbose=2`;
+4. zips the binaries with `ditto -c -k`, submits them with
+   `xcrun notarytool submit --wait` and requires the status `Accepted`.
+
+The job then runs `describe`, which records `developer-id`, and uploads
+`build-macos-arm64`. `package` takes it like any other build. Bare Mach-O
+binaries cannot be stapled, so Gatekeeper checks the notarisation online the
+first time a binary runs. The script prints no secret.
+
+Before the first final release the owner adds, in a `release-signing`
+environment of the repository:
+
+| Secret | Content |
+| --- | --- |
+| `MACOS_DEVELOPER_ID_P12` | The Developer ID Application certificate and its private key, PKCS#12, base64 |
+| `MACOS_DEVELOPER_ID_PASSWORD` | The password of that PKCS#12 file |
+| `NOTARY_KEY_P8` | An App Store Connect API key for notarisation, the text of its `.p8` file |
+| `NOTARY_KEY_ID` | That key's id |
+| `NOTARY_ISSUER` | Its issuer id |
+
+and then sets the repository variable `CANAVERAL_MACOS_SIGNING` to `enabled`.
+With the variable unset the candidate workflow runs as before: `sign-macos` is
+skipped and the macOS build describes its own ad-hoc signed binaries. The job
+has never run: no credentials exist yet.
 
 ### The candidate record
 
@@ -289,11 +359,16 @@ gh workflow run release.yaml --ref main -f tag=v0.10.0-rc.1
 | Job | Does |
 | --- | --- |
 | `resolve` | Checks out the tag and runs `candidate.mjs resolve`. It refuses a final version (a final release waits for Developer ID signing), a version other than the tagged workspace version, a lightweight tag, a tag without exactly one `Candidate-Run` and one `Candidate-Digest` trailer, a `candidate_run` input other than the trailer, a run that is not a successful Release candidate run of the tagged commit, a run without unexpired `canaveral-<version>-candidate` and `candidate-record` artifacts, and a `SHA256SUMS` digest without an attestation in the repository |
-| `verify` | Downloads both artifacts from the candidate run, runs `cli.mjs verify` and `candidate.mjs check-record` with the tag's digest, then `gh attestation verify` on every file against the Release candidate workflow and the tagged commit |
-| `publish-dry-run` | Checks the record again and runs `cli.mjs publish --destination dir` into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
+| `verify` | Runs `check-evidence.mjs --release <version>`, which refuses a final version with an unmet mandatory proof. Downloads both artifacts from the candidate run, runs `cli.mjs verify` and `candidate.mjs check-record` with the tag's digest, then `gh attestation verify` on every file against the Release candidate workflow and the tagged commit |
+| `sign` | Downloads the candidate, installs cosign with `sigstore/cosign-installer`, runs `cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS`, checks the bundle with `cosign verify-blob` against the identity `https://github.com/<repository>/.github/workflows/release.yaml@<ref>` and the issuer `https://token.actions.githubusercontent.com`, and uploads it as `release-signature` |
+| `publish-dry-run` | Checks the record again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination dir` into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
 
-Every job holds read permissions only, and every action is pinned to a full
-commit SHA.
+Every job holds read permissions only, except that `sign` may mint the OIDC
+token (`id-token: write`) that the keyless signature needs. Every action is
+pinned to a full commit SHA. A dispatch runs on a branch, so a dry run signs
+as `release.yaml@refs/heads/main`. The install script never accepts that
+identity: it requires `release.yaml@refs/tags/v<version>`, which only a run on
+the release tag has.
 
 ## Publish a release
 
@@ -308,7 +383,8 @@ node script/release/cli.mjs publish --assets target/assets --destination github 
   --repository seventwo-studio/canaveral --notes notes.md
 ```
 
-The publisher verifies the directory, finds the release for tag
+The publisher verifies the directory and refuses to start without
+`SHA256SUMS.sigstore.json` beside `SHA256SUMS`. It finds the release for tag
 `v<version>` and then:
 
 - refuses to go on when tag `v<version>` exists and points at a commit other
@@ -317,10 +393,11 @@ The publisher verifies the directory, finds the release for tag
   and targeting the commit in `release.json`, so a tag GitHub creates on
   publishing names that commit and not the default branch head. A draft
   that targets another commit is refused;
-- uploads each missing file, `SHA256SUMS` last. A file already in the draft
-  with the same bytes is kept, and one with other bytes is refused;
+- uploads each missing file, then `SHA256SUMS`, then its signature. A file
+  already in the draft with the same bytes is kept, and one with other bytes
+  is refused;
 - publishes the draft only when its files are exactly those `SHA256SUMS`
-  lists, plus `SHA256SUMS` itself and any signature next to it.
+  lists, plus `SHA256SUMS` itself and its signature.
 
 A run that stopped part way converges when it is repeated: it finds the draft,
 deletes an upload GitHub left unfinished, and uploads what is missing. A
@@ -343,12 +420,21 @@ sh install.sh --version 0.10.0-rc.1
 
 It maps `uname` to `linux-x86_64`, `linux-arm64` or `macos-arm64` and
 refuses any other system. Without `--version` it resolves the latest
-release. It downloads the archive and `SHA256SUMS`, refuses the archive
-unless its SHA-256 matches the one line that lists it, and runs
+release. It downloads `SHA256SUMS` and `SHA256SUMS.sigstore.json` and runs
+the [cosign command below](#verify-a-download) against the identity of the
+release workflow at tag `v<version>`, before it downloads the archive. It
+refuses the archive unless its SHA-256 matches the one line that lists it, and
+runs
 `canaverald install` from the archive with `sudo` unless it runs as root.
 It installs the daemon only; the `canaveral` CLI stays in the archive.
 `CANAVERAL_RELEASES_URL` replaces the releases address, and
 `CANAVERAL_SUDO` the command that gains root (empty for none).
+
+cosign is a prerequisite. Without it the script stops and names
+`--checksum-only`, which skips the signature and downloads no bundle. It then
+prints a warning that the checksums prove the download is intact, not who made
+it. The identity is always that of `seventwo-studio/canaveral`, also when
+`CANAVERAL_RELEASES_URL` names a mirror.
 
 ## Write the release notes
 
@@ -361,6 +447,36 @@ compatibility changes, features, fixes and other changes. A commit is a
 compatibility change when its type has a `!`, it has a `BREAKING CHANGE:`
 footer, or the "Wire and export changes" section of its pull request says
 anything other than "None." The text of the footer or section is included.
+
+With `--version`, the command writes the full notes of that release, and
+`--candidate` names its `candidate.json`:
+
+```sh
+node script/release/cli.mjs notes --from <previous tag> --to <commit> \
+  --version 0.10.0-rc.1 --candidate record/candidate.json --output notes.md
+```
+
+Two sections follow the commit sections:
+
+- **Support** lists each target of
+  [`support.json`](../../script/release/support.json). A target in
+  `supported` is supported for a single-node install. A target in
+  `trial_once`, Linux arm64, is "supported (one trial run)" when the
+  candidate record holds a passed trial of it, and otherwise "builds, not
+  trialled". Clustering, joining machines, Canaveral OS, virtual machines,
+  containers, the mesh and capabilities are "preview: fixture evidence only",
+  with a link to the [evidence](evidence.md) at the release tag.
+- **Verify this release** gives the exact `cosign verify-blob` command for
+  tag `v<version>` and the [checksum commands](#verify-a-download).
+
+`support.json` is the one list of supported targets: the candidate record
+requires a passed trial of every `supported` target (`REQUIRED_TRIALS` in
+[`candidate.mjs`](../../script/release/candidate.mjs)). To change what a
+release supports, edit `support.json` in the change that prepares the
+release, together with [SUPPORT.md](../../SUPPORT.md). It may name only the
+targets in `assets.mjs`, each once, and must support at least one;
+`readSupport` in [`notes.mjs`](../../script/release/notes.mjs) refuses
+anything else.
 
 When a pull request changes a state format, put one line per format in that
 section:
@@ -381,21 +497,69 @@ node script/release/cli.mjs gate --previous previous/release.json --next target/
 release after it. The gate checks that a change is described, not that the
 description is correct.
 
+When the previous release is `0.10.0-rc.1` or later, the gate also requires
+every `State format:` line of a changed format to contain the sentence "The
+upgrade migrates existing state." Without it the gate refuses the release and
+names the [forward migration promise](#state-compatibility-from-0100).
+
+## State compatibility from 0.10.0
+
+From 0.10.0 every release migrates the state an earlier release wrote
+(decision of 15 December 2026, in the
+[decision log](../architecture.md#decision-log)). The bytes later releases
+must keep reading are pinned by the state goldens, which freeze at the
+`v0.10.0-rc.1` tag.
+
+[`goldens.json`](../../script/release/goldens.json) lists each golden by a
+stable name, its path and a SHA-256: the first-release journal, transcript,
+snapshot, records, Raft log and exchange corpus, the files the node-journal
+golden tests read, and the golden constants kept inline in Rust. An inline
+constant sits between `// golden:begin <name>` and `// golden:end <name>`
+comments, and the manifest hashes the lines between them.
+
+```sh
+node script/release/goldens.mjs check                              # every golden matches
+node script/release/goldens.mjs check --against-tag v0.10.0-rc.1   # and matches its bytes at the tag
+node script/release/goldens.mjs update                             # rewrite the hashes, before the freeze only
+node script/release/goldens.mjs freeze v0.10.0-rc.1                # after a clean check
+```
+
+- `check` runs in `core/tools` on every change to a golden, its markers or
+  the release tooling. It fails when a path or a marker is missing, naming the
+  entry, and when a hash differs.
+- A frozen golden is never edited. A format change adds a new golden and a
+  migration test next to it; the frozen one keeps proving that the old bytes
+  still open. `update` refuses once `frozen_at` is set.
+- A golden that moves, such as a crate rename, keeps its name: update its
+  `path` in the manifest, never its `sha256`. `--against-tag` reads the
+  manifest at the tag, so a moved golden is still compared with its bytes
+  there; a tag that does not exist yet is reported as not yet tagged.
+- `candidate.mjs plan` refuses any version at or above `0.10.0-rc.1` unless
+  the goldens are frozen and `check` passes. The change that prepares
+  `0.10.0-rc.1` runs `freeze`, so that candidate is built frozen already.
+
 ## What later changes add
 
 | Change | Adds |
 | --- | --- |
-| Signing | `SHA256SUMS.sigstore.json`, a keyless Sigstore signature over `SHA256SUMS`. Add it to `DETACHED_ASSETS` in [`assets.mjs`](../../script/release/assets.mjs). Developer ID signing for macOS happens before `describe`. |
 | Publish workflow | Lets the [release workflow](#promote-a-candidate-dry-run) run `cli.mjs publish --destination github` with `dry_run` false, over the same verified candidate, as an immutable GitHub release |
 | SBOM attestation | `actions/attest-sbom` in the candidate `attest` job, once per archive with its `.cdx.json` |
 
 ## Verify a download
 
-This applies once releases are published and signed. A user:
+This applies once releases are published. A user, for release `0.10.0`:
 
 1. checks the signature in `SHA256SUMS.sigstore.json` over `SHA256SUMS`
    against the identity of the release workflow at the release tag. The
-   signing change documents the exact command.
+   install script runs the same command.
+
+   ```sh
+   cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+     --certificate-identity https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/tags/v0.10.0 \
+     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+     SHA256SUMS
+   ```
+
 2. checks the downloaded files in their directory:
 
    ```sh
@@ -420,11 +584,18 @@ archives, but it does not check the signature either.
   managers and the API, and never on a macOS or Linux arm64 runner. The
   upgrade step needs an earlier published release.
 - The publisher has run against a directory and a fake of the GitHub API only.
-- The install script has run against a local fixture server, with a stand-in
-  for `canaverald`.
+- The install script has run against a local fixture server, with stand-ins
+  for `canaverald`, `sudo` and `cosign`.
+- No keyless signature has been made: it needs a GitHub OIDC token. The `sign`
+  job has run only as `actionlint`, and `cosign verify-blob` only as a stub
+  that checks its arguments.
 
 - No Linux build has been packaged. The Linux targets have run only with
   placeholders.
 - No binary has been started on Debian 12 or macOS 15.0. Packaging checks the
   glibc and macOS versions the binaries declare, not that they run there.
-- No macOS binary has been signed with a Developer ID or notarised.
+- No macOS binary has been signed with a Developer ID or notarised. The
+  `sign-macos` job has never run, and `sign-macos.sh` has run only with stubs
+  for `security`, `codesign`, `ditto` and `xcrun`. The Developer ID branch of
+  `describe` has run only with a fake `codesign` and synthetic Mach-O
+  signatures; the ad-hoc branch has also read binaries the linker signed.

@@ -1070,12 +1070,14 @@ mod tests {
     #[test]
     fn cnvs_golden() {
         // Magic, version byte and SHA-256 digest.
+        // golden:begin supervisor-cnvs-header
         const HEADER_LEN: usize = 4 + 1 + 32;
         const HEADER: &str = concat!(
             "434e5653",                                                         // CNVS
             "06",                                                               // version 6
             "93046a4813c8bc852ec7ccb6cff284e6108ed656b337fe293f457169a005ce3e", // SHA-256 of the payload
         );
+        // golden:end supervisor-cnvs-header
         const PAYLOAD: &str = include_str!("../tests/fixtures/record-cnvs-v6.json");
         let record = golden_record();
         let encoded = record.encode().unwrap();
@@ -1117,10 +1119,12 @@ mod tests {
     /// the floor of the next record.
     #[test]
     fn cnvt_golden() {
+        // golden:begin supervisor-cnvt-header
         const HEADER: &str = concat!(
             "434e5654",                                                         // CNVT
             "83d1a7fddef4ab1eb6768be8f441336a271671d0939c21d4087a2ac814bd0452", // SHA-256 of the payload
         );
+        // golden:end supervisor-cnvt-header
         const PAYLOAD: &str = include_str!("../tests/fixtures/transition-cnvt.json");
         let floor = Floor::from(&golden_record());
         let receipt = TransitionReceipt {

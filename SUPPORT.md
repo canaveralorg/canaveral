@@ -1,7 +1,21 @@
 # Support
 
-Canaveral is built in the open. The new core has no released version yet, and
-there is no support promise for it.
+Canaveral is built in the open. The new core has no released version yet.
+Once 0.10.0 is published, this is what it supports:
+
+- A single-node install (the daemon and the CLI on one machine) on Linux
+  x86-64 and on macOS on Apple silicon.
+- Linux arm64 as its release notes say: supported when a trial run passed for
+  that release, otherwise listed as builds, not trialled.
+- Everything else, including clustering, joining machines, Canaveral OS,
+  virtual machines, containers, the mesh and capabilities, is a preview with
+  fixture evidence only. The [evidence](docs/core/evidence.md) lists what each
+  has been shown to do.
+- State written by 0.10.0 or a later release is migrated forward by later
+  releases.
+
+The list lives in [`support.json`](script/release/support.json), which the
+release candidate trials and the release notes both read.
 
 | You want to | Do this |
 | --- | --- |

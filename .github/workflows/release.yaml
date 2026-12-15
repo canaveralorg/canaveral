@@ -1,7 +1,8 @@
 name: Release
 # Promotes an attested release candidate named by an administrator's annotated
-# tag. This slice runs as a dry run only: it publishes to a directory on the
-# runner and keeps that as a workflow artifact. See docs/core/releasing.md.
+# tag. This slice runs as a dry run only: it signs SHA256SUMS, publishes to a
+# directory on the runner and keeps that as a workflow artifact. See
+# docs/core/releasing.md.
 on:
   workflow_dispatch:
     inputs:
@@ -96,6 +97,10 @@ jobs:
           path: record
           run-id: ${{ needs.resolve.outputs.candidate_run }}
           github-token: ${{ github.token }}
+      - name: Refuse a final release that lacks mandatory proof
+        run: |
+          npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
+          node script/core/check-evidence.mjs --release "$VERSION"
       - name: Verify the candidate and its record
         run: |
           node script/release/cli.mjs verify --assets candidate --version "$VERSION" --commit "$COMMIT"
@@ -111,8 +116,43 @@ jobs:
               --source-digest "$COMMIT"
           done
 
-  publish-dry-run:
+  # Keyless Sigstore signature over SHA256SUMS, under the identity of this
+  # workflow at the ref it runs on. A dispatch runs on a branch, so a dry run
+  # signs as release.yaml@refs/heads/main, which install.sh never accepts: it
+  # requires release.yaml@refs/tags/v<version>.
+  sign:
     needs: [resolve, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      id-token: write
+    env:
+      IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yaml@${{ github.ref }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.resolve.outputs.assets }}
+          path: candidate
+          run-id: ${{ needs.resolve.outputs.candidate_run }}
+          github-token: ${{ github.token }}
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - name: Sign SHA256SUMS and check the signature
+        working-directory: candidate
+        run: |
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-signature
+          path: candidate/SHA256SUMS.sigstore.json
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-dry-run:
+    needs: [resolve, verify, sign]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -142,10 +182,15 @@ jobs:
           path: record
           run-id: ${{ needs.resolve.outputs.candidate_run }}
           github-token: ${{ github.token }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-signature
+          path: signature
       - name: Publish to a directory
         run: |
           node script/release/candidate.mjs check-record --assets candidate --record record/candidate.json \
             --digest "$DIGEST" --version "$VERSION" --commit "$COMMIT"
+          cp signature/SHA256SUMS.sigstore.json candidate/
           node script/release/cli.mjs publish --assets candidate --destination dir --root "$RUNNER_TEMP/release"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

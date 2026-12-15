@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { cellTerms, checkEvidence, coverageCapabilities } from './check-evidence.mjs';
+import { blockerReport, blockersFail, cellTerms, checkEvidence, coverageCapabilities, evaluate } from './check-evidence.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -18,6 +20,8 @@ const page = ({ daemon = '`hosted CI job` (`core/foundation`)', mandatory = '', 
 | \`fixture only\` | Fixtures. |
 | \`trial record\` | A record. |
 | \`not claimed\` | Nothing. |
+| \`builds, not trialled\` | Built. |
+| \`preview: fixture evidence only\` | A preview. |
 
 ## Families
 
@@ -134,5 +138,70 @@ test('the checked-in evidence matrix matches the coverage map', () => {
   const coverage = parse(read('script/core/coverage.yaml'));
   assert.ok(coverageCapabilities(coverage).length > 100);
   const jobs = ['validate', ...Object.keys(parse(read('.github/workflows/core.yaml')).jobs).map(id => 'core/' + id)];
-  assert.deepEqual(checkEvidence(read('docs/core/evidence.md'), coverage, { exists: path => tracked.has(path), jobs }), []);
+  const blockers = [];
+  assert.deepEqual(checkEvidence(read('docs/core/evidence.md'), coverage, { exists: path => tracked.has(path), jobs, blockers }), []);
+  // Unmet mandatory proofs are release blockers, never pull request failures.
+  for (const blocker of blockers) assert.match(blocker, /^Mandatory proof for installer on (linux-x86_64|linux-arm64|macos-arm64) has no `trial record`/);
+});
+
+const singleNode = '| `daemon` | `linux-x86_64` | A single-node install |\n| `daemon` | `linux-arm64` | The same | `builds, not trialled` |\n';
+
+test('(e) by default an unmet mandatory proof is reported and passes', () => {
+  const result = evaluate(page({ mandatory: singleNode }), map, { exists });
+  assert.deepEqual(result.issues, []);
+  assert.deepEqual(result.blockers, [
+    'Mandatory proof for daemon on linux-x86_64 has no `trial record`',
+    'Mandatory proof for daemon on linux-arm64 has no `trial record` or `builds, not trialled`',
+  ]);
+  assert.equal(result.fails, false);
+  assert.match(blockerReport(result.blockers), /^## Release blockers\n[\s\S]*- Mandatory proof for daemon on linux-x86_64 has no `trial record`\n/);
+  assert.match(blockerReport([]), /No release blockers/);
+});
+
+test('(e) --release refuses a final version with blockers and reports for a candidate', () => {
+  const final = evaluate(page({ mandatory: singleNode }), map, { exists }, '0.10.0');
+  assert.equal(final.fails, true);
+  assert.match(blockerReport(final.blockers, '0.10.0'), /refuse final release 0\.10\.0[\s\S]*daemon on linux-x86_64/);
+  const candidate = evaluate(page({ mandatory: singleNode }), map, { exists }, '0.10.0-rc.1');
+  assert.equal(candidate.fails, false);
+  assert.equal(candidate.blockers.length, 2);
+  assert.match(blockerReport(candidate.blockers, '0.10.0-rc.1'), /are reported for candidate 0\.10\.0-rc\.1/);
+  // Met proofs leave nothing to block.
+  assert.equal(evaluate(page({ mandatory: '| `daemon` | `linux-arm64` | x |\n', daemon: trial }), map, { exists }, '0.10.0').fails, false);
+  assert.equal(blockersFail(undefined), false);
+  assert.equal(blockersFail('1.2.3-rc.4'), false);
+  assert.equal(blockersFail('1.2.3'), true);
+  for (const version of ['v0.10.0', '0.10', '0.10.0-beta.1', '0.10.0+1']) assert.throws(() => blockersFail(version), /is not X\.Y\.Z or X\.Y\.Z-rc\.N/);
+});
+
+test('(e) builds, not trialled meets only the row that names it', () => {
+  const built = '`builds, not trialled` (the candidate workflow)';
+  assert.deepEqual(evaluate(page({ mandatory: singleNode.split('\n')[1] + '\n', daemon: built }), map, { exists }, '0.10.0'), { issues: [], blockers: [], fails: false });
+  // Without the alternative in its row, the same cell does not meet a proof.
+  assert.deepEqual(evaluate(page({ mandatory: '| `daemon` | `linux-arm64` | x |\n', daemon: built }), map, { exists }).blockers, ['Mandatory proof for daemon on linux-arm64 has no `trial record`']);
+  // An alternative must be a vocabulary term that is evidence.
+  assert.deepEqual(evaluate(page({ mandatory: '| `daemon` | `linux-arm64` | x | `works` |\n| `daemon` | `linux-x86_64` | x | `fixture only` |\n', daemon: trial }), map, { exists }).issues, [
+    'Mandatory proof for daemon on linux-arm64 accepts `works`, which is not in the vocabulary',
+    'Mandatory proof for daemon on linux-x86_64 may not accept `fixture only`',
+  ]);
+});
+
+test('(d) an unknown cell word still fails, whatever the mode', () => {
+  const result = evaluate(page({ mandatory: singleNode, daemon: '`supported (one trial run)`' }), map, { exists }, '0.10.0-rc.1');
+  assert.deepEqual(result.issues, ['Matrix cell daemon on linux-arm64 uses `supported (one trial run)`, which is not in the vocabulary']);
+  assert.equal(result.fails, true);
+});
+
+test('the command reports blockers to the job summary and fails only a final release', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'canaveral-evidence-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const summary = join(directory, 'summary.md');
+  const run = (...args) => execFileSync(process.execPath, [join(root, 'script/core/check-evidence.mjs'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, GITHUB_STEP_SUMMARY: summary } });
+  const report = run();
+  assert.match(report, /Release blockers|No release blockers/);
+  assert.equal(readFileSync(summary, 'utf8'), report.slice(0, report.indexOf('docs/core/evidence.md matches')));
+  assert.match(run('--release', '0.10.0-rc.1'), /matches script\/core\/coverage\.yaml/);
+  assert.throws(() => run('--release', 'v0.10.0'), /is not X\.Y\.Z or X\.Y\.Z-rc\.N/);
+  assert.throws(() => run('--final'), /Usage/);
+  if (/Release blockers/.test(report)) assert.throws(() => run('--release', '0.10.0'), error => /refuse final release 0\.10\.0/.test(error.stdout) && error.status === 1);
 });

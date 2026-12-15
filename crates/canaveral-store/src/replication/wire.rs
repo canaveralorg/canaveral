@@ -460,6 +460,7 @@ fn current_frame_golden() {
 
     // Magic, kind, request ID, then source and destination identities:
     // installation, node, incarnation and epoch each.
+    // golden:begin store-current-frame
     const KEEPALIVE_FRAME: &str = concat!(
         "434e5656",                         // CNVV
         "03",                               // keepalive
@@ -503,6 +504,7 @@ fn current_frame_golden() {
         "7b224f7574636f6d65223a7b2276657273696f6e223a2231222c226f75",
         "74636f6d65223a7b226b696e64223a22656d707479227d7d7d",
     );
+    // golden:end store-current-frame
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()

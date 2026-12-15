@@ -2,9 +2,14 @@
 // Checks docs/core/evidence.md against the coverage map: every capability has
 // a family, every family has a capability, every cell uses the vocabulary, a
 // trial record links its record and revision, and every mandatory proof is met
-// by a trial record. See docs/core/testing.md.
+// by a trial record or the alternative its row names. See docs/core/testing.md.
+//
+// Rules (a) to (d) fail every run. An unmet mandatory proof, rule (e), is a
+// release blocker: it is reported and passes, except with --release <version>
+// for a final version (no -rc.N), which it refuses. Candidates only report,
+// because they are what produce trial evidence.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -110,7 +115,8 @@ export function coverageCapabilities(map) {
 }
 
 // `jobs`, when given, lists the hosted jobs: each must have one owning family.
-export function checkEvidence(markdown, map, { exists = () => true, jobs } = {}) {
+// Unmet mandatory proofs go to `blockers` when it is given, else to the issues.
+export function checkEvidence(markdown, map, { exists = () => true, jobs, blockers } = {}) {
   const issues = [];
   const vocabulary = sectionTable(markdown, 'Vocabulary');
   const families = sectionTable(markdown, 'Families');
@@ -199,8 +205,10 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs } = {})
   }
   for (const name of family.keys()) if (!cells.has(name)) issues.push(`Family ${name} has no matrix row`);
 
-  // (e) every mandatory proof is a trial record on its platform.
-  for (const [id, platform = '', proof = ''] of mandatory.rows) {
+  // (e) every mandatory proof is a trial record on its platform, or the
+  // alternative term its row names.
+  const unmet = blockers ?? issues;
+  for (const [id, platform = '', proof = '', alternative = ''] of mandatory.rows) {
     const name = codes(id)[0] ?? id;
     const column = codes(platform)[0] ?? platform;
     if (!family.has(name)) {
@@ -213,22 +221,67 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs } = {})
       continue;
     }
     if (!proof.trim()) issues.push(`Mandatory proof for ${name} on ${column} does not say what is required`);
+    const accepted = [trialTerm];
+    for (const term of codes(alternative)) {
+      if (!terms.has(term)) issues.push(`Mandatory proof for ${name} on ${column} accepts \`${term}\`, which is not in the vocabulary`);
+      else if (term === 'not claimed' || term === 'fixture only') issues.push(`Mandatory proof for ${name} on ${column} may not accept \`${term}\``);
+      else accepted.push(term);
+    }
     const cell = cells.get(name)?.[index] ?? '';
-    if (!cellTerms(cell).terms.some(({ term }) => term === trialTerm)) {
-      issues.push(`Mandatory proof for ${name} on ${column} has no \`${trialTerm}\``);
+    if (!cellTerms(cell).terms.some(({ term }) => accepted.includes(term))) {
+      unmet.push(`Mandatory proof for ${name} on ${column} has no ${accepted.map(term => `\`${term}\``).join(' or ')}`);
     }
   }
   return issues;
 }
 
+const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-rc\.[1-9]\d*)?$/;
+
+// Whether release blockers fail a run: only for a final version.
+export function blockersFail(release) {
+  if (release === undefined) return false;
+  const match = VERSION.exec(release);
+  if (!match) throw new Error(`--release ${release} is not X.Y.Z or X.Y.Z-rc.N`);
+  return match[4] === undefined;
+}
+
+export function blockerReport(blockers, release) {
+  if (!blockers.length) return `No release blockers: every mandatory proof in ${evidencePath} is met.\n`;
+  const what = release === undefined ? '' : blockersFail(release) ? ` refuse final release ${release}` : ` are reported for candidate ${release}`;
+  return `## Release blockers\n\nThese mandatory proofs in ${evidencePath} are not met${what ? ' and' + what : ''}. A final release is refused until each has its proof.\n\n${blockers.map(line => `- ${line}`).join('\n')}\n`;
+}
+
+// One run: the issues, the release blockers and whether the run fails.
+export function evaluate(markdown, map, options = {}, release) {
+  const blockers = [];
+  const issues = checkEvidence(markdown, map, { ...options, blockers });
+  return { issues, blockers, fails: issues.length > 0 || (blockersFail(release) && blockers.length > 0) };
+}
+
 function main() {
+  const args = process.argv.slice(2);
+  if (args.length && (args.length !== 2 || args[0] !== '--release')) {
+    console.error('Usage: node script/core/check-evidence.mjs [--release <version>]');
+    process.exit(2);
+  }
+  const release = args[1];
+  let fails;
+  try {
+    fails = blockersFail(release);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(2);
+  }
   const tracked = new Set(execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean));
   const read = path => readFileSync(root + path, 'utf8');
   const core = parse(read('.github/workflows/core.yaml'));
   const jobs = ['validate', ...Object.keys(core.jobs).map(id => 'core/' + id)];
-  const issues = checkEvidence(read(evidencePath), parse(read(coveragePath)), { exists: path => tracked.has(path), jobs });
+  const { issues, blockers } = evaluate(read(evidencePath), parse(read(coveragePath)), { exists: path => tracked.has(path), jobs }, release);
   for (const issue of issues) console.error(issue);
-  if (issues.length) process.exit(1);
+  const report = blockerReport(blockers, release);
+  process.stdout.write(report);
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);
+  if (issues.length || (fails && blockers.length)) process.exit(1);
   console.log(`${evidencePath} matches ${coveragePath}`);
 }
 

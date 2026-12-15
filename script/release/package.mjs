@@ -10,6 +10,7 @@ import { BINARIES, DETACHED_ASSETS, EXTRA_ASSETS, RECORD, STD_NOTICES, SUMS, TAR
 import { dependencyClosure } from './cargo.mjs';
 import { createLicenses } from './licenses.mjs';
 import { createSbom } from './sbom.mjs';
+import { checkFinalSigning, developerIdAuthority, machoSignature, runCommand } from './signing.mjs';
 import { check } from './schema.mjs';
 import { rustStdNotices } from './toolchain.mjs';
 import { parseVersion } from './version.mjs';
@@ -195,24 +196,46 @@ export function cleanCommit(root = ROOT) {
 }
 
 /**
+ * The signature of a target's macOS binaries as build.json records it:
+ * 'adhoc' for the linker's signature, 'developer-id' when codesign names a
+ * Developer ID Application authority. A CMS signature by anyone else, and
+ * binaries signed differently, are refused.
+ */
+export function macosSignature(files, exec = runCommand) {
+  const kinds = new Set(files.map(({ name, path, bytes }) => {
+    const kind = machoSignature(bytes);
+    if (kind === 'signed' && !developerIdAuthority(exec, path)) throw new Error(`${name} is signed, but not with a Developer ID Application certificate.`);
+    return kind === 'signed' ? 'developer-id' : kind;
+  }));
+  if (kinds.size !== 1) throw new Error(`The macOS binaries are signed differently: ${[...kinds].sort().join(' and ')}.`);
+  return [...kinds][0];
+}
+
+/**
  * Write build.json next to freshly built binaries. Run this on the target's
  * own system: it asks the binaries for their version and state format, and
- * ties the answers to their digests.
+ * ties the answers to their digests. For macOS it records the signature;
+ * `exec` runs codesign.
  */
-export function describeBuild({ directory, target, commit, privatePaths = [homedir(), ROOT] }) {
+export function describeBuild({ directory, target, commit, privatePaths = [homedir(), ROOT], exec = runCommand }) {
   if (!Object.hasOwn(TARGETS, target)) throw new Error(`Unknown release target ${target}.`);
   const run = (name, argument) => execFileSync(resolve(directory, name), [argument], { encoding: 'utf8', env: {}, timeout: 30_000 });
-  const binaries = [], versions = {};
+  const binaries = [], versions = {}, files = [];
   for (const name of BINARIES) {
     const bytes = readRegular(join(directory, name));
     checkExecutable(bytes, target);
     for (const path of privatePaths) if (bytes.includes(path)) throw new Error(`${name} contains a path of the build machine. Build with --remap-path-prefix.`);
     checkPlatformFloor(name, bytes, target);
+    files.push({ name, path: resolve(directory, name), bytes });
     binaries.push(describeFile(name, bytes));
+  }
+  // The signature is read before anything runs.
+  const signature = TARGETS[target].os === 'macos' ? { signature: macosSignature(files, exec) } : {};
+  for (const name of BINARIES) {
     versions[name] = new RegExp(`^${name} (\\S+)\\n$`).exec(run(name, '--version'))?.[1];
     if (!versions[name]) throw new Error(`${name} --version printed an unexpected line.`);
   }
-  const record = { target, commit, versions, binaries, state_format: parseStateFormat(run('canaverald', '--state-format-version')) };
+  const record = { target, commit, versions, binaries, ...signature, state_format: parseStateFormat(run('canaverald', '--state-format-version')) };
   writeFileSync(join(directory, BUILD_RECORD), json(record));
   return record;
 }
@@ -267,6 +290,8 @@ export function packageRelease({ builds, output, version, commit, candidateRun, 
       sbom: describeFile(sbomName(version, target), sbom),
       binaries: record.binaries,
       state_format: record.state_format,
+      // checkRelease requires it for macOS and refuses it for Linux.
+      ...(record.signature !== undefined ? { signature: record.signature } : {}),
     });
   }
   checkRelease(release);
@@ -282,7 +307,11 @@ export function packageRelease({ builds, output, version, commit, candidateRun, 
   }
 }
 
-/** Check a release record on its own: its schema, names, targets and one state format. */
+/**
+ * Check a release record on its own: its schema, names, targets, one state
+ * format, a signature for each macOS target and Developer ID signing for a
+ * final release.
+ */
 export function checkRelease(release) {
   check(release);
   const targets = release.targets.map(item => `${item.os}-${item.arch}`);
@@ -291,7 +320,10 @@ export function checkRelease(release) {
     if (item.archive.name !== archiveName(release.version, targets[index]) || item.sbom.name !== sbomName(release.version, targets[index])) throw new Error(`${RECORD} names the wrong files for ${targets[index]}.`);
     if (!same(item.binaries.map(file => file.name), BINARIES)) throw new Error(`${RECORD} must list ${BINARIES.join(' and ')} for ${targets[index]}.`);
     if (!same(item.state_format, release.targets[0].state_format)) throw new Error('The targets were built with different state formats.');
+    if (item.os === 'macos' && item.signature === undefined) throw new Error(`${RECORD} must record the signature of the ${targets[index]} binaries.`);
+    if (item.os !== 'macos' && item.signature !== undefined) throw new Error(`${RECORD} records a signature for ${targets[index]}; only macOS targets have one.`);
   }
+  checkFinalSigning(release);
   return release;
 }
 

@@ -1368,12 +1368,14 @@ mod golden {
     /// a new magic and a migration, never an edit of this constant alone.
     #[test]
     fn cnvol03_golden() {
+        // golden:begin volume-cnvol03-header
         const HEADER: &str = concat!(
             // CNVOL03 and a NUL
             "434e564f4c303300",
             // SHA-256 of the payload
             "1171bd72a9eecb65933fb246f6919136db6bd50917b5b40242e53e85b413093d",
         );
+        // golden:end volume-cnvol03-header
         const PAYLOAD: &str = include_str!("../tests/fixtures/volume-journal-cnvol03.json");
         let limits = Limits {
             max_volumes: 4,

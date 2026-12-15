@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { pack } from './archive.mjs';
@@ -15,11 +15,46 @@ const SCRIPT = join(ROOT, EXTRA_ASSETS['install.sh']);
 const run = promisify(execFile);
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
+const IDENTITY = version => `https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/tags/v${version}`;
+const ISSUER = 'https://token.actions.githubusercontent.com';
+
+/**
+ * A stand-in for cosign verify-blob. The fixture's bundle holds the identity
+ * that signed it, or "bad" for a signature that does not verify; the stub
+ * checks the arguments the way cosign does and logs every call.
+ */
+const COSIGN = log => `#!/bin/sh
+printf '%s\\n' "$*" >> '${log}'
+[ "$1" = verify-blob ] || exit 2
+shift
+bundle= identity= issuer= blob=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --bundle) bundle=$2; shift 2 ;;
+    --certificate-identity) identity=$2; shift 2 ;;
+    --certificate-oidc-issuer) issuer=$2; shift 2 ;;
+    -*) echo "unexpected flag $1" >&2; exit 2 ;;
+    *) blob=$1; shift ;;
+  esac
+done
+[ -f "$blob" ] && [ -f "$bundle" ] || { echo 'missing blob or bundle' >&2; exit 2; }
+case $blob in */SHA256SUMS) ;; *) echo "signed blob is $blob" >&2; exit 2 ;; esac
+signer=$(cat "$bundle")
+[ "$signer" != bad ] || { echo 'Error: invalid signature when validating ASN.1 encoded signature' >&2; exit 1; }
+[ "$issuer" = ${ISSUER} ] && [ "$signer" = "$identity" ] || { echo 'Error: none of the expected identities matched' >&2; exit 1; }
+echo 'Verified OK' >&2
+`;
+
+/** PATH without any directory that holds a real cosign, so the stub is the only one. */
+const pathWithout = name => (process.env.PATH ?? '').split(delimiter).filter(directory => directory && !existsSync(join(directory, name))).join(delimiter);
+
 /**
  * A releases server with one release per version. Each archive's canaverald is
- * a script that records how the installer called it.
+ * a script that records how the installer called it. Each release is signed by
+ * `signer(version)`, the release workflow at its tag unless a test says
+ * otherwise; `cosign: false` leaves cosign off PATH.
  */
-async function fixture(t, { versions = ['0.10.0-rc.1', '0.10.0'], latest = '0.10.0', target = 'linux-x86_64', tamper, unlisted } = {}) {
+async function fixture(t, { versions = ['0.10.0-rc.1', '0.10.0'], latest = '0.10.0', target = 'linux-x86_64', tamper, unlisted, signer = IDENTITY, cosign = true } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'canaveral-install-test-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const marker = join(directory, 'installed'), files = new Map();
@@ -30,6 +65,7 @@ async function fixture(t, { versions = ['0.10.0-rc.1', '0.10.0'], latest = '0.10
     const sums = unlisted ? '' : `${sha256(tamper ? Buffer.from('other') : archive)}  ${name}\n`;
     files.set(`/download/v${version}/${name}`, archive);
     files.set(`/download/v${version}/SHA256SUMS`, Buffer.from(`${'0'.repeat(64)}  release.json\n${sums}`));
+    files.set(`/download/v${version}/SHA256SUMS.sigstore.json`, Buffer.from(signer(version)));
   }
   const requests = [];
   const server = createServer((request, response) => {
@@ -55,11 +91,24 @@ async function fixture(t, { versions = ['0.10.0-rc.1', '0.10.0'], latest = '0.10
     chmodSync(join(bin, 'uname'), 0o755);
   };
   uname(system, machine);
-  const install = (...args) => run('sh', [SCRIPT, ...args], {
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CANAVERAL_RELEASES_URL: `http://127.0.0.1:${server.address().port}`, CANAVERAL_SUDO: '' },
-  });
+  const cosignLog = join(directory, 'cosign.log');
+  if (cosign) {
+    writeFileSync(join(bin, 'cosign'), COSIGN(cosignLog));
+    chmodSync(join(bin, 'cosign'), 0o755);
+  }
+  // sudo records that it ran and runs the command.
+  writeFileSync(join(bin, 'sudo'), `#!/bin/sh\necho sudo >> '${join(directory, 'sudo.log')}'\nexec "$@"\n`);
+  chmodSync(join(bin, 'sudo'), 0o755);
+  const environment = { ...process.env, PATH: `${bin}${delimiter}${pathWithout('cosign')}`, CANAVERAL_RELEASES_URL: `http://127.0.0.1:${server.address().port}`, CANAVERAL_SUDO: '' };
+  const install = (...args) => run('sh', [SCRIPT, ...args], { env: environment });
+  /** Run with sudo from PATH, as a user who is not root does. */
+  const installWithSudo = (...args) => {
+    const { CANAVERAL_SUDO, ...env } = environment;
+    return run('sh', [SCRIPT, ...args], { env });
+  };
   const installed = () => existsSync(marker) ? readFileSync(marker, 'utf8') : null;
-  return { install, installed, requests, uname };
+  const read = name => existsSync(join(directory, name)) ? readFileSync(join(directory, name), 'utf8') : '';
+  return { install, installWithSudo, installed, requests, uname, cosignCalls: () => read('cosign.log').split('\n').filter(Boolean), sudoCalls: () => read('sudo.log').split('\n').filter(Boolean) };
 }
 
 test('the install script installs the version asked for after checking it', async t => {
@@ -67,7 +116,7 @@ test('the install script installs the version asked for after checking it', asyn
   const { stdout } = await install('--version', '0.10.0-rc.1');
   assert.equal(installed(), '0.10.0-rc.1 install\n');
   assert.match(stdout, /Downloading Canaveral 0\.10\.0-rc\.1 for linux-x86_64/);
-  assert.deepEqual(requests, ['GET /download/v0.10.0-rc.1/SHA256SUMS', `GET /download/v0.10.0-rc.1/${archiveName('0.10.0-rc.1', 'linux-x86_64')}`]);
+  assert.deepEqual(requests, ['GET /download/v0.10.0-rc.1/SHA256SUMS', 'GET /download/v0.10.0-rc.1/SHA256SUMS.sigstore.json', `GET /download/v0.10.0-rc.1/${archiveName('0.10.0-rc.1', 'linux-x86_64')}`]);
 });
 
 test('the install script resolves the latest release without --version', async t => {
@@ -114,4 +163,42 @@ test('the install script embeds no version and keeps to POSIX sh', () => {
   assert.doesNotMatch(text, /\d+\.\d+\.\d+-rc\.\d|0\.10\.0/);
   // POSIX sh: no bash arrays, [[ tests or local.
   assert.doesNotMatch(text, /\[\[|\blocal\b|\bdeclare\b|=\(/);
+});
+
+test('the install script checks the signature as the release workflow at the tag before installing', async t => {
+  const { installWithSudo, installed, cosignCalls, sudoCalls } = await fixture(t);
+  const { stdout } = await installWithSudo('--version', '0.10.0');
+  assert.equal(installed(), '0.10.0 install\n');
+  assert.match(stdout, /signed by the release workflow at tag v0\.10\.0/);
+  const [call, ...rest] = cosignCalls();
+  assert.deepEqual(rest, []);
+  assert.match(call, new RegExp(`^verify-blob --bundle \\S+/SHA256SUMS\\.sigstore\\.json --certificate-identity ${IDENTITY('0.10.0').replaceAll('.', '\\.')} --certificate-oidc-issuer ${ISSUER.replaceAll('.', '\\.')} \\S+/SHA256SUMS$`));
+  assert.deepEqual(sudoCalls(), ['sudo']);
+});
+
+test('the install script refuses a bad signature and another signing identity', async t => {
+  const bad = await fixture(t, { signer: () => 'bad' });
+  await assert.rejects(bad.install('--version', '0.10.0'), /signature over SHA256SUMS of release 0\.10\.0 does not verify/);
+  assert.equal(bad.installed(), null);
+  // A bundle signed by the workflow on main, as a dispatch of release.yaml makes, or at another tag.
+  for (const signer of [() => 'https://github.com/seventwo-studio/canaveral/.github/workflows/release.yaml@refs/heads/main', () => IDENTITY('0.10.0-rc.1'), () => 'https://github.com/someone/canaveral/.github/workflows/release.yaml@refs/tags/v0.10.0']) {
+    const other = await fixture(t, { signer });
+    await assert.rejects(other.install('--version', '0.10.0'), /none of the expected identities matched[\s\S]*does not verify as the release workflow of seventwo-studio\/canaveral at tag v0\.10\.0/);
+    assert.equal(other.installed(), null);
+    assert.equal(other.cosignCalls().length, 1);
+  }
+});
+
+test('the install script needs cosign unless --checksum-only is given', async t => {
+  const missing = await fixture(t, { cosign: false });
+  await assert.rejects(missing.install('--version', '0.10.0'), /cosign is required to check the release signature[\s\S]*--checksum-only/);
+  assert.equal(missing.installed(), null);
+  assert.deepEqual(missing.requests, []);
+  const { stderr } = await missing.install('--version', '0.10.0', '--checksum-only');
+  assert.match(stderr, /warning: --checksum-only skips the signature\. The checksums prove the download is intact, not who made it\./);
+  assert.equal(missing.installed(), '0.10.0 install\n');
+  assert.ok(!missing.requests.some(request => request.includes('sigstore')));
+  // The checksum still holds without the signature.
+  const tampered = await fixture(t, { cosign: false, tamper: true });
+  await assert.rejects(tampered.install('--checksum-only', '--version', '0.10.0'), /does not match SHA256SUMS/);
 });

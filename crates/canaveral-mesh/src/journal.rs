@@ -390,7 +390,9 @@ mod tests {
     #[test]
     fn cmr2_golden() {
         const PAYLOAD: &str = include_str!("../tests/fixtures/mesh-revision-cmr2.json");
+        // golden:begin mesh-cmr2-checksum
         const CHECKSUM: [u8; 4] = [0xbb, 0x8d, 0x18, 0x26];
+        // golden:end mesh-cmr2-checksum
         let node = Uuid::from_u128(0x21);
         let peer = Uuid::from_u128(0x22);
         let mut state = RevisionState::empty(

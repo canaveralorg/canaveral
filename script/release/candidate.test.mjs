@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { TARGETS } from './assets.mjs';
 import {
-  BUILDERS, CANDIDATE_WORKFLOW, OPTIONAL_TRIALS, REQUIRED_TRIALS, TRIAL_RUNNERS, candidateRecord, checkCandidate, checkCandidateRecord, checkPlan,
+  BUILDERS, CANDIDATE_WORKFLOW, OPTIONAL_TRIALS, REQUIRED_TRIALS, TRIAL_RUNNERS, candidateRecord, checkCandidate, checkCandidateRecord, checkFrozenGoldens, checkPlan,
   outputLines, planCandidate, readMainVerification, resolveRelease, tagCommand, tagTrailers, writeCandidateRecord,
 } from './candidate.mjs';
 import { ROOT, packageRelease, verifyRelease } from './package.mjs';
@@ -35,7 +35,7 @@ test('a candidate plan needs an rc version that the workspace carries', t => {
   for (const item of plan.build.include) assert.equal(item.triple, TARGETS[item.target].triple);
   // Every target is trialled on a disposable hosted runner.
   assert.deepEqual(plan.trial.include, [{ target: 'linux-x86_64', runner: 'ubuntu-24.04' }, { target: 'linux-arm64', runner: 'ubuntu-24.04-arm' }, { target: 'macos-arm64', runner: 'macos-15' }]);
-  assert.throws(() => planCandidate({ version: '0.10.0', root: workspace(t, '0.10.0') }), /not a release candidate/);
+  assert.throws(() => planCandidate({ version: '0.10.0', root: workspace(t, '0.10.0') }), /A final release needs Developer ID signing of the macOS binaries; candidates \(-rc\.N\) may be ad-hoc signed\./);
   assert.throws(() => planCandidate({ version: '0.10.0-rc.1', root }), /does not match the workspace version 0\.10\.0-rc\.2/);
   assert.throws(() => planCandidate({ version: '0.10.0-rc.2+1', root }), /build metadata/);
   assert.equal(outputLines(plan).split('\n')[0], 'version=0.10.0-rc.2');
@@ -50,7 +50,7 @@ test('the candidate command checks this checkout before it reads GitHub', t => {
   // A branch other than main is refused before any tag or run is read. Between
   // candidates the workspace carries the final version, which no candidate run builds.
   const refused = () => run('plan', '--version', version, '--ref', 'refs/heads/feature', '--commit', COMMIT, '--repository', REPOSITORY, '--github-output', output);
-  assert.throws(refused, version.includes('-rc.') ? /built from refs\/heads\/main, not refs\/heads\/feature/ : /not a release candidate/);
+  assert.throws(refused, version.includes('-rc.') ? /built from refs\/heads\/main, not refs\/heads\/feature/ : /needs Developer ID signing/);
 });
 
 /** A fake GitHub API: `routes` maps a path to `[status, body]`; every request is recorded. */
@@ -85,7 +85,7 @@ test('a candidate needs the latest main validation of its commit to have passed'
 test('the plan refuses another branch, an existing or lower tag and a failed main', async t => {
   const root = workspace(t, '0.10.0-rc.2');
   const passed = async () => ({ url: 'https://example.invalid/run/1' });
-  const plan = (overrides = {}) => checkPlan({ version: '0.10.0-rc.2', ref: 'refs/heads/main', commit: COMMIT, root, listTags: async () => ['v0.9.0', 'v0.10.0-rc.1', 'nightly', 'vnext'], readVerification: passed, ...overrides });
+  const plan = (overrides = {}) => checkPlan({ version: '0.10.0-rc.2', ref: 'refs/heads/main', commit: COMMIT, root, goldens: () => {}, listTags: async () => ['v0.9.0', 'v0.10.0-rc.1', 'nightly', 'vnext'], readVerification: passed, ...overrides });
   const planned = await plan();
   assert.equal(planned.commit, COMMIT);
   assert.equal(planned.validation_run, 'https://example.invalid/run/1');
@@ -101,6 +101,24 @@ test('the plan refuses another branch, an existing or lower tag and a failed mai
   await assert.rejects(plan({ listTags: async () => ['v0.10.0'] }), /not above the existing tag v0\.10\.0\.$/);
   await assert.rejects(plan({ readVerification: async () => { throw new Error('main failed'); } }), /main failed/);
   await assert.rejects(plan({ version: '0.10.0-rc.1' }), /does not match the workspace version/);
+});
+
+test('a final version is planned only once Developer ID signing is enabled', async t => {
+  const root = workspace(t, '0.10.0');
+  const plan = (macosSigning, overrides = {}) => checkPlan({ version: '0.10.0', ref: 'refs/heads/main', commit: COMMIT, root, macosSigning, goldens: () => {}, listTags: async () => ['v0.10.0-rc.2'], readVerification: async () => ({ url: 'https://example.invalid/run/1' }), ...overrides });
+  for (const value of [undefined, '', 'disabled', 'Enabled']) {
+    await assert.rejects(plan(value), { message: 'Version 0.10.0 is final. A final release needs Developer ID signing of the macOS binaries; candidates (-rc.N) may be ad-hoc signed.' });
+  }
+  const planned = await plan('enabled');
+  assert.equal(planned.tag, 'v0.10.0');
+  await assert.rejects(plan('enabled', { listTags: async () => ['v0.10.0'] }), /exists already/);
+  // Candidates keep their ad-hoc signature whatever the variable says.
+  const candidate = workspace(t, '0.10.1-rc.1');
+  for (const value of [undefined, 'enabled']) assert.equal((await plan(value, { version: '0.10.1-rc.1', root: candidate })).tag, 'v0.10.1-rc.1');
+  // The workflow passes the repository variable through the environment, never inline.
+  assert.ok(WORKFLOW.includes('MACOS_SIGNING: ${{ vars.CANAVERAL_MACOS_SIGNING }}'));
+  assert.ok(WORKFLOW.includes('--macos-signing "$MACOS_SIGNING"'));
+  assert.doesNotMatch(WORKFLOW, /--macos-signing "?\$\{\{/);
 });
 
 function temporary(t) {
@@ -251,8 +269,11 @@ test('the candidate workflow is dispatched, pinned and publishes nothing', () =>
   const uses = [...WORKFLOW.matchAll(/^\s*(?:- )?uses: (.*)$/gm)].map(match => match[1]);
   assert.ok(uses.length > 0);
   for (const value of uses) assert.match(value, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, value);
-  // No step may write to the repository, its releases or a registry.
-  assert.doesNotMatch(WORKFLOW, /contents: write|packages: write|gh release|secrets\./);
+  // No step may write to the repository, its releases or a registry. Only
+  // sign-macos reads secrets, through its environment.
+  const signMacos = /^ {2}sign-macos:\n([\s\S]*?)(?=^ {2}\S)/m.exec(WORKFLOW)[1];
+  assert.doesNotMatch(WORKFLOW, /contents: write|packages: write|gh release/);
+  assert.doesNotMatch(WORKFLOW.replace(signMacos, ''), /secrets\./);
   assert.match(WORKFLOW, /cargo build --release --locked -p canaverald -p canaveral-cli/);
   for (const command of ['cli.mjs version "\$VERSION" --matches-workspace', 'candidate.mjs plan', '--ref "$GITHUB_REF"', 'cli.mjs describe', 'cli.mjs package', 'cli.mjs verify', 'trial.mjs', 'attest-build-provenance', 'candidate.mjs record', '--summary "$GITHUB_STEP_SUMMARY"']) {
     assert.ok(WORKFLOW.includes(command), command);
@@ -263,6 +284,26 @@ test('the candidate workflow is dispatched, pinned and publishes nothing', () =>
   // The record is written once every trial passed and the candidate is attested.
   assert.match(WORKFLOW, /^ {2}record:\n {4}needs: \[plan, attest\]$/m);
   assert.match(WORKFLOW, /name: candidate-record\n/);
+});
+
+test('Developer ID signing runs only once the repository variable enables it', () => {
+  const job = name => new RegExp(`^ {2}${name}:\\n([\\s\\S]*?)(?=^ {2}\\S|(?![\\s\\S]))`, 'm').exec(WORKFLOW)[1];
+  const sign = job('sign-macos'), build = job('build'), pack = job('package');
+  assert.match(sign, /^ {4}needs: build\n {4}if: vars\.CANAVERAL_MACOS_SIGNING == 'enabled'\n {4}runs-on: macos-15\n {4}environment: release-signing\n/);
+  assert.match(sign, /^ {4}permissions:\n {6}contents: read\n {4}\S/m);
+  // Secrets reach the script through env only, never inline in a command.
+  const secrets = [...sign.matchAll(/^ {10}(\w+): \$\{\{ secrets\.(\w+) \}\}$/gm)].map(match => [match[1], match[2]]);
+  assert.deepEqual(secrets.map(([variable]) => variable), ['MACOS_DEVELOPER_ID_P12', 'MACOS_DEVELOPER_ID_PASSWORD', 'NOTARY_KEY_P8', 'NOTARY_KEY_ID', 'NOTARY_ISSUER']);
+  for (const [variable, secret] of secrets) assert.equal(variable, secret);
+  assert.equal(sign.match(/secrets\./g).length, secrets.length);
+  assert.ok(sign.indexOf('name: unsigned-macos-arm64') < sign.indexOf('script/release/sign-macos.sh'));
+  assert.ok(sign.indexOf('script/release/sign-macos.sh') < sign.indexOf('cli.mjs describe --build target/builds/macos-arm64 --target macos-arm64'));
+  assert.ok(sign.includes('name: build-macos-arm64'));
+  // With signing enabled the macOS build hands over undescribed binaries; otherwise it describes them itself, as before.
+  const enabled = "vars.CANAVERAL_MACOS_SIGNING == 'enabled' && matrix.target == 'macos-arm64'";
+  assert.equal(build.split('if: ${{ !(' + enabled + ') }}').length - 1, 2);
+  assert.ok(build.includes('if: ${{ ' + enabled + ' }}\n        with:\n          name: unsigned-${{ matrix.target }}'));
+  assert.match(pack, /^ {4}needs: \[build, sign-macos\]\n(?: {4}#.*\n)? {4}if: \$\{\{ !cancelled\(\) && needs\.build\.result == 'success' && needs\.sign-macos\.result != 'failure' \}\}\n/);
 });
 
 test('the release workflow is a dispatched, pinned dry run of a resolved candidate', () => {
@@ -278,12 +319,49 @@ test('the release workflow is a dispatched, pinned dry run of a resolved candida
   for (const value of uses) assert.match(value, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, value);
   // A dry run only: nothing may write to the repository, its releases or a registry.
   assert.match(workflow, /if \[ "\$DRY_RUN" != "true" \]; then[\s\S]*?exit 1/);
-  assert.doesNotMatch(workflow, /contents: write|packages: write|id-token: write|gh release|secrets\.|--destination github/);
-  for (const job of ['resolve', 'verify', 'publish-dry-run']) assert.match(workflow, new RegExp(`^ {2}${job}:\n`, 'm'));
+  assert.doesNotMatch(workflow, /contents: write|packages: write|gh release|secrets\.|--destination github/);
+  for (const job of ['resolve', 'verify', 'sign', 'publish-dry-run']) assert.match(workflow, new RegExp(`^ {2}${job}:\n`, 'm'));
   assert.match(workflow, /^ {2}verify:\n {4}needs: resolve$/m);
-  assert.match(workflow, /^ {2}publish-dry-run:\n {4}needs: \[resolve, verify\]$/m);
+  // Only the sign job mints a token, for the keyless signature over SHA256SUMS of the verified candidate.
+  assert.equal(workflow.match(/id-token: write/g).length, 1);
+  const sign = /^ {2}sign:\n([\s\S]*?)(?=^ {2}\S)/m.exec(workflow)[1];
+  assert.match(sign, /^ {4}needs: \[resolve, verify\]$/m);
+  assert.match(sign, /^ {4}permissions:\n {6}actions: read\n {6}id-token: write\n/m);
+  assert.ok(sign.includes('sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3'));
+  for (const command of ['cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS', 'cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS', '--certificate-identity "$IDENTITY"', '--certificate-oidc-issuer https://token.actions.githubusercontent.com']) assert.ok(sign.includes(command), command);
+  assert.ok(sign.includes('IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yaml@${{ github.ref }}'));
+  assert.match(workflow, /^ {2}publish-dry-run:\n {4}needs: \[resolve, verify, sign\]$/m);
+  assert.ok(workflow.includes('cp signature/SHA256SUMS.sigstore.json candidate/'));
+  // A final release is refused before anything is signed or published while a mandatory proof lacks a trial record.
+  assert.ok(workflow.indexOf('check-evidence.mjs --release "$VERSION"') < workflow.indexOf('  sign:\n'));
   for (const command of ['candidate.mjs "${args[@]}"', 'cli.mjs verify', 'candidate.mjs check-record', 'gh attestation verify', '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-candidate.yaml"', 'cli.mjs publish --assets candidate --destination dir --root "$RUNNER_TEMP/release"']) {
     assert.ok(workflow.includes(command), command);
   }
   assert.match(workflow, /args=\(resolve --tag "\$TAG"/);
+});
+
+test('from 0.10.0-rc.1 a candidate needs the state goldens frozen and unchanged', async t => {
+  const root = workspace(t, '0.10.0-rc.1');
+  const manifest = frozen => {
+    mkdirSync(join(root, 'script/release'), { recursive: true });
+    writeFileSync(join(root, 'state.json'), '{"schema":50}\n');
+    writeFileSync(join(root, 'script/release/goldens.json'), JSON.stringify({ frozen_at: frozen, goldens: [{ name: 'state', path: 'state.json', sha256: sha256('{"schema":50}\n') }] }, null, 2) + '\n');
+  };
+  manifest(null);
+  // Before 0.10.0-rc.1 nothing is promised, so the goldens are not read.
+  checkFrozenGoldens('0.9.9', join(root, 'nowhere'));
+  checkFrozenGoldens('0.9.0-rc.3', join(root, 'nowhere'));
+  assert.throws(() => checkFrozenGoldens('0.10.0-rc.1', root), /needs the state goldens frozen[\s\S]*goldens\.mjs freeze v0\.10\.0-rc\.1/);
+  assert.throws(() => checkFrozenGoldens('0.11.0', root), /needs the state goldens frozen/);
+  manifest('v0.10.0-rc.1');
+  checkFrozenGoldens('0.10.0-rc.1', root);
+  writeFileSync(join(root, 'state.json'), '{"schema":51}\n');
+  assert.throws(() => checkFrozenGoldens('0.10.0-rc.2', root), /do not match script\/release\/goldens\.json:\nGolden state \(state\.json\) changed, but the goldens are frozen/);
+  // The plan applies the rule before it reads any tag.
+  let read = 0;
+  const plan = () => checkPlan({ version: '0.10.0-rc.1', ref: 'refs/heads/main', commit: COMMIT, root, listTags: async () => { read++; return []; }, readVerification: async () => ({ url: 'u' }) });
+  await assert.rejects(plan(), /do not match/);
+  assert.equal(read, 0);
+  writeFileSync(join(root, 'state.json'), '{"schema":50}\n');
+  assert.equal((await plan()).tag, 'v0.10.0-rc.1');
 });
