@@ -4,10 +4,10 @@ use crate::{
     records::Rows,
     StoreMarker,
 };
-use canaveral_domain::{
-    ChangeRecord, Record, RecordKey, Resource, Subject, Transaction, MAX_NODE_RESERVATIONS,
-    PHASE_ZERO_CHANGE_RETENTION,
-};
+use canaveral_domain::persistence::{check_snapshot_row, Record, RecordKey, Transaction};
+use canaveral_domain::{ChangeRecord, PHASE_ZERO_CHANGE_RETENTION};
+#[cfg(test)]
+use canaveral_domain::{Resource, Subject};
 use openraft::type_config::alias::{SnapshotMetaOf, SnapshotOf};
 use rusqlite::{params, Connection};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -863,31 +863,11 @@ fn visit(
         match &row {
             Row::Record { key, value } => {
                 let encoded = encode(key).map_err(io_error)?;
-                if changes || encoded <= previous_key || *value == Record::Pruned {
+                if changes || encoded <= previous_key {
                     return Err(invalid("invalid record ordering or type in snapshot"));
                 }
-                if *key == RecordKey::Subject(Subject::Installation)
-                    && !matches!(value, Record::Resource(Resource::Installation(installation)) if installation.id == header.installation)
-                {
-                    return Err(invalid("snapshot installation row does not match header"));
-                }
-                // Admission never writes more ordinary reservations than the
-                // limit, so a snapshot cannot add them. Failover claims are
-                // exempt; their stored provenance must have a claim's shape, so
-                // an ordinary reservation cannot be relabelled to escape the
-                // count.
-                if let Record::CapacityLedger(ledger) = value {
-                    if ledger.reservations.iter().any(|(workload, reservation)| {
-                        *workload != reservation.workload_id || reservation.check_shape().is_err()
-                    }) {
-                        return Err(invalid("snapshot ledger holds an invalid reservation"));
-                    }
-                    if ledger.ordinary_reservations() > MAX_NODE_RESERVATIONS {
-                        return Err(invalid(
-                            "snapshot ledger exceeds the node reservation limit",
-                        ));
-                    }
-                }
+                // The domain decides what a snapshot row may hold.
+                check_snapshot_row(key, value, header.installation).map_err(invalid)?;
                 previous_key = encoded;
                 records += 1;
             }
@@ -971,11 +951,11 @@ fn format_version_is_checked_independently_of_checksum() {
         b"CNVSNP14",
         b"CNVSNP15",
     ] {
-        let mut legacy = tempfile::tempfile().unwrap();
-        legacy.write_all(earlier).unwrap();
-        finish(&mut legacy, || Ok(())).unwrap();
+        let mut image = tempfile::tempfile().unwrap();
+        image.write_all(earlier).unwrap();
+        finish(&mut image, || Ok(())).unwrap();
         assert_eq!(
-            validate(&mut legacy, identity, crate::SnapshotLimits::default())
+            validate(&mut image, identity, crate::SnapshotLimits::default())
                 .err()
                 .unwrap()
                 .to_string(),

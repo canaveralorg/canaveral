@@ -382,4 +382,92 @@ mod tests {
         assert!(!payload.contains("projection"));
         assert_eq!(decode(&old).unwrap(), state(2, Some(2), None));
     }
+
+    /// Pins the bytes of the mesh revision journal: magic `CMR2`, the JSON
+    /// payload, then the big-endian CRC-32 of magic and payload. Changing
+    /// them needs a new magic and a migration, never an edit of this
+    /// constant alone.
+    #[test]
+    fn cmr2_golden() {
+        const PAYLOAD: &str = include_str!("../tests/fixtures/mesh-revision-cmr2.json");
+        // golden:begin mesh-cmr2-checksum
+        const CHECKSUM: [u8; 4] = [0xbb, 0x8d, 0x18, 0x26];
+        // golden:end mesh-cmr2-checksum
+        let node = Uuid::from_u128(0x21);
+        let peer = Uuid::from_u128(0x22);
+        let mut state = RevisionState::empty(
+            Scope {
+                installation: Uuid::from_u128(0x11),
+                epoch: 3,
+            },
+            node,
+        );
+        state.floor = Some(9);
+        state.applied = Some(9);
+        state.rotations.insert(
+            peer,
+            RotationRecord {
+                id: 8,
+                boot_id: Uuid::from_u128(0x31),
+                accepted_at: Tick::from_millis(10_500),
+                deadline: Tick::from_secs(40),
+                peer: PeerIdentity {
+                    node: peer,
+                    incarnation: 4,
+                    public_key: [0x42; 32],
+                },
+                previous_key: [0x41; 32],
+                addresses: BTreeSet::from([
+                    "192.0.2.1".parse().unwrap(),
+                    "2001:db8::1".parse().unwrap(),
+                ]),
+            },
+        );
+        state.projection = Some(Projection {
+            peers: vec![(
+                [0x42; 32],
+                EnforcedPeer {
+                    allowed_addresses: BTreeSet::from(["192.0.2.1".parse().unwrap()]),
+                    project_prefixes: BTreeSet::from([crate::ProjectPrefix::try_from(
+                        std::net::Ipv4Addr::new(10, 128, 0, 64),
+                    )
+                    .unwrap()]),
+                    grace: Some(crate::Grace {
+                        previous_key: [0x41; 32],
+                        deadline: Tick::from_secs(40),
+                    }),
+                },
+            )],
+            repairing: true,
+        });
+
+        let encoded = encode(&state).unwrap();
+        assert_eq!(&encoded[..4], b"CMR2");
+        assert_eq!(
+            std::str::from_utf8(&encoded[4..encoded.len() - 4]).unwrap(),
+            PAYLOAD.trim_end()
+        );
+        assert_eq!(encoded[encoded.len() - 4..], CHECKSUM);
+
+        let golden = [b"CMR2", PAYLOAD.trim_end().as_bytes(), &CHECKSUM[..]].concat();
+        assert_eq!(decode(&golden).unwrap(), state);
+
+        let mut predecessor = golden.clone();
+        predecessor[..4].copy_from_slice(b"CMR1");
+        // The checksum covers the magic, so reseal it: only the header check
+        // may refuse the predecessor image.
+        let end = predecessor.len() - 4;
+        let crc = crc32fast::hash(&predecessor[..end]).to_be_bytes();
+        predecessor[end..].copy_from_slice(&crc);
+        assert_eq!(
+            decode(&predecessor).unwrap_err().to_string(),
+            "invalid mesh revision header"
+        );
+        for length in 0..golden.len() {
+            assert!(
+                decode(&golden[..length]).is_err(),
+                "a record truncated to {length} bytes decoded"
+            );
+        }
+    }
 }

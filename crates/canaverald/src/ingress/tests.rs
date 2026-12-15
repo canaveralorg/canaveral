@@ -518,3 +518,167 @@ async fn ingress_tcp_installed_listener_recovers_from_a_transient_accept_error()
         .unwrap();
     assert_eq!(&buffer, b"ok");
 }
+
+/// The daemon side of committed endpoint readiness: the ingress policy
+/// forwards to exactly the backends the latest projection names, for as long
+/// as each one's readiness deadline allows on the boot clock.
+mod readiness {
+    use super::*;
+
+    const SECOND: u64 = 1_000_000_000;
+
+    /// A two-backend publication valid for 20 boot-clock seconds, whose
+    /// first backend is ready for 4 more control-clock seconds and whose
+    /// second for 8.
+    fn ready() -> (
+        NodeActor,
+        Object,
+        Arc<ManualClock>,
+        Horizon,
+        IngressProjection,
+    ) {
+        let (node, route, clock, mut horizon, mut projection) = fixture(9001);
+        horizon.lease_deadline_nanos = BEGIN + 20 * SECOND;
+        let backends = &mut projection.publications[0].backends;
+        backends.push(IngressBackend {
+            permit: 2,
+            address: "127.0.0.2".parse().unwrap(),
+            valid_until: 18,
+            ..backends[0]
+        });
+        (node, route, clock, horizon, projection)
+    }
+
+    fn key(route: Object, backend: IngressBackend) -> StreamKey {
+        StreamKey {
+            route,
+            generation: 1,
+            backend,
+        }
+    }
+
+    fn admitted(
+        policy: &Policy,
+        clock: &ManualClock,
+        route: Object,
+        backends: &[IngressBackend],
+    ) -> Vec<u64> {
+        backends
+            .iter()
+            .filter(|backend| policy.permits(clock, key(route, **backend)))
+            .map(|backend| backend.permit)
+            .collect()
+    }
+
+    #[test]
+    fn ready_backends_are_admitted() {
+        let (node, route, clock, horizon, projection) = ready();
+        let backends = projection.publications[0].backends.clone();
+        let policy = Policy::validated(node, clock.as_ref(), horizon, &projection).unwrap();
+        assert_eq!(admitted(&policy, &clock, route, &backends), [1, 2]);
+        // A backend the projection does not name is never admitted, even at
+        // a named backend's address.
+        let unnamed = IngressBackend {
+            permit: 3,
+            ..backends[0]
+        };
+        assert!(!policy.permits(clock.as_ref(), key(route, unnamed)));
+    }
+
+    #[test]
+    fn an_unready_backend_leaves_with_the_next_projection() {
+        let (node, route, clock, horizon, mut projection) = ready();
+        let backends = projection.publications[0].backends.clone();
+        projection.revision += 1;
+        projection.publications[0].backends.remove(1);
+        let policy = Policy::validated(node, clock.as_ref(), horizon, &projection).unwrap();
+        assert_eq!(admitted(&policy, &clock, route, &backends), [1]);
+        // While one backend is ready the daemon keeps the route's listener.
+        let listener = ListenerKey {
+            route,
+            generation: 1,
+            address: SocketAddr::new("127.0.0.1".parse().unwrap(), 9001),
+        };
+        assert!(policy.listener(clock.as_ref(), listener));
+        // With no ready backend the projection still publishes the route,
+        // but the daemon retires its listener and admits nothing. Control
+        // keeps the publication in the same state (see the domain's
+        // endpoint readiness tests); only the daemon closes the socket.
+        projection.revision += 1;
+        projection.publications[0].backends.clear();
+        let policy = Policy::validated(node, clock.as_ref(), horizon, &projection).unwrap();
+        assert!(admitted(&policy, &clock, route, &backends).is_empty());
+        assert!(!policy.listener(clock.as_ref(), listener));
+    }
+
+    #[test]
+    fn a_stale_backend_stops_at_its_readiness_deadline() {
+        let (node, route, clock, horizon, mut projection) = ready();
+        let backends = projection.publications[0].backends.clone();
+        let policy = Policy::validated(node, clock.as_ref(), horizon, &projection).unwrap();
+        // The first backend is ready until control-clock 14: four seconds
+        // after the projection's clock, measured from the request's send
+        // time on the boot clock.
+        clock.time.store(BEGIN + 4 * SECOND - 1, Ordering::Relaxed);
+        assert_eq!(admitted(&policy, &clock, route, &backends), [1, 2]);
+        clock.time.store(BEGIN + 4 * SECOND, Ordering::Relaxed);
+        assert_eq!(admitted(&policy, &clock, route, &backends), [2]);
+        clock.time.store(BEGIN + 8 * SECOND, Ordering::Relaxed);
+        assert!(admitted(&policy, &clock, route, &backends).is_empty());
+        // A projection that names an already stale backend is refused.
+        clock.time.store(BEGIN, Ordering::Relaxed);
+        projection.publications[0].backends[0].valid_until = projection.clock;
+        assert!(Policy::validated(node, clock.as_ref(), horizon, &projection).is_err());
+    }
+
+    #[test]
+    fn a_fenced_node_withdraws_every_backend() {
+        let (node, route, clock, horizon, mut projection) = ready();
+        let backends = projection.publications[0].backends.clone();
+        // Control withdraws the listener of a fenced ingress node.
+        projection.revision += 1;
+        projection.publications.clear();
+        projection.withdrawals.push(IngressRetirement {
+            route,
+            generation: 1,
+        });
+        let policy = Policy::validated(node, clock.as_ref(), horizon, &projection).unwrap();
+        assert!(admitted(&policy, &clock, route, &backends).is_empty());
+        // A projection for another incarnation of the node is refused.
+        let (_, _, _, _, projection) = ready();
+        let replaced = NodeActor {
+            incarnation: node.incarnation + 1,
+            ..node
+        };
+        assert!(Policy::validated(replaced, clock.as_ref(), horizon, &projection).is_err());
+        // So is a withdrawal of the generation the projection still publishes.
+        let mut contradictory = projection;
+        contradictory.withdrawals.push(IngressRetirement {
+            route,
+            generation: 1,
+        });
+        assert!(Policy::validated(node, clock.as_ref(), horizon, &contradictory).is_err());
+    }
+
+    #[test]
+    fn a_replaced_permit_admits_only_the_new_permit() {
+        let (node, route, clock, horizon, mut projection) = ready();
+        let old = projection.publications[0].backends[1];
+        projection.revision += 1;
+        let replacement = IngressBackend {
+            permit: 7,
+            valid_until: 16,
+            ..old
+        };
+        projection.publications[0].backends[1] = replacement;
+        let policy = Policy::validated(node, clock.as_ref(), horizon, &projection).unwrap();
+        assert!(!policy.permits(clock.as_ref(), key(route, old)));
+        assert!(policy.permits(clock.as_ref(), key(route, replacement)));
+        // A replacement on a new project-network slice is another backend.
+        let moved = IngressBackend {
+            slice_generation: replacement.slice_generation + 1,
+            ..replacement
+        };
+        assert!(!policy.permits(clock.as_ref(), key(route, moved)));
+    }
+}

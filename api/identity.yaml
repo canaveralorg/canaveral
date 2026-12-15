@@ -1,0 +1,2015 @@
+paths:
+  /organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/key:
+    put:
+      operationId: issueLeaseKey
+      x-domain-binding: Mutation::IssueLeaseKey
+      summary: Claim the lease key
+      description: |
+        The body names the request generation, as for cancel, renew and release. A claim
+        naming another generation of this request ID returns ephemeral_transition and changes
+        nothing.
+        Only the submitter can claim the key. After issuance, a claim with the same or a
+        different Operation-Id returns lease_key_already_issued. The server cannot recover
+        the raw key if the 201 response was lost. A timed-out claim may have committed.
+        Each handler pins its previous verifier
+        digest at admission and may propose up to three times while that digest is unchanged.
+        If another handler supersedes that digest, or all attempts race, the response is
+        lease_key_claim_raced with Retry-After. Retry with the same Operation-Id. If
+        that returns lease_key_already_issued and the client has no working key, it must
+        release the lease and request a new one to get a key. A refusal recorded in a
+        claim receipt keeps that outcome.
+        A receipt with a conflicting fingerprint returns operation_conflict.
+      x-authorization:
+        - action: use_ephemeral
+          actors: [project_owner, member, project_key]
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+        - projectKey: []
+      parameters:
+        - {in: path, name: organisationId, required: true, schema: {$ref: '#/components/schemas/Id'}}
+        - {in: path, name: projectId, required: true, schema: {$ref: '#/components/schemas/Id'}}
+        - {in: path, name: requestId, required: true, schema: {$ref: '#/components/schemas/Id'}}
+        - {in: path, name: leaseId, required: true, schema: {$ref: '#/components/schemas/Id'}}
+        - {$ref: '#/components/parameters/OperationId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EphemeralGeneration'}
+      responses:
+        "201":
+          description: The current key must be kept private. A successful retry returns a newly generated key.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IssuedLeaseKey'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "429": {$ref: '#/components/responses/Problem429'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations:
+    get:
+      operationId: listOrganisations
+      x-domain-binding: "QueryKind::List(Organisations)"
+      summary: List visible organisations
+      x-authorization:
+        - action: list_organisations
+          actors:
+            - operator
+            - organisation_owner
+            - project_owner
+            - member
+            - viewer
+            - foreign_organisation_owner
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/ListCursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrganisationPage'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "410": {$ref: '#/components/responses/Problem410'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+    get:
+      operationId: getOrganisation
+      x-domain-binding: "QueryKind::Get(Organisations)"
+      summary: Read organisation metadata
+      x-authorization:
+        - action: read_organisation
+          actors:
+            - operator
+            - organisation_owner
+            - project_owner
+            - member
+            - viewer
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Organisation'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    put:
+      operationId: createOrganisation
+      x-domain-binding: "Mutation::CreateOrganisation"
+      summary: Create an organisation and provision its first owner
+      x-authorization:
+        - action: create_organisation
+          actors:
+            - operator
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OrganisationPut'}
+      responses:
+        "201":
+          description: Resource created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Organisation'}
+          headers:
+            Canaveral-Logical-Time: {$ref: '#/components/headers/LogicalTime', description: Current committed installation time. Present when setup was issued.}
+            Canaveral-Expires-At: {$ref: '#/components/headers/LogicalExpiry', description: Absolute logical expiry or deadline. Present when setup was issued.}
+            Canaveral-Remaining-Seconds: {$ref: '#/components/headers/RemainingSeconds', description: Seconds until expiry, floored at zero. Present when setup was issued.}
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    patch:
+      operationId: editOrganisation
+      x-domain-binding: "Mutation::EditOrganisation"
+      summary: Disable or re-enable an organisation
+      x-authorization:
+        - action: edit_organisation
+          actors:
+            - operator
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+        - {$ref: '#/components/parameters/IfMatch'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OrganisationPatch'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Organisation'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "428": {$ref: '#/components/responses/Problem428'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}/members:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+    get:
+      operationId: listOrganisationMembers
+      x-domain-binding: "QueryKind::List(OrganisationMembers)"
+      summary: List organisation members
+      x-authorization:
+        - action: read_organisation_members
+          actors:
+            - organisation_owner
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/ListCursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrganisationMemberPage'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "410": {$ref: '#/components/responses/Problem410'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}/members/{organisationMemberId}:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+      - {$ref: '#/components/parameters/organisationMemberId'}
+    get:
+      operationId: getOrganisationMember
+      x-domain-binding: "QueryKind::Get(OrganisationMembers)"
+      summary: Read an organisation member
+      x-authorization:
+        - action: read_organisation_members
+          actors:
+            - organisation_owner
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrganisationMember'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    put:
+      operationId: createOrganisationMember
+      x-domain-binding: "Mutation::CreateOrganisationMember"
+      summary: Provision an organisation member with a setup credential
+      x-authorization:
+        - action: manage_organisation_members
+          actors:
+            - organisation_owner
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OrganisationMemberPut'}
+      responses:
+        "201":
+          description: Resource created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrganisationMember'}
+          headers:
+            Canaveral-Logical-Time: {$ref: '#/components/headers/LogicalTime'}
+            Canaveral-Expires-At: {$ref: '#/components/headers/LogicalExpiry'}
+            Canaveral-Remaining-Seconds: {$ref: '#/components/headers/RemainingSeconds'}
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    patch:
+      operationId: editOrganisationMember
+      x-domain-binding: "Mutation::EditOrganisationMember"
+      summary: Change an organisation member role
+      x-authorization:
+        - action: manage_organisation_members
+          actors:
+            - organisation_owner
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+        - {$ref: '#/components/parameters/IfMatch'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OrganisationMemberPatch'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrganisationMember'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "428": {$ref: '#/components/responses/Problem428'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    delete:
+      operationId: deleteOrganisationMember
+      x-domain-binding: "Mutation::Delete(OrganisationMembers)"
+      summary: Remove an organisation member
+      x-authorization:
+        - action: manage_organisation_members
+          actors:
+            - organisation_owner
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+        - {$ref: '#/components/parameters/IfMatch'}
+      responses:
+        "204":
+          description: Operation completed
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "428": {$ref: '#/components/responses/Problem428'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}/setup-credentials:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+    get:
+      operationId: listSetupAudit
+      x-domain-binding: "QueryKind::List(SetupCredentials)"
+      summary: List setup credential audit records
+      x-authorization:
+        - action: read_setup_audit
+          actors:
+            - organisation_owner
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/ListCursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SetupAuditPage'}
+          headers:
+            Canaveral-Logical-Time: {$ref: '#/components/headers/LogicalTime'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "410": {$ref: '#/components/responses/Problem410'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}/setup-credentials/{setupId}:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+      - {$ref: '#/components/parameters/setupId'}
+    get:
+      operationId: getSetupAudit
+      x-domain-binding: "QueryKind::Get(SetupCredentials)"
+      summary: Read a setup credential audit record
+      x-authorization:
+        - action: read_setup_audit
+          actors:
+            - organisation_owner
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SetupAudit'}
+          headers:
+            Canaveral-Logical-Time: {$ref: '#/components/headers/LogicalTime'}
+            Canaveral-Expires-At: {$ref: '#/components/headers/LogicalExpiry'}
+            Canaveral-Remaining-Seconds: {$ref: '#/components/headers/RemainingSeconds'}
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    put:
+      operationId: issueSetupCredential
+      x-domain-binding: "Mutation::IssueSetup"
+      summary: Replace a pending member setup credential
+      description: Replaces any unredeemed credential for the member.
+      x-authorization:
+        - action: issue_setup
+          actors:
+            - organisation_owner
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetupIssuePut'}
+      responses:
+        "204":
+          description: Operation completed
+          headers:
+            Canaveral-Logical-Time: {$ref: '#/components/headers/LogicalTime'}
+            Canaveral-Expires-At: {$ref: '#/components/headers/LogicalExpiry'}
+            Canaveral-Remaining-Seconds: {$ref: '#/components/headers/RemainingSeconds'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}/first-owner-setup:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+    put:
+      operationId: issueFirstOwnerSetup
+      x-domain-binding: "Mutation::IssueFirstOwnerSetup"
+      summary: Replace the pending first owner's setup credential
+      description: The operator supplies a fresh credential, replacing any unredeemed credential for the pending first owner. Once setup is complete, a new operation returns 409 with code first_owner_setup_complete.
+      x-authorization:
+        - action: issue_first_owner_setup
+          actors:
+            - operator
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FirstOwnerSetupPut'}
+      responses:
+        "204":
+          description: Operation completed
+          headers:
+            Canaveral-Logical-Time: {$ref: '#/components/headers/LogicalTime'}
+            Canaveral-Expires-At: {$ref: '#/components/headers/LogicalExpiry'}
+            Canaveral-Remaining-Seconds: {$ref: '#/components/headers/RemainingSeconds'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "429": {$ref: '#/components/responses/Problem429'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}/projects:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+    get:
+      operationId: listProjects
+      x-domain-binding: "QueryKind::List(Projects)"
+      summary: List visible projects in an organisation
+      x-authorization:
+        - action: list_projects
+          actors:
+            - organisation_owner
+            - project_owner
+            - member
+            - viewer
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/ListCursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectPage'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "410": {$ref: '#/components/responses/Problem410'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}/projects/{projectId}:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+      - {$ref: '#/components/parameters/projectId'}
+    get:
+      operationId: getProject
+      x-domain-binding: "QueryKind::Get(Projects)"
+      summary: Read a project
+      x-authorization:
+        - action: read_project
+          actors:
+            - organisation_owner
+            - project_owner
+            - member
+            - viewer
+            - project_key
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+        - projectKey: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Project'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    put:
+      operationId: createProject
+      x-domain-binding: "Mutation::CreateProject"
+      summary: Create a project with the caller as first owner
+      x-authorization:
+        - action: manage_projects
+          actors:
+            - organisation_owner
+          scope: organisation
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProjectPut'}
+      responses:
+        "201":
+          description: Resource created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Project'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    patch:
+      operationId: editProject
+      x-domain-binding: "Mutation::EditProject"
+      summary: Rename a project
+      x-authorization:
+        - action: manage_projects
+          actors:
+            - organisation_owner
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+        - {$ref: '#/components/parameters/IfMatch'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/NamePatch'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Project'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "428": {$ref: '#/components/responses/Problem428'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    delete:
+      operationId: deleteProject
+      x-domain-binding: "Mutation::Delete(Projects)"
+      summary: Delete an empty project
+      x-authorization:
+        - action: manage_projects
+          actors:
+            - organisation_owner
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+        - {$ref: '#/components/parameters/IfMatch'}
+      responses:
+        "204":
+          description: Operation completed
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "428": {$ref: '#/components/responses/Problem428'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}/projects/{projectId}/members:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+      - {$ref: '#/components/parameters/projectId'}
+    get:
+      operationId: listProjectMembers
+      x-domain-binding: "QueryKind::List(ProjectMembers)"
+      summary: List project members
+      x-authorization:
+        - action: read_project_members
+          actors:
+            - project_owner
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/ListCursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectMemberPage'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "410": {$ref: '#/components/responses/Problem410'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+      - {$ref: '#/components/parameters/projectId'}
+      - {$ref: '#/components/parameters/projectMemberId'}
+    get:
+      operationId: getProjectMember
+      x-domain-binding: "QueryKind::Get(ProjectMembers)"
+      summary: Read a project member
+      x-authorization:
+        - action: read_project_members
+          actors:
+            - project_owner
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectMember'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    put:
+      operationId: createProjectMember
+      x-domain-binding: "Mutation::CreateProjectMember"
+      summary: Grant project access to an organisation member
+      x-authorization:
+        - action: manage_project_members
+          actors:
+            - project_owner
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProjectMemberPut'}
+      responses:
+        "201":
+          description: Resource created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectMember'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    patch:
+      operationId: editProjectMember
+      x-domain-binding: "Mutation::EditProjectMember"
+      summary: Change a project member role
+      x-authorization:
+        - action: manage_project_members
+          actors:
+            - project_owner
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+        - {$ref: '#/components/parameters/IfMatch'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProjectMemberPatch'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectMember'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "428": {$ref: '#/components/responses/Problem428'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    delete:
+      operationId: deleteProjectMember
+      x-domain-binding: "Mutation::Delete(ProjectMembers)"
+      summary: Remove a project membership
+      x-authorization:
+        - action: manage_project_members
+          actors:
+            - project_owner
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+        - {$ref: '#/components/parameters/IfMatch'}
+      responses:
+        "204":
+          description: Operation completed
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "428": {$ref: '#/components/responses/Problem428'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}/projects/{projectId}/keys:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+      - {$ref: '#/components/parameters/projectId'}
+    get:
+      operationId: listProjectKeys
+      x-domain-binding: "QueryKind::List(ProjectKeys)"
+      summary: List project key metadata
+      x-authorization:
+        - action: read_project_keys
+          actors:
+            - project_owner
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/ListCursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectKeyPage'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "410": {$ref: '#/components/responses/Problem410'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /organisations/{organisationId}/projects/{projectId}/keys/{keyId}:
+    parameters:
+      - {$ref: '#/components/parameters/organisationId'}
+      - {$ref: '#/components/parameters/projectId'}
+      - {$ref: '#/components/parameters/keyId'}
+    get:
+      operationId: getProjectKey
+      x-domain-binding: "QueryKind::Get(ProjectKeys)"
+      summary: Read project key metadata
+      x-authorization:
+        - action: read_project_keys
+          actors:
+            - project_owner
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectKey'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    put:
+      operationId: createProjectKey
+      x-domain-binding: "Mutation::CreateProjectKey"
+      summary: Register a project key verifier
+      x-authorization:
+        - action: manage_project_keys
+          actors:
+            - project_owner
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProjectKeyPut'}
+      responses:
+        "201":
+          description: Resource created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProjectKey'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    delete:
+      operationId: deleteProjectKey
+      x-domain-binding: "Mutation::Delete(ProjectKeys)"
+      summary: Revoke a project key
+      x-authorization:
+        - action: manage_project_keys
+          actors:
+            - project_owner
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+        - {$ref: '#/components/parameters/IfMatch'}
+      responses:
+        "204":
+          description: Operation completed
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "428": {$ref: '#/components/responses/Problem428'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /projects/{projectId}/grant-candidates:
+    parameters:
+      - {$ref: '#/components/parameters/projectId'}
+    get:
+      operationId: listGrantCandidates
+      x-domain-binding: QueryKind::GrantCandidates
+      summary: List organisation memberships eligible for a project grant
+      description: >-
+        Requires grant management on the project or ownership of its organisation.
+        Project IDs are unique within an organisation, so organisationId is required.
+        Results contain only active memberships, ordered by membership ID.
+        Missing projects, foreign projects and callers without access have the same 404 body.
+      x-authorization:
+        - action: read_grant_candidates
+          actors: [organisation_owner, project_owner]
+          scope: project
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - name: organisationId
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/Id'}
+        - {$ref: '#/components/parameters/ListCursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        "200":
+          description: A page of grant candidates
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GrantCandidatePage'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "410": {$ref: '#/components/responses/Problem410'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /me:
+    get:
+      operationId: getMe
+      x-domain-binding: "QueryKind::Me"
+      summary: Read the signed-in account and its organisation memberships
+      x-authorization:
+        - action: read_me
+          actors:
+            - operator
+            - organisation_owner
+            - project_owner
+            - member
+            - viewer
+            - foreign_organisation_owner
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Me'}
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+    patch:
+      operationId: editMe
+      x-domain-binding: "Mutation::EditMe"
+      summary: Change the signed-in display name
+      description: An actual rename refreshes all the account's member rows atomically. If more than 4,096 rows would change, returns membership_fanout_exceeded.
+      x-authorization:
+        - action: edit_me
+          actors:
+            - operator
+            - organisation_owner
+            - project_owner
+            - member
+            - viewer
+            - foreign_organisation_owner
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+        - {$ref: '#/components/parameters/IfMatch'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AccountPatch'}
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "412": {$ref: '#/components/responses/Problem412'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "428": {$ref: '#/components/responses/Problem428'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /auth/setup:
+    put:
+      operationId: redeemSetup
+      x-domain-binding: "Mutation::RedeemSetup | Mutation::AcceptSetup"
+      summary: Redeem an unexpired setup credential
+      description: New accounts supply a display name and password. Signed-in accounts submit only the token to accept an organisation invitation. Bootstrap requires a new account. Used, expired and unknown tokens have the same error. A request exceeding the per-source setup limit gets 429 with rate_limited and Retry-After in seconds.
+      x-authorization:
+        - action: redeem_setup
+          actors:
+            - usable_setup
+            - operator
+            - organisation_owner
+            - project_owner
+            - member
+            - viewer
+            - foreign_organisation_owner
+          scope: visible
+      security:
+        - {}
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetupRedeem'}
+      responses:
+        "201":
+          description: Resource created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Account'}
+          headers:
+            ETag:
+              description: Strong, quoted resource version.
+              schema:
+                type: string
+                pattern: ^"[1-9][0-9]*"$
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /auth/sessions/{sessionId}:
+    parameters:
+      - {$ref: '#/components/parameters/sessionId'}
+    put:
+      operationId: signIn
+      x-domain-binding: "Mutation::SignIn"
+      summary: Sign in using an account ID and password
+      description: Failed verifications are limited per account and source prefix. Distributed failures trigger account-wide pacing. After a lost response, use a fresh session ID and operation ID to sign in again.
+      x-authorization:
+        - action: sign_in
+          actors:
+            - unauthenticated
+          scope: visible
+      security: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SessionPut'}
+      responses:
+        "201":
+          description: Resource created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SessionCreated'}
+          headers:
+            Canaveral-Logical-Time: {$ref: '#/components/headers/LogicalTime'}
+            Canaveral-Expires-At: {$ref: '#/components/headers/LogicalExpiry'}
+            Canaveral-Remaining-Seconds: {$ref: '#/components/headers/RemainingSeconds'}
+            Set-Cookie:
+              description: Cookie delivery only. Sets cnv_session with HttpOnly, SameSite=Strict, Path=/api/v1 and Secure under TLS.
+              schema:
+                type: string
+            Cache-Control:
+              schema:
+                const: no-store
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "413": {$ref: '#/components/responses/Problem413'}
+        "415": {$ref: '#/components/responses/Problem415'}
+        "429": {$ref: '#/components/responses/Problem429'}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+  /auth/sessions/current:
+    delete:
+      operationId: signOut
+      x-domain-binding: "Mutation::SignOut"
+      summary: Revoke the current session
+      x-authorization:
+        - action: sign_out
+          actors:
+            - operator
+            - organisation_owner
+            - project_owner
+            - member
+            - viewer
+            - foreign_organisation_owner
+          scope: visible
+      security:
+        - sessionCookie: []
+        - sessionBearer: []
+      parameters:
+        - {$ref: '#/components/parameters/OperationId'}
+      responses:
+        "204":
+          description: Operation completed
+          headers:
+            Set-Cookie:
+              description: Cookie delivery only. Clears cnv_session.
+              schema:
+                type: string
+        "400": {$ref: '#/components/responses/Problem400'}
+        "401": {$ref: '#/components/responses/Problem401'}
+        "403": {$ref: '#/components/responses/Problem403'}
+        "404": {$ref: '#/components/responses/Problem404'}
+        "405": {$ref: '#/components/responses/Problem405'}
+        "408": {$ref: '#/components/responses/Problem408'}
+        "409": {$ref: '#/components/responses/Problem409'}
+        "429": {$ref: "#/components/responses/Problem429"}
+        "500": {$ref: '#/components/responses/Problem500'}
+        "503": {$ref: '#/components/responses/Problem503'}
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: cnv_session
+    sessionBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: cnv_session_ token
+    projectKey:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: Use ProjectKey followed by one space and the cnv_key_ token.
+    leaseKey:
+      type: apiKey
+      in: header
+      name: Authorization
+      description: Use LeaseKey followed by one space and the cnv_lease_ token.
+  parameters:
+    organisationId:
+      name: organisationId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    organisationMemberId:
+      name: organisationMemberId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    projectId:
+      name: projectId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    projectMemberId:
+      name: projectMemberId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    keyId:
+      name: keyId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    setupId:
+      name: setupId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+    sessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+  schemas:
+    IssuedLeaseKey:
+      type: object
+      additionalProperties: false
+      required: [leaseKey]
+      properties:
+        leaseKey: {type: string, pattern: '^cnv_lease_[A-Za-z0-9_-]{43}$'}
+    ProjectScope:
+      type: object
+      additionalProperties: false
+      required:
+        - organisationId
+        - projectId
+      properties:
+        organisationId: {$ref: '#/components/schemas/Id'}
+        projectId: {$ref: '#/components/schemas/Id'}
+    OrganisationRole:
+      type: string
+      enum:
+        - owner
+        - member
+    ProjectRole:
+      type: string
+      enum:
+        - owner
+        - member
+        - viewer
+    OrganisationState:
+      type: string
+      enum:
+        - active
+        - disabled
+    OwnerSetup:
+      type: string
+      description: Pending until the organisation's first owner redeems setup. Complete from creation if the operator takes ownership directly.
+      enum:
+        - pending
+        - complete
+    KeyAction:
+      type: string
+      enum:
+        - project:read
+        - ephemeral:use
+        - permanent:write
+    Organisation:
+      description: The operator sees seven fields (id, name, state, createdAt, memberCount, projectCount and ownerSetup) plus the version via ETag and watch metadata. The version changes only when one of the visible fields changes.
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - state
+        - createdAt
+        - memberCount
+        - projectCount
+        - ownerSetup
+      properties:
+        ownerSetup: {$ref: '#/components/schemas/OwnerSetup'}
+        id: {$ref: '#/components/schemas/Id'}
+        name: {$ref: '#/components/schemas/Name'}
+        state: {$ref: '#/components/schemas/OrganisationState'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        memberCount:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        projectCount:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    OrganisationListItem:
+      description: Organisation metadata and its current version for If-Match.
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - name
+        - state
+        - createdAt
+        - memberCount
+        - projectCount
+        - ownerSetup
+        - version
+      properties:
+        ownerSetup: {$ref: '#/components/schemas/OwnerSetup'}
+        version: {$ref: '#/components/schemas/Version'}
+        id: {$ref: '#/components/schemas/Id'}
+        name: {$ref: '#/components/schemas/Name'}
+        state: {$ref: '#/components/schemas/OrganisationState'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        memberCount:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        projectCount:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    OrganisationMember:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - createdAt
+        - version
+        - organisationId
+        - accountId
+        - displayName
+        - role
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        version: {$ref: '#/components/schemas/Version'}
+        organisationId: {$ref: '#/components/schemas/Id'}
+        accountId:
+          anyOf:
+            - {$ref: '#/components/schemas/Id'}
+            - type: "null"
+        displayName:
+          description: The account's display name, or null for a pending seat.
+          readOnly: true
+          anyOf:
+            - {$ref: '#/components/schemas/Name'}
+            - type: "null"
+        role: {$ref: '#/components/schemas/OrganisationRole'}
+    Project:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - createdAt
+        - version
+        - project
+        - name
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        version: {$ref: '#/components/schemas/Version'}
+        name: {$ref: '#/components/schemas/Name'}
+        project:
+          $ref: '#/components/schemas/ProjectScope'
+    ProjectMember:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - createdAt
+        - version
+        - project
+        - organisationMemberId
+        - displayName
+        - role
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        version: {$ref: '#/components/schemas/Version'}
+        project: {$ref: '#/components/schemas/ProjectScope'}
+        organisationMemberId: {$ref: '#/components/schemas/Id'}
+        displayName:
+          $ref: '#/components/schemas/Name'
+          readOnly: true
+          description: The linked account's display name.
+        role: {$ref: '#/components/schemas/ProjectRole'}
+    ProjectKey:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - createdAt
+        - version
+        - project
+        - name
+        - actions
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        version: {$ref: '#/components/schemas/Version'}
+        project: {$ref: '#/components/schemas/ProjectScope'}
+        name: {$ref: '#/components/schemas/Name'}
+        actions:
+          type: array
+          uniqueItems: true
+          maxItems: 3
+          items: {$ref: '#/components/schemas/KeyAction'}
+    SetupAudit:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - createdAt
+        - version
+        - organisationId
+        - memberId
+        - createdBy
+        - redeemedBy
+        - expiresAt
+        - redeemedAt
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        version: {$ref: '#/components/schemas/Version'}
+        organisationId: {$ref: '#/components/schemas/Id'}
+        memberId: {$ref: '#/components/schemas/Id'}
+        createdBy: {$ref: '#/components/schemas/Id'}
+        redeemedBy:
+          anyOf:
+            - {$ref: '#/components/schemas/Id'}
+            - type: "null"
+        expiresAt: {$ref: '#/components/schemas/Timestamp'}
+        redeemedAt:
+          anyOf:
+            - {$ref: '#/components/schemas/Timestamp'}
+            - type: "null"
+        note:
+          $ref: '#/components/schemas/Name'
+          readOnly: true
+          description: The issuer's label, when supplied at issuance.
+    Me:
+      type: object
+      additionalProperties: false
+      required: [account, memberships]
+      properties:
+        account: {$ref: "#/components/schemas/Account"}
+        memberships:
+          type: array
+          items: {$ref: "#/components/schemas/OrganisationMember"}
+    Account:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - createdAt
+        - version
+        - displayName
+        - operator
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        version: {$ref: '#/components/schemas/Version'}
+        displayName: {$ref: '#/components/schemas/Name'}
+        operator:
+          type: boolean
+    Session:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - accountId
+        - createdAt
+        - expiresAt
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        accountId: {$ref: '#/components/schemas/Id'}
+        createdAt: {$ref: '#/components/schemas/Timestamp'}
+        expiresAt: {$ref: '#/components/schemas/Timestamp', description: Expires after 12 hours plus the ten-second issuer margin on the installation clock.}
+    SetupToken:
+      type: string
+      pattern: ^cnv_setup_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$
+      writeOnly: true
+      description: Unpadded base64url of 32 CSPRNG bytes with the indicated prefix.
+    ProjectKeyToken:
+      type: string
+      pattern: ^cnv_key_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$
+      writeOnly: true
+      description: Unpadded base64url of 32 CSPRNG bytes with the indicated prefix.
+    SessionToken:
+      type: string
+      pattern: ^cnv_session_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$
+      writeOnly: false
+      description: Unpadded base64url of 32 CSPRNG bytes with the indicated prefix.
+      readOnly: true
+    SetupGrant:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - token
+      properties:
+        id: {$ref: '#/components/schemas/Id'}
+        token: {$ref: '#/components/schemas/SetupToken'}
+        ttlSeconds: {type: integer, minimum: 1, maximum: 86400, default: 86400}
+    OrganisationPut:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - firstOwnerId
+      properties:
+        name: {$ref: '#/components/schemas/Name'}
+        firstOwnerId: {$ref: '#/components/schemas/Id'}
+        setup:
+          description: Omit or set null to make the calling operator the first owner.
+          anyOf:
+            - {$ref: "#/components/schemas/SetupGrant"}
+            - {type: "null"}
+    OrganisationPatch:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+      properties:
+        state: {$ref: '#/components/schemas/OrganisationState'}
+    OrganisationMemberPut:
+      type: object
+      additionalProperties: false
+      required:
+        - role
+        - setup
+      properties:
+        role: {$ref: '#/components/schemas/OrganisationRole'}
+        setup: {$ref: '#/components/schemas/SetupGrant'}
+    OrganisationMemberPatch:
+      type: object
+      additionalProperties: false
+      required:
+        - role
+      properties:
+        role: {$ref: '#/components/schemas/OrganisationRole'}
+    ProjectPut:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - firstOwnerId
+      properties:
+        name: {$ref: '#/components/schemas/Name'}
+        firstOwnerId: {$ref: '#/components/schemas/Id'}
+    ProjectMemberPut:
+      type: object
+      additionalProperties: false
+      required:
+        - organisationMemberId
+        - role
+      properties:
+        organisationMemberId: {$ref: '#/components/schemas/Id'}
+        role: {$ref: '#/components/schemas/ProjectRole'}
+    ProjectMemberPatch:
+      type: object
+      additionalProperties: false
+      required:
+        - role
+      properties:
+        role: {$ref: '#/components/schemas/ProjectRole'}
+    ProjectKeyPut:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - actions
+        - token
+      properties:
+        name: {$ref: '#/components/schemas/Name'}
+        actions:
+          type: array
+          uniqueItems: true
+          maxItems: 3
+          items: {$ref: '#/components/schemas/KeyAction'}
+        token: {$ref: '#/components/schemas/ProjectKeyToken'}
+    SetupIssuePut:
+      type: object
+      additionalProperties: false
+      required:
+        - memberId
+        - token
+      properties:
+        memberId: {$ref: '#/components/schemas/Id'}
+        token: {$ref: '#/components/schemas/SetupToken'}
+        ttlSeconds: {type: integer, minimum: 1, maximum: 86400, default: 86400}
+        note:
+          description: Optional issuer label visible in the organisation's setup audit. Canaveral credential prefixes are reserved.
+          anyOf:
+            - {$ref: '#/components/schemas/Name'}
+            - type: "null"
+    FirstOwnerSetupPut:
+      type: object
+      additionalProperties: false
+      required: [id, token]
+      properties:
+        id: {$ref: '#/components/schemas/Id', description: Client-chosen ID for the new setup audit record.}
+        token: {$ref: '#/components/schemas/SetupToken'}
+        ttlSeconds: {type: integer, minimum: 1, maximum: 86400, default: 86400}
+        note:
+          description: Optional issuer label visible in the organisation's setup audit. Canaveral credential prefixes are reserved.
+          anyOf:
+            - {$ref: '#/components/schemas/Name'}
+            - type: "null"
+    AccountPatch:
+      type: object
+      additionalProperties: false
+      required:
+        - displayName
+      properties:
+        displayName: {$ref: '#/components/schemas/Name'}
+    Password:
+      type: string
+      format: password
+      minLength: 1
+      maxLength: 1024
+      writeOnly: true
+      description: Maximum 1024 UTF-8 bytes. At redemption, minimum 12 UTF-8 bytes.
+    SetupRedeem:
+      oneOf:
+        - {$ref: "#/components/schemas/SetupRedeemNewAccount"}
+        - {$ref: "#/components/schemas/SetupRedeemExistingAccount"}
+    SetupRedeemExistingAccount:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token: {$ref: "#/components/schemas/SetupToken"}
+    SetupRedeemNewAccount:
+      type: object
+      additionalProperties: false
+      required:
+        - token
+        - displayName
+        - password
+      properties:
+        token: {$ref: '#/components/schemas/SetupToken'}
+        displayName: {$ref: '#/components/schemas/Name'}
+        password: {$ref: '#/components/schemas/Password'}
+    SessionPut:
+      type: object
+      additionalProperties: false
+      required:
+        - accountId
+        - password
+        - delivery
+      properties:
+        accountId: {$ref: '#/components/schemas/Id'}
+        password: {$ref: '#/components/schemas/Password'}
+        delivery:
+          type: string
+          enum:
+            - cookie
+            - bearer
+    BrowserSession:
+      type: object
+      additionalProperties: false
+      required:
+        - delivery
+        - session
+      properties:
+        delivery:
+          const: cookie
+        session: {$ref: '#/components/schemas/Session'}
+    BearerSession:
+      type: object
+      additionalProperties: false
+      required:
+        - delivery
+        - session
+        - token
+      properties:
+        delivery:
+          const: bearer
+        session: {$ref: '#/components/schemas/Session'}
+        token: {$ref: '#/components/schemas/SessionToken'}
+    SessionCreated:
+      oneOf:
+        - {$ref: '#/components/schemas/BrowserSession'}
+        - {$ref: '#/components/schemas/BearerSession'}
+    GrantCandidate:
+      type: object
+      additionalProperties: false
+      required: [membershipId, displayName]
+      properties:
+        membershipId: {$ref: '#/components/schemas/Id'}
+        displayName: {$ref: '#/components/schemas/Name'}
+    GrantCandidatePage:
+      type: object
+      additionalProperties: false
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/GrantCandidate'}
+        nextCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+    OrganisationPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - watchCursor
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/OrganisationListItem'}
+        nextCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+        watchCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+    OrganisationMemberPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - watchCursor
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/OrganisationMember'}
+        nextCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+        watchCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+    ProjectPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - watchCursor
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Project'}
+        nextCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+        watchCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+    ProjectMemberPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - watchCursor
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/ProjectMember'}
+        nextCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+        watchCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+    ProjectKeyPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - watchCursor
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/ProjectKey'}
+        nextCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+        watchCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+    SetupAuditPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+        - watchCursor
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/SetupAudit'}
+        nextCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"
+        watchCursor:
+          anyOf:
+            - {$ref: '#/components/schemas/Cursor'}
+            - type: "null"

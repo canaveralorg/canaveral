@@ -8,7 +8,7 @@ fn at_committed_clock(tx: &mut MemoryTransaction, mut command: CommandV2) -> App
 fn projected(
     tx: &mut MemoryTransaction,
     node: NodeActor,
-    observations: impl Into<IngressObservations>,
+    observations: IngressObservations,
 ) -> IngressProjection {
     let identity_revision = fixture_node(tx, node).cluster.identity.revision;
     let applied = at_committed_clock(
@@ -20,7 +20,7 @@ fn projected(
             Mutation::IssueIngressProjection {
                 node,
                 identity_revision,
-                observations: observations.into(),
+                observations,
                 challenge_ack: None,
             },
         ),
@@ -155,7 +155,9 @@ fn ingress_projection_pins_named_ready_backends_and_waits_for_share_expiry() {
     let address = "192.0.2.11".parse().unwrap();
     let second_address = "192.0.2.12".parse().unwrap();
     for node in [HOST, SECOND] {
-        assert!(projected(&mut tx, node, Vec::new()).publications.is_empty());
+        assert!(projected(&mut tx, node, IngressObservations::default())
+            .publications
+            .is_empty());
         tx.put(
             RecordKey::IngressAddresses(node),
             Record::IngressAddresses(vec![address, second_address]),
@@ -269,7 +271,7 @@ fn ingress_projection_pins_named_ready_backends_and_waits_for_share_expiry() {
     for work in &backends {
         assert!(
             matches!(
-                permanent::service::ready_replica(&tx, service, work.replica, &value, spec, now),
+                container::readiness::ready(&tx, service, work.replica, now),
                 Ok(Some(_))
             ),
             "replica {} is not ready: {:?}",
@@ -283,7 +285,7 @@ fn ingress_projection_pins_named_ready_backends_and_waits_for_share_expiry() {
             .slices()
             .any(|slice| slice.node == work.node() && slice.routed));
     }
-    let initial = projected(&mut tx, HOST, Vec::new());
+    let initial = projected(&mut tx, HOST, IngressObservations::default());
     let [publication] = initial.publications.as_slice() else {
         panic!("one publication")
     };
@@ -301,17 +303,18 @@ fn ingress_projection_pins_named_ready_backends_and_waits_for_share_expiry() {
             .collect::<Vec<_>>()
     );
     assert_eq!(
-        projected(&mut tx, SECOND, Vec::new()).publications[0].project_connections,
+        projected(&mut tx, SECOND, IngressObservations::default()).publications[0]
+            .project_connections,
         512
     );
 
     let after_pressure = projected(
         &mut tx,
         HOST,
-        vec![IngressObservation {
-            listener: IngressRetirement { route, generation },
-            state: IngressRuntimeState::ProjectConnectionShareExhausted,
-        }],
+        IngressObservations(BTreeMap::from([(
+            IngressRuntimeState::ProjectConnectionShareExhausted,
+            vec![generation],
+        )])),
     );
     assert!(after_pressure.revision > initial.revision);
     assert_eq!(
@@ -321,10 +324,10 @@ fn ingress_projection_pins_named_ready_backends_and_waits_for_share_expiry() {
     projected(
         &mut tx,
         HOST,
-        vec![IngressObservation {
-            listener: IngressRetirement { route, generation },
-            state: IngressRuntimeState::ListenerAddressInUse,
-        }],
+        IngressObservations(BTreeMap::from([(
+            IngressRuntimeState::ListenerAddressInUse,
+            vec![generation],
+        )])),
     );
     assert_eq!(
         shown(&tx, owner, service).ingress_routes[0].reason,
@@ -360,7 +363,7 @@ fn ingress_projection_pins_named_ready_backends_and_waits_for_share_expiry() {
         permanent::report_permit(&tx, service, withdrawn.replica).unwrap(),
         Some(withdrawn.permit)
     );
-    let healthy = projected(&mut tx, HOST, Vec::new());
+    let healthy = projected(&mut tx, HOST, IngressObservations::default());
     assert_eq!(healthy.publications[0].backends.len(), 1);
     assert_eq!(
         healthy.publications[0].backends[0].permit,
@@ -373,7 +376,7 @@ fn ingress_projection_pins_named_ready_backends_and_waits_for_share_expiry() {
     let continuing = projected(
         &mut tx,
         HOST,
-        IngressObservations::Complete(BTreeMap::from([(
+        IngressObservations(BTreeMap::from([(
             IngressRuntimeState::Listening,
             vec![generation],
         )])),
@@ -387,7 +390,7 @@ fn ingress_projection_pins_named_ready_backends_and_waits_for_share_expiry() {
     clock.at = healthy.grant_deadline;
     tx.put(RecordKey::Maintenance, Record::Maintenance(clock))
         .unwrap();
-    let rebalanced = projected(&mut tx, HOST, Vec::new());
+    let rebalanced = projected(&mut tx, HOST, IngressObservations::default());
     assert_eq!(rebalanced.publications[0].project_connections, 1024);
     assert!(rebalanced.publications[0].backends.is_empty());
     assert_eq!(
@@ -621,7 +624,7 @@ fn authenticated_ineligible_ingress_node_receives_and_acknowledges_withdrawal() 
         route,
         generation: 1,
     };
-    let projection = projected(&mut tx, HOST, Vec::new());
+    let projection = projected(&mut tx, HOST, IngressObservations::default());
     assert!(projection.publications.is_empty());
     assert_eq!(projection.withdrawals, [withdrawal]);
 
@@ -629,7 +632,7 @@ fn authenticated_ineligible_ingress_node_receives_and_acknowledges_withdrawal() 
     node.cluster.placement.draining = false;
     let identity_revision = node.cluster.identity.revision;
     put_node(&mut tx, node);
-    let restored = projected(&mut tx, HOST, Vec::new());
+    let restored = projected(&mut tx, HOST, IngressObservations::default());
     assert!(restored.publications.is_empty());
     assert_eq!(restored.withdrawals, [withdrawal]);
     let View::IngressStatus(status) = read_as(
@@ -686,7 +689,7 @@ fn ingress_only_node_prepares_before_receiving_a_routed_publication() {
         remote(&mut tx, CONTROL, activate(slice.generation + 1)),
         Applied::Rejected(ErrorCode::PermanentReportAuthority)
     );
-    let preparing = projected(&mut tx, HOST, Vec::new());
+    let preparing = projected(&mut tx, HOST, IngressObservations::default());
     assert!(preparing.publications.is_empty());
     assert_eq!(preparing.preparations.len(), 1);
     let preparation = preparing.preparations[0];
@@ -702,7 +705,7 @@ fn ingress_only_node_prepares_before_receiving_a_routed_publication() {
         remote(&mut tx, CONTROL, activate(slice.generation)),
         Applied::Empty
     );
-    let routed = projected(&mut tx, HOST, Vec::new());
+    let routed = projected(&mut tx, HOST, IngressObservations::default());
     assert!(routed.preparations.is_empty());
     assert_eq!(routed.publications[0].source, preparation.source);
 }

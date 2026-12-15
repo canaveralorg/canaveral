@@ -24,7 +24,7 @@ most one further write call per channel, of at most `MAX_WRITE_BYTES`
 closes the channel no later than 10 s after the abort plus its own
 scheduling delay. The node must treat the channel as failed at its own
 deadline rather than rely on the agent's silence. See the
-[capability contract](../../docs/core/capabilities.md#driver).
+[capability contract](../../docs/capabilities.md#driver).
 
 The library accepts a driver-supplied async reader and a writer that
 implements the sealed `Transport` trait through `serve`: the stdio
@@ -40,7 +40,7 @@ delivery. Before discarding the agent, call `Agent::shutdown`, which
 returns every process cleanup left to the supervisor; an embedder must also
 leave the agent's children to the agent alone to reap.
 
-See the [capability contract](../../docs/core/capabilities.md) for identity,
+See the [capability contract](../../docs/capabilities.md) for identity,
 lifetime and reconnect requirements.
 
 On Windows the library agent advertises no operations and responds with
@@ -67,7 +67,7 @@ canaveral-agent ROOT UID GID TARGET vsock:PORT
 The agent admits the host only and sends the same 8-byte generation first on
 every connection. As PID 1 without arguments it boots the guest from a boot
 bundle and then starts itself in this mode. See
-[the guest agent](../../docs/core/guest-agent.md).
+[the guest agent](../../docs/guest-agent.md).
 
 A later connection in the same generation can resume a transfer or terminal
 by ID. The node capability API must check per-client ownership before
@@ -81,7 +81,7 @@ shipped binary has no opt-out; the `canaveral-agent-unverified-test`
 binary exists only for this crate's tests and is never installed or
 packaged. File operations resolve every
 path afresh from the root and follow no symbolic link; see the
-[workspace boundary](../../docs/core/capabilities.md#workspace-boundary)
+[workspace boundary](../../docs/capabilities.md#workspace-boundary)
 for what the supervisor provides beyond the check.
 Uploads and downloads are calls; this agent refuses transfer streams.
 Commands run with `execve` and never through an implicit shell.

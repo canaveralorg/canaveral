@@ -1,6 +1,6 @@
 # Third-party notices
 
-Canaveral Console has [its own notices](apps/console/NOTICES.md).
+Canaveral Console has [its own notices](apps/console/THIRD_PARTY_NOTICES.md).
 
 ## Container runtime fixtures
 
@@ -10,6 +10,16 @@ and [runc](https://github.com/opencontainers/runc/blob/v1.5.3/LICENSE).
 Both projects are licensed under the Apache License, Version 2.0. See the
 [containerd notices](https://github.com/containerd/containerd/blob/v2.4.2/NOTICE)
 and [runc notices](https://github.com/opencontainers/runc/blob/v1.5.3/NOTICE).
+
+## Rust standard library in canaverald and canaveral
+
+Both binaries also contain the Rust standard library, which `cargo metadata`
+does not list. Each release archive has a `RUST_STD_NOTICES.html` with its
+licences and those of the packages it includes. It is the
+`share/doc/rust/COPYRIGHT-library.html` that the Rust toolchain pinned in
+`rust-toolchain.toml` installs, and packaging fails when the installed
+toolchain is another version or lacks that file. The bill of materials of each
+archive lists the library as `rust-std` with the digest of that file.
 
 ## Rust packages in canaverald and canaveral
 

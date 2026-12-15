@@ -1,0 +1,38 @@
+# Each quarantine needs test (qualified ID), owner, expires (YYYY-MM-DD) and issue.
+quarantine: []
+
+# Slow tests and measurements that intentionally run outside the required suite.
+extended:
+  - test: canaveral_store::tests::seeded_crash_soak
+    job: core/foundation-store
+    reason: Core soak workflow runs the crash-window soak
+  - test: canaveral_store::tests::measure_durable_proposals
+    job: core/foundation-store
+    reason: Core soak workflow measures proposal throughput
+  - test: canaveral_store::tests::measure_quick_check
+    job: core/foundation-store
+    reason: Core soak workflow measures the integrity check
+  - test: canaveral_store::tests::measure_snapshot_storage
+    job: core/foundation-store
+    reason: Local snapshot and compaction performance measurement
+  - test: canaveral_store::snapshot::builds_above_the_old_snapshot_and_frame_caps
+    job: core/foundation-store
+    reason: Local large-image regression uses several GiB of scratch disk
+  - test: canaveral_store::replication::tests::seeded_replication_soak
+    job: core/foundation-store
+    reason: Core soak workflow runs the 64-seed replication schedule
+  - test: canaveral_store::replication::tests::measure_three_memory_nodes
+    job: core/foundation-store
+    reason: Local replication throughput measurement
+  - test: canaveral_store::replication::tests::tls_processes::measure_three_tls_processes
+    job: core/foundation-store
+    reason: Local TLS throughput and 64 MiB snapshot measurement
+  - test: durable::durable_request_latency
+    job: core/foundation
+    reason: Local release-mode measurement against SQLite
+  - test: http::request_latency
+    job: core/foundation
+    reason: Local release-mode measurement against the in-memory daemon
+  - test: native::real_qemu_kvm_boot
+    job: core/vm-linux
+    reason: Requires an operator-approved KVM host and pinned boot artifacts

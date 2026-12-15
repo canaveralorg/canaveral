@@ -1,12 +1,18 @@
 [workspace]
-members = ["crates/boot-bundle", "crates/mobile-native", "crates/canaveral-mobile", "crates/apple-native", "crates/canaveral-domain", "crates/canaveral-store", "crates/canaverald", "apps/cli", "crates/canaveral-vm", "crates/canaveral-mesh", "crates/canaveral-supervisor", "crates/canaveral-capability", "crates/canaveral-agent-protocol", "crates/canaveral-agent", "crates/canaveral-container", "crates/canaveral-install", "crates/canaveral-storage", "crates/canaveral-image-cache", "crates/canaveral-network", "sdk/rust"]
+members = ["crates/canaveral-boot-bundle", "crates/canaveral-api", "crates/canaveral-mobile-native", "crates/canaveral-mobile", "crates/canaveral-apple-native", "crates/canaveral-domain", "crates/canaveral-domain-access", "crates/canaveral-domain-cluster", "crates/canaveral-domain-environment", "crates/canaveral-domain-foundation", "crates/canaveral-domain-identity", "crates/canaveral-domain-network", "crates/canaveral-domain-storage", "crates/canaveral-store", "crates/canaverald", "apps/cli", "crates/canaveral-vm", "crates/canaveral-mesh", "crates/canaveral-supervisor", "crates/canaveral-capability", "crates/canaveral-agent-protocol", "crates/canaveral-agent", "crates/canaveral-api-gen", "crates/canaveral-contract-probe", "crates/canaveral-container", "crates/canaveral-install", "crates/canaveral-volume", "crates/canaveral-image-cache", "crates/canaveral-network", "sdk/codegen", "sdk/rust"]
 # The Console is its own workspace: GPUI needs a newer toolchain than the core,
-# and a daemon build never compiles it. See docs/core/console.md.
+# and a daemon build never compiles it. See docs/console.md.
 exclude = ["apps/console"]
 resolver = "2"
 
 [workspace.package]
+version = "0.10.0-rc.1"
 edition = "2021"
+license = "MIT"
+publish = false
+repository = "https://github.com/seventwo-studio/canaveral"
+# Matches rust-toolchain.toml.
+rust-version = "1.99"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -15,10 +21,20 @@ uuid = { version = "1", features = ["serde"] }
 
 # The installer tests repeatedly hash the real daemon image on both platforms.
 # Optimize the digest implementation while retaining the test profile's checks.
-[profile.test.package."sha2:0.10.9"]
+[profile.test.package.sha2]
 opt-level = 3
 
 # Exercise the 100,000-request scheduler benchmark with optimized domain
 # code while keeping the test profile's debug assertions and overflow checks.
 [profile.test.package.canaveral-domain]
+opt-level = 1
+
+# The scheduler benchmark runs Cluster's placement code, which lives in its
+# own crate.
+[profile.test.package.canaveral-domain-cluster]
+opt-level = 1
+
+# The same benchmark admits and fits ephemeral capacity, which lives in
+# Environment's crate.
+[profile.test.package.canaveral-domain-environment]
 opt-level = 1

@@ -1,6 +1,6 @@
 use super::capabilities::{receive_text, send, SOCKET_SEND_TIMEOUT};
 use super::State;
-use crate::{capability_host, CapabilityCaller, NetworkEvent, NetworkOperation};
+use crate::{access::TargetGrant, NetworkEvent, NetworkOperation};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use canaveral_domain::{ErrorCode, Store};
 use serde::{Deserialize, Serialize};
@@ -37,7 +37,7 @@ enum Event {
 pub(super) async fn serve<S: Store>(
     state: &State<S>,
     socket: &mut WebSocket,
-    caller: CapabilityCaller,
+    caller: TargetGrant,
 ) -> Option<ErrorCode> {
     let open = match receive_text(Instant::now() + Duration::from_secs(5), socket).await {
         Ok(Some(open)) => match serde_json::from_str::<Open>(&open) {
@@ -131,13 +131,11 @@ pub(super) async fn serve<S: Store>(
 
 async fn channel_error<S: Store>(
     state: &State<S>,
-    caller: CapabilityCaller,
+    caller: TargetGrant,
     error: ErrorCode,
 ) -> ErrorCode {
     if error == ErrorCode::CapabilityChannelLost {
-        if let Err(revoked) =
-            capability_host::revalidate(&*state.store, &state.capability_clock, caller).await
-        {
+        if let Err(revoked) = state.access_authority.revalidate(caller).await {
             return revoked;
         }
     }

@@ -718,7 +718,10 @@ test('cluster recipe is read-only and runtime installation is sent only to an ow
   assert.match(recipe.stdout, /service create/);
   assert.match(recipe.stdout, /cargo build --locked -p canaverald/);
   assert.match(recipe.stdout, /require exactly 200/);
-  assert.match(recipe.stdout, /compatible ref that main does not yet provide/);
+  assert.match(recipe.stdout, /\[results log\]\(cluster-results\.md\)/);
+  assert.match(recipe.stdout, /KeepConfiguration=dhcp/);
+  assert.match(recipe.stdout, /journalctl --vacuum-size=300M/);
+  assert.doesNotMatch(recipe.stdout, /compatible ref|## Result at/);
   assert.equal(lab.run(['container-runtime', 'cnv-lab-foreign']).status, 1);
   assert.deepEqual(lab.calls(), []);
   lab.instance('cnv-lab-a');
@@ -772,13 +775,13 @@ const suiteFiles = {
     'crates/canaveral-network/tests/project_network_native.rs': '',
   },
   'mesh-native': {
-    'rust-toolchain.toml': '', 'Cargo.lock': '', 'script/core/package-lock.json': '',
-    'script/core/check-coverage.mjs': '', 'script/core/linux-mesh.coverage.mjs': '',
-    'script/core/linux-mesh-fixture.test.mjs': '', 'script/test_mesh_linux.sh': '',
+    'rust-toolchain.toml': '', 'Cargo.lock': '', 'script/ci/package-lock.json': '',
+    'script/ci/check-coverage.mjs': '', 'script/ci/linux-mesh.coverage.mjs': '',
+    'script/ci/linux-mesh-fixture.test.mjs': '', 'script/mesh/test-linux.sh': '',
     'crates/canaverald/tests/mesh_linux_wire.rs': '',
   },
   'executor-native': {
-    'script/core/package-lock.json': '', 'script/core/host-executor-fixture.sh': '',
+    'script/ci/package-lock.json': '', 'script/ci/host-executor-fixture.sh': '',
   },
 };
 
@@ -832,11 +835,11 @@ test('mesh-native dispatches the mesh wire job commands to a pinned guest snapsh
   const calls = runPinnedFixture(t, 'mesh-native');
   assert.deepEqual(calls.slice(-3, -1), ['bash', '-ec']);
   assert.deepEqual(calls.at(-1).trim().split('\n').map(line => line.trim()), [
-    'npm --prefix script/core ci --ignore-scripts --no-audit --no-fund',
-    'node --test script/core/linux-mesh-fixture.test.mjs',
-    'bash script/test_mesh_linux.sh',
+    'npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund',
+    'node --test script/ci/linux-mesh-fixture.test.mjs',
+    'bash script/mesh/test-linux.sh',
     'cargo test -p canaverald --locked --test mesh_linux_wire -- --ignored --nocapture',
-    'node script/core/check-coverage.mjs --job core/linux-mesh-wire',
+    'node script/ci/check-coverage.mjs --job core/linux-mesh-wire',
   ]);
 });
 
@@ -844,10 +847,10 @@ test('executor-native dispatches the enrolled host fixture command with guest sc
   const calls = runPinnedFixture(t, 'executor-native');
   assert.deepEqual(calls.slice(-3, -1), ['bash', '-ec']);
   assert.deepEqual(calls.at(-1).trim().split('\n').map(line => line.trim()), [
-    'npm --prefix script/core ci --ignore-scripts --no-audit --no-fund',
+    'npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund',
     'scratch=$(mktemp -d)',
     'trap \'rmdir -- "$scratch"\' EXIT',
-    'TMPDIR="$scratch" bash script/core/host-executor-fixture.sh',
+    'TMPDIR="$scratch" bash script/ci/host-executor-fixture.sh',
   ]);
 });
 
@@ -860,7 +863,7 @@ test('native suites refuse a ref that lacks their files before syncing', t => {
     const result = lab.run([verb, 'cnv-lab-a', worktree, ref]);
     assert.equal(result.status, 1, verb);
     for (const path of Object.keys(files)) assert.ok(result.stderr.includes(path), `${verb}: ${path}`);
-    assert.match(result.stderr, /main does not yet provide it\. Nothing was synced/);
+    assert.match(result.stderr, /Use a newer ref\. Nothing was synced/);
     const unknown = lab.run([verb, 'cnv-lab-a', worktree, 'no-such-ref']);
     assert.match(unknown.stderr, /cannot resolve REF/);
   }
@@ -904,7 +907,7 @@ printf 'fake' > "$2"
     LAB_TEST_CALLS: join(lab.root, 'calls'), downloads: lab.root,
   };
   // The hosted fixture needs root, so run only its pin download function.
-  const [hosted] = readFileSync(source('script/core/container-fixture.sh'), 'utf8')
+  const [hosted] = readFileSync(source('script/ci/container-fixture.sh'), 'utf8')
     .match(/^pins=[\s\S]*?^}$/m);
   const scripts = [
     [source('script/lab/container-runtime.sh')],
@@ -1228,21 +1231,21 @@ test('Apple rehearsal refuses a ref without the VM driver types before building'
   mkdirSync(evidence, { mode: 0o700 });
   const env = { ...process.env, PATH: `${join(lab.root, 'bin')}:${process.env.PATH}`, CNV_APPLE_SIGN_IDENTITY: 'Apple Development: fixture' };
   const rehearse = (worktree, ref, extra = []) => spawnSync(apple, [worktree, ref, evidence, ...extra], { env, encoding: 'utf8' });
-  const main = commitFixture(lab, { 'crates/canaveral-vm/Cargo.toml': '', 'crates/canaveral-vm/src/lib.rs': 'pub struct VmSpec;\n' });
-  const linux = rehearse(main.worktree, main.ref);
+  const older = commitFixture(lab, { 'crates/canaveral-vm/Cargo.toml': '', 'crates/canaveral-vm/src/lib.rs': 'pub struct VmSpec;\n' });
+  const linux = rehearse(older.worktree, older.ref);
   assert.equal(linux.status, 1);
-  assert.match(linux.stderr, /lacks: SupervisorToken in crates\/canaveral-vm\/src\. These examples need a compatible ref/);
-  const macos = rehearse(main.worktree, main.ref, ['macos', join(lab.root, 'restore.ipsw'), 'a'.repeat(64)]);
+  assert.match(linux.stderr, /lacks: SupervisorToken in crates\/canaveral-vm\/src\. Use a newer ref\./);
+  const macos = rehearse(older.worktree, older.ref, ['macos', join(lab.root, 'restore.ipsw'), 'a'.repeat(64)]);
   assert.match(macos.stderr, /SupervisorToken.*MacOsInstallation.*MacOsRestoreImage.*MacOsRestoreStaging/);
   const bare = commitFixture(lab, {});
   assert.match(rehearse(bare.worktree, bare.ref).stderr, /lacks: crates\/canaveral-vm\/Cargo\.toml/);
-  const compatible = commitFixture(lab, {
+  const current = commitFixture(lab, {
     'crates/canaveral-vm/Cargo.toml': '',
     'crates/canaveral-vm/src/lib.rs': 'pub struct SupervisorToken;\npub struct MacOsRestoreImage;\npub enum MacOsRestoreStaging {}\n',
     'crates/canaveral-vm/src/apple.rs': 'pub struct MacOsInstallation;\n',
   });
   writeFileSync(join(evidence, 'existing'), '');
-  const passed = rehearse(compatible.worktree, compatible.ref);
+  const passed = rehearse(current.worktree, current.ref);
   assert.equal(passed.status, 1);
   assert.doesNotMatch(passed.stderr, /lacks/);
   assert.match(passed.stderr, /evidence directory must be empty/);

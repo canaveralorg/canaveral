@@ -144,9 +144,17 @@ impl Credentials {
         Some(Zeroizing::new(format!("{scheme} {}", token.expose())))
     }
 
-    /// Whether `other` authenticates in the same way, with a token of its own.
-    pub(crate) fn can_replace(&self, other: &Self) -> bool {
-        matches!((&self.0, &other.0), (Some((a, _)), Some((b, _))) if a == b)
+    /// Whether this is the token `token`.
+    #[cfg(feature = "stored-credentials")]
+    pub(crate) fn is_token(&self, token: &str) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|(_, own)| own.expose().as_bytes() == token.as_bytes())
+    }
+
+    /// Whether this is the session of a signed-in account.
+    pub(crate) fn is_session(&self) -> bool {
+        matches!(self.0, Some((CredentialKind::Session, _)))
     }
 }
 

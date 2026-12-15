@@ -1,0 +1,70 @@
+{
+  "theme": "A watch resumes from the cursor of the last message it delivered after a lost connection or a refused reconnect, starts again with a relist after cursor_expired, and ends when the session or the access ends. connectionCursors lists the cursor query of each connection attempt in order, null for none. Frames: a message, {\"problem\": ...} for a problem frame, {\"close\": code} for a WebSocket close code. A connection with \"lost\": true is dropped after its frames; one without stays open. A connection with \"refuse\" is answered in HTTP.",
+  "cases": [
+    {
+      "name": "a_watch_resumes_from_its_last_cursor_after_a_lost_connection",
+      "kind": "watch", "scope": "installation", "credential": "session", "cursor": null,
+      "connections": [
+        {"lost": true, "frames": [
+          {"version": 1, "type": "checkpoint", "cursor": "c1"},
+          {"version": 1, "type": "upsert", "cursor": "c2", "subject": {"kind": "node", "id": "00000000-0000-4000-8000-000000000004"}, "resourceVersion": 4, "resource": {"name": "mac-1"}}
+        ]},
+        {"refuse": {"status": 503, "headers": {}, "body": {"type": "about:blank", "title": "Unavailable", "status": 503, "code": "unavailable"}}},
+        {"frames": [{"version": 1, "type": "checkpoint", "cursor": "c3"}]}
+      ],
+      "events": ["relist", "live", "checkpoint:c1", "upsert:c2", "reconnecting", "reconnecting", "live", "checkpoint:c3"],
+      "connectionCursors": [null, "c2", "c2"]
+    },
+    {
+      "name": "a_watch_starts_from_the_cursor_it_is_given",
+      "kind": "watch", "scope": "installation", "credential": "session", "cursor": "c5",
+      "connections": [
+        {"frames": [{"version": 1, "type": "checkpoint", "cursor": "c6"}]}
+      ],
+      "events": ["live", "checkpoint:c6"],
+      "connectionCursors": ["c5"]
+    },
+    {
+      "name": "a_watch_relists_after_the_cursor_expired",
+      "kind": "watch", "scope": "installation", "credential": "session", "cursor": null,
+      "connections": [
+        {"frames": [
+          {"version": 1, "type": "checkpoint", "cursor": "c1"},
+          {"problem": {"status": 410, "code": "cursor_expired", "title": "Cursor expired"}}
+        ]},
+        {"frames": [{"version": 1, "type": "checkpoint", "cursor": "c9"}]}
+      ],
+      "events": ["relist", "live", "checkpoint:c1", "reconnecting", "relist", "live", "checkpoint:c9"],
+      "connectionCursors": [null, null]
+    },
+    {
+      "name": "a_watch_ends_when_the_session_ends",
+      "kind": "watch", "scope": "installation", "credential": "session", "cursor": null,
+      "connections": [
+        {"frames": [{"version": 1, "type": "checkpoint", "cursor": "c1"}, {"close": 4401}]}
+      ],
+      "events": ["relist", "live", "checkpoint:c1", "signed_out", "end"],
+      "connectionCursors": [null]
+    },
+    {
+      "name": "a_watch_ends_when_the_access_ends",
+      "kind": "watch", "scope": "installation", "credential": "session", "cursor": null,
+      "connections": [
+        {"frames": [{"version": 1, "type": "checkpoint", "cursor": "c1"}, {"close": 4403}]}
+      ],
+      "events": ["relist", "live", "checkpoint:c1", "access_lost", "end"],
+      "connectionCursors": [null]
+    },
+    {
+      "name": "a_change_without_its_version_ends_the_watch_instead_of_moving_the_cursor",
+      "kind": "watch", "scope": "installation", "credential": "session", "cursor": "c1",
+      "connections": [
+        {"frames": [
+          {"version": 1, "type": "upsert", "cursor": "c2", "subject": {"kind": "node", "id": "00000000-0000-4000-8000-000000000004"}, "resource": {"name": "mac-1"}}
+        ]}
+      ],
+      "events": ["error:none", "end"],
+      "connectionCursors": ["c1"]
+    }
+  ]
+}

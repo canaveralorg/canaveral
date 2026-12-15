@@ -1,8 +1,9 @@
 use crate::{
-    apply, read_view, scan_changes, Actor, Applied, Collection, Command, ErrorCode, Object,
-    Organisation, Outcome, PasswordHash, ProjectScope, Reader, Record, RecordKey, Resource,
-    Session, Timestamp, Version,
+    apply, read_view, scan_changes, Actor, Applied, Collection, Command, Object, Organisation,
+    Outcome, PasswordHash, ProjectScope, Reader, Record, RecordKey, Resource, Session, Timestamp,
+    Version,
 };
+pub use canaveral_domain_foundation::{Cursor, ReadResult, StorageResult, StoreError};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -14,10 +15,6 @@ use uuid::Uuid;
 pub const DEFAULT_PAGE_SIZE: u16 = 50;
 pub const MAX_PAGE_SIZE: u16 = 200;
 pub const PHASE_ZERO_CHANGE_RETENTION: usize = 4096;
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Cursor(pub u64);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
@@ -327,7 +324,7 @@ pub enum View {
     },
     PermanentScanAfter(Option<Uuid>),
     ServiceEndpoints(crate::ServiceEndpointPage),
-    ProjectEndpoints(crate::ProjectEndpointSnapshot),
+    ProjectEndpoints(crate::network::ProjectEndpointSnapshot),
     PermanentRunScan {
         work: Option<crate::PermanentWork>,
         next_after: Option<Uuid>,
@@ -382,19 +379,6 @@ pub struct Versioned<T> {
     pub cursor: Cursor,
     pub value: T,
 }
-
-/// Transport, transaction or pre-append admission failure. When status is
-/// uncertain, retry the same operation ID.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StoreError {
-    Unavailable,
-    Corrupt,
-    /// Rejected before append because a loss prefix is holding log space.
-    LossRetentionFull,
-}
-
-pub type StorageResult<T> = Result<T, StoreError>;
-pub type ReadResult<T> = StorageResult<Result<T, ErrorCode>>;
 
 /// All reads (including changes) acquire a linearizable barrier before opening
 /// their read snapshot. Committed rejections are ordinary proposal outcomes.

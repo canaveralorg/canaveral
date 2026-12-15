@@ -302,10 +302,8 @@ struct Scenario {
     world: World,
     machine: Machine,
     saved: Record,
-    /// The token the binding recovered. `None` models a survivor from before
-    /// ownership enforcement: no usable record, and a legacy instance that
-    /// accepts ordinary observe, pause and stop but never a start.
-    owner: Option<SupervisorToken>,
+    /// The token the binding recovered.
+    owner: SupervisorToken,
     command: Option<Command>,
     issue_at: Instant,
     prepared: bool,
@@ -334,7 +332,7 @@ impl Scenario {
             world,
             machine,
             saved,
-            owner: Some(owner()),
+            owner: owner(),
             command: None,
             issue_at: Instant(0),
             prepared: false,
@@ -389,9 +387,7 @@ impl Scenario {
             );
         }
         if self.command.is_none()
-            && (self.owner.is_none()
-                || self.world.admission_unknown
-                || !self.world.displaced.is_empty())
+            && (self.world.admission_unknown || !self.world.displaced.is_empty())
         {
             assert!(self.machine.clone().prepare_request(self.clock()).is_err());
         }
@@ -400,7 +396,7 @@ impl Scenario {
     fn save(&mut self, record: Record) {
         assert!(record.valid(), "{record:?}");
         // Only a recovered token can be persisted, and no transition changes it.
-        assert_eq!(Some(record.supervisor_token), self.owner, "token changed");
+        assert_eq!(record.supervisor_token, self.owner, "token changed");
         if let Some(previous) = self
             .saved
             .last_report
@@ -440,18 +436,6 @@ impl Scenario {
             self.steps += 1;
             assert!(self.steps <= 10, "drive did not return after ten commands");
             assert!(!self.refused.contains(&cmd), "retried stale {cmd:?}");
-            // Without the token the binding can only contain execution.
-            assert!(
-                self.owner.is_some()
-                    || matches!(
-                        cmd,
-                        Command::Observe
-                            | Command::Pause(_)
-                            | Command::ForceStop(_)
-                            | Command::EmergencyStop(_)
-                    ),
-                "tokenless binding issued {cmd:?}"
-            );
             let run = match cmd {
                 Command::Arm {
                     generation,
@@ -560,14 +544,9 @@ impl Scenario {
             });
         self.disabled = false;
         self.pending_worker = false;
-        if self.owner.is_some() {
-            self.machine =
-                Machine::recover(Self::config(&self.world), Instant(0), Some(&self.saved));
-            self.saved = self.machine.startup_record().unwrap();
-            self.machine.startup_committed();
-        } else {
-            self.machine = Machine::recover(Self::config(&self.world), Instant(0), None);
-        }
+        self.machine = Machine::recover(Self::config(&self.world), Instant(0), Some(&self.saved));
+        self.saved = self.machine.startup_record().unwrap();
+        self.machine.startup_committed();
         self.start_event(Event::Tick);
     }
 
@@ -820,10 +799,6 @@ impl Scenario {
     }
 
     fn save_emergency(&mut self) {
-        // The binding rereads the store, which holds no usable record.
-        if self.owner.is_none() {
-            return;
-        }
         let mut record = self.saved.clone();
         record.outstanding = None;
         record.last_report = Some(self.machine.report());
@@ -919,18 +894,6 @@ fn awaiting_resume() -> Scenario {
     scenario
 }
 
-/// A run from before ownership enforcement is still executing, and the
-/// supervisor starts without a usable record or token.
-fn legacy_survivor() -> Scenario {
-    let mut scenario = Scenario::new();
-    let run = scenario.world.create();
-    scenario.world.resume(run);
-    scenario.owner = None;
-    scenario.machine = Machine::recover(Scenario::config(&scenario.world), Instant(0), None);
-    scenario.check();
-    scenario
-}
-
 fn roots() -> Vec<Scenario> {
     let mut replacing = running();
     replacing.apply(Action::Replace);
@@ -941,7 +904,6 @@ fn roots() -> Vec<Scenario> {
         paused(),
         replacing,
         awaiting_resume(),
-        legacy_survivor(),
     ]
 }
 
@@ -1002,27 +964,6 @@ fn seeded_inventory_soak() {
             );
         }
     }
-}
-
-#[test]
-fn tokenless_binding_stops_a_legacy_survivor_and_stays_closed() {
-    let mut scenario = legacy_survivor();
-    let run = scenario.world.current.generation.unwrap();
-    scenario.event(Action::Tick);
-    assert!(scenario.world.guests[&run].halt.is_some());
-    assert_eq!(
-        scenario.machine.report().inventory.state(),
-        VmState::Stopped
-    );
-    for action in [Action::Grant, Action::Start, Action::Restart, Action::Tick] {
-        scenario.event(action);
-    }
-    assert!(scenario.world.guests.len() == 1 && scenario.world.current.state == VmState::Stopped);
-    assert!(scenario
-        .machine
-        .clone()
-        .prepare_request(scenario.clock())
-        .is_err());
 }
 
 #[test]

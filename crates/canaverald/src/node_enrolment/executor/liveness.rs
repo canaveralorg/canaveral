@@ -266,8 +266,8 @@ mod tests {
     #[test]
     fn documented_condition_names_exist_in_the_executor() {
         let runbooks = [
-            include_str!("../../../../../docs/core/containers.md"),
-            include_str!("../../../../../docs/core/cluster.md"),
+            include_str!("../../../../../docs/containers.md"),
+            include_str!("../../../../../docs/cluster.md"),
         ];
         let sources = [
             include_str!("../executor.rs"),

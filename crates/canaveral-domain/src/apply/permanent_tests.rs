@@ -107,7 +107,7 @@ fn assign(
 ) -> Uuid {
     let workload_id = permanent_assignment(object, 0);
     let node = fixture_node(tx, HOST);
-    let ledger = mutation::node_ledger(tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id).unwrap();
     let request = spec.placement_for(project, &node).unwrap();
     assert!(matches!(
         place(PlacementSnapshot {
@@ -389,7 +389,7 @@ fn permanent_lifecycle_matrix_uses_real_apply_and_observation_authority() {
         };
         let running = resource_reply(run(&mut tx, ready.clone()));
         assert_eq!(running.observed, vec![report.clone()]);
-        let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+        let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
         let unhealthy = resource_reply(run(
             &mut tx,
             command(
@@ -408,7 +408,10 @@ fn permanent_lifecycle_matrix_uses_real_apply_and_observation_authority() {
             .iter()
             .any(|condition| condition.kind == PermanentConditionType::NotReady));
         assert_eq!(unhealthy.observed[0].restarts, 0);
-        assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), ledger);
+        assert_eq!(
+            mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+            ledger
+        );
         assert_eq!(
             run(&mut tx, ready),
             Applied::Resource(Resource::Permanent(Box::new(running)))
@@ -581,7 +584,7 @@ fn whole_service_replica_charges_one_reservation_and_isolation_overhead() {
         ),
     ));
     let workload = assign(&mut tx, object, &service, project, 2);
-    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert_eq!(ledger.reservations.len(), 1);
     assert_eq!(
         ledger.reservations[&workload].resources,
@@ -1087,6 +1090,228 @@ fn permanent_and_ephemeral_compete_for_the_same_held_quota() {
     );
 }
 
+/// Characterises the quota refusals so the quota fact can be threaded through
+/// without changing which one a command meets.
+#[test]
+fn permanent_quota_refusals_keep_their_order() {
+    // Over the organisation ceiling's held count: refused, usage unchanged.
+    let (mut tx, operator, owner, project) = fixture_with_project();
+    let mut ceiling = EphemeralPolicy::default();
+    ceiling.held.count = 1;
+    run(
+        &mut tx,
+        command(
+            operator,
+            1,
+            None,
+            Mutation::SetEphemeralCeiling {
+                organisation_id: project.organisation_id,
+                policy: ceiling,
+            },
+        ),
+    );
+    resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            2,
+            None,
+            create(
+                object(project, PermanentKind::Route, 1_401),
+                spec(PermanentKind::Route, 0),
+                PermanentManager::Direct,
+            ),
+        ),
+    ));
+    let scope = EphemeralScope::Project { project };
+    assert_eq!(
+        run(
+            &mut tx,
+            command(
+                owner,
+                3,
+                None,
+                create(
+                    object(project, PermanentKind::Route, 1_402),
+                    spec(PermanentKind::Route, 0),
+                    PermanentManager::Direct
+                )
+            )
+        ),
+        Applied::Rejected(ErrorCode::PermanentQuota)
+    );
+    assert_eq!(permanent::usage(&tx, scope).unwrap().count, 1);
+
+    // A replica over the project's max size.
+    let (mut tx, _, owner, project) = fixture_with_project();
+    let mut policy = EphemeralPolicy::default();
+    policy.max_size.cpu_millicores = 50;
+    tx.put(
+        RecordKey::EphemeralPolicy(EphemeralScope::Project { project }),
+        Record::EphemeralPolicy(policy),
+    )
+    .unwrap();
+    assert_eq!(
+        run(
+            &mut tx,
+            command(
+                owner,
+                1,
+                None,
+                create(
+                    object(project, PermanentKind::Vm, 1_403),
+                    spec(PermanentKind::Vm, 51),
+                    PermanentManager::Direct
+                )
+            )
+        ),
+        Applied::Rejected(ErrorCode::PermanentQuota)
+    );
+
+    // Lowering replicas under a lowered limit is accepted: use can drain.
+    let (mut tx, _, owner, project) = fixture_with_project();
+    let scope = EphemeralScope::Project { project };
+    let service = object(project, PermanentKind::Service, 1_404);
+    let created = resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            1,
+            None,
+            create(
+                service,
+                spec(PermanentKind::Service, 20).with_replica_count(3),
+                PermanentManager::Direct,
+            ),
+        ),
+    ));
+    let mut lowered = EphemeralPolicy::default();
+    lowered.held.count = 1;
+    tx.put(
+        RecordKey::EphemeralPolicy(scope),
+        Record::EphemeralPolicy(lowered),
+    )
+    .unwrap();
+    resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            2,
+            Some(created.version),
+            Mutation::EditPermanent {
+                object: service,
+                patch: serde_json::json!({"workload":{"config":{"replicas":2}}}),
+                manager: PermanentManager::Direct,
+            },
+        ),
+    ));
+    // The retiring slot keeps its charge until it is released.
+    assert_eq!(permanent::usage(&tx, scope).unwrap().count, 3);
+
+    // A policy below permanent use reports what is over the limit.
+    let mut below = EphemeralPolicy::default();
+    below.held.count = 0;
+    assert_eq!(
+        run(
+            &mut tx,
+            command(
+                owner,
+                3,
+                None,
+                Mutation::SetEphemeralPolicy {
+                    scope,
+                    policy: below
+                }
+            )
+        ),
+        Applied::EphemeralPolicyChanged {
+            waiting: 0,
+            held: 3
+        }
+    );
+}
+
+/// A quota fact that replaces the stored policy outright.
+struct FixedQuota {
+    limits: permanent::TenantLimits,
+    reads: Cell<u32>,
+}
+
+impl permanent::TenantQuota for FixedQuota {
+    fn limits(&self, _: &impl Reader, _: EphemeralScope) -> Decision<permanent::TenantLimits> {
+        self.reads.set(self.reads.get() + 1);
+        Ok(self.limits.clone())
+    }
+
+    fn ephemeral_held(
+        &self,
+        _: &impl Reader,
+        _: EphemeralScope,
+    ) -> StorageResult<EphemeralCapacity> {
+        Ok(EphemeralCapacity::default())
+    }
+}
+
+fn fixed_quota(held_count: u32) -> FixedQuota {
+    let policy = EphemeralPolicy::default();
+    let mut held = policy.held;
+    held.count = held_count;
+    FixedQuota {
+        limits: permanent::TenantLimits {
+            held,
+            max_size: policy.max_size,
+            image_sources: policy.image_sources,
+        },
+        reads: Cell::new(0),
+    }
+}
+
+#[test]
+fn permanent_charge_reads_only_the_quota_fact() {
+    let (mut tx, _, owner, project) = fixture_with_project();
+    let create_route = |number| CommandV2 {
+        actor: owner,
+        at: AT + 1,
+        if_match: None,
+        operation: Some(Operation {
+            id: id(number),
+            fingerprint: Fingerprint::of(&number.to_be_bytes()),
+        }),
+        mutation: create(
+            object(project, PermanentKind::Route, number),
+            spec(PermanentKind::Route, 0),
+            PermanentManager::Direct,
+        ),
+    };
+    let identity = identity::identify(&tx, owner, AT + 1).unwrap();
+    let proposed = create_route(1_405);
+
+    // The stored policy allows the create; the fact refuses it.
+    let strict = fixed_quota(0);
+    assert!(matches!(
+        permanent::prepare(&tx, &strict, identity, &proposed),
+        Err(Failure::Rejected(ErrorCode::PermanentQuota))
+    ));
+    assert!(strict.reads.get() > 0);
+
+    // The stored policy refuses it; the fact allows it.
+    let mut stored = EphemeralPolicy::default();
+    stored.held.count = 0;
+    tx.put(
+        RecordKey::EphemeralPolicy(EphemeralScope::Project { project }),
+        Record::EphemeralPolicy(stored),
+    )
+    .unwrap();
+    assert!(permanent::prepare(&tx, &fixed_quota(10), identity, &proposed).is_ok());
+    assert!(matches!(
+        run(
+            &mut tx,
+            command(owner, 2, None, create_route(1_406).mutation)
+        ),
+        Applied::Rejected(ErrorCode::PermanentQuota)
+    ));
+}
+
 #[test]
 fn independent_permanent_writes_have_the_same_state_when_permuted() {
     let (base, _, owner, project) = fixture_with_project();
@@ -1336,7 +1561,7 @@ fn permanent_macos_guest_uses_the_same_mac_only_two_guest_limit() {
         ));
         assign(&mut tx, object, &macos, project, i + 1);
     }
-    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert!(matches!(
         decision(&host, &ledger),
         PlacementDecision::Blocked {
@@ -2121,7 +2346,9 @@ fn tenancy_cannot_share_a_node_that_runs_direct_containers() {
     let mut direct = spec.placement_for(project, &host).unwrap();
     direct.required_node = Some(SECOND.node_id);
     assert_eq!(direct.workload_kind, WorkloadKind::General);
-    let second_revision = mutation::node_ledger(&tx, SECOND.node_id).unwrap().revision;
+    let second_revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), SECOND.node_id)
+        .unwrap()
+        .revision;
     assert_eq!(
         run(
             &mut tx,
@@ -2159,7 +2386,9 @@ fn tenancy_cannot_share_a_node_that_runs_direct_containers() {
         ReplicaState::Stopped,
         8,
     ));
-    let host_revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let host_revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     run(
         &mut tx,
         command(
@@ -2805,6 +3034,106 @@ fn same_host_replacement_rejects_stale_reports_and_foreign_stop_evidence() {
     );
 }
 
+/// A deleted route is removed only once Network has withdrawn it: an
+/// ingress claim holds the confirmation back with the same code that
+/// refuses its edit and deletion.
+#[test]
+fn route_removal_refuses_while_a_claim_or_hostname_holds_it() {
+    let (mut tx, _, owner, project) = fixture_with_project();
+    route_hosts(&mut tx);
+    let route = object(project, PermanentKind::Route, 1013);
+    run(
+        &mut tx,
+        command(
+            owner,
+            1,
+            None,
+            create(
+                route,
+                spec(PermanentKind::Route, 0),
+                PermanentManager::Direct,
+            ),
+        ),
+    );
+    let View::Resource(Resource::Permanent(current)) = read_resource(&tx, owner, route).unwrap()
+    else {
+        panic!("route missing");
+    };
+    let deleting = resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            2,
+            Some(current.version),
+            Mutation::DeletePermanent { object: route },
+        ),
+    ));
+    assert_eq!(deleting.state, PermanentState::Deleting);
+    skip_ephemeral_invariants();
+    tx.put(
+        RecordKey::IngressClaim(route),
+        Record::IngressClaim(Box::new(IngressClaim {
+            route,
+            route_generation: 1,
+            generation: 1,
+            port: 8080,
+            withdrawal_reason: None,
+            attachments: vec![],
+        })),
+    )
+    .unwrap();
+    let confirm = |tx: &mut MemoryTransaction, op| {
+        run(
+            tx,
+            command(
+                Actor::Node(CONTROL),
+                op,
+                None,
+                Mutation::ConfirmPermanentRemoval { object: route },
+            ),
+        )
+    };
+    assert_eq!(
+        confirm(&mut tx, 3),
+        Applied::Rejected(ErrorCode::IngressWithdrawalPending)
+    );
+    tx.put(RecordKey::IngressClaim(route), Record::Pruned)
+        .unwrap();
+    // A hostname that still holds the route refuses the same way.
+    let hostname = |state| {
+        Record::HostnameClaim(Box::new(HostnameClaim {
+            route,
+            route_generation: 1,
+            hostname: "app.example.com".into(),
+            generation: 1,
+            nodes: vec![],
+            state,
+            verification: None,
+            proof_revision: 0,
+            ordered_proof_revision: 0,
+            last_failed_proof_at: None,
+            order_attempt: None,
+        }))
+    };
+    tx.put(
+        RecordKey::HostnameClaim(route),
+        hostname(HostnameState::Active),
+    )
+    .unwrap();
+    assert_eq!(
+        confirm(&mut tx, 4),
+        Applied::Rejected(ErrorCode::IngressWithdrawalPending)
+    );
+    // A released hostname no longer holds it.
+    tx.put(
+        RecordKey::HostnameClaim(route),
+        hostname(HostnameState::Released),
+    )
+    .unwrap();
+    assert!(!matches!(confirm(&mut tx, 5), Applied::Rejected(_)));
+    assert!(read_resource(&tx, owner, route).is_err());
+}
+
 #[test]
 fn internal_permanent_commands_refuse_authority_before_existence() {
     let (mut tx, _, owner, project) = fixture_with_project();
@@ -3053,7 +3382,9 @@ fn placement_commits_only_for_a_live_slot_at_its_generation() {
                  replica: u16,
                  slot: Option<PermanentSlot>,
                  request: PlacementRequest| {
-        let revision = mutation::node_ledger(tx, HOST.node_id).unwrap().revision;
+        let revision = mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+            .unwrap()
+            .revision;
         run(
             tx,
             command(
@@ -3127,7 +3458,9 @@ fn placement_commits_only_for_a_live_slot_at_its_generation() {
         place(&mut tx, 9, 0, slot(0, 2), excluded),
         Applied::Resource(Resource::Node(_))
     ));
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         run(
             &mut tx,
@@ -3180,10 +3513,12 @@ fn placement_commits_only_for_a_live_slot_at_its_generation() {
         place(&mut tx, 14, 0, slot(0, 2), request),
         Applied::Rejected(ErrorCode::PermanentPlacementStale)
     );
-    assert!(mutation::node_ledger(&tx, HOST.node_id)
-        .unwrap()
-        .reservations
-        .is_empty());
+    assert!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+            .unwrap()
+            .reservations
+            .is_empty()
+    );
     assert_eq!(
         tx.get(&RecordKey::AssignmentNode(permanent_assignment(vm, 0)))
             .unwrap(),
@@ -3222,7 +3557,7 @@ fn permanent_slot_can_claim_failover_reserve_after_fencing() {
     put_node(&mut tx, replacement.clone());
     let mut request = intent.placement_for(project, &replacement).unwrap();
     request.failover = true;
-    let ledger = mutation::node_ledger(&tx, SECOND.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), SECOND.node_id).unwrap();
     assert!(matches!(
         run(
             &mut tx,
@@ -3245,7 +3580,7 @@ fn permanent_slot_can_claim_failover_reserve_after_fencing() {
         ),
         Applied::Resource(Resource::Node(_))
     ));
-    let ledger = mutation::node_ledger(&tx, SECOND.node_id).unwrap();
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), SECOND.node_id).unwrap();
     assert!(ledger.reservations[&workload_id].failover);
     assert_eq!(ledger.reservations[&workload_id].borrowed, reserve);
     let grant = permit(&mut tx, vm, SECOND, 0, 1, 6);
@@ -3265,7 +3600,9 @@ fn permanent_slot_can_claim_failover_reserve_after_fencing() {
     assert!(view.runs.is_empty());
     assert_eq!(tx.get(&RecordKey::PermanentRuns(vm)).unwrap(), None);
 
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         run(
             &mut tx,
@@ -3525,7 +3862,9 @@ fn terminal_reports_record_each_fact_once_and_leave_budgets_free() {
     assert!(host_storage.1 <= host_storage.0 * TERMINAL_RECEIPT_BYTES);
     assert!(control_storage.1 <= control_storage.0 * TERMINAL_RECEIPT_BYTES);
     // The release is a new fact: it completes once.
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     let release = Mutation::Unassign {
         node: HOST,
         expected_revision: revision,
@@ -3780,12 +4119,14 @@ fn service_scale_reserves_tenant_quota_and_checks_each_slot_against_node_capacit
         node: HOST,
         expected_revision,
     };
-    let before = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let before = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         run(&mut tx, command(controller, 4, None, assign(0, before))),
         Applied::Resource(_)
     ));
-    let filled = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let filled = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     assert_eq!(
         run(
             &mut tx,
@@ -3793,7 +4134,10 @@ fn service_scale_reserves_tenant_quota_and_checks_each_slot_against_node_capacit
         ),
         Applied::Rejected(ErrorCode::InsufficientCpu)
     );
-    assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), filled);
+    assert_eq!(
+        mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap(),
+        filled
+    );
 
     let node = fixture_node(&tx, HOST);
     let budgets = NodeBudgets {
@@ -3821,7 +4165,9 @@ fn service_scale_reserves_tenant_quota_and_checks_each_slot_against_node_capacit
         ),
         Applied::Resource(_)
     ));
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         run(&mut tx, command(controller, 7, None, assign(1, revision))),
         Applied::Resource(_)
@@ -3837,7 +4183,9 @@ fn service_scale_reserves_tenant_quota_and_checks_each_slot_against_node_capacit
         run(&mut tx, command(controller, 9, None, finish())),
         Applied::Rejected(ErrorCode::PermanentBusy)
     );
-    let expected_revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let expected_revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(!matches!(
         run(
             &mut tx,
@@ -3987,7 +4335,9 @@ fn service_probe_fixture_with(
         ),
     ));
     let controller = Actor::Node(CONTROL);
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(!matches!(
         run(
             &mut tx,
@@ -4030,6 +4380,42 @@ fn service_probe_fixture_with(
     (tx, owner, work)
 }
 
+/// HOST tracks, dispatches and reports `work` running and ready, with
+/// command serials 4 to 6.
+fn start_ready_run(tx: &mut MemoryTransaction, work: PermanentWork) {
+    for (serial, update) in [
+        (4, PermanentRunUpdate::Track { retiring: false }),
+        (
+            5,
+            PermanentRunUpdate::MarkDispatched {
+                operation_id: id(1_001),
+                unstarted: true,
+            },
+        ),
+        (
+            6,
+            PermanentRunUpdate::Observe(PermanentObservation {
+                sequence: 1,
+                exits: 0,
+                restarts: 0,
+                state: PermanentObservationState::Running { ready: true },
+                uncertain_if_live: false,
+            }),
+        ),
+    ] {
+        let result = run(
+            tx,
+            command(
+                Actor::Node(HOST),
+                serial,
+                None,
+                Mutation::UpdatePermanentRun { work, update },
+            ),
+        );
+        assert!(!matches!(result, Applied::Rejected(_)), "{result:?}");
+    }
+}
+
 #[test]
 fn service_endpoints_page_stable_ports_and_require_exact_project_authority() {
     let (mut tx, owner, work) = service_probe_fixture(None);
@@ -4059,37 +4445,7 @@ fn service_endpoints_page_stable_ports_and_require_exact_project_authority() {
         Err(ErrorCode::Unauthenticated)
     );
 
-    for (serial, update) in [
-        (4, PermanentRunUpdate::Track { retiring: false }),
-        (
-            5,
-            PermanentRunUpdate::MarkDispatched {
-                operation_id: id(1_001),
-                unstarted: true,
-            },
-        ),
-        (
-            6,
-            PermanentRunUpdate::Observe(PermanentObservation {
-                sequence: 1,
-                exits: 0,
-                restarts: 0,
-                state: PermanentObservationState::Running { ready: true },
-                uncertain_if_live: false,
-            }),
-        ),
-    ] {
-        let result = run(
-            &mut tx,
-            command(
-                host,
-                serial,
-                None,
-                Mutation::UpdatePermanentRun { work, update },
-            ),
-        );
-        assert!(!matches!(result, Applied::Rejected(_)), "{result:?}");
-    }
+    start_ready_run(&mut tx, work);
 
     let View::ServiceEndpoints(first) =
         read_as(&tx, host, query(object, Some(work), None)).unwrap()
@@ -4190,6 +4546,52 @@ fn service_endpoints_page_stable_ports_and_require_exact_project_authority() {
         read_as(&tx, host, query(object, Some(work), None)),
         Err(ErrorCode::NotFound)
     );
+}
+
+#[test]
+fn a_full_service_endpoint_page_reads_no_later_replica() {
+    let (mut tx, _, work) = service_probe_fixture(None);
+    let object = work.object;
+    start_ready_run(&mut tx, work);
+    // A second replica slot whose permit row is corrupt. Only a read that
+    // reaches replica 1 can see it.
+    let mut value = permanent::row(&tx, object).ok().unwrap();
+    let PermanentConfig::Service(service) = &mut value.spec.workload else {
+        unreachable!()
+    };
+    service.replicas = 2;
+    let row = Record::Resource(Resource::Permanent(Box::new(value)));
+    tx.put(RecordKey::Subject(Subject::Object(object)), row.clone())
+        .unwrap();
+    // A resource where a permit belongs.
+    tx.put(RecordKey::PermanentPermit(object, 1), row).unwrap();
+    // Corrupt storage fails the read itself, below the query's own refusals.
+    let page = |limit| {
+        read_view(
+            &tx,
+            Query {
+                actor: Actor::Node(HOST),
+                at: AT,
+                kind: QueryKind::ServiceEndpoints {
+                    object,
+                    consumer: Some(work),
+                    after: None,
+                    limit,
+                },
+            },
+        )
+    };
+
+    // Replica 0's two ports fill a page of one, so the page stops there and
+    // never reads replica 1.
+    let View::ServiceEndpoints(first) = page(1).unwrap().unwrap().value else {
+        panic!("no endpoint view");
+    };
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].execution, work);
+    assert!(first.next_after.is_some());
+    // A page with room for replica 1 reaches the corrupt row.
+    assert!(page(64).is_err());
 }
 
 #[test]
@@ -4690,7 +5092,9 @@ fn fence_and_unassign(tx: &mut MemoryTransaction, work: PermanentWork, seq: u64)
         ),
         Applied::Empty
     );
-    let expected_revision = mutation::node_ledger(tx, HOST.node_id).unwrap().revision;
+    let expected_revision = mutation::cluster_view::ledger(&OwnerView::reader(tx), HOST.node_id)
+        .unwrap()
+        .revision;
     let unassigned = run(
         tx,
         command(
@@ -5016,6 +5420,257 @@ fn a_healthy_replica_stays_resolvable_at_every_host_report_cadence() {
             }
         }
     }
+}
+
+/// A virtual machine with a live, dispatched run on HOST, at command serials
+/// 1 to 5. Returns the owner and the run.
+fn dispatched_vm(tx: &mut MemoryTransaction, number: u128) -> (Actor, PermanentWork) {
+    let (fixture, _, owner, project) = fixture_with_project();
+    *tx = fixture;
+    let vm = object(project, PermanentKind::Vm, number);
+    let intent = spec(PermanentKind::Vm, 10);
+    resource_reply(run(
+        tx,
+        command(
+            owner,
+            1,
+            None,
+            create(vm, intent.clone(), PermanentManager::Direct),
+        ),
+    ));
+    assign(tx, vm, &intent, project, 2);
+    let permit = permit(tx, vm, HOST, 0, 1, 3);
+    let work = track_run(tx, vm, permit, 4);
+    update_run(
+        tx,
+        work,
+        5,
+        PermanentRunUpdate::MarkDispatched {
+            operation_id: id(9_001),
+            unstarted: true,
+        },
+    )
+    .unwrap();
+    (owner, work)
+}
+
+fn update_run(
+    tx: &mut MemoryTransaction,
+    work: PermanentWork,
+    serial: u64,
+    update: PermanentRunUpdate,
+) -> Result<Applied, ErrorCode> {
+    match run(
+        tx,
+        command(
+            Actor::Node(work.node()),
+            serial,
+            None,
+            Mutation::UpdatePermanentRun { work, update },
+        ),
+    ) {
+        Applied::Rejected(code) => Err(code),
+        other => Ok(other),
+    }
+}
+
+fn exited(sequence: u64, exits: u32) -> PermanentRunUpdate {
+    PermanentRunUpdate::Observe(PermanentObservation {
+        sequence,
+        exits,
+        restarts: 0,
+        state: PermanentObservationState::Exited {
+            container: None,
+            failed: true,
+            pending_hold: None,
+        },
+        uncertain_if_live: false,
+    })
+}
+
+fn host_execution(tx: &MemoryTransaction, work: PermanentWork) -> PermanentExecution {
+    let View::PermanentExecution(view) = read_as(
+        tx,
+        Actor::Node(work.node()),
+        QueryKind::PermanentExecution {
+            object: work.object,
+            replica: work.replica,
+        },
+    )
+    .unwrap() else {
+        panic!("missing execution");
+    };
+    *view
+}
+
+/// The committed exit of `work`'s run, as the domain recorded it.
+fn committed_exit(tx: &MemoryTransaction, work: PermanentWork) -> PermanentExit {
+    host_execution(tx, work)
+        .runs
+        .iter()
+        .find(|run| run.work == work)
+        .and_then(|run| run.exit)
+        .expect("committed exit")
+}
+
+/// The domain alone decides when an exited virtual machine may restart in
+/// place: the back-off doubles from two ticks after the first exit, caps at
+/// 64 and is measured on the committed clock.
+#[test]
+fn vm_in_place_restart_is_due_only_after_the_committed_backoff() {
+    let mut tx = MemoryTransaction::default();
+    let (owner, work) = dispatched_vm(&mut tx, 1_050);
+    assert!(!host_execution(&tx, work).restart_due);
+    update_run(&mut tx, work, 6, exited(1, 1)).unwrap();
+    let exit = committed_exit(&tx, work);
+    assert_eq!((exit.count, exit.restart), (1, true));
+    assert!(!host_execution(&tx, work).restart_due);
+    maintenance::advance(&mut tx, exit.observed_at + 1).unwrap();
+    assert!(!host_execution(&tx, work).restart_due);
+    maintenance::advance(&mut tx, exit.observed_at + 2).unwrap();
+    assert!(host_execution(&tx, work).restart_due);
+
+    // A seventh exit is capped at 64 ticks, not 128.
+    update_run(&mut tx, work, 200, exited(2, 7)).unwrap();
+    let exit = committed_exit(&tx, work);
+    assert_eq!(exit.count, 7);
+    assert!(!host_execution(&tx, work).restart_due);
+    maintenance::advance(&mut tx, exit.observed_at + 63).unwrap();
+    assert!(!host_execution(&tx, work).restart_due);
+    maintenance::advance(&mut tx, exit.observed_at + 64).unwrap();
+    assert!(host_execution(&tx, work).restart_due);
+
+    // An exit that does not ask for a restart is never due, and the delay
+    // table is the one retirement uses.
+    let quiet = PermanentExit {
+        restart: false,
+        ..exit
+    };
+    assert!(!permanent::in_place_restart_due(quiet, u64::MAX));
+    assert_eq!(
+        [0, 1, 2, 6, 7, 40].map(permanent::restart_delay),
+        [1, 2, 4, 64, 64, 64]
+    );
+
+    // An edit leaves the permit behind the resource: it is no longer
+    // runnable, so its exit no longer restarts anything.
+    let version = stored(&tx, work.object).version;
+    resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            300,
+            Some(version),
+            patch_spec(work.object, serde_json::json!({"name":"renamed"})),
+        ),
+    ));
+    let view = host_execution(&tx, work);
+    assert!(!view.runnable);
+    assert!(!view.restart_due);
+}
+
+#[test]
+fn a_service_exit_is_never_due_for_an_in_place_restart() {
+    let (mut tx, _, work) = service_probe_fixture(None);
+    start_ready_run(&mut tx, work);
+    let _ = update_run(
+        &mut tx,
+        work,
+        7,
+        PermanentRunUpdate::Observe(PermanentObservation {
+            sequence: 2,
+            exits: 1,
+            restarts: 0,
+            state: PermanentObservationState::Exited {
+                container: Some(0),
+                failed: true,
+                pending_hold: None,
+            },
+            uncertain_if_live: false,
+        }),
+    );
+    let at = maintenance::clock(&tx).unwrap().at;
+    maintenance::advance(&mut tx, at + 1_000).unwrap();
+    assert!(!host_execution(&tx, work).restart_due);
+}
+
+/// Every Create and Start of a live run is committed before the driver
+/// call, so the domain refuses one for a permit that is no longer runnable.
+#[test]
+fn mark_dispatched_refuses_a_non_runnable_live_run() {
+    let mut tx = MemoryTransaction::default();
+    let (owner, work) = dispatched_vm(&mut tx, 1_051);
+    let restart = PermanentRunUpdate::MarkDispatched {
+        operation_id: id(9_002),
+        unstarted: false,
+    };
+    let version = stored(&tx, work.object).version;
+    resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            6,
+            Some(version),
+            patch_spec(work.object, serde_json::json!({"name":"renamed"})),
+        ),
+    ));
+    assert!(!host_execution(&tx, work).runnable);
+    assert_eq!(
+        update_run(&mut tx, work, 7, restart),
+        Err(ErrorCode::PermanentReportStale)
+    );
+    let run = host_execution(&tx, work)
+        .runs
+        .into_iter()
+        .find(|run| run.work == work)
+        .expect("tracked run");
+    assert_eq!(run.first_dispatch, Some(id(9_001)));
+    // Once retiring, the run may still commit its cleanup.
+    update_run(
+        &mut tx,
+        work,
+        8,
+        PermanentRunUpdate::Track { retiring: true },
+    )
+    .unwrap();
+    update_run(&mut tx, work, 9, restart).unwrap();
+}
+
+#[test]
+fn repeated_mark_dispatched_keeps_the_first_dispatch_id() {
+    let mut tx = MemoryTransaction::default();
+    let (_, work) = dispatched_vm(&mut tx, 1_052);
+    for (serial, operation) in [(6, 9_002), (7, 9_003)] {
+        update_run(
+            &mut tx,
+            work,
+            serial,
+            PermanentRunUpdate::MarkDispatched {
+                operation_id: id(operation),
+                unstarted: false,
+            },
+        )
+        .unwrap();
+    }
+    let run = host_execution(&tx, work)
+        .runs
+        .into_iter()
+        .find(|run| run.work == work)
+        .expect("tracked run");
+    assert_eq!(run.first_dispatch, Some(id(9_001)));
+    // A fresh first dispatch is refused once the run has one.
+    assert_eq!(
+        update_run(
+            &mut tx,
+            work,
+            8,
+            PermanentRunUpdate::MarkDispatched {
+                operation_id: id(9_004),
+                unstarted: true,
+            },
+        ),
+        Err(ErrorCode::PermanentReportStale)
+    );
 }
 
 #[path = "remote_service_tests.rs"]

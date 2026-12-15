@@ -17,6 +17,28 @@ generation is stopped. An expired intent that never published a PID is stopped
 once the driver acquires the instance lock. `testing::driver_conformance` runs
 these transitions against replaceable driver fixtures.
 
+## Removal
+
+`destroy` removes a stopped instance and its files, and survives a crash part
+way through. Before it detaches the files, the driver writes a durable removal
+intent that names the handle. A destroy cut short by a crash or an error is
+finished by calling `destroy` again with the same handle; until then a prepare
+of the same ID is refused with `InstanceStopIsInProgress`, and `observe`
+reports the detached instance as `NotOwned`. `pending_removals` lists the
+handles of this installation whose destroy began and did not finish, so a
+supervisor that restarts can find them and destroy each again. Like `list`, it
+needs no supervisor token; finishing a protected removal does.
+
+| Driver | Removal intent |
+| --- | --- |
+| Apple | `.removal-<id>.json` in the driver root. The instance directory moves to `.removing-<id>` and is removed relative to open descriptors, only while its device and inode match those recorded in the owner record at prepare. A link is unlinked, never followed. |
+| QEMU, Windows guest | The reap receipt `.windows-reap-<id>.owner`. |
+| QEMU, Firecracker | The retiring identity reservation. |
+| QEMU, other Linux guests | None yet: a crash after the move leaves a `.reap-*` directory that `pending_removals` does not report. |
+
+`testing::driver_conformance` interrupts a destroy where the fixture can, then
+checks the pending removal and its finish.
+
 ## Linux QEMU
 
 Supply absolute paths to trusted native-architecture QEMU and `qemu-img`
@@ -149,6 +171,7 @@ CNV_QEMU_HELPER="$PWD/target/debug/examples/qemu-helper" \
 
 ## Apple helper protocol
 
+The helper is the Swift package in [`apple-helper/`](apple-helper/README.md).
 The driver launches the helper with two arguments: its own PID and the run
 generation. The initial control channel uses inherited stdin and stdout. Each direction
 sends a four-byte unsigned big-endian JSON byte count followed by exactly
@@ -161,12 +184,14 @@ the FIFOs fits with its widest field values; `configure`, which carries the
 spec, is only sent over standard I/O. A frame is `{id, session?, owner?, message}`,
 and messages use `{kind, body}` with the body omitted for unit variants. Responses
 echo the request ID. Exchange `hello {versions}` and `hello {version}` to
-negotiate the protocol. The driver offers versions 2 and 1. Version 2 adds the
-supervisor `owner` to the frame and `supervisor_verifier` to `configure`; a
-protected run speaks only version 2. Unknown messages, malformed frames, wrong generations,
-and unsupported versions cannot establish stop. See the protocol fixture
-for wire examples ([v1](tests/apple-protocol-v1.json),
-[v2](tests/apple-protocol-v2.json)).
+negotiate the protocol. Version 2 is the only version: the driver offers it
+alone and the helper speaks nothing else. It carries the supervisor `owner`
+in the frame and `supervisor_verifier` in `configure`. The driver refuses a
+helper that does not offer version 2 with `ProtectedHelperProtocolUnsupported`,
+for every run. Unknown messages, malformed frames, wrong generations, and
+unsupported versions cannot establish stop. See the protocol fixture for wire
+examples ([v2](tests/apple-protocol-v2.json)): `requests` are a protected run's
+frames and `ordinary_requests` an ordinary run's.
 
 | Request | Body | Reply |
 | --- | --- | --- |
@@ -175,7 +200,7 @@ for wire examples ([v1](tests/apple-protocol-v1.json),
 | `configure` | `run`, `spec`, `supervised`, `supervisor_verifier?` | `ack` |
 | `arm` | `run`, `instant`, `epoch` | `ack` |
 | `start`, `pause`, `resume` | `run` | `ack` |
-| `install` (v2, macOS guest) | `run` | `ack` once scheduled |
+| `install` (macOS guest) | `run` | `ack` once scheduled |
 | `observe` | `run` | `observed` carrying `Observation` |
 | `stop` | `run` | `stopped` with generation and `StopOutcome` |
 
@@ -251,8 +276,8 @@ Configuration is the only request that creates a guest, and a refused or
 failed configuration creates none. Every exit after the launch intent is
 persisted that leaves no guest therefore gives explicit never-launched
 proof: a spawn refusal, a rendezvous that cannot be written before spawn, a
-child reaped before any request reached it, a failed negotiation, a v1-only
-helper for a protected run, or a configuration the helper refuses or fails.
+child reaped before any request reached it, a failed negotiation, a helper
+that does not speak version 2, or a configuration the helper refuses or fails.
 The driver records the proof before releasing the helper and caches no
 session, so stop and a retry both succeed without the helper. An uncertain
 configuration, such as a timeout, keeps the session for observation and
@@ -336,63 +361,6 @@ or root could swap a pathname to a different file for the framework's URL
 open and swap it back before the next check. That race is inside the
 trusted UID boundary.
 
-### Upgrading from an earlier helper build
-
-Earlier helper builds wrote stop proof as a bare generation to the shared
-name `framework-stopped.json`. A helper of another generation could have
-written that file, so this build never accepts it as stop proof. A run can
-be stranded by it on the boot of the upgrade: the earlier helper stopped
-on its own, for example at lease expiry, wrote only that proof and exited
-before `run.json` recorded a confirmed stop. On that boot observation
-reports uncertainty, and `force_stop`, `acknowledge_exit` and `destroy`
-cannot settle the run, because helper exit is not containment.
-
-`AppleDriver::upgrade_preflight` finds these runs. Call it after upgrading
-and again after any helper launched by an earlier build has exited. It
-changes nothing and scans every instance directory under the driver root.
-Each `UpgradeFinding` carries the instance ID, the run when `run.json` is
-readable, and one of these states:
-
-- `UpgradeState::LegacyStopProofOnly`: the owned instance's current run
-  has no stop evidence this build accepts, and the legacy proof names its
-  generation. A stop already confirmed in `run.json`, a never-launched
-  record and an earlier-boot rendezvous still count, so those runs are not
-  reported.
-- `UpgradeState::UnreadableEvidence`: evidence the preflight needs cannot
-  be read or parsed. It names the `EvidenceFile` (`owner.json`,
-  `instance.lock`, `run.json`, `attach.json`, `helper-process.json`, the
-  per-generation or legacy stop proof, or the current boot session) and the
-  `EvidenceFault` (unreadable, malformed, or not private). The driver
-  cannot tell whether such a run stopped and never treats it as stopped. An
-  unreadable `owner.json` is reported by the directory's instance ID with
-  no run.
-
-One instance's unreadable evidence does not end the scan. Only failing to
-read the driver root or to take its namespace lock fails the call.
-
-To recover a run reported as `LegacyStopProofOnly`, reboot the host. After
-the reboot the earlier-boot rule applies to observation and relaunch
-admission alike: observation reports the run stopped, and stop, exit
-acknowledgement, a new launch and `destroy` proceed. Until then keep these
-readable and unchanged in the instance directory:
-
-- `owner.json`, the owner record for the instance handle;
-- `run.json`, naming the run's generation;
-- `attach.json`, a regular file, not a symbolic link, owned by the service
-  user with no group or other permissions, in the owner-only instance
-  directory, holding that generation and the boot session it was launched
-  in.
-
-The driver must also be able to read the current boot session
-(`kern.bootsessionuuid`). If either cannot be read, the run stays uncertain
-after the reboot too, and relaunch admission falls back to
-`helper-process.json`.
-Once the rule holds, recovery does not read `helper-process.json`, the
-per-generation stop proof or the legacy proof, so they may be missing or
-unreadable. A new launch rewrites `helper-process.json` and removes the
-legacy proof. For a run reported as `UnreadableEvidence`, restore the named
-file first and run the preflight again.
-
 ## macOS guests
 
 Use `Boot::MacOsRestore` with a read-only local IPSW and its SHA-256, plus a
@@ -417,7 +385,7 @@ The helper reserves two macOS slots across its instance roots and retains a
 slot until framework stop is proved. Apple's framework can also refuse
 admission when other software occupies the host limit. Keep the service
 account's slot journal and instance state intact while resolving uncertainty.
-See the [macOS recovery guide](../../docs/core/macos-guests.md) for
+See the [macOS recovery guide](../../docs/macos-guests.md) for
 provisioning and recovery.
 Use licensed Apple-branded hardware, permitted restore media, an entitled
 helper, and a use permitted by the licence for that release. Check the
@@ -432,9 +400,9 @@ private authority record outside the instance directory before preparing the
 VM through `Driver::for_supervisor(&token)`. Preparation through this handle
 writes the SHA-256 digest of the token's two random UUIDv4 byte strings in the
 instance's owner record. A retry or restart must use the same token. The
-driver compares digests in constant time. Legacy instance records without a
-verifier remain ordinary instances. A scoped handle cannot convert one into
-a protected instance or replace a protected instance's token. Protected owner
+driver compares digests in constant time. An instance prepared through an
+ordinary handle has no verifier and is an ordinary instance. A scoped handle
+cannot convert one into a protected instance or replace a protected instance's token. Protected owner
 records use a versioned envelope that older driver binaries cannot open.
 
 | Driver operation | Protected instance policy |
@@ -443,20 +411,19 @@ records use a versioned envelope that older driver binaries cannot open.
 | `start` | Always refused. Use paused start, arm, then resume. |
 | `start_paused`, `arm_deadline`, `pause`, `resume`, `force_stop` | Require the scoped handle, even for equal-epoch renewal and stop. |
 | `acknowledge_exit`, `destroy` | Require the scoped handle because these operations can make the instance or disk reusable. |
-| `probe`, `list`, `observe`, `continuous_now`, `stop_bound` | Open to ordinary handles. Observation changes no execution authority. |
+| `probe`, `list`, `observe`, `pending_removals`, `continuous_now`, `stop_bound` | Open to ordinary handles. Observation changes no execution authority. |
 
 A missing token yields `SupervisorTokenRequired` and a different one
-`SupervisorTokenMismatch`. A scoped handle used on a legacy instance also gets
-`SupervisorTokenMismatch` for a mutation, so the supervisor can fall back to
-an ordinary stop of a survivor prepared before ownership enforcement. Linux's
+`SupervisorTokenMismatch`. A scoped handle used on an ordinary instance also
+gets `SupervisorTokenMismatch` for a mutation. Linux's
 additional `system_powerdown` is available only through the ordinary QEMU API
 and always refuses protected runs. Independent watchdog fencing uses the
 already-owned run and does not rely on token recovery. If the supervisor loses
 its record and token, the existing watchdog and service interlock remain
 responsible for a surviving run.
 
-Protected Apple runs require helper protocol v2. Configuration carries the
-verifier and the token; every later mutation carries its own token. The helper
+Protected Apple runs carry the token over helper protocol v2. Configuration
+carries the verifier and the token; every later mutation carries its own token. The helper
 checks both the run generation and the verifier. An accepted attach revokes
 the current controller and changes the watched parent, so a protected attach
 also requires the token. The reply remains `attached {session}` and keeps the
@@ -464,11 +431,11 @@ session, revocation and confirmation rules above. A refused attach changes
 neither the ticket nor the session. Ordinary observers read durable stop
 evidence and see unknown for an unconfirmed protected run without attaching.
 Linux QMP observation does not adopt the process or change its watchdog.
-Ordinary runs negotiate v2 or v1 and send no token. The driver reports
-`ProtectedHelperProtocolUnsupported` when a helper offers only v1 for a
-protected run, records that the generation never held a guest and ends the
-helper. A token holder that later reaches an unconfigured protected run's
-helper over v1, after an interrupted launch, records the same proof.
+Ordinary runs negotiate v2 and send no token. The driver reports
+`ProtectedHelperProtocolUnsupported` when a helper does not offer v2, records
+that the generation never held a guest and ends the helper. A driver that
+later reaches an unconfigured run's helper that does not speak v2, after an
+interrupted launch, records the same proof.
 
 This capability protects against wrong daemon wiring and other components
 holding an ordinary driver handle. A hostile process with the same user's

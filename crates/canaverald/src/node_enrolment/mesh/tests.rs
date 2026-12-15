@@ -1,4 +1,5 @@
 use super::*;
+use crate::node_enrolment::control::mesh_members as members;
 use canaveral_mesh::{
     memory::{Fault, MemoryAdapter, MemoryHandle, OverlayPacket},
     FileRevisionStore, InterfaceConfig, RevisionState,
@@ -687,7 +688,11 @@ fn mesh_settings_refuse_invalid_names_and_endpoints() {
     }
 }
 
-fn plan_node(identity: SubjectId, public_key: [u8; 32], endpoint: &str) -> Node {
+pub(in crate::node_enrolment) fn plan_node(
+    identity: SubjectId,
+    public_key: [u8; 32],
+    endpoint: &str,
+) -> Node {
     Node {
         id: identity.node_id,
         name: "Fixture node".into(),
@@ -718,8 +723,62 @@ fn plan_node(identity: SubjectId, public_key: [u8; 32], endpoint: &str) -> Node 
     }
 }
 
+/// The plan sent over enrolment TLS keeps its exact bytes however control
+/// gathers the members it names.
 #[test]
-fn malformed_legacy_peer_cannot_withdraw_other_nodes_plans() {
+fn projected_plan_bytes_stay_pinned() {
+    let own = subject();
+    let peer = SubjectId {
+        node_id: Uuid::from_u128(3),
+        incarnation: 4,
+        ..own
+    };
+    let scope = Scope {
+        installation: own.installation_id,
+        epoch: EPOCH,
+    };
+    let nodes = [
+        plan_node(peer, [17; 32], "192.0.2.3:51820"),
+        plan_node(own, [16; 32], "192.0.2.2:51820"),
+    ];
+    let request = Request {
+        nonce: Uuid::from_u128(7),
+        public_key: [16; 32],
+        endpoint: "192.0.2.2:51820".parse().unwrap(),
+        publish_new_key: false,
+        previous_public: None,
+        floor: None,
+        applied: None,
+    };
+    let mut plan = Plan::project(own, scope, 5, &members(&nodes), &request).unwrap();
+    plan.add_project_networks(vec![canaveral_domain::network::ProjectNetworkSlice {
+        node: peer.actor(),
+        generation: 2,
+        base: "10.128.0.64".parse().unwrap(),
+        prefix: 26,
+        empty: false,
+        routed: true,
+    }])
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&plan).unwrap(),
+        concat!(
+            r#"{"recipient":{"installationId":"00000000-0000-0000-0000-000000000001","#,
+            r#""nodeId":"00000000-0000-0000-0000-000000000002","incarnation":1},"#,
+            r#""scope":{"installation":"00000000-0000-0000-0000-000000000001","epoch":1},"#,
+            r#""revision":5,"nonce":"00000000-0000-0000-0000-000000000007","#,
+            r#""peers":[{"node":"00000000-0000-0000-0000-000000000003","incarnation":4,"#,
+            r#""public_key":"ERERERERERERERERERERERERERERERERERERERERERE=","#,
+            r#""endpoint":"192.0.2.3:51820"}],"#,
+            r#""project_networks":{"version":1,"routes":[{"node":{"#,
+            r#""nodeId":"00000000-0000-0000-0000-000000000003","incarnation":4},"#,
+            r#""prefix":"10.128.0.64"}]}}"#,
+        )
+    );
+}
+
+#[test]
+fn malformed_peer_cannot_withdraw_other_nodes_plans() {
     let own = subject();
     let peer = SubjectId {
         node_id: Uuid::from_u128(3),
@@ -747,7 +806,7 @@ fn malformed_legacy_peer_cannot_withdraw_other_nodes_plans() {
         floor: None,
         applied: None,
     };
-    let plan = Plan::project(own, scope, 1, &nodes, &request).unwrap();
+    let plan = Plan::project(own, scope, 1, &members(&nodes), &request).unwrap();
     assert_eq!(
         plan.peers.iter().map(|peer| peer.node).collect::<Vec<_>>(),
         [peer.node_id]
@@ -756,7 +815,65 @@ fn malformed_legacy_peer_cannot_withdraw_other_nodes_plans() {
         incarnation: own.incarnation + 1,
         ..own
     };
-    assert!(Plan::project(previous, scope, 1, &nodes, &request).is_err());
+    assert!(Plan::project(previous, scope, 1, &members(&nodes), &request).is_err());
+}
+
+/// A member fact for another incarnation of the recipient never admits it,
+/// and a route bound to another incarnation of a peer is refused.
+#[test]
+fn a_member_of_another_incarnation_is_not_admitted_and_its_route_is_refused() {
+    let own = subject();
+    let scope = Scope {
+        installation: own.installation_id,
+        epoch: EPOCH,
+    };
+    let request = Request {
+        nonce: Uuid::from_u128(8),
+        public_key: [16; 32],
+        endpoint: "192.0.2.2:51820".parse().unwrap(),
+        publish_new_key: false,
+        previous_public: None,
+        floor: None,
+        applied: None,
+    };
+    let stale = PlannedPeer {
+        node: own.node_id,
+        incarnation: own.incarnation + 1,
+        public_key: STANDARD.encode([16; 32]),
+        endpoint: request.endpoint,
+    };
+    assert!(matches!(
+        Plan::project(own, scope, 1, &[stale], &request),
+        Err(Failure::Api(ErrorCode::InvalidCredentials))
+    ));
+
+    let nonce = Uuid::from_u128(9);
+    let mut candidate = plan(own, 3, nonce);
+    let peer = &candidate.peers[0];
+    let other = NodeActor {
+        node_id: peer.node,
+        incarnation: peer.incarnation + 1,
+    };
+    candidate
+        .add_project_networks(vec![canaveral_domain::network::ProjectNetworkSlice {
+            node: other,
+            generation: 1,
+            base: "10.128.0.64".parse().unwrap(),
+            prefix: 26,
+            empty: false,
+            routed: true,
+        }])
+        .unwrap();
+    // The plan does not carry a route for a member it does not name.
+    assert!(candidate.project_networks.routes.is_empty());
+    candidate.project_networks.routes.push(ProjectNetworkRoute {
+        node: other,
+        prefix: canaveral_mesh::ProjectPrefix::try_from(
+            "10.128.0.64".parse::<std::net::Ipv4Addr>().unwrap(),
+        )
+        .unwrap(),
+    });
+    assert!(candidate.for_request(own, nonce).is_err());
 }
 
 #[test]

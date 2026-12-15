@@ -1,32 +1,20 @@
-use crate::{local, local_cli::Failure, private_file};
-use canaveral_container::registry::{
-    PullError, PullLimits, RegistryClient, RegistryCredentials, RegistryLogin, RegistryProject,
-    RegistryReference,
-};
+mod images;
+mod routes;
+
+use crate::{local, local_cli::Failure};
 use canaveral_domain::*;
 use canaveral_store::SqliteStore;
 use canaverald::ChangeSignal;
-use serde::Deserialize;
+pub(crate) use images::ImportCatalogue;
+use images::{bounded_image_lookup, ImageResolutions, ImageWork};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     future::Future,
-    io::Read,
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
-};
-use tokio::{
-    task::{AbortHandle, Id, JoinSet},
-    time::Instant,
 };
 use uuid::Uuid;
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
-const MAX_IMAGE_LOOKUPS: usize = 4;
-const IMAGE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(8);
-const IMAGE_RETRY_INITIAL: Duration = Duration::from_secs(4);
-const IMAGE_RETRY_CAP: Duration = Duration::from_secs(60);
 /// A replica's next execution waits out the restart back-off that control
 /// records for an exit it counts. Logged once when this controller first
 /// finds the slot held, and once with the held time when it no longer is.
@@ -214,6 +202,29 @@ pub(crate) async fn submit(
     submit_at(store, replicated, controller, action, signal, boot_time()?).await
 }
 
+/// Propose one command on the leader path: through the replicated control
+/// log when the cluster has one, straight to the store otherwise.
+async fn propose_command(
+    store: &SqliteStore,
+    replicated: bool,
+    command: Command,
+) -> Result<Outcome, Failure> {
+    fn unavailable<E>(_: E) -> Failure {
+        Failure::Api(ErrorCode::Unavailable)
+    }
+    if replicated {
+        Ok(canaverald::control_features::require_ephemeral_clock(store)
+            .await
+            .map_err(unavailable)?
+            .propose(store, command)
+            .await
+            .map_err(unavailable)?
+            .outcome)
+    } else {
+        store.propose(command).await.map_err(unavailable)
+    }
+}
+
 pub(crate) async fn submit_at(
     store: &SqliteStore,
     replicated: bool,
@@ -233,20 +244,7 @@ pub(crate) async fn submit_at(
             action: Box::new(action),
         },
     });
-    let outcome = if replicated {
-        canaverald::control_features::require_ephemeral_clock(store)
-            .await
-            .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
-            .propose(store, command)
-            .await
-            .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
-            .outcome
-    } else {
-        store
-            .propose(command)
-            .await
-            .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
-    };
+    let outcome = propose_command(store, replicated, command).await?;
     let Outcome::V1(applied) = outcome;
     if let Applied::Rejected(code) = applied {
         return Err(Failure::Api(code));
@@ -255,272 +253,6 @@ pub(crate) async fn submit_at(
         signal.notify();
     }
     Ok(applied)
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Import {
-    project: ProjectScope,
-    image_id: Uuid,
-    reference: String,
-}
-
-struct Anonymous(RegistryProject);
-
-impl RegistryCredentials for Anonymous {
-    fn bearer_login(
-        &self,
-        project: RegistryProject,
-        _: &str,
-        _: &str,
-        _: &url::Url,
-    ) -> Result<Option<RegistryLogin>, PullError> {
-        if project != self.0 {
-            return Err(PullError::Authentication);
-        }
-        Ok(None)
-    }
-}
-
-/// A project-scoped import catalogue supplied on the control process.
-#[derive(Clone)]
-pub(crate) struct ImportCatalogue {
-    imports: Arc<BTreeMap<(ProjectScope, Uuid), RegistryReference>>,
-    staging: PathBuf,
-    #[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
-    pub(crate) fixture_ca: Option<Vec<u8>>,
-}
-
-impl ImportCatalogue {
-    pub(crate) fn open(path: &Path, state: &Path) -> Result<Self, Failure> {
-        let mut bytes = Vec::new();
-        const LIMIT: u64 = 512 * 1024;
-        let file = private_file::open_private(path, false)
-            .map_err(|_| local("could not open private registry import catalogue"))?;
-        if file.metadata().map_or(true, |metadata| {
-            metadata.uid() != rustix::process::geteuid().as_raw()
-        }) {
-            return Err(local(
-                "registry import catalogue must belong to the daemon user",
-            ));
-        }
-        file.take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| local("could not read registry import catalogue"))?;
-        if bytes.len() as u64 > LIMIT {
-            return Err(local("registry import catalogue exceeds its limit"));
-        }
-        let rows: Vec<Import> = serde_json::from_slice(&bytes)
-            .map_err(|_| local("invalid registry import catalogue"))?;
-        let mut imports = BTreeMap::new();
-        for row in rows {
-            if !row.reference.contains("@sha256:")
-                || row.project.organisation_id.is_nil()
-                || row.project.project_id.is_nil()
-            {
-                return Err(local(
-                    "registry import requires a project and digest-pinned reference",
-                ));
-            }
-            let reference = RegistryReference::parse(&row.reference)
-                .map_err(|_| local("invalid registry import reference"))?;
-            if row.image_id.is_nil()
-                || imports
-                    .insert((row.project, row.image_id), reference)
-                    .is_some()
-            {
-                return Err(local("invalid or duplicate registry import binding"));
-            }
-        }
-        let staging = state.join("registry-resolution");
-        private_file::private_state_dir(&staging)
-            .map_err(|_| local("could not open private registry resolution directory"))?;
-        Ok(Self {
-            imports: Arc::new(imports),
-            staging,
-            #[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
-            fixture_ca: None,
-        })
-    }
-
-    fn client(&self, scope: RegistryProject) -> Result<RegistryClient, PullError> {
-        let anonymous = std::sync::Arc::new(Anonymous(scope));
-        #[cfg(all(test, target_os = "linux", feature = "native-host-fixture"))]
-        if let Some(ca) = &self.fixture_ca {
-            return RegistryClient::native_fixture(
-                scope,
-                anonymous,
-                self.staging.clone(),
-                PullLimits::default(),
-                Some(ca),
-            );
-        }
-        RegistryClient::new(
-            scope,
-            anonymous,
-            self.staging.clone(),
-            PullLimits::default(),
-        )
-    }
-
-    async fn resolve(
-        &self,
-        project: ProjectScope,
-        spec: &ServiceSpec,
-    ) -> Result<ServiceImages, Failure> {
-        let scope = RegistryProject {
-            organisation: project
-                .organisation_id
-                .try_into()
-                .map_err(|_| local("invalid registry project identity"))?,
-            project: project
-                .project_id
-                .try_into()
-                .map_err(|_| local("invalid registry project identity"))?,
-        };
-        let client = self
-            .client(scope)
-            .map_err(|_| local("registry resolver is unavailable"))?;
-        let mut pinned = BTreeMap::new();
-        for container in &spec.containers {
-            if pinned.contains_key(&container.image.id) {
-                continue;
-            }
-            let reference = self
-                .imports
-                .get(&(project, container.image.id))
-                .ok_or_else(|| local("service image has no project import binding"))?;
-            let resolved = client
-                .resolve_for_architecture(reference, &spec.architecture)
-                .await
-                .map_err(|_| local("registry resolution unconfirmed"))?;
-            let descriptor = serde_json::to_value(resolved)
-                .and_then(serde_json::from_value)
-                .map_err(|_| local("could not encode resolved image descriptor"))?;
-            pinned.insert(container.image.id, descriptor);
-        }
-        Ok(pinned)
-    }
-}
-
-async fn bounded_image_lookup(
-    lookup: impl Future<Output = Option<ServiceImages>>,
-) -> Option<ServiceImages> {
-    tokio::time::timeout(IMAGE_LOOKUP_TIMEOUT, lookup)
-        .await
-        .ok()
-        .flatten()
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct ImageWork {
-    object: Object,
-    generation: Version,
-    // A scale-only edit preserves the generation but still resets retry pacing.
-    replicas: u16,
-}
-
-struct ImageRetry {
-    work: ImageWork,
-    delay: Duration,
-    ready_at: Instant,
-    seen: bool,
-}
-
-#[derive(Default)]
-struct ImageResolutions {
-    tasks: JoinSet<Option<ServiceImages>>,
-    active: HashMap<Id, (ImageWork, AbortHandle)>,
-    retries: BTreeMap<Object, ImageRetry>,
-}
-
-impl ImageResolutions {
-    fn eligible(&mut self, work: ImageWork) -> bool {
-        let ready = self.retries.get_mut(&work.object).is_none_or(|retry| {
-            retry.seen = true;
-            retry.work != work || Instant::now() >= retry.ready_at
-        });
-        if self
-            .retries
-            .get(&work.object)
-            .is_some_and(|retry| retry.work != work)
-        {
-            self.retries.remove(&work.object);
-        }
-        let mut already_active = false;
-        for (running, handle) in self.active.values() {
-            if running.object == work.object {
-                already_active = true;
-                if *running != work {
-                    handle.abort();
-                }
-            }
-        }
-        ready && !already_active && self.tasks.len() < MAX_IMAGE_LOOKUPS
-    }
-
-    fn spawn(
-        &mut self,
-        work: ImageWork,
-        lookup: impl Future<Output = Option<ServiceImages>> + Send + 'static,
-    ) {
-        let handle = self.tasks.spawn(lookup);
-        self.active.insert(handle.id(), (work, handle));
-    }
-
-    fn finish(&mut self) -> Option<(ImageWork, Option<ServiceImages>)> {
-        while let Some(joined) = self.tasks.try_join_next_with_id() {
-            let (id, images) = match joined {
-                Ok((id, images)) => (id, images),
-                Err(error) if error.is_cancelled() => {
-                    self.active.remove(&error.id());
-                    continue;
-                }
-                Err(error) => {
-                    tracing::warn!(task = %error.id(), "service image resolution task failed");
-                    (error.id(), None)
-                }
-            };
-            let (work, _) = self.active.remove(&id).expect("tracked image lookup");
-            return Some((work, images));
-        }
-        None
-    }
-
-    fn forget(&mut self, object: Object) {
-        self.retries.remove(&object);
-        for (work, handle) in self.active.values() {
-            if work.object == object {
-                handle.abort();
-            }
-        }
-    }
-
-    fn failed(&mut self, work: ImageWork) {
-        let delay = self
-            .retries
-            .get(&work.object)
-            .filter(|retry| retry.work == work)
-            .map_or(IMAGE_RETRY_INITIAL, |retry| {
-                (2 * retry.delay).min(IMAGE_RETRY_CAP)
-            });
-        self.retries.insert(
-            work.object,
-            ImageRetry {
-                work,
-                delay,
-                ready_at: Instant::now() + delay,
-                seen: true,
-            },
-        );
-    }
-
-    fn end_scan(&mut self) {
-        // Deleted services no longer appear in scans. Retain only retry
-        // state seen on this pass or created by a completion during it.
-        self.retries
-            .retain(|_, retry| std::mem::take(&mut retry.seen));
-    }
 }
 
 pub(crate) struct PlacementReconciler {
@@ -693,6 +425,18 @@ impl PlacementReconciler {
                 return Err(local("unexpected service reconciliation page"));
             };
             self.after = next_after;
+            if let Some(item) = items.first().filter(|item| {
+                matches!(
+                    item.object.collection,
+                    Collection::Permanent {
+                        resource_kind: PermanentKind::Route,
+                        ..
+                    }
+                )
+            }) {
+                self.confirm_route_removal(store, replicated, signal, item.object)
+                    .await?;
+            }
             self.current = items.first().and_then(|item| {
                 matches!(
                     item.object.collection,
@@ -746,40 +490,13 @@ impl PlacementReconciler {
             return Err(local("unexpected service execution state"));
         };
         let resource = &view.resource;
-        let deleting = resource.state == PermanentState::Deleting;
-        let scaling_down = view.retiring_replica == Some(replica);
         if resource.state != PermanentState::Desired {
             self.images.forget(object);
         }
-        if !scaling_down && replica >= resource.spec.replica_count() {
+        let Some(withdrawing) = slot_withdrawing(&view, replica) else {
             return Ok(Visit::Done);
-        }
-        if resource.state != PermanentState::Desired && !deleting {
-            return Ok(Visit::Done);
-        }
-        let ready_to_clean = |permit| {
-            view.runs.iter().any(|run| {
-                run.work.permit == permit
-                    && ((run.retiring
-                        && run.hold.is_none()
-                        && run.resolution == Some(PermanentResolution::Absent))
-                        || run.sample.is_some_and(|sample| {
-                            matches!(
-                                sample.state,
-                                PermanentObservationState::Exited {
-                                    container: Some(_),
-                                    pending_hold: None,
-                                    ..
-                                }
-                            )
-                        })
-                        || ((deleting || scaling_down || permit.generation < resource.generation)
-                            && run.first_dispatch.is_none()
-                            && run.sample.is_none()
-                            && run.hold.is_none()))
-            })
         };
-        if !deleting && !scaling_down {
+        if !withdrawing {
             let change = self.backoff.note(
                 (object, replica),
                 Hold::of(view.restart_blocked, view.restart_reserved),
@@ -793,150 +510,137 @@ impl PlacementReconciler {
             self.reserved
                 .retain(|(held, slot, _)| (*held, *slot) != (object, replica));
         }
-        if deleting || scaling_down {
-            // Renewal is withdrawn. A possibly running permit waits for
-            // the host's ordered report before reconciliation can release it.
-            let action = match view.permit {
-                Some(permit) if ready_to_clean(permit) => RemotePlacement::Offer {
+        let generation = resource.generation;
+        let mut placement = None;
+        let action = loop {
+            let action = match plan_visit(&view, placement.as_ref(), replica) {
+                VisitAction::Done => return Ok(Visit::Done),
+                VisitAction::CleanupOffer {
+                    permit,
+                    withdrawing: true,
+                } => RemotePlacement::Offer {
                     object,
                     replica,
                     generation: permit.generation,
                     node: permit.node,
                 },
-                Some(_) => return Ok(Visit::Done),
-                None if scaling_down
-                    || view.reservation.is_some()
-                    || replica + 1 == resource.spec.replica_count() =>
-                {
+                VisitAction::Release { withdrawing: true } => {
                     RemotePlacement::Release { object, replica }
                 }
-                None => return Ok(Visit::Done),
+                VisitAction::CleanupOffer {
+                    permit,
+                    withdrawing: false,
+                } => {
+                    self.submit(
+                        store,
+                        replicated,
+                        RemotePlacement::Offer {
+                            object,
+                            replica,
+                            generation: permit.generation,
+                            node: permit.node,
+                        },
+                        signal,
+                    )
+                    .await?;
+                    log_offer(
+                        object,
+                        replica,
+                        permit.node,
+                        permit.generation,
+                        Offer::Cleanup,
+                    );
+                    return Ok(Visit::CleanedUp);
+                }
+                VisitAction::Release { withdrawing: false } => {
+                    self.submit(
+                        store,
+                        replicated,
+                        RemotePlacement::Release { object, replica },
+                        signal,
+                    )
+                    .await?;
+                    return Ok(Visit::Done);
+                }
+                VisitAction::ReadPlacement => {
+                    let View::ServicePlacement {
+                        images_pinned,
+                        registry_allowed,
+                        decision,
+                    } = self
+                        .read(
+                            store,
+                            QueryKind::ServicePlacement {
+                                object,
+                                replica,
+                                time: self.placement_time()?,
+                            },
+                        )
+                        .await?
+                    else {
+                        return Err(local("unexpected service placement state"));
+                    };
+                    if images_pinned {
+                        self.images.forget(object);
+                    }
+                    placement = Some(VisitPlacement {
+                        images_pinned,
+                        registry_allowed,
+                        decision,
+                    });
+                    continue;
+                }
+                VisitAction::ResolveImages { registry_allowed } => {
+                    let work = ImageWork {
+                        object,
+                        generation,
+                        replicas: resource.spec.replica_count(),
+                    };
+                    if self.images.eligible(work) {
+                        let PermanentConfig::Service(spec) = &resource.spec.workload else {
+                            return Err(local("unexpected service specification"));
+                        };
+                        if let Some(lookup) = registry_allowed
+                            .then(|| {
+                                resolve
+                                    .take()
+                                    .and_then(|lookup| lookup(resource.project, spec))
+                            })
+                            .flatten()
+                        {
+                            self.images.spawn(work, lookup);
+                        } else {
+                            self.record_images(store, replicated, signal, work, None)
+                                .await?;
+                        }
+                    }
+                    return Ok(Visit::Done);
+                }
+                VisitAction::StartOffer { node } => RemotePlacement::Offer {
+                    object,
+                    replica,
+                    generation,
+                    node,
+                },
+                VisitAction::Reserve {
+                    node,
+                    ledger_revision,
+                } => RemotePlacement::Reserve {
+                    object,
+                    replica,
+                    generation,
+                    node,
+                    ledger_revision,
+                },
             };
+            break action;
+        };
+        if withdrawing {
             return match self.submit(store, replicated, action, signal).await {
                 Ok(_) | Err(Failure::Api(ErrorCode::PermanentBusy)) => Ok(Visit::Done),
                 Err(error) => Err(error),
             };
         }
-        if let Some(permit) = view.permit {
-            if ready_to_clean(permit) {
-                self.submit(
-                    store,
-                    replicated,
-                    RemotePlacement::Offer {
-                        object,
-                        replica,
-                        generation: permit.generation,
-                        node: permit.node,
-                    },
-                    signal,
-                )
-                .await?;
-                log_offer(
-                    object,
-                    replica,
-                    permit.node,
-                    permit.generation,
-                    Offer::Cleanup,
-                );
-                return Ok(Visit::CleanedUp);
-            }
-            return Ok(Visit::Done);
-        }
-        // An older generation's reservation, or one the restart policy
-        // leaves unused at this generation, goes back to the host's budget
-        // once the old permit is cleaned up. A timed back-off keeps its
-        // reservation for the restart.
-        if view
-            .reservation
-            .is_some_and(|held| held.generation < resource.generation)
-            || (view.reservation.is_some() && view.restart_blocked && !view.restart_reserved)
-        {
-            self.submit(
-                store,
-                replicated,
-                RemotePlacement::Release { object, replica },
-                signal,
-            )
-            .await?;
-            return Ok(Visit::Done);
-        }
-        if view.restart_blocked {
-            return Ok(Visit::Done);
-        }
-        let View::ServicePlacement {
-            images_pinned,
-            registry_allowed,
-            decision,
-        } = self
-            .read(
-                store,
-                QueryKind::ServicePlacement {
-                    object,
-                    replica,
-                    time: self.placement_time()?,
-                },
-            )
-            .await?
-        else {
-            return Err(local("unexpected service placement state"));
-        };
-        let generation = resource.generation;
-        if !images_pinned {
-            // Other replicas use the same committed pin.
-            if replica == 0 {
-                let work = ImageWork {
-                    object,
-                    generation,
-                    replicas: resource.spec.replica_count(),
-                };
-                if self.images.eligible(work) {
-                    let PermanentConfig::Service(spec) = &resource.spec.workload else {
-                        return Err(local("unexpected service specification"));
-                    };
-                    if let Some(lookup) = registry_allowed
-                        .then(|| {
-                            resolve
-                                .take()
-                                .and_then(|lookup| lookup(resource.project, spec))
-                        })
-                        .flatten()
-                    {
-                        self.images.spawn(work, lookup);
-                    } else {
-                        self.record_images(store, replicated, signal, work, None)
-                            .await?;
-                    }
-                }
-            }
-            return Ok(Visit::Done);
-        }
-        self.images.forget(object);
-        let action = if let Some(reservation) = view
-            .reservation
-            .filter(|reservation| reservation.generation == generation)
-        {
-            RemotePlacement::Offer {
-                object,
-                replica,
-                generation,
-                node: reservation.node,
-            }
-        } else if let PlacementDecision::Place {
-            node,
-            expected_revision,
-            ..
-        } = decision
-        {
-            RemotePlacement::Reserve {
-                object,
-                replica,
-                generation,
-                node,
-                ledger_revision: expected_revision,
-            }
-        } else {
-            return Ok(Visit::Done);
-        };
         let milestone = match &action {
             RemotePlacement::Offer { node, .. } => Some((REPLACEMENT_OFFERED, *node)),
             RemotePlacement::Reserve { node, .. } => Some((REPLACEMENT_RESERVED, *node)),
@@ -1001,7 +705,9 @@ pub(crate) async fn run(
 
 #[cfg(test)]
 mod tests {
+    use super::images::{IMAGE_LOOKUP_TIMEOUT, IMAGE_RETRY_INITIAL, MAX_IMAGE_LOOKUPS};
     use super::*;
+    use crate::private_file;
 
     /// A slot held by the restart back-off is logged once when the hold is
     /// first seen and once, with the held time, when it ends; other slots

@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "capability_routes/channel.rs"]
+mod channel;
 #[path = "capability_routes/lifecycle.rs"]
 mod lifecycle;
 #[path = "capability_routes/providers.rs"]
@@ -13,7 +15,7 @@ mod ssh_fixture;
 use canaveral_agent_protocol as wire;
 use canaveral_capability::{self as cap, conformance};
 use canaverald::{
-    router_with_connector, AgentConnection, ApiConfig, CapabilityCall, CapabilityFuture,
+    AgentConnection, ApiConfig, ApiPorts, CapabilityCall, CapabilityFuture, CapabilityPorts,
     ChangeSignal, TargetAdvertisement, TargetConnector,
 };
 use futures_util::SinkExt;
@@ -153,18 +155,20 @@ async fn start_with_store<S: Store + 'static>(
         change_signal: changes,
     };
     let (stopping, signals) = watch::channel(());
-    let app = router_with_connector(
-        store.clone(),
-        config,
-        NodeActor {
-            node_id,
-            incarnation: 1,
+    let ports = ApiPorts {
+        store: store.clone(),
+        diagnostics: None,
+        capabilities: CapabilityPorts::Local {
+            node: NodeActor {
+                node_id,
+                incarnation: 1,
+            },
+            connector,
         },
-        connector,
-        signals,
-    )
-    .await
-    .unwrap();
+    };
+    let app = canaverald::build(ports, config, Some(signals))
+        .await
+        .unwrap();
     let (shutdown, stop) = oneshot::channel();
     let task = tokio::spawn(async move {
         axum::serve(listener, app)
@@ -2903,4 +2907,44 @@ async fn network_half_close_reports_late_guest_write_failure() {
     network_problem(&mut socket, ErrorCode::CapabilityIo, 1013).await;
     join_peers(&tasks).await;
     timeout(WAIT, server.stop()).await.unwrap();
+}
+
+/// The lease prelude reads the lease path first: a malformed path is 404
+/// even with a foreign Origin and no lease key, while a well-formed path with
+/// the same request is refused for its Origin.
+#[tokio::test]
+async fn advertisement_reads_the_lease_path_before_origin_and_bearer() {
+    let f = Fixture::build().await;
+    let server = f.serve().await;
+    let anonymous = f.auth("unauthenticated");
+    let lease = |lease: &str| {
+        format!(
+            "/organisations/{}/projects/{}/ephemeral-requests/{}/leases/{lease}/capabilities",
+            f.org,
+            f.project.project_id,
+            id(1),
+        )
+    };
+    let refusal = |path: String| {
+        let request = server
+            .request(Method::GET, &path, anonymous)
+            .header("Origin", "http://foreign.invalid");
+        async move {
+            let response = request.send().await.unwrap();
+            let status = response.status().as_u16();
+            let body: Value = response.json().await.unwrap();
+            (status, body["code"].as_str().unwrap().to_owned())
+        }
+    };
+    let not_found = ErrorCode::NotFound;
+    assert_eq!(
+        refusal(lease("not-a-lease")).await,
+        (not_found.status(), not_found.code().to_owned())
+    );
+    let origin = ErrorCode::OriginRejected;
+    assert_eq!(
+        refusal(lease(&id(2).to_string())).await,
+        (origin.status(), origin.code().to_owned())
+    );
+    server.stop().await;
 }

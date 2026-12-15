@@ -1,16 +1,19 @@
 use super::*;
+use super::{
+    control::{command, LeaderControl, OrderControl},
+    plan::{self, PrepareAction, Reconcile},
+};
 use crate::{
-    api::hostname::{inspect_txt, HostnameTxtResolver, SystemResolver},
+    api::network::hostname::{inspect_txt, HostnameTxtResolver, SystemResolver},
     control_features::require_ephemeral_clock,
 };
 use canaveral_domain::{
-    Actor, Applied, Command, CommandV2, ErrorCode, HostnameClaim, HostnameOrder,
-    HostnameOrderFailure as Failure, HostnameOrderState as State, HostnameOrderUpdate as Update,
-    HostnameProofResult, HostnameQuery, HostnameState, HostnameVerification,
-    HostnameWrappingKeyIssue, Mutation, NodeActor, Object, Outcome, Query, QueryKind, Store,
-    Timestamp, View, HOSTNAME_PROOF_MAX_AGE,
+    Applied, ErrorCode, HostnameClaim, HostnameOrder, HostnameOrderFailure as Failure,
+    HostnameOrderState as State, HostnameOrderUpdate as Update, HostnameProofResult, HostnameQuery,
+    HostnameState, HostnameVerification, HostnameWrappingKeyIssue, Mutation, Object, Outcome,
+    QueryKind, Store, Timestamp, View, HOSTNAME_PROOF_MAX_AGE,
 };
-use canaveral_store::{replication::LeaderCommandAuthority, SqliteStore};
+use canaveral_store::SqliteStore;
 use futures_util::{stream, StreamExt};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -128,19 +131,20 @@ pub async fn run_hostname_orders(
             }
         };
         let scheduler = Scheduler {
+            control: LeaderControl { store, leader },
             store,
             directory,
-            leader,
             dns: &SystemResolver,
             wrapping,
         };
         let mut after = None;
         let mut account_error = None;
-        let Ok(at) = scheduler.clock().await else {
+        let Ok(at) = scheduler.control.clock().await else {
             continue;
         };
         retries.prune(at);
         while let Ok(View::HostnameOrderWork { routes, next_after }) = scheduler
+            .control
             .read(QueryKind::Hostname(HostnameQuery::Work { after }))
             .await
         {
@@ -182,12 +186,12 @@ pub async fn run_hostname_orders(
                         .map(|(claim, order)| (claim.route, order.attempt_id, Err(error)))
                         .collect(),
                 };
-                let completed_at = scheduler.clock().await.unwrap_or(at);
+                let completed_at = scheduler.control.clock().await.unwrap_or(at);
                 for (route, attempt, result) in results {
                     retries.record(route, attempt, completed_at, result);
                 }
             }
-            if next_after.is_none() || scheduler.check_leader().await.is_err() {
+            if next_after.is_none() || scheduler.control.check_leader().await.is_err() {
                 break;
             }
             after = next_after;
@@ -195,83 +199,39 @@ pub async fn run_hostname_orders(
     }
 }
 
-struct Scheduler<'a> {
+/// Order work for one leader term, generic over the committed-state control.
+struct Scheduler<'a, C> {
+    control: C,
+    /// Raw proposals that a former leader may forward, and challenge checks.
     store: &'a SqliteStore,
     directory: Directory,
-    leader: LeaderCommandAuthority,
     dns: &'a dyn HostnameTxtResolver,
     wrapping: Option<CheckedWrappingKey<'a>>,
 }
 
-impl Scheduler<'_> {
-    async fn read(&self, kind: QueryKind) -> Result<View, AuthorityError> {
-        self.store
-            .read(Query {
-                actor: Actor::Internal,
-                at: 0,
-                kind,
-            })
-            .await
-            .map_err(|_| AuthorityError::Unavailable)?
-            .map(|reply| reply.value)
-            .map_err(|_| AuthorityError::Unavailable)
-    }
-
-    async fn clock(&self) -> Result<Timestamp, AuthorityError> {
-        if let View::Clock(clock) = self.read(QueryKind::Clock).await? {
-            Ok(clock)
-        } else {
-            Err(AuthorityError::Unavailable)
-        }
-    }
-
-    async fn check_leader(&self) -> Result<(), AuthorityError> {
-        if self.store.leader_command_authority().await.ok() == Some(self.leader)
-            && self
-                .store
-                .ephemeral_clock_available()
-                .await
-                .unwrap_or(false)
-        {
-            Ok(())
-        } else {
-            Err(AuthorityError::Unavailable)
-        }
-    }
-
-    async fn commit(&self, mutation: Mutation) -> Result<Applied, AuthorityError> {
-        let Outcome::V1(outcome) = self
-            .store
-            .propose_leader_command(self.leader, command(mutation))
-            .await
-            .map_err(|_| AuthorityError::Unavailable)?
-            .outcome;
-        if let Applied::Rejected(_) = outcome {
-            return Err(AuthorityError::Unavailable);
-        }
-        Ok(outcome)
-    }
-
+impl<C: OrderControl> Scheduler<'_, C> {
     async fn update(
         &self,
         claim: &HostnameClaim,
         order: &HostnameOrder,
         update: Update,
     ) -> Result<(), AuthorityError> {
-        self.commit(Mutation::UpdateHostnameOrder {
-            route: claim.route,
-            generation: claim.generation,
-            attempt_id: order.attempt_id,
-            expected_revision: order.revision,
-            update,
-        })
-        .await
-        .map(drop)
+        self.control
+            .commit(Mutation::UpdateHostnameOrder {
+                route: claim.route,
+                generation: claim.generation,
+                attempt_id: order.attempt_id,
+                expected_revision: order.revision,
+                update,
+            })
+            .await
+            .map(drop)
     }
 
     async fn refresh_proof(&self, claim: &HostnameClaim) -> Result<bool, AuthorityError> {
-        self.check_leader().await?;
+        self.control.check_leader().await?;
         let view = self
+            .control
             .read(QueryKind::Hostname(HostnameQuery::Verification {
                 route: claim.route,
                 operation_id: None,
@@ -303,20 +263,18 @@ impl Scheduler<'_> {
             status.txt_value.as_bytes(),
         )
         .await;
-        self.commit(Mutation::RefreshHostnameProof {
-            route: claim.route,
-            ownership_epoch,
-            verification: HostnameVerification {
-                generation: claim.generation,
-                observed_at,
-                result,
-                verifier: NodeActor {
-                    node_id: self.leader.leader.node_id,
-                    incarnation: self.leader.leader.incarnation,
+        self.control
+            .commit(Mutation::RefreshHostnameProof {
+                route: claim.route,
+                ownership_epoch,
+                verification: HostnameVerification {
+                    generation: claim.generation,
+                    observed_at,
+                    result,
+                    verifier: self.control.verifier(),
                 },
-            },
-        })
-        .await?;
+            })
+            .await?;
         Ok(result == HostnameProofResult::Matched)
     }
 
@@ -355,59 +313,44 @@ impl Scheduler<'_> {
         &self,
         route: Object,
     ) -> Result<Option<(Box<HostnameClaim>, Box<HostnameOrder>)>, AuthorityError> {
-        self.check_leader().await?;
+        self.control.check_leader().await?;
         let View::HostnameOrder { claim, order, .. } = self
+            .control
             .read(QueryKind::Hostname(HostnameQuery::Order { route }))
             .await?
         else {
             return Err(AuthorityError::Unavailable);
         };
-        let Some(order) = order.filter(|order| Some(order.attempt_id) == claim.order_attempt)
-        else {
-            if self.wrapping.is_some()
-                && matches!(claim.state, HostnameState::Verified | HostnameState::Active)
-                && self.refresh_proof(&claim).await?
-            {
-                self.commit(Mutation::BeginHostnameOrder {
-                    route,
-                    generation: claim.generation,
-                    attempt_id: Uuid::new_v4(),
-                })
-                .await?;
-            }
-            return Ok(None);
-        };
-        if claim.state == HostnameState::Withdrawing {
-            self.update(
-                &claim,
-                &order,
-                Update::Fail {
-                    reason: Failure::Cancelled,
-                },
-            )
-            .await?;
-            return Ok(None);
-        }
-        let timed_out = if order.state == State::ChallengePublished {
-            let clock = self.clock().await?;
-            order
-                .challenge_deadline
-                .is_none_or(|deadline| deadline <= clock)
+        // Only a published challenge needs the committed clock.
+        let clock = if plan::awaits_challenge_deadline(&claim, order.as_deref()) {
+            self.control.clock().await?
         } else {
-            false
+            0
         };
-        if timed_out {
-            self.update(
-                &claim,
-                &order,
-                Update::Fail {
-                    reason: Failure::ChallengeTimedOut,
-                },
-            )
-            .await?;
-            return Ok(None);
-        }
-        Ok(Some((claim, order)))
+        let action = plan::prepare(&claim, order.as_deref(), clock, self.wrapping.is_some());
+        let reason = match action {
+            PrepareAction::Idle => return Ok(None),
+            PrepareAction::BeginAfterProofRefresh => {
+                if self.refresh_proof(&claim).await? {
+                    self.control
+                        .commit(Mutation::BeginHostnameOrder {
+                            route,
+                            generation: claim.generation,
+                            attempt_id: Uuid::new_v4(),
+                        })
+                        .await?;
+                }
+                return Ok(None);
+            }
+            PrepareAction::Cancel => Failure::Cancelled,
+            PrepareAction::TimeOut => Failure::ChallengeTimedOut,
+            PrepareAction::Step => {
+                return Ok(order.map(|order| (claim, order)));
+            }
+        };
+        let order = order.ok_or(AuthorityError::Unavailable)?;
+        self.update(&claim, &order, Update::Fail { reason }).await?;
+        Ok(None)
     }
 
     async fn step(
@@ -417,7 +360,7 @@ impl Scheduler<'_> {
         authority: &impl OrderAuthority,
     ) -> Result<(), AuthorityError> {
         let wrapping = self.wrapping.as_ref().ok_or(AuthorityError::Unavailable)?;
-        self.check_leader().await?;
+        self.control.check_leader().await?;
         if order.state == State::ProofFresh
             || (order.state == State::Creating && order.authority_order.is_none())
         {
@@ -449,8 +392,8 @@ impl Scheduler<'_> {
             },
             Err(error) => return Err(error),
         };
-        match (order.state, observation.phase) {
-            (State::Creating, Phase::Pending) => {
+        match plan::reconcile(order.state, observation.phase, order.challenge.is_some()) {
+            Reconcile::PublishChallenge => {
                 let Some(response) = observation.challenge else {
                     return Ok(());
                 };
@@ -464,7 +407,7 @@ impl Scheduler<'_> {
                 )
                 .await
             }
-            (State::Creating, Phase::Ready) => {
+            Reconcile::RecordReady => {
                 self.update(
                     claim,
                     order,
@@ -474,54 +417,23 @@ impl Scheduler<'_> {
                 )
                 .await
             }
-            (State::Creating, Phase::Invalid | Phase::Valid | Phase::Processing) => {
-                self.update(
-                    claim,
-                    order,
-                    Update::Fail {
-                        reason: Failure::OrderRejected,
-                    },
-                )
-                .await
-            }
-            (State::ChallengeAnswered, Phase::Pending) if order.challenge.is_some() => {
-                self.validate(claim.route, authority).await
-            }
-            (State::ChallengeAnswered, Phase::Ready) => {
+            Reconcile::Validate => self.validate(claim.route, authority).await,
+            Reconcile::PrepareFinalise => {
                 if !self.proof_for(claim, order).await? {
                     return Ok(());
                 }
                 let update = wrapping.prepare_finalise(claim, order.attempt_id)?;
                 self.update(claim, order, update).await
             }
-            (State::ChallengeAnswered, Phase::Invalid | Phase::Valid | Phase::Processing) => {
-                self.update(
-                    claim,
-                    order,
-                    Update::Fail {
-                        reason: Failure::ValidationRejected,
-                    },
-                )
-                .await
-            }
-            (State::Finalising, Phase::Ready) => {
+            Reconcile::Finalise => {
                 self.finalise(claim, order, &locator, authority, wrapping)
                     .await
             }
-            (State::Finalising, Phase::Valid) => {
+            Reconcile::ConfirmFinalised => {
                 self.update(claim, order, Update::ConfirmFinalised).await
             }
-            (State::Finalising, Phase::Invalid) => {
-                self.update(
-                    claim,
-                    order,
-                    Update::Fail {
-                        reason: Failure::FinalisationRejected,
-                    },
-                )
-                .await
-            }
-            _ => Ok(()),
+            Reconcile::Fail(reason) => self.update(claim, order, Update::Fail { reason }).await,
+            Reconcile::Wait => Ok(()),
         }
     }
 
@@ -541,7 +453,7 @@ impl Scheduler<'_> {
             return Ok(());
         }
         self.update(claim, order, Update::DispatchCreate).await?;
-        self.check_leader().await?;
+        self.control.check_leader().await?;
         let expected_revision = order
             .revision
             .checked_add(1)
@@ -630,9 +542,10 @@ impl Scheduler<'_> {
         }
         let request = wrapping.certificate_request(claim, order)?;
         let authorize = async {
-            self.check_leader().await?;
-            let at = self.clock().await?;
+            self.control.check_leader().await?;
+            let at = self.control.clock().await?;
             let view = self
+                .control
                 .read(QueryKind::Hostname(HostnameQuery::Order {
                     route: claim.route,
                 }))
@@ -657,7 +570,7 @@ impl Scheduler<'_> {
             {
                 return Err(AuthorityError::Unavailable);
             }
-            self.check_leader().await
+            self.control.check_leader().await
         };
         match authority.finalise(locator, &request, authorize).await {
             Ok(Phase::Valid) => self.update(claim, order, Update::ConfirmFinalised).await,
@@ -691,7 +604,7 @@ impl Scheduler<'_> {
         };
         let update = match update {
             Ok(Update::StoreCertificate { lifetime, .. })
-                if lifetime.expires_at <= self.clock().await? =>
+                if lifetime.expires_at <= self.control.clock().await? =>
             {
                 Update::Fail {
                     reason: Failure::CertificateRejected,
@@ -705,16 +618,6 @@ impl Scheduler<'_> {
         };
         self.update(claim, order, update).await
     }
-}
-
-fn command(mutation: Mutation) -> Command {
-    Command::V2(CommandV2 {
-        actor: Actor::Internal,
-        at: 0,
-        operation: None,
-        if_match: None,
-        mutation,
-    })
 }
 
 #[cfg(test)]

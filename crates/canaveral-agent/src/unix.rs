@@ -1,7 +1,7 @@
 use crate::{
     files::{json, Files, Precondition, Refusal},
     processes::{Processes, UnresolvedCleanup},
-    DeferredReply, ServedTarget, StartError, OPERATIONS,
+    DeferredReply, ServedTarget, StartError,
 };
 use canaveral_agent_protocol::Binding;
 use canaveral_capability::*;
@@ -121,8 +121,7 @@ impl Agent {
             return Err(StartError::Arguments);
         }
         let files = Files::new(root, precondition).map_err(start_error)?;
-        let mut operations = OPERATIONS.to_vec();
-        operations.extend([Operation::NetworkTunnel, Operation::NetworkForward]);
+        let operations = crate::supported_operations(crate::Platform::CURRENT).to_vec();
         Ok(Self {
             target,
             generation,

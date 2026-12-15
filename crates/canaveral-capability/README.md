@@ -9,5 +9,5 @@ the supported operations and limits through `Advertisement`. The async
 `conformance::Workspace` lets the suite change the workspace behind the
 adapter's back to check the file boundary.
 
-See the [capability contract](../../docs/core/capabilities.md) and the wire
+See the [capability contract](../../docs/capabilities.md) and the wire
 examples under `tests/fixtures`.

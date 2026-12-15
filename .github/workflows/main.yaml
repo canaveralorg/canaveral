@@ -1,0 +1,95 @@
+name: Verify main validation
+on:
+  push:
+    branches: [main]
+  # Rebuilds evicted caches. On another branch every job is skipped.
+  workflow_dispatch:
+permissions: {}
+# One group per run: a newer push never cancels or replaces a main run.
+concurrency:
+  group: main-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      verified: ${{ steps.queue.outputs.verified }}
+      reason: ${{ steps.queue.outputs.reason || 'The verification job did not report a decision.' }}
+      queue-run-url: ${{ steps.queue.outputs.queue-run-url }}
+      mode: ${{ steps.queue.outputs.mode }}
+      refresh-caches: ${{ steps.caches.outputs.refresh }}
+      refresh-console-cache: ${{ steps.caches.outputs.refresh-console }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24.11.0'
+      - name: Verify the landed SHA
+        id: queue
+        env:
+          # Set to shadow to always run full validation and report the decision.
+          MAIN_VALIDATION_MODE: enforce
+          GATE_TOKEN: ${{ github.token }}
+        run: node script/ci/ci-gate.mjs --verify-main
+      # The files that form the shared cache keys, the cache action and this
+      # workflow. A dispatch has no earlier revision, and an unknown one counts
+      # as a change.
+      - name: Check whether a shared cache key changed
+        id: caches
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          decide() {
+            local output=$1
+            shift
+            if [[ -z "$BEFORE" ]] || ! git diff --quiet "$BEFORE" "$GITHUB_SHA" -- "$@" .github/workflows/main.yaml; then
+              echo "$output=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$output=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          decide refresh Cargo.lock Cargo.toml ':(glob)crates/**/Cargo.toml' apps/cli/Cargo.toml ':(glob)sdk/*/Cargo.toml' \
+            rust-toolchain.toml .cargo models/lease/check.sh .github/actions/cargo-cache
+          decide refresh-console apps/console/Cargo.lock apps/console/Cargo.toml apps/console/rust-toolchain.toml
+      - name: Summarize verifier failure
+        if: failure() || cancelled()
+        run: |
+          echo 'Full validation: the verification job did not complete successfully.' >> "$GITHUB_STEP_SUMMARY"
+  full:
+    needs: verify
+    if: ${{ always() && github.ref == 'refs/heads/main' && (needs.verify.result != 'success' || needs.verify.outputs.mode != 'enforce' || needs.verify.outputs.verified != 'true') }}
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    uses: ./.github/workflows/validate.yaml
+  # Queue and pull request runs only restore caches, because GitHub shares a
+  # cache with every branch only when main saved it. A verified push runs no
+  # build on main, so this reruns the core jobs that save one. An unverified
+  # push needs no refresh: the full run above includes the same jobs.
+  refresh-caches:
+    needs: verify
+    if: needs.verify.outputs.mode == 'enforce' && needs.verify.outputs.verified == 'true' && needs.verify.outputs.refresh-caches == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/core.yaml
+    with:
+      jobs: '{"foundation":true,"foundation-store":true,"vm-driver":true,"linux-mesh-wire":true,"installer-no-default":true,"lease-proofs":true}'
+  # The Console is another workspace with its own lockfile, so a change there
+  # rebuilds only its cache.
+  refresh-console-cache:
+    needs: verify
+    if: needs.verify.outputs.mode == 'enforce' && needs.verify.outputs.verified == 'true' && needs.verify.outputs.refresh-console-cache == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/core.yaml
+    with:
+      jobs: '{"console":true}'

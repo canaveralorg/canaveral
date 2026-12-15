@@ -1,6 +1,6 @@
-use super::capabilities::{receive_text, send, SOCKET_SEND_TIMEOUT};
+use super::capabilities::{decode_call, receive_text, send, SOCKET_SEND_TIMEOUT};
 use super::State;
-use crate::{capability_host, CapabilityCall, CapabilityCaller, DisplayImage};
+use crate::{access, access::TargetGrant, DisplayImage};
 use axum::extract::ws::{Message, WebSocket};
 use canaveral_capability::{DisplayFrame, DisplayFrames, Operation, CHUNK_BYTES};
 use canaveral_domain::{ErrorCode, Store};
@@ -9,7 +9,7 @@ use std::future::Future;
 use tokio::time::{timeout, Duration, Instant};
 
 pub(super) const SUBPROTOCOL: &str = "canaveral.display.v1";
-const FRAME_WINDOW: u32 = capability_host::DISPLAY_FRAME_BYTES as u32;
+const FRAME_WINDOW: u32 = access::DISPLAY_FRAME_BYTES as u32;
 const IDLE: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize)]
@@ -28,22 +28,31 @@ enum Event<'a> {
     Resize { width: u32, height: u32 },
 }
 
+fn names_mutation(frame: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(frame).map_or(true, |frame| {
+        frame
+            .get("request")
+            .and_then(serde_json::Value::as_object)
+            .is_none_or(|request| request.contains_key("mutation"))
+    })
+}
+
 pub(super) async fn serve<S: Store>(
     state: &State<S>,
     socket: &mut WebSocket,
-    caller: CapabilityCaller,
+    caller: TargetGrant,
 ) -> Option<ErrorCode> {
     match inner(state, socket, caller).await {
         Ok(()) | Err(ErrorCode::CapabilityCancelled) => {
             let _ = timeout(SOCKET_SEND_TIMEOUT, socket.send(Message::Close(None))).await;
             None
         }
-        Err(ErrorCode::CapabilityChannelLost) => {
-            capability_host::revalidate(&*state.store, &state.capability_clock, caller)
-                .await
-                .err()
-                .or(Some(ErrorCode::CapabilityChannelLost))
-        }
+        Err(ErrorCode::CapabilityChannelLost) => state
+            .access_authority
+            .revalidate(caller)
+            .await
+            .err()
+            .or(Some(ErrorCode::CapabilityChannelLost)),
         Err(error) => Some(error),
     }
 }
@@ -51,23 +60,21 @@ pub(super) async fn serve<S: Store>(
 async fn inner<S: Store>(
     state: &State<S>,
     socket: &mut WebSocket,
-    caller: CapabilityCaller,
+    caller: TargetGrant,
 ) -> Result<(), ErrorCode> {
     let Some(open) = receive_text(Instant::now() + Duration::from_secs(5), socket).await? else {
         return Ok(());
     };
-    let call: CapabilityCall =
-        serde_json::from_str(&open).map_err(|_| ErrorCode::InvalidRequest)?;
+    let call = decode_call(open.as_bytes())?;
     call.request
         .validate_arguments()
-        .map_err(capability_host::contract_error)?;
-    if call.request.operation != Operation::DisplayFrames || call.request.mutation.is_some() {
+        .map_err(access::contract_error)?;
+    // A subscription is never a mutation: the schema has no mutation field
+    // here, so the key is refused even when it is null.
+    if call.request.operation != Operation::DisplayFrames || names_mutation(&open) {
         return Err(ErrorCode::InvalidRequest);
     }
-    let args: DisplayFrames = call
-        .request
-        .args()
-        .map_err(capability_host::contract_error)?;
+    let args: DisplayFrames = call.request.args().map_err(access::contract_error)?;
     let mut stream = state
         .capabilities
         .open_display(caller, call.channel, args)
@@ -75,7 +82,7 @@ async fn inner<S: Store>(
     if !send(socket, Event::Open).await {
         return Ok(());
     }
-    let check = || capability_host::revalidate(&*state.store, &state.capability_clock, caller);
+    let check = || state.access_authority.revalidate(caller);
     let mut previous_size = None;
     loop {
         // One grant reserves one bounded frame. No snapshot is retained

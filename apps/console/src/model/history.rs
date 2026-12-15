@@ -110,4 +110,20 @@ mod tests {
         assert!(!history.visit(Route::Connection));
         assert_eq!(history, before, "what was ahead is still there");
     }
+
+    #[test]
+    fn detail_screens_are_retraced_too() {
+        let lab = Route::Organisation("7e000000-0000-4000-8000-000000000001".parse().unwrap());
+        let works = Route::Organisation("7e000000-0000-4000-8000-000000000002".parse().unwrap());
+        let mut history = History::new(Route::Organisations);
+        assert!(history.visit(lab));
+        assert!(history.visit(works));
+        assert!(!history.visit(works));
+        assert!(history.back());
+        assert_eq!(history.current(), lab);
+        assert!(history.back());
+        assert_eq!(history.current(), Route::Organisations);
+        assert!(history.forward());
+        assert_eq!(history.current(), lab);
+    }
 }

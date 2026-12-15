@@ -1360,3 +1360,32 @@ fn system_trust_ignores_certificate_environment_overrides() {
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+#[test]
+fn resolved_images_convert_to_and_from_committed_pins_field_by_field() {
+    let blob = |digest: &str, media_type: &str, size| Blob {
+        digest: format!("sha256:{}", digest.repeat(64)),
+        size,
+        media_type: media_type.into(),
+        urls: Vec::new(),
+        data: None,
+    };
+    for platform in [Platform::Amd64, Platform::Arm64] {
+        let image = ResolvedImage {
+            name: Repository {
+                registry: "registry.example:5000".into(),
+                repository: "acme/app".into(),
+            },
+            root: blob("a", document::OCI_INDEX, 300),
+            manifest: blob("b", MANIFEST, 200),
+            platform,
+        };
+        let pin = canaveral_domain::RegistryImageDescriptor::from(&image);
+        // The same record the JSON form of either type carries.
+        assert_eq!(
+            serde_json::to_value(&pin).unwrap(),
+            serde_json::to_value(&image).unwrap()
+        );
+        assert_eq!(ResolvedImage::from(&pin), image);
+    }
+}

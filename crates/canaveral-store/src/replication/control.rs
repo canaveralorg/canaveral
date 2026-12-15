@@ -4,7 +4,11 @@ use crate::{
     raft::{LogId, Member, Membership, Voters, MEMBERSHIP},
     StoreMarker,
 };
-use canaveral_domain::{ErrorCode, Node, NodeState, PublicControlCa, StorageResult, StoreError};
+use canaveral_domain::persistence::node_row;
+use canaveral_domain::{
+    control_authority_lost, member_write_needs_membership, ErrorCode, Node, PublicControlCa,
+    StorageResult, StoreError,
+};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -296,7 +300,7 @@ pub trait MembershipDomainEffect: Send + Sync {
     ) -> bool;
     fn remove_control_authority(
         &self,
-        rows: &mut dyn canaveral_domain::Transaction,
+        rows: &mut dyn canaveral_domain::persistence::Transaction,
         identity: PeerIdentity,
         position: LogPosition,
     ) -> StorageResult<()>;
@@ -815,29 +819,20 @@ pub(crate) fn node_write_rejection(
         let Some(member) = membership.get_node(id) else {
             continue;
         };
-        let Some(after) = rows.node(*id)? else {
-            return Ok(Some(ErrorCode::ControlMembershipRequired));
-        };
-        if after.cluster.incarnation != member.incarnation()
-            || before.as_ref().is_some_and(|before| {
-                before.cluster.incarnation != after.cluster.incarnation
-                    || (before.cluster.state != NodeState::Removed
-                        && after.cluster.state == NodeState::Removed)
-            })
-        {
+        let after = node_row(rows, *id)?;
+        if member_write_needs_membership(member.incarnation(), before.as_ref(), after.as_ref()) {
             return Ok(Some(ErrorCode::ControlMembershipRequired));
         }
+        let Some(after) = after else {
+            return Ok(Some(ErrorCode::ControlMembershipRequired));
+        };
         let protects_authority = effect.is_some()
             && (voters.contains(id)
                 || (member.ca.is_some() && !state.revoked_learner_cas.contains(id)));
         if protects_authority
-            && before.as_ref().is_some_and(|before| {
-                (before.cluster.state == NodeState::Active
-                    && after.cluster.state != NodeState::Active)
-                    || (before.cluster.roles.control && !after.cluster.roles.control)
-                    || (before.cluster.control_ca.is_some()
-                        && before.cluster.control_ca != after.cluster.control_ca)
-            })
+            && before
+                .as_ref()
+                .is_some_and(|before| control_authority_lost(before, &after))
         {
             return Ok(Some(ErrorCode::ControlMembershipRequired));
         }

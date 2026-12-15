@@ -1,3 +1,5 @@
+pub mod exchanges;
+
 use std::path::{Path, PathBuf};
 
 pub fn client_binary() -> PathBuf {

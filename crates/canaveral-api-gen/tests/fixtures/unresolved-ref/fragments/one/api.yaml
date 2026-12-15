@@ -1,0 +1,11 @@
+paths:
+  /one:
+    get:
+      operationId: getOne
+      responses:
+        "200":
+          description: One.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Missing'}
+        "500": {$ref: 'other.yaml#/components/responses/Problem500'}

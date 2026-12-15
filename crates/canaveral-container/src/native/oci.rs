@@ -41,28 +41,13 @@ const X86_FIXED_CLONES: &[(&str, u64)] = &[
     ("vfork", 0x4111), // CLONE_VFORK | CLONE_VM | SIGCHLD
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Profile {
-    Previous,
-    BeforeFork,
-    BeforeSendfile,
-    Current,
-}
-
 pub(super) fn spec(
     member: &ContainerSpec,
     cgroup: &str,
     owner: &str,
     network: Option<&AttachedNetwork>,
 ) -> Result<Vec<u8>, Error> {
-    render(
-        member,
-        cgroup,
-        owner,
-        network,
-        std::env::consts::ARCH,
-        Profile::Current,
-    )
+    render(member, cgroup, owner, network, std::env::consts::ARCH)
 }
 
 pub(super) fn matches_spec(
@@ -72,29 +57,8 @@ pub(super) fn matches_spec(
     network: Option<&AttachedNetwork>,
     actual: &[u8],
     architecture: &str,
-    require_current: bool,
 ) -> Result<bool, Error> {
-    let matches = |profile| -> Result<bool, Error> {
-        Ok(
-            actual == render(member, cgroup, owner, network, architecture, profile)?
-                || (network.is_some()
-                    && actual
-                        == render_with_annotation(
-                            member,
-                            cgroup,
-                            owner,
-                            network,
-                            architecture,
-                            profile,
-                            "isolated-placeholder",
-                        )?),
-        )
-    };
-    Ok(matches(Profile::Current)?
-        || (!require_current
-            && (matches(Profile::BeforeSendfile)?
-                || (architecture == "x86_64"
-                    && (matches(Profile::Previous)? || matches(Profile::BeforeFork)?)))))
+    Ok(actual == render(member, cgroup, owner, network, architecture)?)
 }
 
 fn render(
@@ -103,25 +67,12 @@ fn render(
     owner: &str,
     network: Option<&AttachedNetwork>,
     arch: &str,
-    profile: Profile,
 ) -> Result<Vec<u8>, Error> {
     let annotation = if network.is_some() {
         "attached-project"
     } else {
         "isolated-placeholder"
     };
-    render_with_annotation(member, cgroup, owner, network, arch, profile, annotation)
-}
-
-fn render_with_annotation(
-    member: &ContainerSpec,
-    cgroup: &str,
-    owner: &str,
-    network: Option<&AttachedNetwork>,
-    arch: &str,
-    profile: Profile,
-    annotation: &str,
-) -> Result<Vec<u8>, Error> {
     let architecture = match arch {
         "x86_64" => "SCMP_ARCH_X86_64",
         "aarch64" => "SCMP_ARCH_AARCH64",
@@ -264,25 +215,20 @@ fn render_with_annotation(
         "unlink",
         "unlinkat",
     ];
-    if profile != Profile::Current {
-        syscalls.retain(|name| !matches!(*name, "preadv" | "pwritev" | "sendfile"));
-    }
     // Keep the historical ordering for exact OCI ownership checks. Names
     // without an ARM64 syscall number have no effect on that architecture.
     if arch == "x86_64" {
-        if profile == Profile::Previous {
-            syscalls.push("fork");
-        } else if matches!(profile, Profile::BeforeSendfile | Profile::Current) {
-            let aliases: Vec<_> = X86_ALIASES
-                .iter()
-                .filter(|(legacy, modern)| syscalls.contains(modern) && !syscalls.contains(legacy))
-                .map(|&(legacy, _)| legacy)
-                .collect();
-            syscalls.extend(aliases);
-            syscalls.extend(X86_FIXED_CLONES.iter().filter_map(|&(legacy, flags)| {
+        let aliases: Vec<_> = X86_ALIASES
+            .iter()
+            .filter(|(legacy, modern)| syscalls.contains(modern) && !syscalls.contains(legacy))
+            .map(|&(legacy, _)| legacy)
+            .collect();
+        syscalls.extend(aliases);
+        syscalls.extend(
+            X86_FIXED_CLONES.iter().filter_map(|&(legacy, flags)| {
                 (flags & CLONE_NAMESPACE_MASK == 0).then_some(legacy)
-            }));
-        }
+            }),
+        );
     }
     let namespaces: Vec<_> = ["pid", "network", "ipc", "uts", "mount", "cgroup"]
         .into_iter()
@@ -357,11 +303,9 @@ fn render_with_annotation(
         },
         "annotations": {OWNER: owner, "canaveral.network": annotation}
     });
-    if profile == Profile::Current {
-        // Libc can retry newer syscalls such as pwritev2 through allowed
-        // older interfaces when the kernel reports ENOSYS.
-        value["linux"]["seccomp"]["defaultErrnoRet"] = json!(LINUX_ENOSYS);
-    }
+    // Libc can retry newer syscalls such as pwritev2 through allowed older
+    // interfaces when the kernel reports ENOSYS.
+    value["linux"]["seccomp"]["defaultErrnoRet"] = json!(LINUX_ENOSYS);
     serde_json::to_vec(&value).map_err(|_| Error::EngineUnavailable)
 }
 
@@ -422,56 +366,6 @@ mod tests {
         assert_eq!(actual(&member()), actual_for(std::env::consts::ARCH));
     }
 
-    #[test]
-    fn attached_annotation_keeps_legacy_oci_ownership() {
-        let project = crate::Id::try_from(uuid::Uuid::from_u128(4)).unwrap();
-        let execution = crate::Execution {
-            organisation: crate::Id::try_from(uuid::Uuid::from_u128(1)).unwrap(),
-            workload: crate::Id::try_from(uuid::Uuid::from_u128(2)).unwrap(),
-            generation: std::num::NonZeroU64::MIN,
-            slot: 0,
-            node_incarnation: std::num::NonZeroU64::MIN,
-            permit: crate::Id::try_from(uuid::Uuid::from_u128(3)).unwrap(),
-        };
-        let attached = crate::attached_network::fixture_network(project, execution, 5);
-        let member = member();
-        let group = "/canaveral-fixture/r-fixture/member";
-        let current = render(
-            &member,
-            group,
-            "owner",
-            Some(&attached),
-            "aarch64",
-            Profile::Current,
-        )
-        .unwrap();
-        let value: Value = serde_json::from_slice(&current).unwrap();
-        assert_eq!(
-            value["annotations"]["canaveral.network"],
-            "attached-project"
-        );
-        let legacy = render_with_annotation(
-            &member,
-            group,
-            "owner",
-            Some(&attached),
-            "aarch64",
-            Profile::Current,
-            "isolated-placeholder",
-        )
-        .unwrap();
-        assert!(matches_spec(
-            &member,
-            group,
-            "owner",
-            Some(&attached),
-            &legacy,
-            "aarch64",
-            true
-        )
-        .unwrap());
-    }
-
     fn actual_for(arch: &str) -> Value {
         serde_json::from_slice(
             &render(
@@ -480,7 +374,6 @@ mod tests {
                 "execution-fixture",
                 None,
                 arch,
-                Profile::Current,
             )
             .unwrap(),
         )
@@ -505,6 +398,10 @@ mod tests {
         let owner = "execution-fixture";
         let attached = spec(&member, cgroup, owner, Some(&network)).unwrap();
         let document: Value = serde_json::from_slice(&attached).unwrap();
+        assert_eq!(
+            document["annotations"]["canaveral.network"],
+            "attached-project"
+        );
         let namespaces = document["linux"]["namespaces"].as_array().unwrap();
         assert!(namespaces.contains(&json!({
             "type":"network", "path":"/run/fixture/namespace"
@@ -523,27 +420,18 @@ mod tests {
             None,
             &attached,
             std::env::consts::ARCH,
-            false
         )
         .unwrap());
     }
 
     #[test]
-    fn x86_fork_uses_current_profile_and_keeps_previous_ownership() {
+    fn x86_fork_uses_current_profile() {
         let member = member();
         let cgroup = "/canaveral-fixture/r-fixture/member";
         let owner = "execution-fixture";
-        let current = render(&member, cgroup, owner, None, "x86_64", Profile::Current).unwrap();
-        assert!(matches_spec(&member, cgroup, owner, None, &current, "x86_64", true).unwrap());
-        for profile in [Profile::BeforeFork, Profile::Previous] {
-            let old = render(&member, cgroup, owner, None, "x86_64", profile).unwrap();
-            assert_ne!(old, current);
-            assert!(matches_spec(&member, cgroup, owner, None, &old, "x86_64", false).unwrap());
-            assert!(!matches_spec(&member, cgroup, owner, None, &old, "x86_64", true).unwrap());
-            assert!(
-                !matches_spec(&member, cgroup, "foreign", None, &old, "x86_64", false).unwrap()
-            );
-        }
+        let current = render(&member, cgroup, owner, None, "x86_64").unwrap();
+        assert!(matches_spec(&member, cgroup, owner, None, &current, "x86_64").unwrap());
+        assert!(!matches_spec(&member, cgroup, "foreign", None, &current, "x86_64").unwrap());
         let x86 = actual_for("x86_64");
         let arm = actual_for("aarch64");
         for (profile, allow_fork) in [(x86, true), (arm, false)] {
@@ -647,54 +535,6 @@ mod tests {
                     "{arch}: {name} must use the default denial"
                 );
             }
-        }
-    }
-
-    #[test]
-    fn previous_seccomp_profile_remains_owned_on_both_architectures() {
-        let project = crate::Id::try_from(uuid::Uuid::from_u128(4)).unwrap();
-        let execution = crate::Execution {
-            organisation: crate::Id::try_from(uuid::Uuid::from_u128(1)).unwrap(),
-            workload: crate::Id::try_from(uuid::Uuid::from_u128(2)).unwrap(),
-            generation: std::num::NonZeroU64::MIN,
-            slot: 0,
-            node_incarnation: std::num::NonZeroU64::MIN,
-            permit: crate::Id::try_from(uuid::Uuid::from_u128(3)).unwrap(),
-        };
-        let attached = crate::attached_network::fixture_network(project, execution, 5);
-        let member = member();
-        let group = "/canaveral-fixture/r-fixture/member";
-        // Spec bytes exactly as 7dca8eb7 rendered them, before sendfile,
-        // preadv and pwritev joined the allowlist.
-        let goldens: [(&str, Option<&AttachedNetwork>, &[u8]); 4] = [
-            (
-                "x86_64",
-                None,
-                include_bytes!("../../tests/fixtures/oci-7dca8eb7-x86_64-isolated.json"),
-            ),
-            (
-                "x86_64",
-                Some(&attached),
-                include_bytes!("../../tests/fixtures/oci-7dca8eb7-x86_64-attached.json"),
-            ),
-            (
-                "aarch64",
-                None,
-                include_bytes!("../../tests/fixtures/oci-7dca8eb7-aarch64-isolated.json"),
-            ),
-            (
-                "aarch64",
-                Some(&attached),
-                include_bytes!("../../tests/fixtures/oci-7dca8eb7-aarch64-attached.json"),
-            ),
-        ];
-        for (arch, network, golden) in goldens {
-            let old = golden.trim_ascii_end();
-            let current = render(&member, group, "owner", network, arch, Profile::Current).unwrap();
-            assert_ne!(old, current.as_slice(), "{arch}");
-            assert!(matches_spec(&member, group, "owner", network, old, arch, false).unwrap());
-            assert!(!matches_spec(&member, group, "owner", network, old, arch, true).unwrap());
-            assert!(!matches_spec(&member, group, "foreign", network, old, arch, false).unwrap());
         }
     }
 

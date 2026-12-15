@@ -1,4 +1,4 @@
-# Experimental native Linux artifacts (ST-534 / ST-535)
+# Linux guest builder
 
 This recipe builds arm64 direct-boot inputs for Apple Virtualization. It does not
 qualify an image for production or run a lease. All pins are experimental operator
@@ -77,6 +77,12 @@ an existing VM. Limit concurrent work to this VM's
    BUILD="$PWD" bash recipe/build-rootfs.sh
    BUILD="$PWD" bash recipe/export-inputs.sh
    ```
+
+   The Rust step builds through `tools/linux-agent/build-static.sh`, which the
+   `core/linux-agent` job also runs on every change to the agent, so the static
+   musl agent and boot bundle binary and their fully-static checks have hosted
+   evidence. The kernel, root file system and erofs steps stay operator-run in
+   Lima.
 
    Kernel `6.12.117` starts with allnoconfig and the committed `arm64.config`;
    every requested built-in is checked after Kconfig resolution. Record the
@@ -166,13 +172,13 @@ remove shared runtime state. Keep input/evidence bytes until native acceptance
 and review are complete, then delete disposable build trees and caches according
 to the operator's retention policy.
 
-ST-534 native integration requires `CONFIG_PROC_CHILDREN=y` for PID1 orphan
+Native integration requires `CONFIG_PROC_CHILDREN=y` for PID1 orphan
 supervision; tool probes and readiness alone did not exercise that interface.
 The recipe verifies the resolved built-in. `CONFIG_DEBUG_INFO_NONE=y` is the
 resolved Kconfig choice for builds without debug information. Native findings
 came from the release 0.9 agent and do not carry over to this one.
 
-ST-534 review authenticated the exact existing Rust archives and erofs-utils
+The native review authenticated the exact existing Rust archives and erofs-utils
 source; all hashes matched the experimental pins, so installed artifacts were
 retained without rebuilding. Signature status and chain evidence remain private
 with the native review run.
@@ -182,7 +188,7 @@ portable refusal regression: failed detached-signature verification must stop
 before the Rust installer destination is created. This does not substitute for
 running real upstream signature verification on the pinned archives.
 
-### Primary-key and complete-input gate (ST-534)
+### Primary-key and complete-input gate
 
 All successful `VALIDSIG` records must name a pinned **primary** key in the final
 status field. Rust key bytes are inspected before import; multiple or mismatched
@@ -234,7 +240,7 @@ and invoke the recipe under that checkout. Delete that verifier and bundle after
 retaining signature evidence. The source-only guest build gates do not need a
 Git object database. No missing verification dependency is silently skipped.
 
-### Workspace bundle v2 (ST-535)
+### Workspace bundle v2
 
 The maintained recipe emits version 2 and adds `toolVersions.mkfsExt4`, the exact
 first line of `/usr/sbin/mkfs.ext4 -V` (stderr, captured together with stdout).

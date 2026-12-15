@@ -5,6 +5,9 @@
 
 [advisories]
 unused-ignored-advisory = "deny"
+# The five ignored crates are transitive through GPUI; the default scope reports
+# only direct dependencies, so it would call every ignore below unused.
+unmaintained = "all"
 # These report that a package is unmaintained, not that it has a known
 # vulnerability. None is a dependency of ours, so each goes when GPUI or GPUI
 # Kit stops using it. A vulnerability gets an identifier of its own, so these
@@ -38,8 +41,8 @@ ignore = [
 allow = ["MIT", "MIT-0", "Apache-2.0", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0"]
 # 2026-12-15: all of these arrive through GPUI or GPUI Kit, unmodified.
 exceptions = [
-    # MPL-2.0 applies at file level. NOTICES.md names the source of each one
-    # that the application ships.
+    # MPL-2.0 applies at file level. THIRD_PARTY_NOTICES.md names the source
+    # of each one that the application ships.
     { name = "option-ext", allow = ["MPL-2.0"] },
     # Windows only.
     { name = "dwrote", allow = ["MPL-2.0"] },
@@ -54,3 +57,15 @@ exceptions = [
     { name = "notify", allow = ["CC0-1.0"] },
     { name = "tiny-keccak", allow = ["CC0-1.0"] },
 ]
+
+[sources]
+# Crates come only from crates.io: a registry or git source that is not
+# listed here fails the check.
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[bans]
+# Every dependency names a version. A path dependency, such as the SDK, may
+# leave it out.
+wildcards = "deny"
+allow-wildcard-paths = true

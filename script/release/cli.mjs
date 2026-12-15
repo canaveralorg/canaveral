@@ -1,19 +1,23 @@
 #!/usr/bin/env node
-/** Release tooling. It reads and writes local files only; see docs/core/releasing.md. */
+/** Release tooling. Only `publish --destination github` reaches the network; see docs/releasing.md. */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { checkCompatibility, commitMessages, renderNotes } from './notes.mjs';
+import { checkCompatibility, commitMessages, renderNotes, renderReleaseNotes } from './notes.mjs';
 import { ROOT, cleanCommit, describeBuild, packageRelease, parseRecord, verifyRelease } from './package.mjs';
-import { parseVersion, versionFromTag } from './version.mjs';
+import { DirectoryDestination, GitHubDestination, publishRelease } from './publish.mjs';
+import { checkWorkspaceVersion, parseVersion, versionFromTag, workspaceVersion } from './version.mjs';
 
 const USAGE = `Usage: node script/release/cli.mjs <command>
-  version <tag or version>
+  version <tag or version> [--matches-workspace]
+  version --workspace
   describe --build <directory> --target <os-arch>
   package --builds <directory> --output <new directory> --version <version> --commit <sha> --run <identifier> [--allow-test-data]
   verify --assets <directory> [--version <version>] [--commit <sha>] [--allow-test-data]
-  notes --from <revision> --to <revision> [--output <file>]
-  gate --previous <release.json> --next <release.json> --notes <file>`;
+  notes --from <revision> --to <revision> [--version <version> [--candidate <candidate.json>]] [--output <file>]
+  gate --previous <release.json> --next <release.json> --notes <file>
+  publish --assets <directory> --destination dir --root <directory> [--notes <file>] [--allow-test-data]
+  publish --assets <directory> --destination github --repository <owner/name> [--notes <file>]   (token in GITHUB_TOKEN)`;
 
 function options(args, required, optional = [], flags = []) {
   const { values } = parseArgs({
@@ -25,9 +29,20 @@ function options(args, required, optional = [], flags = []) {
 }
 
 const commands = {
-  version([value, ...rest]) {
+  version(args) {
+    const { values, positionals } = parseArgs({
+      args, allowPositionals: true,
+      options: { workspace: { type: 'boolean' }, 'matches-workspace': { type: 'boolean' } },
+    });
+    if (values.workspace) {
+      if (positionals.length || values['matches-workspace']) throw new Error(USAGE);
+      return workspaceVersion(ROOT);
+    }
+    const [value, ...rest] = positionals;
     if (!value || rest.length) throw new Error(USAGE);
-    return value.startsWith('v') ? versionFromTag(value) : parseVersion(value).version;
+    const version = value.startsWith('v') ? versionFromTag(value) : parseVersion(value).version;
+    if (values['matches-workspace']) checkWorkspaceVersion(version, ROOT);
+    return version;
   },
   describe(args) {
     const { build, target } = options(args, ['build', 'target']);
@@ -46,8 +61,11 @@ const commands = {
     return `Release ${release.version} of commit ${release.commit} is complete and unaltered${release.test_data ? ', and is test data' : ''}.`;
   },
   notes(args) {
-    const { from, to, output } = options(args, ['from', 'to'], ['output']);
-    const notes = renderNotes(commitMessages({ root: ROOT, from, to }));
+    const { from, to, output, version, candidate } = options(args, ['from', 'to'], ['output', 'version', 'candidate']);
+    if (candidate && !version) throw new Error(`--candidate needs --version.\n${USAGE}`);
+    const messages = commitMessages({ root: ROOT, from, to });
+    // With a version, the notes add the support statement and how to verify the release.
+    const notes = version ? renderReleaseNotes({ version, messages, candidate: candidate ? JSON.parse(readFileSync(candidate, 'utf8')) : undefined }) : renderNotes(messages);
     if (!output) return notes.trimEnd();
     writeFileSync(output, notes);
     return `Wrote ${output}.`;
@@ -57,12 +75,28 @@ const commands = {
     checkCompatibility({ previous: parseRecord(readFileSync(previous)), next: parseRecord(readFileSync(next)), notes: readFileSync(notes, 'utf8') });
     return 'The notes cover every state format change.';
   },
+  async publish(args) {
+    const values = options(args, ['assets', 'destination'], ['root', 'repository', 'notes'], ['allow-test-data']);
+    let destination;
+    if (values.destination === 'dir') {
+      if (!values.root) throw new Error(`Missing --root.\n${USAGE}`);
+      destination = new DirectoryDestination(resolve(values.root));
+    } else if (values.destination === 'github') {
+      // Test data never reaches GitHub.
+      if (values['allow-test-data']) throw new Error('--allow-test-data works with --destination dir only.');
+      destination = new GitHubDestination({ repository: values.repository, token: process.env.GITHUB_TOKEN });
+    } else throw new Error(`Unknown destination ${values.destination}.\n${USAGE}`);
+    const notes = values.notes ? readFileSync(values.notes, 'utf8') : '';
+    const { tag, state, uploaded } = await publishRelease({ assets: resolve(values.assets), destination, notes, allowTestData: values['allow-test-data'] });
+    if (state === 'published') return `Release ${tag} was published already and matches ${resolve(values.assets)}.`;
+    return `Published release ${tag} after uploading ${uploaded.length} assets${state === 'draft' ? ' to the existing draft' : ''}.`;
+  },
 };
 
 const [command, ...args] = process.argv.slice(2);
 try {
   if (!Object.hasOwn(commands, command ?? '')) throw new Error(USAGE);
-  console.log(commands[command](args));
+  console.log(await commands[command](args));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

@@ -6,8 +6,6 @@ fn main() {
             println!("native_stale_helper_cannot_prove_a_later_generation: test");
             println!("native_unverifiable_previous_helper_refuses_relaunch: test");
             println!("native_stale_helper_cannot_replace_a_later_generations_proof: test");
-            println!("native_legacy_stop_proof_is_reported_until_a_reboot: test");
-            println!("native_upgrade_preflight_reports_every_instance: test");
             println!("native_reboot_recovery_admission_matches_observation: test");
             println!("native_unreadable_boot_id_refuses_recovery: test");
             println!("native_recovery_and_descriptor_cleanup: test");
@@ -15,7 +13,7 @@ fn main() {
             println!("native_broken_stdio_recovers_over_fifos: test");
             println!("native_launch_failure_permits_retry_and_destroy: test");
             println!("native_reaped_unrequested_helper_never_ran: test");
-            println!("native_protected_legacy_helper_is_ended_unconfigured: test");
+            println!("native_helper_without_v2_is_ended_unconfigured: test");
             println!("native_accepted_attach_revokes_the_previous_channel: test");
             println!("native_revoked_channel_never_signals_the_helper: test");
         }
@@ -26,13 +24,11 @@ fn main() {
             native::stale_helper();
             native::stale_proof();
             native::unverifiable_helper();
-            native::legacy_stop_proof();
-            native::upgrade_preflight_scan();
             native::reboot_recovery_table();
             native::unreadable_boot_id();
             native::launch_failure();
             native::reaped_unrequested_helper();
-            native::protected_legacy_helper();
+            native::helper_without_v2();
             native::revocation();
             native::revoked_channel();
             native::control_state_transitions();
@@ -133,8 +129,8 @@ mod native {
 
     fn hello(channel: &mut dyn Channel) {
         assert_eq!(
-            call(channel, Request::Hello { versions: vec![1] }),
-            Reply::Hello { version: 1 }
+            call(channel, Request::Hello { versions: vec![2] }),
+            Reply::Hello { version: 2 }
         );
     }
 
@@ -216,7 +212,7 @@ mod native {
     }
 
     fn golden_spec() -> Value {
-        let golden: Value = serde_json::from_str(include_str!("apple-protocol-v1.json")).unwrap();
+        let golden: Value = serde_json::from_str(include_str!("apple-protocol-v2.json")).unwrap();
         golden["requests"][2]["message"]["body"]["spec"].clone()
     }
 
@@ -321,58 +317,80 @@ mod native {
         driver.destroy(&instance).unwrap();
     }
 
-    /// The fake helper negotiates only v1, which a protected run never
-    /// configures. The driver records that no guest exists and kills and
-    /// reaps the helper, which ignores its closed input, before returning.
-    pub fn protected_legacy_helper() {
+    /// The fake helper answers a hello offering v2 with an unknown reply, as
+    /// a helper that predates v2 does, and ignores its closed input. For an
+    /// ordinary run's start and start paused and a protected run's start
+    /// paused are refused, the
+    /// driver kills and reaps the helper before returning, records that the
+    /// generation never launched, and that record proves the stop on the
+    /// same boot.
+    pub fn helper_without_v2() {
         let root = private_root();
         let backend = NativeBackend::new(std::env::current_exe().unwrap())
             .unwrap()
             .with_test_boot_session(Uuid::new_v4());
         let installation = Uuid::new_v4();
         let driver = AppleDriver::new(root.path().to_owned(), installation, backend).unwrap();
-        let instance = InstanceHandle::issue(installation, Uuid::new_v4());
-        let directory = root.path().join(instance.id.to_string());
-        private_dir(&directory);
-        fs::write(
-            directory.join("owner.json"),
-            json!({"instance": instance, "spec": golden_spec()}).to_string(),
-        )
-        .unwrap();
         let (owner, verifier) = golden_owner();
-        protect(&directory, &verifier);
-        fs::write(directory.join("fd-to-check"), "-1").unwrap();
-        fs::write(directory.join("ignore-eof"), []).unwrap();
         let scoped = driver.for_supervisor(&owner);
-        assert_eq!(
-            scoped.start_paused(&instance),
-            Err(DriverError::Refused(
-                ErrorCode::ProtectedHelperProtocolUnsupported
-            ))
-        );
-        let (generation, helper): (Uuid, Value) =
-            serde_json::from_slice(&fs::read(directory.join("helper-process.json")).unwrap())
-                .unwrap();
-        let pid = i32::try_from(helper["pid"].as_u64().unwrap()).unwrap();
-        // SAFETY: signal 0 only checks whether the process still exists.
-        let alive = unsafe { libc::kill(pid, 0) } == 0;
-        assert!(!alive, "the helper was killed and reaped");
-        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
-        let run: Value =
-            serde_json::from_slice(&fs::read(directory.join("run.json")).unwrap()).unwrap();
-        assert_eq!(run["state"], json!(VmState::Stopped));
-        assert_eq!(run["never_launched"], json!(true));
-        let run = RunRef {
-            instance: instance.clone(),
-            generation,
-        };
-        // Same boot session: only the never-launched record proves the stop.
-        assert_eq!(
-            driver.observe(&instance).unwrap(),
-            Observation::new(VmState::Stopped, Some(generation))
-        );
-        assert_eq!(scoped.force_stop(&run), Ok(StopOutcome::Stopped));
-        scoped.destroy(&instance).unwrap();
+        let refused = Err(DriverError::Refused(
+            ErrorCode::ProtectedHelperProtocolUnsupported,
+        ));
+        for protected in [false, true] {
+            let instance = InstanceHandle::issue(installation, Uuid::new_v4());
+            let directory = root.path().join(instance.id.to_string());
+            private_dir(&directory);
+            fs::write(
+                directory.join("owner.json"),
+                json!({"instance": instance, "spec": golden_spec()}).to_string(),
+            )
+            .unwrap();
+            if protected {
+                protect(&directory, &verifier);
+            }
+            fs::write(directory.join("fd-to-check"), "-1").unwrap();
+            fs::write(directory.join("ignore-eof"), []).unwrap();
+            fs::write(directory.join("speaks-v1-only"), []).unwrap();
+            let target: &dyn Driver = if protected { &*scoped } else { &driver };
+            // A protected run only starts paused, under a deadline.
+            let starts: &[bool] = if protected { &[true] } else { &[false, true] };
+            let mut generations = Vec::new();
+            for &paused in starts {
+                let result = if paused {
+                    target.start_paused(&instance)
+                } else {
+                    target.start(&instance)
+                };
+                assert_eq!(result, refused, "protected {protected}, paused {paused}");
+                let record = fs::read(directory.join("helper-process.json")).unwrap();
+                let (generation, helper): (Uuid, Value) = serde_json::from_slice(&record).unwrap();
+                assert!(!generations.contains(&generation), "a fresh generation");
+                generations.push(generation);
+                let pid = i32::try_from(helper["pid"].as_u64().unwrap()).unwrap();
+                // SAFETY: signal 0 only checks whether the process still exists.
+                let alive = unsafe { libc::kill(pid, 0) } == 0;
+                assert!(!alive, "the helper was killed and reaped");
+                assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+                let run: Value =
+                    serde_json::from_slice(&fs::read(directory.join("run.json")).unwrap()).unwrap();
+                assert_eq!(run["state"], json!(VmState::Stopped));
+                assert_eq!(run["never_launched"], json!(true));
+                assert_eq!(run["reference"]["generation"], json!(generation));
+                // Same boot session: only the never-launched record proves
+                // the stop.
+                assert_eq!(
+                    driver.observe(&instance).unwrap(),
+                    Observation::new(VmState::Stopped, Some(generation))
+                );
+            }
+            let run = RunRef {
+                instance: instance.clone(),
+                generation: *generations.last().unwrap(),
+            };
+            assert_eq!(target.force_stop(&run), Ok(StopOutcome::Stopped));
+            target.destroy(&instance).unwrap();
+            assert!(!directory.exists());
+        }
     }
 
     /// Threads in this process, from the kernel's task information.
@@ -625,13 +643,14 @@ mod native {
         rewrite_helper_record(&directory, |helper| {
             helper.as_object_mut().unwrap().remove("unique_id");
         });
-        assert_eq!(second().admit_launch(&directory), live, "a legacy record");
-        for errno in refusals {
-            let refused = second()
-                .with_test_process_error(errno)
-                .admit_launch(&directory);
-            assert_eq!(refused, unverified, "legacy record, errno {errno}");
-        }
+        assert_eq!(
+            second().admit_launch(&directory),
+            unverified,
+            "a record without a unique ID"
+        );
+        rewrite_helper_record(&directory, |helper| {
+            helper["unique_id"] = json!(unique);
+        });
 
         backend.release(&run);
         let ceiling = Instant::now() + BOUND;
@@ -711,158 +730,6 @@ mod native {
         drop(successor);
     }
 
-    /// Records an earlier driver and helper build left: the helper stopped on
-    /// its own, wrote only the bare generation to the shared proof name and
-    /// exited before the driver recorded a confirmed stop. This build does
-    /// not accept that proof. The preflight reports the run; on the same
-    /// boot observation, stop, exit acknowledgement and destroy stay
-    /// uncertain. A stop confirmed in the run record still counts. After a
-    /// reboot the earlier-boot rule settles the run while its rendezvous
-    /// stays readable, and destroy succeeds.
-    pub fn legacy_stop_proof() {
-        use canaveral_vm::apple::{UpgradeFinding, UpgradeState};
-        let root = private_root();
-        let installation = Uuid::new_v4();
-        let before = Uuid::new_v4();
-        let driver_on = |boot: Uuid| {
-            let backend = NativeBackend::new(std::env::current_exe().unwrap())
-                .unwrap()
-                .with_test_boot_session(boot);
-            AppleDriver::new(root.path().to_owned(), installation, backend).unwrap()
-        };
-        // An exited helper's identity, as an earlier build recorded it.
-        let mut exited = std::process::Command::new("/usr/bin/true").spawn().unwrap();
-        let exited_pid = exited.id();
-        exited.wait().unwrap();
-        let seed_legacy = |confirmed: bool, rendezvous: bool| {
-            let run = RunRef {
-                instance: InstanceHandle::issue(installation, Uuid::new_v4()),
-                generation: Uuid::new_v4(),
-            };
-            let directory = root.path().join(run.instance.id.to_string());
-            private_dir(&directory);
-            fs::write(
-                directory.join("owner.json"),
-                json!({"instance": run.instance, "spec": golden_spec()}).to_string(),
-            )
-            .unwrap();
-            let state = if confirmed {
-                VmState::Stopped
-            } else {
-                VmState::Running
-            };
-            fs::write(
-                directory.join("run.json"),
-                json!({
-                    "reference": run,
-                    "supervised": true,
-                    "state": state,
-                    "framework_stop_confirmed": confirmed,
-                    "never_launched": false,
-                })
-                .to_string(),
-            )
-            .unwrap();
-            if rendezvous {
-                let path = directory.join("attach.json");
-                fs::write(
-                    &path,
-                    json!({
-                        "generation": run.generation,
-                        "boot": before,
-                        "ticket": Uuid::new_v4(),
-                        "fifos": [],
-                    })
-                    .to_string(),
-                )
-                .unwrap();
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-            }
-            fs::write(
-                directory.join("helper-process.json"),
-                json!([
-                    run.generation,
-                    {"pid": exited_pid, "start_seconds": 1, "start_micros": 2}
-                ])
-                .to_string(),
-            )
-            .unwrap();
-            fs::write(
-                directory.join("framework-stopped.json"),
-                json!(run.generation).to_string(),
-            )
-            .unwrap();
-            run
-        };
-        let stranded = seed_legacy(false, true);
-        let confirmed = seed_legacy(true, true);
-        let unreadable = seed_legacy(false, false);
-
-        let driver = driver_on(before);
-        let mut findings = driver.upgrade_preflight().unwrap();
-        findings.sort_by_key(|finding| finding.instance);
-        let mut expected = vec![
-            UpgradeFinding {
-                instance: stranded.instance.id,
-                run: Some(stranded.clone()),
-                state: UpgradeState::LegacyStopProofOnly,
-            },
-            UpgradeFinding {
-                instance: unreadable.instance.id,
-                run: Some(unreadable.clone()),
-                state: UpgradeState::LegacyStopProofOnly,
-            },
-        ];
-        expected.sort_by_key(|finding| finding.instance);
-        assert_eq!(findings, expected);
-        assert_eq!(
-            driver.observe(&confirmed.instance).unwrap(),
-            Observation::new(VmState::Stopped, Some(confirmed.generation))
-        );
-        for run in [&stranded, &unreadable] {
-            assert!(matches!(
-                driver.observe(&run.instance),
-                Err(DriverError::OutcomeUnknown(_))
-            ));
-            assert!(matches!(
-                driver.force_stop(run),
-                Err(DriverError::OutcomeUnknown(_))
-            ));
-            assert!(matches!(
-                driver.acknowledge_exit(run),
-                Err(DriverError::OutcomeUnknown(_))
-            ));
-            assert!(matches!(
-                driver.destroy(&run.instance),
-                Err(DriverError::OutcomeUnknown(_))
-            ));
-        }
-
-        // A host reboot: a new boot session.
-        let driver = driver_on(Uuid::new_v4());
-        assert_eq!(
-            driver.upgrade_preflight().unwrap(),
-            vec![UpgradeFinding {
-                instance: unreadable.instance.id,
-                run: Some(unreadable.clone()),
-                state: UpgradeState::LegacyStopProofOnly,
-            }]
-        );
-        assert_eq!(
-            driver.observe(&stranded.instance).unwrap(),
-            Observation::new(VmState::Stopped, Some(stranded.generation))
-        );
-        assert!(matches!(
-            driver.observe(&unreadable.instance),
-            Err(DriverError::OutcomeUnknown(_))
-        ));
-        for run in [&stranded, &confirmed] {
-            driver.destroy(&run.instance).unwrap();
-            assert!(!root.path().join(run.instance.id.to_string()).exists());
-        }
-        assert!(driver.upgrade_preflight().unwrap().len() == 1);
-    }
-
     /// Write a file as an owner-only regular file, as the driver does.
     fn write_private(path: &Path, contents: impl AsRef<[u8]>) {
         fs::write(path, contents).unwrap();
@@ -927,116 +794,6 @@ mod native {
             "start_micros": info.pbi_start_tvusec,
             "unique_id": unique[2],
         })
-    }
-
-    /// The preflight scans every instance. Evidence it cannot read or parse
-    /// is reported for that instance alone, naming the file and the fault,
-    /// and is never taken for a stop. Legacy proof does not hide such a
-    /// fault. A stop confirmed in the run record needs no other evidence.
-    /// Only failing to list the instances fails the call.
-    pub fn upgrade_preflight_scan() {
-        use canaveral_vm::apple::{
-            EvidenceFault, EvidenceFile, UnreadableEvidence, UpgradeFinding, UpgradeState,
-        };
-        let root = private_root();
-        let installation = Uuid::new_v4();
-        let boot = Uuid::new_v4();
-        let backend = NativeBackend::new(std::env::current_exe().unwrap())
-            .unwrap()
-            .with_test_boot_session(boot);
-        let driver = AppleDriver::new(root.path().to_owned(), installation, backend).unwrap();
-        let legacy = |directory: &Path, run: &RunRef| {
-            fs::write(
-                directory.join("framework-stopped.json"),
-                json!(run.generation).to_string(),
-            )
-            .unwrap();
-        };
-
-        let (bad_rendezvous, directory) = seed_unconfirmed(root.path(), installation, None);
-        write_private(&directory.join("attach.json"), "{");
-        legacy(&directory, &bad_rendezvous);
-        let (bad_run, directory) = seed_unconfirmed(root.path(), installation, Some(boot));
-        fs::write(directory.join("run.json"), "{").unwrap();
-        legacy(&directory, &bad_run);
-        let (shared_rendezvous, directory) =
-            seed_unconfirmed(root.path(), installation, Some(boot));
-        fs::set_permissions(
-            directory.join("attach.json"),
-            fs::Permissions::from_mode(0o640),
-        )
-        .unwrap();
-        let bad_owner = Uuid::new_v4();
-        let directory = root.path().join(bad_owner.to_string());
-        private_dir(&directory);
-        fs::write(directory.join("owner.json"), "{").unwrap();
-        let (stranded, directory) = seed_unconfirmed(root.path(), installation, Some(boot));
-        legacy(&directory, &stranded);
-        let (clean, _) = seed_unconfirmed(root.path(), installation, Some(boot));
-        let (confirmed, directory) = seed_unconfirmed(root.path(), installation, None);
-        fs::write(
-            directory.join("run.json"),
-            json!({
-                "reference": confirmed,
-                "supervised": true,
-                "state": VmState::Stopped,
-                "framework_stop_confirmed": true,
-            })
-            .to_string(),
-        )
-        .unwrap();
-        write_private(&directory.join("attach.json"), "{");
-
-        let unreadable =
-            |file, fault| UpgradeState::UnreadableEvidence(UnreadableEvidence { file, fault });
-        let mut expected = vec![
-            UpgradeFinding {
-                instance: bad_rendezvous.instance.id,
-                run: Some(bad_rendezvous.clone()),
-                state: unreadable(EvidenceFile::Rendezvous, EvidenceFault::Malformed),
-            },
-            UpgradeFinding {
-                instance: bad_run.instance.id,
-                run: None,
-                state: unreadable(EvidenceFile::Run, EvidenceFault::Malformed),
-            },
-            UpgradeFinding {
-                instance: shared_rendezvous.instance.id,
-                run: Some(shared_rendezvous.clone()),
-                state: unreadable(EvidenceFile::Rendezvous, EvidenceFault::NotPrivate),
-            },
-            UpgradeFinding {
-                instance: bad_owner,
-                run: None,
-                state: unreadable(EvidenceFile::Owner, EvidenceFault::Malformed),
-            },
-            UpgradeFinding {
-                instance: stranded.instance.id,
-                run: Some(stranded.clone()),
-                state: UpgradeState::LegacyStopProofOnly,
-            },
-        ];
-        expected.sort_by_key(|finding| finding.instance);
-        assert_eq!(driver.upgrade_preflight().unwrap(), expected);
-        for run in [&bad_rendezvous, &shared_rendezvous, &stranded, &clean] {
-            assert!(
-                matches!(
-                    driver.observe(&run.instance),
-                    Err(DriverError::OutcomeUnknown(_))
-                ),
-                "{run:?} was taken for stopped"
-            );
-        }
-        assert_eq!(
-            driver.observe(&confirmed.instance).unwrap(),
-            Observation::new(VmState::Stopped, Some(confirmed.generation))
-        );
-
-        // Without a readable root there is no listing.
-        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o300)).unwrap();
-        let listed = driver.upgrade_preflight();
-        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(matches!(listed, Err(DriverError::OutcomeUnknown(_))));
     }
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1181,11 +938,8 @@ mod native {
     /// possible: an earlier-boot rendezvous establishes nothing.
     /// Observation, stop and reattachment report unknown, relaunch admission
     /// falls back to the identity record and refuses a live or unreadable
-    /// one, and the preflight names the boot session.
+    /// one.
     pub fn unreadable_boot_id() {
-        use canaveral_vm::apple::{
-            EvidenceFault, EvidenceFile, UnreadableEvidence, UpgradeFinding, UpgradeState,
-        };
         let root = private_root();
         let installation = Uuid::new_v4();
         let exe = std::env::current_exe().unwrap();
@@ -1198,11 +952,6 @@ mod native {
         let (run, directory) = seed_unconfirmed(root.path(), installation, Some(Uuid::new_v4()));
         let record = directory.join("helper-process.json");
         fs::write(&record, json!([run.generation, own_identity()]).to_string()).unwrap();
-        fs::write(
-            directory.join("framework-stopped.json"),
-            json!(run.generation).to_string(),
-        )
-        .unwrap();
         // With a readable boot session the rendezvous is from an earlier boot.
         assert!(readable.stopped_proof(&run, &directory).unwrap());
 
@@ -1224,17 +973,6 @@ mod native {
             ))
         );
         assert!(driver.start_paused(&run.instance).is_err());
-        assert_eq!(
-            driver.upgrade_preflight().unwrap(),
-            vec![UpgradeFinding {
-                instance: run.instance.id,
-                run: Some(run.clone()),
-                state: UpgradeState::UnreadableEvidence(UnreadableEvidence {
-                    file: EvidenceFile::BootSession,
-                    fault: EvidenceFault::Unreadable,
-                }),
-            }]
-        );
         fs::write(&record, "{").unwrap();
         assert_eq!(
             unreadable.admit_launch(&directory),
@@ -1346,8 +1084,8 @@ mod native {
         // session is revoked and its next request is refused by the helper.
         let raw = raw_attach(path, &run);
         assert_eq!(
-            raw_exchange(path, Some(raw), Request::Hello { versions: vec![1] }),
-            Reply::Hello { version: 1 }
+            raw_exchange(path, Some(raw), Request::Hello { versions: vec![2] }),
+            Reply::Hello { version: 2 }
         );
         assert!(matches!(
             raw_exchange(path, Some(raw), observe.clone()),
@@ -1438,8 +1176,8 @@ mod native {
             );
             let raw = raw_attach(path, &run);
             assert_eq!(
-                raw_exchange(path, Some(raw), Request::Hello { versions: vec![1] }),
-                Reply::Hello { version: 1 }
+                raw_exchange(path, Some(raw), Request::Hello { versions: vec![2] }),
+                Reply::Hello { version: 2 }
             );
             raw
         };
@@ -2143,13 +1881,23 @@ mod native {
         let Ok(hello) = apple_protocol::read::<_, Request>(io::stdin().lock()) else {
             return;
         };
-        assert!(matches!(hello.message, Request::Hello { .. }));
-        respond(io::stdout().lock(), hello.id, Reply::Hello { version: 1 });
+        let Request::Hello { versions } = hello.message else {
+            panic!("expected hello over standard I/O: {:?}", hello.message);
+        };
+        if Path::new("speaks-v1-only").exists() {
+            // As a helper that predates v2 does: offered no version it
+            // knows, it answers with an unknown reply and waits for input.
+            assert!(!versions.contains(&1));
+            respond(io::stdout().lock(), hello.id, Reply::Unknown);
+        } else {
+            assert!(versions.contains(&2));
+            respond(io::stdout().lock(), hello.id, Reply::Hello { version: 2 });
+        }
         let mut configured = false;
         let (pause_id, run) = loop {
             let Ok(request) = apple_protocol::read::<_, Request>(io::stdin().lock()) else {
                 if Path::new("ignore-eof").exists() {
-                    // An older helper that outlives its closed input must be
+                    // A helper that outlives its closed input must be
                     // killed; give up well after the driver's bound.
                     thread::sleep(Duration::from_secs(30));
                 }
@@ -2250,11 +1998,9 @@ mod native {
                     }
                     Reply::Error(DriverError::Refused(ErrorCode::InstanceNotOwned))
                 }
-                Request::Hello { versions } if versions.contains(&1) => {
+                Request::Hello { versions } if versions.contains(&2) => {
                     assert!(state.hello(request.session, now));
-                    let version = if verifier.is_some() { 2 } else { 1 };
-                    assert!(versions.contains(&version));
-                    Reply::Hello { version }
+                    Reply::Hello { version: 2 }
                 }
                 _ if matches!(state.control, Control::Unconfirmed(..)) => Reply::Unknown,
                 Request::Observe { run: observed } if *observed == run => {

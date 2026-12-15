@@ -1,7 +1,7 @@
 #![cfg(feature = "testing")]
 
 use canaveral_vm::{
-    apple::{AppleDriver, Backend, Channel, Recovery},
+    apple::{self, AppleDriver, Backend, Channel, Recovery},
     apple_protocol::{self, Frame, Reply, Request},
     testing::{driver_conformance, verify_supervisor, Fixture, LaunchCut, RecoveryCut, StopCut},
     Architecture, Boot, BootDisk, ContinuousInstant, Driver, DriverError, ErrorCode,
@@ -32,6 +32,8 @@ enum Fault {
     HangHello,
     /// The helper exits during negotiation.
     DieAtHello,
+    /// The helper speaks only protocol version 1.
+    OnlyV1,
     /// The helper refuses configuration, for example for a wrong token.
     RefuseConfigure(DriverError),
     HangConfigure,
@@ -131,6 +133,8 @@ impl Channel for FakeChannel {
                     version: guest.protocol_version,
                 }
             }
+            // As the shipped helper does when offered no version it speaks.
+            Request::Hello { .. } => Reply::Unknown,
             _ if guest.fault == Some(Fault::Revoked) => {
                 Reply::Error(DriverError::Refused(ErrorCode::InstanceNotOwned))
             }
@@ -279,8 +283,6 @@ struct FakeBackend {
     helper_exit_unknown: bool,
     /// Refuse the next launch with this error before any helper exists.
     refuse_launch: Arc<Mutex<Option<DriverError>>>,
-    /// Launch helpers that speak only protocol version 1.
-    legacy_protocol: bool,
     /// Give the next launched helper this fault.
     launch_fault: Arc<Mutex<Option<Fault>>>,
     /// Discarded helpers outlive their cleanup, as when signalling fails.
@@ -345,8 +347,9 @@ impl Backend for FakeBackend {
             return Err(error);
         }
         let cut = self.cut.lock().unwrap().take();
+        let fault = self.launch_fault.lock().unwrap().take();
         let guest = Guest {
-            protocol_version: if self.legacy_protocol { 1 } else { 2 },
+            protocol_version: if fault == Some(Fault::OnlyV1) { 1 } else { 2 },
             supervisor_verifier: None,
             detached: false,
             attach_attempts: 0,
@@ -358,7 +361,7 @@ impl Backend for FakeBackend {
             proof: None,
             proof_checks_remaining: None,
 
-            fault: self.launch_fault.lock().unwrap().take(),
+            fault,
             supervised: false,
             started: false,
             epoch: None,
@@ -529,6 +532,10 @@ impl Fixture for TestFixture {
     fn process_has_exited(&self, run: &RunRef) -> bool {
         self.channel(run).0.lock().unwrap().exited
     }
+    fn interrupt_destroy(&self) -> bool {
+        fs::write(self.root.path().join(apple::DESTROY_CUT), b"").unwrap();
+        true
+    }
 }
 
 #[test]
@@ -592,13 +599,12 @@ fn helper_exit_cannot_authorize_stop_acknowledgement_or_destroy() {
     assert_eq!(successor.acknowledge_exit(&run), Err(unknown));
     assert_eq!(successor.destroy(&instance), Err(unknown));
     let file = fixture.root.path().join(id.to_string()).join("run.json");
-    let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
-    legacy["state"] = serde_json::json!(VmState::Stopped);
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("framework_stop_confirmed");
-    fs::write(file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    // An acknowledged exit: Stopped without framework confirmation.
+    let mut acknowledged: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    acknowledged["state"] = serde_json::json!(VmState::Stopped);
+    acknowledged["framework_stop_confirmed"] = serde_json::json!(false);
+    fs::write(file, serde_json::to_vec(&acknowledged).unwrap()).unwrap();
     assert_eq!(successor.force_stop(&run), Err(unknown));
     assert_eq!(successor.destroy(&instance), Err(unknown));
 }
@@ -772,6 +778,168 @@ fn destroy_reclaims_lock_and_old_handle_cannot_touch_recreated_instance() {
     }
 }
 
+fn root_names(fixture: &TestFixture) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(fixture.root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn destroy_cut_before_detach_keeps_the_instance_until_a_retry_removes_it() {
+    let fixture = TestFixture::new();
+    let driver = fixture.reopen();
+    let id = Uuid::new_v4();
+    let spec = fixture.spec(id);
+    let instance = driver.prepare(id, &spec).unwrap().instance;
+    fs::write(fixture.root.path().join(apple::DETACH_CUT), b"").unwrap();
+    assert_eq!(
+        driver.destroy(&instance),
+        Err(DriverError::OutcomeUnknown(
+            ErrorCode::CannotStageInstanceDeletion
+        ))
+    );
+    let successor = fixture.reopen();
+    assert_eq!(successor.pending_removals(), Ok(vec![instance.clone()]));
+    assert_eq!(
+        successor.observe(&instance).unwrap().state,
+        VmState::Stopped
+    );
+    assert_eq!(
+        successor.prepare(id, &spec),
+        Err(DriverError::Refused(ErrorCode::InstanceStopIsInProgress))
+    );
+    successor.destroy(&instance).unwrap();
+    assert_eq!(successor.pending_removals(), Ok(Vec::new()));
+    assert_eq!(root_names(&fixture), [".instance-namespace.lock"]);
+}
+
+#[test]
+fn a_retry_finishes_a_partly_or_wholly_removed_instance() {
+    for wholly in [false, true] {
+        let fixture = TestFixture::new();
+        let driver = fixture.reopen();
+        let id = Uuid::new_v4();
+        let instance = driver.prepare(id, &fixture.spec(id)).unwrap().instance;
+        let run = driver.start(&instance).unwrap();
+        assert_eq!(driver.force_stop(&run), Ok(StopOutcome::Stopped));
+        assert!(fixture.interrupt_destroy());
+        assert_eq!(
+            driver.destroy(&instance),
+            Err(DriverError::OutcomeUnknown(
+                ErrorCode::CannotConfirmDurableInstanceDeletion
+            ))
+        );
+        let detached = fixture.root.path().join(format!(".removing-{id}"));
+        if wholly {
+            fs::remove_dir_all(&detached).unwrap();
+        } else {
+            // An earlier attempt removed the owner marker and record.
+            fs::remove_file(detached.join("owner.marker")).unwrap();
+            fs::remove_file(detached.join("owner.json")).unwrap();
+        }
+        let successor = fixture.reopen();
+        assert_eq!(successor.pending_removals(), Ok(vec![instance.clone()]));
+        successor.destroy(&instance).unwrap();
+        assert_eq!(successor.pending_removals(), Ok(Vec::new()));
+        assert_eq!(root_names(&fixture), [".instance-namespace.lock"]);
+    }
+}
+
+#[test]
+fn only_the_supervisor_finishes_a_protected_removal() {
+    let fixture = TestFixture::new();
+    let owner = SupervisorToken::issue();
+    let driver = fixture.reopen();
+    let scoped = driver.for_supervisor(&owner);
+    let id = Uuid::new_v4();
+    let instance = scoped.prepare(id, &fixture.spec(id)).unwrap().instance;
+    assert!(fixture.interrupt_destroy());
+    assert!(scoped.destroy(&instance).is_err());
+    assert_eq!(driver.pending_removals(), Ok(vec![instance.clone()]));
+    assert_eq!(
+        driver.destroy(&instance),
+        Err(DriverError::Refused(ErrorCode::SupervisorTokenRequired))
+    );
+    assert_eq!(
+        driver
+            .for_supervisor(&SupervisorToken::issue())
+            .destroy(&instance),
+        Err(DriverError::Refused(ErrorCode::SupervisorTokenMismatch))
+    );
+    assert_eq!(driver.pending_removals(), Ok(vec![instance.clone()]));
+    fixture
+        .reopen()
+        .for_supervisor(&owner)
+        .destroy(&instance)
+        .unwrap();
+    assert_eq!(driver.pending_removals(), Ok(Vec::new()));
+    assert_eq!(root_names(&fixture), [".instance-namespace.lock"]);
+}
+
+/// Only hosts with a directory identity can tell a replaced directory apart.
+#[test]
+fn removal_touches_only_the_directory_it_recorded() {
+    #[cfg(unix)]
+    removal_touches_only_the_recorded_directory();
+}
+
+#[cfg(unix)]
+fn removal_touches_only_the_recorded_directory() {
+    use std::os::unix::fs::symlink;
+    let fixture = TestFixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep"), b"base image").unwrap();
+    let driver = fixture.reopen();
+    let id = Uuid::new_v4();
+    let instance = driver.prepare(id, &fixture.spec(id)).unwrap().instance;
+    let directory = fixture.root.path().join(id.to_string());
+    let saved = fixture.root.path().join("saved");
+    symlink(outside.path(), directory.join("base-link")).unwrap();
+
+    // A copy that replaced the prepared directory is never detached.
+    fs::rename(&directory, &saved).unwrap();
+    fs::create_dir(&directory).unwrap();
+    for name in ["owner.json", "owner.marker"] {
+        fs::copy(saved.join(name), directory.join(name)).unwrap();
+    }
+    assert_eq!(
+        driver.destroy(&instance),
+        Err(DriverError::Failed(
+            ErrorCode::CannotDetachInstanceDirectory
+        ))
+    );
+    assert_eq!(driver.pending_removals(), Ok(Vec::new()));
+    fs::remove_dir_all(&directory).unwrap();
+    fs::rename(&saved, &directory).unwrap();
+
+    // Nor is a directory that replaced the detached one removed.
+    assert!(fixture.interrupt_destroy());
+    assert!(driver.destroy(&instance).is_err());
+    let detached = fixture.root.path().join(format!(".removing-{id}"));
+    fs::rename(&detached, &saved).unwrap();
+    fs::create_dir(&detached).unwrap();
+    fs::write(detached.join("foreign"), b"not ours").unwrap();
+    assert_eq!(
+        driver.destroy(&instance),
+        Err(DriverError::Failed(
+            ErrorCode::CannotRemoveDetachedInstanceFiles
+        ))
+    );
+    assert!(detached.join("foreign").exists());
+    assert_eq!(driver.pending_removals(), Ok(vec![instance.clone()]));
+    fs::remove_dir_all(&detached).unwrap();
+    fs::rename(&saved, &detached).unwrap();
+    driver.destroy(&instance).unwrap();
+    assert_eq!(
+        fs::read(outside.path().join("keep")).unwrap(),
+        b"base image"
+    );
+    assert_eq!(root_names(&fixture), [".instance-namespace.lock"]);
+}
+
 #[test]
 fn held_instance_lock_reports_uncertainty() {
     let fixture = TestFixture::new();
@@ -889,32 +1057,6 @@ fn assert_stopped_then_retry(fixture: &TestFixture, owner: &SupervisorToken, run
 }
 
 #[test]
-fn protected_start_never_configures_a_legacy_helper() {
-    let mut fixture = TestFixture::new();
-    fixture.backend.legacy_protocol = true;
-    // As on the native backend, a helper exit alone proves nothing.
-    fixture.backend.helper_exit_unknown = true;
-    let driver = fixture.reopen();
-    let owner = SupervisorToken::issue();
-    let scoped = driver.for_supervisor(&owner);
-    let id = Uuid::new_v4();
-    let instance = scoped.prepare(id, &fixture.spec(id)).unwrap().instance;
-    assert_eq!(
-        scoped.start_paused(&instance),
-        Err(DriverError::Refused(
-            ErrorCode::ProtectedHelperProtocolUnsupported
-        ))
-    );
-    let run = only_run(&fixture);
-    assert_eq!(
-        fixture.channel(&run).0.lock().unwrap().state,
-        VmState::LaunchUnknown
-    );
-    fixture.backend.legacy_protocol = false;
-    assert_stopped_then_retry(&fixture, &owner, &run);
-}
-
-#[test]
 fn protected_launch_exits_before_configuration_leave_stop_proof() {
     let exits = [
         (
@@ -950,8 +1092,8 @@ fn protected_launch_exits_before_configuration_leave_stop_proof() {
     }
 }
 
-/// A launch interrupted between negotiating v1 and recording the refusal
-/// leaves an intent whose helper the token holder reaches again over v1.
+/// A launch interrupted between negotiation and recording the refusal leaves
+/// an intent whose helper, speaking only v1, the token holder reaches again.
 #[test]
 fn recovering_a_protected_run_over_v1_records_that_it_was_never_configured() {
     let mut fixture = TestFixture::new();
@@ -985,15 +1127,33 @@ fn recovering_a_protected_run_over_v1_records_that_it_was_never_configured() {
 }
 
 #[test]
-fn ordinary_runs_still_use_a_legacy_helper() {
-    let mut fixture = TestFixture::new();
-    fixture.backend.legacy_protocol = true;
+fn ordinary_start_refuses_a_helper_without_v2() {
+    let fixture = TestFixture::new();
     let driver = fixture.reopen();
     let id = Uuid::new_v4();
     let instance = driver.prepare(id, &fixture.spec(id)).unwrap().instance;
-    let run = driver.start(&instance).unwrap();
+    *fixture.backend.launch_fault.lock().unwrap() = Some(Fault::OnlyV1);
+    assert_eq!(
+        driver.start(&instance),
+        Err(DriverError::Refused(
+            ErrorCode::ProtectedHelperProtocolUnsupported
+        ))
+    );
+    let run = only_run(&fixture);
+    {
+        let channel = fixture.channel(&run);
+        let guest = channel.0.lock().unwrap();
+        assert!(!guest.started, "never configured or started");
+        assert!(guest.exited, "the unconfigured helper is released");
+    }
+    assert_eq!(
+        fixture.reopen().observe(&instance).unwrap(),
+        Observation::new(VmState::Stopped, Some(run.generation))
+    );
+    let next = driver.start(&instance).unwrap();
+    assert_ne!(next.generation, run.generation);
     assert_eq!(driver.observe(&instance).unwrap().state, VmState::Running);
-    assert_eq!(driver.force_stop(&run).unwrap(), StopOutcome::Stopped);
+    assert_eq!(driver.force_stop(&next).unwrap(), StopOutcome::Stopped);
 }
 
 #[test]

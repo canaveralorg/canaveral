@@ -2,7 +2,7 @@
 //! The lifecycle and wire layer can be exercised with a portable backend.
 
 use crate::{
-    apple_protocol::{Frame, Reply, Request, LEGACY_VERSION, VERSION},
+    apple_protocol::{Frame, Reply, Request, VERSION},
     Boot, ContinuousInstant, Driver, DriverError, ErrorCode, InstanceHandle, Observation, Prepared,
     Probe, Result, RunRef, StopOutcome, VmSpec, VmState,
 };
@@ -21,6 +21,21 @@ use uuid::Uuid;
 const RPC_BOUND: Duration = Duration::from_secs(2);
 const STOP_BOUND: Duration = Duration::from_secs(3);
 const LOCK_BOUND: Duration = Duration::from_millis(250);
+/// A removal intent in the root, `.removal-<id>.json`, names the handle whose
+/// destroy began. It stays until the detached directory is gone.
+const REMOVAL_PREFIX: &str = ".removal-";
+/// Arming file for the fixture cut that stops destroy right after it
+/// detached the instance directory, as a crash would.
+#[cfg(feature = "testing")]
+pub const DESTROY_CUT: &str = "fixture-apple-destroy-cut";
+/// Arming file for the fixture cut that stops destroy after it wrote the
+/// removal intent and before it detached the directory.
+#[cfg(feature = "testing")]
+pub const DETACH_CUT: &str = "fixture-apple-detach-cut";
+
+fn detached_name(id: Uuid) -> String {
+    format!(".removing-{id}")
+}
 
 pub trait Channel: Send {
     fn exchange(&mut self, frame: Frame<Request>, limit: Duration) -> io::Result<Frame<Reply>>;
@@ -94,61 +109,9 @@ pub trait Backend: Send + Sync + 'static {
     fn reconcile_macos_slot(&self, _run: &RunRef, _directory: &Path) -> Result<()> {
         Ok(())
     }
-    /// True when stop evidence in a format this build no longer accepts
-    /// names the run. It is never stop proof; `upgrade_preflight` reports it.
-    fn legacy_stop_proof(&self, _run: &RunRef, _directory: &Path) -> Result<bool> {
-        Ok(false)
-    }
-    /// For the upgrade preflight: true when the backend's stop evidence does
-    /// not establish the run stopped and legacy proof names it. Instead of
-    /// failing, names the evidence that could not be read or parsed.
-    fn legacy_proof_only(
-        &self,
-        run: &RunRef,
-        directory: &Path,
-    ) -> std::result::Result<bool, UnreadableEvidence> {
-        let unreadable = |file| UnreadableEvidence {
-            file,
-            fault: EvidenceFault::Unreadable,
-        };
-        if self
-            .stopped_proof(run, directory)
-            .map_err(|_| unreadable(EvidenceFile::StopProof))?
-        {
-            return Ok(false);
-        }
-        self.legacy_stop_proof(run, directory)
-            .map_err(|_| unreadable(EvidenceFile::LegacyStopProof))
-    }
 }
 
-/// An instance the upgrade preflight reports, with the reason.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UpgradeFinding {
-    /// The instance ID, which names its directory under the driver root.
-    pub instance: Uuid,
-    /// The current run, when the run record could be read.
-    pub run: Option<RunRef>,
-    pub state: UpgradeState,
-}
-
-/// Why the upgrade preflight reports an instance.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum UpgradeState {
-    /// The run's only stop evidence is a proof written by an earlier helper
-    /// build, which this build does not accept because a stale helper could
-    /// have written it. On the same host boot the run stays uncertain, and
-    /// stop, exit acknowledgement and destroy cannot settle it. After a host
-    /// reboot the earlier-boot rule establishes the stop. See the Apple
-    /// helper README section on upgrading.
-    LegacyStopProofOnly,
-    /// Evidence the preflight needs could not be read or parsed, so it
-    /// cannot tell whether the run is stopped. The instance is not safe to
-    /// treat as stopped; repair or restore the named file.
-    UnreadableEvidence(UnreadableEvidence),
-}
-
-/// Evidence the upgrade preflight could not use, and why.
+/// Evidence that could not be used, and why.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UnreadableEvidence {
     pub file: EvidenceFile,
@@ -156,24 +119,17 @@ pub struct UnreadableEvidence {
 }
 
 /// A piece of instance evidence. Each names a file in the instance
-/// directory, except the instance lock, which could not be taken, and the
-/// host's current boot session.
+/// directory, except the host's current boot session.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EvidenceFile {
     /// `owner.json`.
     Owner,
-    /// `instance.lock`.
-    InstanceLock,
-    /// `run.json`.
-    Run,
     /// `attach.json`.
     Rendezvous,
     /// `helper-process.json`.
     HelperProcess,
     /// `framework-stopped-<generation>.json`.
     StopProof,
-    /// `framework-stopped.json`, from an earlier helper build.
-    LegacyStopProof,
     /// The host's current boot session (`kern.bootsessionuuid`).
     BootSession,
 }
@@ -209,6 +165,11 @@ struct Record {
     macos_session: Option<MacOsBootSession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     macos_launch: Option<MacOsLaunch>,
+    /// The instance directory recorded at prepare, so destroy removes only
+    /// the directory this driver created. None where the host has no
+    /// directory identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory: Option<removal::Directory>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -235,6 +196,17 @@ impl Record {
                 .then(|| directory.join("agent.sock")),
         }
     }
+}
+
+/// Written before an instance directory is detached, so a retried destroy
+/// can finish the removal and pending_removals can report it.
+#[derive(Deserialize, Serialize)]
+struct RemovalIntent {
+    instance: InstanceHandle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supervisor_verifier: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory: Option<removal::Directory>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -366,7 +338,6 @@ fn verify_restore_media(restore: &crate::MacOsRestoreImage) -> Result<()> {
 struct Session {
     channel: Box<dyn Channel>,
     sequence: u64,
-    version: u16,
 }
 
 impl Session {
@@ -374,17 +345,19 @@ impl Session {
         let mut session = Self {
             channel,
             sequence: Uuid::new_v4().as_u64_pair().0 >> 1,
-            version: LEGACY_VERSION,
         };
-        match session.call(Request::Hello {
-            versions: vec![VERSION, LEGACY_VERSION],
-        })? {
-            Reply::Hello {
-                version: version @ (VERSION | LEGACY_VERSION),
-            } => {
-                session.version = version;
-                Ok(session)
-            }
+        let hello = Request::Hello {
+            versions: vec![VERSION],
+        };
+        match session.exchange(hello, RPC_BOUND, None)? {
+            Reply::Hello { version: VERSION } => Ok(session),
+            // A helper that does not speak v2 answers with another version or,
+            // offered none it knows, with an unknown reply. It is never
+            // configured.
+            Reply::Hello { .. } | Reply::Unknown => Err(DriverError::Refused(
+                ErrorCode::ProtectedHelperProtocolUnsupported,
+            )),
+            Reply::Error(error) => Err(error),
             _ => Err(unknown()),
         }
     }
@@ -413,11 +386,20 @@ impl Session {
         bound: Duration,
         owner: Option<SupervisorToken>,
     ) -> Result<Reply> {
-        if owner.is_some() && self.version != VERSION {
-            return Err(DriverError::Refused(
-                ErrorCode::ProtectedHelperProtocolUnsupported,
-            ));
+        match self.exchange(message, bound, owner)? {
+            Reply::Error(error) => Err(error),
+            Reply::Unknown => Err(unknown()),
+            reply => Ok(reply),
         }
+    }
+
+    /// One request and its reply, which may be an error or unknown.
+    fn exchange(
+        &mut self,
+        message: Request,
+        bound: Duration,
+        owner: Option<SupervisorToken>,
+    ) -> Result<Reply> {
         self.sequence = self.sequence.checked_add(1).ok_or_else(unknown)?;
         let macos_configure =
             matches!(&message, Request::Configure { spec, .. } if spec.boot.is_macos());
@@ -442,11 +424,7 @@ impl Session {
         if frame.id != self.sequence {
             return Err(unknown());
         }
-        match frame.message {
-            Reply::Error(error) => Err(error),
-            Reply::Unknown => Err(unknown()),
-            reply => Ok(reply),
-        }
+        Ok(frame.message)
     }
 }
 
@@ -455,8 +433,8 @@ type Sessions = Arc<Mutex<HashMap<Uuid, Session>>>;
 enum Attached<'a> {
     Live(&'a mut Session),
     Reaped,
-    /// The helper speaks only v1 to a protected run, which the driver never
-    /// configures; the run is now durably stopped.
+    /// The helper does not speak v2, so the driver never configured it; the
+    /// run is now durably stopped.
     NeverConfigured,
 }
 
@@ -755,7 +733,9 @@ impl<B: Backend> AppleDriver<B> {
 
     /// The run record alone establishes the stop.
     fn recorded_stop(&self, run: &Run) -> bool {
-        // Legacy records used Stopped for both confirmed and acknowledged exits.
+        // An acknowledged exit is recorded as Stopped without framework
+        // confirmation; it counts only where the helper's exit proves
+        // containment.
         run.recorded_stop()
             || (run.state == VmState::Stopped
                 && !run.macos
@@ -777,6 +757,45 @@ impl<B: Backend> AppleDriver<B> {
 
     fn directory(&self, id: Uuid) -> PathBuf {
         self.root.join(id.to_string())
+    }
+
+    fn removal_intent_path(&self, id: Uuid) -> PathBuf {
+        self.root.join(format!("{REMOVAL_PREFIX}{id}.json"))
+    }
+
+    fn removal_pending(&self, id: Uuid) -> Result<bool> {
+        match fs::symlink_metadata(self.removal_intent_path(id)) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(unknown()),
+        }
+    }
+
+    fn removal_intent(&self, id: Uuid) -> Result<Option<RemovalIntent>> {
+        let intent = load::<RemovalIntent>(&self.removal_intent_path(id))?;
+        if intent
+            .as_ref()
+            .is_some_and(|intent| intent.instance.id != id)
+        {
+            return Err(unknown());
+        }
+        Ok(intent)
+    }
+
+    /// Remove the detached directory, then the intent. Both steps can be
+    /// repeated after a crash.
+    fn finish_removal(&self, intent: &RemovalIntent) -> Result<()> {
+        let id = intent.instance.id;
+        removal::remove(&self.root, &detached_name(id), intent.directory.as_ref())
+            .map_err(|_| DriverError::Failed(ErrorCode::CannotRemoveDetachedInstanceFiles))?;
+        let durable =
+            || DriverError::OutcomeUnknown(ErrorCode::CannotConfirmDurableInstanceDeletion);
+        match fs::remove_file(self.removal_intent_path(id)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(durable()),
+        }
+        sync_directory(&self.root).map_err(|_| durable())
     }
 
     fn owned(&self, instance: &InstanceHandle) -> Result<(PathBuf, Record)> {
@@ -819,18 +838,20 @@ impl<B: Backend> AppleDriver<B> {
             .backend
             .recover(&run.reference, directory, self.supervisor)?
         {
-            Recovery::Connected(channel) => Session::open(channel)?,
+            Recovery::Connected(channel) => match Session::open(channel) {
+                // Configuration is only ever sent over v2, so a helper that
+                // does not speak it was never configured. This closes a
+                // launch interrupted between negotiation and recording that
+                // refusal.
+                Err(DriverError::Refused(ErrorCode::ProtectedHelperProtocolUnsupported)) => {
+                    self.settle_unconfigured(directory, run)?;
+                    return Ok(Attached::NeverConfigured);
+                }
+                session => session?,
+            },
             Recovery::Reaped => return Ok(Attached::Reaped),
             Recovery::Unknown => return Err(unknown()),
         };
-        // A protected run's configuration is only ever sent over v2, so a
-        // helper reached over v1 was never configured. This closes a launch
-        // interrupted between negotiation and recording that refusal.
-        if self.supervisor.is_some() && session.version != VERSION {
-            drop(session);
-            self.settle_unconfigured(directory, run)?;
-            return Ok(Attached::NeverConfigured);
-        }
         Ok(Attached::Live(entry.insert(session)))
     }
 
@@ -998,18 +1019,16 @@ impl<B: Backend> AppleDriver<B> {
         // leaves durable proof that the generation never held a guest.
         let mut session = match Session::open(channel) {
             Ok(session) => session,
-            Err(_) => {
+            Err(error) => {
                 self.settle_unconfigured(&directory, &run)?;
-                return Err(DriverError::Failed(ErrorCode::CannotLaunchWatchdog));
+                return Err(match error {
+                    refused @ DriverError::Refused(
+                        ErrorCode::ProtectedHelperProtocolUnsupported,
+                    ) => refused,
+                    _ => DriverError::Failed(ErrorCode::CannotLaunchWatchdog),
+                });
             }
         };
-        if self.supervisor.is_some() && session.version != VERSION {
-            drop(session);
-            self.settle_unconfigured(&directory, &run)?;
-            return Err(DriverError::Refused(
-                ErrorCode::ProtectedHelperProtocolUnsupported,
-            ));
-        }
         let configured = session.call_with_bound(
             Request::Configure {
                 run: reference.clone(),
@@ -1128,75 +1147,6 @@ impl<B: Backend> AppleDriver<B> {
         save(&directory.join("run.json"), &run)?;
         Ok(result)
     }
-    /// Run once after upgrading the driver, and again after any helper
-    /// launched by an earlier build exits. Reports every instance whose
-    /// current run has no stop evidence this build accepts and whose only
-    /// stop evidence is an earlier helper build's proof. A stop already
-    /// confirmed in the run record, a never-launched record and an earlier
-    /// boot each still count, so such runs are not reported. Every instance
-    /// is scanned: one whose evidence cannot be read or parsed is reported
-    /// as `UpgradeState::UnreadableEvidence`, never as stopped. Only failing
-    /// to list the instances or to take the root namespace lock fails the
-    /// call. Changes nothing.
-    pub fn upgrade_preflight(&self) -> Result<Vec<UpgradeFinding>> {
-        let mut findings = Vec::new();
-        for (id, directory) in self.instance_directories()? {
-            findings.extend(self.preflight_instance(id, &directory)?);
-        }
-        Ok(findings)
-    }
-
-    /// One instance of the preflight. Only a failure to take the namespace
-    /// lock, which every instance needs, is an error.
-    fn preflight_instance(&self, id: Uuid, directory: &Path) -> Result<Option<UpgradeFinding>> {
-        let finding = |run, state| {
-            Ok(Some(UpgradeFinding {
-                instance: id,
-                run,
-                state,
-            }))
-        };
-        let unreadable = |run, file, fault| {
-            finding(
-                run,
-                UpgradeState::UnreadableEvidence(UnreadableEvidence { file, fault }),
-            )
-        };
-        let owner = {
-            let _namespace = self.lock_namespace(std::time::Instant::now() + LOCK_BOUND)?;
-            read_owner(directory)
-        };
-        let owner = match owner {
-            Ok(Some(owner)) if owner.instance.installation == self.installation => owner,
-            Ok(_) => return Ok(None),
-            Err(fault) => return unreadable(None, EvidenceFile::Owner, fault),
-        };
-        let _lock = match self.lock_owned(&owner.instance) {
-            Ok((lock, _, _)) => lock,
-            // Destroyed since it was listed.
-            Err(DriverError::Refused(ErrorCode::InstanceNotOwned)) => return Ok(None),
-            Err(_) => {
-                return unreadable(None, EvidenceFile::InstanceLock, EvidenceFault::Unreadable)
-            }
-        };
-        let run = match read_evidence::<Run>(&directory.join("run.json")) {
-            Ok(Some(run)) => run,
-            Ok(None) => return Ok(None),
-            Err(fault) => return unreadable(None, EvidenceFile::Run, fault),
-        };
-        if self.recorded_stop(&run) {
-            return Ok(None);
-        }
-        match self.backend.legacy_proof_only(&run.reference, directory) {
-            Ok(true) => finding(Some(run.reference), UpgradeState::LegacyStopProofOnly),
-            Ok(false) => Ok(None),
-            Err(evidence) => finding(
-                Some(run.reference),
-                UpgradeState::UnreadableEvidence(evidence),
-            ),
-        }
-    }
-
     /// Every directory under the root named by an instance ID. Failing to
     /// read the root fails the listing.
     fn instance_directories(&self) -> Result<Vec<(Uuid, PathBuf)>> {
@@ -1259,6 +1209,9 @@ impl<B: Backend> Driver for AppleDriver<B> {
             return Err(DriverError::Refused(ErrorCode::UnsupportedOrInvalidVmSpec));
         }
         let directory = self.directory(id);
+        if self.removal_pending(id)? {
+            return Err(DriverError::Refused(ErrorCode::InstanceStopIsInProgress));
+        }
         let existing = if spec.boot.is_macos() {
             // Read only until the media and host have passed preflight.
             load_owner(&directory)?
@@ -1319,6 +1272,7 @@ impl<B: Backend> Driver for AppleDriver<B> {
             macos_generation: None,
             macos_session: None,
             macos_launch: None,
+            directory: removal::mark(stage.path()).map_err(|_| unknown())?,
         };
         save(
             &stage.path().join("owner.json"),
@@ -1326,6 +1280,9 @@ impl<B: Backend> Driver for AppleDriver<B> {
         )?;
         // A competing preparer cannot replace an already populated directory.
         let namespace = self.lock_namespace(std::time::Instant::now() + LOCK_BOUND)?;
+        if self.removal_pending(id)? {
+            return Err(DriverError::Refused(ErrorCode::InstanceStopIsInProgress));
+        }
         if fs::rename(stage.path(), &directory).is_err() {
             let existing = load_owner(&directory)?;
             drop(namespace);
@@ -1448,6 +1405,24 @@ impl<B: Backend> Driver for AppleDriver<B> {
         }
     }
     fn destroy(&self, instance: &InstanceHandle) -> Result<()> {
+        if instance.installation != self.installation {
+            return Err(DriverError::Refused(ErrorCode::InstanceNotOwned));
+        }
+        if let Some(intent) = self.removal_intent(instance.id)? {
+            if intent.instance != *instance {
+                return Err(DriverError::Refused(ErrorCode::InstanceNotOwned));
+            }
+            authorize_supervisor(intent.supervisor_verifier, self.supervisor)?;
+            // An instance directory still in place was never detached; the
+            // ordinary path below detaches it under the same intent.
+            if !self
+                .directory(instance.id)
+                .try_exists()
+                .map_err(|_| unknown())?
+            {
+                return self.finish_removal(&intent);
+            }
+        }
         let (lock, directory, owner) = self.lock_owned(instance)?;
         authorize_supervisor(owner.supervisor_verifier, self.supervisor)?;
         let cache = self.instance_sessions(instance.id)?;
@@ -1472,17 +1447,63 @@ impl<B: Backend> Driver for AppleDriver<B> {
             .lock()
             .map_err(|_| unknown())?
             .remove(&instance.id);
-        let scratch = tempfile::tempdir_in(&self.root).map_err(|_| unknown())?;
+        let name = instance.id.to_string();
+        let intent = RemovalIntent {
+            instance: instance.clone(),
+            supervisor_verifier: owner.supervisor_verifier,
+            directory: owner.directory,
+        };
+        // Only the directory this driver created is ever detached.
+        removal::verify(&self.root, &name, intent.directory.as_ref())
+            .map_err(|_| DriverError::Failed(ErrorCode::CannotDetachInstanceDirectory))?;
+        save(&self.removal_intent_path(instance.id), &intent)
+            .map_err(|_| DriverError::OutcomeUnknown(ErrorCode::CannotStageInstanceDeletion))?;
+        #[cfg(feature = "testing")]
+        if fs::remove_file(self.root.join(DETACH_CUT)).is_ok() {
+            return Err(DriverError::OutcomeUnknown(
+                ErrorCode::CannotStageInstanceDeletion,
+            ));
+        }
         // Windows cannot rename a directory with an open descendant. Keep the
         // namespace locked across closing the instance lock and detaching it.
         let namespace = self.lock_namespace(std::time::Instant::now() + LOCK_BOUND)?;
         drop(lock);
-        fs::rename(directory, scratch.path().join("instance")).map_err(|_| unknown())?;
+        removal::detach(
+            &self.root,
+            &name,
+            &detached_name(instance.id),
+            intent.directory.as_ref(),
+        )
+        .map_err(|_| DriverError::Failed(ErrorCode::CannotDetachInstanceDirectory))?;
         drop(namespace);
-        sync_directory(&self.root)?;
-        scratch
-            .close()
-            .map_err(|_| DriverError::Failed(ErrorCode::CannotRemoveDetachedInstanceFiles))
+        sync_directory(&self.root).map_err(|_| {
+            DriverError::OutcomeUnknown(ErrorCode::CannotConfirmDurableInstanceDeletion)
+        })?;
+        #[cfg(feature = "testing")]
+        if fs::remove_file(self.root.join(DESTROY_CUT)).is_ok() {
+            return Err(DriverError::OutcomeUnknown(
+                ErrorCode::CannotConfirmDurableInstanceDeletion,
+            ));
+        }
+        self.finish_removal(&intent)
+    }
+    fn pending_removals(&self) -> Result<Vec<InstanceHandle>> {
+        let mut pending = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|_| unknown())? {
+            let name = entry.map_err(|_| unknown())?.file_name();
+            let id = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(REMOVAL_PREFIX))
+                .and_then(|name| name.strip_suffix(".json"))
+                .and_then(|id| id.parse::<Uuid>().ok());
+            if let Some(intent) = id.map(|id| self.removal_intent(id)).transpose()?.flatten() {
+                if intent.instance.installation == self.installation {
+                    pending.push(intent.instance);
+                }
+            }
+        }
+        pending.sort_by_key(|instance| instance.id);
+        Ok(pending)
     }
     fn stop_bound(&self) -> Duration {
         STOP_BOUND
@@ -1491,6 +1512,7 @@ impl<B: Backend> Driver for AppleDriver<B> {
 
 #[cfg(target_os = "macos")]
 mod native;
+mod removal;
 #[cfg(target_os = "macos")]
 pub use native::NativeBackend;
 
@@ -1531,7 +1553,7 @@ mod tests {
     }
 
     #[test]
-    fn apple_owner_record_roundtrips_with_legacy_compatibility() {
+    fn apple_owner_record_roundtrips() {
         crate::testing::assert_owner_golden::<Record>("apple", |record| {
             record.supervisor_verifier.is_some()
         });

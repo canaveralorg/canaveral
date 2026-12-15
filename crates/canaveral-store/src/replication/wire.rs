@@ -450,3 +450,120 @@ fn frame_parser_refuses_predecessor_magic_with_valid_header() {
         assert!(Envelope::parse(&obsolete).is_err());
     }
 }
+
+/// Byte goldens for the current frame format: a keepalive, a request and a
+/// response between fixed peers. A deliberate frame change replaces these
+/// constants with the encodings the failing assertion prints.
+#[test]
+fn current_frame_golden() {
+    use canaveral_domain::Applied;
+
+    // Magic, kind, request ID, then source and destination identities:
+    // installation, node, incarnation and epoch each.
+    // golden:begin store-current-frame
+    const KEEPALIVE_FRAME: &str = concat!(
+        "434e5656",                         // CNVV
+        "03",                               // keepalive
+        "0000000000000000",                 // id 0
+        "00000000000000000000000000000100", // local installation
+        "00000000000000000000000000000200", // local node
+        "0000000000000001",                 // incarnation 1
+        "0000000000000001",                 // epoch 1
+        "00000000000000000000000000000100", // peer installation
+        "00000000000000000000000000000201", // peer node
+        "0000000000000002",                 // incarnation 2
+        "0000000000000001",                 // epoch 1
+    );
+    const REQUEST_FRAME: &str = concat!(
+        "434e5656",                         // CNVV
+        "00",                               // request
+        "0000000000000007",                 // id 7
+        "00000000000000000000000000000100", // local installation
+        "00000000000000000000000000000200", // local node
+        "0000000000000001",                 // incarnation 1
+        "0000000000000001",                 // epoch 1
+        "00000000000000000000000000000100", // peer installation
+        "00000000000000000000000000000201", // peer node
+        "0000000000000002",                 // incarnation 2
+        "0000000000000001",                 // epoch 1
+        "224261727269657222",               // "Barrier"
+    );
+    const RESPONSE_FRAME: &str = concat!(
+        "434e5656",                         // CNVV
+        "01",                               // response
+        "0000000000000007",                 // id 7
+        "00000000000000000000000000000100", // peer installation
+        "00000000000000000000000000000201", // peer node
+        "0000000000000002",                 // incarnation 2
+        "0000000000000001",                 // epoch 1
+        "00000000000000000000000000000100", // local installation
+        "00000000000000000000000000000200", // local node
+        "0000000000000001",                 // incarnation 1
+        "0000000000000001",                 // epoch 1
+        // {"Outcome":{"version":"1","outcome":{"kind":"empty"}}}
+        "7b224f7574636f6d65223a7b2276657273696f6e223a2231222c226f75",
+        "74636f6d65223a7b226b696e64223a22656d707479227d7d7d",
+    );
+    // golden:end store-current-frame
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    assert_eq!(crate::format::ALPN, b"canaveral-store/30");
+    assert_eq!(MAGIC, b"CNVV");
+    let local = PeerIdentity {
+        installation_id: Uuid::from_u128(0x0100),
+        node_id: Uuid::from_u128(0x0200),
+        incarnation: 1,
+        epoch: 1,
+    };
+    let peer = PeerIdentity {
+        node_id: Uuid::from_u128(0x0201),
+        incarnation: 2,
+        ..local
+    };
+    let keepalive = Envelope::keepalive(local, peer);
+    let request = Envelope::encode_request(7, local, peer, Request::Barrier).unwrap();
+    let response = Envelope::encode_response(
+        7,
+        peer,
+        local,
+        Response::Outcome(Outcome::V1(Applied::Empty)),
+    )
+    .unwrap();
+    for (name, frame, golden) in [
+        ("keepalive", &keepalive, KEEPALIVE_FRAME),
+        ("request", &request, REQUEST_FRAME),
+        ("response", &response, RESPONSE_FRAME),
+    ] {
+        assert_eq!(hex(frame), golden, "{name} frame");
+        let mut obsolete = frame.clone();
+        obsolete[..4].copy_from_slice(b"CNVU");
+        assert!(Envelope::parse(&obsolete).is_err(), "{name} under CNVU");
+    }
+
+    let parsed = Envelope::parse(&keepalive).unwrap();
+    assert!(parsed.is_keepalive());
+    assert_eq!(parsed.id, 0);
+    parsed.check(local, peer).unwrap();
+
+    let parsed = Envelope::parse(&request).unwrap();
+    assert!(!parsed.is_keepalive() && !parsed.is_response());
+    assert_eq!(parsed.id, 7);
+    parsed.check(local, peer).unwrap();
+    assert!(parsed.check(peer, local).is_err());
+    assert!(matches!(
+        parsed.request(request.clone()).unwrap(),
+        Request::Barrier
+    ));
+
+    let parsed = Envelope::parse(&response).unwrap();
+    assert!(parsed.is_response());
+    assert_eq!(parsed.id, 7);
+    parsed.check(peer, local).unwrap();
+    assert!(matches!(
+        parsed.response(&response).unwrap(),
+        Response::Outcome(Outcome::V1(Applied::Empty))
+    ));
+}

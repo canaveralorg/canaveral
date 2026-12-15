@@ -1,7 +1,14 @@
 use super::{resources::Page, Api, Failure};
-use canaveral_domain::{PermanentManager, PermanentSpec};
-use canaveral_sdk::{Call, ServiceOptions, ServiceOutput, WatchKind, WatchScope};
+use canaveral_sdk::{
+    types::{
+        PermanentManager, PermanentManagerDirect, PermanentManagerStack, PlacementBlockReason,
+        RemotePlacementStep, RouteResource, RouteSpec, ServiceResource, ServiceSpec, VmResource,
+        VmSpec, VolumeResource,
+    },
+    Body, Call, GetServiceOptions, GetServiceOutput, WatchKind, WatchScope,
+};
 use clap::{Subcommand, ValueEnum};
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -30,9 +37,9 @@ impl Kind {
 macro_rules! of_kind {
     ($kind:expr, $client:expr, $vm:ident, $service:ident, $route:ident, $arguments:tt) => {
         match $kind {
-            Kind::Vm => $client.$vm $arguments,
-            Kind::Service => $client.$service $arguments,
-            Kind::Route => $client.$route $arguments,
+            Kind::Vm => $client.$vm $arguments.untyped(),
+            Kind::Service => $client.$service $arguments.untyped(),
+            Kind::Route => $client.$route $arguments.untyped(),
         }
     };
 }
@@ -108,7 +115,7 @@ impl Command {
         let client = &api.client;
         let service = |id, output| {
             let output = Some(output);
-            client.get_service(org, project, id, ServiceOptions { output })
+            client.get_service(org, project, id, GetServiceOptions { output })
         };
         let manage = |id, version, manager: PermanentManager| -> Call {
             let body = json!({"manager": manager});
@@ -118,14 +125,16 @@ impl Command {
                 manage_vm,
                 manage_service,
                 manage_route,
-                (org, project, id, version, body)
+                (org, project, id, version, Body::raw(body))
             )
         };
         let list = matches!(&self, Self::List(_));
         let call = match self {
             Self::Create { id, spec } => {
                 let value = read_spec(&spec)?;
-                PermanentSpec::decode_write(value.clone()).map_err(Failure::Api)?;
+                if !spec_known(kind, &value) {
+                    return Err(Failure::Api(super::Refusal::invalid_request()));
+                }
                 let body = json!({"spec": value});
                 of_kind!(
                     kind,
@@ -133,7 +142,7 @@ impl Command {
                     create_vm,
                     create_service,
                     create_route,
-                    (org, project, id, body)
+                    (org, project, id, Body::raw(body))
                 )
             }
             Self::List(page) => of_kind!(
@@ -145,15 +154,15 @@ impl Command {
                 (org, project, page.into())
             ),
             Self::Show { id } => match kind {
-                Kind::Vm => client.get_vm(org, project, id),
-                Kind::Service => service(id, ServiceOutput::LastExit),
-                Kind::Route => client.get_route(org, project, id),
+                Kind::Vm => client.get_vm(org, project, id).untyped(),
+                Kind::Service => service(id, GetServiceOutput::LastExit).untyped(),
+                Kind::Route => client.get_route(org, project, id).untyped(),
             },
             Self::Logs { id } => {
                 if !matches!(kind, Kind::Service) {
                     return Err(crate::local("logs are available for services"));
                 }
-                let response = api.send(service(id, ServiceOutput::Running)).await?;
+                let response = api.send(service(id, GetServiceOutput::Running)).await?;
                 validate_output(&response)?;
                 validate_resource(&response, "service")?;
                 let logs = response
@@ -170,7 +179,7 @@ impl Command {
                     edit_vm,
                     edit_service,
                     edit_route,
-                    (org, project, id, version, body)
+                    (org, project, id, version, Body::raw(body))
                 )
             }
             Self::Delete { id, version } => {
@@ -183,10 +192,21 @@ impl Command {
                     (org, project, id, version)
                 )
             }
-            Self::Adopt { id, version, stack } => {
-                manage(id, version, PermanentManager::Stack { id: stack })
-            }
-            Self::Release { id, version } => manage(id, version, PermanentManager::Direct),
+            Self::Adopt { id, version, stack } => manage(
+                id,
+                version,
+                PermanentManager::Stack(PermanentManagerStack {
+                    id: stack,
+                    kind: "stack".into(),
+                }),
+            ),
+            Self::Release { id, version } => manage(
+                id,
+                version,
+                PermanentManager::Direct(PermanentManagerDirect {
+                    kind: "direct".into(),
+                }),
+            ),
             Self::Watch { cursor } => return watch(api, kind.name(), org, project, cursor).await,
         };
         let response = api.send(call).await?;
@@ -211,13 +231,14 @@ pub(super) async fn watch(
         project_id,
     };
     let client = api.client.with_credentials(api.session()?);
-    let mut watch = client
-        .watch_once(scope, cursor)
-        .await
-        .map_err(|error| super::refusal(&error).map_or(Failure::Network, Failure::Api))?;
+    // The API refuses a watch when it connects or, for example when the
+    // cursor expires or access ends, in a frame before it closes the stream.
+    let refused =
+        |error: canaveral_sdk::Error| super::refusal(&error).map_or(Failure::Network, Failure::Api);
+    let mut watch = client.watch_once(scope, cursor).await.map_err(refused)?;
     let next = async {
         while let Some(message) = watch.next().await {
-            let message = message.map_err(|_| Failure::Network)?;
+            let message = message.map_err(refused)?;
             let matches = message.subject.is_some_and(|subject| subject.kind == kind);
             if message.kind == WatchKind::Checkpoint || matches {
                 if message.kind == WatchKind::Upsert {
@@ -233,33 +254,78 @@ pub(super) async fn watch(
         .map_err(|_| Failure::Network)?
 }
 
-fn validate_resource(value: &Value, kind: &str) -> Result<(), Failure> {
-    if kind == "volume" {
-        serde_json::from_value::<canaveral_domain::Volume>(value.clone())
-            .map_err(|_| crate::local("invalid volume response"))?;
-        return Ok(());
+/// Whether a spec to write decodes into the spec type of its kind, names that
+/// kind and has no field the type does not declare. The API checks the rest.
+fn spec_known(kind: Kind, value: &Value) -> bool {
+    match kind {
+        Kind::Vm => super::decode_known::<VmSpec>(value).map(|spec| spec.workload.kind),
+        Kind::Service => super::decode_known::<ServiceSpec>(value).map(|spec| spec.workload.kind),
+        Kind::Route => super::decode_known::<RouteSpec>(value).map(|spec| spec.workload.kind),
     }
-    let resource: canaveral_domain::PermanentResource =
-        serde_json::from_value(value.clone()).map_err(|_| Failure::Network)?;
-    if resource.spec.kind().path().trim_end_matches('s') != kind {
+    .is_some_and(|workload| workload == kind.name())
+}
+
+fn validate_resource(value: &Value, kind: &str) -> Result<(), Failure> {
+    fn read<T: DeserializeOwned>(value: &Value) -> Result<T, Failure> {
+        serde_json::from_value(value.clone()).map_err(|_| Failure::Network)
+    }
+    let workload = match kind {
+        "volume" => {
+            serde_json::from_value::<VolumeResource>(value.clone())
+                .map_err(|_| crate::local("invalid volume response"))?;
+            return Ok(());
+        }
+        "vm" => read::<VmResource>(value)?.spec.workload.kind,
+        "service" => {
+            let resource = read::<ServiceResource>(value)?;
+            if !resource
+                .replica_steps
+                .iter()
+                .flatten()
+                .all(|step| placement_step_known(&step.remote_placement))
+            {
+                return Err(Failure::Network);
+            }
+            resource.spec.workload.kind
+        }
+        "route" => read::<RouteResource>(value)?.spec.workload.kind,
+        _ => return Err(Failure::Network),
+    };
+    if workload != kind {
         return Err(Failure::Network);
     }
     Ok(())
 }
 
+/// Whether a replica's placement step is one that the API defines, so that
+/// `service show` never prints a state or reason it cannot explain.
+fn placement_step_known(step: &RemotePlacementStep) -> bool {
+    match step {
+        RemotePlacementStep::Pending(pending) => pending.state == "pending",
+        RemotePlacementStep::Placed(placed) => placed.state == "placed",
+        RemotePlacementStep::Blocked(blocked) => {
+            blocked.state == "blocked"
+                && !matches!(blocked.reason, PlacementBlockReason::Unknown(_))
+        }
+    }
+}
+
 fn validate_output(value: &Value) -> Result<(), Failure> {
     if let Some(output) = value.get("replicaOutput") {
+        if !output.as_array().is_some_and(|replicas| {
+            replicas
+                .iter()
+                .all(super::output::members_have_known_fields)
+        }) {
+            return Err(Failure::Network);
+        }
         let entries: Vec<super::output::ReplicaOutput> =
             serde_json::from_value(output.clone()).map_err(|_| Failure::Network)?;
         for entry in entries {
             if let super::output::Tail::Running { members }
             | super::output::Tail::Exited { members } = entry.tail
             {
-                if members.iter().any(|member| {
-                    !member.within_limit()
-                        || !member.stdout.is_escaped()
-                        || !member.stderr.is_escaped()
-                }) {
+                if !members.iter().all(super::output::member_is_safe) {
                     return Err(Failure::Network);
                 }
             }
@@ -324,6 +390,12 @@ mod tests {
             true
         );
         assert_eq!(response["replicaOutput"][1]["state"], "output_busy");
+        let mut extra = response.clone();
+        extra["replicaOutput"][0]["members"][0]["extra"] = json!("\x1b[2J");
+        assert!(validate_output(&extra).is_err());
+        let mut raw = response.clone();
+        raw["replicaOutput"][0]["members"][0]["stdout"]["raw"] = json!("\x1b[2J");
+        assert!(validate_output(&raw).is_err());
     }
 
     #[test]
@@ -387,10 +459,14 @@ mod tests {
         })
     }
 
+    fn zero_resources() -> Value {
+        json!({"cpuMillicores":0,"memoryBytes":0,"diskBytes":0,"gpuMemoryBytes":0})
+    }
+
     fn vm_fixture(boot: Value) -> Value {
         let reference = json!({"id":Uuid::from_u128(2)});
         json!({"kind":"vm","config":{"architecture":"aarch64",
-            "resources":canaveral_domain::Resources::default(),"boot":boot,
+            "resources":zero_resources(),"boot":boot,
             "volumes":[reference],"secrets":[reference]}})
     }
 
@@ -412,7 +488,7 @@ mod tests {
         let reference = json!({"id":Uuid::from_u128(2)});
         let mut shown = response_fixture(json!({"kind":"service","config":{
             "architecture":"aarch64","replicas":3,"containers":[{"name":"web","image":reference,
-            "resources":canaveral_domain::Resources::default(),"ports":[],"healthCheck":null,
+            "resources":zero_resources(),"ports":[],"healthCheck":null,
             "restartPolicy":"on_failure","volumes":[],"secrets":[]}]}}));
         let node = Uuid::from_u128(7);
         shown["replicaSteps"] = json!([
@@ -424,24 +500,40 @@ mod tests {
             "reason":"insufficient_budget","message":"Replica 1"}]);
         // `service show` prints the validated response as it came.
         assert!(validate_response(&shown, Kind::Service, false).is_ok());
-        let parsed: canaveral_domain::PermanentResource =
-            serde_json::from_value(shown.clone()).unwrap();
-        use canaveral_domain::{PlacementBlockReason, RemotePlacementStep::*};
+        let parsed: ServiceResource = serde_json::from_value(shown.clone()).unwrap();
+        use canaveral_sdk::types::{
+            RemotePlacementStepBlocked, RemotePlacementStepPending, RemotePlacementStepPlaced,
+        };
+        use RemotePlacementStep::*;
         assert_eq!(
             parsed
                 .replica_steps
-                .iter()
+                .clone()
+                .unwrap()
+                .into_iter()
                 .map(|step| (step.replica, step.remote_placement))
                 .collect::<Vec<_>>(),
             [
-                (0, Placed { node_id: node }),
+                (
+                    0,
+                    Placed(RemotePlacementStepPlaced {
+                        node_id: node,
+                        state: "placed".into()
+                    })
+                ),
                 (
                     1,
-                    Blocked {
-                        reason: PlacementBlockReason::InsufficientBudget
-                    }
+                    Blocked(RemotePlacementStepBlocked {
+                        reason: PlacementBlockReason::InsufficientBudget,
+                        state: "blocked".into()
+                    })
                 ),
-                (2, Pending),
+                (
+                    2,
+                    Pending(RemotePlacementStepPending {
+                        state: "pending".into()
+                    })
+                ),
             ]
         );
         assert_eq!(serde_json::to_value(&parsed).unwrap(), shown);
@@ -462,7 +554,7 @@ mod tests {
     fn all_permanent_cli_responses_accept_additive_fields_at_each_level() {
         let reference = json!({"id":Uuid::from_u128(2)});
         let service = json!({"kind":"service","config":{"architecture":"aarch64","replicas":1,
-            "containers":[{"name":"web","image":reference,"resources":canaveral_domain::Resources::default(),
+            "containers":[{"name":"web","image":reference,"resources":zero_resources(),
                 "ports":[{"name":"http","port":8080}],"healthCheck":{"port":"http","intervalSeconds":10,
                 "timeoutSeconds":1,"failureThreshold":3},"restartPolicy":"on_failure",
                 "volumes":[reference],"secrets":[reference]}]}});
@@ -515,12 +607,13 @@ mod tests {
             ),
         ] {
             let mut resource = response_fixture(workload);
+            assert!(spec_known(kind, &resource["spec"]));
             add_field_at_each_level(&mut resource);
             assert!(validate_response(&resource, kind, false).is_ok());
             let mut page = json!({"items":[resource],"nextCursor":null,"watchCursor":"0"});
             page["future"] = json!(true);
             assert!(validate_response(&page, kind, true).is_ok());
-            assert!(PermanentSpec::decode_write(resource["spec"].clone()).is_err());
+            assert!(!spec_known(kind, &resource["spec"]));
             *resource
                 .pointer_mut(&format!("/spec/workload/config{known_field}"))
                 .unwrap() = json!({});
@@ -580,12 +673,12 @@ mod tests {
             canaveral_sdk::stored::SessionStore::new(directory.path().join("session")),
             None,
             None,
+            None,
         )
         .unwrap();
-        let token = canaveral_domain::CredentialKind::Session
-            .generate()
-            .unwrap();
-        api.store.save(api.client.origin(), &token).unwrap();
+        let token =
+            canaveral_sdk::generate_credential(canaveral_sdk::CredentialKind::Session).unwrap();
+        api.store.save(api.client.origin(), token.expose()).unwrap();
         let before = Command::Show { id }
             .run(&api, id, id, Kind::Vm)
             .await
@@ -607,5 +700,44 @@ mod tests {
         assert!(failure.to_string().ends_with(r#"Current ETag: "2""#));
         shutdown.send(()).unwrap();
         server.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+    use canaveral_sdk::testing::{FakeApi, FakeResponse};
+
+    #[tokio::test]
+    async fn watch_reports_the_refusal_that_ends_it() {
+        let fake = FakeApi::new();
+        let directory = tempfile::tempdir().unwrap();
+        let api = super::super::fake_api(&fake, directory.path());
+        let id = Uuid::from_u128(1);
+
+        // The API refuses an expired cursor in a frame after the upgrade.
+        let stream = fake.accept("watchResources");
+        stream.send(serde_json::json!({
+            "type": "problem",
+            "problem": {"status": 410, "code": "cursor_expired", "title": "Cursor expired"},
+        }));
+        let failure = watch(&api, "vm", id, id, Some("7".into()))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.exit_code(), 4);
+        assert_eq!(failure.json()["code"], "cursor_expired");
+
+        // And access in a refusal of the upgrade itself.
+        fake.reply("watchResources", FakeResponse::problem(403, "forbidden"));
+        let failure = watch(&api, "vm", id, id, None).await.unwrap_err();
+        assert_eq!(
+            (failure.exit_code(), failure.json()["code"].clone()),
+            (3, "forbidden".into())
+        );
+
+        // A stream that ends without a problem is still a network failure.
+        drop(fake.accept("watchResources"));
+        let failure = watch(&api, "vm", id, id, None).await.unwrap_err();
+        assert_eq!(failure.exit_code(), 7);
     }
 }

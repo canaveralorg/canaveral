@@ -10,8 +10,8 @@ use canaveral_store::{
     OpenOptions, SqliteStore, StoreHealth, StoreMarker,
 };
 use canaverald::{
-    initialise, serve, serve_with_diagnostics, BoundListener, ControlSetReport, Diagnostics,
-    Limits, ListenConfig, API_ROUTES,
+    initialise, serve_ports, ApiPorts, BoundListener, CapabilityPorts, ControlSetReport,
+    Diagnostics, Limits, ListenConfig,
 };
 use futures_util::StreamExt;
 use reqwest::{header::HeaderMap, Client, Method};
@@ -30,8 +30,48 @@ use tokio_tungstenite::{
 };
 use uuid::Uuid;
 
+/// The API ports most tests serve: the store, the local diagnostics if any,
+/// and no capability connector.
+fn refusing_ports<S: Store>(store: Arc<S>, diagnostics: Option<Diagnostics<S>>) -> ApiPorts<S> {
+    ApiPorts {
+        store,
+        diagnostics,
+        capabilities: CapabilityPorts::Refusing,
+    }
+}
+
+/// Serve the API and run `reconciler` against the same store in one task, as
+/// a standalone node runs them. Like the daemon's composition, it starts no
+/// local reconciler without the store's clock authority, and refuses with
+/// `service_clock_unavailable` instead.
+async fn serve_with_reconciler<S, D>(
+    listener: BoundListener,
+    store: Arc<S>,
+    shutdown: impl std::future::Future<Output = ()>,
+    mut reconciler: canaverald::reconcile::Reconciler<D>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
+where
+    S: Store + 'static,
+    D: canaverald::workload_host::WorkloadDriver,
+{
+    if !store.ephemeral_clock_available().await.map_err(|error| {
+        std::io::Error::other(format!("read workload clock authority: {error:?}"))
+    })? {
+        return Err(ErrorCode::ServiceClockUnavailable.code().into());
+    }
+    let signal = listener.change_signal();
+    tokio::select! {
+        result = serve_ports(listener, refusing_ports(Arc::clone(&store), None), shutdown) => result,
+        () = reconciler.run(&*store, &signal) => unreachable!("reconciliation runs until cancellation"),
+    }
+}
+
 #[path = "http/capability_routes.rs"]
 mod capability_routes;
+#[path = "http/ephemeral.rs"]
+mod ephemeral;
+#[path = "http/exchanges.rs"]
+mod exchanges;
 #[path = "http/hostname.rs"]
 mod hostname_cases;
 #[path = "http/ingress.rs"]
@@ -80,7 +120,7 @@ fn uncovered_operations() -> &'static BTreeSet<String> {
     static OPERATIONS: OnceLock<BTreeSet<String>> = OnceLock::new();
     OPERATIONS.get_or_init(|| {
         let map: Value =
-            serde_yaml_ng::from_str(include_str!("../../../script/core/coverage.yaml")).unwrap();
+            serde_yaml_ng::from_str(include_str!("../../../script/ci/coverage.yaml")).unwrap();
         map.get("uncovered")
             .and_then(Value::as_array)
             .into_iter()
@@ -387,14 +427,9 @@ impl Server {
         let address = listener.local_addr().unwrap();
         let (shutdown, stop) = oneshot::channel();
         let task = tokio::spawn(async move {
-            serve_with_diagnostics(
-                listener,
-                store,
-                async {
-                    let _ = stop.await;
-                },
-                diagnostics,
-            )
+            serve_ports(listener, refusing_ports(store, diagnostics), async {
+                let _ = stop.await;
+            })
             .await
             .unwrap();
         });
@@ -1834,9 +1869,9 @@ async fn openapi_conformance() {
     let openapi: BTreeSet<_> = operations()
         .map(|(method, path, _)| (method.to_ascii_uppercase(), path))
         .collect();
-    let router: BTreeSet<_> = API_ROUTES
+    let router: BTreeSet<_> = canaveral_api::OPERATIONS
         .iter()
-        .map(|(method, path)| ((*method).to_owned(), *path))
+        .map(|operation| (operation.method.as_str().to_owned(), operation.path))
         .collect();
     let pending: BTreeSet<_> = operations()
         .filter(|(_, _, operation)| {
@@ -1847,11 +1882,6 @@ async fn openapi_conformance() {
     assert_eq!(pending.len(), uncovered_operations().len());
     assert!(router.is_disjoint(&pending));
     assert_eq!(openapi, router.union(&pending).cloned().collect());
-    let domain: BTreeSet<_> = HTTP_ROUTES
-        .iter()
-        .map(|route| (route.method.to_owned(), route.template))
-        .collect();
-    assert_eq!(domain, openapi);
     let f = Fixture::build().await;
     let server = f.serve().await;
     let op = f.auth("operator");
@@ -1888,6 +1918,86 @@ async fn openapi_conformance() {
         )
         .await
         .code(ErrorCode::OperationConflict);
+    server.stop().await;
+}
+
+/// `GET /openapi.json` answers a signed-in caller with the contract of this
+/// build, byte for byte as generated, and refuses every other caller.
+#[tokio::test]
+async fn discovery_serves_the_contract_to_signed_in_callers() {
+    let f = Fixture::build().await;
+    let server = f.serve().await;
+    let generated = include_str!("../../../api/openapi.json");
+    assert_eq!(canaverald::openapi::OPENAPI_JSON, generated);
+    for actor in [
+        "operator",
+        "organisation_owner",
+        "viewer",
+        "foreign_organisation_owner",
+    ] {
+        let reply = server
+            .send(Method::GET, "/openapi.json", f.auth(actor), None, None)
+            .await;
+        reply.assert_status(200);
+        assert_eq!(reply.headers["content-type"], "application/json", "{actor}");
+        assert_eq!(reply.bytes, generated.as_bytes(), "{actor}");
+    }
+    let operation = contract()["paths"]["/openapi.json"]["get"].clone();
+    assert_eq!(operation["operationId"], "getOpenApi");
+    assert!(operation.get("security").is_some_and(|security| security
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|scheme| scheme.as_object().is_some_and(|scheme| !scheme.is_empty()))));
+    for (actor, code) in [
+        ("unauthenticated", ErrorCode::Unauthenticated),
+        ("revoked_session", ErrorCode::Unauthenticated),
+        ("project_key", ErrorCode::Forbidden),
+    ] {
+        server
+            .send(Method::GET, "/openapi.json", f.auth(actor), None, None)
+            .await
+            .code(code);
+    }
+    server.stop().await;
+}
+
+/// Every bound operation reaches its handler: its path is routed, as a method
+/// that no operation uses gets the router's 405 there instead of the
+/// unmatched-path 404, and its own method is bound on that path, as it never
+/// gets the router's 405.
+#[tokio::test]
+async fn every_bound_route_reaches_its_handler() {
+    let f = Fixture::build().await;
+    let server = f.serve().await;
+    let anonymous = f.auth("unauthenticated");
+    let unused = |path: String| {
+        let request = server.request(Method::TRACE, &path, anonymous);
+        async move { request.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(unused("/no-such-path".into()).await, 404);
+    let routes = canaveral_api::OPERATIONS;
+    assert_eq!(routes.len(), operations().count());
+    for operation in routes {
+        let (method, template) = (operation.method.as_str(), operation.path);
+        let path = template
+            .split('/')
+            .enumerate()
+            .map(|(n, segment)| {
+                if segment.starts_with('{') {
+                    id(n as u128 + 1).to_string()
+                } else {
+                    segment.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        assert_eq!(unused(path.clone()).await, 405, "{template}");
+        let method = Method::from_bytes(method.as_bytes()).unwrap();
+        let request = server.request(method.clone(), &path, anonymous);
+        let status = request.send().await.unwrap().status().as_u16();
+        assert_ne!(status, 405, "{method} {template}");
+    }
     server.stop().await;
 }
 
@@ -3275,14 +3385,15 @@ async fn api_does_not_serve_dashboard_assets() {
     use hyper::service::Service;
     use hyper_util::service::TowerToHyperService;
 
-    let router = canaverald::router(
-        Arc::new(MemoryStore::default()),
+    let router = canaverald::build(
+        refusing_ports(Arc::new(MemoryStore::default()), None),
         canaverald::ApiConfig {
             origin: "http://127.0.0.1".into(),
             secure: false,
             limits: Limits::default(),
             change_signal: Default::default(),
         },
+        None,
     )
     .await
     .unwrap();
@@ -3771,7 +3882,7 @@ async fn tls_sets_secure_cookie() {
         .unwrap();
     let (shutdown, stop) = oneshot::channel();
     let task = tokio::spawn(async move {
-        serve(listener, f.s, async {
+        serve_ports(listener, refusing_ports(f.s, None), async {
             let _ = stop.await;
         })
         .await
@@ -5804,8 +5915,12 @@ async fn service_command_and_arguments_are_bounded_and_merge_patched() {
     server.stop().await;
 }
 
+#[path = "http/compute_vm.rs"]
+mod compute_vm_cases;
 #[path = "http/reconcile.rs"]
 mod reconcile_cases;
+#[path = "http/reconcile_dispatch.rs"]
+mod reconcile_dispatch;
 
 #[tokio::test]
 async fn volume_http_replay_watch_and_missing_foreign_match() {

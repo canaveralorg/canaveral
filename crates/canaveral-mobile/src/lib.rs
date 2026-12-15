@@ -13,7 +13,7 @@
 //! All calls block. Nothing here reads the process environment: paths, the tools' base
 //! environment and the host itself are injected by the caller.
 //!
-//! See `docs/core/mobile-drivers.md` for the rules, what was carried over from release
+//! See `docs/mobile-drivers.md` for the rules, what was carried over from release
 //! 0.9, and which of it has run on real devices.
 #![cfg(unix)]
 

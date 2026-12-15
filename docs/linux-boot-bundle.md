@@ -2,8 +2,8 @@
 
 A boot bundle is what a node needs to boot a Linux guest directly: a kernel,
 an initrd that holds the bootstrap, a read-only root filesystem that holds
-the [guest agent](core/guest-agent.md), and a manifest that pins them.
-`crates/boot-bundle` assembles bundles and contains the bootstrap. The
+the [guest agent](guest-agent.md), and a manifest that pins them.
+`crates/canaveral-boot-bundle` assembles bundles and contains the bootstrap. The
 manifest and launch formats are in `canaveral_agent_protocol::boot`.
 
 The assembler, the formats and the agent's boot decisions have portable
@@ -89,7 +89,7 @@ put a launch into a bundle.
 
 The root filesystem provides `/proc`, `/sys`, `/dev`, `/tmp`, `/run`,
 `/workspace` and `/etc/canaveral` as empty directories owned by root. What
-the agent does as PID 1 is in [booting a Linux guest](core/guest-agent.md#booting-a-linux-guest).
+the agent does as PID 1 is in [booting a Linux guest](guest-agent.md#booting-a-linux-guest).
 A boot attempt is used once. After a failure the launcher creates a new one
 with a new workspace disk.
 
@@ -133,10 +133,10 @@ Files are flushed, then a private staging directory is published atomically usin
 
 ## Read-only production-input preflight
 
-The [wrapper](../script/verify_linux_boot_inputs.mjs) invokes the Rust `verify-inputs` command with locked, offline dependencies and at most two Cargo jobs:
+The [wrapper](../script/verify-linux-boot-inputs.mjs) invokes the Rust `verify-inputs` command with locked, offline dependencies and at most two Cargo jobs:
 
 ```sh
-node script/verify_linux_boot_inputs.mjs \
+node script/verify-linux-boot-inputs.mjs \
   --recipe /private/build/recipe.json \
   --inputs /private/build/inputs \
   --evidence /private/build/evidence.json

@@ -1,0 +1,15 @@
+[package]
+name = "canaveral-api-gen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Assembles, validates and emits the public OpenAPI contract and its Rust server bindings"
+
+[dependencies]
+regex = "1"
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng = "0.10"

@@ -1,8 +1,12 @@
 [package]
 name = "canaveral-vm"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
-license = "MIT"
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Local VM lifecycle and the VM ownership contract"
 
 [features]
 testing = []

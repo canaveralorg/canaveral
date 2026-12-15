@@ -1,0 +1,645 @@
+openapi: 3.1.0
+info:
+  title: Canaveral Foundation API
+  version: 1.0.0
+  description: |
+    Canaveral's versioned phase 0 API. Requests and successful responses use JSON
+    except for empty results and the WebSocket upgrade. Errors use RFC 9457
+    problem details. Use Operation-Id on control plane mutations and preserve it
+    across retries. Target mutations use their capability request number. Browser cookie mutations require the configured
+    Origin. A foreign object and a missing object have the same problem body.
+    Resource ETags are quoted versions. For lists, nextCursor resumes the same
+    collection. watchCursor is the page's change checkpoint where applicable.
+    Deadlines and expiry use the installation clock, anchored at bootstrap
+    and advanced by committed elapsed time. It can lag wall time when control
+    is unavailable. Clients supply nominal relative lifetimes. The server adds
+    ten committed seconds to a newly computed deadline for two ticks that
+    may have accrued before issuance. Earlier existing deadlines still cap
+    dependent lifetimes. Expiring resources and
+    credentials include Canaveral-Logical-Time, Canaveral-Expires-At and
+    Canaveral-Remaining-Seconds response headers. A list reports the clock
+    in Canaveral-Logical-Time for interpreting the items' logical deadlines.
+    Ephemeral submission, renewal and placement explanation return
+    ephemeral_clock_unavailable (503) when the installation cannot advance its clock.
+servers:
+  - url: /api/v1
+components:
+  headers:
+    LogicalTime:
+      description: Current committed installation time.
+      schema: {type: integer, minimum: 0}
+    LogicalExpiry:
+      description: Absolute logical expiry or deadline.
+      schema: {type: integer, minimum: 0}
+    RemainingSeconds:
+      description: Seconds until expiry, floored at zero.
+      schema: {type: integer, minimum: 0}
+  parameters:
+    OperationId:
+      name: Operation-Id
+      in: header
+      required: true
+      schema: {$ref: '#/components/schemas/Id'}
+      description: Client-chosen operation UUID. Preserve it when retrying the same intent.
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      schema:
+        type: string
+        pattern: ^"[1-9][0-9]*"$
+      description: Strong ETag of the resource, including quotation marks.
+    ListCursor:
+      name: cursor
+      in: query
+      schema: {$ref: '#/components/schemas/Cursor'}
+      description: nextCursor of the previous page, omitted for the first page.
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+  responses:
+    Problem400:
+      description: Invalid request
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 400
+                  code:
+                    enum: [volume_size_invalid, invalid_request, invalid_path, ingress_invalid, ingress_refresh_rate_too_low, ingress_wildcard_address, ingress_loopback_address, ingress_mesh_address, ingress_project_address, ingress_address_denied, hostname_reserved, hostname_invalid]
+    Problem401:
+      description: Authentication required or credentials invalid
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 401
+                  code:
+                    enum: [unauthenticated, invalid_credentials]
+    Problem403:
+      description: Forbidden or origin rejected
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 403
+                  code:
+                    enum: [volume_report_authority, forbidden, origin_rejected, certificate_change_forbidden, permission_denied, ingress_port_not_delegated]
+    Problem404:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 404
+                  code:
+                    enum: [not_found, capability_not_found]
+    Problem405:
+      description: Method not allowed
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 405
+                  code:
+                    enum: [method_not_allowed]
+    Problem408:
+      description: The request body arrived late or the operation exceeded its deadline. Clients may retry with the same operation ID.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 408
+                  code:
+                    enum: [request_timeout]
+    Problem409:
+      description: Operation or resource conflict
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 409
+                  code:
+                    enum: [volume_shrink, volume_topology_unsupported, volume_quota, volume_contribution, volume_referenced, volume_not_ready, volume_writer_busy, volume_detach_held, volume_report_stale, permanent_quota, permanent_busy, permanent_management_conflict, permanent_report_authority, permanent_report_stale, permanent_placement_stale, ephemeral_intent_conflict, ephemeral_transition, ephemeral_quota, ephemeral_policy_denied, ephemeral_unsatisfiable, ephemeral_admission_changed, operation_conflict, already_exists, first_owner_setup_complete, parent_not_empty, membership_fanout_exceeded, last_owner, stale_incarnation, last_control_node, control_membership_required, node_has_reservations, node_has_direct_reservations, node_identity_in_use, role_has_reservations, node_not_active, failover_reserve_occupied, lease_key_already_issued, conflict, cancelled, control_checkpoint_required, control_leaf_key_inactive, ingress_already_published, ingress_port_taken, ingress_route_limit, ingress_listener_limit, ingress_attachment_unavailable, host_project_network_limit, project_host_addresses_exhausted, project_host_slices_exhausted, project_network_pool_exhausted, project_network_cleanup_pending, ingress_node_unavailable, ingress_platform_unavailable, ingress_withdrawal_pending, ingress_claim_stale, hostname_already_claimed, hostname_unavailable, hostname_proof_stale, hostname_limit, hostname_connection_limit, hostname_project_order_limit, hostname_installation_order_limit, hostname_order_pending, hostname_order_not_due, hostname_order_transition, shared_web_listener_required, shared_web_listener_in_use]
+    Problem410:
+      description: Cursor expired
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 410
+                  code:
+                    enum: [cursor_expired, capability_lease_ended]
+    Problem412:
+      headers:
+        ETag:
+          description: Current resource version on authorized permanent and volume mutations.
+          schema: {type: string}
+      description: Resource version changed
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 412
+                  code:
+                    enum: [version_conflict]
+    Problem413:
+      description: Request body too large
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 413
+                  code:
+                    enum: [payload_too_large]
+    Problem415:
+      description: Unsupported media type
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 415
+                  code:
+                    enum: [unsupported_media_type]
+    Problem422:
+      description: Invalid node budget or target capability refusal.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status: {const: 422}
+                  code: {enum: [budget_cpu_exceeded, budget_memory_exceeded, budget_disk_exceeded, budget_gpu_memory_exceeded, invalid_failover_reserve, capability_unsupported, limit_exceeded, display_size_exceeded, integrity_mismatch]}
+                anyOf:
+                  - required: [field]
+                    properties:
+                      code: {enum: [budget_cpu_exceeded, budget_memory_exceeded, budget_disk_exceeded, budget_gpu_memory_exceeded, invalid_failover_reserve]}
+                  - properties:
+                      code: {enum: [capability_unsupported, limit_exceeded, display_size_exceeded, integrity_mismatch]}
+    Problem428:
+      description: If-Match required
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 428
+                  code:
+                    enum: [precondition_required]
+    Problem429:
+      description: Request rate, connection limit or operation receipt quota exceeded
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 429
+                  code:
+                    enum: [receipt_quota_exceeded, rate_limited, capability_busy, hostname_verification_limited]
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+          description: Seconds before the next attempt.
+    Problem500:
+      description: Internal error
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 500
+                  code:
+                    enum: [internal]
+    Problem503:
+      description: >-
+        The store, the clock required for ephemeral leases or service
+        endpoints, or a capability session is unavailable, a
+        lease claim should be retried, or the node holds no voter's authority
+        for the write (`voter_required`). Retry with backoff; for
+        `voter_required`, send the request to a control voter.
+      headers:
+        Retry-After:
+          description: For lease_key_claim_raced or loss_retention_full, wait this many seconds and retry using the same Operation-Id.
+          required: false
+          schema: {type: integer, minimum: 1}
+        Canaveral-Leader:
+          description: The committed leader's API address for a control_leader_required response.
+          required: false
+          schema: {type: string}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 503
+                  code:
+                    enum: [unavailable, ephemeral_clock_unavailable, service_clock_unavailable, capability_unavailable, capability_remote, capability_channel_lost, capability_publish_uncertain, lease_key_claim_raced, voter_required, loss_retention_full, control_quorum_unavailable, control_leader_required, control_leader_address_unavailable, hostname_wrapping_key_unavailable]
+  schemas:
+    ImageRef:
+      type: object
+      required: [ id ]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+    SecretRef:
+      type: object
+      required: [ id ]
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+    PermanentManager:
+      oneOf:
+        - type: object
+          required: [ kind ]
+          properties:
+            kind: { const: direct }
+        - type: object
+          required: [ kind, id ]
+          properties:
+            kind: { const: stack }
+            id: { $ref: "#/components/schemas/Id" }
+        - type: object
+          required: [ kind, id ]
+          properties:
+            kind: { const: gitops }
+            id: { $ref: "#/components/schemas/Id" }
+        - type: object
+          required: [ kind, id ]
+          properties:
+            kind: { const: terraform }
+            id: { $ref: "#/components/schemas/Id" }
+    PermanentWriteManager:
+      oneOf:
+        - type: object
+          required: [ kind ]
+          properties:
+            kind: { const: direct }
+        - type: object
+          required: [ kind, id ]
+          properties:
+            kind: { const: stack }
+            id: { $ref: "#/components/schemas/Id" }
+    PermanentState:
+      enum: [ desired, deleting ]
+    PermanentReplicaState:
+      enum: [ starting, ready, not_ready, stopped, uncertain ]
+    PermanentConditionType:
+      enum:
+        [
+          reference_unresolved,
+          volume_not_ready,
+          volume_writer_busy,
+          volume_detach_held,
+          publication_pending,
+          readiness_pending,
+          not_ready,
+          host_uncertain,
+          management_drift,
+          deletion_pending,
+          scaling_down,
+          placement_blocked
+        ]
+    PermanentCondition:
+      type: object
+      required: [type, reason]
+      properties:
+        type: {$ref: '#/components/schemas/PermanentConditionType'}
+        reason: {type: string}
+        message: {type: string}
+        choices: {type: array, items: {type: string}}
+    PermanentWriteReceipt:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: {$ref: '#/components/schemas/Version'}
+    PermanentPatch:
+      type: object
+      additionalProperties: false
+      required: [spec]
+      properties:
+        spec:
+          type: object
+          description: RFC 7396 merge patch on the stored spec. Omitted keys are preserved, null removes an optional key and arrays are replaced in full.
+        manager: {$ref: '#/components/schemas/PermanentWriteManager'}
+    PermanentReplicaReport:
+      type: object
+      required: [ permitId, replica, generation, sequence, state, exits, restarts, stopEvidence ]
+      properties:
+        permitId: {$ref: "#/components/schemas/Version"}
+        replica: { type: integer, minimum: 0, maximum: 31 }
+        generation: { $ref: "#/components/schemas/Version" }
+        sequence: { $ref: "#/components/schemas/Version" }
+        state: { $ref: "#/components/schemas/PermanentReplicaState" }
+        exits: { type: integer, minimum: 0, maximum: 4294967295 }
+        restarts: { type: integer, minimum: 0, maximum: 4294967295 }
+        stopEvidence:
+          anyOf:
+            - enum: [ exit_confirmed, absence_confirmed ]
+            - { type: "null" }
+    PermanentManagement:
+      type: object
+      required: [ manager ]
+      properties:
+        manager: { $ref: "#/components/schemas/PermanentWriteManager" }
+    PermanentResourceAmounts:
+      type: "object"
+      required: ["cpuMillicores","memoryBytes","diskBytes","gpuMemoryBytes"]
+      properties:
+        cpuMillicores:
+          type: "integer"
+          minimum: 0
+          maximum: 9007199254740991
+        memoryBytes:
+          type: "integer"
+          minimum: 0
+          maximum: 9007199254740991
+        diskBytes:
+          type: "integer"
+          minimum: 0
+          maximum: 9007199254740991
+        gpuMemoryBytes:
+          type: "integer"
+          minimum: 0
+          maximum: 9007199254740991
+    PermanentProjectScope:
+      type: object
+      required:
+        - organisationId
+        - projectId
+      properties:
+        organisationId: {$ref: '#/components/schemas/Id'}
+        projectId: {$ref: '#/components/schemas/Id'}
+    ResourceAmounts:
+      type: "object"
+      additionalProperties: false
+      required: ["cpuMillicores","memoryBytes","diskBytes","gpuMemoryBytes"]
+      properties:
+        cpuMillicores:
+          type: "integer"
+          minimum: 0
+          maximum: 9007199254740991
+        memoryBytes:
+          type: "integer"
+          minimum: 0
+          maximum: 9007199254740991
+        diskBytes:
+          type: "integer"
+          minimum: 0
+          maximum: 9007199254740991
+        gpuMemoryBytes:
+          type: "integer"
+          minimum: 0
+          maximum: 9007199254740991
+    Id:
+      type: string
+      format: uuid
+    Timestamp:
+      type: integer
+      minimum: 0
+      maximum: 9007199254740991
+      description: Unix seconds. Expiry and lease timestamps use the installation clock anchored to UTC at bootstrap.
+    Version:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+    Name:
+      type: string
+      minLength: 1
+      maxLength: 128
+      pattern: '[^\s]'
+    Cursor:
+      type: string
+      minLength: 1
+      maxLength: 2048
+      description: Opaque cursor scoped to the authenticated principal, view and installation.
+    ErrorCode:
+      type: string
+      enum:
+        - hostname_reserved
+        - hostname_verification_limited
+        - hostname_invalid
+        - hostname_already_claimed
+        - hostname_unavailable
+        - hostname_proof_stale
+        - hostname_limit
+        - hostname_connection_limit
+        - hostname_project_order_limit
+        - hostname_installation_order_limit
+        - hostname_order_not_due
+        - hostname_order_transition
+        - hostname_order_pending
+        - shared_web_listener_required
+        - shared_web_listener_in_use
+        - ingress_invalid
+        - ingress_already_published
+        - ingress_refresh_rate_too_low
+        - ingress_wildcard_address
+        - ingress_loopback_address
+        - ingress_mesh_address
+        - ingress_project_address
+        - ingress_address_denied
+        - ingress_port_not_delegated
+        - ingress_port_taken
+        - ingress_route_limit
+        - ingress_listener_limit
+        - ingress_attachment_unavailable
+        - host_project_network_limit
+        - project_host_addresses_exhausted
+        - project_host_slices_exhausted
+        - project_network_pool_exhausted
+        - project_network_cleanup_pending
+        - ingress_node_unavailable
+        - ingress_platform_unavailable
+        - ingress_withdrawal_pending
+        - ingress_claim_stale
+        - volume_size_invalid
+        - volume_shrink
+        - volume_topology_unsupported
+        - volume_quota
+        - volume_contribution
+        - volume_referenced
+        - volume_not_ready
+        - volume_writer_busy
+        - volume_detach_held
+        - volume_report_stale
+        - volume_report_authority
+        - lease_key_already_issued
+        - lease_key_claim_raced
+        - capability_not_found
+        - capability_unsupported
+        - capability_unavailable
+        - capability_remote
+        - capability_busy
+        - capability_lease_ended
+        - capability_channel_lost
+        - capability_publish_uncertain
+        - ssh_host_key_changed
+        - invalid_path
+        - permission_denied
+        - conflict
+        - limit_exceeded
+        - display_size_exceeded
+        - integrity_mismatch
+        - cancelled
+        - deadline_exceeded
+        - io
+        - invalid_request
+        - unauthenticated
+        - invalid_credentials
+        - forbidden
+        - origin_rejected
+        - not_found
+        - method_not_allowed
+        - request_timeout
+        - operation_conflict
+        - control_membership_required
+        - control_checkpoint_required
+        - control_leaf_key_inactive
+        - already_exists
+        - first_owner_setup_complete
+        - parent_not_empty
+        - membership_fanout_exceeded
+        - last_owner
+        - cursor_expired
+        - version_conflict
+        - payload_too_large
+        - unsupported_media_type
+        - upgrade_required
+        - precondition_required
+        - receipt_quota_exceeded
+        - rate_limited
+        - certificate_change_forbidden
+        - node_identity_in_use
+        - untrusted_certificate_issuer
+        - role_has_reservations
+        - assignment_already_reserved
+        - reservation_limit_exceeded
+        - stale_incarnation
+        - last_control_node
+        - node_has_reservations
+        - node_has_direct_reservations
+        - node_not_active
+        - no_eligible_node
+        - node_affinity_mismatch
+        - node_excluded
+        - node_fenced
+        - node_draining
+        - node_over_committed
+        - node_tenancy_mismatch
+        - platform_mismatch
+        - macos_guest_limit
+        - preemption_required
+        - no_role
+        - architecture_mismatch
+        - insufficient_cpu
+        - insufficient_memory
+        - insufficient_disk
+        - insufficient_gpu_memory
+        - insufficient_failover_reserve
+        - failover_reserve_occupied
+        - budget_cpu_exceeded
+        - budget_memory_exceeded
+        - budget_disk_exceeded
+        - budget_gpu_memory_exceeded
+        - invalid_failover_reserve
+        - permanent_quota
+        - permanent_busy
+        - permanent_management_conflict
+        - permanent_report_authority
+        - permanent_report_stale
+        - permanent_placement_stale
+        - ephemeral_intent_conflict
+        - ephemeral_transition
+        - ephemeral_quota
+        - ephemeral_clock_unavailable
+        - service_clock_unavailable
+        - hostname_wrapping_key_unavailable
+        - ephemeral_policy_denied
+        - ephemeral_unsatisfiable
+        - ephemeral_admission_changed
+        - internal
+        - unavailable
+        - voter_required
+        - loss_retention_full
+        - control_quorum_unavailable
+        - control_leader_required
+        - control_leader_address_unavailable
+        - enrolment_unavailable
+    Problem:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - title
+        - status
+        - code
+      properties:
+        type:
+          type: string
+          format: uri
+          pattern: ^urn:canaveral:problem:[a-z_]+$
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        code: {$ref: '#/components/schemas/ErrorCode'}
+        field: {type: string, description: JSON Pointer to the invalid field when supplied.}
+        detail: {type: string, description: Operator diagnostics for a control membership request.}
+    NamePatch:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+      properties:
+        name: {$ref: '#/components/schemas/Name'}

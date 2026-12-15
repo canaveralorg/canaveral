@@ -2252,3 +2252,50 @@ async fn dropping_a_fetch_during_waiter_handoff_cancels_publication() {
     assert!(!path.join(id.name()).exists());
     fetch_bytes(&cache, id, revision, 1, CONTENT).await.unwrap();
 }
+
+#[tokio::test]
+async fn pins_need_verified_bytes_survive_reopen_and_release_once() {
+    let (_temp, path) = fixture();
+    let cache = Cache::create(&path, Limits::default()).unwrap();
+    let (id, revision) = asset(1, CONTENT);
+    // Nothing is stored yet: there is no verified image to pin.
+    assert_eq!(
+        cache.pin(id, EXECUTION, Exposure::Descriptor, op(1)).err(),
+        Some(Error::Missing)
+    );
+    fetch_bytes(&cache, id, revision, 2, CONTENT).await.unwrap();
+    let pin = cache
+        .pin(id, EXECUTION, Exposure::Descriptor, op(3))
+        .unwrap();
+    let mut bytes = Vec::new();
+    pin.file().read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, CONTENT);
+    drop(pin);
+    drop(cache);
+
+    // The pin is durable: it is still held after a reopen.
+    let (cache, recovery) = Cache::open(&path, Limits::default()).unwrap();
+    let pins = |recovery: &crate::Recovery| {
+        recovery
+            .observations
+            .iter()
+            .find(|observation| observation.image == Some(id))
+            .map(|observation| observation.pins.clone())
+            .unwrap()
+    };
+    assert!(pins(&recovery).contains(&EXECUTION));
+    assert_eq!(recovery.projects[&project(1)].pins, 1);
+
+    // The release takes effect exactly once. Its replay answers from the
+    // receipt; a new release of the same pin finds nothing to release.
+    cache.unpin(id, EXECUTION, op(4)).unwrap();
+    assert!(pins(&cache.inspect().unwrap()).is_empty());
+    assert_eq!(cache.unpin(id, EXECUTION, op(4)), Ok(()));
+    assert_eq!(cache.unpin(id, EXECUTION, op(5)), Err(Error::Missing));
+    let recovery = cache.inspect().unwrap();
+    assert!(pins(&recovery).is_empty());
+    assert_eq!(recovery.projects[&project(1)].pins, 0);
+    drop(cache);
+    let (_, recovery) = Cache::open(&path, Limits::default()).unwrap();
+    assert!(pins(&recovery).is_empty());
+}

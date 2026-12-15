@@ -1,5 +1,17 @@
 use super::*;
 use mutation::Access;
+use ports::{CapacityReservations, ClusterReservations};
+use std::collections::BTreeSet;
+
+mod images;
+pub(in crate::apply) mod keys;
+pub(super) use images::{forget_images, pin_images, pinned_images};
+use keys::{
+    ConsumerStoppedKey, CopyIdentityKey, CopyOwner, ExecutionVolumesKey, FloorKey,
+    FloorRevisionKey, LiveKey, OperationSequenceKey, RecoveryAuditKey, ReferenceKey, VolumeCopyKey,
+    VolumeKey, VolumeUsageKey,
+};
+use scope::{OwnedKey, OwnerView, Staged};
 
 fn scope(object: Object) -> Decision<ProjectScope> {
     match object.collection {
@@ -23,7 +35,7 @@ pub(super) fn access(object: Object, route: HttpRoute, create: bool) -> Decision
 }
 
 pub(super) fn internal_access(object: Object, step: &str) -> Decision<Access> {
-    let mut access = access(object, GET_VOLUME, false)?;
+    let mut access = access(object, route(OperationId::GetVolume), false)?;
     access.action = Action::Internal;
     access.method = Some("INTERNAL");
     access.path.push('/');
@@ -51,7 +63,7 @@ fn host(reader: &impl Reader, identity: Identity) -> Decision<NodeActor> {
     let Identity::Node(actor) = identity else {
         return Err(ErrorCode::VolumeReportAuthority.into());
     };
-    let node = mutation::current_node(reader, actor).map_err(|error| match error {
+    let node = mutation::cluster_view::node_at(reader, actor).map_err(|error| match error {
         Failure::Rejected(_) => Failure::Rejected(ErrorCode::VolumeReportAuthority),
         other => other,
     })?;
@@ -82,7 +94,7 @@ fn audit_recovery(
     copy: VolumeCopy,
     action: VolumeRecoveryAction,
 ) -> Decision<()> {
-    let Identity::Person { account, .. } = identity else {
+    let Some(account) = identity.account() else {
         return Err(ErrorCode::Forbidden.into());
     };
     let operation = command
@@ -90,15 +102,10 @@ fn audit_recovery(
         .as_ref()
         .ok_or(ErrorCode::InvalidRequest)?;
     let at = maintenance::clock(reader)?.at;
-    plan.put(
-        RecordKey::VolumeRecoveryAudit {
-            actor: account,
-            operation_id: operation.id,
-            object,
-            action,
-            at,
-        },
-        Record::VolumeRecoveryAudit(VolumeRecoveryAudit {
+    stage(
+        plan,
+        RecoveryAuditKey::new(account, operation.id, object, action, at),
+        VolumeRecoveryAudit {
             actor: account,
             object,
             node: copy.node,
@@ -106,7 +113,7 @@ fn audit_recovery(
             epoch: copy.epoch,
             at,
             action,
-        }),
+        },
     );
     Ok(())
 }
@@ -118,8 +125,7 @@ pub(in crate::apply) fn mark_node_copies_stale(
     copies: &[Uuid],
 ) -> Decision<()> {
     for &copy_id in copies {
-        let Some(Record::VolumeCopyOwner(object)) =
-            reader.get(&RecordKey::VolumeCopyIdentity(copy_id))?
+        let Some(CopyOwner::Live(object)) = view(reader).get(&CopyIdentityKey::new(copy_id))?
         else {
             return Err(StoreError::Corrupt.into());
         };
@@ -147,11 +153,7 @@ fn row(reader: &impl Reader, object: Object) -> Decision<Volume> {
 }
 
 fn copy(reader: &impl Reader, object: Object) -> StorageResult<Option<VolumeCopy>> {
-    match reader.get(&RecordKey::VolumeCopy(object))? {
-        None => Ok(None),
-        Some(Record::VolumeCopy(value)) => Ok(Some(*value)),
-        _ => Err(StoreError::Corrupt),
-    }
+    Ok(view(reader).get(&VolumeCopyKey::new(object))?.flatten())
 }
 
 pub(super) fn copy_view(
@@ -174,21 +176,19 @@ fn floor_collection(node_id: Uuid) -> Collection {
     Collection::VolumeEngineFloors { node_id }
 }
 
-fn floor_key(node_id: Uuid, volume_id: Uuid) -> RecordKey {
-    RecordKey::Subject(Subject::Object(obj(floor_collection(node_id), volume_id)))
-}
-
 pub(super) fn engine_floor(
     reader: &impl Reader,
     identity: Identity,
     volume_id: Uuid,
 ) -> Decision<View> {
     let node = host(reader, identity)?;
-    match reader.get(&floor_key(node.node_id, volume_id))? {
+    let key = FloorKey {
+        node_id: node.node_id,
+        volume_id,
+    };
+    match view(reader).get(&key)? {
         None => Ok(View::VolumeEngineFloor(None)),
-        Some(Record::VolumeEngineFloor(floor)) if floor.volume_id == volume_id => {
-            Ok(View::VolumeEngineFloor(Some(floor)))
-        }
+        Some(floor) if floor.volume_id == volume_id => Ok(View::VolumeEngineFloor(Some(floor))),
         _ => Err(StoreError::Corrupt.into()),
     }
 }
@@ -224,29 +224,28 @@ pub(super) fn engine_floors(
 }
 
 fn floor_revision(reader: &impl Reader, node_id: Uuid) -> StorageResult<Version> {
-    match reader.get(&RecordKey::VolumeFloorRevision(node_id))? {
-        None => Ok(0),
-        Some(Record::ExecutionRevision(revision)) => Ok(revision),
-        _ => Err(StoreError::Corrupt),
-    }
+    Ok(view(reader)
+        .get(&FloorRevisionKey::new(node_id))?
+        .unwrap_or(0))
 }
 
 fn bump_floor_revision(plan: &mut Plan, reader: &impl Reader, node_id: Uuid) -> StorageResult<()> {
     let revision = floor_revision(reader, node_id)?
         .checked_add(1)
         .ok_or(StoreError::Corrupt)?;
-    plan.put(
-        RecordKey::VolumeFloorRevision(node_id),
-        Record::ExecutionRevision(revision),
-    );
+    stage(plan, FloorRevisionKey::new(node_id), revision);
     Ok(())
 }
 
 fn write_floor(plan: &mut Plan, object: Object, copy: VolumeCopy, deleted: bool) {
     let volume_id = volume_engine_id(object);
-    plan.put(
-        floor_key(copy.node.node_id, volume_id),
-        Record::VolumeEngineFloor(VolumeEngineFloor {
+    stage(
+        plan,
+        FloorKey {
+            node_id: copy.node.node_id,
+            volume_id,
+        },
+        VolumeEngineFloor {
             volume_id,
             copy_id: copy.id,
             generation: copy.engine_generation,
@@ -262,15 +261,25 @@ fn write_floor(plan: &mut Plan, object: Object, copy: VolumeCopy, deleted: bool)
                     )
                 }),
             answered_epoch: copy.answered_epoch,
-        }),
+        },
     );
 }
 
-fn live_key(object: Object, project: ProjectScope) -> RecordKey {
-    RecordKey::Subject(Subject::Object(obj(
-        Collection::LiveVolumes { project },
-        object.id,
-    )))
+fn live_key(object: Object, project: ProjectScope) -> LiveKey {
+    LiveKey {
+        project,
+        volume_id: object.id,
+    }
+}
+
+/// Storage's view of the committed records of one transaction.
+fn view(reader: &impl Reader) -> OwnerView<'_> {
+    OwnerView::reader(reader)
+}
+
+/// Stages one of Storage's own records.
+fn stage<K: OwnedKey>(plan: &mut Plan, key: K, value: K::Value) {
+    plan.stage(Staged::new(key, value));
 }
 
 fn publish(
@@ -318,28 +327,41 @@ fn publish(
                 conditions.push(VolumeCondition::AttachmentPending);
             }
         }
-        plan.put(
-            RecordKey::VolumeCopy(object),
-            Record::VolumeCopy(Box::new(copy)),
-        );
+        stage(plan, VolumeCopyKey::new(object), Some(copy));
     } else if value.state == VolumeState::Desired {
         conditions.push(VolumeCondition::AllocationPending);
     }
     value.conditions = conditions;
     let key = live_key(object, value.project);
     let value = Resource::Volume(Box::new(value));
-    plan.put(key, Record::Resource(value.clone()));
-    plan.upsert(Subject::Object(object), value.clone());
+    stage(plan, key, Some(value.clone()));
+    // An upsert of the volume's row, staged under Storage's key.
+    stage(plan, VolumeKey(object), value.clone());
+    plan.events.push((
+        Subject::Object(object),
+        Change::Upsert {
+            resource: value.clone(),
+        },
+    ));
     plan.outcome = Applied::Resource(value);
     Ok(())
 }
 
-pub(super) fn usage(reader: &impl Reader, scope: EphemeralScope) -> StorageResult<u64> {
-    match reader.get(&RecordKey::VolumeUsage(scope))? {
-        None => Ok(0),
-        Some(Record::VolumeBytes(bytes)) => Ok(bytes),
-        _ => Err(StoreError::Corrupt),
-    }
+/// The volume bytes `scope` holds: Storage's usage fact, read at the
+/// revision of `view`. Project deletion composes it to decide whether a
+/// project is empty.
+pub(super) fn project_volume_usage(
+    view: &OwnerView<'_>,
+    scope: EphemeralScope,
+) -> StorageResult<u64> {
+    Ok(view
+        .get(&VolumeUsageKey::new(scope))?
+        .flatten()
+        .unwrap_or(0))
+}
+
+fn usage(reader: &impl Reader, scope: EphemeralScope) -> StorageResult<u64> {
+    project_volume_usage(&view(reader), scope)
 }
 
 fn quota(
@@ -364,13 +386,10 @@ fn quota(
             .checked_add(new)
             .filter(|bytes| *bytes <= limit)
             .ok_or(ErrorCode::VolumeQuota)?;
-        plan.put(
-            RecordKey::VolumeUsage(scope),
-            if bytes == 0 {
-                Record::Pruned
-            } else {
-                Record::VolumeBytes(bytes)
-            },
+        stage(
+            plan,
+            VolumeUsageKey::new(scope),
+            (bytes != 0).then_some(bytes),
         );
     }
     Ok(())
@@ -383,46 +402,13 @@ fn validate_size(bytes: u64) -> Decision<()> {
     Ok(())
 }
 
-fn candidate(node: &Node, volume: &Volume) -> Decision<()> {
+/// Whether `node` may hold `volume`'s copy. Storage decides the placement
+/// pin; Cluster decides whether the node hosts volumes for the organisation.
+fn candidate(cluster: &impl CapacityReservations, node: &Node, volume: &Volume) -> Decision<()> {
     if matches!(volume.spec.placement, VolumePlacement::Local { node_id } if node_id != node.id) {
         return Err(ErrorCode::VolumeNotReady.into());
     }
-    if !node.cluster.roles.host.contains(&HostRole::Volume) {
-        return Err(ErrorCode::NoRole.into());
-    }
-    if node.cluster.state != NodeState::Active
-        || node.cluster.placement.draining
-        || node.cluster.placement.fenced
-    {
-        return Err(ErrorCode::VolumeNotReady.into());
-    }
-    if !node
-        .cluster
-        .tenancy
-        .permits(Some(volume.project.organisation_id), WorkloadKind::General)
-    {
-        return Err(ErrorCode::NodeTenancyMismatch.into());
-    }
-    Ok(())
-}
-
-fn reserve(ledger: &mut CapacityLedger, node: &Node, copy_id: Uuid, bytes: u64) -> Decision<()> {
-    if !ledger.volume_copies.contains_key(&copy_id)
-        && ledger.volume_copies.len() >= MAX_NODE_VOLUME_COPIES
-    {
-        return Err(ErrorCode::VolumeContribution.into());
-    }
-    ledger.volume_copies.insert(copy_id, bytes);
-    let (permanent, ephemeral, borrowed) = ledger.usage();
-    ledger.check_totals(
-        node.cluster.budgets,
-        node.inventory.capacity(),
-        permanent,
-        ephemeral,
-        borrowed,
-    )?;
-    ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
-    Ok(())
+    cluster.volume_host(node, volume.project.organisation_id)
 }
 
 pub(super) fn plan_volume(
@@ -435,6 +421,7 @@ pub(super) fn plan_volume(
     if value.state != VolumeState::Desired || copy(reader, object)?.is_some() {
         return Ok(View::VolumeAllocation(None));
     }
+    let cluster = ClusterReservations::reading(reader);
     let mut after = None;
     loop {
         let page = reader.objects(Collection::Nodes, after, 128)?;
@@ -446,12 +433,10 @@ pub(super) fn plan_volume(
             let Record::Resource(Resource::Node(node)) = record else {
                 continue;
             };
-            if candidate(&node, &value).is_err() {
+            if candidate(&cluster, &node, &value).is_err() {
                 continue;
             }
-            let mut ledger = mutation::node_ledger(reader, node.id)?;
-            let ledger_revision = ledger.revision;
-            if reserve(&mut ledger, &node, Uuid::nil(), value.spec.size_bytes).is_ok() {
+            if let Some(ledger_revision) = cluster.probe_volume(&node, value.spec.size_bytes)? {
                 return Ok(View::VolumeAllocation(Some(VolumeAllocation {
                     node: NodeActor {
                         node_id: node.id,
@@ -469,40 +454,38 @@ fn references(project: ProjectScope, volume_id: Uuid) -> Collection {
     Collection::VolumeReferences { project, volume_id }
 }
 
+/// Records which volumes `object` refers to. Callers pass the volume IDs of
+/// the consumer before and after the change (empty when it did not or no
+/// longer exists); Storage never reads the consumer itself.
 pub(super) fn update_references(
     plan: &mut Plan,
     object: Object,
     project: ProjectScope,
-    before: Option<&PermanentSpec>,
-    after: Option<&PermanentSpec>,
+    before: &BTreeSet<Uuid>,
+    after: &BTreeSet<Uuid>,
 ) {
-    let before = before.map(PermanentSpec::volume_ids).unwrap_or_default();
-    let after = after.map(PermanentSpec::volume_ids).unwrap_or_default();
     for (&id, record) in before
-        .difference(&after)
-        .map(|id| (id, Record::Pruned))
-        .chain(
-            after
-                .difference(&before)
-                .map(|id| (id, Record::Grant(object))),
-        )
+        .difference(after)
+        .map(|id| (id, None))
+        .chain(after.difference(before).map(|id| (id, Some(object))))
     {
-        plan.put(
-            RecordKey::Subject(Subject::Object(obj(
-                references(project, id),
-                permanent_assignment(object, 0),
-            ))),
+        stage(
+            plan,
+            ReferenceKey {
+                project,
+                volume_id: id,
+                consumer: permanent_assignment(object, 0),
+            },
             record,
         );
     }
 }
 
 fn execution_volumes(reader: &impl Reader, work: PermanentWork) -> StorageResult<Vec<Object>> {
-    match reader.get(&RecordKey::ExecutionVolumes(work.permit.id))? {
-        None => Ok(Vec::new()),
-        Some(Record::VolumeObjects(objects)) => Ok(objects),
-        _ => Err(StoreError::Corrupt),
-    }
+    Ok(view(reader)
+        .get(&ExecutionVolumesKey::new(work.permit.id))?
+        .flatten()
+        .unwrap_or_default())
 }
 
 pub(super) fn mark_stopped(
@@ -511,37 +494,32 @@ pub(super) fn mark_stopped(
     work: PermanentWork,
 ) -> StorageResult<()> {
     if !execution_volumes(reader, work)?.is_empty() {
-        plan.put(
-            RecordKey::VolumeConsumerStopped(work.permit.id),
-            Record::ExecutionRevision(work.permit.id),
+        stage(
+            plan,
+            ConsumerStoppedKey::new(work.permit.id),
+            Some(work.permit.id),
         );
     }
     Ok(())
 }
 
 pub(super) fn ensure_detached(reader: &impl Reader, permit: ReportPermit) -> Decision<()> {
-    if reader
-        .get(&RecordKey::ExecutionVolumes(permit.id))?
-        .is_some()
-    {
+    if view(reader).contains(&ExecutionVolumesKey::new(permit.id))? {
         return Err(ErrorCode::VolumeWriterBusy.into());
     }
     Ok(())
 }
 
+/// Whether the volumes `volume_ids` of project `project` let replica
+/// `replica` of `consumer` run under `permit`, and on which node.
 pub(super) fn requirements(
     reader: &impl Reader,
-    value: &PermanentResource,
+    consumer: Object,
+    project: ProjectScope,
+    volume_ids: &BTreeSet<Uuid>,
     replica: u16,
     permit: Option<ReportPermit>,
 ) -> Decision<VolumeRequirements> {
-    let object = obj(
-        Collection::Permanent {
-            project: value.project,
-            resource_kind: value.spec.kind(),
-        },
-        value.id,
-    );
     let mut result = VolumeRequirements {
         node: None,
         access: VolumeAccess::Ready,
@@ -552,8 +530,8 @@ pub(super) fn requirements(
             access: VolumeAccess::Blocked(reason),
         })
     };
-    for id in value.spec.volume_ids() {
-        let volume = volume_object(value.project, id);
+    for &id in volume_ids {
+        let volume = volume_object(project, id);
         let Some(copy) = copy(reader, volume)? else {
             return blocked(ErrorCode::VolumeNotReady);
         };
@@ -562,7 +540,7 @@ pub(super) fn requirements(
             let mine = permit.is_some_and(|permit| {
                 attachment.work
                     == (PermanentWork {
-                        object,
+                        object: consumer,
                         replica,
                         permit,
                     })
@@ -587,8 +565,8 @@ pub(super) fn requirements(
         {
             return blocked(ErrorCode::VolumeNotReady);
         }
-        match mutation::current_node(reader, copy.node) {
-            Ok(node) if candidate(&node, &row).is_ok() => {}
+        match mutation::cluster_view::node_at(reader, copy.node) {
+            Ok(node) if candidate(&ClusterReservations::reading(reader), &node, &row).is_ok() => {}
             Ok(_) | Err(Failure::Rejected(_)) => return blocked(ErrorCode::VolumeNotReady),
             Err(error) => return Err(error),
         }
@@ -597,23 +575,40 @@ pub(super) fn requirements(
     Ok(result)
 }
 
+/// [`requirements`] for the execution that `authority` describes.
+fn authority_requirements(
+    reader: &impl Reader,
+    authority: &permanent::ExecutionAuthority,
+    replica: u16,
+) -> Decision<VolumeRequirements> {
+    requirements(
+        reader,
+        authority.consumer,
+        authority.resource_project,
+        &authority.volume_ids,
+        replica,
+        authority.permit,
+    )
+}
+
 fn grant_attachments(
     reader: &impl Reader,
     identity: Identity,
     work: PermanentWork,
 ) -> Decision<Plan> {
-    let view = permanent::execution(reader, identity, work.object, work.replica)?;
-    if view.permit != Some(work.permit) || !view.runnable {
+    let authority = permanent::execution_authority(reader, identity, work.object, work.replica)?;
+    let volumes = authority_requirements(reader, &authority, work.replica)?;
+    if authority.permit != Some(work.permit) || !authority.runnable {
         return Err(ErrorCode::PermanentReportStale.into());
     }
-    if let VolumeAccess::Blocked(reason) = view.volumes.access {
+    if let VolumeAccess::Blocked(reason) = volumes.access {
         return Err(reason.into());
     }
     let mut plan = Plan::new(Applied::Empty);
     let mut objects = execution_volumes(reader, work)?;
     let mut advanced_floor = false;
-    for id in view.resource.spec.volume_ids() {
-        let volume = volume_object(view.resource.project, id);
+    for &id in &authority.volume_ids {
+        let volume = volume_object(authority.resource_project, id);
         let mut copy = copy(reader, volume)?.ok_or(StoreError::Corrupt)?;
         if copy
             .attachment
@@ -646,9 +641,10 @@ fn grant_attachments(
         bump_floor_revision(&mut plan, reader, work.node().node_id)?;
     }
     if !objects.is_empty() {
-        plan.put(
-            RecordKey::ExecutionVolumes(work.permit.id),
-            Record::VolumeObjects(objects),
+        stage(
+            &mut plan,
+            ExecutionVolumesKey::new(work.permit.id),
+            Some(objects),
         );
     }
     plan.outcome = Applied::Empty;
@@ -662,13 +658,13 @@ fn finish_delete(
     value: &Volume,
 ) -> Decision<()> {
     quota(plan, reader, value.project, value.spec.size_bytes, 0)?;
-    plan.put(live_key(object, value.project), Record::Pruned);
+    stage(plan, live_key(object, value.project), None);
     if let Some(copy) = copy(reader, object)? {
-        plan.put(RecordKey::VolumeCopyIdentity(copy.id), Record::Tombstone);
+        stage(plan, CopyIdentityKey::new(copy.id), CopyOwner::Retired);
         write_floor(plan, object, copy, true);
         bump_floor_revision(plan, reader, copy.node.node_id)?;
     }
-    plan.put(RecordKey::VolumeCopy(object), Record::Pruned);
+    stage(plan, VolumeCopyKey::new(object), None);
     plan.delete(object, value.version)?;
     plan.outcome = Applied::Empty;
     Ok(())
@@ -682,9 +678,7 @@ fn publish_write(
     copy: Option<VolumeCopy>,
 ) -> Decision<()> {
     publish(plan, object, value, copy)?;
-    if let (Identity::Key { read: false, .. }, Applied::Resource(resource)) =
-        (identity, &plan.outcome)
-    {
+    if let (true, Applied::Resource(resource)) = (identity.write_only(), &plan.outcome) {
         plan.outcome = Applied::PermanentReceipt {
             version: resource.version(),
         };
@@ -726,10 +720,7 @@ pub(super) fn prepare(
         if matches!(spec.placement, VolumePlacement::Replicated { .. }) {
             return Err(ErrorCode::VolumeTopologyUnsupported.into());
         }
-        if reader
-            .get(&RecordKey::Subject(Subject::Object(object)))?
-            .is_some()
-        {
+        if view(reader).contains(&VolumeKey(object))? {
             return Err(ErrorCode::AlreadyExists.into());
         }
         quota(&mut plan, reader, project, 0, spec.size_bytes)?;
@@ -782,17 +773,14 @@ pub(super) fn prepare(
             if stored_copy.is_some() || value.state != VolumeState::Desired {
                 return Err(ErrorCode::VolumeNotReady.into());
             }
-            if copy_id.is_nil()
-                || reader
-                    .get(&RecordKey::VolumeCopyIdentity(copy_id))?
-                    .is_some()
-            {
+            if copy_id.is_nil() || view(reader).contains(&CopyIdentityKey::new(copy_id))? {
                 return Err(ErrorCode::AlreadyExists.into());
             }
-            let node = mutation::current_node(reader, node)?;
-            candidate(&node, &value)?;
-            let mut ledger = mutation::node_ledger(reader, node.id)?;
-            mutation::expect_version(ledger.revision, Some(expected_ledger))?;
+            let cluster = ClusterReservations::new(reader, command.at);
+            let node = mutation::cluster_view::node_at(reader, node)?;
+            candidate(&cluster, &node, &value)?;
+            let ledger_revision = cluster.ledger(node.id)?.ledger.revision;
+            mutation::expect_version(ledger_revision, Some(expected_ledger))?;
             quota(
                 &mut plan,
                 reader,
@@ -800,13 +788,11 @@ pub(super) fn prepare(
                 value.spec.size_bytes,
                 value.spec.size_bytes,
             )?;
-            reserve(&mut ledger, &node, copy_id, value.spec.size_bytes)?;
-            let accounting = mutation::write_ledger(node.clone(), ledger, command.at)?;
-            plan.writes.extend(accounting.writes);
-            plan.events.extend(accounting.events);
-            plan.put(
-                RecordKey::VolumeCopyIdentity(copy_id),
-                Record::VolumeCopyOwner(object),
+            cluster.charge_volume(&mut plan, &node, copy_id, value.spec.size_bytes)?;
+            stage(
+                &mut plan,
+                CopyIdentityKey::new(copy_id),
+                CopyOwner::Live(object),
             );
             let bytes = value.spec.size_bytes;
             let engine_generation = value.generation;
@@ -864,11 +850,9 @@ pub(super) fn prepare(
             let copy = if let Some(mut copy) = stored_copy {
                 if copy.reserved_bytes != size_bytes {
                     let node = live_copy_node(reader, copy)?;
-                    let mut ledger = mutation::node_ledger(reader, node.id)?;
-                    reserve(&mut ledger, &node, copy.id, size_bytes).map_err(volume_grow_error)?;
-                    let accounting = mutation::write_ledger(node, ledger, command.at)?;
-                    plan.writes.extend(accounting.writes);
-                    plan.events.extend(accounting.events);
+                    ClusterReservations::new(reader, command.at)
+                        .charge_volume(&mut plan, &node, copy.id, size_bytes)
+                        .map_err(volume_grow_error)?;
                     copy.reserved_bytes = size_bytes;
                 }
                 Some(copy)
@@ -947,8 +931,8 @@ pub(super) fn prepare(
                 copy,
                 VolumeRecoveryAction::Discard,
             )?;
-            plan.put(RecordKey::VolumeCopyIdentity(copy.id), Record::Tombstone);
-            plan.put(RecordKey::VolumeCopy(object), Record::Pruned);
+            stage(&mut plan, CopyIdentityKey::new(copy.id), CopyOwner::Retired);
+            stage(&mut plan, VolumeCopyKey::new(object), None);
             write_floor(&mut plan, object, copy, true);
             bump_floor_revision(&mut plan, reader, copy.node.node_id)?;
             value.state = VolumeState::Deleting;
@@ -972,8 +956,13 @@ pub(super) fn prepare(
                     .filter(|a| a.first_dispatch.is_none() && !a.held)
                 {
                     let work = attachment.work;
-                    let view = permanent::execution(reader, identity, work.object, work.replica)?;
-                    if view.permit == Some(work.permit) && view.runnable {
+                    let authority = permanent::execution_authority(
+                        reader,
+                        identity,
+                        work.object,
+                        work.replica,
+                    )?;
+                    if authority.permit == Some(work.permit) && authority.runnable {
                         return Err(ErrorCode::VolumeWriterBusy.into());
                     }
                     detach(&mut plan, reader, object, &mut copy)?;
@@ -1000,10 +989,7 @@ pub(super) fn prepare(
                 write_floor(&mut plan, object, copy, false);
                 bump_floor_revision(&mut plan, reader, copy.node.node_id)?;
             }
-            plan.put(
-                RecordKey::VolumeCopy(object),
-                Record::VolumeCopy(Box::new(copy)),
-            );
+            stage(&mut plan, VolumeCopyKey::new(object), Some(copy));
             plan.outcome = Applied::VolumeDispatch(dispatch);
         }
         ReportVolume { report, .. } => {
@@ -1028,7 +1014,7 @@ pub(super) fn prepare(
 }
 
 fn live_copy_node(reader: &impl Reader, copy: VolumeCopy) -> Decision<Node> {
-    mutation::current_node(reader, copy.node).map_err(|error| match error {
+    mutation::cluster_view::node_at(reader, copy.node).map_err(|error| match error {
         Failure::Rejected(_) => ErrorCode::VolumeNotReady.into(),
         other => other,
     })
@@ -1058,12 +1044,15 @@ fn release_copy(reader: &impl Reader, copy: VolumeCopy, at: Timestamp) -> Decisi
     } else {
         live_copy_node(reader, copy)?
     };
-    let mut ledger = mutation::node_ledger(reader, node.id)?;
-    if ledger.volume_copies.remove(&copy.id) != Some(copy.reserved_bytes) {
-        return Err(StoreError::Corrupt.into());
-    }
-    ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
-    mutation::write_ledger(node, ledger, at)
+    // Each caller replaces its plan with this one and sets the outcome.
+    let mut plan = Plan::new(Applied::Empty);
+    ClusterReservations::new(reader, at).release_volume(
+        &mut plan,
+        &node,
+        copy.id,
+        copy.reserved_bytes,
+    )?;
+    Ok(plan)
 }
 
 fn begin(
@@ -1111,12 +1100,8 @@ fn begin(
     if !allowed {
         return Err(ErrorCode::VolumeNotReady.into());
     }
-    let key = RecordKey::VolumeOperationSequence(copy.node.node_id);
-    let previous = match reader.get(&key)? {
-        None => 0,
-        Some(Record::ExecutionRevision(value)) => value,
-        _ => return Err(StoreError::Corrupt.into()),
-    };
+    let key = OperationSequenceKey::new(copy.node.node_id);
+    let previous = view(reader).get(&key)?.unwrap_or(0);
     let operation_id = previous
         .checked_add(1)
         .filter(|id| *id <= MAX_API_INTEGER)
@@ -1152,16 +1137,22 @@ fn begin(
             .ok_or(StoreError::Corrupt)?
             .attached = false;
     }
-    plan.put(key, Record::ExecutionRevision(operation_id));
+    stage(plan, key, operation_id);
     Ok(dispatch)
 }
 
 fn attach_authority(reader: &impl Reader, copy: &VolumeCopy) -> Decision<PermanentWork> {
     let work = copy.attachment.ok_or(StoreError::Corrupt)?.work;
-    let view = permanent::execution(reader, Identity::Node(copy.node), work.object, work.replica)?;
-    if view.permit != Some(work.permit)
-        || !view.runnable
-        || matches!(view.volumes.access, VolumeAccess::Blocked(_))
+    let authority = permanent::execution_authority(
+        reader,
+        Identity::Node(copy.node),
+        work.object,
+        work.replica,
+    )?;
+    let volumes = authority_requirements(reader, &authority, work.replica)?;
+    if authority.permit != Some(work.permit)
+        || !authority.runnable
+        || matches!(volumes.access, VolumeAccess::Blocked(_))
     {
         return Err(ErrorCode::PermanentReportStale.into());
     }
@@ -1169,10 +1160,9 @@ fn attach_authority(reader: &impl Reader, copy: &VolumeCopy) -> Decision<Permane
 }
 
 fn consumer_stopped(reader: &impl Reader, work: PermanentWork) -> StorageResult<bool> {
-    Ok(
-        reader.get(&RecordKey::VolumeConsumerStopped(work.permit.id))?
-            == Some(Record::ExecutionRevision(work.permit.id)),
-    )
+    // Compared as stored, so a row of another shape reads as not stopped.
+    let key = ConsumerStoppedKey::new(work.permit.id).record_key();
+    Ok(view(reader).committed().get(&key)? == Some(Record::ExecutionRevision(work.permit.id)))
 }
 
 fn detach(
@@ -1185,18 +1175,12 @@ fn detach(
     let mut objects = execution_volumes(reader, work)?;
     objects.retain(|entry| *entry != object);
     if objects.is_empty() {
-        plan.put(
-            RecordKey::VolumeConsumerStopped(work.permit.id),
-            Record::Pruned,
-        );
+        stage(plan, ConsumerStoppedKey::new(work.permit.id), None);
     }
-    plan.put(
-        RecordKey::ExecutionVolumes(work.permit.id),
-        if objects.is_empty() {
-            Record::Pruned
-        } else {
-            Record::VolumeObjects(objects)
-        },
+    stage(
+        plan,
+        ExecutionVolumesKey::new(work.permit.id),
+        (!objects.is_empty()).then_some(objects),
     );
     Ok(())
 }

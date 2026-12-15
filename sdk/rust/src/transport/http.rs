@@ -1,15 +1,20 @@
 //! HTTP and WebSocket over the network. This is the only module that knows
-//! the libraries for them, and `script/check_boundaries.mjs` keeps it that way.
+//! the libraries for them, and `script/check-boundaries.mjs` keeps it that way.
 
 use super::{invalid_frame, Failure, Frame, Request, Response, Upgrade};
 use crate::{ApiOrigin, ConfigError, Error, TransportError};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{header, Method, RequestBuilder, StatusCode};
-use std::time::Duration;
+use std::{
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    task::{Context, Poll},
+    time::Duration,
+};
 use tokio_tungstenite::{
     tungstenite::{
         handshake::{client::generate_key, derive_accept_key},
         protocol::{Message, Role, WebSocketConfig},
+        Error as WsError,
     },
     WebSocketStream,
 };
@@ -26,6 +31,19 @@ fn sending(error: reqwest::Error) -> Failure {
 /// The URL can hold a cursor, so it stays out of the error.
 fn io(error: reqwest::Error) -> Error {
     TransportError::new(error.without_url()).into()
+}
+
+/// The loopback addresses that a cleartext `localhost` origin connects to.
+fn loopback_pins(origin: &ApiOrigin) -> Vec<SocketAddr> {
+    let url = origin.url();
+    if url.scheme() != "http" || url.host_str() != Some("localhost") {
+        return Vec::new();
+    }
+    let port = url.port_or_known_default().unwrap_or(80);
+    vec![
+        SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+    ]
 }
 
 pub(crate) struct Http {
@@ -45,6 +63,12 @@ impl Http {
             .tls_built_in_root_certs(false)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(timeout);
+        // Cleartext carries the credential, so `localhost` must reach this
+        // machine, whatever a resolver or a hosts file says.
+        let pins = loopback_pins(origin);
+        if !pins.is_empty() {
+            builder = builder.resolve_to_addrs("localhost", &pins);
+        }
         if origin.is_https() {
             let pem = ca_certificate.ok_or(ConfigError::CaCertificateRequired)?;
             let root = reqwest::Certificate::from_pem(pem)
@@ -139,9 +163,10 @@ impl Http {
             .max_message_size(Some(max_message_bytes))
             .max_frame_size(Some(max_message_bytes));
         let stream = WebSocketStream::from_raw_socket(connection, Role::Client, Some(config)).await;
-        Ok(Upgrade::Socket(super::Socket::Http(Box::new(HttpSocket(
+        Ok(Upgrade::Socket(super::Socket::Http(Box::new(HttpSocket {
             stream,
-        )))))
+            limit: max_message_bytes,
+        }))))
     }
 }
 
@@ -181,31 +206,71 @@ async fn read(
     }
 }
 
-pub(crate) struct HttpSocket(WebSocketStream<reqwest::Upgraded>);
+pub(crate) struct HttpSocket {
+    stream: WebSocketStream<reqwest::Upgraded>,
+    /// The largest message, which a longer one exceeds for good.
+    limit: usize,
+}
 
 impl HttpSocket {
     pub async fn send(&mut self, text: String) -> Result<(), Error> {
-        self.0
+        self.stream
             .send(Message::Text(text.into()))
             .await
             .map_err(|error| TransportError::new(error).into())
     }
 
+    pub async fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
+        self.stream
+            .send(Message::Binary(bytes.into()))
+            .await
+            .map_err(|error| TransportError::new(error).into())
+    }
+
     /// The next frame. Reading also answers the server's pings.
-    pub async fn receive(&mut self) -> Result<Frame, Error> {
+    pub fn poll_receive(&mut self, context: &mut Context<'_>) -> Poll<Result<Frame, Error>> {
         loop {
-            match self.0.next().await {
-                Some(Ok(Message::Text(text))) => return Ok(Frame::Text(text.as_str().to_owned())),
-                Some(Ok(Message::Binary(bytes))) => return Ok(Frame::Binary(bytes.into())),
-                Some(Ok(Message::Close(close))) => {
-                    return Err(Error::Closed {
-                        code: close.map(|close| close.code.into()),
-                    })
+            let next = match self.stream.poll_next_unpin(context) {
+                Poll::Ready(next) => next,
+                Poll::Pending => return Poll::Pending,
+            };
+            return Poll::Ready(match next {
+                Some(Ok(Message::Text(text))) => Ok(Frame::Text(text.as_str().to_owned())),
+                Some(Ok(Message::Binary(bytes))) => Ok(Frame::Binary(bytes.into())),
+                Some(Ok(Message::Close(close))) => Err(Error::Closed {
+                    code: close.map(|close| close.code.into()),
+                }),
+                Some(Ok(_)) => continue,
+                // The same message would arrive again after a reconnect.
+                Some(Err(WsError::Capacity(_))) => {
+                    Err(Error::ResponseTooLarge { limit: self.limit })
                 }
-                Some(Ok(_)) => {}
-                Some(Err(error)) => return Err(TransportError::new(error).into()),
-                None => return Err(TransportError::ended().into()),
-            }
+                Some(Err(error)) => Err(TransportError::new(error).into()),
+                None => Err(TransportError::ended().into()),
+            });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cleartext_localhost_reaches_only_this_machine() {
+        let origin = |text: &str| ApiOrigin::new(text.parse().unwrap()).unwrap();
+        let pins = loopback_pins(&origin("http://localhost:8080"));
+        assert_eq!(pins.len(), 2);
+        assert!(pins
+            .iter()
+            .all(|pin| pin.ip().is_loopback() && pin.port() == 8080));
+        assert_eq!(
+            loopback_pins(&origin("http://localhost"))
+                .first()
+                .map(SocketAddr::port),
+            Some(80)
+        );
+        assert!(loopback_pins(&origin("http://127.0.0.1:8080")).is_empty());
+        assert!(loopback_pins(&origin("https://localhost:8443")).is_empty());
     }
 }

@@ -1,0 +1,53 @@
+{
+  "theme": "Request bodies reach the wire as given, and a response keeps the fields that this version of the client does not know.",
+  "cases": [
+    {
+      "name": "create_organisation_sends_its_body_and_operation_id_as_given",
+      "operationId": "createOrganisation",
+      "pathParams": ["00000000-0000-4000-8000-000000000001"],
+      "query": {},
+      "headers": {"Operation-Id": "00000000-0000-4000-8000-0000000000a1"},
+      "body": {"name": "Research ☃", "introducedLater": {"nested": [1, 2.5, null]}},
+      "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001", "query": [], "ifMatch": null, "operationId": "00000000-0000-4000-8000-0000000000a1", "body": {"name": "Research ☃", "introducedLater": {"nested": [1, 2.5, null]}}},
+      "response": {"status": 201, "headers": {}, "body": {"id": "00000000-0000-4000-8000-000000000001", "name": "Research ☃", "fieldOfALaterVersion": {"deep": [1]}}},
+      "expect": {"outcome": "ok", "status": 201, "data": {"id": "00000000-0000-4000-8000-000000000001", "name": "Research ☃", "fieldOfALaterVersion": {"deep": [1]}}}
+    },
+    {
+      "name": "create_organisation_generates_an_operation_id_when_none_is_given",
+      "operationId": "createOrganisation",
+      "pathParams": ["00000000-0000-4000-8000-000000000001"],
+      "query": {},
+      "headers": {},
+      "body": {"name": "Research"},
+      "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001", "query": [], "ifMatch": null, "operationId": "generated", "body": {"name": "Research"}},
+      "response": {"status": 201, "headers": {}, "body": {"id": "00000000-0000-4000-8000-000000000001"}},
+      "expect": {"outcome": "ok", "status": 201}
+    },
+    {
+      "name": "edit_me_sends_the_version_it_is_given",
+      "operationId": "editMe",
+      "pathParams": [],
+      "query": {},
+      "headers": {"If-Match": "7"},
+      "body": {"displayName": "Ada"},
+      "credential": "session",
+      "sent": {"path": "/me", "query": [], "ifMatch": 7, "operationId": "generated", "body": {"displayName": "Ada"}},
+      "response": {"status": 200, "headers": {"ETag": "\"8\""}, "body": {"id": "00000000-0000-4000-8000-000000000007", "displayName": "Ada"}},
+      "expect": {"outcome": "ok", "status": 200, "data": {"id": "00000000-0000-4000-8000-000000000007", "displayName": "Ada"}}
+    },
+    {
+      "name": "an_empty_success_has_no_data",
+      "operationId": "removeNode",
+      "pathParams": ["00000000-0000-4000-8000-000000000004"],
+      "query": {},
+      "headers": {"If-Match": "2"},
+      "body": null,
+      "credential": "session",
+      "sent": {"path": "/nodes/00000000-0000-4000-8000-000000000004", "query": [], "ifMatch": 2, "operationId": "generated", "body": null},
+      "response": {"status": 204, "headers": {}, "body": null},
+      "expect": {"outcome": "ok", "status": 204}
+    }
+  ]
+}

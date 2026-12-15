@@ -15,7 +15,7 @@ image: it is unsigned, has a lab shell and does not run canaverald.
 Proposed direction, chosen for the prototype on 3 December 2026:
 
 - **Base:** Debian 13 (trixie) packages. They provide the kernel, systemd,
-  QEMU, libvirt and security updates under community governance, on x86_64
+  QEMU and security updates under community governance, on x86_64
   and arm64 from one source. Canaveral owns the image, signing, slots,
   extensions and release channels.
 - **Build:** [mkosi](https://github.com/systemd/mkosi) assembles the image
@@ -24,7 +24,7 @@ Proposed direction, chosen for the prototype on 3 December 2026:
   slot and adds its unified kernel image (UKI). systemd-boot boot counting
   trial-boots it and falls back on failure.
 - **Shape:** a minimal core with per-node `systemd-sysext` extensions (GPU
-  drivers, optional kubelet, time-boxed debug) and management only through
+  drivers, time-boxed debug) and management only through
   canaverald, with no SSH, getty or shell. The prototype keeps a serial shell
   for the lab.
 
@@ -32,9 +32,9 @@ Considered and not chosen:
 
 | Option | Why not |
 | --- | --- |
-| Fork of Talos with Kubernetes removed | Talos ships no QEMU, libvirt, OVMF, swtpm or Node; Canaveral would package and patch them in Talos's from-source toolchain. Talos has no systemd, which libvirt supervision relies on. Kubernetes is built into machined, its configuration and PKI, so every upstream release needs a rebase. |
-| Talos | Kubernetes only; no host libvirt. |
-| Flatcar | A/B and sysext exist, but QEMU and libvirt are not in its base and changing the core means its Gentoo-based SDK. Runner-up. |
+| Fork of Talos with Kubernetes removed | Talos ships no QEMU, OVMF, swtpm or Node; Canaveral would package and patch them in Talos's from-source toolchain. Talos has no systemd. Kubernetes is built into machined, its configuration and PKI, so every upstream release needs a rebase. |
+| Talos | Kubernetes only: it is built into machined, and there is no QEMU, OVMF or swtpm in the base. |
+| Flatcar | A/B and sysext exist, but there is no QEMU, OVMF or swtpm in its base, and changing its core needs its Gentoo-based SDK. Runner-up. |
 | Fedora or CentOS bootc | Viable; ostree deployments instead of per-node extensions and a second distribution family next to the Debian guest images. |
 | NixOS, Ubuntu Core | No signed-slot and verity model; snap store dependency. |
 
@@ -76,7 +76,7 @@ with a `SHA256SUMS` index:
    sorts last, and systemd-boot boots the previous release without help
    from userspace.
 
-The sysupdate timers Debian enables are disabled in the image: the controller
+The sysupdate timers Debian enables are disabled in the image: the control role
 decides when a node updates and reboots, after a drain, as
 [the architecture](architecture.md#installation-and-updates) describes.
 
@@ -198,14 +198,14 @@ None of the following is implemented or verified:
   out-of-tree modules such as NVIDIA's requires a kernel built with
   Canaveral's key.
 - **TPM:** no measured boot, no TPM-sealed `/var` encryption, no attestation.
-- **Extensions:** no `systemd-sysext` images, so no GPU drivers, kubelet or
-  debug extension, and no per-node selection.
+- **Extensions:** no `systemd-sysext` images, so no GPU driver or debug
+  extension, and no per-node selection.
 - **canaverald:** not in the product image; only the dev profile runs it, from
   a source checkout. The installer writes to `/usr/lib`, which is read-only
   here, so the image build must place the binaries, unit and service account.
   The health probe checks the slot layout only; workload, KVM and GPU probes are open.
-- **Controller:** no controller-driven rollout, drain, commit after
-  reconciliation or admission fence. Updates are started by hand in the lab.
+- **Control role:** it drives no rollout, drain, commit after reconciliation
+  or admission fence. Updates are started by hand in the lab.
 - **Installer:** no installer or disk confirmation; the lab copies the built
   disk image.
 - **Untested failure paths:** an update interrupted mid-write, a kernel or

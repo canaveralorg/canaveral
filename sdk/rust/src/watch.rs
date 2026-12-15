@@ -1,7 +1,7 @@
 use crate::{
     backoff::{retry_delay, wait_until},
     client::Call,
-    operations::WATCH_RESOURCES,
+    generated::routes::WATCH_RESOURCES,
     transport::{invalid_frame, Frame, Socket},
     ApiError, CanaveralClient, Error, ErrorCode, EventStream,
 };
@@ -57,7 +57,8 @@ pub struct WatchMessage {
     /// Absent from a checkpoint.
     pub subject: Option<WatchSubject>,
     /// Compare it with the version you hold before you apply a change: after
-    /// a reconnect a message can arrive again.
+    /// a reconnect a message can arrive again. Every upsert and delete has
+    /// one; a checkpoint has none.
     pub resource_version: Option<u64>,
     /// The message as the API sent it, with the resource of an upsert under
     /// `resource`.
@@ -69,6 +70,7 @@ impl WatchMessage {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Wire {
+            version: u32,
             #[serde(rename = "type")]
             kind: WatchKind,
             cursor: String,
@@ -76,11 +78,15 @@ impl WatchMessage {
             resource_version: Option<u64>,
         }
         let wire = Wire::deserialize(&body).ok()?;
-        let complete = match wire.kind {
-            WatchKind::Upsert => wire.subject.is_some() && body["resource"].is_object(),
-            WatchKind::Delete => wire.subject.is_some(),
-            WatchKind::Checkpoint => true,
-        };
+        // A change that the SDK cannot read completely is a protocol error, so
+        // that the cursor never moves past it.
+        let change = wire.subject.is_some() && wire.resource_version.is_some();
+        let complete = wire.version == 1
+            && match wire.kind {
+                WatchKind::Upsert => change && body["resource"].is_object(),
+                WatchKind::Delete => change,
+                WatchKind::Checkpoint => true,
+            };
         complete.then_some(Self {
             kind: wire.kind,
             cursor: wire.cursor,
@@ -292,7 +298,7 @@ impl Follower {
             .unwrap_or_default()
             .max(retry_delay(self.failures));
         self.failures += 1;
-        self.retry_at = Some(SystemTime::now() + delay);
+        self.retry_at = Some(crate::backoff::after(delay));
         Ok(WatchEvent::Reconnecting)
     }
 }

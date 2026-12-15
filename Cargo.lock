@@ -425,7 +425,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "canaveral-agent"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "canaveral-agent",
  "canaveral-agent-protocol",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-agent-protocol"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "canaveral-capability",
  "serde",
@@ -453,12 +453,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "canaveral-api"
+version = "0.10.0-rc.1"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "canaveral-api-gen"
+version = "0.10.0-rc.1"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+]
+
+[[package]]
 name = "canaveral-apple-native"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 
 [[package]]
 name = "canaveral-boot-bundle"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "canaveral-agent-protocol",
  "libc",
@@ -470,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-capability"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
@@ -482,7 +502,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-cli"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -500,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-container"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "canaveral-domain",
  "flate2",
@@ -523,25 +543,143 @@ dependencies = [
 ]
 
 [[package]]
-name = "canaveral-domain"
-version = "0.1.0"
+name = "canaveral-contract-probe"
+version = "0.10.0-rc.1"
 dependencies = [
- "argon2",
+ "axum",
+ "canaveral-api",
+ "canaveral-api-gen",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
+name = "canaveral-domain"
+version = "0.10.0-rc.1"
+dependencies = [
  "base64 0.22.1",
+ "canaveral-api",
+ "canaveral-domain-cluster",
+ "canaveral-domain-environment",
+ "canaveral-domain-foundation",
+ "canaveral-domain-identity",
+ "canaveral-domain-network",
+ "canaveral-domain-storage",
  "getrandom 0.4.3",
- "idna",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.10.9",
- "subtle",
  "uuid",
  "x509-parser",
 ]
 
 [[package]]
+name = "canaveral-domain-access"
+version = "0.10.0-rc.1"
+dependencies = [
+ "base64 0.22.1",
+ "canaveral-agent-protocol",
+ "canaveral-capability",
+ "canaveral-domain-cluster",
+ "canaveral-domain-environment",
+ "canaveral-domain-foundation",
+ "canaveral-domain-identity",
+ "getrandom 0.4.3",
+ "libc",
+ "rcgen",
+ "russh",
+ "russh-sftp",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
+name = "canaveral-domain-cluster"
+version = "0.10.0-rc.1"
+dependencies = [
+ "base64 0.22.1",
+ "canaveral-domain-foundation",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+ "x509-parser",
+]
+
+[[package]]
+name = "canaveral-domain-environment"
+version = "0.10.0-rc.1"
+dependencies = [
+ "canaveral-domain-cluster",
+ "canaveral-domain-foundation",
+ "serde",
+ "uuid",
+]
+
+[[package]]
+name = "canaveral-domain-foundation"
+version = "0.10.0-rc.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+]
+
+[[package]]
+name = "canaveral-domain-identity"
+version = "0.10.0-rc.1"
+dependencies = [
+ "argon2",
+ "base64 0.22.1",
+ "canaveral-domain-foundation",
+ "getrandom 0.4.3",
+ "serde",
+ "sha2 0.10.9",
+ "subtle",
+ "uuid",
+]
+
+[[package]]
+name = "canaveral-domain-network"
+version = "0.10.0-rc.1"
+dependencies = [
+ "base64 0.22.1",
+ "canaveral-domain-foundation",
+ "idna",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "canaveral-domain-storage"
+version = "0.10.0-rc.1"
+dependencies = [
+ "canaveral-domain-cluster",
+ "canaveral-domain-foundation",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "canaveral-image-cache"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "rustix",
  "serde",
@@ -554,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-install"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "canaveral-store",
  "libc",
@@ -570,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-mesh"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "blake2",
  "crc32fast",
@@ -587,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-mobile"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "libc",
  "serde",
@@ -598,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-mobile-native"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "base64 0.22.1",
  "canaveral-mobile",
@@ -610,7 +748,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-network"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "canaveral-mesh",
  "rusqlite",
@@ -624,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-sdk"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -636,7 +774,9 @@ dependencies = [
  "libc",
  "rcgen",
  "reqwest",
+ "rustix",
  "serde",
+ "serde_ignored",
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.10.9",
@@ -650,20 +790,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "canaveral-storage"
-version = "0.1.0"
+name = "canaveral-sdk-codegen"
+version = "0.10.0-rc.1"
 dependencies = [
- "rustix",
- "serde",
  "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "uuid",
+ "serde_yaml_ng",
 ]
 
 [[package]]
 name = "canaveral-store"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "canaveral-domain",
  "futures-util",
@@ -683,7 +819,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-supervisor"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "canaveral-vm",
  "libc",
@@ -697,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-vm"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "canaveral-vm",
  "libc",
@@ -712,28 +848,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "canaveral-volume"
+version = "0.10.0-rc.1"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "canaverald"
-version = "0.1.0"
+version = "0.10.0-rc.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "canaveral-agent-protocol",
+ "canaveral-api",
  "canaveral-capability",
  "canaveral-container",
  "canaveral-domain",
+ "canaveral-domain-access",
  "canaveral-install",
  "canaveral-mesh",
  "canaveral-network",
  "canaveral-store",
  "canaveral-supervisor",
  "canaveral-vm",
+ "canaverald",
  "clap",
  "curve25519-dalek 5.1.0",
  "futures-util",
  "getrandom 0.4.3",
  "hickory-resolver",
  "http-body-util",
- "httpdate",
  "hyper",
  "hyper-rustls",
  "hyper-util",
@@ -3512,6 +3662,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "serde_ignored"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798"
+dependencies = [
+ "serde",
+ "serde_core",
 ]
 
 [[package]]

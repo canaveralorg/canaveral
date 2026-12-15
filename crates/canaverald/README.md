@@ -71,18 +71,12 @@ per minute. After 50 failed verifications across prefixes, the daemon
 paces subsequent verifications for that account at one every 1.2 seconds.
 Setup checks the credential before using its separate password hashing pool.
 
-## Dashboard
+## Removed web dashboard
 
-The web client and the TypeScript SDK were removed on 2026-12-15; a Rust and
-GPUI dashboard on the Rust SDK replaces them
-([D72 and D73](../../docs/architecture.md#decision-log)). The daemon serves no
-dashboard files. The [foundation contract](../../docs/core/foundation.md)
-describes the cookie sessions the API still offers to browsers.
-
-Remove the `dashboard` key from any existing daemon JSON configuration.
-The daemon reports `dashboard_config_removed` in JSON error output.
-
-## Installer builds
+The daemon serves no dashboard files. The desktop client is the
+[Console](../../docs/console.md). The
+[foundation contract](../../docs/foundation.md) describes the cookie
+sessions the API still offers to browsers.
 
 ## Install and remove the system service
 
@@ -158,6 +152,12 @@ Pass `--state-dir` when the daemon uses a custom directory.
 log format and snapshot format as `schema=N raft=N snapshot=TAG`, without
 accessing state or configuration.
 
+`canaverald --openapi` prints the API contract this build serves: the
+generated `api/openapi.json`, embedded at build time, byte for byte. Like the
+state format probe it reads no configuration, credentials or state and needs
+no running daemon, so tools can read a build's contract offline. See the
+[API contract](../../docs/api-contract.md).
+
 `status` gets installation, node and local control diagnostics through the API.
 `status --local` uses filesystem permissions and works without a session or
 network connection. Pass the same `--system`, `--config`, `--state-dir` or
@@ -196,10 +196,9 @@ The bind is fixed at creation. On restart, omit it or repeat the saved
 address. Startup refuses missing replica provisioning, a missing provisioned
 database, and requests to open a standalone store with a replication bind.
 
-Replicated mode freezes the logical clock until same-term leader commands
-land ([#206](https://github.com/seventwo-studio/canaveral/issues/206)).
-Credentials, leases and holds do not expire, and clock-driven ephemeral
-maintenance pauses.
+In replicated mode only a stable single voter with the consensus gate advances
+the replicated clock; joint and multi-voter configurations leave it unchanged
+(see the [cluster domain contract](../../docs/cluster.md)).
 
 ## Enrol an inventory-only member
 
@@ -267,9 +266,10 @@ Set the renewal window below the configured lifetime for normal operation.
 Keep clocks synchronised within 60 seconds. A certificate outside its
 validity interval produces a clock-synchronisation diagnostic.
 
-The logical clock driver requires a standalone Raft voter. On a replicated store, even with one voter,
-the clock stands still until the store can prove the issuing node
-led the term that committed the tick. Leases, sessions, setup credentials,
+A standalone store advances the logical clock. On a replicated store, only a
+stable single voter with the consensus gate advances it, by proving that the
+issuing node led the term that committed the tick. In joint and multi-voter
+configurations the clock stands still. Leases, sessions, setup credentials,
 join tokens, preemption holds and notices do not expire while it stands
 still. Refusal windows do not reopen. The daemon refuses new ephemeral
 submissions, renewals and placement explanations with
@@ -438,7 +438,7 @@ mesh network namespace. Set `--socket` to the daemon's runtime
 private directory shared between the two processes. The worker checks its
 caller by operating-system UID. Configure `--inside`, `--outside`,
 `--underlay`, `--bpffs` and `--adapter-runtime` for the
-[managed topology](../../docs/core/mesh.md#linux-adapter). Name owned links
+[managed topology](../../docs/mesh.md#linux-adapter). Name owned links
 with the `canaveral/<installation-id>/<node-id>` alias, keep the gate pair
 down until first open, and provision a private bpffs mount and lock directory.
 The host needs Linux 6.6 or later with WireGuard, TCX and BPF, including
@@ -581,8 +581,8 @@ for peer in 1 2 3; do
 done
 # Run after installing the host forwarding policy described above.
 sudo sysctl -w net.ipv4.ip_forward=1
-sudo bash script/provision_mesh_linux.sh prepare --dry-run "${provision[@]}"
-sudo bash script/provision_mesh_linux.sh prepare --acknowledge-host-forwarding "${provision[@]}"
+sudo bash script/mesh/provision-linux.sh prepare --dry-run "${provision[@]}"
+sudo bash script/mesh/provision-linux.sh prepare --acknowledge-host-forwarding "${provision[@]}"
 sudo ip netns exec "$MESH_NS" sh -eu -c '
   sysctl -w net.ipv4.ip_forward=1
   if [ -e /proc/sys/net/bridge/bridge-nf-call-iptables ]; then
@@ -634,7 +634,7 @@ peer address from local status.
 On a routed container host, add the following object to the existing host
 executor configuration before starting the executor. Add or remove it
 only on a host without project networks; see
-[changing a host's network mode](../../docs/core/workload-networks.md).
+[changing a host's network mode](../../docs/workload-networks.md).
 The executor refuses to start otherwise. Keep the executor
 process in the host namespace. The `namespace` path tells its networking
 tools which namespace to enter. The commands below use the root-owned lab
@@ -663,7 +663,7 @@ sudo canaverald host-executor --state-dir "$STATE" --queue "$QUEUE" \
 For an executor managed by a service, restart its existing unit in place
 of the foreground `host-executor` command.
 
-Follow [the TCP publication commands](../../docs/core/ingress.md) to enable and operate ingress on a routed host.
+Follow [the TCP publication commands](../../docs/ingress.md) to enable and operate ingress on a routed host.
 
 The hosted `core/foundation` job tests plan fetches over mTLS in
 [`mesh_plans_follow_committed_rotation_and_removal_over_mtls`](src/node_enrolment/control.rs).
@@ -674,7 +674,7 @@ To remove the topology, stop the worker and any other process inside
 `cnv-mesh`, then run on the same host.
 
 ~~~bash
-sudo bash script/provision_mesh_linux.sh teardown "${provision[@]}"
+sudo bash script/mesh/provision-linux.sh teardown "${provision[@]}"
 sudo umount "$RUNTIME/mesh-bpffs"
 ~~~
 
@@ -726,7 +726,7 @@ member loop accepts an optional supervisor mailbox for other execution
 paths, but `serve` attaches none, so container supervisors use only their
 own enrolment connection. A
 replica with renewal off can apply committed admissions and renewals. The production setup is in
-[Enrolled Linux host supervisor](../../docs/core/containers.md#enrolled-linux-host-supervisor).
+[Enrolled Linux host supervisor](../../docs/containers.md#enrolled-linux-host-supervisor).
 
 The host renews over the enrolled mutual-TLS connection on a five-second
 cadence. It divides the contact budget among the advertised endpoints,

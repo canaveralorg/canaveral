@@ -574,9 +574,11 @@ mod tests {
         ));
         let output = [
             format!("{material:?}"),
-            serde_json::to_string(&canaveral_domain::Record::HostnameCertificateMaterial(
-                Box::new(material),
-            ))
+            serde_json::to_string(
+                &canaveral_domain::persistence::Record::HostnameCertificateMaterial(Box::new(
+                    material,
+                )),
+            )
             .unwrap(),
             format!("{account_wrapped:?}"),
             serde_json::to_string(&account_wrapped).unwrap(),

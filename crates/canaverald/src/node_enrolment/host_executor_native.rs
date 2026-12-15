@@ -452,7 +452,9 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
             .unwrap();
         return;
     }
-    let fixture = RenewalFixture::start().await;
+    // The node is reconfigured to Container only, dedicated to this test's
+    // organisation, so it must not hold the renewal fixture's protected VM.
+    let fixture = RenewalFixture::start_without_vm().await;
     let endpoint = fixture.listener.local_addr().unwrap();
     let controller = fixture.subject.actor();
     // The host fixture exercises real cgroups and containerd. The dedicated

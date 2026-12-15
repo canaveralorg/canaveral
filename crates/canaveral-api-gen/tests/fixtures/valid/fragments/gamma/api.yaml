@@ -1,0 +1,25 @@
+paths:
+  /gadgets:
+    post:
+      operationId: createGadget
+      parameters:
+        - {$ref: '#/components/parameters/Verbose'}
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Gadget'}
+      responses:
+        "201": {description: Created.}
+        "202": {$ref: '#/components/responses/Accepted'}
+        "500": {$ref: '#/components/responses/Problem500'}
+components:
+  parameters:
+    Verbose:
+      in: query
+      name: verbose
+      schema: {type: boolean}
+  responses:
+    Accepted:
+      description: Accepted.
+      headers:
+        Retry-After: {schema: {type: integer}}

@@ -328,7 +328,15 @@ pub trait Driver: Send + Sync {
     fn observe(&self, instance: &InstanceHandle) -> Result<Observation>;
     /// Acknowledge a proven unverified exit so its disk can be used again.
     fn acknowledge_exit(&self, run: &RunRef) -> Result<()>;
+    /// Remove a stopped instance and all its files. A destroy cut short by a
+    /// crash or an error leaves a durable removal intent; a retried destroy
+    /// with the same handle finishes the removal, and a prepare of the same
+    /// ID is refused with InstanceStopIsInProgress until then.
     fn destroy(&self, instance: &InstanceHandle) -> Result<()>;
+    /// Instances of this installation whose destroy began but did not
+    /// finish, so files of the instance may remain. Destroy each handle
+    /// again to finish its removal. Like inventory, this is unrestricted.
+    fn pending_removals(&self) -> Result<Vec<InstanceHandle>>;
     fn stop_bound(&self) -> Duration;
 }
 
@@ -455,7 +463,6 @@ pub enum ErrorCode {
     FirecrackerIdentityRangeInvalid,
     FirecrackerIdentityInUse,
     FirecrackerIdentityLookupFailed,
-    LegacyIsolatedAttachment,
     SandboxHostCredentialsNotAccepted,
     HypervisorDidNotChangeState,
     InstanceAlreadyRunning,

@@ -196,7 +196,7 @@ pub(crate) struct RateLimit {
 }
 
 impl RateLimit {
-    pub fn setup(&mut self, source: IpAddr, at: Instant) -> bool {
+    pub(crate) fn setup(&mut self, source: IpAddr, at: Instant) -> bool {
         self.setup.take(source.into(), at, SOURCE_ATTEMPTS)
     }
 

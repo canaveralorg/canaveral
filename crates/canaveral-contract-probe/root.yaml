@@ -1,0 +1,52 @@
+# The contract probe's root: the shared definitions its one fragment,
+# api.yaml, needs. The probe's contract is assembled from these two files
+# only, so it never touches api/root.yaml or the real bundle.
+openapi: 3.1.0
+info:
+  title: Canaveral contract probe
+  version: 1.0.0
+  description: A test-only contract with one operation. No daemon serves it.
+servers:
+  - url: /api/v1
+components:
+  responses:
+    Problem400:
+      description: Invalid request
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - {$ref: '#/components/schemas/Problem'}
+              - properties:
+                  status:
+                    const: 400
+                  code:
+                    enum: [invalid_request]
+  schemas:
+    ErrorCode:
+      type: string
+      enum:
+        - internal
+        - invalid_request
+    Problem:
+      type: object
+      additionalProperties: false
+      required:
+        - type
+        - title
+        - status
+        - code
+      properties:
+        type:
+          type: string
+          format: uri
+          pattern: ^urn:canaveral:problem:[a-z_]+$
+        title:
+          type: string
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        code: {$ref: '#/components/schemas/ErrorCode'}
+        field: {type: string, description: JSON Pointer to the invalid field when supplied.}
+        detail: {type: string, description: Diagnostics for the caller.}

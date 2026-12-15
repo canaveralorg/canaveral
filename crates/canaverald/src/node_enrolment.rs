@@ -29,7 +29,7 @@ pub(crate) mod mesh;
 mod output;
 pub(crate) mod placement;
 mod renewal;
-pub(crate) use control::replica::BootstrapReplica;
+pub(crate) use control::replica::{BootstrapReplica, ReplicaTransport};
 pub(crate) use control::{listen, run_local_mesh, Listener};
 #[cfg(test)]
 use member::recover_fixture;
@@ -411,9 +411,8 @@ fn decode_claim(cert: &CertificateDer<'_>) -> Result<(SubjectId, String, u64), F
         return Err(crypto_error());
     }
     let replication = subject.replication_identity();
+    // Every leaf also names the subject's replication identity.
     match other {
-        // Previously issued leaves can authenticate enrolment and renew.
-        [] => {}
         [GeneralName::URI(uri), GeneralName::DNSName(name)]
             if *uri == replication.certificate_uri()
                 && *name == replication.certificate_dns_name() => {}

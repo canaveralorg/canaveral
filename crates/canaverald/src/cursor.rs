@@ -39,14 +39,14 @@ struct Token {
 pub(crate) struct Sealer(LessSafeKey);
 
 impl Sealer {
-    pub fn new() -> ApiResult<Self> {
+    pub(crate) fn new() -> ApiResult<Self> {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| ErrorCode::Internal)?;
         let key = UnboundKey::new(&CHACHA20_POLY1305, &bytes).map_err(|_| ErrorCode::Internal)?;
         Ok(Self(LessSafeKey::new(key)))
     }
 
-    pub fn seal(&self, owner: Owner, position: Position) -> ApiResult<String> {
+    pub(crate) fn seal(&self, owner: Owner, position: Position) -> ApiResult<String> {
         let mut nonce = [0; 12];
         getrandom::fill(&mut nonce).map_err(|_| ErrorCode::Internal)?;
         let mut payload =
@@ -63,7 +63,7 @@ impl Sealer {
         Ok(URL_SAFE_NO_PAD.encode(bytes))
     }
 
-    pub fn open(&self, expected: Owner, encoded: &str) -> ApiResult<Position> {
+    pub(crate) fn open(&self, expected: Owner, encoded: &str) -> ApiResult<Position> {
         let expired = ApiError::from(ErrorCode::CursorExpired);
         if encoded.len() > 2048 {
             return Err(expired);

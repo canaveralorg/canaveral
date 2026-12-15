@@ -1,6 +1,6 @@
 use crate::{
     client::{Call, Identity},
-    operations::{INVOKE_CAPABILITY, STREAM_CAPABILITIES},
+    generated::routes::{INVOKE_CAPABILITY, STREAM_CAPABILITIES},
     transport::{invalid_frame, Frame, Socket},
     ApiError, CanaveralClient, Credentials, Error, ErrorCode, EventStream, TransportError,
 };
@@ -24,9 +24,12 @@ const POLL: Duration = Duration::from_millis(250);
 /// A terminal read waits in the target for up to 30 seconds for output.
 const OUTPUT_WAIT: Duration = Duration::from_secs(60);
 
-/// One operation on a lease's target. `docs/core/capabilities.md` lists the
+/// One operation on a lease's target. `docs/capabilities.md` lists the
 /// operations with their arguments and results.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// Its `Debug` output leaves the arguments out, because they can hold a
+/// secret such as a password typed into a terminal.
+#[derive(Clone, PartialEq)]
 pub struct CapabilityCall {
     /// The target's channel, from `get_capabilities`.
     pub channel: Uuid,
@@ -36,6 +39,17 @@ pub struct CapabilityCall {
     /// its original channel, number and arguments.
     pub mutation: Option<u64>,
     pub arguments: Value,
+}
+
+impl std::fmt::Debug for CapabilityCall {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("CapabilityCall")
+            .field("channel", &self.channel)
+            .field("operation", &self.operation)
+            .field("mutation", &self.mutation)
+            .field("arguments", &format_args!("[redacted]"))
+            .finish()
+    }
 }
 
 impl CapabilityCall {
@@ -117,7 +131,7 @@ pub struct CapabilitySession {
 
 impl CapabilitySession {
     /// Discover the target's channel, operations and limits.
-    pub fn get_capabilities(&self) -> Call {
+    pub fn get_capabilities(&self) -> Call<crate::types::TargetCapabilities> {
         self.client.get_capabilities(
             self.organisation_id,
             self.project_id,
@@ -137,7 +151,11 @@ impl CapabilitySession {
         )
     }
 
-    async fn open(&self, protocol: &'static str) -> Result<Socket, Error> {
+    pub(crate) fn timeout(&self) -> Duration {
+        self.client.shared.timeout
+    }
+
+    pub(crate) async fn open(&self, protocol: &'static str) -> Result<Socket, Error> {
         let ids = [
             self.organisation_id,
             self.project_id,
@@ -154,7 +172,7 @@ impl CapabilitySession {
     /// writes.
     pub async fn connect(&self) -> Result<CapabilityConnection, Error> {
         Ok(CapabilityConnection {
-            socket: self.open(CAPABILITY_PROTOCOL).await?,
+            socket: Some(self.open(CAPABILITY_PROTOCOL).await?),
             timeout: self.client.shared.timeout,
         })
     }
@@ -308,12 +326,16 @@ impl<P> Reader<P> {
             Some(connection) => connection,
             none => none.insert(self.session.connect().await?),
         };
-        let value = within(OUTPUT_WAIT, connection.exchange(call)).await?;
+        let value = within(OUTPUT_WAIT, connection.exchange(call)).await;
+        if !connection.is_usable() {
+            self.connection = None;
+        }
+        let value = value?;
         serde_json::from_value(value).map_err(|_| invalid_frame())
     }
 }
 
-async fn within<T>(
+pub(crate) async fn within<T>(
     limit: Duration,
     work: impl Future<Output = Result<T, Error>>,
 ) -> Result<T, Error> {
@@ -324,27 +346,66 @@ async fn within<T>(
 
 /// An open capability stream. It carries one call at a time: open a second one
 /// to write to a terminal while you read its output.
+///
+/// A reply names no call, so it belongs to the call that is waiting for it. A
+/// call that did not read its whole reply, because its future was dropped, it
+/// timed out or the reply was unreadable, closes the connection: a later
+/// call would otherwise read that reply as its own.
 pub struct CapabilityConnection {
-    socket: Socket,
+    /// `None` once closed.
+    socket: Option<Socket>,
     timeout: Duration,
+}
+
+/// Closes a connection when it is dropped, unless the call read its whole
+/// reply.
+struct InFlight<'a> {
+    socket: &'a mut Option<Socket>,
+    settled: bool,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            *self.socket = None;
+        }
+    }
 }
 
 impl CapabilityConnection {
     /// Make a call and wait for its result. After an error other than
-    /// [`Error::Api`] the connection is unusable. A numbered mutation whose
-    /// reply was lost may have taken effect: repeat it with its original
-    /// channel, number and arguments.
+    /// [`Error::Api`] the connection is closed: open another. A numbered
+    /// mutation whose reply was lost may have taken effect: repeat it with its
+    /// original channel, number and arguments.
     pub async fn call(&mut self, call: CapabilityCall) -> Result<Value, Error> {
         within(self.timeout, self.exchange(call)).await
     }
 
+    /// Whether the connection can carry another call.
+    pub fn is_usable(&self) -> bool {
+        self.socket.is_some()
+    }
+
     async fn exchange(&mut self, call: CapabilityCall) -> Result<Value, Error> {
-        self.socket.send(call.body().to_string()).await?;
-        let mut frame = event(&mut self.socket).await?;
-        if frame["type"] != "result" {
-            return Err(invalid_frame());
-        }
-        Ok(frame["value"].take())
+        let mut flight = InFlight {
+            socket: &mut self.socket,
+            settled: false,
+        };
+        let Some(socket) = flight.socket.as_mut() else {
+            return Err(Error::InvalidRequest {
+                reason: "the capability connection is closed: open another",
+            });
+        };
+        socket.send(call.body().to_string()).await?;
+        let reply = match event(socket).await {
+            Ok(mut frame) if frame["type"] == "result" => Ok(frame["value"].take()),
+            Ok(_) => Err(invalid_frame()),
+            Err(error) => Err(error),
+        };
+        // A result or a problem is a whole reply. Anything else leaves the
+        // stream in an unknown place.
+        flight.settled = matches!(reply, Ok(_) | Err(Error::Api(_)));
+        reply
     }
 }
 
@@ -503,7 +564,7 @@ async fn event(socket: &mut Socket) -> Result<Value, Error> {
     }
 }
 
-fn parse_event(text: &str) -> Result<Value, Error> {
+pub(crate) fn parse_event(text: &str) -> Result<Value, Error> {
     let frame: Value = serde_json::from_str(text).map_err(|_| invalid_frame())?;
     if frame["type"] == "problem" {
         return Err(ApiError::from_frame(&frame["problem"])

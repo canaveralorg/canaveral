@@ -93,7 +93,7 @@ macro_rules! operations {
             pub fn validate_arguments(&self) -> Result<()> {
                 match ContractVersion::from_wire(self.version) {
                     Some(ContractVersion::V1) => match self.operation {
-                        $($(Operation::$variant => self.args::<$args>().map(drop),)+)+
+                        $($(Operation::$variant => self.record_args::<$args>().map(drop),)+)+
                         Operation::Unknown => Err(Error::CapabilityUnsupported),
                     },
                     None => Err(Error::InvalidRequest),
@@ -254,8 +254,38 @@ impl Request {
         })
     }
 
+    /// Decode the arguments record. Records are JSON objects in the API
+    /// schema, so a positional array is refused.
     pub fn args<T: serde::de::DeserializeOwned>(&self) -> Result<T> {
+        if self.arguments.is_array() {
+            return Err(Error::InvalidRequest);
+        }
         serde_json::from_value(self.arguments.clone()).map_err(|_| Error::InvalidRequest)
+    }
+
+    /// Decode the arguments and refuse a positional array wherever the
+    /// decoded type has a record, also inside the arguments.
+    fn record_args<T: serde::de::DeserializeOwned + Serialize>(&self) -> Result<T> {
+        let value = self.args::<T>()?;
+        match serde_json::to_value(&value) {
+            Ok(encoded) if positional(&self.arguments, &encoded) => Err(Error::InvalidRequest),
+            _ => Ok(value),
+        }
+    }
+}
+
+/// Whether the input gives a record, which encodes as an object, as an array.
+fn positional(input: &Value, encoded: &Value) -> bool {
+    match (input, encoded) {
+        (Value::Array(_), Value::Object(_)) => true,
+        (Value::Object(input), Value::Object(encoded)) => encoded
+            .iter()
+            .any(|(key, value)| input.get(key).is_some_and(|input| positional(input, value))),
+        (Value::Array(input), Value::Array(encoded)) => input
+            .iter()
+            .zip(encoded)
+            .any(|(input, encoded)| positional(input, encoded)),
+        _ => false,
     }
 }
 

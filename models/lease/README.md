@@ -492,7 +492,7 @@ must declare exactly the specification, invariants and properties
 pinned for it in `check.sh`; dropping one fails `inventory` and every
 suite before TLC starts. Constants and bounds are not pinned; the
 measured state counts below are the record for those. In the
-[coverage map](../../script/core/coverage.yaml), bounded model
+[coverage map](../../script/ci/coverage.yaml), bounded model
 evidence is grouped by capability and outstanding runtime proof
 obligations are listed separately.
 The optional `HigherTermOnly` check reached the higher term without
@@ -591,7 +591,7 @@ pin on one replica. Together they do not supply the exact Raft boundary
 that `LossDrain` assumes, and none checks several independent pins
 held at once. The interface argument below is how the parts are meant
 to fit; it is not checked. The acceptance table therefore keeps (d)
-open, and the [coverage map](../../script/core/coverage.yaml) keeps
+open, and the [coverage map](../../script/ci/coverage.yaml) keeps
 `feature:lease-declare-loss` in its uncovered list.
 
 For a real durable log, project an absolute interval after an

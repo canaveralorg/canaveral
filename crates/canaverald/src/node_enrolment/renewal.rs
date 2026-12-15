@@ -340,15 +340,17 @@ impl Lane {
                 (tokio::time::Instant::now() + Duration::from_millis(1)).min(deadline),
             )
             .await;
-            if tokio::time::Instant::now() >= deadline {
-                return Err(Refused::ClockUnavailable);
-            }
+            // Look before giving up: a task woken late by a busy runtime has seen the
+            // clock advance, and the budget only bounds the wait for a clock that does not.
             let after = self.sample()?;
             if after.0 != before.0 || after.1 < before.1 {
                 return Err(Refused::ClockUnavailable);
             }
             if after.1 > before.1 {
                 return Ok(after);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(Refused::ClockUnavailable);
             }
         }
     }
@@ -395,7 +397,6 @@ impl Refused {
 pub(super) struct Attempt {
     pub term: u64,
     pub retry: bool,
-    #[serde(default = "maximum_wait_ms")]
     wait_ms: u16,
 }
 
@@ -428,11 +429,10 @@ impl Attempt {
 
 #[cfg(test)]
 #[test]
-fn omitted_or_oversized_wait_uses_the_cadence_limit() {
-    let legacy: Attempt = serde_json::from_str(r#"{"term":7,"retry":false}"#).unwrap();
+fn oversized_wait_uses_the_cadence_limit_and_omitted_wait_is_refused() {
+    assert!(serde_json::from_str::<Attempt>(r#"{"term":7,"retry":false}"#).is_err());
     let oversized: Attempt =
         serde_json::from_str(r#"{"term":7,"retry":false,"wait_ms":65535}"#).unwrap();
-    assert_eq!(legacy.budget(), Duration::from_millis(4750));
     assert_eq!(oversized.budget(), Duration::from_millis(4750));
     let sent = Attempt::with_budget(7, true, Duration::from_millis(123));
     let received: Attempt = serde_json::from_str(&serde_json::to_string(&sent).unwrap()).unwrap();
@@ -456,6 +456,24 @@ async fn signing_clock_tolerates_equal_samples_until_it_advances() {
     let frozen = tokio::time::Instant::now();
     assert_eq!(lane.clock_progress().await, Err(Refused::ClockUnavailable));
     assert_eq!(frozen.elapsed(), Duration::from_millis(20));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_late_wakeup_still_sees_the_clock_advance() {
+    let origin = Uuid::from_u128(99);
+    let start = std::time::Instant::now();
+    let mut lane = Lane::new(OrdinaryRenewal::FixedEpoch);
+    lane.test_clock = Some(Arc::new(move || {
+        (origin, LeaseInstant(start.elapsed().as_nanos() as u64))
+    }));
+    // Another task holds the runtime past the progress budget, as on a busy host.
+    let stall = async {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Lane::PROGRESS_BUDGET * 3);
+    };
+    let (progress, ()) = tokio::join!(lane.clock_progress(), stall);
+    assert!(progress.is_ok_and(|(seen, _)| seen == origin));
 }
 
 fn position(id: LogId) -> LeasePosition {

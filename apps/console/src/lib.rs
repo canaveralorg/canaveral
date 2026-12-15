@@ -1,10 +1,13 @@
 //! Canaveral Console: the native desktop application for Canaveral.
 //!
 //! The Console reaches the API only through the Rust SDK. See
-//! `docs/core/console.md`.
+//! `docs/console.md`.
 
+pub mod api;
+pub mod bridge;
 pub mod kit;
 pub mod model;
+pub mod screens;
 pub mod shell;
 
 use gpui_kit::{px, size, App, TitlebarOptions, WindowOptions};
@@ -17,7 +20,7 @@ pub fn run() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
-            init(cx);
+            init(api::Connection::from_environment(), cx);
             // The application is its one window.
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
@@ -39,9 +42,11 @@ pub fn run() {
         });
 }
 
-/// Prepares the application. Call it once, before opening a window.
-pub fn init(cx: &mut App) {
+/// Prepares the application and starts its session. Call it once, before
+/// opening a window.
+pub fn init(connection: api::Connection, cx: &mut App) {
     kit::init(cx);
+    api::init(connection, cx);
     shell::init(cx);
 }
 

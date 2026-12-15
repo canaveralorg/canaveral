@@ -111,6 +111,49 @@ pub const OPERATIONS: &[canaveral_capability::Operation] = &{
     ]
 };
 
+/// A platform the agent is built for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Platform {
+    Linux,
+    MacOs,
+    Windows,
+}
+
+impl Platform {
+    pub const ALL: [Self; 3] = [Self::Linux, Self::MacOs, Self::Windows];
+
+    /// The platform this build runs on. Other targets build the refusing
+    /// fallback, as Windows does.
+    pub const CURRENT: Self = if cfg!(target_os = "linux") {
+        Self::Linux
+    } else if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else {
+        Self::Windows
+    };
+}
+
+/// The operations the agent advertises on a platform: what it really
+/// supports there, as distinct from what the contract defines. Each
+/// platform's advertisement is built from this list.
+pub fn supported_operations(platform: Platform) -> &'static [canaveral_capability::Operation] {
+    const UNIX: &[canaveral_capability::Operation] = &{
+        use canaveral_capability::Operation::*;
+        let mut operations = [NetworkTunnel; OPERATIONS.len() + 2];
+        let mut index = 0;
+        while index < OPERATIONS.len() {
+            operations[index] = OPERATIONS[index];
+            index += 1;
+        }
+        operations[index + 1] = NetworkForward;
+        operations
+    };
+    match platform {
+        Platform::Linux | Platform::MacOs => UNIX,
+        Platform::Windows => &[],
+    }
+}
+
 /// Guest executables should call this before serving private descriptors.
 #[cfg(target_os = "linux")]
 pub fn protect_process() -> std::io::Result<()> {
@@ -119,5 +162,69 @@ pub fn protect_process() -> std::io::Result<()> {
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(test)]
+mod platform_tests {
+    use super::*;
+    use canaveral_capability::{Operation, Target};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_platform_advertises_a_subset_of_the_contract() {
+        for platform in Platform::ALL {
+            let operations = supported_operations(platform);
+            let unique: BTreeSet<_> = operations.iter().map(|op| op.wire_name()).collect();
+            assert_eq!(unique.len(), operations.len(), "{platform:?}");
+            for operation in operations {
+                assert!(
+                    Operation::ALL.contains(operation),
+                    "{platform:?} {operation:?}"
+                );
+            }
+        }
+        assert!(supported_operations(Platform::Windows).is_empty());
+        assert_eq!(
+            supported_operations(Platform::Linux),
+            supported_operations(Platform::MacOs)
+        );
+    }
+
+    #[test]
+    fn the_fallback_advertises_the_windows_list() {
+        let agent = unsupported::Agent::new(
+            std::path::Path::new("unused"),
+            0,
+            0,
+            uuid::Uuid::from_u128(1),
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            agent.advertisement().operations,
+            supported_operations(Platform::Windows)
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_agent_advertises_its_platform_list() {
+        let (uid, gid) = (
+            rustix::process::getuid().as_raw(),
+            rustix::process::getgid().as_raw(),
+        );
+        let agent = Agent::new(
+            std::path::Path::new("/dev"),
+            uid,
+            gid,
+            uuid::Uuid::from_u128(1),
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            agent.advertisement().operations,
+            supported_operations(Platform::CURRENT)
+        );
     }
 }

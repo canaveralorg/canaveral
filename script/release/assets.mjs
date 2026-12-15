@@ -4,24 +4,39 @@ import { parseVersion } from './version.mjs';
 export const BINARIES = ['canaverald', 'canaveral'];
 /** Cargo package of each binary, for its dependency closure. */
 export const PACKAGES = { canaverald: 'canaverald', canaveral: 'canaveral-cli' };
+/**
+ * Supported targets. `glibc` and `macos` are the oldest system each binary
+ * must run on: glibc 2.36 is that of Debian 12. Packaging refuses a binary
+ * that needs a newer one.
+ */
 export const TARGETS = {
-  'linux-x86_64': { os: 'linux', arch: 'x86_64', triple: 'x86_64-unknown-linux-gnu' },
-  'linux-arm64': { os: 'linux', arch: 'arm64', triple: 'aarch64-unknown-linux-gnu' },
-  'macos-arm64': { os: 'macos', arch: 'arm64', triple: 'aarch64-apple-darwin' },
+  'linux-x86_64': { os: 'linux', arch: 'x86_64', triple: 'x86_64-unknown-linux-gnu', glibc: '2.36' },
+  'linux-arm64': { os: 'linux', arch: 'arm64', triple: 'aarch64-unknown-linux-gnu', glibc: '2.36' },
+  'macos-arm64': { os: 'macos', arch: 'arm64', triple: 'aarch64-apple-darwin', macos: '15.0' },
 };
+/** The standard library notices of the pinned Rust toolchain, in every archive. */
+export const STD_NOTICES = 'RUST_STD_NOTICES.html';
 export const RECORD = 'release.json';
 export const SUMS = 'SHA256SUMS';
 
 /**
- * Files copied into the release as they are and covered by SHA256SUMS, as
- * asset name to path in the repository. The install script is added here.
+ * Files copied into the release byte for byte and covered by SHA256SUMS, as
+ * asset name to path in the repository. The install script embeds no version,
+ * so the same bytes serve every release.
  */
-export const EXTRA_ASSETS = {};
+export const EXTRA_ASSETS = { 'install.sh': 'script/release/install.sh' };
 /**
  * Files that may exist next to SHA256SUMS without being listed in it, because
- * they are made from it. The Sigstore bundle is added here.
+ * they are made from it: the keyless Sigstore bundle that signs SHA256SUMS
+ * under the identity of the release workflow at the release tag.
  */
-export const DETACHED_ASSETS = [];
+export const SIGNATURE = 'SHA256SUMS.sigstore.json';
+export const DETACHED_ASSETS = [SIGNATURE];
+/** The repository whose release workflow signs every release. */
+export const REPOSITORY = 'seventwo-studio/canaveral';
+export const SIGNING_ISSUER = 'https://token.actions.githubusercontent.com';
+/** The certificate identity of a release's signature: the release workflow at the release tag. */
+export const signingIdentity = version => `https://github.com/${REPOSITORY}/.github/workflows/release.yaml@refs/tags/v${parseVersion(version).version}`;
 
 export function archiveRoot(version, target) {
   parseVersion(version);

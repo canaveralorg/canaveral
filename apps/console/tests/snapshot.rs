@@ -1,7 +1,9 @@
 //! The development renderer in `examples/snapshot`. It needs the main thread,
 //! so this is a program and not a set of `#[test]` functions.
 
+// The test draws two of the fake sessions, and the example offers all of them.
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
 #[path = "../examples/snapshot/render.rs"]
 mod render;
 
@@ -13,13 +15,17 @@ fn main() {
         palette::{Appearance, Palette, Rgb},
         route::Route,
     };
-    use render::{render, Snapshot};
+    use render::{render, FakeSession, Snapshot};
 
     let mut images = Vec::new();
-    for (appearance, scale) in [(Appearance::Light, 1.), (Appearance::Dark, 2.)] {
+    for (appearance, scale, session) in [
+        (Appearance::Light, 1., FakeSession::SignedIn),
+        (Appearance::Dark, 2., FakeSession::SignedOut),
+    ] {
         let image = render(&Snapshot {
-            route: Route::Nodes,
+            route: Route::Account,
             appearance,
+            session,
             size: (800, 600),
             scale,
             keys: Vec::new(),

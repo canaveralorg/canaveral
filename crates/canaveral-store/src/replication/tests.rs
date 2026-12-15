@@ -187,10 +187,12 @@ struct TestGate {
 
 impl ConsensusGate for TestGate {
     fn requires_leader_proof(&self, command: &Command) -> bool {
+        // A protected renewal is confirmed by its leader, as the daemon's gate
+        // does; the test gate needs no renewal signing for it.
         matches!(&command,
             Command::V2(command) if matches!(command.mutation,
                 canaveral_domain::Mutation::SignIn { session_id, .. } if session_id == Uuid::from_u128(6_200)
-            )
+            ) || matches!(command.mutation, canaveral_domain::Mutation::RenewProtectedExecution { .. })
         )
     }
 
@@ -277,7 +279,7 @@ impl ConsensusGate for TestGate {
         &self,
         admission: &LossAdmission<'_>,
         _: &Command,
-        _: &dyn canaveral_domain::Reader,
+        _: &dyn canaveral_domain::persistence::Reader,
     ) -> bool {
         // The fixture expects two protected executions. The third is unprotected.
         let wait = match *self.loss_bounds.lock().unwrap() {
@@ -306,7 +308,7 @@ impl ConsensusGate for TestGate {
         &self,
         subject: LossSubject,
         _: &Command,
-        _: &dyn canaveral_domain::Reader,
+        _: &dyn canaveral_domain::persistence::Reader,
     ) -> bool {
         *self.loss_subject.lock().unwrap() == Some(subject)
     }
@@ -315,9 +317,10 @@ impl ConsensusGate for TestGate {
         &self,
         evidence: &LossApplyEvidence,
         command: &Command,
-        rows: &mut dyn canaveral_domain::Transaction,
+        rows: &mut dyn canaveral_domain::persistence::Transaction,
     ) -> StorageResult<Option<Outcome>> {
-        use canaveral_domain::{Applied, Mutation, Record, RecordKey, Session};
+        use canaveral_domain::persistence::{Record, RecordKey};
+        use canaveral_domain::{Applied, Mutation, Session};
         if !self.record_loss_evidence.load(Ordering::Acquire) {
             return Ok(None);
         }
@@ -364,9 +367,10 @@ impl ConsensusGate for TestGate {
     fn lookup_loss_outcome(
         &self,
         command: &Command,
-        rows: &dyn canaveral_domain::Reader,
+        rows: &dyn canaveral_domain::persistence::Reader,
     ) -> StorageResult<Option<Outcome>> {
-        use canaveral_domain::{Applied, ErrorCode, Mutation, Record, RecordKey};
+        use canaveral_domain::persistence::{Record, RecordKey};
+        use canaveral_domain::{Applied, ErrorCode, Mutation};
         let Command::V2(body) = command;
         let Mutation::SignIn {
             account_id,
@@ -406,7 +410,11 @@ impl ConsensusGate for TestGate {
         Some(now)
     }
 
-    fn validate_renewal_signing(&self, _: &Command, _: &dyn canaveral_domain::Reader) -> bool {
+    fn validate_renewal_signing(
+        &self,
+        _: &Command,
+        _: &dyn canaveral_domain::persistence::Reader,
+    ) -> bool {
         !self.refuse_renewal_signing.load(Ordering::Acquire)
     }
 
@@ -425,7 +433,11 @@ impl ConsensusGate for TestGate {
                 | canaveral_domain::Mutation::AdvanceClock { .. }
         ) {
             assert_eq!(outcome, &Outcome::V1(canaveral_domain::Applied::Empty));
-        } else {
+        } else if !matches!(
+            body.mutation,
+            canaveral_domain::Mutation::RenewProtectedExecution { .. }
+        ) {
+            // A protected renewal's outcome is the domain's own.
             assert!(matches!(
                 outcome,
                 Outcome::V1(canaveral_domain::Applied::Session(_))
@@ -3031,7 +3043,8 @@ fn at(command: Command, at: u64) -> Command {
 
 /// The domain's durable clock on `store`.
 async fn durable_clock(store: &SqliteStore) -> canaveral_domain::Maintenance {
-    use canaveral_domain::{Maintenance, Reader, Record, RecordKey};
+    use canaveral_domain::persistence::{Reader, Record, RecordKey};
+    use canaveral_domain::Maintenance;
     store
         .database
         .snapshot(|rows| {
@@ -6809,7 +6822,7 @@ impl MembershipDomainEffect for UnexpectedDomainEffect {
 
     fn remove_control_authority(
         &self,
-        _: &mut dyn canaveral_domain::Transaction,
+        _: &mut dyn canaveral_domain::persistence::Transaction,
         _: PeerIdentity,
         _: LogPosition,
     ) -> canaveral_domain::StorageResult<()> {
@@ -6988,7 +7001,7 @@ async fn seeded_managed_membership_round(seed: u64) {
 
 #[tokio::test(start_paused = true)]
 async fn inherited_intent_cannot_authorize_a_leader_command() {
-    use canaveral_domain::{Reader, RecordKey};
+    use canaveral_domain::persistence::{Reader, RecordKey};
     let seed = 257;
     let group = Group::start_group(seed, 3, GateMode::Test, false).await;
     let source = group.node(0);
@@ -7125,7 +7138,7 @@ async fn leader_command_apply_rolls_back_local_cutoff() {
         "seed {}: roll back the gate and domain outcome together",
         review_seed(258)
     );
-    use canaveral_domain::{Reader, RecordKey};
+    use canaveral_domain::persistence::{Reader, RecordKey};
     let group = Group::start_group(review_seed(258), 1, GateMode::Test, false).await;
     let store = group.node(0);
     let command = leader_test_command();
@@ -7304,11 +7317,12 @@ impl MembershipDomainEffect for EligibleControlFixture {
 
     fn remove_control_authority(
         &self,
-        rows: &mut dyn canaveral_domain::Transaction,
+        rows: &mut dyn canaveral_domain::persistence::Transaction,
         identity: PeerIdentity,
         _: LogPosition,
     ) -> canaveral_domain::StorageResult<()> {
-        use canaveral_domain::{Record, Resource};
+        use canaveral_domain::persistence::Record;
+        use canaveral_domain::Resource;
         let key = test_node_key(identity.node_id);
         let Some(Record::Resource(Resource::Node(mut node))) = rows.get(&key)? else {
             return Err(StoreError::Corrupt);
@@ -7319,8 +7333,9 @@ impl MembershipDomainEffect for EligibleControlFixture {
     }
 }
 
-fn test_node_key(id: Uuid) -> canaveral_domain::RecordKey {
-    use canaveral_domain::{Collection, Object, RecordKey, Subject};
+fn test_node_key(id: Uuid) -> canaveral_domain::persistence::RecordKey {
+    use canaveral_domain::persistence::RecordKey;
+    use canaveral_domain::{Collection, Object, Subject};
     RecordKey::Subject(Subject::Object(Object {
         collection: Collection::Nodes,
         id,
@@ -7329,9 +7344,8 @@ fn test_node_key(id: Uuid) -> canaveral_domain::RecordKey {
 
 #[tokio::test(start_paused = true)]
 async fn learner_eligibility_and_control_node_writes_share_the_membership_order() {
-    use canaveral_domain::{
-        Applied, ErrorCode, Mutation, NodeActor, Reader, Record, Resource, Transaction,
-    };
+    use canaveral_domain::persistence::{Reader, Record, Transaction};
+    use canaveral_domain::{Applied, ErrorCode, Mutation, NodeActor, Resource};
     let mut group = Group::start_group(271, 1, GateMode::Test, true).await;
     group.stop(0).await;
     group
@@ -8638,7 +8652,7 @@ async fn invalid_pending_intent_and_archived_signature_refuse_snapshot_preflight
 
 #[tokio::test(start_paused = true)]
 async fn bare_classified_command_is_refused_by_apply_on_every_replica() {
-    use canaveral_domain::{Reader, RecordKey};
+    use canaveral_domain::persistence::{Reader, RecordKey};
     let seed = review_seed(287);
     println!("seed {seed}: bypass transport admission for a classified command");
     let group = Group::start_group(seed, 3, GateMode::Test, false).await;
@@ -8769,9 +8783,8 @@ async fn retiring_a_remote_pin_requires_the_new_key_to_be_served() {
 
 #[tokio::test(start_paused = true)]
 async fn revoked_raft_learner_fences_domain_removal_and_reenrolment_until_departure() {
-    use canaveral_domain::{
-        Actor, Applied, ErrorCode, Mutation, NodeActor, NodeState, Record, Resource, Transaction,
-    };
+    use canaveral_domain::persistence::{Record, Transaction};
+    use canaveral_domain::{Actor, Applied, ErrorCode, Mutation, NodeActor, NodeState, Resource};
     let seed = review_seed(290);
     println!("seed {seed}: revoked learner still receives Raft entries");
     let group = Group::start_group(seed, 2, GateMode::Test, true).await;
@@ -9834,8 +9847,8 @@ async fn append_gate_screens_only_new_entries_and_refuses_applied_conflicts() {
     group.close().await;
 }
 
-fn loss_fixture_key(operation_id: Uuid) -> canaveral_domain::RecordKey {
-    use canaveral_domain::{ReceiptKey, ReceiptPrincipal, RecordKey};
+fn loss_fixture_key(operation_id: Uuid) -> canaveral_domain::persistence::RecordKey {
+    use canaveral_domain::persistence::{ReceiptKey, ReceiptPrincipal, RecordKey};
     RecordKey::Receipt(ReceiptKey {
         principal: ReceiptPrincipal::Internal,
         method: "INTERNAL".to_owned(),
@@ -11109,7 +11122,7 @@ async fn loss_operation_replays_through_raft_compaction_and_snapshot_install() {
         .database
         .snapshot({
             let key = key.clone();
-            move |rows| canaveral_domain::Reader::get(rows, &key)
+            move |rows| canaveral_domain::persistence::Reader::get(rows, &key)
         })
         .await
         .unwrap()
@@ -11152,7 +11165,7 @@ async fn loss_operation_replays_through_raft_compaction_and_snapshot_install() {
     let restored = group.node(learner);
     let restored_record = restored
         .database
-        .snapshot(move |rows| canaveral_domain::Reader::get(rows, &key))
+        .snapshot(move |rows| canaveral_domain::persistence::Reader::get(rows, &key))
         .await
         .unwrap()
         .unwrap();
@@ -11209,7 +11222,7 @@ async fn loss_apply_receives_identical_assigned_evidence_on_every_replica() {
         intent: loss_entry_identity(&entries[0]),
         confirmation: loss_entry_identity(&entries[1]),
     };
-    let expected = canaveral_domain::Record::Receipt {
+    let expected = canaveral_domain::persistence::Record::Receipt {
         at: observed,
         fingerprint: loss_fixture_fingerprint(&expected, observed).unwrap(),
         outcome: receipt.outcome,
@@ -11220,7 +11233,7 @@ async fn loss_apply_receives_identical_assigned_evidence_on_every_replica() {
             .node(replica)
             .database
             .snapshot(move |rows| {
-                canaveral_domain::Reader::get(rows, &loss_fixture_key(operation_id))
+                canaveral_domain::persistence::Reader::get(rows, &loss_fixture_key(operation_id))
             })
             .await
             .unwrap();
@@ -11458,6 +11471,7 @@ async fn loss_match_crash_child() {
         })
         .await
         .unwrap();
+    let mut unavailable = 0_u32;
     loop {
         // An unavailable reply can arrive before Raft assigned the slot.
         // Retry the same immutable operation and recover the actual pinned
@@ -11466,8 +11480,14 @@ async fn loss_match_crash_child() {
             .propose_leader_command(authority, leader_test_command())
             .await
         {
-            Err(StoreError::Unavailable) => tokio::time::sleep(Duration::from_millis(25)).await,
-            reply => panic!("loss proposal returned before its parked fault: {reply:?}"),
+            Err(StoreError::Unavailable) => {
+                unavailable += 1;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            reply => panic!(
+                "seed 301, {trial}: loss proposal returned before its parked fault, \
+                 after {unavailable} unavailable replies: {reply:?}"
+            ),
         }
     }
 }
@@ -11498,42 +11518,73 @@ async fn loss_commit_frontier_survives_sigkill_before_local_apply() {
             .kill_on_drop(true);
         let mut child = child.spawn().unwrap();
         let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
-        let (directory, slot): (std::path::PathBuf, Option<u64>) =
-            tokio::time::timeout(Duration::from_secs(120), async {
+        // The last line the child printed, for a failure message.
+        let last = std::sync::Arc::new(std::sync::Mutex::new(String::from("(nothing)")));
+        let read = tokio::time::timeout(Duration::from_secs(120), {
+            let last = last.clone();
+            async move {
                 let mut directory = None;
                 let mut slot = None;
                 while let Some(line) = lines.next_line().await.unwrap() {
                     if let Some(path) = line.strip_prefix("LOSS_GROUP ") {
-                        directory = Some(path.into());
+                        directory = Some(std::path::PathBuf::from(path));
                     }
                     if let Some(value) = line.strip_prefix("LOSS_SLOT ") {
-                        slot = Some(value.parse().unwrap());
+                        slot = Some(value.parse::<u64>().unwrap());
                     }
-                    if line == "STORE_CHILD PARKED" {
-                        return (directory.unwrap(), slot);
+                    let parked = line == "STORE_CHILD PARKED";
+                    *last.lock().unwrap() = line;
+                    if parked {
+                        return Ok((directory, slot));
                     }
                 }
-                panic!("loss match child exited at {boundary}");
-            })
-            .await
-            .unwrap_or_else(|_| panic!("seed 301: child never reached {boundary}"));
+                Err(())
+            }
+        })
+        .await;
+        let last = last.lock().unwrap().clone();
+        let (directory, slot) = match read {
+            Ok(Ok((Some(directory), slot))) => (directory, slot),
+            Ok(Ok((None, _))) => {
+                panic!("seed 301, {boundary}: child parked before it named its group")
+            }
+            Ok(Err(())) => {
+                let status = child.wait().await.unwrap();
+                panic!(
+                    "seed 301, {boundary}: child exited ({status}) before it parked; \
+                     last line {last:?}; its panic is in the output above"
+                )
+            }
+            Err(_) => {
+                panic!("seed 301, {boundary}: child did not park within 120 s; last line {last:?}")
+            }
+        };
         child.start_kill().unwrap();
         assert_eq!(child.wait().await.unwrap().signal(), Some(9));
-        let slot = if let Some(slot) = slot {
-            slot
+        let (slot, source) = if let Some(slot) = slot {
+            (slot, "LOSS_SLOT printed by the child")
         } else {
             let path = directory.join("0/state.db");
             let connection = rusqlite::Connection::open_with_flags(
-                path,
+                &path,
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )
-            .unwrap();
-            connection
+            .unwrap_or_else(|error| {
+                panic!("seed 301, {boundary}: read-only open of {path:?} failed: {error}")
+            });
+            let slot = connection
                 .query_row("SELECT max(position) FROM loss_pins", [], |row| {
-                    row.get::<_, i64>(0)
+                    row.get::<_, Option<i64>>(0)
                 })
-                .expect("parked origin durably wrote a confirmation pin") as u64
+                .unwrap_or_else(|error| {
+                    panic!("seed 301, {boundary}: reading loss_pins of replica 0 failed: {error}")
+                })
+                .unwrap_or_else(|| {
+                    panic!("seed 301, {boundary}: the parked origin wrote no confirmation pin")
+                });
+            (slot as u64, "max(position) of replica 0's loss_pins")
         };
+        eprintln!("seed 301, {boundary}: slot {slot} from {source}");
         let mut durable_matches = 0;
         for replica in 0..3 {
             let marker = StoreMarker {
@@ -11565,23 +11616,33 @@ async fn loss_commit_frontier_survives_sigkill_before_local_apply() {
             if pin || applied >= slot {
                 durable_matches += 1;
             }
+            let context = format!(
+                "seed 301, {boundary}, replica {replica}: slot {slot} from {source}, \
+                 pin {pin}, applied {applied}, committed {committed:?}, outcome {}",
+                outcome.is_some()
+            );
             if replica == 0 && matches!(boundary, "before" | "after") {
-                assert!(pin);
-                assert_eq!(applied, slot - 1);
-                assert_eq!(committed, (boundary == "after").then_some(slot));
+                assert!(pin, "{context}");
+                assert_eq!(applied, slot - 1, "{context}");
+                assert_eq!(
+                    committed,
+                    (boundary == "after").then_some(slot),
+                    "{context}"
+                );
             }
             if replica == 1 && boundary.ends_with("inherited-apply") {
                 let was_applied = boundary == "after-inherited-apply";
-                assert_eq!(pin, !was_applied);
-                assert_eq!(applied >= slot, was_applied);
-                assert_eq!(outcome.is_some(), was_applied);
-                assert!(committed > Some(slot));
+                assert_eq!(pin, !was_applied, "{context}");
+                assert_eq!(applied >= slot, was_applied, "{context}");
+                assert_eq!(outcome.is_some(), was_applied, "{context}");
+                assert!(committed > Some(slot), "{context}");
             }
             db.close().await.unwrap();
         }
         assert!(
             durable_matches >= 2,
-            "{boundary}: matching quorum must already be durable"
+            "seed 301, {boundary}: matching quorum must already be durable at slot {slot} \
+             from {source}"
         );
         let mut group = Group::empty(301, 3, GateMode::Test, false, parent);
         let recovery_leader = usize::from(boundary.ends_with("inherited-apply"));
@@ -11632,16 +11693,22 @@ async fn loss_commit_frontier_survives_sigkill_before_local_apply() {
                     .oldest_historical_loss_pin()
                     .await
                     .unwrap(),
-                None
+                None,
+                "seed 301, {boundary}, replica {replica}: slot {slot} from {source}"
             );
-            assert!(matches!(
-                group
-                    .node(replica)
-                    .lookup_loss_outcome(leader_test_command())
-                    .await
-                    .unwrap(),
-                Some(Outcome::V1(canaveral_domain::Applied::Session(_)))
-            ));
+            let outcome = group
+                .node(replica)
+                .lookup_loss_outcome(leader_test_command())
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    outcome,
+                    Some(Outcome::V1(canaveral_domain::Applied::Session(_)))
+                ),
+                "seed 301, {boundary}, replica {replica}: slot {slot} from {source}, \
+                 outcome {outcome:?}"
+            );
         }
         group.close().await;
     }
@@ -12495,4 +12562,121 @@ async fn unavailable_causes_are_named_and_shutdown_releases_its_own_lane_holds()
             "unclassified"
         ]
     );
+}
+
+/// The committed `last` renewal of the one protected-execution ledger.
+async fn protected_ledger_last(store: &SqliteStore) -> serde_json::Value {
+    store
+        .database
+        .run(|handle| {
+            let data: Vec<u8> = handle
+                .connection
+                .query_row(
+                    "SELECT data FROM records WHERE instr(CAST(key AS TEXT), '\"lease_admission\"') > 0",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(crate::database::sql_error)?;
+            let value: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            Ok(value["value"]["last"].clone())
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn protected_renewal_across_a_leader_change_applies_at_most_once() {
+    use canaveral_domain::{testing::ProtectedSequence, Applied, LeasePosition};
+    const AT: u64 = 10;
+    let seed = review_seed(290);
+    println!("seed {seed}: a protected renewal whose leader changes before confirmation");
+    let mut group = Group::start_group(seed, 1, GateMode::Test, false).await;
+    let store = group.node(0);
+    // The group bootstraps its first member, the operator included.
+    let vm = crate::tests::placed_vm(store, 41).await;
+    let identity = store.identity();
+    let sequence = ProtectedSequence::new(
+        identity.installation_id,
+        &vm,
+        Uuid::from_u128(42),
+        LeasePosition {
+            term: 1,
+            index: 51,
+            leader: identity.node_id,
+        },
+    );
+    let operation = Uuid::from_u128(0x5c0e_2000);
+    assert_eq!(
+        store.propose(sequence.admit(AT, operation)).await.unwrap(),
+        Applied::Empty.into()
+    );
+    assert_eq!(protected_ledger_last(store).await, serde_json::Value::Null);
+
+    // The leader stages the renewal's intent, then loses its term before
+    // the confirmation.
+    let renew = sequence.renew(AT, Uuid::from_u128(0x5c0e_2001));
+    let authority = store.leader_command_authority().await.unwrap();
+    let request = Box::new(LeaderCommand {
+        authority,
+        command: renew.clone(),
+    });
+    let staged = store
+        .raft
+        .client_write(Prepared::LeaderIntent(request.clone()))
+        .await
+        .unwrap();
+    assert!(staged.data.is_none());
+    let intent = LogPosition::from_log_id(&staged.log_id);
+    group.stop(0).await;
+    group.restart(0).await;
+    assert_eq!(group.leader(usize::MAX).await, 0);
+    let restored = group.node(0);
+    let authority = restored.leader_command_authority().await.unwrap();
+    assert!(authority.term > request.authority.term);
+    // The old term's confirmation applies nothing.
+    let reply = restored
+        .raft
+        .client_write(Prepared::LeaderConfirmation {
+            intent,
+            request: request.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.data, Some(rejected_leader_command()));
+    assert_eq!(
+        protected_ledger_last(restored).await,
+        serde_json::Value::Null
+    );
+
+    // The retry under the new leader applies once.
+    let request = Box::new(LeaderCommand {
+        authority,
+        command: renew,
+    });
+    let staged = restored
+        .raft
+        .client_write(Prepared::LeaderIntent(request.clone()))
+        .await
+        .unwrap();
+    let intent = LogPosition::from_log_id(&staged.log_id);
+    let reply = restored
+        .raft
+        .client_write(Prepared::LeaderConfirmation {
+            intent,
+            request: request.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.data, Some(Applied::Empty.into()));
+    let once = protected_ledger_last(restored).await;
+    assert!(!once.is_null());
+    // A duplicate confirmation of the same intent does not apply it again.
+    let reply = restored
+        .raft
+        .client_write(Prepared::LeaderConfirmation { intent, request })
+        .await
+        .unwrap();
+    assert_ne!(reply.data, Some(Applied::Empty.into()));
+    assert_eq!(protected_ledger_last(restored).await, once);
+    group.close().await;
 }

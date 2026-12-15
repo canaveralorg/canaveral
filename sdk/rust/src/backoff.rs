@@ -6,6 +6,10 @@ use uuid::Uuid;
 
 const FIRST_MILLIS: u64 = 250;
 const MAX_MILLIS: u64 = 30_000;
+/// The longest wait that a Retry-After header can ask for. A longer one counts
+/// as this, so that no header value can stall a caller for days or overflow a
+/// clock.
+pub(crate) const MAX_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
 pub(crate) fn retry_delay(failures: u32) -> Duration {
     let base = FIRST_MILLIS << failures.min(7);
@@ -15,14 +19,28 @@ pub(crate) fn retry_delay(failures: u32) -> Duration {
     Duration::from_millis((base * jitter / 1000).min(MAX_MILLIS))
 }
 
-/// The delay that a Retry-After header asks for: seconds or an HTTP date.
+/// The delay that a Retry-After header asks for: seconds or an HTTP date, at
+/// most [`MAX_RETRY_AFTER`].
 pub(crate) fn retry_after_delay(header: Option<&str>) -> Option<Duration> {
-    let header = header?;
-    if let Ok(seconds) = header.parse() {
-        return Some(Duration::from_secs(seconds));
-    }
-    let at = httpdate::parse_http_date(header).ok()?;
-    Some(at.duration_since(SystemTime::now()).unwrap_or_default())
+    let header = header?.trim();
+    let delay = match header.parse::<u64>() {
+        Ok(seconds) => Duration::from_secs(seconds),
+        // More digits than any clock needs.
+        Err(_) if !header.is_empty() && header.bytes().all(|byte| byte.is_ascii_digit()) => {
+            MAX_RETRY_AFTER
+        }
+        Err(_) => {
+            let at = httpdate::parse_http_date(header).ok()?;
+            at.duration_since(SystemTime::now()).unwrap_or_default()
+        }
+    };
+    Some(delay.min(MAX_RETRY_AFTER))
+}
+
+/// The time `delay` from now, without overflow.
+pub(crate) fn after(delay: Duration) -> SystemTime {
+    let now = SystemTime::now();
+    now.checked_add(delay.min(MAX_RETRY_AFTER)).unwrap_or(now)
 }
 
 /// Wait until a wall clock time, which also passes while the machine sleeps.
@@ -59,5 +77,11 @@ mod tests {
         assert!((55..=60).contains(&later.as_secs()));
         let past = date(now - Duration::from_secs(60));
         assert_eq!(retry_after_delay(Some(&past)), Some(Duration::ZERO));
+        for long in ["18446744073709551615", "99999999999999999999999", "86400"] {
+            assert_eq!(retry_after_delay(Some(long)), Some(MAX_RETRY_AFTER));
+        }
+        let far = date(now + Duration::from_secs(10 * 365 * 24 * 60 * 60));
+        assert_eq!(retry_after_delay(Some(&far)), Some(MAX_RETRY_AFTER));
+        assert!(after(Duration::MAX) > now);
     }
 }

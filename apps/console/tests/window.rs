@@ -1,25 +1,28 @@
 //! The application's window and its shell, on GPUI's headless test platform.
+//! Nobody is signed in here: `tests/session.rs` covers the session.
+
+mod common;
 
 use canaveral_console::{
-    init, kit,
-    model::{palette::Appearance, route::Route, session::Session, text},
+    api::Session,
+    kit,
+    model::{palette::Appearance, route::Route, text},
     shell::Shell,
     window_options,
 };
+use common::{settle, Fixture};
 use gpui_kit::{
     test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _},
     AnyWindowHandle, App, AppContext as _, Entity, Modifiers, Role, TestAppContext,
     VisualTestContext, Window,
 };
 
-/// Opens the window the way the application does.
+/// Opens the window, signed out, once the session has been read.
 async fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Shell>) {
-    cx.update(|cx| {
-        init(cx);
-        gpui_kit::open_window(window_options(), cx, Shell::build)
-    })
-    .await
-    .unwrap()
+    let fixture = Fixture::signed_out();
+    let opened = common::open(cx, fixture.connection()).await;
+    settle(cx);
+    opened
 }
 
 /// Opens the window and runs a test against its shell.
@@ -110,7 +113,8 @@ async fn a_click_goes_to_a_screen(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn the_navigation_works_from_the_keyboard(cx: &mut TestAppContext) {
     in_shell(cx, |shell, window, cx| {
-        press(window, cx, &["tab", "down", "down"]);
+        // Back and Forward are disabled, so the navigation is right before.
+        press(window, cx, &["shift-tab", "down", "down"]);
         assert_eq!(
             shell.read(cx).route(),
             Route::Connection,
@@ -157,18 +161,30 @@ async fn back_and_forward_retrace_the_screens(cx: &mut TestAppContext) {
 async fn tab_follows_the_reading_order(cx: &mut TestAppContext) {
     in_shell(cx, |_, window, cx| {
         assert_eq!(focus(window), "content", "keys work as the window opens");
-        press(window, cx, &["tab"]);
+        // The next stop after the screen is on it, and Back and Forward are
+        // disabled. The form comes first, in reading order.
+        let screen = [
+            text::ACCOUNT_ID,
+            text::PASSWORD,
+            text::SIGN_IN,
+            text::TRY_AGAIN,
+            text::ADD_PROFILE,
+            text::SETUP_SECTION,
+        ];
+        for expected in screen.iter().chain(&["navigation", text::ACCOUNT_ID]) {
+            press(window, cx, &["tab"]);
+            assert_eq!(focus(window), *expected);
+        }
+        press(window, cx, &["shift-tab"]);
         assert_eq!(focus(window), "navigation");
-        press(window, cx, &["tab"]);
-        assert_eq!(focus(window), "navigation", "both buttons are disabled");
 
         // Something behind and something ahead enables both.
         press(window, cx, &["secondary-2", "secondary-3", "secondary-["]);
-        for expected in [text::BACK, text::FORWARD, "navigation"] {
+        for expected in [text::BACK, text::FORWARD, text::TRY_AGAIN, "navigation"] {
             press(window, cx, &["tab"]);
             assert_eq!(focus(window), expected);
         }
-        for expected in [text::FORWARD, text::BACK, "navigation"] {
+        for expected in [text::TRY_AGAIN, text::FORWARD, text::BACK, "navigation"] {
             press(window, cx, &["shift-tab"]);
             assert_eq!(focus(window), expected);
         }
@@ -194,7 +210,7 @@ async fn the_focus_survives_the_ends_of_the_history(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn changing_the_appearance_keeps_the_place(cx: &mut TestAppContext) {
     in_shell(cx, |shell, window, cx| {
-        press(window, cx, &["tab", "down", "enter"]);
+        press(window, cx, &["shift-tab", "down", "enter"]);
         for appearance in [Appearance::Dark, Appearance::Light] {
             kit::theme::apply(appearance, cx);
             window.render_frame(cx);
@@ -217,13 +233,22 @@ async fn a_screen_reader_gets_every_screen(cx: &mut TestAppContext) {
             shell.update(cx, |shell, cx| shell.go_to(route, window, cx));
             window.render_frame(cx);
             let tree = window.debug_a11y_tree_json().unwrap();
-            let mut expected = text::paragraphs(route, Session::default());
+            let session = Session::global(cx);
+            let session = session.read(cx);
+            let state = session.state();
+            let mut expected = match route {
+                Route::Connection => text::connection(state, session.address(), session.profile()),
+                Route::Account => text::account_unavailable(state),
+                // Every other screen reads from the API, so it says how to
+                // sign in.
+                _ => text::unavailable(state),
+            };
             expected.extend([
                 r#""role": "Navigation""#.into(),
                 r#""role": "Main""#.into(),
                 r#""role": "Heading""#.into(),
                 r#""role": "Status""#.into(),
-                text::session_status(Session::default()).into(),
+                text::session_status(state, session.profile()),
             ]);
             for text in expected {
                 assert!(tree.contains(&text), "{route:?} lacks {text}: {tree}");
@@ -233,4 +258,78 @@ async fn a_screen_reader_gets_every_screen(cx: &mut TestAppContext) {
             assert_eq!(tree.matches(&name).count(), 4, "{route:?}: {tree}");
         });
     }
+}
+
+#[gpui_kit::test]
+async fn the_profile_and_setup_forms_work_from_the_keyboard(cx: &mut TestAppContext) {
+    in_shell(cx, |_, window, cx| {
+        // Opening a form puts the focus in its first field; Tab follows the
+        // reading order through it.
+        window.click("add-profile", cx);
+        window.render_frame(cx);
+        assert_eq!(focus(window), text::PROFILE_NAME);
+        for expected in [
+            text::ADDRESS,
+            text::CA_CERTIFICATE_FILE,
+            text::SAVE_PROFILE,
+            text::CANCEL,
+            text::SETUP_SECTION,
+        ] {
+            press(window, cx, &["tab"]);
+            assert_eq!(focus(window), expected);
+        }
+        press(window, cx, &["enter"]);
+        window.render_frame(cx);
+        assert_eq!(focus(window), text::SETUP_CREDENTIAL);
+        for expected in [
+            text::DISPLAY_NAME,
+            text::NEW_PASSWORD,
+            text::REPEAT_PASSWORD,
+            text::SET_UP,
+            text::CANCEL,
+            "navigation",
+        ] {
+            press(window, cx, &["tab"]);
+            assert_eq!(focus(window), expected);
+        }
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn a_screen_reader_gets_every_control_of_the_connection_screen(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("add-profile", cx);
+        window.click("open-setup", cx);
+    })
+    .unwrap();
+    let tree = common::spoken(cx, window);
+    for name in [
+        text::ACCOUNT_ID,
+        text::PASSWORD,
+        text::SIGN_IN,
+        text::PROFILE_NAME,
+        text::ADDRESS,
+        text::CA_CERTIFICATE_FILE,
+        text::SAVE_PROFILE,
+        text::SETUP_CREDENTIAL,
+        text::DISPLAY_NAME,
+        text::NEW_PASSWORD,
+        text::REPEAT_PASSWORD,
+        text::SET_UP,
+        text::PROFILES_SECTION,
+    ] {
+        assert!(
+            tree.contains(&format!(r#""label": "{name}""#)),
+            "lacks {name}: {tree}"
+        );
+    }
+    // The secrets are password fields, whose value is not read out.
+    assert_eq!(
+        tree.matches(r#""role": "PasswordInput""#).count(),
+        4,
+        "{tree}"
+    );
 }

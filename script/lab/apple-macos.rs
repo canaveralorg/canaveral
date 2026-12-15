@@ -1,4 +1,4 @@
-// Built against the caller's private export of the macOS-capable Apple driver.
+// Built as an example of canaveral-vm at the given ref.
 use canaveral_vm::{
     apple::{AppleDriver, MacOsInstallation, NativeBackend},
     Architecture, Boot, BootDisk, Driver, DriverError, ErrorCode, InstanceHandle,
@@ -44,6 +44,41 @@ struct Owner {
 struct Ready {
     run: RunRef,
     deadline_ms: u64,
+}
+
+/// The stop proof the signed helper writes for its own generation.
+#[derive(Deserialize)]
+struct StopProof {
+    generation: Uuid,
+    helper_pid: i32,
+}
+
+fn stop_proof_path(directory: &Path, run: &RunRef) -> PathBuf {
+    directory.join(format!("framework-stopped-{}.json", run.generation))
+}
+
+/// The PID the driver recorded for this generation's helper.
+fn recorded_helper_pid(directory: &Path, run: &RunRef) -> Result<u64> {
+    let process: (Uuid, Value) =
+        serde_json::from_slice(&fs::read(directory.join("helper-process.json"))?)?;
+    if process.0 != run.generation {
+        return Err("helper PID record has a different generation".into());
+    }
+    Ok(process.1["pid"]
+        .as_u64()
+        .ok_or("helper record has no PID")?)
+}
+
+/// Accept a stop proof only as the driver does: it must name this generation
+/// and the helper recorded for it.
+fn check_stop_proof(proof: &StopProof, directory: &Path, run: &RunRef) -> Result<()> {
+    if proof.generation != run.generation {
+        return Err("stop proof generation mismatch".into());
+    }
+    if u64::try_from(proof.helper_pid).ok() != Some(recorded_helper_pid(directory, run)?) {
+        return Err("stop proof belongs to another helper".into());
+    }
+    Ok(())
 }
 
 fn wait<T>(limit: Duration, mut poll: impl FnMut() -> Result<Option<T>>) -> Result<T> {
@@ -104,15 +139,10 @@ fn unix_ns(time: SystemTime) -> Result<String> {
 
 impl Trial {
     fn write_stop_event(&self, run: &RunRef, directory: &Path, event: Value) -> Result<()> {
-        let process: (Uuid, Value) =
-            serde_json::from_slice(&fs::read(directory.join("helper-process.json"))?)?;
-        if process.0 != run.generation {
-            return Err("helper PID record has a different generation".into());
-        }
         let record = serde_json::json!({
             "generation": run.generation,
             "processID": std::process::id(),
-            "helperPID": process.1["pid"].as_u64().ok_or("helper record has no PID")?,
+            "helperPID": recorded_helper_pid(directory, run)?,
             "observedUnixNs": unix_ns(SystemTime::now())?,
             "event": event,
         });
@@ -127,16 +157,14 @@ impl Trial {
     }
 
     fn record_stop_receipt(&self, run: &RunRef, directory: &Path) -> Result<()> {
-        let receipt = directory.join("framework-stopped.json");
+        let receipt = stop_proof_path(directory, run);
         let metadata = match fs::metadata(&receipt) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        let generation: Uuid = serde_json::from_slice(&fs::read(receipt)?)?;
-        if generation != run.generation {
-            return Err("stop proof generation mismatch".into());
-        }
+        let proof: StopProof = serde_json::from_slice(&fs::read(receipt)?)?;
+        check_stop_proof(&proof, directory, run)?;
         self.write_stop_event(
             run,
             directory,
@@ -201,8 +229,7 @@ impl Trial {
     }
 
     fn open(&self, root: &Path, installation: Uuid) -> Result<AppleDriver<NativeBackend>> {
-        let backend = NativeBackend::new(self.helper.clone())?
-            .with_reconnect_grace(Duration::from_secs(5))?;
+        let backend = NativeBackend::new(self.helper.clone())?;
         Ok(AppleDriver::new(root.to_owned(), installation, backend)?)
     }
 
@@ -533,7 +560,7 @@ impl Trial {
                 Err(error) => Err(error.into()),
             }
         })?;
-        let proof = directory.join("framework-stopped.json");
+        let proof = stop_proof_path(&directory, &ready.run);
         wait(Duration::from_secs(15), || {
             Ok((now()? >= ready.deadline_ms - 2000).then_some(()))
         })?;
@@ -549,23 +576,21 @@ impl Trial {
             "Launcher killed at {killed} continuous ms. Deadline {} ms.",
             ready.deadline_ms
         );
-        let stopped = wait(Duration::from_secs(7), || {
+        let (stopped, helper_pid) = wait(Duration::from_secs(7), || {
             if !proof.exists() {
                 return Ok(None);
             }
-            let generation: Uuid = serde_json::from_slice(&fs::read(&proof)?)?;
-            if generation != ready.run.generation {
-                return Err("stop proof generation mismatch".into());
-            }
-            Ok(Some(now()?))
+            let stop: StopProof = serde_json::from_slice(&fs::read(&proof)?)?;
+            check_stop_proof(&stop, &directory, &ready.run)?;
+            Ok(Some((now()?, stop.helper_pid)))
         })?;
         println!(
-            "Matching generation {} stopped at {stopped} continuous ms.",
+            "Matching generation {} stopped at {stopped} continuous ms. Proof from helper {helper_pid}.",
             ready.run.generation
         );
         self.record_stop_receipt(&ready.run, &directory)?;
         if stopped < ready.deadline_ms || stopped >= killed + 5000 {
-            return Err("stop proof was outside the deadline-before-grace window".into());
+            return Err("stop proof was outside the lease deadline window".into());
         }
         observed(&*driver, &ready.run.instance, VmState::Stopped)?;
         let material = || -> Result<_> {

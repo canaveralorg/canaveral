@@ -121,9 +121,9 @@ impl TestVm {
         Self::with_memory(MemoryDriver::new(INSTALLATION), TARGET.workload)
     }
 
-    /// An instance prepared through an ordinary handle, as before ownership
-    /// enforcement: it has no verifier and accepts no token.
-    pub fn legacy() -> Self {
+    /// An instance prepared through an ordinary handle, as for a workload the
+    /// supervisor does not manage: it has no verifier and accepts no token.
+    pub fn unprotected() -> Self {
         Self::prepare(MemoryDriver::new(INSTALLATION), TARGET.workload, false)
     }
 
@@ -341,6 +341,9 @@ impl Driver for TestVm {
     }
     fn destroy(&self, instance: &InstanceHandle) -> canaveral_vm::Result<()> {
         self.memory.destroy(instance)
+    }
+    fn pending_removals(&self) -> canaveral_vm::Result<Vec<InstanceHandle>> {
+        self.memory.pending_removals()
     }
     fn stop_bound(&self) -> Duration {
         Duration::from_nanos(S)

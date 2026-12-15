@@ -22,10 +22,6 @@ const KEEPALIVE_BOUND: Duration = Duration::from_millis(500);
 /// previous helper of its instance to be gone.
 const END_BOUND: Duration = Duration::from_secs(1);
 const REAP_INTERVAL: Duration = Duration::from_millis(20);
-/// The shared name earlier helper builds wrote a bare generation to. This
-/// build never accepts it as stop proof; see `legacy_stop_proof`.
-const LEGACY_STOP_PROOF: &str = "framework-stopped.json";
-
 fn macos_recovery_proof_path(directory: &Path, generation: Uuid) -> PathBuf {
     directory.join(format!("macos-recovered-stop-{generation}.json"))
 }
@@ -135,7 +131,7 @@ impl ControlChannel {
                     session: None,
                     owner: None,
                     message: Request::Hello {
-                        versions: vec![VERSION, LEGACY_VERSION],
+                        versions: vec![VERSION],
                     },
                 },
                 KEEPALIVE_BOUND,
@@ -145,9 +141,7 @@ impl ControlChannel {
             if !matches!(
                 result,
                 Ok(Frame {
-                    message: Reply::Hello {
-                        version: VERSION | LEGACY_VERSION
-                    },
+                    message: Reply::Hello { version: VERSION },
                     ..
                 })
             ) {
@@ -882,21 +876,6 @@ impl Backend for NativeBackend {
             Self::slot_tool_deadline(),
         )
     }
-
-    /// Earlier helper builds wrote only the bare generation to the shared
-    /// `framework-stopped.json`. A stale helper could have written it, so
-    /// it is never stop proof; the upgrade preflight reports it.
-    fn legacy_stop_proof(&self, run: &RunRef, directory: &Path) -> Result<bool> {
-        self.legacy_evidence(run, directory).map_err(driver_error)
-    }
-
-    fn legacy_proof_only(
-        &self,
-        run: &RunRef,
-        directory: &Path,
-    ) -> std::result::Result<bool, UnreadableEvidence> {
-        Ok(!self.stop_evidence(run, directory)? && self.legacy_evidence(run, directory)?)
-    }
 }
 
 impl NativeBackend {
@@ -1006,19 +985,6 @@ impl NativeBackend {
         }
         result
     }
-
-    fn legacy_evidence(
-        &self,
-        run: &RunRef,
-        directory: &Path,
-    ) -> std::result::Result<bool, UnreadableEvidence> {
-        Ok(
-            read_evidence::<serde_json::Value>(&directory.join(LEGACY_STOP_PROOF))
-                .map_err(|fault| evidence(EvidenceFile::LegacyStopProof, fault))?
-                .and_then(|value| serde_json::from_value::<Uuid>(value).ok())
-                == Some(run.generation),
-        )
-    }
 }
 
 fn evidence(file: EvidenceFile, fault: EvidenceFault) -> UnreadableEvidence {
@@ -1034,9 +1000,9 @@ fn driver_error(evidence: UnreadableEvidence) -> DriverError {
     }
 }
 
-/// Remove stop proof that names other generations, including the legacy
-/// shared name. Called under the instance lock once a new generation's
-/// intent is persisted, so the earlier run's proof is no longer read.
+/// Remove stop proof that names other generations. Called under the
+/// instance lock once a new generation's intent is persisted, so the
+/// earlier run's proof is no longer read.
 fn remove_stale_proofs(directory: &Path, current: Uuid) {
     let keep = stop_proof_path(directory, current);
     let Ok(entries) = fs::read_dir(directory) else {
@@ -1237,9 +1203,7 @@ struct HelperIdentity {
     start_micros: u64,
     /// The kernel's `p_uniqueid`: assigned at fork from a per-boot counter,
     /// never reused within a boot, and readable whatever the process's user.
-    /// Records from earlier builds lack it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    unique_id: Option<u64>,
+    unique_id: u64,
 }
 
 /// Darwin `SZOMB` from sys/proc.h. A zombie can no longer execute.
@@ -1338,30 +1302,21 @@ impl ProcessProbe {
             pid,
             start_seconds: info.pbi_start_tvsec,
             start_micros: info.pbi_start_tvusec,
-            unique_id: Some(unique_id),
+            unique_id,
         }))
     }
 
     /// Whether the recorded helper still runs. Only a definite kernel answer
     /// counts as gone: no such process, a zombie, or a different process at
     /// the PID. A different process is identified by its unique ID, which
-    /// the kernel reports for any user's process; a record from an earlier
-    /// build has only the start time, which it reports only for this
-    /// user's. Every other failure, including `EPERM`, is an error.
+    /// the kernel reports for any user's process. Every other failure,
+    /// including `EPERM`, is an error.
     fn running(self, recorded: &HelperIdentity) -> io::Result<bool> {
         let pid = recorded.pid;
         if pid <= 1 {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let Some(unique) = recorded.unique_id else {
-            return Ok(self
-                .pidinfo::<libc::proc_bsdinfo>(pid, libc::PROC_PIDTBSDINFO)?
-                .is_some_and(|info| {
-                    info.pbi_status != ZOMBIE
-                        && (info.pbi_start_tvsec, info.pbi_start_tvusec)
-                            == (recorded.start_seconds, recorded.start_micros)
-                }));
-        };
+        let unique = recorded.unique_id;
         if self.unique_id(pid)? != Some(unique) {
             return Ok(false);
         }
@@ -1719,6 +1674,7 @@ mod tests {
             macos_generation: Some(run.generation),
             macos_session: None,
             macos_launch: None,
+            directory: None,
         };
         save(&path.join("owner.json"), &OwnerFile::new(&owner, true)).unwrap();
         let mut rendezvous = Rendezvous {
@@ -1765,13 +1721,6 @@ mod tests {
         backend.test_boot_session = Some(Uuid::new_v4());
         assert!(!backend.stopped_proof(&stale, path).unwrap());
         backend.test_boot_session = Some(original_boot);
-        save(&path.join("framework-stopped.json"), &Uuid::new_v4()).unwrap();
-        assert!(!backend.stopped_proof(&run, path).unwrap());
-        save(&path.join("framework-stopped.json"), &run.generation).unwrap();
-        assert!(
-            !backend.stopped_proof(&run, path).unwrap(),
-            "legacy proof is not accepted"
-        );
         save(&macos_recovery_proof_path(path, run.generation), &run).unwrap();
         assert!(backend.stopped_proof(&run, path).unwrap());
     }
@@ -1820,21 +1769,10 @@ mod tests {
         let own = probe.identity(std::process::id()).unwrap().unwrap();
         assert!(probe.running(&own).unwrap());
         let reused = HelperIdentity {
-            unique_id: own.unique_id.map(|id| id + 1),
+            unique_id: own.unique_id + 1,
             ..own
         };
         assert!(!probe.running(&reused).unwrap());
-        let legacy = HelperIdentity {
-            unique_id: None,
-            ..own
-        };
-        assert!(probe.running(&legacy).unwrap());
-        assert!(!probe
-            .running(&HelperIdentity {
-                start_micros: own.start_micros ^ 1,
-                ..legacy
-            })
-            .unwrap());
     }
 
     /// A child that exited and was reaped is gone; one that is a zombie, not

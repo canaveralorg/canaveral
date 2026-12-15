@@ -1,12 +1,15 @@
 #![cfg(unix)]
 #![forbid(unsafe_code)]
+#![warn(unreachable_pub)]
 
 //! HTTP control plane and local host supervision for Canaveral.
 
+use canaveral_domain_access as access;
 pub mod acme;
 mod api;
 mod auth;
-mod capability_host;
+mod capability_store;
+pub mod compute;
 #[doc(hidden)]
 pub mod container_output;
 pub mod control_features;
@@ -15,38 +18,44 @@ pub use control_membership::{ControlDomainEffect, ControlMembershipRequest, Memb
 pub mod control_proof;
 pub mod control_renewal;
 mod cursor;
-pub use capability_host::remote as capability_channel;
+use access::remote as capability_channel;
 
 mod diagnostics;
 mod host;
 pub mod ingress;
 mod limits;
+pub mod openapi;
+// The local reconciler and the workload driver it steps are public only to
+// the integration tests, through the `testing` feature.
+#[cfg(feature = "testing")]
 pub mod reconcile;
+#[cfg(not(feature = "testing"))]
+#[allow(dead_code, unreachable_pub, unused_imports)]
+mod reconcile;
 mod transport;
 mod watch;
+#[cfg(feature = "testing")]
 pub mod workload_host;
+#[cfg(not(feature = "testing"))]
+#[allow(dead_code, unreachable_pub, unused_imports)]
+mod workload_host;
 
-pub use api::{
-    router, router_with_capability_channel, router_with_connector, router_with_diagnostics,
-    ApiConfig, HostnameTxtResolver, TxtLookup, API_ROUTES,
+pub use access::{
+    AgentConnection, CapabilityCall, CapabilityFuture, CapabilityHop, CapabilityProvider,
+    CapabilityResult, DisplayImage, DisplayStream, FileTransferRoute, HostCapabilityProvider,
+    LifecycleAttempt, LifecycleAuthority, LifecycleDriver, LifecycleObservation,
+    LifecycleOperation, LifecyclePower, LifecycleProvider, LifecycleSequence, LifecycleStatus,
+    NetworkEvent, NetworkHandle, NetworkOperation, ProviderBindings, RfbEndpoint, RfbProvider,
+    RfbSocket, SshBinding, SshCredential, SshEndpoint, SshHostKey, SshKey, SshProjectSecret,
+    SshProvider, SshSecretResolver, SshSocket, SshTransports, SshUnresolved, TargetAdvertisement,
+    TargetConnector,
 };
-pub use capability_host::{
-    AgentConnection, CapabilityCall, CapabilityCaller, CapabilityFuture, CapabilityHop,
-    CapabilityProvider, CapabilityResult, DisplayImage, DisplayStream, FileTransferRoute,
-    HostCapabilityProvider, LifecycleAttempt, LifecycleAuthority, LifecycleDriver,
-    LifecycleObservation, LifecycleOperation, LifecyclePower, LifecycleProvider, LifecycleSequence,
-    LifecycleStatus, NetworkEvent, NetworkHandle, NetworkOperation, ProviderBindings, RfbEndpoint,
-    RfbProvider, RfbSocket, SshBinding, SshCredential, SshEndpoint, SshHostKey, SshKey,
-    SshProjectSecret, SshProvider, SshSecretResolver, SshSocket, SshTransports, SshUnresolved,
-    TargetAdvertisement, TargetConnector,
-};
+pub use api::{build, ApiConfig, ApiPorts, CapabilityPorts, HostnameTxtResolver, TxtLookup};
 
 pub use diagnostics::{ControlSetReport, Diagnostics, UnconfirmedMember};
 pub use host::{initialise, initialise_durable, inventory, Bootstrap, NodeIdentity};
 pub use limits::Limits;
-pub use transport::{
-    serve, serve_with_diagnostics, serve_with_workloads, BoundListener, ListenConfig,
-};
+pub use transport::{serve_ports, BoundListener, ListenConfig};
 pub use watch::ChangeSignal;
 
 use axum::{

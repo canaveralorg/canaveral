@@ -6,7 +6,7 @@ Length-prefixed JSON over a private ordered byte stream. Create
 transport supplies a deadline and drops the stream on a fault. After data is
 processed, call `consumed` to release its charge against the connection.
 
-See the [protocol contract](../../docs/core/capabilities.md#node-to-guest) and
+See the [protocol contract](../../docs/capabilities.md#node-to-guest) and
 the message examples under `tests/fixtures`.
 
 The `boot` module holds the [boot bundle](../../docs/linux-boot-bundle.md)

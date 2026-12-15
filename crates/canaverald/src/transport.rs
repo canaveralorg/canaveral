@@ -1,5 +1,9 @@
+use crate::access::accept_resilient;
 use crate::auth::Prefix;
-use crate::{api::router_with_shutdown, ApiConfig, ChangeSignal, Diagnostics, Limits};
+use crate::{
+    api::{build, ApiPorts},
+    ApiConfig, ChangeSignal, Limits,
+};
 use axum::extract::ConnectInfo;
 use canaveral_domain::{ErrorCode, Problem, Store};
 use hyper::server::conn::http1;
@@ -23,7 +27,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 
-pub type ServerError = Box<dyn Error + Send + Sync>;
+pub(crate) type ServerError = Box<dyn Error + Send + Sync>;
 
 #[derive(Clone, Debug)]
 pub struct ListenConfig {
@@ -123,55 +127,18 @@ fn load_tls(cert: PathBuf, key: PathBuf) -> Result<TlsAcceptor, ServerError> {
     Ok(TlsAcceptor::from(Arc::new(config)))
 }
 
-/// Serve HTTP or TLS against the injected store until shutdown is ready.
-/// Initialisation and the local host task are separately callable.
-pub async fn serve<S: Store + 'static>(
+/// Serve the API built from `ports` until shutdown is ready.
+pub async fn serve_ports<S: Store + 'static>(
     listener: BoundListener,
-    store: Arc<S>,
+    ports: ApiPorts<S>,
     shutdown: impl Future<Output = ()>,
-) -> Result<(), ServerError> {
-    serve_with_diagnostics(listener, store, shutdown, None).await
-}
-
-/// Run HTTP and an injected workload engine on the same standalone node.
-pub async fn serve_with_workloads<S, D>(
-    listener: BoundListener,
-    store: Arc<S>,
-    shutdown: impl Future<Output = ()>,
-    diagnostics: Option<Diagnostics<S>>,
-    mut reconciler: crate::reconcile::Reconciler<D>,
-) -> Result<(), ServerError>
-where
-    S: Store + 'static,
-    D: crate::workload_host::WorkloadDriver,
-{
-    if !store
-        .ephemeral_clock_available()
-        .await
-        .map_err(|error| io::Error::other(format!("read workload clock authority: {error:?}")))?
-    {
-        return Err(ErrorCode::ServiceClockUnavailable.code().into());
-    }
-    let signal = listener.change_signal();
-    tokio::select! {
-        result = serve_with_diagnostics(listener, Arc::clone(&store), shutdown, diagnostics) => result,
-        () = reconciler.run(&*store, &signal) => unreachable!("reconciliation runs until cancellation"),
-    }
-}
-
-/// Serve with local diagnostics supplied by the control process.
-pub async fn serve_with_diagnostics<S: Store + 'static>(
-    listener: BoundListener,
-    store: Arc<S>,
-    shutdown: impl Future<Output = ()>,
-    diagnostics: Option<Diagnostics<S>>,
 ) -> Result<(), ServerError> {
     let limits = listener.api.limits;
     let slots = ConnectionLimit::new(limits);
     let response = connection_refusal();
     let mut next_refusal = Instant::now();
     let (active, stop) = tokio::sync::watch::channel(());
-    let app = router_with_shutdown(store, listener.api, Some(stop), diagnostics)
+    let app = build(ports, listener.api, Some(stop))
         .await
         .map_err(|code| code.title())?;
     let mut connections = JoinSet::new();
@@ -282,35 +249,6 @@ fn connection_refusal() -> Vec<u8> {
         "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/problem+json\r\nContent-Length: {}\r\nRetry-After: 1\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{problem}",
         problem.len(),
     ).into_bytes()
-}
-
-pub(crate) async fn accept_resilient<T, F, Attempt>(
-    mut accept: F,
-    retry_at: &mut tokio::time::Instant,
-) -> T
-where
-    F: FnMut() -> Attempt,
-    Attempt: Future<Output = io::Result<T>>,
-{
-    loop {
-        if *retry_at > tokio::time::Instant::now() {
-            tokio::time::sleep_until(*retry_at).await;
-        }
-        match accept().await {
-            Ok(peer) => return peer,
-            Err(error) => {
-                *retry_at = tokio::time::Instant::now() + accept_backoff(&error);
-                tracing::warn!(kind = ?error.kind(), "listener accept failed");
-            }
-        }
-    }
-}
-
-fn accept_backoff(error: &io::Error) -> Duration {
-    match error.raw_os_error() {
-        Some(libc::ECONNABORTED | libc::EINTR) => Duration::from_millis(10),
-        _ => Duration::from_millis(100),
-    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>seventwo-studio/.github"],
+  "enabledManagers": ["github-actions", "npm", "cargo"],
+  "automerge": false,
+  "platformAutomerge": false,
+  "vulnerabilityAlerts": { "automerge": false },
+  "packageRules": [
+    { "matchManagers": ["cargo"], "rangeStrategy": "update-lockfile" },
+    { "matchManagers": ["github-actions"], "pinDigests": true, "groupName": "GitHub Actions" },
+    { "matchManagers": ["github-actions"], "matchPackageNames": ["actions/cache"], "enabled": false },
+    { "matchPackageNames": ["seventwo-studio/.github"], "enabled": false },
+    { "matchDepTypes": ["github-runner"], "enabled": false },
+    { "matchManagers": ["github-actions"], "matchDepNames": ["node"], "enabled": false },
+    { "matchFileNames": ["tools/browser-image/**"], "enabled": false },
+    { "matchPackageNames": ["*"], "automerge": false }
+  ]
+}

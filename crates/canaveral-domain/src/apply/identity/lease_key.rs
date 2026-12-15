@@ -1,0 +1,355 @@
+use super::records::{self, LeaseCredentialKey};
+use crate::apply::*;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id", rename_all = "snake_case")]
+enum Owner {
+    Account(Uuid),
+    ProjectKey(Object),
+}
+
+impl Owner {
+    fn of(identity: Identity) -> Option<Self> {
+        match identity {
+            Identity::Person { account, .. } => Some(Self::Account(account)),
+            Identity::Key { object, .. } => Some(Self::ProjectKey(object)),
+            _ => None,
+        }
+    }
+
+    fn check_access(self, reader: &impl Reader, project: ProjectScope) -> Decision<()> {
+        let identity = match self {
+            Self::Account(account) => Identity::Person {
+                account,
+                operator: false,
+            },
+            Self::ProjectKey(object) => match object_resource(reader, object)? {
+                Some(Resource::ProjectKey(key)) => Identity::Key {
+                    object,
+                    read: false,
+                    ephemeral_use: key.actions.contains(&KeyAction::EphemeralUse),
+                    permanent_write: false,
+                },
+                None => return Err(ErrorCode::NotFound.into()),
+                _ => return Err(StoreError::Corrupt.into()),
+            },
+        };
+        match check(
+            reader,
+            identity,
+            Action::UseEphemeral,
+            Target::Project(project),
+        ) {
+            Err(Failure::Rejected(_)) => Err(ErrorCode::NotFound.into()),
+            result => result,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeaseCredential {
+    owner: Owner,
+    /// The request generation this record was registered for. A request ID
+    /// and a lease ID can both be reused by a later generation.
+    generation: u64,
+    issued: Option<Issued>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Issued {
+    lease_id: Uuid,
+    verifier: Verifier,
+}
+
+fn object(scope: LeaseScope) -> Object {
+    obj(
+        Collection::Ephemeral {
+            project: scope.project,
+        },
+        scope.request_id,
+    )
+}
+
+fn credential(reader: &impl Reader, object: Object) -> Decision<LeaseCredential> {
+    records::get(reader, LeaseCredentialKey::new(object))?.ok_or_else(|| ErrorCode::NotFound.into())
+}
+
+pub(in crate::apply) fn register(
+    plan: &mut Plan,
+    object: Object,
+    identity: Identity,
+    generation: u64,
+) {
+    if let Some(owner) = Owner::of(identity) {
+        records::stage(
+            plan,
+            LeaseCredentialKey::new(object),
+            LeaseCredential {
+                owner,
+                generation,
+                issued: None,
+            },
+        );
+    }
+}
+
+pub(in crate::apply) fn remove(plan: &mut Plan, object: Object) {
+    records::stage_prune(plan, LeaseCredentialKey::new(object));
+}
+
+pub(in crate::apply) fn previous(
+    reader: &impl Reader,
+    identity: Identity,
+    scope: LeaseScope,
+) -> Decision<Option<Fingerprint>> {
+    let credential = credential(reader, object(scope))?;
+    if Owner::of(identity) != Some(credential.owner) {
+        return Err(ErrorCode::NotFound.into());
+    }
+    Ok(credential
+        .issued
+        .filter(|issued| issued.lease_id == scope.lease_id)
+        .map(verifier_fingerprint))
+}
+
+fn verifier_fingerprint(issued: Issued) -> Fingerprint {
+    Fingerprint::of(issued.verifier.as_bytes())
+}
+
+fn claimable(
+    reader: &impl Reader,
+    identity: Identity,
+    at: Timestamp,
+    scope: LeaseScope,
+) -> Decision<LeaseCredential> {
+    let credential = credential(reader, object(scope))?;
+    if Owner::of(identity) != Some(credential.owner) {
+        return Err(ErrorCode::NotFound.into());
+    }
+    environment::live_lease(reader, at, scope, credential.generation)?;
+    Ok(credential)
+}
+
+pub(in crate::apply) fn issue(
+    reader: &impl Reader,
+    identity: Identity,
+    at: Timestamp,
+    scope: LeaseScope,
+    generation: u64,
+    previous: Option<Fingerprint>,
+    verifier: Verifier,
+) -> Decision<Plan> {
+    let mut credential = claimable(reader, identity, at, scope)?;
+    // As for cancel, renew and release, a claim for another generation of
+    // this request ID changes nothing.
+    if credential.generation != generation {
+        return Err(ErrorCode::EphemeralTransition.into());
+    }
+    if credential.issued.is_some() {
+        return Err(ErrorCode::LeaseKeyAlreadyIssued.into());
+    }
+    if previous.is_some() {
+        return Err(ErrorCode::LeaseKeyClaimRaced.into());
+    }
+    credential.issued = Some(Issued {
+        lease_id: scope.lease_id,
+        verifier,
+    });
+    let mut plan = Plan::new(Applied::Empty);
+    records::stage(
+        &mut plan,
+        LeaseCredentialKey::new(object(scope)),
+        credential,
+    );
+    Ok(plan)
+}
+
+pub(in crate::apply) fn replay(
+    reader: &impl Reader,
+    identity: Identity,
+    at: Timestamp,
+    scope: LeaseScope,
+    generation: u64,
+    previous: Option<Fingerprint>,
+) -> Decision<Outcome> {
+    // A claim whose generation has ended has no key left to report on.
+    let issued = Some(claimable(reader, identity, at, scope)?)
+        .filter(|credential| credential.generation == generation)
+        .and_then(|credential| credential.issued)
+        .filter(|issued| issued.lease_id == scope.lease_id)
+        .ok_or(ErrorCode::NotFound)?;
+    if Some(verifier_fingerprint(issued)) != previous {
+        return Err(ErrorCode::LeaseKeyClaimRaced.into());
+    }
+    Err(ErrorCode::LeaseKeyAlreadyIssued.into())
+}
+
+/// Whether the stored credential holds a key issued for this lease that the
+/// presented verifier matches.
+fn credential_matches(record: &LeaseCredential, scope: LeaseScope, verifier: Verifier) -> bool {
+    record
+        .issued
+        .is_some_and(|key| key.lease_id == scope.lease_id && key.verifier.matches(verifier))
+}
+
+/// The node a lease runs on, as the key check needs it: `NotFound` when the
+/// node no longer serves the incarnation the lease holds.
+///
+/// Cluster seam: the node is read through Cluster's view.
+fn node_serves(reader: &impl Reader, node: NodeActor) -> Decision<Node> {
+    match mutation::cluster_view::node_at(reader, node) {
+        Err(Failure::Rejected(_)) => Err(ErrorCode::NotFound.into()),
+        result => result,
+    }
+}
+
+pub(in crate::apply) fn check_key(
+    reader: &impl Reader,
+    at: Timestamp,
+    scope: LeaseScope,
+    verifier: Verifier,
+    lifecycle: bool,
+) -> Decision<LeaseTarget> {
+    let record = credential(reader, object(scope))?;
+    if !credential_matches(&record, scope, verifier) {
+        return Err(ErrorCode::NotFound.into());
+    }
+    // Environment owns the liveness rule for the lease.
+    let (state, lease) = environment::live_lease(reader, at, scope, record.generation)?;
+    record.owner.check_access(reader, scope.project)?;
+    if lifecycle && lease.notice_deadline.is_some() {
+        return Err(ErrorCode::CapabilityLeaseEnded.into());
+    }
+    if state != EphemeralState::Ready && lease.notice_from != Some(EphemeralState::Ready) {
+        return Err(ErrorCode::CapabilityUnavailable.into());
+    }
+    let node = node_serves(reader, lease.node)?;
+    if node.cluster.placement.fenced || node.cluster.state != NodeState::Active {
+        return Err(ErrorCode::NotFound.into());
+    }
+    Ok(LeaseTarget {
+        scope,
+        node: lease.node,
+    })
+}
+
+pub(in crate::apply) fn check_bulk(
+    reader: &impl Reader,
+    at: Timestamp,
+    control: NodeActor,
+    target: LeaseTarget,
+    verifier: Verifier,
+) -> Decision<Result<Timestamp, BulkLeaseRefusal>> {
+    use BulkLeaseRefusal::*;
+    let control = match mutation::cluster_view::node_at(reader, control) {
+        Ok(node) => node,
+        Err(Failure::Rejected(_)) => return Ok(Err(ControlAuthorityRevoked)),
+        Err(error) => return Err(error),
+    };
+    if control.cluster.state != NodeState::Active
+        || !control.cluster.roles.control
+        || control.cluster.placement.fenced
+        || control.cluster.identity.enrolment_public_key.is_none()
+    {
+        return Ok(Err(ControlAuthorityRevoked));
+    }
+
+    let scope = target.scope;
+    // Environment owns the lease facts and the liveness rule.
+    let Some(request) = environment::lease_facts(reader, scope)? else {
+        return Ok(Err(WrongTenant));
+    };
+    let Some(lease) = request.lease else {
+        return Ok(Err(WrongExecution));
+    };
+    let credential = match credential(reader, object(scope)) {
+        Ok(credential) => credential,
+        Err(Failure::Rejected(_)) => return Ok(Err(Revoked)),
+        Err(error) => return Err(error),
+    };
+    if request.generation != credential.generation
+        || !credential_matches(&credential, scope, verifier)
+    {
+        return Ok(Err(Revoked));
+    }
+    match credential.owner.check_access(reader, scope.project) {
+        Ok(()) => {}
+        Err(Failure::Rejected(_)) => return Ok(Err(Revoked)),
+        Err(error) => return Err(error),
+    }
+    if lease.node.node_id != target.node.node_id {
+        return Ok(Err(WrongExecution));
+    }
+    if lease.node.incarnation != target.node.incarnation {
+        return Ok(Err(StaleIncarnation));
+    }
+    let node = match mutation::cluster_view::node_at(reader, target.node) {
+        Ok(node) => node,
+        Err(Failure::Rejected(_)) => return Ok(Err(StaleIncarnation)),
+        Err(error) => return Err(error),
+    };
+    if lease.fenced || node.cluster.placement.fenced {
+        return Ok(Err(Fenced));
+    }
+    let deadline = lease
+        .deadline
+        .min(lease.notice_deadline.unwrap_or(lease.deadline));
+    if at >= deadline {
+        return Ok(Err(Expired));
+    }
+    if lease.ended_as.is_some()
+        || !request.state.running()
+        || node.cluster.state != NodeState::Active
+        || node.cluster.identity.enrolment_public_key.is_none()
+        || node.cluster.roles.host.is_empty()
+    {
+        return Ok(Err(Revoked));
+    }
+    if request.state != EphemeralState::Ready && lease.notice_from != Some(EphemeralState::Ready) {
+        return Ok(Err(TargetUnavailable));
+    }
+    Ok(Ok(deadline))
+}
+
+/// Every lease-key record belongs to the live generation it was registered
+/// for: a waiting or running request of that generation, and an issued key
+/// names that request's current lease. Ending a request removes its record.
+#[cfg(any(test, feature = "testing"))]
+pub(in crate::apply) fn check_invariants(
+    tx: &crate::store::MemoryTransaction,
+) -> Result<(), String> {
+    for (key, row) in tx.rows() {
+        let (RecordKey::LeaseCredential(object), row) = (key, row) else {
+            continue;
+        };
+        let credential = match row {
+            Record::LeaseCredential(credential) => credential,
+            Record::Pruned => continue,
+            other => return Err(format!("lease key {object:?} holds {other:?}")),
+        };
+        let request = match object_resource(tx, *object).map_err(|e| format!("{e:?}"))? {
+            Some(Resource::Ephemeral(request)) => request,
+            other => return Err(format!("lease key {object:?} names {other:?}")),
+        };
+        if request.generation != credential.generation
+            || !(request.state == EphemeralState::Waiting || request.state.running())
+        {
+            return Err(format!(
+                "lease key {object:?} outlived generation {}",
+                credential.generation
+            ));
+        }
+        if let Some(issued) = credential.issued {
+            if !request.state.running()
+                || request
+                    .lease
+                    .is_none_or(|lease| lease.id != issued.lease_id)
+            {
+                return Err(format!("lease key {object:?} names another lease"));
+            }
+        }
+    }
+    Ok(())
+}

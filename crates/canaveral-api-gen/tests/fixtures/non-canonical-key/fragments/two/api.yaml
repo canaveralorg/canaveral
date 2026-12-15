@@ -1,0 +1,13 @@
+paths:
+  /two:
+    get:
+      operationId: getTwo
+      responses:
+        "200":
+          description: Two.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Bad Name'}
+components:
+  schemas:
+    Bad Name: {type: string}

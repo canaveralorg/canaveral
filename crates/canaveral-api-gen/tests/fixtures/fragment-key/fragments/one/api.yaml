@@ -1,0 +1,8 @@
+info:
+  title: A fragment cannot retitle the contract
+paths:
+  /one:
+    get:
+      operationId: getOne
+      responses:
+        "204": {description: Done.}

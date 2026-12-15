@@ -3,18 +3,27 @@
 
 use axum::{
     body::{Body, Bytes},
-    extract::ws::{Message, WebSocketUpgrade},
+    extract::ws::{Message, WebSocket, WebSocketUpgrade},
     http::{HeaderMap, Method, StatusCode, Uri},
     response::IntoResponse,
     routing::{any, get},
     Router,
 };
 use canaveral_sdk::{
-    generate_credential, ApiOrigin, CanaveralClient, ClientOptions, CredentialKind, Credentials,
-    Error, ListOptions, UncertainReason, Uuid, WatchScope,
+    generate_credential, ApiOrigin, CanaveralClient, CapabilitySession, ClientOptions,
+    CredentialKind, Credentials, Error, ErrorCode, ListOptions, NetworkStream, UncertainReason,
+    Uuid, WatchScope, MAX_FRAME_BYTES,
 };
+use futures_util::{future::BoxFuture, StreamExt};
 use serde_json::{json, Value};
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::{
+    convert::Infallible,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -58,7 +67,7 @@ async fn a_request_carries_its_headers_query_and_body() {
     };
     let (client, token) = serve(Router::new().fallback(echo), |_| {}).await;
     let (node, operation) = (Uuid::new_v4(), Uuid::new_v4());
-    let call = client.edit_node(node, 4, json!({"name": "mac-1"}));
+    let call = client.edit_node(node, 4, canaveral_sdk::Body::raw(json!({"name": "mac-1"})));
     let response = call.operation_id(operation).await.unwrap();
     assert_eq!(
         response.data,
@@ -86,6 +95,34 @@ async fn a_request_carries_its_headers_query_and_body() {
     for absent in ["authorization", "ifMatch", "operationId", "contentType"] {
         assert_eq!(seen[absent], Value::Null, "{absent}");
     }
+}
+
+/// `Body::raw` reaches the wire as `serde_json` writes the value, and
+/// `untyped` keeps a call's own credentials, operation ID and version.
+#[tokio::test]
+async fn a_raw_body_and_an_untyped_call_reach_the_wire_unchanged() {
+    let echo = async |headers: HeaderMap, body: Bytes| {
+        let header = |name| Some(headers.get(name)?.to_str().unwrap().to_owned());
+        axum::Json(json!({
+            "authorization": header("authorization"),
+            "ifMatch": header("if-match"),
+            "operationId": header("operation-id"),
+            "bytes": String::from_utf8(body.to_vec()).unwrap(),
+        }))
+    };
+    let (client, _) = serve(Router::new().fallback(echo), |_| {}).await;
+    let other = generate_credential(CredentialKind::Session).unwrap();
+    let raw = json!({"displayName": "Ada", "pronouns": "she/her", "n": [1, 2.5, -3]});
+    let operation = Uuid::new_v4();
+    let call = client
+        .edit_me(7, canaveral_sdk::Body::raw(raw.clone()))
+        .operation_id(operation)
+        .credentials(Credentials::bearer(other.expose().to_owned()).unwrap());
+    let seen = call.untyped().await.unwrap().data;
+    assert_eq!(seen["bytes"], raw.to_string());
+    assert_eq!(seen["authorization"], format!("Bearer {}", other.expose()));
+    assert_eq!(seen["operationId"], operation.to_string());
+    assert_eq!(seen["ifMatch"], "\"7\"");
 }
 
 #[tokio::test]
@@ -119,7 +156,7 @@ async fn an_unreadable_answer_to_a_mutation_leaves_its_outcome_unknown() {
         Body::from_stream(futures_util::stream::iter(chunks))
     };
     let (client, _) = serve(Router::new().route(path, any(broken)), |_| {}).await;
-    let call = client.create_organisation(Uuid::new_v4(), json!({}));
+    let call = client.create_organisation(Uuid::new_v4(), canaveral_sdk::Body::raw(json!({})));
     let Err(Error::UncertainMutation(error)) = call.send().await else {
         panic!("expected an unknown outcome");
     };
@@ -137,6 +174,19 @@ async fn an_unreadable_answer_to_a_mutation_leaves_its_outcome_unknown() {
         })
         .await;
     assert!(!format!("{:?}", error.unwrap_err()).contains("private"));
+}
+
+#[tokio::test]
+async fn localhost_reaches_the_loopback_listener() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let me = async || axum::Json(json!({"account": {"id": "a"}}));
+    let api = Router::new().nest("/api/v1", Router::new().route("/me", get(me)));
+    tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+    let origin = ApiOrigin::new(format!("http://localhost:{port}").parse().unwrap()).unwrap();
+    let client =
+        CanaveralClient::new(ClientOptions::new(origin, Credentials::anonymous())).unwrap();
+    assert_eq!(client.get_me().await.unwrap().data["account"]["id"], "a");
 }
 
 #[tokio::test]
@@ -164,15 +214,17 @@ async fn a_watch_uses_its_protocol_and_closes_when_it_is_dropped() {
                     .send(Message::Ping("still there".into()))
                     .await
                     .unwrap();
-                let checkpoint = json!({"type": "checkpoint", "cursor": "c2"});
+                let checkpoint = json!({"version": 1, "type": "checkpoint", "cursor": "c2"});
                 let checkpoint = Message::Text(checkpoint.to_string().into());
                 socket.send(checkpoint).await.unwrap();
+                let mut answered = false;
                 while let Some(Ok(message)) = socket.recv().await {
                     if let Message::Pong(pong) = message {
                         assert_eq!(pong, "still there");
+                        answered = true;
                     }
                 }
-                closed.send(()).unwrap();
+                closed.send(answered).unwrap();
             })
     };
     let (client, _) = serve(Router::new().route("/watch", get(watch)), |_| {}).await;
@@ -183,10 +235,36 @@ async fn a_watch_uses_its_protocol_and_closes_when_it_is_dropped() {
         .unwrap();
     assert_eq!(watch.next().await.unwrap().unwrap().cursor, "c2");
     drop(watch);
-    tokio::time::timeout(Duration::from_secs(5), on_close.recv())
+    let answered = tokio::time::timeout(Duration::from_secs(5), on_close.recv())
         .await
         .expect("the connection closes")
         .unwrap();
+    assert!(answered, "the client answers the ping");
+}
+
+#[tokio::test]
+async fn a_watch_message_over_the_limit_is_final() {
+    let watch = async |upgrade: WebSocketUpgrade| {
+        upgrade
+            .protocols(["canaveral.watch.v1"])
+            .on_upgrade(async |mut socket| {
+                let cursor = "c".repeat(128 * 1024);
+                let large = json!({"version": 1, "type": "checkpoint", "cursor": cursor});
+                let _ = socket.send(Message::Text(large.to_string().into())).await;
+                while let Some(Ok(_)) = socket.recv().await {}
+            })
+    };
+    let (client, _) = serve(Router::new().route("/watch", get(watch)), |_| {}).await;
+    let mut watch = client
+        .watch_once(WatchScope::Installation, None)
+        .await
+        .unwrap();
+    let error = watch.next().await.unwrap().unwrap_err();
+    assert!(
+        matches!(error, Error::ResponseTooLarge { limit: 131072 }),
+        "{error:?}"
+    );
+    assert!(!error.is_transient());
 }
 
 #[tokio::test]
@@ -259,4 +337,306 @@ async fn https_trusts_the_given_authority_and_no_other() {
     assert_eq!(client(trusted).get_me().await.unwrap().data, json!({}));
     let error = client(other).get_me().await.unwrap_err();
     assert!(matches!(error, Error::Transport(_)));
+}
+
+const CAPABILITY_STREAM: &str =
+    "/organisations/{o}/projects/{p}/ephemeral-requests/{r}/leases/{l}/capability-stream";
+
+/// What a stub does with each network socket: its position among the sockets
+/// of the lease, counted from zero, and the socket.
+type Script = Arc<dyn Fn(WebSocket, usize) -> BoxFuture<'static, ()> + Send + Sync>;
+
+fn script(
+    run: impl Fn(WebSocket, usize) -> BoxFuture<'static, ()> + Send + Sync + 'static,
+) -> Script {
+    Arc::new(run)
+}
+
+/// A session on a lease whose stub speaks `canaveral.network.v1`. It refuses
+/// a fifth socket as the API does, with `capability_busy`.
+async fn lease(script: Script) -> (CapabilitySession, Uuid) {
+    let sockets = Arc::new(AtomicUsize::new(0));
+    let route = async move |upgrade: WebSocketUpgrade| {
+        let index = sockets.fetch_add(1, Ordering::SeqCst);
+        if index >= 4 {
+            let problem = json!({"status": 429, "code": "capability_busy", "title": "Busy"});
+            return (StatusCode::TOO_MANY_REQUESTS, problem.to_string()).into_response();
+        }
+        upgrade
+            .protocols(["canaveral.network.v1"])
+            .on_upgrade(move |socket| script(socket, index))
+    };
+    let api = Router::new().route(CAPABILITY_STREAM, get(route));
+    let (client, _) = serve(api, |_| {}).await;
+    let ids = [Uuid::new_v4(); 4];
+    let key = generate_credential(CredentialKind::LeaseKey).unwrap();
+    let key = Credentials::lease_key(key.expose().to_owned()).unwrap();
+    let session = client.capability_session(ids[0], ids[1], ids[2], ids[3], key);
+    (session, Uuid::new_v4())
+}
+
+async fn text(socket: &mut WebSocket) -> Value {
+    loop {
+        match socket.recv().await.unwrap().unwrap() {
+            Message::Text(text) => return serde_json::from_str(text.as_str()).unwrap(),
+            Message::Ping(_) | Message::Pong(_) => {}
+            other => panic!("expected text, got {other:?}"),
+        }
+    }
+}
+
+async fn binary(socket: &mut WebSocket) -> Vec<u8> {
+    match socket.recv().await.unwrap().unwrap() {
+        Message::Binary(bytes) => bytes.to_vec(),
+        other => panic!("expected binary, got {other:?}"),
+    }
+}
+
+async fn event(socket: &mut WebSocket, event: Value) {
+    socket
+        .send(Message::Text(event.to_string().into()))
+        .await
+        .unwrap();
+}
+
+/// Reads until the client closes the socket, so that the stub outlives its
+/// test.
+async fn linger(mut socket: WebSocket) {
+    while let Some(Ok(_)) = socket.recv().await {}
+}
+
+#[tokio::test]
+async fn a_tunnel_sends_only_within_its_credit() {
+    let channel = Arc::new(std::sync::Mutex::new(None));
+    let seen = channel.clone();
+    let stub = script(move |mut socket, _| {
+        let seen = seen.clone();
+        Box::pin(async move {
+            let open = text(&mut socket).await;
+            *seen.lock().unwrap() = Some(open.clone());
+            event(&mut socket, json!({"type": "open"})).await;
+            event(&mut socket, json!({"type": "credit", "bytes": 4})).await;
+            assert_eq!(binary(&mut socket).await, b"0123");
+            // Nothing more may arrive until there is credit again.
+            let early = tokio::time::timeout(Duration::from_millis(200), socket.recv()).await;
+            assert!(early.is_err(), "the client sent without credit");
+            event(&mut socket, json!({"type": "credit", "bytes": 3})).await;
+            assert_eq!(binary(&mut socket).await, b"456");
+            event(&mut socket, json!({"type": "credit", "bytes": 32768})).await;
+            let big = binary(&mut socket).await;
+            assert_eq!(big.len(), 32768);
+            event(&mut socket, json!({"type": "credit", "bytes": 10})).await;
+            let rest = binary(&mut socket).await;
+            assert_eq!(rest.len(), 5);
+            linger(socket).await;
+        })
+    });
+    let (session, channel_id) = lease(stub).await;
+    let mut stream = session.network_tunnel(channel_id, 8080).await.unwrap();
+    let data: Vec<u8> = (b'0'..=b'6').collect();
+    stream.write(&data).await.unwrap();
+    assert_eq!(stream.credit(), 0);
+    let more = vec![7u8; MAX_FRAME_BYTES + 5];
+    stream.write(&more).await.unwrap();
+    assert_eq!(stream.credit(), 5);
+    assert_eq!(
+        channel.lock().unwrap().clone().unwrap(),
+        json!({"channel": channel_id, "request": {"operation": "network.tunnel", "port": 8080}})
+    );
+    assert!(session.network_tunnel(channel_id, 0).await.is_err());
+}
+
+#[tokio::test]
+async fn each_side_can_half_close_and_the_other_goes_on() {
+    let stub = script(|mut socket, _| {
+        Box::pin(async move {
+            text(&mut socket).await;
+            event(&mut socket, json!({"type": "open"})).await;
+            event(&mut socket, json!({"type": "credit", "bytes": 100})).await;
+            socket
+                .send(Message::Binary(b"hello".to_vec().into()))
+                .await
+                .unwrap();
+            event(&mut socket, json!({"type": "half_close"})).await;
+            // The peer's half close ends only its own direction.
+            assert_eq!(binary(&mut socket).await, b"reply");
+            assert_eq!(text(&mut socket).await, json!({"type": "half_close"}));
+            event(&mut socket, json!({"type": "close"})).await;
+            socket.send(Message::Close(None)).await.unwrap();
+            linger(socket).await;
+        })
+    });
+    let (session, channel) = lease(stub).await;
+    let mut stream = session.network_tunnel(channel, 22).await.unwrap();
+    assert_eq!(stream.read().await.unwrap().unwrap(), b"hello");
+    assert_eq!(stream.read().await.unwrap(), None);
+    stream.write(b"reply").await.unwrap();
+    stream.half_close().await.unwrap();
+    let error = stream.write(b"more").await.unwrap_err();
+    assert!(matches!(error, Error::InvalidRequest { .. }), "{error:?}");
+    assert_eq!(stream.read().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_clean_close_ends_the_stream_after_the_last_data() {
+    let stub = script(|mut socket, _| {
+        Box::pin(async move {
+            text(&mut socket).await;
+            event(&mut socket, json!({"type": "open"})).await;
+            socket
+                .send(Message::Binary(b"tail".to_vec().into()))
+                .await
+                .unwrap();
+            event(&mut socket, json!({"type": "close"})).await;
+            socket.send(Message::Close(None)).await.unwrap();
+            linger(socket).await;
+        })
+    });
+    let (session, channel) = lease(stub).await;
+    let mut stream = session.network_tunnel(channel, 80).await.unwrap();
+    assert_eq!(stream.read().await.unwrap().unwrap(), b"tail");
+    assert_eq!(stream.read().await.unwrap(), None);
+    let error = stream.write(b"late").await.unwrap_err();
+    assert!(matches!(error, Error::Closed { .. }), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_close_without_a_close_event_is_an_error() {
+    let stub = script(|mut socket, _| {
+        Box::pin(async move {
+            text(&mut socket).await;
+            event(&mut socket, json!({"type": "open"})).await;
+            socket
+                .send(Message::Binary(b"x".to_vec().into()))
+                .await
+                .unwrap();
+            socket.send(Message::Close(None)).await.unwrap();
+            linger(socket).await;
+        })
+    });
+    let (session, channel) = lease(stub).await;
+    let mut stream = session.network_tunnel(channel, 80).await.unwrap();
+    assert_eq!(stream.read().await.unwrap().unwrap(), b"x");
+    let error = stream.read().await.unwrap_err();
+    assert!(matches!(error, Error::Closed { code: None }), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_problem_frame_is_an_api_error_and_the_close_after_it_is_final() {
+    let stub = script(|mut socket, _| {
+        Box::pin(async move {
+            text(&mut socket).await;
+            event(&mut socket, json!({"type": "open"})).await;
+            let problem = json!({
+                "type": "about:blank", "title": "Lost", "status": 409,
+                "code": "capability_channel_lost",
+            });
+            event(&mut socket, json!({"type": "problem", "problem": problem})).await;
+            socket.send(Message::Close(None)).await.unwrap();
+            linger(socket).await;
+        })
+    });
+    let (session, channel) = lease(stub).await;
+    let mut stream: NetworkStream = session.network_tunnel(channel, 80).await.unwrap();
+    let Err(Error::Api(error)) = stream.read().await else {
+        panic!("expected a problem");
+    };
+    assert_eq!(error.problem.code, ErrorCode::CapabilityChannelLost);
+    let error = stream.read().await.unwrap_err();
+    assert!(matches!(error, Error::Closed { .. }), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_forwarded_ticket_is_accepted_on_a_new_socket_or_rejected() {
+    let stub = script(|mut socket, index| {
+        Box::pin(async move {
+            let open = text(&mut socket).await;
+            if index == 0 {
+                assert_eq!(
+                    open["request"],
+                    json!({"operation": "network.forward", "port": 9000})
+                );
+                event(&mut socket, json!({"type": "open"})).await;
+                for ticket in [
+                    "00000000-0000-4000-8000-000000000001",
+                    "00000000-0000-4000-8000-000000000002",
+                ] {
+                    event(&mut socket, json!({"type": "incoming", "ticket": ticket})).await;
+                }
+                assert_eq!(
+                    text(&mut socket).await,
+                    json!({"type": "reject", "ticket": "00000000-0000-4000-8000-000000000002"})
+                );
+                assert_eq!(text(&mut socket).await, json!({"type": "close"}));
+                event(&mut socket, json!({"type": "close"})).await;
+                socket.send(Message::Close(None)).await.unwrap();
+            } else {
+                assert_eq!(
+                    open["request"],
+                    json!({"operation": "accept", "ticket": "00000000-0000-4000-8000-000000000001"})
+                );
+                event(&mut socket, json!({"type": "open"})).await;
+                socket
+                    .send(Message::Binary(b"from the guest".to_vec().into()))
+                    .await
+                    .unwrap();
+                event(&mut socket, json!({"type": "close"})).await;
+            }
+            linger(socket).await;
+        })
+    });
+    let (session, channel) = lease(stub).await;
+    let mut listener = session.network_forward(channel, 9000).await.unwrap();
+    let first = listener.next().await.unwrap().unwrap();
+    let second = listener.next().await.unwrap().unwrap();
+    assert_eq!(first.to_string(), "00000000-0000-4000-8000-000000000001");
+    let mut stream = listener.accept(first).await.unwrap();
+    assert_eq!(stream.read().await.unwrap().unwrap(), b"from the guest");
+    assert_eq!(stream.read().await.unwrap(), None);
+    listener.reject(second).await.unwrap();
+    let ended = listener.close().await;
+    assert!(ended.is_ok());
+}
+
+#[tokio::test]
+async fn the_fifth_socket_of_a_lease_is_refused() {
+    let stub = script(|mut socket, _| {
+        Box::pin(async move {
+            text(&mut socket).await;
+            event(&mut socket, json!({"type": "open"})).await;
+            linger(socket).await;
+        })
+    });
+    let (session, channel) = lease(stub).await;
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(session.network_tunnel(channel, 80).await.unwrap());
+    }
+    let Err(Error::Api(error)) = session.network_tunnel(channel, 80).await else {
+        panic!("expected a refusal");
+    };
+    assert_eq!(error.problem.code, ErrorCode::CapabilityBusy);
+    assert_eq!(error.status, 429);
+}
+
+#[tokio::test]
+async fn the_fake_api_scripts_a_network_stream() {
+    let api = canaveral_sdk::testing::FakeApi::new();
+    let ids = [Uuid::new_v4(); 4];
+    let key = generate_credential(CredentialKind::LeaseKey).unwrap();
+    let key = Credentials::lease_key(key.expose().to_owned()).unwrap();
+    let session = api
+        .client()
+        .capability_session(ids[0], ids[1], ids[2], ids[3], key);
+    let mut fake = api.accept_network();
+    fake.open();
+    fake.credit(8);
+    fake.send_binary(b"hi".to_vec());
+    fake.finished();
+    let mut stream = session.network_tunnel(ids[0], 443).await.unwrap();
+    assert_eq!(fake.receive().await.unwrap()["request"]["port"], 443);
+    stream.write(b"abc").await.unwrap();
+    assert_eq!(fake.receive_binary().await.unwrap(), b"abc");
+    assert_eq!(stream.read().await.unwrap().unwrap(), b"hi");
+    assert_eq!(stream.read().await.unwrap(), None);
 }

@@ -10,7 +10,8 @@
 //! mutual TLS. A learner forwards only what its own authenticated node and
 //! incarnation do.
 //!
-//! Every mutation has an explicit rule here and anything else is refused, so
+//! Cluster gives every mutation an explicit rule
+//! ([`canaveral_domain::relay_authority`]) and anything else is refused, so
 //! a new mutation is refused from peers until it gets one. The leader checks
 //! the rule before it proposes a forwarded command, and every replica checks
 //! it again when the command applies, against the membership committed before
@@ -19,32 +20,11 @@
 
 use super::PeerIdentity;
 use crate::raft::{Membership, Payload, Prepared};
-use canaveral_domain::{Actor, Command, CommandV2, Mutation, NodeActor};
-use uuid::Uuid;
+use canaveral_domain::{Command, NodeActor};
 
-/// What the forwarding member must be for a command to apply.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Relay {
-    /// The command carries a credential, which the domain checks. Every
-    /// replica holds the verifiers, so only a voter may forward it.
-    Credential,
-    /// The command acts as the member's own node and incarnation.
-    OwnNode,
-    /// The command acts with control-node authority, which only a voter of
-    /// every voter set holds.
-    Voter,
-    /// A voter relays the report of `node`, which must not be a member.
-    Report { node: Uuid },
-}
-
-impl Relay {
-    pub(super) fn needs_voter(self) -> bool {
-        match self {
-            Self::OwnNode => false,
-            Self::Credential | Self::Voter | Self::Report { .. } => true,
-        }
-    }
-}
+/// What the forwarding member must be for a command to apply. Cluster
+/// decides it; see [`canaveral_domain::relay_authority`].
+pub(crate) use canaveral_domain::RelayAuthority as Relay;
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum AppendRelay {
@@ -75,37 +55,14 @@ pub(super) fn append_relay(payload: &Payload) -> AppendRelay {
 
 /// The rule for `peer` forwarding `command`, or `None` when no member may.
 pub(crate) fn requirement(Command::V2(command): &Command, peer: PeerIdentity) -> Option<Relay> {
-    // A relative lifetime changes when the inner mutation expires, measured
-    // from committed time at apply, not who may send it. One level only: the
-    // domain refuses a nested wrapper.
-    if let Mutation::RelativeTime { mutation, .. } = &command.mutation {
-        if matches!(**mutation, Mutation::RelativeTime { .. }) {
-            return None;
-        }
-        let inner = CommandV2 {
-            mutation: (**mutation).clone(),
-            ..command.clone()
-        };
-        return requirement(&Command::V2(inner), peer);
-    }
-    let own = NodeActor {
-        node_id: peer.node_id,
-        incarnation: peer.incarnation,
-    };
-    match command.actor {
-        Actor::Anonymous
-        | Actor::Session(_)
-        | Actor::ProjectKey(_)
-        | Actor::Setup(_)
-        | Actor::Join(_) => credential_authorized(&command.mutation).then_some(Relay::Credential),
-        Actor::Node(actor) if actor == own => node_bound(actor, command),
-        // Another incarnation of the peer's node is not the peer.
-        Actor::Node(actor) if actor.node_id == peer.node_id => None,
-        Actor::Node(actor) => reports_itself(actor, command).then_some(Relay::Report {
-            node: actor.node_id,
-        }),
-        Actor::Internal => internal_bound(peer, &command.mutation),
-    }
+    canaveral_domain::relay_authority(
+        command,
+        NodeActor {
+            node_id: peer.node_id,
+            incarnation: peer.incarnation,
+        },
+        peer.installation_id,
+    )
 }
 
 /// Whether `membership` lets `peer` forward `command`.
@@ -136,217 +93,13 @@ pub(crate) fn voter(peer: PeerIdentity, membership: &Membership) -> bool {
             .all(|voters| voters.contains(&peer.node_id))
 }
 
-/// A command acting as the peer's own node.
-fn node_bound(actor: NodeActor, command: &CommandV2) -> Option<Relay> {
-    match &command.mutation {
-        Mutation::ReportInventory { .. } => {
-            reports_itself(actor, command).then_some(Relay::OwnNode)
-        }
-        Mutation::ObserveHostnameNode { node, .. }
-        | Mutation::IssueIngressProjection { node, .. }
-        | Mutation::ConfirmIngressWithdrawal { node, .. }
-        | Mutation::ObserveHost { node, .. }
-        | Mutation::ConfirmControlSet { node, .. } => (*node == actor).then_some(Relay::OwnNode),
-        Mutation::RotateNodeIdentity { node, .. } => (*node == actor).then_some(Relay::OwnNode),
-        // Publishing a CA adds a trust anchor for every node.
-        Mutation::PublishControlCa { node, .. } => (*node == actor).then_some(Relay::Voter),
-        // The actor is the control node that terminated the target node's
-        // TLS; the domain checks its control role, the target node and, for
-        // activation, that the certificate issuer is the actor's CA.
-        Mutation::ActivateNode { .. } | Mutation::ReplaceNodeEnrolmentKey { .. } => {
-            Some(Relay::Voter)
-        }
-        // The actor is the control node acting as the scheduler. The target
-        // may be any node; the domain checks the actor's active control role.
-        Mutation::Assign { .. } | Mutation::Unassign { .. } | Mutation::SetPlacementHold { .. } => {
-            Some(Relay::Voter)
-        }
-        // The actor is the control node acting as the ephemeral scheduler.
-        // The lease may be on any node; the domain checks the actor's active
-        // control role.
-        Mutation::AdmitEphemeral { .. }
-        | Mutation::ExpireEphemeral { .. }
-        | Mutation::NoticeEphemeralPreemption { .. }
-        | Mutation::CancelEphemeralPreemption { .. }
-        | Mutation::FinishEphemeralPreemption { .. } => Some(Relay::Voter),
-        Mutation::AssignPermanent { .. }
-        | Mutation::SetPermanentProtection { .. }
-        | Mutation::PermitPermanentReport { .. }
-        | Mutation::FencePermanentExecution { .. }
-        | Mutation::FinishServiceScaleDown { .. }
-        | Mutation::ConfirmPermanentRemoval { .. } => Some(Relay::Voter),
-        // The actor is the host of the lease; the domain binds the command
-        // to the lease assigned to that node and incarnation.
-        Mutation::ReadyEphemeral { .. }
-        | Mutation::FailEphemeral { .. }
-        | Mutation::DestroyEphemeral { .. }
-        | Mutation::ReportPermanent { .. } => Some(Relay::OwnNode),
-        Mutation::AllocateVolume { .. } => Some(Relay::Voter),
-        Mutation::BeginVolumeOperation { .. }
-        | Mutation::ReportVolume { .. }
-        | Mutation::RefreshPermanentVolumes { .. } => Some(Relay::OwnNode),
-        Mutation::GrantVolumeAttachments { work } => {
-            (work.node() == actor).then_some(Relay::OwnNode)
-        }
-        Mutation::UpdatePermanentRun { work, .. }
-        | Mutation::ReportServiceProbe { work, .. }
-        | Mutation::RefreshServiceReadiness { work } => {
-            (work.node() == actor).then_some(Relay::OwnNode)
-        }
-        _ => None,
-    }
-}
-
-/// A report or confirmation that names its own actor, as the domain requires.
-fn reports_itself(actor: NodeActor, command: &CommandV2) -> bool {
-    match command.mutation {
-        Mutation::RotateNodeIdentity { node, ref identity } => {
-            node == actor && command.if_match.is_some() && identity.mesh_endpoint().is_some()
-        }
-        Mutation::ReportInventory {
-            node_id,
-            incarnation,
-            ..
-        } => {
-            NodeActor {
-                node_id,
-                incarnation,
-            } == actor
-        }
-        Mutation::IssueIngressProjection { node, .. }
-        | Mutation::ConfirmIngressWithdrawal { node, .. }
-        | Mutation::ObserveHost { node, .. }
-        | Mutation::ConfirmControlSet { node, .. } => node == actor,
-        _ => false,
-    }
-}
-
-/// Internal authority is trusted by the domain without a credential, so a
-/// peer may use it only where the effect stays on its own node, or to sign
-/// in an account whose password a control voter verified itself.
-fn internal_bound(peer: PeerIdentity, mutation: &Mutation) -> Option<Relay> {
-    match mutation {
-        Mutation::Initialise {
-            installation_id,
-            node_id,
-            ..
-        } => (*installation_id == peer.installation_id && *node_id == peer.node_id)
-            .then_some(Relay::OwnNode),
-        Mutation::SignIn { .. } => Some(Relay::Voter),
-        _ => None,
-    }
-}
-
-/// Mutations the domain authorizes from the actor's own credential. The
-/// match lists every mutation so a new one needs a decision here.
-fn credential_authorized(mutation: &Mutation) -> bool {
-    match mutation {
-        // Node or internal authority only.
-        Mutation::Initialise { .. }
-        | Mutation::RefreshHostnameProof { .. }
-        | Mutation::AuthorizeHostnameServing { .. }
-        | Mutation::CheckHostnameWrappingKey { .. }
-        | Mutation::UpdateHostnameAcmeAccount { .. }
-        | Mutation::BeginHostnameOrder { .. }
-        | Mutation::UpdateHostnameOrder { .. }
-        | Mutation::FinishHostnameOrder { .. }
-        | Mutation::ObserveHostnameNode { .. }
-        | Mutation::RefreshOperatorSetup { .. }
-        | Mutation::IssueIngressProjection { .. } | Mutation::ConfirmIngressWithdrawal { .. } | Mutation::ObserveHost { .. }
-        | Mutation::ConfirmControlSet { .. }
-        | Mutation::AdmitProtectedExecution { .. }
-        | Mutation::RenewProtectedExecution { .. }
-        | Mutation::RetireProtectedExecution { .. }
-        | Mutation::ReportInventory { .. }
-        | Mutation::ActivateNode { .. }
-        | Mutation::PublishControlCa { .. }
-        | Mutation::ReplaceNodeEnrolmentKey { .. }
-        | Mutation::Assign { .. }
-        | Mutation::SetPlacementHold { .. }
-        | Mutation::Unassign { .. }
-        | Mutation::SignIn { .. }
-        // Clock ticks and remote placement require leader authority.
-        | Mutation::AdvanceClock { .. }
-        | Mutation::RemotePlacement { .. }
-        | Mutation::AdmitEphemeral { .. }
-        | Mutation::ReadyEphemeral { .. }
-        | Mutation::ExpireEphemeral { .. }
-        | Mutation::NoticeEphemeralPreemption { .. }
-        | Mutation::CancelEphemeralPreemption { .. }
-        | Mutation::FinishEphemeralPreemption { .. }
-        | Mutation::FailEphemeral { .. }
-        | Mutation::DestroyEphemeral { .. }
-        | Mutation::AssignPermanent { .. }
-        | Mutation::SetPermanentProtection { .. }
-        | Mutation::UpdatePermanentRun { .. }
-        | Mutation::ReportServiceProbe { .. }
-        | Mutation::RefreshServiceReadiness { .. }
-        | Mutation::PermitPermanentReport { .. }
-        | Mutation::FencePermanentExecution { .. }
-        | Mutation::FinishServiceScaleDown { .. }
-        | Mutation::ConfirmPermanentRemoval { .. }
-        | Mutation::ReportPermanent { .. }
-        | Mutation::AllocateVolume { .. }
-        | Mutation::BeginVolumeOperation { .. }
-        | Mutation::ReportVolume { .. }
-        | Mutation::RefreshPermanentVolumes { .. }
-        | Mutation::GrantVolumeAttachments { .. } => false,
-        // `requirement` unwraps a relative lifetime before this match.
-        Mutation::RelativeTime { .. } => false,
-        Mutation::EnrolNode { .. }
-        | Mutation::ConfigureNode { .. }
-        | Mutation::SetNodeDefaults { .. }
-        | Mutation::CreateJoinToken { .. }
-        | Mutation::RevokeJoinToken { .. }
-        | Mutation::RemoveNode { .. }
-        | Mutation::RotateNodeIdentity { .. }
-        | Mutation::EditInstallation { .. }
-        | Mutation::EditNode { .. }
-        | Mutation::CreateOrganisation { .. }
-        | Mutation::EditOrganisation { .. }
-        | Mutation::CreateOrganisationMember { .. }
-        | Mutation::EditOrganisationMember { .. }
-        | Mutation::IssueSetup { .. }
-        | Mutation::IssueFirstOwnerSetup { .. }
-        | Mutation::CreateProject { .. }
-        | Mutation::EditProject { .. }
-        | Mutation::CreateProjectMember { .. }
-        | Mutation::EditProjectMember { .. }
-        | Mutation::CreateProjectKey { .. }
-        | Mutation::Delete { .. }
-        | Mutation::EditMe { .. }
-        | Mutation::RedeemSetup { .. }
-        | Mutation::AcceptSetup { .. }
-        | Mutation::SignOut
-        | Mutation::SetEphemeralCeiling { .. }
-        | Mutation::SetEphemeralPolicy { .. }
-        | Mutation::SubmitEphemeral { .. }
-        | Mutation::CancelEphemeral { .. }
-        | Mutation::RenewEphemeral { .. }
-        | Mutation::ReleaseEphemeral { .. }
-        | Mutation::IssueLeaseKey { .. }
-        | Mutation::CreatePermanent { .. }
-        | Mutation::EditPermanent { .. }
-        | Mutation::DeletePermanent { .. }
-        | Mutation::ManagePermanent { .. }
-        | Mutation::CreateVolume { .. }
-        | Mutation::GrowVolume { .. }
-        | Mutation::DeleteVolume { .. }
-        | Mutation::ClearVolumeHold { .. }
-        | Mutation::SetHostnameLimits { .. }
-        | Mutation::SetSharedWebListeners { .. }
-        | Mutation::ClaimHostname { .. }
-        | Mutation::VerifyHostname { .. }
-        | Mutation::WithdrawHostname { .. }
-        | Mutation::SetIngressLimits { .. } | Mutation::SetIngressAddresses { .. } | Mutation::SetIngressDelegation { .. } | Mutation::SetIngressPermission { .. } | Mutation::PublishIngress { .. } | Mutation::WithdrawIngress { .. } | Mutation::DiscardVolumeCopy { .. } => true,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::raft::Member;
+    use canaveral_domain::{Actor, Mutation};
     use std::collections::{BTreeMap, BTreeSet};
+    use uuid::Uuid;
 
     /// The admission table in the store README, one row per mutation kind:
     /// the rule for the member that originates it.

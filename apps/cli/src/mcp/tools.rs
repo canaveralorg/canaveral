@@ -1,6 +1,6 @@
 use super::client::{Client, Problem, Target};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use canaveral_sdk::ListOptions;
+use canaveral_sdk::{Body, ListOptions};
 use serde_json::{json, Map, Value};
 use std::time::Duration;
 use tokio::time::{sleep, timeout, Instant};
@@ -249,7 +249,7 @@ fn build_list() -> Vec<Value> {
             &[
                 ("x", integer(0, 1280), true),
                 ("y", integer(0, 1024), true),
-                ("buttons", integer(0, 255), true),
+                ("buttons", integer(0, 127), true),
             ],
             true,
         ),
@@ -424,18 +424,18 @@ async fn environment(client: &Client, name: &str, mut args: Map<String, Value>) 
             .unwrap_or_else(|_| Err(Problem::local("wait_timeout")))
         }
         "environment_request" => {
-            let call = api.submit_ephemeral(organisation, project, request, args.into());
+            let call = api.submit_ephemeral(organisation, project, request, Body::raw(args.into()));
             client.environment(call, operation).await
         }
         "environment_renew" => {
-            let call = api.renew_ephemeral(organisation, project, request, args.into());
+            let call = api.renew_ephemeral(organisation, project, request, Body::raw(args.into()));
             client.environment(call, operation).await
         }
         "environment_release" | "environment_cancel" => {
             let call = if name == "environment_release" {
-                api.release_ephemeral(organisation, project, request, args.into())
+                api.release_ephemeral(organisation, project, request, Body::raw(args.into()))
             } else {
-                api.cancel_ephemeral(organisation, project, request, args.into())
+                api.cancel_ephemeral(organisation, project, request, Body::raw(args.into()))
             };
             let ended = client.environment(call, operation).await?;
             client.forget(request, &ended).await;
@@ -672,5 +672,24 @@ fn consume_string(chars: &mut std::iter::Peekable<impl Iterator<Item = char>>) {
         if matches!(c, '\u{7}' | '\u{9c}') || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
             break;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_pointer_buttons_stay_within_the_display_adapter() {
+        let pointer = list()
+            .iter()
+            .find(|tool| tool["name"] == "input_pointer")
+            .unwrap();
+        let buttons = &pointer["inputSchema"]["properties"]["buttons"];
+        // The RFB adapter refuses a pointer event with a button mask above 0x7f.
+        assert!(valid(buttons, &json!(0)));
+        assert!(valid(buttons, &json!(0x7f)));
+        assert!(!valid(buttons, &json!(0x80)));
+        assert!(!valid(buttons, &json!(255)));
     }
 }

@@ -1,8 +1,9 @@
 use super::{Api, Failure};
 use crate::local;
-use canaveral_domain::{JoinMaterial, NodeBudgets, NodeRoles, NodeTenancy};
 use canaveral_sdk::{
-    compose_join_string, CredentialKind, JoinStringError, ListOptions, RemoveNodeOptions,
+    compose_join_string,
+    types::{HostRoleV1, NodeBudgets, NodeRoles, NodeTenancy},
+    Body, CredentialKind, JoinMaterial, JoinStringError, ListOptions, RemoveNodeOptions,
 };
 use clap::Subcommand;
 use serde::de::DeserializeOwned;
@@ -110,20 +111,64 @@ fn load<T: DeserializeOwned>(path: &Path) -> Result<T, Failure> {
     serde_json::from_slice(&bytes).map_err(|_| local("invalid node configuration input"))
 }
 
+/// Node roles from a file, each host role once and in the API's order. A
+/// role that the API does not define is refused here.
+fn roles(path: &Path) -> Result<NodeRoles, Failure> {
+    let mut roles = load::<NodeRoles>(path)?;
+    if roles
+        .host
+        .iter()
+        .any(|role| matches!(role, HostRoleV1::Unknown(_)))
+    {
+        return Err(local("invalid node configuration input"));
+    }
+    roles.host.sort();
+    roles.host.dedup();
+    Ok(roles)
+}
+
+/// A node tenancy from a file. A kind that the API does not define is
+/// refused here.
+fn tenancy(path: &Path) -> Result<NodeTenancy, Failure> {
+    let tenancy = load::<NodeTenancy>(path)?;
+    let known = match &tenancy {
+        NodeTenancy::Shared(shared) => shared.kind == "shared",
+        NodeTenancy::Dedicated(dedicated) => dedicated.kind == "dedicated",
+    };
+    if !known {
+        return Err(local("invalid node configuration input"));
+    }
+    Ok(tenancy)
+}
+
 impl Node {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
         let client = &api.client;
         let call = match self {
-            Self::ControlSet => client.get_control_set(),
+            Self::ControlSet => client
+                .get_control_set()
+                .untyped()
+                .untyped()
+                .untyped()
+                .untyped(),
             Self::Membership { request_file } => {
                 if api.operation_id.is_none() {
                     return Err(local("node membership requires --operation-id"));
                 }
-                client.manage_control_membership(load::<Value>(&request_file)?)
+                client
+                    .manage_control_membership(Body::raw(load::<Value>(&request_file)?))
+                    .untyped()
+                    .untyped()
+                    .untyped()
+                    .untyped()
             }
-            Self::List { limit, cursor } => client.list_nodes(ListOptions { cursor, limit }),
-            Self::Usage { node_id } => client.get_node_usage(node_id),
-            Self::Show { node_id } => client.get_node(node_id),
+            Self::List { limit, cursor } => client
+                .list_nodes(ListOptions { cursor, limit })
+                .untyped()
+                .untyped()
+                .untyped(),
+            Self::Usage { node_id } => client.get_node_usage(node_id).untyped(),
+            Self::Show { node_id } => client.get_node(node_id).untyped(),
             Self::Update {
                 node_id,
                 version,
@@ -137,26 +182,30 @@ impl Node {
                     patch.insert("name".into(), json!(name));
                 }
                 if let Some(path) = roles_file {
-                    patch.insert("roles".into(), json!(load::<NodeRoles>(&path)?));
+                    patch.insert("roles".into(), json!(roles(&path)?));
                 }
                 if let Some(path) = budgets_file {
                     patch.insert("budgets".into(), json!(load::<NodeBudgets>(&path)?));
                 }
                 if let Some(path) = tenancy_file {
-                    patch.insert("tenancy".into(), json!(load::<NodeTenancy>(&path)?));
+                    patch.insert("tenancy".into(), json!(tenancy(&path)?));
                 }
                 if patch.is_empty() {
                     return Err(local(
                         "specify a node name, roles file, budgets file or tenancy file",
                     ));
                 }
-                client.edit_node(node_id, version, Value::Object(patch))
+                client
+                    .edit_node(node_id, version, Body::raw(Value::Object(patch)))
+                    .untyped()
             }
             Self::Remove {
                 node_id,
                 version,
                 force,
-            } => client.remove_node(node_id, version, RemoveNodeOptions { force }),
+            } => client
+                .remove_node(node_id, version, RemoveNodeOptions { force: Some(force) })
+                .untyped(),
             Self::Identity {
                 node_id,
                 version,
@@ -164,7 +213,9 @@ impl Node {
                 endpoint,
             } => {
                 let body = json!({"meshPublicKey": mesh_public_key, "endpoints": endpoint});
-                client.rotate_node_identity(node_id, version, body)
+                client
+                    .rotate_node_identity(node_id, version, Body::raw(body))
+                    .untyped()
             }
         };
         api.send(call).await
@@ -181,10 +232,10 @@ impl Defaults {
                 budgets_file,
             } => {
                 let body = json!({
-                    "roles": load::<NodeRoles>(&roles_file)?,
+                    "roles": roles(&roles_file)?,
                     "budgets": load::<NodeBudgets>(&budgets_file)?,
                 });
-                api.client.set_node_defaults(version, body)
+                api.client.set_node_defaults(version, Body::raw(body))
             }
         };
         api.send(call).await
@@ -195,9 +246,12 @@ impl Token {
     pub(super) async fn run(self, api: &Api) -> Result<Value, Failure> {
         let client = &api.client;
         let call = match self {
-            Self::Material => client.get_join_material(),
-            Self::List { limit, cursor } => client.list_join_tokens(ListOptions { cursor, limit }),
-            Self::Revoke { id, version } => client.revoke_join_token(id, version),
+            Self::Material => client.get_join_material().untyped(),
+            Self::List { limit, cursor } => client
+                .list_join_tokens(ListOptions { cursor, limit })
+                .untyped()
+                .untyped(),
+            Self::Revoke { id, version } => client.revoke_join_token(id, version).untyped(),
             Self::Create {
                 id,
                 name,
@@ -205,16 +259,14 @@ impl Token {
                 roles_file,
                 endpoint,
             } => {
-                // The domain type also checks the authorities, so a string that a
-                // node would refuse is never shown.
+                // The joining node checks the authorities; the SDK checks the
+                // endpoints and the size before it composes the string.
                 let material = api.send(client.get_join_material()).await?;
                 let mut material: JoinMaterial =
                     serde_json::from_value(material).map_err(|_| Failure::Network)?;
                 if !endpoint.is_empty() {
                     material.endpoints = endpoint;
                 }
-                let material =
-                    serde_json::from_value(json!(material)).map_err(|_| Failure::Network)?;
                 let token = super::token(CredentialKind::Join)?;
                 let join_string =
                     compose_join_string(material, token.expose()).map_err(|error| {
@@ -223,13 +275,15 @@ impl Token {
                             JoinStringError::TooLarge => "join string exceeds the size limit",
                         })
                     })?;
-                let roles = roles_file.as_deref().map(load::<NodeRoles>).transpose()?;
+                let roles = roles_file.as_deref().map(roles).transpose()?;
                 let id = id.unwrap_or_else(Uuid::new_v4);
                 let mut body = json!({"token": token.expose(), "name": name, "roles": roles});
                 if let Some(ttl_seconds) = ttl_seconds {
                     body["ttlSeconds"] = json!(ttl_seconds);
                 }
-                let metadata = api.send(client.create_join_token(id, body)).await?;
+                let metadata = api
+                    .send(client.create_join_token(id, Body::raw(body)))
+                    .await?;
                 return Ok(json!({"joinToken": metadata, "joinString": join_string.expose()}));
             }
         };

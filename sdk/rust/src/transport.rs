@@ -6,7 +6,10 @@ mod http;
 #[cfg(feature = "testing")]
 use crate::testing::{FakeApi, FakeSocket};
 use crate::{ApiOrigin, ConfigError, Error, InvalidResponseError};
-use std::time::Duration;
+use std::{
+    task::{Context, Poll},
+    time::Duration,
+};
 use zeroize::Zeroizing;
 
 /// A request below `/api/v1`, complete and ready to be sent again.
@@ -92,7 +95,7 @@ impl Transport {
                     .await
             }
             #[cfg(feature = "testing")]
-            Self::Fake(api) => api.upgrade(request).await,
+            Self::Fake(api) => api.upgrade(request, max_message_bytes, max_bytes).await,
         }
     }
 }
@@ -127,11 +130,25 @@ impl Socket {
         }
     }
 
-    pub async fn receive(&mut self) -> Result<Frame, Error> {
+    /// Send one binary frame.
+    pub async fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
         match self {
-            Self::Http(socket) => socket.receive().await,
+            Self::Http(socket) => socket.send_binary(bytes).await,
             #[cfg(feature = "testing")]
-            Self::Fake(socket) => socket.receive().await,
+            Self::Fake(socket) => socket.send_binary(bytes),
+        }
+    }
+
+    pub async fn receive(&mut self) -> Result<Frame, Error> {
+        std::future::poll_fn(|context| self.poll_receive(context)).await
+    }
+
+    /// The next frame, for a reader that is itself polled.
+    pub fn poll_receive(&mut self, context: &mut Context<'_>) -> Poll<Result<Frame, Error>> {
+        match self {
+            Self::Http(socket) => socket.poll_receive(context),
+            #[cfg(feature = "testing")]
+            Self::Fake(socket) => socket.poll_receive(context),
         }
     }
 }

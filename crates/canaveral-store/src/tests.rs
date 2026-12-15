@@ -1,9 +1,10 @@
 use super::*;
+use canaveral_domain::persistence::{Reader, ReceiptKey, ReceiptPrincipal, Record, RecordKey};
 use canaveral_domain::{
     testing::store_conformance_at_with_clock, Actor, Collection, CredentialKind, Fingerprint,
     HostPlatform, Installation, KeyAction, NodeInventory, Object, Operation, PasswordHash,
-    PermanentKind, ProjectScope, QueryKind, Reader, ReceiptKey, ReceiptPrincipal, Record,
-    RecordKey, Resource, SetupGrant, Subject, Verifier, RECEIPT_QUOTA, RECEIPT_REPLAY_WINDOW,
+    PermanentKind, ProjectScope, QueryKind, Resource, SetupGrant, Subject, Verifier, RECEIPT_QUOTA,
+    RECEIPT_REPLAY_WINDOW,
 };
 use futures_util::{stream, StreamExt};
 use records::Rows;
@@ -19,6 +20,8 @@ use std::{
     time::Instant,
 };
 use tempfile::tempdir;
+
+mod replay;
 
 const AT: u64 = 10;
 const PASSWORD: &str = "Canaveral fixture password / never used outside this test";
@@ -97,7 +100,7 @@ pub(crate) fn assert_ephemeral_invariants(
     tx: &rusqlite::Transaction<'_>,
     after: &canaveral_domain::Outcome,
 ) {
-    use canaveral_domain::{Record, RecordKey};
+    use canaveral_domain::persistence::{Record, RecordKey};
     let mut statement = tx.prepare("SELECT key, data FROM records").unwrap();
     let rows = statement
         .query_map([], |row| {
@@ -674,6 +677,42 @@ async fn corrupt_store_refused() {
         SqliteStore::open(&path, OpenOptions::default()).await.err(),
         Some(OpenError::CorruptDatabase)
     );
+}
+
+#[tokio::test]
+async fn open_keeps_undecodable_and_wrong_installation_rows_apart() {
+    let key = database::encode(&RecordKey::Subject(Subject::Installation)).unwrap();
+    let cases: [(Vec<u8>, OpenError); 2] = [
+        (
+            b"not a record".to_vec(),
+            OpenError::Storage(StoreError::Corrupt),
+        ),
+        (
+            database::encode(&Record::Tombstone).unwrap(),
+            OpenError::CorruptDatabase,
+        ),
+    ];
+    for (data, expected) in cases {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("store.db");
+        let store = create(&path).await;
+        bootstrap(&store).await;
+        store.shutdown().await.unwrap();
+
+        let db = Connection::open(&path).unwrap();
+        let changed = db
+            .execute(
+                "UPDATE records SET data = ?1 WHERE key = ?2",
+                rusqlite::params![data, key],
+            )
+            .unwrap();
+        assert_eq!(changed, 1);
+        drop(db);
+        assert_eq!(
+            SqliteStore::open(&path, OpenOptions::default()).await.err(),
+            Some(expected)
+        );
+    }
 }
 
 #[tokio::test]
@@ -1625,6 +1664,351 @@ async fn ephemeral_queue_and_lease_survive_sqlite_restart() {
     store.shutdown().await.unwrap();
 }
 
+/// The terminal-history sweep forgets at most one batch of expired requests
+/// per maintenance pass. A restart between passes resumes where it stopped:
+/// every expired terminal request is forgotten once, and the held usage,
+/// the capacity ledger and the queue end as they do without a restart.
+#[tokio::test]
+async fn ephemeral_cleanup_sweep_resumes_after_sqlite_restart() {
+    // More than one sweep batch (32) of expired terminal requests.
+    const TERMINAL: u64 = 40;
+    let expired_at = canaveral_domain::issuer_deadline(AT, 86_400).unwrap();
+
+    async fn seed(store: &SqliteStore) {
+        use canaveral_domain::EphemeralState;
+        let (_, project, _, spec) = seed_ephemeral_queue(store).await;
+        for i in 0..TERMINAL {
+            let request_id = Uuid::from_u128(1_000 + u128::from(i));
+            let submitted = store
+                .propose(command(
+                    operator(),
+                    100 + 2 * i,
+                    None,
+                    Mutation::SubmitEphemeral {
+                        project,
+                        request_id,
+                        spec: spec.clone(),
+                    },
+                ))
+                .await
+                .unwrap();
+            let Outcome::V1(Applied::Resource(Resource::Ephemeral(value))) = submitted else {
+                panic!("{submitted:?}");
+            };
+            let cancelled = store
+                .propose(command(
+                    operator(),
+                    101 + 2 * i,
+                    None,
+                    Mutation::CancelEphemeral {
+                        project,
+                        request_id,
+                        generation: value.generation,
+                    },
+                ))
+                .await
+                .unwrap();
+            assert!(
+                matches!(cancelled, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+                    if value.state == EphemeralState::Cancelled),
+                "{cancelled:?}"
+            );
+        }
+    }
+
+    /// The Environment and ledger rows a sweep may touch, as JSON, and the
+    /// positions of the terminal rows that are already expired.
+    async fn state(store: &SqliteStore) -> (std::collections::BTreeMap<String, String>, Vec<Uuid>) {
+        // Each store has its own node ID; compare rows without it.
+        let node = store.identity().node_id.to_string();
+        store
+            .database
+            .run(move |handle| {
+                let transaction = handle
+                    .connection
+                    .unchecked_transaction()
+                    .map_err(database::sql_error)?;
+                assert_ephemeral_invariants(&transaction, &Applied::Empty.into());
+                let mut statement = transaction
+                    .prepare("SELECT key, data FROM records")
+                    .unwrap();
+                let rows = statement
+                    .query_map([], |row| {
+                        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+                    })
+                    .unwrap()
+                    .map(|row| {
+                        let (key, data) = row.unwrap();
+                        (
+                            database::decode::<RecordKey>(&key).unwrap(),
+                            database::decode::<Record>(&data).unwrap(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let mut kept = std::collections::BTreeMap::new();
+                let mut expired = Vec::new();
+                for (key, record) in rows {
+                    let swept = match &key {
+                        RecordKey::EphemeralUsage(_)
+                        | RecordKey::EphemeralHistory(_)
+                        | RecordKey::EphemeralQueue
+                        | RecordKey::CapacityLedger(_) => true,
+                        RecordKey::Subject(Subject::Object(object)) => match object.collection {
+                            Collection::EphemeralTerminal => {
+                                if (object.id.as_u128() >> 64) as u64 <= AT {
+                                    expired.push(object.id);
+                                }
+                                true
+                            }
+                            Collection::Ephemeral { .. } => true,
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if swept {
+                        kept.insert(
+                            serde_json::to_string(&key).unwrap().replace(&node, "node"),
+                            serde_json::to_string(&record)
+                                .unwrap()
+                                .replace(&node, "node"),
+                        );
+                    }
+                }
+                expired.sort();
+                Ok((kept, expired))
+            })
+            .await
+            .unwrap()
+    }
+
+    // The reference run sweeps without a restart.
+    let reference = tempdir().unwrap();
+    let store = create(&reference.path().join("store.db")).await;
+    bootstrap(&store).await;
+    seed(&store).await;
+    let (_, before) = state(&store).await;
+    assert_eq!(before.len() as u64, TERMINAL);
+    let mut at = expired_at;
+    loop {
+        seed_clock(&store, at).await;
+        if state(&store).await.1.is_empty() {
+            break;
+        }
+        at += 1;
+        assert!(at < expired_at + 8, "the sweep did not finish");
+    }
+    let (expected, _) = state(&store).await;
+    let passes = at - expired_at + 1;
+    assert!(passes > 1, "the fixture must need more than one batch");
+    store.shutdown().await.unwrap();
+
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let store = create(&path).await;
+    bootstrap(&store).await;
+    seed(&store).await;
+    seed_clock(&store, expired_at).await;
+    let (_, left) = state(&store).await;
+    // One batch ran: the oldest 32 expired requests are gone, the rest wait.
+    assert_eq!(left.as_slice(), &before[32..]);
+    store.shutdown().await.unwrap();
+
+    let store = open(&path).await;
+    for at in expired_at + 1..expired_at + passes {
+        seed_clock(&store, at).await;
+    }
+    let (after, left) = state(&store).await;
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(after, expected);
+    store.shutdown().await.unwrap();
+}
+
+/// The admission the scheduler would make next, read as `node`.
+async fn next_admission(
+    store: &SqliteStore,
+    node: canaveral_domain::NodeActor,
+) -> Option<canaveral_domain::EphemeralAdmission> {
+    let View::EphemeralAdmission(next) = store
+        .read(Query {
+            actor: Actor::Node(node),
+            at: AT,
+            kind: QueryKind::PlanEphemeralAdmission,
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .value
+    else {
+        panic!("expected an admission plan")
+    };
+    next
+}
+
+/// The queue order, a cancellation and the per-project generation counter
+/// are all read back from SQLite: after each restart the next admission is
+/// the oldest request still waiting, and a new submission takes the next
+/// generation rather than reusing one.
+#[tokio::test]
+async fn ephemeral_queue_cancel_and_generation_survive_sqlite_restart() {
+    use canaveral_domain::EphemeralState;
+
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let store = create(&path).await;
+    bootstrap(&store).await;
+    let (node, project, first, spec) = seed_ephemeral_queue(&store).await;
+    let second = Uuid::from_u128(107);
+    let submit = |request_id| Mutation::SubmitEphemeral {
+        project,
+        request_id,
+        spec: spec.clone(),
+    };
+    let submitted = store
+        .propose(command(operator(), 40, None, submit(second)))
+        .await
+        .unwrap();
+    assert!(
+        matches!(submitted, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+            if value.state == EphemeralState::Waiting && value.generation == 2),
+        "{submitted:?}"
+    );
+    store.shutdown().await.unwrap();
+
+    let store = open(&path).await;
+    let next = next_admission(&store, node).await.unwrap();
+    assert_eq!((next.request_id, next.generation), (first, 1));
+    let cancel = command(
+        operator(),
+        41,
+        None,
+        Mutation::CancelEphemeral {
+            project,
+            request_id: first,
+            generation: 1,
+        },
+    );
+    let cancelled = store.propose(cancel.clone()).await.unwrap();
+    assert!(
+        matches!(cancelled, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+            if value.state == EphemeralState::Cancelled),
+        "{cancelled:?}"
+    );
+    store.shutdown().await.unwrap();
+
+    let store = open(&path).await;
+    // The cancellation's receipt and the queue both survived.
+    assert_eq!(store.propose(cancel).await.unwrap(), cancelled);
+    let next = next_admission(&store, node).await.unwrap();
+    assert_eq!((next.request_id, next.generation), (second, 2));
+    let third = store
+        .propose(command(operator(), 42, None, submit(Uuid::from_u128(108))))
+        .await
+        .unwrap();
+    assert!(
+        matches!(third, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+            if value.state == EphemeralState::Waiting && value.generation == 3),
+        "{third:?}"
+    );
+    store.shutdown().await.unwrap();
+}
+
+/// A lease destroyed before a restart returned its capacity once: after the
+/// restart a second destroy report is refused, and the node's only slot goes
+/// to the next waiting request.
+#[tokio::test]
+async fn ephemeral_lease_capacity_returns_once_across_sqlite_restart() {
+    use canaveral_domain::{EphemeralState, ErrorCode};
+
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let store = create(&path).await;
+    bootstrap(&store).await;
+    let (node, project, request_id, spec) = seed_ephemeral_queue(&store).await;
+    let next = Uuid::from_u128(107);
+    store
+        .propose(command(
+            operator(),
+            50,
+            None,
+            Mutation::SubmitEphemeral {
+                project,
+                request_id: next,
+                spec,
+            },
+        ))
+        .await
+        .unwrap();
+    let expected = next_admission(&store, node).await.unwrap();
+    assert_eq!(expected.request_id, request_id);
+    let lease_id = Uuid::from_u128(104);
+    let admitted = store
+        .propose(command(
+            Actor::Node(node),
+            51,
+            None,
+            Mutation::AdmitEphemeral { expected, lease_id },
+        ))
+        .await
+        .unwrap();
+    assert!(
+        matches!(admitted, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+            if value.state == EphemeralState::Admitted),
+        "{admitted:?}"
+    );
+    // The node has room for one lease, so the second request waits.
+    assert_eq!(next_admission(&store, node).await, None);
+    store.shutdown().await.unwrap();
+
+    let store = open(&path).await;
+    assert_eq!(next_admission(&store, node).await, None);
+    let release = store
+        .propose(command(
+            operator(),
+            52,
+            None,
+            Mutation::ReleaseEphemeral {
+                project,
+                request_id,
+                generation: expected.generation,
+            },
+        ))
+        .await
+        .unwrap();
+    assert!(
+        matches!(release, Outcome::V1(Applied::Resource(Resource::Ephemeral(ref value)))
+            if value.state == EphemeralState::Released),
+        "{release:?}"
+    );
+    let destroy = |op| {
+        command(
+            Actor::Node(node),
+            op,
+            None,
+            Mutation::DestroyEphemeral {
+                project,
+                request_id,
+                generation: expected.generation,
+                lease_id,
+            },
+        )
+    };
+    let destroyed = store.propose(destroy(53)).await.unwrap();
+    assert!(
+        matches!(destroyed, Outcome::V1(Applied::Recorded { .. })),
+        "{destroyed:?}"
+    );
+    store.shutdown().await.unwrap();
+
+    let store = open(&path).await;
+    assert_eq!(
+        store.propose(destroy(54)).await.unwrap(),
+        Outcome::V1(Applied::Rejected(ErrorCode::EphemeralTransition))
+    );
+    let after = next_admission(&store, node).await.unwrap();
+    assert_eq!((after.request_id, after.node), (next, node));
+    store.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn empty_member_startup_and_identity() {
     let dir = tempdir().unwrap();
@@ -1978,8 +2362,9 @@ async fn rejects_invalid_snapshots_without_replacing_state() {
 
 #[tokio::test]
 async fn snapshot_install_checks_the_ordinary_reservation_limit_by_provenance() {
+    use canaveral_domain::persistence::Transaction;
     use canaveral_domain::{
-        Bucket, CapacityLedger, HostRole, ReservationRequest, Resources, Transaction, WorkloadKind,
+        Bucket, CapacityLedger, HostRole, ReservationRequest, Resources, WorkloadKind,
         MAX_NODE_RESERVATIONS,
     };
     let dir = tempdir().unwrap();
@@ -2196,16 +2581,100 @@ async fn current_layout_can_snapshot_and_restore() {
     reopened.shutdown().await.unwrap();
 }
 
+/// Places a committed Linux VM replica on the local node through real apply,
+/// for a protected VM admission. The first call also creates the project and
+/// gives the node a permanent budget.
+pub(super) async fn placed_vm(
+    store: &SqliteStore,
+    number: u128,
+) -> canaveral_domain::testing::compute::VmExecutionFixture {
+    use canaveral_domain::{
+        testing::compute::{vm_object, VmExecutionPlan},
+        NodeActor, NodeBudgets, Resources,
+    };
+    let local = || async {
+        let View::Resource(Resource::Node(node)) = store
+            .read(Query {
+                actor: Actor::Internal,
+                at: AT,
+                kind: QueryKind::LocalNode {
+                    node_id: store.identity().node_id,
+                },
+            })
+            .await
+            .unwrap()
+            .unwrap()
+            .value
+        else {
+            panic!("no local node");
+        };
+        node
+    };
+    let applied = |command| async move {
+        let Outcome::V1(applied) = store.propose(command).await.unwrap();
+        assert!(!matches!(applied, Applied::Rejected(_)), "{applied:?}");
+        applied
+    };
+    let node = local().await;
+    let actor = NodeActor {
+        node_id: node.id,
+        incarnation: node.cluster.incarnation,
+    };
+    let plan = VmExecutionPlan {
+        object: vm_object(
+            ProjectScope {
+                organisation_id: Uuid::from_u128(70),
+                project_id: Uuid::from_u128(71),
+            },
+            Uuid::from_u128(number),
+        ),
+        owner: operator(),
+        controller: actor,
+        node: actor,
+        architecture: node.inventory.architecture.clone(),
+        at: AT,
+    };
+    if node.cluster.budgets.permanent.cpu_millicores == 0 {
+        for command in plan.tenant() {
+            applied(command).await;
+        }
+        applied(command(
+            operator(),
+            7_000,
+            Some(node.version),
+            Mutation::ConfigureNode {
+                node: actor,
+                name: None,
+                roles: None,
+                tenancy: None,
+                budgets: Some(NodeBudgets {
+                    permanent: Resources {
+                        cpu_millicores: 100,
+                        ..Resources::default()
+                    },
+                    ..NodeBudgets::default()
+                }),
+            },
+        ))
+        .await;
+    }
+    applied(plan.create()).await;
+    applied(plan.assign(local().await.cluster.ledger_revision)).await;
+    let Applied::PermanentPermit(permit) = applied(plan.permit()).await else {
+        panic!("no VM permit");
+    };
+    plan.placed(permit)
+}
+
 #[tokio::test]
 async fn snapshot_install_preserves_renewal_identity_and_retirement() {
     use canaveral_domain::{
-        LeaseAdmission, LeasePosition, LeaseRenewal, NodeActor, ProtectedExecution,
-        LEASE_DURATION_NS,
+        LeaseAdmission, LeasePosition, LeaseRenewal, ProtectedExecution, LEASE_DURATION_NS,
     };
     let dir = tempdir().unwrap();
     let source = create(&dir.path().join("source.db")).await;
     let identity = source.identity();
-    source.propose(initialise(identity)).await.unwrap();
+    bootstrap(&source).await;
     let position = LeasePosition {
         term: 1,
         index: 2,
@@ -2221,16 +2690,16 @@ async fn snapshot_install_preserves_renewal_identity_and_retirement() {
         })
     };
     let mut retries = Vec::new();
-    for permit_id in [1, 2] {
-        let execution_generation = Uuid::from_u128(10 + u128::from(permit_id));
+    for retired in [false, true] {
+        // Each execution holds the current permit of its own placed VM.
+        let vm = placed_vm(&source, 8 + u128::from(retired)).await;
+        let permit_id = vm.permit.id;
+        let execution_generation = Uuid::from_u128(11 + u128::from(retired));
         let execution = ProtectedExecution {
             installation_id: identity.installation_id,
-            workload_id: Uuid::from_u128(8),
-            node: NodeActor {
-                node_id: identity.node_id,
-                incarnation: 1,
-            },
-            generation: 1,
+            workload_id: vm.workload_id,
+            node: vm.node,
+            generation: vm.generation,
             execution_generation,
             epoch: 1,
             boot_origin: Uuid::from_u128(9),
@@ -2272,7 +2741,7 @@ async fn snapshot_install_preserves_renewal_identity_and_retirement() {
             source.propose(renew.clone()).await.unwrap(),
             Applied::Empty.into()
         );
-        if permit_id == 2 {
+        if retired {
             assert_eq!(
                 source
                     .propose(build(Mutation::RetireProtectedExecution {
@@ -2323,6 +2792,205 @@ async fn snapshot_install_preserves_renewal_identity_and_retirement() {
         .unwrap();
     restored.shutdown().await.unwrap();
     source.shutdown().await.unwrap();
+}
+
+/// A store with a VM placed on its node and one protected execution of it.
+async fn protected_store(
+    path: &Path,
+) -> (SqliteStore, canaveral_domain::testing::ProtectedSequence) {
+    let store = create(path).await;
+    let identity = store.identity();
+    bootstrap(&store).await;
+    let vm = placed_vm(&store, 31).await;
+    let sequence = canaveral_domain::testing::ProtectedSequence::new(
+        identity.installation_id,
+        &vm,
+        Uuid::from_u128(32),
+        canaveral_domain::LeasePosition {
+            term: 1,
+            index: 51,
+            leader: identity.node_id,
+        },
+    );
+    (store, sequence)
+}
+
+/// Every record row and the change bounds, to prove a command changed nothing.
+async fn committed_rows(store: &SqliteStore) -> (Vec<(Vec<u8>, Vec<u8>)>, (u64, u64)) {
+    store
+        .database
+        .run(|handle| {
+            let mut statement = handle
+                .connection
+                .prepare("SELECT key, data FROM records ORDER BY key")
+                .map_err(database::sql_error)?;
+            let rows = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(database::sql_error)?
+                .collect::<Result<Vec<(Vec<u8>, Vec<u8>)>, _>>()
+                .map_err(database::sql_error)?;
+            let (floor, latest) = Rows::new(&handle.connection, None).change_bounds()?;
+            Ok((rows, (floor.0, latest.0)))
+        })
+        .await
+        .unwrap()
+}
+
+/// Rows whose encoded key names one of the protected-execution families.
+fn protected_rows(rows: &[(Vec<u8>, Vec<u8>)]) -> Vec<String> {
+    rows.iter()
+        .map(|(key, _)| String::from_utf8_lossy(key).into_owned())
+        .filter(|key| key.contains("\"lease_admission\"") || key.contains("\"lease_permit\""))
+        .collect()
+}
+
+fn protected_operation(value: u128) -> Uuid {
+    Uuid::from_u128(0x5c0e_1000 + value)
+}
+
+#[tokio::test]
+async fn protected_rejection_after_early_stage_commits_nothing() {
+    use canaveral_domain::testing::fail_stage_after;
+    let directory = tempdir().unwrap();
+    let (store, sequence) = protected_store(&directory.path().join("store.db")).await;
+    let before = committed_rows(&store).await;
+    {
+        // The admission stages the permit binding, then the ledger: the
+        // second stage fails.
+        let _fault = fail_stage_after(protected_operation(1), 1);
+        assert_eq!(
+            store
+                .propose(sequence.admit(AT, protected_operation(1)))
+                .await
+                .unwrap(),
+            Applied::Rejected(ErrorCode::InvalidRequest).into()
+        );
+    }
+    // No staged write committed, and these commands keep no receipt.
+    assert_eq!(committed_rows(&store).await, before);
+    assert_eq!(
+        store
+            .propose(sequence.admit(AT, protected_operation(1)))
+            .await
+            .unwrap(),
+        Applied::Empty.into()
+    );
+    let admitted = committed_rows(&store).await;
+    assert_eq!(protected_rows(&admitted.0).len(), 2);
+    {
+        // A renewal stages the ledger, then the host contact.
+        let _fault = fail_stage_after(protected_operation(2), 1);
+        assert_eq!(
+            store
+                .propose(sequence.renew(AT, protected_operation(2)))
+                .await
+                .unwrap(),
+            Applied::Rejected(ErrorCode::InvalidRequest).into()
+        );
+    }
+    assert_eq!(committed_rows(&store).await, admitted);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupted_protected_admission_leaves_no_partial_row() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let (store, sequence) = protected_store(&path).await;
+    let before = committed_rows(&store).await;
+    assert!(protected_rows(&before.0).is_empty());
+    // The apply fails after the permit binding is written and before the
+    // ledger is.
+    store
+        .database
+        .run(|handle| {
+            handle
+                .connection
+                .execute_batch(
+                    "CREATE TEMP TRIGGER interrupt_admission BEFORE INSERT ON records
+             WHEN instr(CAST(new.key AS TEXT), '\"lease_admission\"') > 0
+             BEGIN SELECT RAISE(ABORT, 'test interruption'); END;",
+                )
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(
+            STARTUP_TIMEOUT,
+            store.propose(sequence.admit(AT, protected_operation(3)))
+        )
+        .await
+        .unwrap(),
+        Err(StoreError::Unavailable)
+    );
+    let _ = store.shutdown().await;
+    // Neither the permit binding nor the ledger survived the interruption.
+    let db = Connection::open(&path).unwrap();
+    let mut statement = db.prepare("SELECT key FROM records").unwrap();
+    let keys = statement
+        .query_map([], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|key| (key.unwrap(), Vec::new()))
+        .collect::<Vec<_>>();
+    assert!(protected_rows(&keys).is_empty());
+    drop(statement);
+    drop(db);
+    // Recovery replays the committed entry whole: both rows, once.
+    let reopened = open(&path).await;
+    let admission = reopened
+        .read(Query {
+            actor: Actor::Internal,
+            at: AT,
+            kind: QueryKind::LeaseAdmission {
+                execution_generation: sequence.execution_generation(),
+            },
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(admission, View::LeaseAdmission(Some(sequence.admission)));
+    assert_eq!(protected_rows(&committed_rows(&reopened).await.0).len(), 2);
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn duplicate_protected_commands_never_apply_twice() {
+    let directory = tempdir().unwrap();
+    let (store, sequence) = protected_store(&directory.path().join("store.db")).await;
+    for (command, first, repeat) in [
+        (
+            sequence.admit(AT, protected_operation(4)),
+            Applied::Empty,
+            Applied::Empty,
+        ),
+        (
+            sequence.renew(AT, protected_operation(5)),
+            Applied::Empty,
+            Applied::Rejected(ErrorCode::AlreadyExists),
+        ),
+        (
+            sequence.retire(AT, protected_operation(6)),
+            Applied::Empty,
+            Applied::Empty,
+        ),
+    ] {
+        assert_eq!(
+            store.propose(command.clone()).await.unwrap(),
+            first.into(),
+            "{command:?}"
+        );
+        let once = committed_rows(&store).await;
+        assert_eq!(
+            store.propose(command.clone()).await.unwrap(),
+            repeat.into(),
+            "{command:?}"
+        );
+        assert_eq!(committed_rows(&store).await, once, "{command:?}");
+    }
+    store.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -2668,9 +3336,8 @@ async fn kill_during_snapshot_publication_and_purge() {
 #[tokio::test]
 #[ignore = "local phase 1 snapshot and compaction measurement"]
 async fn measure_snapshot_storage() {
-    use canaveral_domain::{
-        Collection, Object, Organisation, OrganisationState, OwnerSetup, Transaction,
-    };
+    use canaveral_domain::persistence::Transaction;
+    use canaveral_domain::{Collection, Object, Organisation, OrganisationState, OwnerSetup};
     let policy = CompactionOptions {
         entries: None,
         bytes: None,
@@ -3228,10 +3895,10 @@ async fn kill_on_both_sides_of_snapshot_install_commit() {
 
 #[tokio::test]
 async fn plan_placement_loads_full_sqlite_snapshot() {
+    use canaveral_domain::persistence::Transaction;
     use canaveral_domain::{
         Bucket, CapacityLedger, Collection, HostRole, Node, NodeActor, NodeBudgets, NodeCluster,
-        Object, PlacementDecision, PlacementRequest, ReservationRequest, Resources, Transaction,
-        WorkloadKind,
+        Object, PlacementDecision, PlacementRequest, ReservationRequest, Resources, WorkloadKind,
     };
 
     let directory = tempdir().unwrap();
@@ -3382,7 +4049,8 @@ async fn plan_placement_loads_full_sqlite_snapshot() {
 
 #[tokio::test]
 async fn fresh_store_reaches_the_scheduler_format_with_earlier_state() {
-    use canaveral_domain::{NodeActor, Transaction};
+    use canaveral_domain::persistence::Transaction;
+    use canaveral_domain::NodeActor;
 
     let directory = tempdir().unwrap();
     let path = directory.path().join("store.db");
@@ -3780,10 +4448,11 @@ async fn hostname_records_survive_snapshot_install() {
 
 #[tokio::test]
 async fn sealed_hostname_keys_survive_snapshot_without_plaintext() {
+    use canaveral_domain::persistence::Transaction;
     use canaveral_domain::{
         AcmeEnvironment, HostnameAcmeAccountUpdate, HostnameCertificate,
         HostnameCertificateLifetime, HostnameCertificateMaterial, HostnameWrappingKeyCheck,
-        HostnameWrappingKeyIssue, HostnameWrappingKeyStatus, Transaction, WrappedHostnameKey,
+        HostnameWrappingKeyIssue, HostnameWrappingKeyStatus, WrappedHostnameKey,
     };
     use std::io::{Read, Seek};
 

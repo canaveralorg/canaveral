@@ -6,7 +6,7 @@ fn enrolled_daemons_enforce_mesh_on_the_wire() {
     let status = std::process::Command::new("bash")
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../script/test_daemon_mesh_linux.sh"
+            "/../../script/mesh/test-daemon-linux.sh"
         ))
         .arg(env!("CARGO_BIN_EXE_canaverald"))
         .status()

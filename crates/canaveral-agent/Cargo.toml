@@ -1,9 +1,12 @@
 [package]
 name = "canaveral-agent"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Guest agent: the capability adapter inside an already isolated guest"
 
 [features]
 # Test builds only: lets tests serve a temporary directory that is not the

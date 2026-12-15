@@ -1,13 +1,17 @@
-# Code owners for the CI trust boundary.
+# Code owners for the CI trust boundary and pinned release assets.
 # GitHub enforces these owners only when the branch protection or ruleset
 # for the target branch requires review from Code Owners. See
-# docs/core/testing.md.
+# docs/testing.md.
 
 # CI workflows, actions, scope map, coverage map and gate tooling.
 /.github/CODEOWNERS @lucasilverentand
 /.github/workflows/ @lucasilverentand
 /.github/actions/ @lucasilverentand
-/script/core/ @lucasilverentand
+/script/ci/ @lucasilverentand
+/script/check-no-python.mjs @lucasilverentand
+/script/check-boundaries.mjs @lucasilverentand
+/script/githooks.mjs @lucasilverentand
+/models/lease/check.sh @lucasilverentand
 
 # Root manifests, lockfiles, toolchain pin and license policy.
 /Cargo.toml @lucasilverentand
@@ -17,8 +21,19 @@
 /rust-toolchain.toml @lucasilverentand
 /deny.toml @lucasilverentand
 
+# Dependency update proposals. Automerge stays off.
+/renovate.json @lucasilverentand
+
 # Canaveral Console.
 /apps/console/ @lucasilverentand
 
 # Container runtime release assets the fixtures download and verify.
 /crates/canaveral-container/runtime-pins.json @lucasilverentand
+
+# Guest image signature policy, formatter pins, browser pins and image builds.
+/tools/linux-guest-builder/signature-policy.sh @lucasilverentand
+/tools/linux-guest-builder/formatter-pins.json @lucasilverentand
+/tools/browser-image/browsers.lock @lucasilverentand
+/tools/browser-image/package-lock.json @lucasilverentand
+/tools/browser-image/build.sh @lucasilverentand
+/tools/desktop-image/build.sh @lucasilverentand

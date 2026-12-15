@@ -1,5 +1,8 @@
 use super::*;
 use crate::node_enrolment::member::connect;
+use canaveral_domain::testing::compute::{
+    vm_object, VmExecutionFixture, VmExecutionPlan, VM_GENERATION,
+};
 use canaveral_store::{
     replication::{
         ConsensusGate, EnrolledPeers, GateDecision, GateRequest, RenewalInstant,
@@ -65,7 +68,7 @@ impl ConsensusGate for TestSigningClock {
     fn validate_renewal_signing(
         &self,
         command: &Command,
-        reader: &dyn canaveral_domain::Reader,
+        reader: &dyn canaveral_domain::persistence::Reader,
     ) -> bool {
         self.post_quorum.store(true, Ordering::Release);
         self.elapsed.fetch_add(1, Ordering::AcqRel);
@@ -132,6 +135,21 @@ impl RenewalFixture {
         compaction: CompactionOptions,
         fixed_gate: Option<Arc<dyn ConsensusGate>>,
     ) -> Self {
+        Self::start_with(compaction, fixed_gate, true).await
+    }
+
+    /// A fixture whose node holds no protected VM reservation, for a test
+    /// that reconfigures the node's host roles or tenancy away from that VM.
+    #[cfg(all(target_os = "linux", feature = "native-host-fixture"))]
+    async fn start_without_vm() -> Self {
+        Self::start_with(CompactionOptions::default(), None, false).await
+    }
+
+    async fn start_with(
+        compaction: CompactionOptions,
+        fixed_gate: Option<Arc<dyn ConsensusGate>>,
+        place_vm: bool,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let listener = TcpListener::bind(address).await.unwrap();
@@ -197,6 +215,9 @@ impl RenewalFixture {
         )
         .await
         .unwrap();
+        if place_vm {
+            place_host_vm(&store, operator, subject, 0).await;
+        }
         save(&directory.path().join(CA_FILE), &authority, false).unwrap();
         let marker = store.marker();
         store.shutdown().await.unwrap();
@@ -228,6 +249,152 @@ impl RenewalFixture {
     }
 }
 
+/// The project that holds every renewal fixture's protected VMs.
+const VM_PROJECT: ProjectScope = ProjectScope {
+    organisation_id: Uuid::from_u128(70_001),
+    project_id: Uuid::from_u128(70_002),
+};
+
+/// The VM a host's protected heartbeat names. `slot` 0 is the one
+/// [`heartbeat_for`] uses; a test that needs a second execution with its own
+/// permit places another slot.
+pub(super) fn host_vm(subject: SubjectId, slot: u128) -> Object {
+    vm_object(
+        VM_PROJECT,
+        Uuid::from_u128(subject.node_id.as_u128() ^ (0x0f1c_u128 << 96) ^ slot),
+    )
+}
+
+/// Proposes a fixture command, resending the same operation if a busy
+/// replica loses the reply.
+async fn settle(store: &SqliteStore, command: Command) -> Applied {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut retry = tokio::time::interval(Duration::from_millis(20));
+        loop {
+            retry.tick().await;
+            match store.propose(command.clone()).await {
+                Err(canaveral_domain::StoreError::Unavailable) => continue,
+                Ok(Outcome::V1(applied)) => break applied,
+                Err(error) => panic!("fixture command failed: {error:?}"),
+            }
+        }
+    })
+    .await
+    .expect("fixture command did not settle")
+}
+
+/// Creates and places VM `slot` of `subject` through the committed API and
+/// internal commands, and returns its current permit. The first call on a
+/// store also creates the project, and a host without a permanent budget
+/// gets one.
+pub(super) async fn place_host_vm(
+    store: &SqliteStore,
+    operator: Actor,
+    subject: SubjectId,
+    slot: u128,
+) -> VmExecutionFixture {
+    let node = async || {
+        let View::Resource(Resource::Node(node)) = store
+            .read(Query {
+                actor: operator,
+                at: now(),
+                kind: QueryKind::Get(Subject::Object(Object {
+                    collection: Collection::Nodes,
+                    id: subject.node_id,
+                })),
+            })
+            .await
+            .unwrap()
+            .unwrap()
+            .value
+        else {
+            panic!("no host node");
+        };
+        node
+    };
+    let host = node().await;
+    let plan = VmExecutionPlan {
+        object: host_vm(subject, slot),
+        owner: operator,
+        controller: store_controller(store).await,
+        node: subject.actor(),
+        architecture: host.inventory.architecture.clone(),
+        at: now(),
+    };
+    for command in plan.tenant() {
+        let applied = settle(store, command).await;
+        assert!(
+            matches!(
+                applied,
+                Applied::Rejected(ErrorCode::AlreadyExists) | Applied::Resource(_)
+            ),
+            "{applied:?}"
+        );
+    }
+    if host.cluster.budgets.permanent.cpu_millicores < 1_000 {
+        let id = Uuid::from_u128(plan.object.id.as_u128() ^ 6);
+        let applied = settle(
+            store,
+            Command::V2(CommandV2 {
+                actor: operator,
+                at: now(),
+                operation: Some(Operation {
+                    id,
+                    fingerprint: Fingerprint::of(id.as_bytes()),
+                }),
+                if_match: Some(host.version),
+                mutation: Mutation::ConfigureNode {
+                    node: subject.actor(),
+                    name: None,
+                    roles: None,
+                    tenancy: None,
+                    budgets: Some(NodeBudgets {
+                        permanent: Resources {
+                            cpu_millicores: 1_000,
+                            ..host.cluster.budgets.permanent
+                        },
+                        ..host.cluster.budgets
+                    }),
+                },
+            }),
+        )
+        .await;
+        assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+    }
+    let applied = settle(store, plan.create()).await;
+    assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+    let revision = node().await.cluster.ledger_revision;
+    let applied = settle(store, plan.assign(revision)).await;
+    assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+    let Applied::PermanentPermit(permit) = settle(store, plan.permit()).await else {
+        panic!("no VM permit");
+    };
+    plan.placed(permit)
+}
+
+/// The store's own node, which holds the control role in these fixtures.
+async fn store_controller(store: &SqliteStore) -> NodeActor {
+    let View::Resource(Resource::Node(node)) = store
+        .read(Query {
+            actor: Actor::Internal,
+            at: now(),
+            kind: QueryKind::LocalNode {
+                node_id: store.identity().node_id,
+            },
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .value
+    else {
+        panic!("no local node");
+    };
+    NodeActor {
+        node_id: node.id,
+        incarnation: node.cluster.incarnation,
+    }
+}
+
 pub(super) fn heartbeat_for(subject: SubjectId, checkpoint: &Checkpoint) -> Heartbeat {
     let roster = roster_from_verified_checkpoint(checkpoint).unwrap();
     Heartbeat {
@@ -235,11 +402,11 @@ pub(super) fn heartbeat_for(subject: SubjectId, checkpoint: &Checkpoint) -> Hear
             target: LeaseTarget {
                 installation: subject.installation_id,
                 host: subject.node_id,
-                workload: Uuid::from_u128(82),
+                workload: permanent_assignment(host_vm(subject, 0), 0),
             },
             placement: Placement {
                 epoch: 1,
-                generation: 1,
+                generation: VM_GENERATION,
                 incarnation: subject.incarnation,
             },
             generation: Uuid::from_u128(83),
@@ -257,8 +424,27 @@ pub(super) fn heartbeat_for(subject: SubjectId, checkpoint: &Checkpoint) -> Hear
     }
 }
 
+/// Admits `heartbeat` for the current permit of the host's VM slot 0, which
+/// [`place_host_vm`] placed during fixture setup.
 pub(super) async fn admit_heartbeat(store: &SqliteStore, subject: SubjectId, heartbeat: Heartbeat) {
-    admit_with_permit(store, subject, heartbeat, 8).await;
+    let View::PermanentExecution(view) = store
+        .read(Query {
+            actor: Actor::Node(subject.actor()),
+            at: now(),
+            kind: QueryKind::PermanentExecution {
+                object: host_vm(subject, 0),
+                replica: 0,
+            },
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .value
+    else {
+        panic!("no placed VM for the heartbeat");
+    };
+    let permit = view.permit.expect("the heartbeat's VM holds no permit");
+    admit_with_permit(store, subject, heartbeat, permit.id).await;
 }
 
 async fn admit_with_permit(
@@ -909,6 +1095,7 @@ async fn same_term_retry_over_mtls_survives_queue_cancellation_and_reply_loss() 
         issued,
         checkpoint,
         transport,
+        operator,
         ..
     } = fixture;
     let endpoint = listener.local_addr().unwrap();
@@ -1047,9 +1234,12 @@ async fn same_term_retry_over_mtls_survives_queue_cancellation_and_reply_loss() 
         submit(changed, first).await,
         Err(renewal::Refused::RequestConflict)
     ));
+    // A second execution holds the current permit of its own placed VM.
+    let second = place_host_vm(&store, operator, issued.subject, 1).await;
     let mut other = heartbeat;
     other.execution.generation = Uuid::from_u128(95);
-    admit_with_permit(&store, issued.subject, other, 9).await;
+    other.execution.target.workload = second.workload_id;
+    admit_with_permit(&store, issued.subject, other, second.permit.id).await;
     for _ in 0..64 {
         let fresh = submit(other, first).await.unwrap();
         verified_grant(fresh, &checkpoint);
@@ -1384,9 +1574,10 @@ pub(super) async fn enrol_renewal_hosts(
             .unwrap();
             assert!(!matches!(outcome, Outcome::V1(Applied::Rejected(_))));
         }
+        let vm = place_host_vm(store, operator, subject, 0).await;
         let mut heartbeat = heartbeat_for(subject, checkpoint);
         heartbeat.execution.generation = Uuid::from_u128(30_000 + index);
-        admit_with_permit(store, subject, heartbeat, 100 + index as u64).await;
+        admit_with_permit(store, subject, heartbeat, vm.permit.id).await;
         let issued = issuer.issue(subject, &client_key, 600).unwrap();
         hosts.push((client_key, issued, heartbeat));
     }
@@ -1926,7 +2117,7 @@ async fn ingress_snapshot_uses_authenticated_ingress_node_over_mtls() {
                 &mut connection,
                 ingress::Request::Snapshot {
                     nonce,
-                    observations: IngressObservations::Complete(Default::default()),
+                    observations: IngressObservations::default(),
                     challenge_ack: None,
                 },
             )

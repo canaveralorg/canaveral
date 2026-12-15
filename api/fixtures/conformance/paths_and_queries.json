@@ -1,0 +1,125 @@
+{
+  "theme": "Path parameter order and the encoding of query parameters: arrays with explode false, booleans, limits and text that needs escaping.",
+  "cases": [
+    {
+      "name": "get_service_puts_its_ids_in_path_order",
+      "operationId": "getService",
+      "pathParams": ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"],
+      "query": {},
+      "headers": {},
+      "body": null,
+      "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001/projects/00000000-0000-4000-8000-000000000002/services/00000000-0000-4000-8000-000000000003", "query": [], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 200, "headers": {}, "body": {}},
+      "expect": {"outcome": "ok", "status": 200}
+    },
+    {
+      "name": "get_service_sends_an_enum_value_as_its_wire_name",
+      "operationId": "getService",
+      "pathParams": ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"],
+      "query": {"output": "last_exit"},
+      "headers": {},
+      "body": null,
+      "credential": "session",
+      "sent": {"path": "/organisations/00000000-0000-4000-8000-000000000001/projects/00000000-0000-4000-8000-000000000002/services/00000000-0000-4000-8000-000000000003", "query": [["output", "last_exit"]], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 200, "headers": {}, "body": {}},
+      "expect": {"outcome": "ok", "status": 200}
+    },
+    {
+      "name": "list_nodes_sends_no_query_without_options",
+      "operationId": "listNodes",
+      "pathParams": [],
+      "query": {},
+      "headers": {},
+      "body": null,
+      "credential": "session",
+      "sent": {"path": "/nodes", "query": [], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 200, "headers": {}, "body": {"items": []}},
+      "expect": {"outcome": "ok", "status": 200}
+    },
+    {
+      "name": "list_nodes_escapes_a_cursor_and_sends_the_limit",
+      "operationId": "listNodes",
+      "pathParams": [],
+      "query": {"cursor": "a b&c=d/é", "limit": 2},
+      "headers": {},
+      "body": null,
+      "credential": "session",
+      "sent": {"path": "/nodes", "query": [["cursor", "a b&c=d/é"], ["limit", "2"]], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 200, "headers": {}, "body": {"items": []}},
+      "expect": {"outcome": "ok", "status": 200}
+    },
+    {
+      "name": "list_nodes_sends_the_largest_limit_unchanged",
+      "operationId": "listNodes",
+      "pathParams": [],
+      "query": {"limit": 200},
+      "headers": {},
+      "body": null,
+      "credential": "session",
+      "sent": {"path": "/nodes", "query": [["limit", "200"]], "ifMatch": null, "operationId": null, "body": null},
+      "response": {"status": 200, "headers": {}, "body": {"items": []}},
+      "expect": {"outcome": "ok", "status": 200}
+    },
+    {
+      "name": "explain_placement_joins_an_array_with_commas",
+      "operationId": "explainPlacement",
+      "pathParams": [],
+      "query": {
+        "architecture": "arm64", "role": "vm", "bucket": "permanent",
+        "cpuMillicores": 2000, "memoryBytes": 4294967296, "diskBytes": 0, "gpuMemoryBytes": 0,
+        "preemptible": true, "failover": false,
+        "requiredNode": "00000000-0000-4000-8000-000000000004", "excludedNodes": ["00000000-0000-4000-8000-000000000004", "00000000-0000-4000-8000-000000000005"]
+      },
+      "headers": {},
+      "body": null,
+      "credential": "session",
+      "sent": {
+        "path": "/placement",
+        "query": [
+          ["architecture", "arm64"], ["role", "vm"], ["bucket", "permanent"],
+          ["cpuMillicores", "2000"], ["memoryBytes", "4294967296"], ["diskBytes", "0"], ["gpuMemoryBytes", "0"],
+          ["preemptible", "true"], ["failover", "false"],
+          ["requiredNode", "00000000-0000-4000-8000-000000000004"], ["excludedNodes", "00000000-0000-4000-8000-000000000004,00000000-0000-4000-8000-000000000005"]
+        ],
+        "ifMatch": null, "operationId": null, "body": null
+      },
+      "response": {"status": 200, "headers": {}, "body": {}},
+      "expect": {"outcome": "ok", "status": 200}
+    },
+    {
+      "name": "explain_placement_leaves_unset_options_out",
+      "operationId": "explainPlacement",
+      "pathParams": [],
+      "query": {
+        "architecture": "x86_64", "role": "vm", "bucket": "ephemeral",
+        "cpuMillicores": 1, "memoryBytes": 1, "diskBytes": 1, "gpuMemoryBytes": 1
+      },
+      "headers": {},
+      "body": null,
+      "credential": "session",
+      "sent": {
+        "path": "/placement",
+        "query": [
+          ["architecture", "x86_64"], ["role", "vm"], ["bucket", "ephemeral"],
+          ["cpuMillicores", "1"], ["memoryBytes", "1"], ["diskBytes", "1"], ["gpuMemoryBytes", "1"]
+        ],
+        "ifMatch": null, "operationId": null, "body": null
+      },
+      "response": {"status": 200, "headers": {}, "body": {}},
+      "expect": {"outcome": "ok", "status": 200}
+    },
+    {
+      "name": "remove_node_sends_force_as_a_boolean_with_its_version",
+      "operationId": "removeNode",
+      "pathParams": ["00000000-0000-4000-8000-000000000004"],
+      "query": {"force": true},
+      "headers": {"If-Match": "4"},
+      "body": null,
+      "credential": "session",
+      "sent": {"path": "/nodes/00000000-0000-4000-8000-000000000004", "query": [["force", "true"]], "ifMatch": 4, "operationId": "generated", "body": null},
+      "response": {"status": 204, "headers": {}, "body": null},
+      "expect": {"outcome": "ok", "status": 204}
+    }
+  ]
+}

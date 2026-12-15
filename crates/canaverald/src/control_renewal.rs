@@ -4,9 +4,10 @@ use crate::{
     control_membership::ControlRelayGate,
     control_proof::{ca_public_key, Checkpoint},
 };
+use canaveral_domain::persistence::Reader;
 use canaveral_domain::{
-    check_lease_renewal, Actor, Command, LeaseRenewal, Mutation, NodeActor, Reader,
-    LEASE_DURATION_NS, LEASE_EPOCH,
+    check_lease_renewal, Actor, Command, LeaseRenewal, Mutation, NodeActor, LEASE_DURATION_NS,
+    LEASE_EPOCH,
 };
 use canaveral_store::replication::{
     ConsensusGate, DurableChange, GateDecision, GateEntry, GateRequest, GateState, PeerIdentity,

@@ -716,7 +716,6 @@ impl Native {
         member: &ContainerSpec,
         id: &str,
         container: &w::Container,
-        require_current_policy: bool,
     ) -> Result<bool, Error> {
         let Some(spec) = &container.spec else {
             return Ok(false);
@@ -739,7 +738,6 @@ impl Native {
                 target.network,
                 &spec.value,
                 std::env::consts::ARCH,
-                require_current_policy,
             )?
             && container.runtime.as_ref().is_some_and(|actual| {
                 actual.name == RUNTIME
@@ -810,7 +808,7 @@ impl Native {
             }
             let state = match (container, snapshot) {
                 (Some(container), Some(snapshot))
-                    if self.owns_container(target, member, &id, &container, false)?
+                    if self.owns_container(target, member, &id, &container)?
                         && Self::owns_snapshot(target, &id, &snapshot) =>
                 {
                     if container.labels.get(STAMP) != Some(&target.stamp.to_string()) {
@@ -847,7 +845,7 @@ impl Native {
                     }
                 }
                 (Some(container), _)
-                    if !self.owns_container(target, member, &id, &container, false)? =>
+                    if !self.owns_container(target, member, &id, &container)? =>
                 {
                     Foreign
                 }
@@ -1191,7 +1189,7 @@ impl Native {
         prior: uuid::Uuid,
         effect: Effect,
     ) -> Result<(), Error> {
-        let containers = self.preceding_containers(target, prior, effect).await?;
+        let containers = self.preceding_containers(target, prior).await?;
         if effect != Effect::Start {
             return self.contain(target, prior, effect).await;
         }
@@ -1322,7 +1320,6 @@ impl Native {
         &self,
         target: &Target<'_>,
         prior: uuid::Uuid,
-        effect: Effect,
     ) -> Result<Vec<w::Container>, Error> {
         let org = target.execution.namespace();
         require_predecessor(self.namespace(&org).await, |namespace| {
@@ -1334,13 +1331,7 @@ impl Native {
             let id = target.execution.object(&member.name);
             let container = require_predecessor(self.container(&org, &id).await, |container| {
                 Ok(container.labels.get(STAMP) == Some(&prior)
-                    && self.owns_container(
-                        target,
-                        member,
-                        &id,
-                        container,
-                        effect == Effect::Start,
-                    )?)
+                    && self.owns_container(target, member, &id, container)?)
             })?;
             require_predecessor(self.snapshot(&org, &id).await, |snapshot| {
                 Ok(Self::owns_snapshot(target, &id, snapshot))
@@ -1372,7 +1363,7 @@ impl Native {
             let snapshot = self.snapshot(&org, &id).await?;
             if let Some(container) = &container {
                 if namespace.is_none()
-                    || !self.owns_container(target, member, &id, container, false)?
+                    || !self.owns_container(target, member, &id, container)?
                     || !container
                         .labels
                         .get(STAMP)

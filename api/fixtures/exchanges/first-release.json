@@ -1,0 +1,1800 @@
+[
+  {
+    "name": "redeemOperatorSetup",
+    "operationId": "redeemSetup",
+    "request": {
+      "method": "PUT",
+      "path": "/auth/setup",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000001"
+      },
+      "body": {
+        "displayName": "Operator",
+        "password": "first release exchange password",
+        "token": "credential-1"
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"1\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "displayName": "Operator",
+        "id": "ffffffff-ffff-4fff-bfff-000000000001",
+        "operator": true,
+        "version": 1
+      }
+    }
+  },
+  {
+    "name": "signInOperator",
+    "operationId": "signIn",
+    "request": {
+      "method": "PUT",
+      "path": "/auth/sessions/00000000-0000-0000-0000-000000a10030",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000002"
+      },
+      "body": {
+        "accountId": "ffffffff-ffff-4fff-bfff-000000000001",
+        "delivery": "bearer",
+        "password": "first release exchange password"
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "canaveral-expires-at": "1000000000",
+        "canaveral-logical-time": "1000000000",
+        "canaveral-remaining-seconds": "43210",
+        "content-type": "application/json"
+      },
+      "body": {
+        "delivery": "bearer",
+        "session": {
+          "accountId": "ffffffff-ffff-4fff-bfff-000000000001",
+          "createdAt": 1000000000,
+          "expiresAt": 1000000000,
+          "id": "00000000-0000-0000-0000-000000a10030"
+        },
+        "token": "credential-2"
+      }
+    }
+  },
+  {
+    "name": "getMeUnauthenticated",
+    "operationId": "getMe",
+    "request": {
+      "method": "GET",
+      "path": "/me",
+      "query": null,
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "unauthenticated",
+        "status": 401,
+        "title": "Authentication required",
+        "type": "urn:canaveral:problem:unauthenticated"
+      }
+    }
+  },
+  {
+    "name": "getMe",
+    "operationId": "getMe",
+    "request": {
+      "method": "GET",
+      "path": "/me",
+      "query": null,
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json"
+      },
+      "body": {
+        "account": {
+          "createdAt": 1000000000,
+          "displayName": "Operator",
+          "id": "ffffffff-ffff-4fff-bfff-000000000001",
+          "operator": true,
+          "version": 1
+        },
+        "memberships": []
+      }
+    }
+  },
+  {
+    "name": "getInstallation",
+    "operationId": "getInstallation",
+    "request": {
+      "method": "GET",
+      "path": "/installation",
+      "query": null,
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"1\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "id": "00000000-0000-0000-0000-000000000100",
+        "name": "Canaveral",
+        "version": 1
+      }
+    }
+  },
+  {
+    "name": "editInstallation",
+    "operationId": "editInstallation",
+    "request": {
+      "method": "PATCH",
+      "path": "/installation",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "if-match": "\"1\"",
+        "operation-id": "00000000-0000-0000-0000-00000e000003"
+      },
+      "body": {
+        "name": "First release"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"2\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "id": "00000000-0000-0000-0000-000000000100",
+        "name": "First release",
+        "version": 2
+      }
+    }
+  },
+  {
+    "name": "editInstallationStale",
+    "operationId": "editInstallation",
+    "request": {
+      "method": "PATCH",
+      "path": "/installation",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "if-match": "\"1\"",
+        "operation-id": "00000000-0000-0000-0000-00000e000004"
+      },
+      "body": {
+        "name": "Stale edit"
+      }
+    },
+    "response": {
+      "status": 412,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "version_conflict",
+        "status": 412,
+        "title": "Resource version changed",
+        "type": "urn:canaveral:problem:version_conflict"
+      }
+    }
+  },
+  {
+    "name": "editInstallationUnconditional",
+    "operationId": "editInstallation",
+    "request": {
+      "method": "PATCH",
+      "path": "/installation",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000005"
+      },
+      "body": {
+        "name": "Unconditional edit"
+      }
+    },
+    "response": {
+      "status": 428,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "precondition_required",
+        "status": 428,
+        "title": "If-Match required",
+        "type": "urn:canaveral:problem:precondition_required"
+      }
+    }
+  },
+  {
+    "name": "listNodes",
+    "operationId": "listNodes",
+    "request": {
+      "method": "GET",
+      "path": "/nodes",
+      "query": null,
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "cluster": {
+              "budgets": {
+                "ephemeral": {
+                  "cpuMillicores": 0,
+                  "diskBytes": 0,
+                  "gpuMemoryBytes": 0,
+                  "memoryBytes": 0
+                },
+                "failoverReserve": null,
+                "headroom": {
+                  "cpuMillicores": 0,
+                  "diskBytes": 0,
+                  "gpuMemoryBytes": 0,
+                  "memoryBytes": 0
+                },
+                "permanent": {
+                  "cpuMillicores": 0,
+                  "diskBytes": 0,
+                  "gpuMemoryBytes": 0,
+                  "memoryBytes": 0
+                }
+              },
+              "controlCa": null,
+              "identity": {
+                "certificateFingerprint": null,
+                "certificateIssuer": null,
+                "endpoints": [],
+                "meshPublicKey": "",
+                "revision": 0
+              },
+              "incarnation": 1,
+              "joinedAt": 1000000000,
+              "ledgerRevision": 1,
+              "overCommitted": false,
+              "placement": {
+                "draining": false,
+                "fenced": false
+              },
+              "reservationLimit": 1024,
+              "roles": {
+                "control": true,
+                "host": [
+                  "vm"
+                ]
+              },
+              "state": "active",
+              "tenancy": {
+                "kind": "shared"
+              },
+              "updatedAt": 1000000000
+            },
+            "createdAt": 1000000000,
+            "id": "00000000-0000-0000-0000-000000000000",
+            "inventory": {
+              "architecture": "x86_64",
+              "logicalCpus": 4,
+              "memoryBytes": 8589934592,
+              "platform": "linux",
+              "reportedAt": 1000000000
+            },
+            "name": "node-1",
+            "version": 1
+          }
+        ],
+        "nextCursor": null,
+        "watchCursor": "cursor-1"
+      }
+    }
+  },
+  {
+    "name": "getInstallationDiagnostics",
+    "operationId": "getInstallationDiagnostics",
+    "request": {
+      "method": "GET",
+      "path": "/installation/diagnostics",
+      "query": null,
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json"
+      },
+      "body": {
+        "daemonVersion": "daemon-version",
+        "nodeId": "00000000-0000-0000-0000-000000000000",
+        "roles": [
+          "control"
+        ],
+        "store": {
+          "lastApplied": null,
+          "schemaVersion": 0,
+          "sizeBytes": 0
+        },
+        "uptimeSeconds": 0
+      }
+    }
+  },
+  {
+    "name": "createOrganisation",
+    "operationId": "createOrganisation",
+    "request": {
+      "method": "PUT",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000006"
+      },
+      "body": {
+        "firstOwnerId": "00000000-0000-0000-0000-000000a10002",
+        "name": "Example organisation",
+        "setup": null
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"1\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "id": "00000000-0000-0000-0000-000000a10001",
+        "memberCount": 1,
+        "name": "Example organisation",
+        "ownerSetup": "complete",
+        "projectCount": 0,
+        "state": "active"
+      }
+    }
+  },
+  {
+    "name": "createOrganisationRetry",
+    "operationId": "createOrganisation",
+    "request": {
+      "method": "PUT",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000006"
+      },
+      "body": {
+        "firstOwnerId": "00000000-0000-0000-0000-000000a10002",
+        "name": "Example organisation",
+        "setup": null
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"1\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "id": "00000000-0000-0000-0000-000000a10001",
+        "memberCount": 1,
+        "name": "Example organisation",
+        "ownerSetup": "complete",
+        "projectCount": 0,
+        "state": "active"
+      }
+    }
+  },
+  {
+    "name": "createOrganisationConflict",
+    "operationId": "createOrganisation",
+    "request": {
+      "method": "PUT",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000007"
+      },
+      "body": {
+        "firstOwnerId": "00000000-0000-0000-0000-000000a10002",
+        "name": "Example organisation",
+        "setup": null
+      }
+    },
+    "response": {
+      "status": 409,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "already_exists",
+        "status": 409,
+        "title": "Resource already exists",
+        "type": "urn:canaveral:problem:already_exists"
+      }
+    }
+  },
+  {
+    "name": "createOrganisationInvalid",
+    "operationId": "createOrganisation",
+    "request": {
+      "method": "PUT",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10005",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000008"
+      },
+      "body": {
+        "name": "No owner"
+      }
+    },
+    "response": {
+      "status": 400,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "invalid_request",
+        "status": 400,
+        "title": "Invalid request",
+        "type": "urn:canaveral:problem:invalid_request"
+      }
+    }
+  },
+  {
+    "name": "createForeignOrganisation",
+    "operationId": "createOrganisation",
+    "request": {
+      "method": "PUT",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10003",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000009"
+      },
+      "body": {
+        "firstOwnerId": "00000000-0000-0000-0000-000000a10004",
+        "name": "Foreign organisation",
+        "setup": null
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"1\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "id": "00000000-0000-0000-0000-000000a10003",
+        "memberCount": 1,
+        "name": "Foreign organisation",
+        "ownerSetup": "complete",
+        "projectCount": 0,
+        "state": "active"
+      }
+    }
+  },
+  {
+    "name": "listOrganisations",
+    "operationId": "listOrganisations",
+    "request": {
+      "method": "GET",
+      "path": "/organisations",
+      "query": null,
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json"
+      },
+      "body": {
+        "items": [
+          {
+            "createdAt": 1000000000,
+            "id": "00000000-0000-0000-0000-000000a10001",
+            "memberCount": 1,
+            "name": "Example organisation",
+            "ownerSetup": "complete",
+            "projectCount": 0,
+            "state": "active",
+            "version": 1
+          },
+          {
+            "createdAt": 1000000000,
+            "id": "00000000-0000-0000-0000-000000a10003",
+            "memberCount": 1,
+            "name": "Foreign organisation",
+            "ownerSetup": "complete",
+            "projectCount": 0,
+            "state": "active",
+            "version": 1
+          }
+        ],
+        "nextCursor": null,
+        "watchCursor": "cursor-2"
+      }
+    }
+  },
+  {
+    "name": "createOrganisationMember",
+    "operationId": "createOrganisationMember",
+    "request": {
+      "method": "PUT",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/members/00000000-0000-0000-0000-000000a10006",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e00000a"
+      },
+      "body": {
+        "role": "member",
+        "setup": {
+          "id": "00000000-0000-0000-0000-000000a10007",
+          "token": "credential-3"
+        }
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "canaveral-expires-at": "1000000000",
+        "canaveral-logical-time": "1000000000",
+        "canaveral-remaining-seconds": "86410",
+        "content-type": "application/json",
+        "etag": "\"1\""
+      },
+      "body": {
+        "accountId": null,
+        "createdAt": 1000000000,
+        "displayName": null,
+        "id": "00000000-0000-0000-0000-000000a10006",
+        "organisationId": "00000000-0000-0000-0000-000000a10001",
+        "role": "member",
+        "version": 1
+      }
+    }
+  },
+  {
+    "name": "redeemEngineerSetup",
+    "operationId": "redeemSetup",
+    "request": {
+      "method": "PUT",
+      "path": "/auth/setup",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e00000b"
+      },
+      "body": {
+        "displayName": "Engineer",
+        "password": "first release exchange password",
+        "token": "credential-3"
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"1\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "displayName": "Engineer",
+        "id": "ffffffff-ffff-4fff-bfff-000000000002",
+        "operator": false,
+        "version": 1
+      }
+    }
+  },
+  {
+    "name": "signInEngineer",
+    "operationId": "signIn",
+    "request": {
+      "method": "PUT",
+      "path": "/auth/sessions/00000000-0000-0000-0000-000000a10031",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e00000c"
+      },
+      "body": {
+        "accountId": "ffffffff-ffff-4fff-bfff-000000000002",
+        "delivery": "bearer",
+        "password": "first release exchange password"
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "canaveral-expires-at": "1000000000",
+        "canaveral-logical-time": "1000000000",
+        "canaveral-remaining-seconds": "43210",
+        "content-type": "application/json"
+      },
+      "body": {
+        "delivery": "bearer",
+        "session": {
+          "accountId": "ffffffff-ffff-4fff-bfff-000000000002",
+          "createdAt": 1000000000,
+          "expiresAt": 1000000000,
+          "id": "00000000-0000-0000-0000-000000a10031"
+        },
+        "token": "credential-4"
+      }
+    }
+  },
+  {
+    "name": "getForeignOrganisation",
+    "operationId": "getOrganisation",
+    "request": {
+      "method": "GET",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10003",
+      "query": null,
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 404,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "not_found",
+        "status": 404,
+        "title": "Not found",
+        "type": "urn:canaveral:problem:not_found"
+      }
+    }
+  },
+  {
+    "name": "getMissingOrganisation",
+    "operationId": "getOrganisation",
+    "request": {
+      "method": "GET",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10005",
+      "query": null,
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 404,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "not_found",
+        "status": 404,
+        "title": "Not found",
+        "type": "urn:canaveral:problem:not_found"
+      }
+    }
+  },
+  {
+    "name": "createProject",
+    "operationId": "createProject",
+    "request": {
+      "method": "PUT",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/projects/00000000-0000-0000-0000-000000a10010",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e00000d"
+      },
+      "body": {
+        "firstOwnerId": "00000000-0000-0000-0000-000000a10011",
+        "name": "Web"
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"1\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "id": "00000000-0000-0000-0000-000000a10010",
+        "name": "Web",
+        "project": {
+          "organisationId": "00000000-0000-0000-0000-000000a10001",
+          "projectId": "00000000-0000-0000-0000-000000a10010"
+        },
+        "version": 1
+      }
+    }
+  },
+  {
+    "name": "editProject",
+    "operationId": "editProject",
+    "request": {
+      "method": "PATCH",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/projects/00000000-0000-0000-0000-000000a10010",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "if-match": "\"1\"",
+        "operation-id": "00000000-0000-0000-0000-00000e00000e"
+      },
+      "body": {
+        "name": "Web application"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"2\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "id": "00000000-0000-0000-0000-000000a10010",
+        "name": "Web application",
+        "project": {
+          "organisationId": "00000000-0000-0000-0000-000000a10001",
+          "projectId": "00000000-0000-0000-0000-000000a10010"
+        },
+        "version": 2
+      }
+    }
+  },
+  {
+    "name": "createProjectMember",
+    "operationId": "createProjectMember",
+    "request": {
+      "method": "PUT",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/projects/00000000-0000-0000-0000-000000a10010/members/00000000-0000-0000-0000-000000a10012",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e00000f"
+      },
+      "body": {
+        "organisationMemberId": "00000000-0000-0000-0000-000000a10006",
+        "role": "member"
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"1\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "displayName": "Engineer",
+        "id": "00000000-0000-0000-0000-000000a10012",
+        "organisationMemberId": "00000000-0000-0000-0000-000000a10006",
+        "project": {
+          "organisationId": "00000000-0000-0000-0000-000000a10001",
+          "projectId": "00000000-0000-0000-0000-000000a10010"
+        },
+        "role": "member",
+        "version": 1
+      }
+    }
+  },
+  {
+    "name": "createProjectKey",
+    "operationId": "createProjectKey",
+    "request": {
+      "method": "PUT",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/projects/00000000-0000-0000-0000-000000a10010/keys/00000000-0000-0000-0000-000000a10013",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000010"
+      },
+      "body": {
+        "actions": [
+          "project:read",
+          "permanent:write"
+        ],
+        "name": "deploy",
+        "token": "credential-5"
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"1\""
+      },
+      "body": {
+        "actions": [
+          "project:read",
+          "permanent:write"
+        ],
+        "createdAt": 1000000000,
+        "id": "00000000-0000-0000-0000-000000a10013",
+        "name": "deploy",
+        "project": {
+          "organisationId": "00000000-0000-0000-0000-000000a10001",
+          "projectId": "00000000-0000-0000-0000-000000a10010"
+        },
+        "version": 1
+      }
+    }
+  },
+  {
+    "name": "watchWithoutProtocol",
+    "operationId": "watch",
+    "request": {
+      "method": "GET",
+      "path": "/watch",
+      "query": "scope=project&organisationId=00000000-0000-0000-0000-000000a10001&projectId=00000000-0000-0000-0000-000000a10010",
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 426,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "upgrade_required",
+        "status": 426,
+        "title": "WebSocket upgrade required",
+        "type": "urn:canaveral:problem:upgrade_required"
+      }
+    }
+  },
+  {
+    "name": "watchUnknownProtocol",
+    "operationId": "watch",
+    "request": {
+      "method": "GET",
+      "path": "/watch",
+      "query": "scope=project&organisationId=00000000-0000-0000-0000-000000a10001&projectId=00000000-0000-0000-0000-000000a10010",
+      "headers": {
+        "sec-websocket-protocol": "canaveral.watch.v0"
+      },
+      "body": null
+    },
+    "response": {
+      "status": 426,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "upgrade_required",
+        "status": 426,
+        "title": "WebSocket upgrade required",
+        "type": "urn:canaveral:problem:upgrade_required"
+      }
+    }
+  },
+  {
+    "name": "watchProject",
+    "operationId": "watch",
+    "request": {
+      "method": "GET",
+      "path": "/watch",
+      "query": "scope=project&organisationId=00000000-0000-0000-0000-000000a10001&projectId=00000000-0000-0000-0000-000000a10010",
+      "headers": {
+        "sec-websocket-protocol": "canaveral.watch.v1"
+      },
+      "body": null
+    },
+    "response": {
+      "status": 101,
+      "headers": {
+        "cache-control": "no-store",
+        "sec-websocket-protocol": "canaveral.watch.v1"
+      },
+      "body": null
+    },
+    "frames": [
+      {
+        "cursor": "cursor-3",
+        "type": "checkpoint",
+        "version": 1
+      },
+      {
+        "cursor": "cursor-4",
+        "resource": {
+          "conditions": [
+            {
+              "reason": "observation_pending",
+              "type": "readiness_pending"
+            }
+          ],
+          "drift": null,
+          "generation": 1,
+          "id": "00000000-0000-0000-0000-000000a10020",
+          "managedBy": {
+            "kind": "direct"
+          },
+          "observed": [],
+          "project": {
+            "organisationId": "00000000-0000-0000-0000-000000a10001",
+            "projectId": "00000000-0000-0000-0000-000000a10010"
+          },
+          "spec": {
+            "name": "web",
+            "schemaVersion": 1,
+            "workload": {
+              "config": {
+                "architecture": "aarch64",
+                "containers": [
+                  {
+                    "healthCheck": null,
+                    "image": {
+                      "id": "00000000-0000-0000-0000-000000a10022"
+                    },
+                    "name": "web",
+                    "ports": [
+                      {
+                        "name": "http",
+                        "port": 8080
+                      }
+                    ],
+                    "resources": {
+                      "cpuMillicores": 100,
+                      "diskBytes": 0,
+                      "gpuMemoryBytes": 0,
+                      "memoryBytes": 0
+                    },
+                    "restartPolicy": "never",
+                    "secrets": [],
+                    "volumes": []
+                  }
+                ],
+                "replicas": 1
+              },
+              "kind": "service"
+            }
+          },
+          "state": "desired",
+          "version": 1
+        },
+        "resourceVersion": 1,
+        "subject": {
+          "id": "00000000-0000-0000-0000-000000a10020",
+          "kind": "service",
+          "organisationId": "00000000-0000-0000-0000-000000a10001",
+          "projectId": "00000000-0000-0000-0000-000000a10010"
+        },
+        "type": "upsert",
+        "version": 1
+      },
+      {
+        "cursor": "cursor-5",
+        "resource": {
+          "conditions": [
+            {
+              "reason": "observation_pending",
+              "type": "readiness_pending"
+            }
+          ],
+          "drift": null,
+          "generation": 1,
+          "id": "00000000-0000-0000-0000-000000a10020",
+          "managedBy": {
+            "kind": "direct"
+          },
+          "observed": [],
+          "project": {
+            "organisationId": "00000000-0000-0000-0000-000000a10001",
+            "projectId": "00000000-0000-0000-0000-000000a10010"
+          },
+          "spec": {
+            "name": "web",
+            "schemaVersion": 1,
+            "workload": {
+              "config": {
+                "architecture": "aarch64",
+                "containers": [
+                  {
+                    "healthCheck": null,
+                    "image": {
+                      "id": "00000000-0000-0000-0000-000000a10022"
+                    },
+                    "name": "web",
+                    "ports": [
+                      {
+                        "name": "http",
+                        "port": 8080
+                      }
+                    ],
+                    "resources": {
+                      "cpuMillicores": 100,
+                      "diskBytes": 0,
+                      "gpuMemoryBytes": 0,
+                      "memoryBytes": 0
+                    },
+                    "restartPolicy": "never",
+                    "secrets": [],
+                    "volumes": []
+                  }
+                ],
+                "replicas": 2
+              },
+              "kind": "service"
+            }
+          },
+          "state": "desired",
+          "version": 2
+        },
+        "resourceVersion": 2,
+        "subject": {
+          "id": "00000000-0000-0000-0000-000000a10020",
+          "kind": "service",
+          "organisationId": "00000000-0000-0000-0000-000000a10001",
+          "projectId": "00000000-0000-0000-0000-000000a10010"
+        },
+        "type": "upsert",
+        "version": 1
+      }
+    ]
+  },
+  {
+    "name": "createService",
+    "operationId": "createService",
+    "request": {
+      "method": "PUT",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/projects/00000000-0000-0000-0000-000000a10010/services/00000000-0000-0000-0000-000000a10020",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000011"
+      },
+      "body": {
+        "spec": {
+          "name": "web",
+          "schemaVersion": 1,
+          "workload": {
+            "config": {
+              "architecture": "aarch64",
+              "containers": [
+                {
+                  "healthCheck": null,
+                  "image": {
+                    "id": "00000000-0000-0000-0000-000000a10022"
+                  },
+                  "name": "web",
+                  "ports": [
+                    {
+                      "name": "http",
+                      "port": 8080
+                    }
+                  ],
+                  "resources": {
+                    "cpuMillicores": 100,
+                    "diskBytes": 0,
+                    "gpuMemoryBytes": 0,
+                    "memoryBytes": 0
+                  },
+                  "restartPolicy": "never",
+                  "secrets": [],
+                  "volumes": []
+                }
+              ],
+              "replicas": 1
+            },
+            "kind": "service"
+          }
+        }
+      }
+    },
+    "response": {
+      "status": 201,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"1\""
+      },
+      "body": {
+        "conditions": [
+          {
+            "reason": "observation_pending",
+            "type": "readiness_pending"
+          }
+        ],
+        "drift": null,
+        "generation": 1,
+        "id": "00000000-0000-0000-0000-000000a10020",
+        "managedBy": {
+          "kind": "direct"
+        },
+        "observed": [],
+        "project": {
+          "organisationId": "00000000-0000-0000-0000-000000a10001",
+          "projectId": "00000000-0000-0000-0000-000000a10010"
+        },
+        "spec": {
+          "name": "web",
+          "schemaVersion": 1,
+          "workload": {
+            "config": {
+              "architecture": "aarch64",
+              "containers": [
+                {
+                  "healthCheck": null,
+                  "image": {
+                    "id": "00000000-0000-0000-0000-000000a10022"
+                  },
+                  "name": "web",
+                  "ports": [
+                    {
+                      "name": "http",
+                      "port": 8080
+                    }
+                  ],
+                  "resources": {
+                    "cpuMillicores": 100,
+                    "diskBytes": 0,
+                    "gpuMemoryBytes": 0,
+                    "memoryBytes": 0
+                  },
+                  "restartPolicy": "never",
+                  "secrets": [],
+                  "volumes": []
+                }
+              ],
+              "replicas": 1
+            },
+            "kind": "service"
+          }
+        },
+        "state": "desired",
+        "version": 1
+      }
+    }
+  },
+  {
+    "name": "editService",
+    "operationId": "editService",
+    "request": {
+      "method": "PATCH",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/projects/00000000-0000-0000-0000-000000a10010/services/00000000-0000-0000-0000-000000a10020",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "if-match": "\"1\"",
+        "operation-id": "00000000-0000-0000-0000-00000e000012"
+      },
+      "body": {
+        "spec": {
+          "workload": {
+            "config": {
+              "replicas": 2
+            }
+          }
+        }
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"2\""
+      },
+      "body": {
+        "conditions": [
+          {
+            "reason": "observation_pending",
+            "type": "readiness_pending"
+          }
+        ],
+        "drift": null,
+        "generation": 1,
+        "id": "00000000-0000-0000-0000-000000a10020",
+        "managedBy": {
+          "kind": "direct"
+        },
+        "observed": [],
+        "project": {
+          "organisationId": "00000000-0000-0000-0000-000000a10001",
+          "projectId": "00000000-0000-0000-0000-000000a10010"
+        },
+        "spec": {
+          "name": "web",
+          "schemaVersion": 1,
+          "workload": {
+            "config": {
+              "architecture": "aarch64",
+              "containers": [
+                {
+                  "healthCheck": null,
+                  "image": {
+                    "id": "00000000-0000-0000-0000-000000a10022"
+                  },
+                  "name": "web",
+                  "ports": [
+                    {
+                      "name": "http",
+                      "port": 8080
+                    }
+                  ],
+                  "resources": {
+                    "cpuMillicores": 100,
+                    "diskBytes": 0,
+                    "gpuMemoryBytes": 0,
+                    "memoryBytes": 0
+                  },
+                  "restartPolicy": "never",
+                  "secrets": [],
+                  "volumes": []
+                }
+              ],
+              "replicas": 2
+            },
+            "kind": "service"
+          }
+        },
+        "state": "desired",
+        "version": 2
+      }
+    }
+  },
+  {
+    "name": "editServiceStale",
+    "operationId": "editService",
+    "request": {
+      "method": "PATCH",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/projects/00000000-0000-0000-0000-000000a10010/services/00000000-0000-0000-0000-000000a10020",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "if-match": "\"1\"",
+        "operation-id": "00000000-0000-0000-0000-00000e000013"
+      },
+      "body": {
+        "spec": {
+          "workload": {
+            "config": {
+              "replicas": 3
+            }
+          }
+        }
+      }
+    },
+    "response": {
+      "status": 412,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json",
+        "etag": "\"2\""
+      },
+      "body": {
+        "code": "version_conflict",
+        "status": 412,
+        "title": "Resource version changed",
+        "type": "urn:canaveral:problem:version_conflict"
+      }
+    }
+  },
+  {
+    "name": "getService",
+    "operationId": "getService",
+    "request": {
+      "method": "GET",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/projects/00000000-0000-0000-0000-000000a10010/services/00000000-0000-0000-0000-000000a10020",
+      "query": null,
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"2\""
+      },
+      "body": {
+        "conditions": [
+          {
+            "reason": "observation_pending",
+            "type": "readiness_pending"
+          }
+        ],
+        "drift": null,
+        "generation": 1,
+        "id": "00000000-0000-0000-0000-000000a10020",
+        "managedBy": {
+          "kind": "direct"
+        },
+        "observed": [],
+        "project": {
+          "organisationId": "00000000-0000-0000-0000-000000a10001",
+          "projectId": "00000000-0000-0000-0000-000000a10010"
+        },
+        "replicaSteps": [
+          {
+            "remotePlacement": {
+              "state": "pending"
+            },
+            "replica": 0
+          },
+          {
+            "remotePlacement": {
+              "state": "pending"
+            },
+            "replica": 1
+          }
+        ],
+        "spec": {
+          "name": "web",
+          "schemaVersion": 1,
+          "workload": {
+            "config": {
+              "architecture": "aarch64",
+              "containers": [
+                {
+                  "healthCheck": null,
+                  "image": {
+                    "id": "00000000-0000-0000-0000-000000a10022"
+                  },
+                  "name": "web",
+                  "ports": [
+                    {
+                      "name": "http",
+                      "port": 8080
+                    }
+                  ],
+                  "resources": {
+                    "cpuMillicores": 100,
+                    "diskBytes": 0,
+                    "gpuMemoryBytes": 0,
+                    "memoryBytes": 0
+                  },
+                  "restartPolicy": "never",
+                  "secrets": [],
+                  "volumes": []
+                }
+              ],
+              "replicas": 2
+            },
+            "kind": "service"
+          }
+        },
+        "state": "desired",
+        "version": 2
+      }
+    }
+  },
+  {
+    "name": "getMissingEphemeral",
+    "operationId": "getEphemeral",
+    "request": {
+      "method": "GET",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/projects/00000000-0000-0000-0000-000000a10010/ephemeral-requests/00000000-0000-0000-0000-000000a10021",
+      "query": null,
+      "headers": {},
+      "body": null
+    },
+    "response": {
+      "status": 404,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "not_found",
+        "status": 404,
+        "title": "Not found",
+        "type": "urn:canaveral:problem:not_found"
+      }
+    }
+  },
+  {
+    "name": "deleteProjectKey",
+    "operationId": "deleteProjectKey",
+    "request": {
+      "method": "DELETE",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/projects/00000000-0000-0000-0000-000000a10010/keys/00000000-0000-0000-0000-000000a10013",
+      "query": null,
+      "headers": {
+        "if-match": "\"1\"",
+        "operation-id": "00000000-0000-0000-0000-00000e000014"
+      },
+      "body": null
+    },
+    "response": {
+      "status": 204,
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "body": null
+    }
+  },
+  {
+    "name": "editMe",
+    "operationId": "editMe",
+    "request": {
+      "method": "PATCH",
+      "path": "/me",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "if-match": "\"1\"",
+        "operation-id": "00000000-0000-0000-0000-00000e000015"
+      },
+      "body": {
+        "displayName": "Installation operator"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"2\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "displayName": "Installation operator",
+        "id": "ffffffff-ffff-4fff-bfff-000000000001",
+        "operator": true,
+        "version": 2
+      }
+    }
+  },
+  {
+    "name": "watchProjectResume",
+    "operationId": "watch",
+    "request": {
+      "method": "GET",
+      "path": "/watch",
+      "query": "scope=project&organisationId=00000000-0000-0000-0000-000000a10001&projectId=00000000-0000-0000-0000-000000a10010&cursor=cursor-5",
+      "headers": {
+        "sec-websocket-protocol": "canaveral.watch.v1"
+      },
+      "body": null
+    },
+    "response": {
+      "status": 101,
+      "headers": {
+        "cache-control": "no-store",
+        "sec-websocket-protocol": "canaveral.watch.v1"
+      },
+      "body": null
+    },
+    "frames": [
+      {
+        "cursor": "cursor-6",
+        "type": "checkpoint",
+        "version": 1
+      },
+      {
+        "cursor": "cursor-7",
+        "resource": {
+          "createdAt": 1000000000,
+          "id": "00000000-0000-0000-0000-000000a10010",
+          "name": "Web front end",
+          "project": {
+            "organisationId": "00000000-0000-0000-0000-000000a10001",
+            "projectId": "00000000-0000-0000-0000-000000a10010"
+          },
+          "version": 3
+        },
+        "resourceVersion": 3,
+        "subject": {
+          "id": "00000000-0000-0000-0000-000000a10010",
+          "kind": "project",
+          "organisationId": "00000000-0000-0000-0000-000000a10001",
+          "projectId": "00000000-0000-0000-0000-000000a10010"
+        },
+        "type": "upsert",
+        "version": 1
+      },
+      {
+        "problem": {
+          "code": "forbidden",
+          "status": 403,
+          "title": "Forbidden",
+          "type": "urn:canaveral:problem:forbidden"
+        },
+        "type": "problem",
+        "version": 1
+      },
+      {
+        "close": 4403
+      }
+    ]
+  },
+  {
+    "name": "editProjectAgain",
+    "operationId": "editProject",
+    "request": {
+      "method": "PATCH",
+      "path": "/organisations/00000000-0000-0000-0000-000000a10001/projects/00000000-0000-0000-0000-000000a10010",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "if-match": "\"2\"",
+        "operation-id": "00000000-0000-0000-0000-00000e000016"
+      },
+      "body": {
+        "name": "Web front end"
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/json",
+        "etag": "\"3\""
+      },
+      "body": {
+        "createdAt": 1000000000,
+        "id": "00000000-0000-0000-0000-000000a10010",
+        "name": "Web front end",
+        "project": {
+          "organisationId": "00000000-0000-0000-0000-000000a10001",
+          "projectId": "00000000-0000-0000-0000-000000a10010"
+        },
+        "version": 3
+      }
+    }
+  },
+  {
+    "name": "signOutEngineer",
+    "operationId": "signOut",
+    "request": {
+      "method": "DELETE",
+      "path": "/auth/sessions/current",
+      "query": null,
+      "headers": {
+        "operation-id": "00000000-0000-0000-0000-00000e000017"
+      },
+      "body": null
+    },
+    "response": {
+      "status": 204,
+      "headers": {
+        "cache-control": "no-store"
+      },
+      "body": null
+    }
+  },
+  {
+    "name": "signInWrongPassword1",
+    "operationId": "signIn",
+    "request": {
+      "method": "PUT",
+      "path": "/auth/sessions/00000000-0000-0000-0000-000000a10032",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000018"
+      },
+      "body": {
+        "accountId": "ffffffff-ffff-4fff-bfff-000000000001",
+        "delivery": "bearer",
+        "password": "wrong password"
+      }
+    },
+    "response": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "invalid_credentials",
+        "status": 401,
+        "title": "Invalid credentials",
+        "type": "urn:canaveral:problem:invalid_credentials"
+      }
+    }
+  },
+  {
+    "name": "signInWrongPassword2",
+    "operationId": "signIn",
+    "request": {
+      "method": "PUT",
+      "path": "/auth/sessions/00000000-0000-0000-0000-000000a10032",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e000019"
+      },
+      "body": {
+        "accountId": "ffffffff-ffff-4fff-bfff-000000000001",
+        "delivery": "bearer",
+        "password": "wrong password"
+      }
+    },
+    "response": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "invalid_credentials",
+        "status": 401,
+        "title": "Invalid credentials",
+        "type": "urn:canaveral:problem:invalid_credentials"
+      }
+    }
+  },
+  {
+    "name": "signInWrongPassword3",
+    "operationId": "signIn",
+    "request": {
+      "method": "PUT",
+      "path": "/auth/sessions/00000000-0000-0000-0000-000000a10032",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e00001a"
+      },
+      "body": {
+        "accountId": "ffffffff-ffff-4fff-bfff-000000000001",
+        "delivery": "bearer",
+        "password": "wrong password"
+      }
+    },
+    "response": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "invalid_credentials",
+        "status": 401,
+        "title": "Invalid credentials",
+        "type": "urn:canaveral:problem:invalid_credentials"
+      }
+    }
+  },
+  {
+    "name": "signInWrongPassword4",
+    "operationId": "signIn",
+    "request": {
+      "method": "PUT",
+      "path": "/auth/sessions/00000000-0000-0000-0000-000000a10032",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e00001b"
+      },
+      "body": {
+        "accountId": "ffffffff-ffff-4fff-bfff-000000000001",
+        "delivery": "bearer",
+        "password": "wrong password"
+      }
+    },
+    "response": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "invalid_credentials",
+        "status": 401,
+        "title": "Invalid credentials",
+        "type": "urn:canaveral:problem:invalid_credentials"
+      }
+    }
+  },
+  {
+    "name": "signInWrongPassword5",
+    "operationId": "signIn",
+    "request": {
+      "method": "PUT",
+      "path": "/auth/sessions/00000000-0000-0000-0000-000000a10032",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e00001c"
+      },
+      "body": {
+        "accountId": "ffffffff-ffff-4fff-bfff-000000000001",
+        "delivery": "bearer",
+        "password": "wrong password"
+      }
+    },
+    "response": {
+      "status": 401,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json"
+      },
+      "body": {
+        "code": "invalid_credentials",
+        "status": 401,
+        "title": "Invalid credentials",
+        "type": "urn:canaveral:problem:invalid_credentials"
+      }
+    }
+  },
+  {
+    "name": "signInWrongPassword6",
+    "operationId": "signIn",
+    "request": {
+      "method": "PUT",
+      "path": "/auth/sessions/00000000-0000-0000-0000-000000a10032",
+      "query": null,
+      "headers": {
+        "content-type": "application/json",
+        "operation-id": "00000000-0000-0000-0000-00000e00001d"
+      },
+      "body": {
+        "accountId": "ffffffff-ffff-4fff-bfff-000000000001",
+        "delivery": "bearer",
+        "password": "wrong password"
+      }
+    },
+    "response": {
+      "status": 429,
+      "headers": {
+        "cache-control": "no-store",
+        "content-type": "application/problem+json",
+        "retry-after": "60"
+      },
+      "body": {
+        "code": "rate_limited",
+        "status": 429,
+        "title": "Too many requests",
+        "type": "urn:canaveral:problem:rate_limited"
+      }
+    }
+  }
+]

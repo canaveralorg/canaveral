@@ -10,11 +10,10 @@ use serde::{
 use serde_json::Value;
 use std::io::{self, Read, Write};
 
-/// Version 2 adds supervisor ownership: the `owner` frame field and the
-/// configured `supervisor_verifier`. A protected run requires it.
+/// The only protocol version: it carries supervisor ownership, the `owner`
+/// frame field and the configured `supervisor_verifier`. A helper that does
+/// not offer it is refused for every run.
 pub const VERSION: u16 = 2;
-/// Ordinary runs still accept a helper that offers only version 1.
-pub const LEGACY_VERSION: u16 = 1;
 pub const MAX_FRAME: usize = 1024 * 1024;
 /// Largest whole frame on the attach FIFOs, the four-byte length prefix
 /// included. It is `PIPE_BUF` on macOS: a write of at most this many bytes to
@@ -31,7 +30,7 @@ pub struct Frame<T> {
     /// refuses any other, so an accepted attach revokes the previous channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<uuid::Uuid>,
-    /// The supervisor token on a request for a protected run, version 2 only.
+    /// The supervisor token on a request for a protected run.
     /// The helper compares its digest with the verifier set at configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<SupervisorToken>,

@@ -1,5 +1,6 @@
 use super::*;
-use crate::apply::remote_service::{host_verdict, Gate, HostVerdict};
+use crate::apply::container::placement::{host_verdict, HostVerdict};
+use crate::apply::network::Gate;
 use base64::{engine::general_purpose::STANDARD, Engine};
 
 const HOST_KEY: &str = "fixture-host-spki";
@@ -50,7 +51,7 @@ fn fixture_with_hosts(
 ) -> (MemoryTransaction, Object, Actor, PermanentSpec) {
     let (mut tx, _, owner, project) = fixture_with_project();
     for &host in hosts {
-        if mutation::current_node(&tx, host).is_err() {
+        if mutation::cluster_view::node_at(&tx, host).is_err() {
             put_node(&mut tx, node(host, false));
         }
         let mut node = fixture_node(&tx, host);
@@ -323,7 +324,9 @@ fn pin_precedes_every_permit_and_resolution_failure_holds() {
     let (mut tx, object, owner, _) = fixture_with_service();
     attest(&mut tx, HOST);
     attest(&mut tx, SECOND);
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert_eq!(
         remote(
             &mut tx,
@@ -609,8 +612,8 @@ fn spread_placement_is_a_pure_function_of_committed_state() {
     assert_eq!(layout(&first), layout(&second));
     for host in [HOST, SECOND, THIRD] {
         assert_eq!(
-            mutation::node_ledger(&first, host.node_id).unwrap(),
-            mutation::node_ledger(&second, host.node_id).unwrap()
+            mutation::cluster_view::ledger(&OwnerView::reader(&first), host.node_id).unwrap(),
+            mutation::cluster_view::ledger(&OwnerView::reader(&second), host.node_id).unwrap()
         );
     }
 
@@ -621,7 +624,9 @@ fn spread_placement_is_a_pure_function_of_committed_state() {
     assert_eq!(chosen(&tx, object, 1), Some(HOST));
     assert_eq!(reserve_replica(&mut tx, object, 0), HOST);
     assert_eq!(chosen(&tx, object, 1), chosen(&tx, object, 1));
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert_eq!(
         remote(
             &mut tx,
@@ -656,7 +661,9 @@ fn replacement_after_host_loss_prefers_a_host_without_a_replica() {
 }
 
 fn fence(tx: &mut MemoryTransaction, seq: u64, node: NodeActor) {
-    let revision = mutation::node_ledger(tx, node.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(tx), node.node_id)
+        .unwrap()
+        .revision;
     let result = run(
         tx,
         command(
@@ -769,7 +776,12 @@ fn container_lease_binds_accepted_work_without_vm_fallback() {
         voter_keys_digest: [8; 32],
     };
     let check = |tx: &MemoryTransaction, admission: &LeaseAdmission| {
-        crate::lease::check_admission(tx, admission).unwrap()
+        crate::cluster_records::protected::check_admission(
+            tx,
+            admission,
+            &crate::apply::execution::Bindings,
+        )
+        .unwrap()
     };
     assert_eq!(check(&tx, &admission), Err(LeaseRefusal::NotAdmitted));
     assert_eq!(
@@ -903,7 +915,7 @@ fn container_lease_binds_accepted_work_without_vm_fallback() {
     let scope = EphemeralScope::Project {
         project: object.collection.project().unwrap(),
     };
-    let allowed = ephemeral::policy(&tx, scope).ok().unwrap();
+    let allowed = environment::policy(&tx, scope).ok().unwrap();
     let mut denied = allowed.clone();
     denied.image_sources.remove(&ImageSource::Registry);
     tx.put(
@@ -1062,7 +1074,7 @@ fn remote_dispatch_stops_serving_rededicated_reservation() {
         .placement_for(view.resource.project, &node)
         .unwrap();
     put_node(&mut tx, node);
-    let mut ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let mut ledger = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id).unwrap();
     let reservation = ledger
         .reservations
         .get_mut(&permanent_assignment(object, 0))
@@ -1435,10 +1447,15 @@ fn committed_terminal_report_retires_only_the_exact_container_admission() {
         // A replay of the exact committed terminal report still retires an
         // admission the first report left in place, such as one committed
         // by a release that did not retire on report.
-        let mut ledger = crate::lease::lease_ledger(&tx, id).unwrap().unwrap();
-        ledger.retired = false;
+        let mut ledger = crate::cluster_records::protected::ledger(
+            &crate::apply::scope::OwnerView::reader(&tx),
+            id,
+        )
+        .unwrap()
+        .unwrap();
+        ledger.unretire();
         tx.put(
-            RecordKey::LeaseAdmission(id),
+            crate::cluster_records::protected::records::testing::admission_key(id),
             Record::LeaseLedger(Box::new(ledger)),
         )
         .unwrap();
@@ -1824,7 +1841,7 @@ fn deletion_after_lease_loss_retires_the_exact_permit_and_finishes() {
     );
     assert_eq!(floor(&tx, SECOND), View::ContainerFenceFloor(Vec::new()));
     assert_eq!(
-        crate::lease::retired_container_execution(&tx, work).unwrap(),
+        crate::cluster_records::protected::retired_container_execution(&tx, work).unwrap(),
         None
     );
     attest(&mut tx, HOST);
@@ -1909,7 +1926,7 @@ fn deletion_after_lease_loss_retires_the_exact_permit_and_finishes() {
     );
     let resource = resource_reply(remote(&mut tx, CONTROL, report(4, RemoteResult::Absent)));
     assert_eq!(
-        crate::lease::retired_container_execution(&tx, work).unwrap(),
+        crate::cluster_records::protected::retired_container_execution(&tx, work).unwrap(),
         Some(execution_id)
     );
     assert!(!resource
@@ -2851,6 +2868,79 @@ fn placed(node: NodeActor) -> RemotePlacementStep {
     }
 }
 
+/// A quota fact whose image sources differ from the stored policy.
+struct WithoutRegistry;
+
+impl permanent::TenantQuota for WithoutRegistry {
+    fn limits(
+        &self,
+        reader: &impl Reader,
+        scope: EphemeralScope,
+    ) -> Decision<permanent::TenantLimits> {
+        let mut limits = environment::Quota.limits(reader, scope)?;
+        limits.image_sources.remove(&ImageSource::Registry);
+        Ok(limits)
+    }
+
+    fn ephemeral_held(
+        &self,
+        reader: &impl Reader,
+        scope: EphemeralScope,
+    ) -> StorageResult<EphemeralCapacity> {
+        environment::Quota.ephemeral_held(reader, scope)
+    }
+}
+
+#[test]
+fn service_registry_gate_reads_the_quota_fact() {
+    let (tx, object, owner) = status_fixture(&[HOST], 1);
+    let value = shown(&tx, owner, object);
+    // The stored policy allows registry images; only the fact decides.
+    let allowed = container::placement::replica_steps(
+        &tx,
+        &environment::Quota,
+        &environment::Holds,
+        object,
+        &value,
+    )
+    .ok()
+    .unwrap();
+    assert_eq!(allowed[0].remote_placement, PENDING);
+    let denied = container::placement::replica_steps(
+        &tx,
+        &WithoutRegistry,
+        &environment::Holds,
+        object,
+        &value,
+    )
+    .ok()
+    .unwrap();
+    assert_eq!(
+        denied[0].remote_placement,
+        RemotePlacementStep::Blocked {
+            reason: PlacementBlockReason::ImageSourceNotAllowed
+        }
+    );
+    // The registry flag of a placement read follows the fact too.
+    let View::ServicePlacement {
+        registry_allowed, ..
+    } = container::placement::placement(
+        &tx,
+        &WithoutRegistry,
+        &environment::Holds,
+        Identity::Node(CONTROL),
+        object,
+        0,
+        SAMPLE,
+    )
+    .ok()
+    .unwrap()
+    else {
+        panic!("not a placement")
+    };
+    assert!(!registry_allowed);
+}
+
 #[test]
 fn placement_status_names_the_host_and_clears_once_placed() {
     let (mut tx, object, owner) = status_fixture(&[HOST, SECOND], 2);
@@ -3232,6 +3322,7 @@ fn every_placement_block_reason_is_reachable_and_shown() {
     let verdict = |required| {
         host_verdict(
             &tx,
+            &environment::Holds,
             &host,
             &value,
             permanent_assignment(object, 0),
@@ -3270,7 +3361,7 @@ fn every_placement_block_reason_is_reachable_and_shown() {
 
     // Project policy without registry images, then images not yet pinned.
     let policy_scope = EphemeralScope::Project { project: scope };
-    let allowed = ephemeral::policy(&tx, policy_scope).ok().unwrap();
+    let allowed = environment::policy(&tx, policy_scope).ok().unwrap();
     let mut denied = allowed.clone();
     denied.image_sources.remove(&ImageSource::Registry);
     tx.put(
@@ -3502,7 +3593,9 @@ fn placement_status_is_a_pure_function_of_committed_state() {
         ]
     );
     // Retrying a refused proposal commits nothing and changes nothing.
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     for _ in 0..3 {
         assert_eq!(
             remote(
@@ -3621,7 +3714,7 @@ fn routed_prefixes_follow_committed_reservations_and_exact_cleanup() {
         Applied::Rejected(ErrorCode::PermanentBusy)
     );
 
-    let held = mutation::node_ledger(&tx, first.node_id).unwrap();
+    let held = mutation::cluster_view::ledger(&OwnerView::reader(&tx), first.node_id).unwrap();
     assert!(matches!(
         run(
             &mut tx,
@@ -3687,7 +3780,9 @@ fn returning_host_must_fence_or_clean_its_old_networks_before_reenrolment() {
     let (mut tx, object, _) = status_fixture(&[HOST], 1);
     let project = object.collection.project().unwrap();
     assert_eq!(reserve_replica(&mut tx, object, 0), HOST);
-    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let revision = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
+        .unwrap()
+        .revision;
     assert!(matches!(
         run(
             &mut tx,
@@ -3864,13 +3959,10 @@ fn project_endpoint_snapshot_reads_ready_remote_replicas_and_withdraws_only_the_
     let consumer = dispatch(&tx, HOST, None).0.unwrap().work;
     let project = object.collection.project().unwrap();
     // A host learns its own member's address, never another host's.
-    assert!(crate::project_member_address(&tx, HOST, consumer)
+    assert!(project_member_address(&tx, HOST, consumer)
         .unwrap()
         .is_some());
-    assert_eq!(
-        crate::project_member_address(&tx, SECOND, consumer).unwrap(),
-        None
-    );
+    assert_eq!(project_member_address(&tx, SECOND, consumer).unwrap(), None);
     let mut stale = consumer;
     stale.permit.id += 50;
     let query = |consumer| QueryKind::ProjectEndpoints { consumer };
@@ -4052,7 +4144,7 @@ fn project_discovery_reads_a_different_service_on_another_host() {
     let (mut tx, client, owner) = status_fixture(&[HOST, SECOND], 1);
     assert_eq!(place_replica(&mut tx, client, 0), HOST);
     let consumer = dispatch(&tx, HOST, None).0.unwrap().work;
-    let allocated = mutation::node_ledger(&tx, HOST.node_id)
+    let allocated = mutation::cluster_view::ledger(&OwnerView::reader(&tx), HOST.node_id)
         .unwrap()
         .reservations[&permanent_assignment(client, 0)]
         .resources;
@@ -4324,7 +4416,7 @@ fn a_remote_start_hold_names_its_history_and_replaces_the_generic_reason() {
         .iter()
         .any(|condition| condition.reason == PermanentHold::Start.reason()));
 
-    let runbook = include_str!("../../../../docs/core/containers.md");
+    let runbook = include_str!("../../../../docs/containers.md");
     for reason in [
         PermanentHold::LAUNCH_UNCONFIRMED,
         PermanentHold::SUPERVISION_LOST,
@@ -4411,3 +4503,34 @@ fn reports_of_executing_work_need_standing_not_a_mesh_grant() {
 
 #[path = "remote_service_tests/ingress.rs"]
 mod ingress_projection;
+
+#[path = "remote_service_tests/endpoint_readiness.rs"]
+mod endpoint_readiness;
+
+#[test]
+fn activation_range_is_checked_before_the_node_is_looked_up() {
+    let (mut tx, object, _, _) = fixture_with_service();
+    let project = object.collection.project().unwrap();
+    let unknown = NodeActor {
+        node_id: id(99_603),
+        incarnation: 1,
+    };
+    let activate = |range_base: &str| RemotePlacement::ActivateNetwork {
+        project,
+        node: unknown,
+        generation: 1,
+        range_base: range_base.parse().unwrap(),
+        range_prefix: 24,
+    };
+    assert_eq!(
+        remote(&mut tx, CONTROL, activate("10.128.0.0")),
+        Applied::Rejected(ErrorCode::InvalidRequest)
+    );
+    assert_ne!(
+        remote(&mut tx, CONTROL, activate("10.161.0.0")),
+        Applied::Rejected(ErrorCode::InvalidRequest)
+    );
+}
+
+#[path = "remote_service_tests/lane_failures.rs"]
+mod lane_failures;

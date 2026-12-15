@@ -1,9 +1,12 @@
 [package]
 name = "canaveral-agent-protocol"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
-license = "MIT"
-publish = false
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Framing and the direction-aware state machine of the node-to-guest agent stream"
 
 [dependencies]
 canaveral-capability = { path = "../canaveral-capability" }

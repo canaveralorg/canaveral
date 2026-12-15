@@ -1,7 +1,36 @@
-/** Release notes from squash-merged commits, and the compatibility gate. */
+/** Release notes from squash-merged commits, the support statement, and the compatibility gate. */
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { REPOSITORY, SIGNATURE, SIGNING_ISSUER, SUMS, TARGETS, signingIdentity } from './assets.mjs';
 import { checkRelease } from './package.mjs';
-import { compareVersions } from './version.mjs';
+import { compareVersions, parseVersion } from './version.mjs';
+
+/** What a release supports, the one list the candidate trials and the notes read. */
+export const SUPPORT_FILE = new URL('support.json', import.meta.url);
+const SUPPORT_KEYS = ['scope', 'supported', 'trial_once', 'otherwise'];
+/** How the notes name each target. */
+const TARGET_NAMES = { 'linux-x86_64': 'Linux x86-64', 'linux-arm64': 'Linux arm64', 'macos-arm64': 'macOS on Apple silicon' };
+/** Features whose evidence is fixtures only; the notes call them preview. */
+const PREVIEW = 'Clustering, joining machines, Canaveral OS, virtual machines, containers, the mesh and capabilities';
+
+/**
+ * Read and check support.json: `supported` targets need a passed trial for
+ * every candidate, `trial_once` targets are supported after one passed trial
+ * and otherwise listed as built but not trialled.
+ */
+export function readSupport(text = readFileSync(SUPPORT_FILE, 'utf8')) {
+  const support = JSON.parse(text);
+  if (!support || typeof support !== 'object' || JSON.stringify(Object.keys(support)) !== JSON.stringify(SUPPORT_KEYS)) throw new Error(`support.json must have exactly the keys ${SUPPORT_KEYS.join(', ')}.`);
+  for (const key of ['scope', 'otherwise']) if (typeof support[key] !== 'string' || !support[key]) throw new Error(`support.json ${key} must be a text.`);
+  for (const key of ['supported', 'trial_once']) {
+    if (!Array.isArray(support[key])) throw new Error(`support.json ${key} must be a list of targets.`);
+    for (const target of support[key]) if (!Object.hasOwn(TARGETS, target)) throw new Error(`support.json names unknown target ${target}; the targets are ${Object.keys(TARGETS).join(', ')}.`);
+  }
+  if (!support.supported.length) throw new Error('support.json supports no target.');
+  const listed = [...support.supported, ...support.trial_once];
+  if (new Set(listed).size !== listed.length) throw new Error('support.json lists a target twice.');
+  return support;
+}
 
 const COMPATIBILITY = 'Compatibility changes';
 const SECTIONS = [[COMPATIBILITY, 'compatibility'], ['Features', 'feat'], ['Fixes', 'fix'], ['Other changes', 'other']];
@@ -51,6 +80,47 @@ export function renderNotes(messages) {
   }).filter(Boolean).join('\n');
 }
 
+/**
+ * The support section: each target and what is supported there. A
+ * `trial_once` target counts as supported when `candidate`, the candidate
+ * record, holds a passed trial of it.
+ */
+export function renderSupport({ version, candidate, support }) {
+  const tag = `v${parseVersion(version).version}`;
+  const lines = Object.keys(TARGETS).filter(target => support.supported.includes(target) || support.trial_once.includes(target)).map(target => {
+    const state = support.supported.includes(target) ? 'supported' : candidate?.trials?.[target]?.ok === true ? 'supported (one trial run)' : 'builds, not trialled';
+    return `- ${TARGET_NAMES[target]} (\`${target}\`): ${state}`;
+  });
+  return [
+    '## Support\n',
+    `A ${support.scope} of Canaveral ${version} is supported on these targets:\n`,
+    lines.join('\n') + '\n',
+    `${PREVIEW} are ${support.otherwise}. [Evidence](https://github.com/${REPOSITORY}/blob/${tag}/docs/evidence.md) lists what each has been shown to do.\n`,
+  ].join('\n');
+}
+
+/** How to check a download of `version`: the signature as the release workflow at its tag, then the checksums. */
+export function renderVerify(version) {
+  return [
+    '## Verify this release\n',
+    `Check the signature over \`${SUMS}\`, then the files you downloaded, in their directory:\n`,
+    '```sh',
+    `cosign verify-blob --bundle ${SIGNATURE} \\`,
+    `  --certificate-identity ${signingIdentity(version)} \\`,
+    `  --certificate-oidc-issuer ${SIGNING_ISSUER} \\`,
+    `  ${SUMS}`,
+    `sha256sum --check --ignore-missing ${SUMS}        # Linux`,
+    `shasum -a 256 --check --ignore-missing ${SUMS}    # macOS`,
+    '```',
+    '',
+  ].join('\n');
+}
+
+/** The full notes of release `version`: the commit sections, then support and verification. */
+export function renderReleaseNotes({ version, messages, candidate, support = readSupport() }) {
+  return [renderNotes(messages), renderSupport({ version, candidate, support }), renderVerify(version)].join('\n');
+}
+
 /** Read the first-parent commit messages after `from` up to and including `to`. */
 export function commitMessages({ root, from, to }) {
   const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 ** 2, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -68,14 +138,20 @@ function formatStatements(notes) {
   return section.split(/\n\s*\n|\n\s*[-*] |(?=State format: )/).map(part => part.replace(/\s+/g, ' ').trim()).flatMap(part => {
     const match = /State format: (schema|raft|snapshot) (\S+) to (\w+)\. (.+)$/.exec(part);
     // An unfilled "<...>" from the message below explains nothing.
-    return match && /^[^<]{20,}/.test(match[4]) ? [{ name: match[1], from: match[2], to: match[3] }] : [];
+    return match && /^[^<]{20,}/.test(match[4]) ? [{ name: match[1], from: match[2], to: match[3], text: match[4] }] : [];
   });
 }
+
+/** From this release on, state is migrated forward (decision 14 of the decision log). */
+export const FORWARD_MIGRATION_FROM = '0.10.0-rc.1';
+export const MIGRATES = 'The upgrade migrates existing state.';
 
 /**
  * Refuse a release whose state format differs from the previous release
  * unless the notes explain each change. Several pull requests may each
- * describe one step, so the statements may form a chain.
+ * describe one step, so the statements may form a chain. From 0.10.0-rc.1 on,
+ * each statement of a changed format must also say that the upgrade migrates
+ * existing state.
  */
 export function checkCompatibility({ previous, next, notes }) {
   checkRelease(previous);
@@ -91,4 +167,10 @@ export function checkCompatibility({ previous, next, notes }) {
     if (!reached.has(to)) missing.push(`- State format: ${name} ${from} to ${to}. <Say whether the upgrade keeps existing state and whether the previous release can open it afterwards.>`);
   }
   if (missing.length) throw new Error(`The state format changed since ${previous.version} and the notes do not describe it. Add under "## ${COMPATIBILITY}", with the text in <> filled in:\n${missing.join('\n')}`);
+  if (compareVersions(previous.version, FORWARD_MIGRATION_FROM) < 0) return;
+  const changed = Object.keys(after).filter(name => String(before[name]) !== String(after[name]));
+  const unmigrated = statements.filter(step => changed.includes(step.name) && !step.text.includes(MIGRATES));
+  if (unmigrated.length) {
+    throw new Error(`Canaveral promises forward state migration from ${FORWARD_MIGRATION_FROM}: a release after ${previous.version} must migrate the state it wrote. Each "State format:" statement of a changed format must say "${MIGRATES}"; these do not:\n${unmigrated.map(step => `- State format: ${step.name} ${step.from} to ${step.to}. ${step.text}`).join('\n')}`);
+  }
 }

@@ -303,7 +303,7 @@ pub trait ConsensusGate: Send + Sync {
         &self,
         _admission: &LossAdmission<'_>,
         _command: &Command,
-        _rows: &dyn canaveral_domain::Reader,
+        _rows: &dyn canaveral_domain::persistence::Reader,
     ) -> bool {
         false
     }
@@ -314,7 +314,7 @@ pub trait ConsensusGate: Send + Sync {
         &self,
         _subject: LossSubject,
         _command: &Command,
-        _rows: &dyn canaveral_domain::Reader,
+        _rows: &dyn canaveral_domain::persistence::Reader,
     ) -> bool {
         false
     }
@@ -326,7 +326,7 @@ pub trait ConsensusGate: Send + Sync {
         &self,
         _evidence: &LossApplyEvidence,
         _command: &Command,
-        _transaction: &mut dyn canaveral_domain::Transaction,
+        _transaction: &mut dyn canaveral_domain::persistence::Transaction,
     ) -> canaveral_domain::StorageResult<Option<Outcome>> {
         Ok(None)
     }
@@ -336,7 +336,7 @@ pub trait ConsensusGate: Send + Sync {
     fn lookup_loss_outcome(
         &self,
         _command: &Command,
-        _rows: &dyn canaveral_domain::Reader,
+        _rows: &dyn canaveral_domain::persistence::Reader,
     ) -> canaveral_domain::StorageResult<Option<Outcome>> {
         Ok(None)
     }
@@ -370,7 +370,7 @@ pub trait ConsensusGate: Send + Sync {
     fn validate_renewal_signing(
         &self,
         _command: &Command,
-        _rows: &dyn canaveral_domain::Reader,
+        _rows: &dyn canaveral_domain::persistence::Reader,
     ) -> bool {
         false
     }

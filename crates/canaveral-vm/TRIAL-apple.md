@@ -4,7 +4,7 @@ Run only after the owner authorizes a real Mac and agrees to its sleep
 interruptions. Use an isolated test host and a disposable pinned Linux
 kernel, initrd if needed, and read-only raw disk. Record the Mac model, OS,
 helper commit, image SHA-256, launch method and entitlement. Use
-`VirtualMachines/Virtualization.entitlements` for the operator-built helper.
+`crates/canaveral-vm/apple-helper/Virtualization.entitlements` for the operator-built helper.
 
 ## Trial matrix
 
