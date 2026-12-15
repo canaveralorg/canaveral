@@ -1,15 +1,15 @@
 # Releasing
 
 This guide covers the tooling that assembles, checks and publishes a release
-of `canaverald` and the `canaveral` CLI. **Nothing publishes a release yet.**
-The [release candidate workflow](#build-a-candidate) builds, trials, attests
-and records a candidate and keeps it as workflow artifacts. The
-[release workflow](#promote-a-candidate-dry-run) resolves an administrator's
-tag to that candidate, verifies it, signs its `SHA256SUMS` and publishes it to
-a directory only. The [publisher](#publish-a-release) and the
-[install script](#the-install-script) exist, but no workflow runs the
-publisher against GitHub. The [later changes](#what-later-changes-add) add
-publishing.
+of `canaverald` and the `canaveral` CLI. The
+[release candidate workflow](#build-a-candidate) builds, trials, attests and
+records a candidate and keeps it as workflow artifacts. An administrator's
+annotated tag starts the [release workflow](#promote-and-publish-a-candidate),
+which resolves the tag to that candidate, verifies it, signs its `SHA256SUMS`,
+publishes it as a GitHub release and installs it again with the
+[install script](#the-install-script). No release has been published yet: the
+first is `0.10.0-rc.1`, and the [runbook](#runbook-publish-a-candidate) lists
+the owner's steps.
 
 ## What a release contains
 
@@ -29,7 +29,7 @@ it.
 | `release.json` | The release record described below |
 | `install.sh` | The [install script](#the-install-script), copied byte for byte from [`script/release/install.sh`](../script/release/install.sh) |
 | `SHA256SUMS` | SHA-256 of every other file except the signature |
-| `SHA256SUMS.sigstore.json` | Keyless Sigstore bundle that signs `SHA256SUMS` as the [release workflow](#promote-a-candidate-dry-run) at the release tag. It is made from `SHA256SUMS`, so `SHA256SUMS` does not list it (`DETACHED_ASSETS` in [`assets.mjs`](../script/release/assets.mjs)). |
+| `SHA256SUMS.sigstore.json` | Keyless Sigstore bundle that signs `SHA256SUMS` as the [release workflow](#promote-and-publish-a-candidate) at the release tag. It is made from `SHA256SUMS`, so `SHA256SUMS` does not list it (`DETACHED_ASSETS` in [`assets.mjs`](../script/release/assets.mjs)). |
 
 `release.json` follows
 [`release.schema.json`](../script/release/release.schema.json). It records
@@ -345,30 +345,83 @@ candidate record matches against `release.json`. The uninstall step checks
 the paths of the Linux or the macOS layout. The trial exits with status 1
 unless every step passed or was skipped.
 
-## Promote a candidate (dry run)
+## Promote and publish a candidate
 
-The [Release](../.github/workflows/release.yaml) workflow is dispatched by
-hand with `tag`, an optional `candidate_run` and `dry_run`, which defaults
-to `true`. It refuses `false`: publishing to GitHub is a later change. Runs
-queue in one `release` group and are never cancelled.
+The [Release](../.github/workflows/release.yaml) workflow runs on two events.
+Pushing an annotated `v*` tag publishes the release. The repository's tag
+ruleset lets only administrators create `v*` tags, so that tag is the only
+publish approval: there is no environment and no reviewer. A dispatch by hand,
+with `tag`, an optional `candidate_run` and `dry_run`, is a dry run. It
+refuses `dry_run` false, because a dispatch runs on a branch and signs as
+`release.yaml@refs/heads/main`, an identity the install script never accepts.
+Runs queue in one `release` group and are never cancelled.
 
 ```sh
-gh workflow run release.yaml --ref main -f tag=v0.10.0-rc.1
+gh workflow run release.yaml --ref main -f tag=v0.10.0-rc.1   # a dry run of a pushed tag
 ```
 
-| Job | Does |
-| --- | --- |
-| `resolve` | Checks out the tag and runs `candidate.mjs resolve`. It refuses a final version (a final release waits for Developer ID signing), a version other than the tagged workspace version, a lightweight tag, a tag without exactly one `Candidate-Run` and one `Candidate-Digest` trailer, a `candidate_run` input other than the trailer, a run that is not a successful Release candidate run of the tagged commit, a run without unexpired `canaveral-<version>-candidate` and `candidate-record` artifacts, and a `SHA256SUMS` digest without an attestation in the repository |
-| `verify` | Runs `check-evidence.mjs --release <version>`, which refuses a final version with an unmet mandatory proof. Downloads both artifacts from the candidate run, runs `cli.mjs verify` and `candidate.mjs check-record` with the tag's digest, then `gh attestation verify` on every file against the Release candidate workflow and the tagged commit |
-| `sign` | Downloads the candidate, installs cosign with `sigstore/cosign-installer`, runs `cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS`, checks the bundle with `cosign verify-blob` against the identity `https://github.com/<repository>/.github/workflows/release.yaml@<ref>` and the issuer `https://token.actions.githubusercontent.com`, and uploads it as `release-signature` |
-| `publish-dry-run` | Checks the record again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination dir` into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
+| Job | Runs on | Does |
+| --- | --- | --- |
+| `resolve` | both | Checks out the tag (`github.ref_name` on a push, the `tag` input on a dispatch) and runs `candidate.mjs resolve`. It refuses a final version (a final release waits for Developer ID signing), a version other than the tagged workspace version, a lightweight tag, a tag without exactly one `Candidate-Run` and one `Candidate-Digest` trailer, a `candidate_run` input other than the trailer, a run that is not a successful Release candidate run of the tagged commit, a run without unexpired `canaveral-<version>-candidate` and `candidate-record` artifacts, and a `SHA256SUMS` digest without an attestation in the repository |
+| `verify` | both | Runs `check-evidence.mjs --release <version>`, which refuses a final version with an unmet mandatory proof. Downloads both artifacts from the candidate run, runs `cli.mjs verify` and `candidate.mjs check-record` with the tag's digest, then `gh attestation verify` on every file against the Release candidate workflow and the tagged commit. It then writes the [release notes](#write-the-release-notes) from the previous `v*` tag with `notes --version --candidate`, runs the [gate](#write-the-release-notes) when that release published a `release.json`, and uploads the candidate, its record and the notes as `release-inputs` |
+| `sign` | both | Downloads the candidate, installs cosign with `sigstore/cosign-installer`, runs `cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS`, checks the bundle with `cosign verify-blob` against the identity `https://github.com/<repository>/.github/workflows/release.yaml@<ref>` and the issuer `https://token.actions.githubusercontent.com`, and uploads it as `release-signature` |
+| `publish-dry-run` | dispatch | Checks the record again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination dir` with the notes into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
+| `publish` | tag push | Downloads `release-inputs` and `release-signature` from the same run, checks the record against the tag's digest again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination github` with the notes. The [publisher](#publish-a-release) marks a candidate as a prerelease; GitHub marks only a final release as the latest |
+| `postcheck` | tag push | On `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`: installs cosign, downloads the published `install.sh` without a token, runs `sh install.sh --version <version>`, checks that the installed `canaverald --version` and the archive's `canaveral --version` print the version, then runs `canaverald uninstall --purge-all-state-without-confirmation` |
 
-Every job holds read permissions only, except that `sign` may mint the OIDC
-token (`id-token: write`) that the keyless signature needs. Every action is
-pinned to a full commit SHA. A dispatch runs on a branch, so a dry run signs
-as `release.yaml@refs/heads/main`. The install script never accepts that
-identity: it requires `release.yaml@refs/tags/v<version>`, which only a run on
-the release tag has.
+Only `publish` may write, and only `contents: write`. `sign` may mint the OIDC
+token (`id-token: write`) that the keyless signature needs; every other job
+holds read permissions, and `postcheck` none. The publish job reads the
+candidate from its own run, so it needs no access to the candidate run. Every
+action is pinned to a full commit SHA. A test in
+[`workflow-startup.test.mjs`](../script/ci/workflow-startup.test.mjs) keeps
+these permissions, and one in
+[`candidate.test.mjs`](../script/release/candidate.test.mjs) the shape of the
+workflow.
+
+### Runbook: publish a candidate
+
+An administrator publishes a candidate in four steps.
+
+1. Dispatch the [candidate workflow](#build-a-candidate) on `main` with the
+   version the workspace carries:
+
+   ```sh
+   gh workflow run release-candidate.yaml --ref main -f version=0.10.0-rc.1
+   ```
+
+2. Read the job summary of its `record` job. It names the candidate run, the
+   `SHA256SUMS` digest and the trials, and prints the tag command.
+3. From an administrator's account, create the annotated tag with the printed
+   trailers and push it. `--trailer` needs Git 2.46 or later; the command the
+   summary prints works with any Git:
+
+   ```sh
+   git tag -a v0.10.0-rc.1 <commit> --cleanup=verbatim -m 'Canaveral 0.10.0-rc.1' \
+     --trailer 'Candidate-Run: <run id>' --trailer 'Candidate-Digest: sha256:<sums_sha256>'
+   git push origin v0.10.0-rc.1
+   ```
+
+4. The push starts the Release workflow. Check that `publish` and every
+   `postcheck` job passed and that the release lists the files of
+   [What a release contains](#what-a-release-contains).
+
+When a job refuses:
+
+| Refusal | Meaning | Recovery |
+| --- | --- | --- |
+| `resolve`: not an annotated tag, or a trailer missing | The tag is lightweight or its message lost the trailers | Delete the tag (an administrator) before anything was published, and push an annotated tag with the printed trailers |
+| `resolve`: final version | A final release waits for Developer ID signing | None until [macOS signing](#macos-signing-and-final-releases) is enabled |
+| `resolve`: version or commit mismatch, run not a success, artifact expired | The tag names another version or commit than the candidate, or the candidate run is unusable | Dispatch a new candidate and tag its commit with a new `-rc.N` |
+| `verify`: evidence, record, digest or attestation | The bytes are not the attested, trialled candidate | Do not publish. Dispatch a new candidate |
+| `verify`: gate | The notes do not describe a state format change since the previous release | Add the printed `State format:` line to the pull request's compatibility section, which needs a new commit and a new candidate |
+| `publish`: tag points at another commit, a draft targets another commit, a differing asset | A release or draft for the tag already holds other bytes | Delete the draft release by hand if nothing was published, then rerun the workflow |
+| `publish` or `postcheck`: network or runner failure | The run stopped part way | Rerun the failed jobs; the publisher converges on the draft it left |
+
+A published release and its tag are immutable: never delete or move them.
+Fix a published release with a new candidate under the next `-rc.N` or patch
+version. The final `0.10.0` needs Developer ID signing first
+([decision log](architecture.md#decision-log)).
 
 ## Publish a release
 
@@ -404,8 +457,8 @@ deletes an upload GitHub left unfinished, and uploads what is missing. A
 published release is never changed; a repeated run only checks that it
 matches. GitHub reports a SHA-256 for each asset; for an asset without one the
 publisher downloads it and hashes it. Test data is published to a directory
-only. An administrator's release tag is enough to publish; the workflow that
-runs the publisher on that tag is a later change.
+only. An administrator's release tag is enough to publish: the
+[release workflow](#promote-and-publish-a-candidate) runs the publisher on it.
 
 ## The install script
 
@@ -550,7 +603,6 @@ node script/release/goldens.mjs freeze v0.10.0-rc.1                # after a cle
 
 | Change | Adds |
 | --- | --- |
-| Publish workflow | Lets the [release workflow](#promote-a-candidate-dry-run) run `cli.mjs publish --destination github` with `dry_run` false, over the same verified candidate, as an immutable GitHub release |
 | SBOM attestation | `actions/attest-sbom` in the candidate `attest` job, once per archive with its `.cdx.json` |
 
 ## Verify a download
@@ -581,13 +633,31 @@ archives, but it does not check the signature either.
 
 ## Not verified
 
+State on 15 December 2026, at the commit that froze the goldens at
+`v0.10.0-rc.1`. That commit is the one the owner tags; the candidate
+dispatch, the tag push and the release are the owner's.
+
+What did run, on a Mac with Apple silicon at that commit: a release build of
+both binaries with the path remapping, `describe` for `macos-arm64` (signature
+`adhoc`), placeholders for both Linux targets, `package --allow-test-data`,
+`verify`, `notes --from v0.9.0 --to HEAD --version 0.10.0-rc.1`, and
+`publish --destination dir` into a scratch directory, twice: the second run
+found the release published and unchanged. The publish step needs a
+signature; this run used a placeholder file beside `SHA256SUMS`, because
+nothing may be signed locally. No `gate` ran, because no earlier release has a
+`release.json`.
+
 - The release candidate workflow has not been dispatched. Its plan, build,
   trial, attestation and record steps have run only as `actionlint` and the
   fixture tests; the plan's tag and main validation checks have run against a
   fake of the GitHub API only.
-- The release workflow has not been dispatched. `resolve` has run against a
-  fake of the GitHub API only, and `gh attestation verify` has never run
-  against a real attestation.
+- The release workflow has run neither on a tag nor as a dispatched dry run.
+  `resolve` has run against a fake of the GitHub API only, and
+  `gh attestation verify` has never run against a real attestation. No tag
+  has been pushed, nothing has been published and no `postcheck` has run;
+  they wait for the owner's `v0.10.0-rc.1` tag.
+- The notes and gate step of `verify` has run only locally: the previous
+  release lookup with `gh release view` has not run against GitHub.
 - The install trial has run only against fakes of the installer, the service
   managers and the API, and never on a macOS or Linux arm64 runner. The
   upgrade step needs an earlier published release.
@@ -597,7 +667,6 @@ archives, but it does not check the signature either.
 - No keyless signature has been made: it needs a GitHub OIDC token. The `sign`
   job has run only as `actionlint`, and `cosign verify-blob` only as a stub
   that checks its arguments.
-
 - No Linux build has been packaged. The Linux targets have run only with
   placeholders.
 - No binary has been started on Debian 12 or macOS 15.0. Packaging checks the

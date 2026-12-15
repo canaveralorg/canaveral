@@ -6,13 +6,14 @@ generated from `api/root.yaml` and the owner fragments; the
 [API contract](api-contract.md) says how. This document
 says where to find each part and how it differs from the release 0.9
 [capability contracts](https://github.com/seventwo-studio/canaveral/blob/v0.9.0/docs/capability-contracts.md), which it replaces for the
-new core. [Target capabilities](capabilities.md) describes how targets behave.
+new core. [Target capabilities](capabilities.md) describes how targets behave, and
+[Extending the core](extending.md#a-capability-or-a-vm-driver) lists the steps to add one.
 
 | Part | Definition in `api/openapi.yaml` |
 | --- | --- |
 | Operation names | `CapabilityOperation` |
 | Request, arguments and mutation number of each operation | `CapabilityRequest` |
-| Result of each operation and transfer step | `x-capability-results` on `invokeCapability` |
+| Result of each operation and transfer step | `x-capability-results` on `invokeCapability` ([extension keys](api-contract.md#extension-keys)) |
 | Errors | `CapabilityError` |
 | Advertised operations and limits | `TargetCapabilities`, `NetworkLimits` |
 | Display and network streams | `DisplaySubscribe`, `DisplayControl`, `DisplayEvent`, `NetworkOpen`, `NetworkControl`, `NetworkEvent` |

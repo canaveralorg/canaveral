@@ -505,3 +505,31 @@ test('a change to a boundary input always runs boundary enforcement', () => {
   assert.equal(areas.jobs.validate, undefined);
   assert.ok(areas.paths.tooling.includes('script/boundaries.json'));
 });
+
+test('release workflows keep write access in the publish job', () => {
+  const read = name => parse(readFileSync(new URL(name, directory), 'utf8'));
+  const release = read('release.yaml'), candidate = read('release-candidate.yaml');
+  const writes = [];
+  const idTokens = [];
+  for (const [file, workflow] of [['release.yaml', release], ['release-candidate.yaml', candidate]]) {
+    assert.deepEqual(workflow.permissions, {}, `${file} grants top-level permissions`);
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      const permissions = job.permissions ?? {};
+      if (typeof permissions !== 'object') assert.fail(`${file} job ${name} grants ${permissions}`);
+      for (const [scope, level] of Object.entries(permissions)) {
+        if (level !== 'write') continue;
+        if (scope === 'id-token') idTokens.push(`${file}:${name}`);
+        else if (!(file === 'release-candidate.yaml' && name === 'attest' && scope === 'attestations')) writes.push(`${file}:${name}:${scope}`);
+      }
+    }
+  }
+  assert.deepEqual(writes, ['release.yaml:publish:contents']);
+  assert.deepEqual(idTokens.sort(), ['release-candidate.yaml:attest', 'release.yaml:sign']);
+  const { publish, postcheck } = release.jobs;
+  assert.deepEqual(publish.permissions, { contents: 'write' });
+  assert.equal(publish.if, "github.event_name == 'push'");
+  assert.equal(publish.environment, undefined);
+  assert.deepEqual(release.on.push, { tags: ['v*'] });
+  assert.deepEqual(postcheck.permissions, {});
+  assert.equal(release.concurrency['cancel-in-progress'], false);
+});

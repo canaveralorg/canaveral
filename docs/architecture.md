@@ -934,8 +934,14 @@ is generated. It is assembled from `api/root.yaml` and one `api/<owner>.yaml`
 fragment per owner (D85). The daemon serves the contract it was built with at
 `GET /api/v1/openapi.json` to signed-in callers only, and an anonymous request
 gets 401 (D87). The document describes the build, not the node's enabled roles
-or features. `canaverald --openapi` prints the same bytes offline (D86). The
-SDK's route table and methods are generated from the contract (D98).
+or features. `canaverald --openapi` prints the same bytes offline (D86).
+These are the two discovery interfaces, and both return the generated
+`api/openapi.json` byte for byte; `canaveral openapi` prints what the route
+returns. The server's wire types and handler traits, and the SDK's route table
+and methods, are generated from the contract (D98). The
+[API contract guide](api-contract.md) describes the fragments, the generated
+files and the extension keys, and [extending the core](extending.md) traces one
+operation from its fragment to its handler, the SDK and the CLI.
 
 There is one SDK, written in Rust (`sdk/rust`, D72). Every first-party client
 reaches the API only through it: the Console, the CLI, the MCP server and the
@@ -1081,7 +1087,7 @@ order of the later phases is derived and may change.
 
 | Phase | Result | Proven by |
 | --- | --- | --- |
-| 0. Foundation | The Rust daemon with both roles on one node, the API, organisations, projects and keys, the dashboard on the API, the install command | One Mac and one Linux machine each run a complete single-node installation; for 0.10.0 that is the release trial of D91 |
+| 0. Foundation | The Rust daemon with both roles on one node, the API, organisations, projects and keys, the dashboard on the API, the install command | One Mac and one Linux machine each run a complete single-node installation; for 0.10.0 that is the release trial of D91. What each platform has proven so far is in the [evidence matrix](evidence.md) |
 | 1. Cluster | The checked lease model and its recovery-epoch extension, then joining, replicated state, the mesh, roles and budgets, the scheduler, node loss detection, fencing and failover decisions including two-node approval | One simple workload kind (a stateless Linux VM, under QEMU on Linux and Apple virtualisation on Macs) placed, moved and failed over, passing every item in [what phase 1 must prove](#what-phase-1-must-prove) |
 | 2. Ephemeral | The queue, quotas, leases, preemption, the guest agent and capabilities; sandboxes, mobile devices, desktops, browsers | Each kind leased by an agent on real hardware |
 | 3. Permanent | macOS and Windows VMs, containers and services, stack files, workload networks, ingress and tunnel providers | A multi-container service reachable at a public hostname |
@@ -1297,8 +1303,8 @@ the offered options.
 | D76 | Failover reserve occupancy (10 December 2026) | Only preemptible environments may occupy the failover reserve. Non-preemptible ephemeral usage is capped at the ephemeral budget minus the reserve, because such an environment keeps its allocation until its deadline and would otherwise block a failover until then. See [failover reserve admission](cluster.md#failover-reserve-admission). |
 | D77 | 0.9 Swift products (15 December 2026) | The 0.9 Swift products in `VirtualMachines/` are deleted. Only the Apple VM helper, `CanaveralVMCore` and the macOS guest helpers stay. |
 | D78 | Swift package location (15 December 2026) | The remaining Swift package moves to `crates/canaveral-vm/apple-helper/`, as a Swift package and not a Cargo member, and its documents move into `docs/`. This amends D74. |
-| D79 | Script and document folders (15 December 2026) | `script/core` becomes `script/ci`, and `docs/*.md` is flattened into `docs/`. Both moves come last, after all other restructuring. |
-| D80 | Volume owner name (15 December 2026) | `canaveral-storage` is renamed `canaveral-volume`. |
+| D79 | Script and document folders (15 December 2026) | `script/core` becomes `script/ci`, and the documents in `docs/core/` are flattened into `docs/`. Both moves come last, after all other restructuring. Done on 15 December 2026. |
+| D80 | Volume owner name (15 December 2026) | `canaveral-storage` is renamed `canaveral-volume`. Done on 15 December 2026: the host volume engine is `crates/canaveral-volume`. |
 | D81 | Pre-release compatibility code (15 December 2026) | Compatibility code written from 10 to 12 December 2026 for formats that no release tag contains is removed. The Apple VM helper speaks protocol version 2 only. |
 | D82 | Dependency updates (15 December 2026) | Renovate proposes dependency updates, with automerge off. |
 | D83 | Owner shape (15 December 2026) | Owners are modules now and become crates of their own as the last step of the restructuring. Updated 15 December 2026: the owner crates are named `canaveral-domain-<owner>`, and the lift is done for Foundation, Identity, Cluster, Network, Storage, Environment and Access; Compute and Container are still modules of `canaveral-domain` until their specs no longer need the coordinator's permanent validation (CVRL-97, CVRL-98). |
@@ -1321,7 +1327,7 @@ the offered options.
 | D100 | Deferred evidence and kept rules (15 December 2026, taken by the lead, awaiting owner confirmation) | Failover exclusion evidence, service DNS across several voters and the Storage host adapters (phase 4) are deferred. Ingress permission keeps D46. Virtual machines keep local self-placement. |
 | D101 | Where bindings belong (15 December 2026, taken by the lead, awaiting owner confirmation) | Binding the mobile drivers belongs with the Environment work, and binding the Identity operations to their contract with the daemon composition work. |
 | D102 | Capability targets (15 December 2026, taken by the lead, awaiting owner confirmation) | Capability targets are lease-only for 0.10. See [reaching into a target](#reaching-into-a-target). |
-| D103 | First-release scope (15 December 2026, taken by the lead, awaiting owner confirmation) | No Windows client in the first release. `crates/apple-native` stays until a real-hardware Apple trial. The daemon's `dashboard_config_removed` error is dropped. The workspace carries one shared version. |
+| D103 | First-release scope (15 December 2026, taken by the lead, awaiting owner confirmation) | No Windows client in the first release. The Apple ownership helper (`crates/canaveral-apple-native`) stays until a real-hardware Apple trial. The daemon's `dashboard_config_removed` error is dropped. The workspace carries one shared version. |
 | D104 | Platform floors and trial evidence (15 December 2026, taken by the lead, awaiting owner confirmation) | The platform floors for 0.10.0 are glibc 2.36 (Debian 12) and macOS 15.0. The SBOM references the Rust standard library notices by file name and SHA-256. Single-machine rehearsals in local virtual machines are never trial records; only a trial record meets a mandatory proof row. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.

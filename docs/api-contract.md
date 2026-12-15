@@ -2,40 +2,49 @@
 
 The public API is one OpenAPI 3.1 document. It is generated from sources
 that people edit, and the generated files are checked in so that every
-reader, test and client finds the contract without running anything.
+reader, test and client finds the contract without running anything. The
+contract is written by hand in the fragments and never inferred from Rust
+types: the Rust types are generated from it. [Extending the core](extending.md)
+walks one operation from its fragment to its handler, the SDK and the CLI.
 
-| File | Role |
-| --- | --- |
-| [`api/root.yaml`](../api/root.yaml) | Source. Foundation's root: the version, the server prefix and the shared definitions (identifiers, versions, timestamps, cursors, `ErrorCode`, `Problem` and the shared problem responses, the shared parameters and headers, and the `Permanent*` envelopes). It holds no path. |
-| `api/<owner>.yaml` | Source. An owner's fragment, with only `paths` and `components`: `access`, `cluster`, `compute`, `container`, `environment`, `foundation` (`GET /watch`, `GET /openapi.json` and the `Watch*` schemas), `identity`, `network` and `storage`. |
-| [`api/openapi.yaml`](../api/openapi.yaml) | Generated. The contract in YAML, for people and for the tests that read it. |
-| [`api/openapi.json`](../api/openapi.json) | Generated. The same document in JSON: the canonical machine copy for clients and code generators. `canaverald --openapi` prints it. |
-| `crates/canaveral-api/src/generated/types.rs` | Generated. The server's wire types, one per component schema, and their checks. |
+| File | Role | Written by |
+| --- | --- | --- |
+| [`api/root.yaml`](../api/root.yaml) | Source. Foundation's root: the version, the server prefix and the shared definitions (identifiers, versions, timestamps, cursors, `ErrorCode`, `Problem` and the shared problem responses, the shared parameters and headers, and the `Permanent*` envelopes). It holds no path. | People |
+| `api/<owner>.yaml` | Source. An owner's fragment, with only `paths` and `components`; see [the fragment layout](#owners-and-fragments). | People |
+| [`api/openapi.yaml`](../api/openapi.yaml) | Generated. The contract in YAML, for people and for the tests that read it. | [`canaveral-api-gen`](../crates/canaveral-api-gen) |
+| [`api/openapi.json`](../api/openapi.json) | Generated. The same document in JSON: the canonical machine copy for clients and code generators, and the bytes both [discovery interfaces](#discovery) return. | `canaveral-api-gen` |
+| [`crates/canaveral-api/src/generated/`](../crates/canaveral-api/src/generated) | Generated. The server's wire types (`types.rs`), the operation table `OPERATIONS` (`operations.rs`), the per-operation parameters, requests and responses (`calls.rs`) and the handler traits with their `register_<operation>` and `register_<owner>` functions (`handlers.rs`). | `canaveral-api-gen` |
+| [`sdk/rust/src/generated/`](../sdk/rust/src/generated) | Generated. The SDK's route table, methods, query options, error codes and wire types; see [the SDK guide](sdk.md#generated-code). | [`canaveral-sdk-codegen`](../sdk/codegen) |
+| [`docs/api-reference.md`](api-reference.md) | Generated. Every operation with its SDK entry point, parameters, bodies, responses and error codes. | `canaveral-sdk-codegen` |
 
-[`.gitattributes`](../.gitattributes) marks both generated files as
+[`.gitattributes`](../.gitattributes) marks the generated files as
 generated, so reviews collapse them. Review the change to the sources.
 
 ## Change the contract
 
 Edit the owner's fragment, or `api/root.yaml` for a shared definition, then
-regenerate:
+regenerate everything in one pass and check it:
 
 ```sh
-cargo run --locked -p canaveral-api-gen -- write
+npm run generate          # node script/generate.mjs: every generated file above
+npm run check:generated   # writes nothing; fails on a stale, hand-edited or unmarked output
 ```
 
-Commit the sources and both generated files together. Never edit
-`api/openapi.yaml` or `api/openapi.json` by hand: the next `write` replaces
-the edit, and `check` fails until then.
+Commit the sources and every generated file together. Never edit a generated
+file by hand: the next `generate` replaces the edit, and the check fails until
+then. [`script/generate.mjs`](../script/generate.mjs) runs two steps in
+order, and each can run alone:
 
-`npm run generate` regenerates everything in one pass: the bundle, the Rust
-server bindings in `crates/canaveral-api/src/generated/`, the SDK's generated
-code and the [API reference](api-reference.md). CI runs
-`npm run check:generated`, which writes nothing and fails on a stale or
-hand-edited output, on an output without its generator's marker and on a
-handwritten operationId or path template outside tests (the single-source
-guard). The test-only crate `crates/canaveral-contract-probe` proves the one
-source: its operation, `getContractProbe`, is defined once in its own
+| Step | Write | Check |
+| --- | --- | --- |
+| Contract and server bindings | `cargo run --locked -p canaveral-api-gen -- write` | `cargo run --locked -p canaveral-api-gen -- check` |
+| SDK and API reference | `cargo run --locked -p canaveral-sdk-codegen` | `cargo run --locked -p canaveral-sdk-codegen -- --check` |
+
+`npm run check:generated` also fails on an output without its generator's
+marker and on a handwritten operationId or path template outside tests (the
+single-source guard). CI runs it. The test-only crate
+[`crates/canaveral-contract-probe`](../crates/canaveral-contract-probe) proves
+the one source: its operation, `getContractProbe`, is defined once in its own
 `api.yaml`, generated into its bindings at build time and served by one
 handler, with no route, operation or SDK list to edit. The real contract never
 holds its path.
@@ -47,6 +56,24 @@ fragment is the only place that defines it. The owner tables of the API
 ownership map (`docs/api-ownership.md`) assign them; the capability
 schemas belong to Access. A path never splits between owners: every method
 on it sits in the one fragment.
+
+| Owner | Fragment | Operations |
+| --- | --- | --- |
+| Access | [`api/access.yaml`](../api/access.yaml) | 3 |
+| Cluster | [`api/cluster.yaml`](../api/cluster.yaml) | 20 |
+| Compute | [`api/compute.yaml`](../api/compute.yaml) | 6 |
+| Container | [`api/container.yaml`](../api/container.yaml) | 6 |
+| Environment | [`api/environment.yaml`](../api/environment.yaml) | 14 |
+| Foundation | [`api/foundation.yaml`](../api/foundation.yaml) (`GET /watch`, `GET /openapi.json` and the `Watch*` schemas) | 2 |
+| Identity | [`api/identity.yaml`](../api/identity.yaml) | 34 |
+| Network | [`api/network.yaml`](../api/network.yaml) | 25 |
+| Storage | [`api/storage.yaml`](../api/storage.yaml) | 8 |
+| | Total in [`api/openapi.yaml`](../api/openapi.yaml) | 118 |
+
+The counts are the `operationId` keys of each fragment on 15 December 2026;
+the generated `OPERATIONS` table is the live count. `api/root.yaml` keeps
+what no single owner holds: the version, the server prefix, the security
+schemes and the shared definitions listed above.
 
 Adding an operation edits exactly one fragment: the path, the operation with
 its `operationId`, and any new components the operation alone uses. Reference
@@ -98,6 +125,31 @@ repository, so `cargo test -p canaveral-api-gen` fails on a hand edit or on
 stale output. The same file checks that the generated document is the root
 plus its fragments and nothing else.
 
+## Extension keys
+
+An operation may carry these `x-` keys. Each has a consumer, and the
+generator refuses any other `x-` key on an operation, naming its file and
+JSON Pointer (`CARRIED_EXTENSIONS` and the empty `IGNORED_EXTENSIONS` in
+[`src/rust/operations.rs`](../crates/canaveral-api-gen/src/rust/operations.rs);
+the `unknown-extension` fixture of `tests/operation_emitter.rs` proves the
+refusal).
+
+| Key | Means | Read by |
+| --- | --- | --- |
+| `x-authorization` | The actions a caller must hold, as the domain names them | The operation table (`Operation` in `canaveral-api`), the domain's route lookup in `crates/canaveral-domain/src/operation.rs`, and `contract_lint` in `crates/canaveral-domain/tests/contract_lint.rs`, which checks it against the domain's authorisation |
+| `x-domain-binding` | The domain command or query that serves the operation | The operation table and `contract_lint` |
+| `x-capability-results` | Per capability, the result schema of `invokeCapability` | The operation table and the capability crate's contract test (`crates/canaveral-capability/tests/api`) |
+| `x-websocket-subprotocols`, `x-websocket-message`, `x-websocket-request`, `x-websocket-response`, `x-websocket-refusals` | The subprotocols, frames and refusals of an operation answered over WebSocket (`watchResources`, `streamCapabilities`) | The operation table, `contract_lint` and the API reference writer in `sdk/codegen/src/reference.rs` |
+
+The rules:
+
+- a new `x-` key needs a consumer and a lint rule in the same change: add it
+  to `CARRIED_EXTENSIONS` with what reads it, and to a test that fails when
+  it is wrong;
+- an operation is added by editing exactly one owner fragment;
+- the contract is never inferred from Rust structs: types are generated from
+  the contract, never the other way round.
+
 ## Server wire types
 
 [`canaveral-api`](../crates/canaveral-api) holds the server's wire types,
@@ -115,8 +167,18 @@ apart, and a required nullable field must be present.
 
 The emitter refuses a pattern the `regex` crate cannot compile unless the
 crate's validator implements it by name, as it does for the capability path
-patterns. The daemon takes its route table from the crate's `OPERATIONS`, and
-the SDK keeps its own tolerant types.
+patterns. The daemon takes its route table from the crate's `OPERATIONS`.
+`canaveral-api` is server-only: the SDK owns its own generated, tolerant
+types and does not depend on it.
+
+## One Rust SDK
+
+[`canaveral-sdk`](sdk.md) in `sdk/rust` is the only SDK (D72 and D73 in the
+[decision log](architecture.md#decision-log)). Its route table and methods are
+generated from `api/openapi.yaml`; the helpers for watches, capability
+sessions and pages stay handwritten. Another language binds the Rust SDK
+rather than getting a generator of its own, and the CLI, the MCP server and
+the Console reach the API through it.
 
 ## One operation, definition to handler
 
@@ -136,13 +198,14 @@ daemon and the domain library may.
 
 ## Temporary duplicates and re-exports
 
-These remain until the unit named in the last column removes them.
+These remain until the unit named in the last column removes them. The
+domain's route table and the daemon's router wrappers are gone: the domain
+reads each route from `OPERATIONS` (`crates/canaveral-domain/src/operation.rs`),
+and the daemon is built from `ApiPorts` alone.
 
 | Item | Location | Why it remains | Removed by |
 | --- | --- | --- | --- |
-| `HTTP_ROUTES` and `HttpRoute` | `crates/canaveral-domain/src/routes.rs`, re-exported at the root | The daemon no longer reads it: the router takes method, path and operation id from the generated `OPERATIONS`. The domain tests and `contract_lint.rs` still compare it with the contract. | domain-routes-from-contract |
-| The router constructors (`router`, `router_with_diagnostics`, `router_with_connector`, `router_with_capability_channel`) and the `serve` wrappers over `build` and `serve_ports` | `crates/canaverald/src/api.rs`, `transport.rs` | Tests call the wrappers. | api-legacy-wrappers-removal |
-| `ErrorCode` generated beside the domain `ErrorCode` macro | `crates/canaveral-api/src/generated/types.rs`, `crates/canaveral-domain/src/model.rs` (`errors!`) | The daemon answers with the domain code; the contract's enum is the public form. | domain-routes-from-contract |
+| `ErrorCode` generated beside the domain `ErrorCode` macro | `crates/canaveral-api/src/generated/types.rs`, `crates/canaveral-domain-foundation/src/model.rs` (`errors!`) | The daemon answers with the domain code; the contract's enum is the public form. | domain-routes-from-contract |
 | Handwritten capability types | `crates/canaveral-capability/src/types.rs` | The capability crate predates the generated types and the SDK reads them. | A later unit; no owner yet |
 | The `input!` request structs | `crates/canaverald/src/api.rs` (macro) and `crates/canaverald/src/api/input.rs` | Request bodies are still decoded by hand, not by the generated request types. | The owners' adapters, as each takes its generated request type |
 | The CLI's import of domain wire types | `apps/cli/src/cli/output.rs` (test module only) | Done: the CLI's runtime code imports no domain type. One test compares the CLI's output escape with the domain's copy, which is why `canaveral-domain` is still a development dependency of the CLI. | The test goes when the escape has one home |
@@ -217,7 +280,16 @@ them, with `Content-Type: application/json`. The document describes the
 build, not the node: every node that runs the same build answers with the
 same bytes, whatever its configuration, roles or state.
 
-Only a signed-in caller may read it. The daemon checks the request as it
+The first two interfaces return the bytes of `api/openapi.json`; the CLI
+prints the document the route returns:
+
+| Interface | Needs | Proved by |
+| --- | --- | --- |
+| `canaverald --openapi` | The daemon binary only, without configuration, credentials or state | `crates/canaverald/tests/openapi.rs`, and `offline_and_http_discovery_match_on_loopback` in `crates/canaverald/tests/durable.rs`, which compares it with the route of a running daemon |
+| `GET /api/v1/openapi.json` | A signed-in caller | `discovery_serves_the_contract_to_signed_in_callers` in `crates/canaverald/tests/http.rs` |
+| `canaveral openapi` | A CLI profile with a session; it calls the route above through `get_open_api` | `the_daemon_contract_is_read_with_get_open_api` in `sdk/rust/tests/client.rs` (the SDK call; no test runs the CLI command) |
+
+Only a signed-in caller may read the route. The daemon checks the request as it
 checks `getMe` (action `read_me`): a valid session of any role passes, a
 request without one gets 401 `unauthenticated`, and a project or lease key
 gets 403 `forbidden`. The route sits behind the same request timeouts and
@@ -227,6 +299,9 @@ on the host. The SDK calls it with `get_open_api`; see
 [the SDK guide](sdk.md#reading-the-contract-from-a-daemon).
 
 ## Related
+
+- [Extending the core](extending.md) walks one operation through every layer
+  and lists the checklists for a new record, crate or capability.
 
 - [Capability contract definitions](capability-contracts.md) maps the
   capability operations to their definitions in the contract.

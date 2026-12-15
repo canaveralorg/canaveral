@@ -306,21 +306,39 @@ test('Developer ID signing runs only once the repository variable enables it', (
   assert.match(pack, /^ {4}needs: \[build, sign-macos\]\n(?: {4}#.*\n)? {4}if: \$\{\{ !cancelled\(\) && needs\.build\.result == 'success' && needs\.sign-macos\.result != 'failure' \}\}\n/);
 });
 
-test('the release workflow is a dispatched, pinned dry run of a resolved candidate', () => {
+test('the release workflow publishes a resolved candidate on its tag and dispatches only a pinned dry run', () => {
   const workflow = RELEASE_WORKFLOW;
-  assert.match(workflow, /^on:\n {2}workflow_dispatch:\n {4}inputs:\n {6}tag:\n/m);
+  // Pushing an administrator's v* tag publishes; a dispatch is a dry run.
+  assert.match(workflow, /^on:\n {2}push:\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:\n {4}inputs:\n {6}tag:\n/m);
   assert.match(workflow, /^ {6}candidate_run:\n/m);
   assert.match(workflow, /^ {6}dry_run:\n(?: {8}.*\n)*? {8}type: boolean\n {8}default: true\n/m);
-  assert.doesNotMatch(workflow, /^ {2}(push|pull_request|schedule|workflow_call|release):/m);
+  assert.doesNotMatch(workflow, /^ {2}(pull_request|schedule|workflow_call|release):/m);
+  assert.ok(workflow.includes('TAG: ${{ inputs.tag || github.ref_name }}'));
   assert.match(workflow, /^permissions: \{\}$/m);
   assert.match(workflow, /^concurrency:\n {2}group: release\n {2}cancel-in-progress: false$/m);
   const uses = [...workflow.matchAll(/^\s*(?:- )?uses: (.*)$/gm)].map(match => match[1]);
   assert.ok(uses.length > 0);
   for (const value of uses) assert.match(value, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, value);
-  // A dry run only: nothing may write to the repository, its releases or a registry.
-  assert.match(workflow, /if \[ "\$DRY_RUN" != "true" \]; then[\s\S]*?exit 1/);
-  assert.doesNotMatch(workflow, /contents: write|packages: write|gh release|secrets\.|--destination github/);
-  for (const job of ['resolve', 'verify', 'sign', 'publish-dry-run']) assert.match(workflow, new RegExp(`^ {2}${job}:\n`, 'm'));
+  // A dispatch stays a dry run: it signs as a branch, which install.sh rejects.
+  assert.match(workflow, /- name: Refuse anything but a dry run\n {8}if: github\.event_name == 'workflow_dispatch'\n[\s\S]*?if \[ "\$DRY_RUN" != "true" \]; then[\s\S]*?exit 1/);
+  assert.doesNotMatch(workflow, /packages: write|secrets\./);
+  for (const job of ['resolve', 'verify', 'sign', 'publish-dry-run', 'publish', 'postcheck']) assert.match(workflow, new RegExp(`^ {2}${job}:\n`, 'm'));
+  const job = name => new RegExp(`^ {2}${name}:\\n([\\s\\S]*?)(?=^ {2}\\S|(?![\\s\\S]))`, 'm').exec(workflow)[1];
+  // Only the publish job writes, only on the tag push, and only to GitHub releases.
+  assert.equal(workflow.match(/contents: write/g).length, 1);
+  assert.equal(workflow.match(/--destination github/g).length, 1);
+  const publish = job('publish');
+  assert.match(publish, /^ {4}if: github\.event_name == 'push'\n {4}needs: \[resolve, verify, sign\]\n/);
+  assert.match(publish, /^ {4}permissions:\n {6}contents: write\n {4}env:/m);
+  assert.doesNotMatch(publish, /environment:/);
+  for (const command of ['candidate.mjs check-record --assets inputs/candidate', '--digest "$DIGEST"', 'cli.mjs publish --assets inputs/candidate --destination github']) assert.ok(publish.includes(command), command);
+  const postcheck = job('postcheck');
+  assert.match(postcheck, /^ {4}needs: \[resolve, publish\]$/m);
+  assert.match(postcheck, /^ {4}permissions: \{\}$/m);
+  for (const runner of ['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-15']) assert.match(postcheck, new RegExp(`runner: ${runner}\n`));
+  for (const command of ['sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3', 'sh install.sh --version "$VERSION"', 'uninstall --purge-all-state-without-confirmation']) assert.ok(postcheck.includes(command), command);
+  // Both runs write the notes; the gate runs when the previous release has a release.json.
+  for (const command of ['cli.mjs notes --from "$previous" --to "$COMMIT"', '--version "$VERSION" --candidate record/candidate.json --output notes.md', 'cli.mjs gate --previous previous/release.json --next candidate/release.json --notes notes.md']) assert.ok(job('verify').includes(command), command);
   assert.match(workflow, /^ {2}verify:\n {4}needs: resolve$/m);
   // Only the sign job mints a token, for the keyless signature over SHA256SUMS of the verified candidate.
   assert.equal(workflow.match(/id-token: write/g).length, 1);
@@ -330,7 +348,7 @@ test('the release workflow is a dispatched, pinned dry run of a resolved candida
   assert.ok(sign.includes('sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3'));
   for (const command of ['cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS', 'cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS', '--certificate-identity "$IDENTITY"', '--certificate-oidc-issuer https://token.actions.githubusercontent.com']) assert.ok(sign.includes(command), command);
   assert.ok(sign.includes('IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yaml@${{ github.ref }}'));
-  assert.match(workflow, /^ {2}publish-dry-run:\n {4}needs: \[resolve, verify, sign\]$/m);
+  assert.match(workflow, /^ {2}publish-dry-run:\n {4}if: github\.event_name == 'workflow_dispatch'\n {4}needs: \[resolve, verify, sign\]$/m);
   assert.ok(workflow.includes('cp signature/SHA256SUMS.sigstore.json candidate/'));
   // A final release is refused before anything is signed or published while a mandatory proof lacks a trial record.
   assert.ok(workflow.indexOf('check-evidence.mjs --release "$VERSION"') < workflow.indexOf('  sign:\n'));

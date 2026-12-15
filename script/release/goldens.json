@@ -1,5 +1,5 @@
 {
-  "frozen_at": null,
+  "frozen_at": "v0.10.0-rc.1",
   "goldens": [
     {
       "name": "domain-first-release-journal",

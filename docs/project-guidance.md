@@ -24,7 +24,7 @@ later fixes in the history up to commit `740d1e6d`.
 | [Capabilities](capabilities.md), [capability contracts](capability-contracts.md), the [capability crate](../crates/canaveral-capability/README.md) and [MCP](mcp.md) | Reaching into a target, where each operation is defined, and the MCP server |
 | [Volumes](storage.md) and [local volumes](../crates/canaveral-volume/README.md) | Volume storage and the host engine that keeps each copy |
 | [Image cache](../crates/canaveral-image-cache/README.md) | Staging and verifying image revisions on a host |
-| [API contract](api-contract.md) and [API reference](api-reference.md) | How the OpenAPI contract is built from its sources and checked, and every operation with its SDK method |
+| [API contract](api-contract.md), [API reference](api-reference.md) and [extending the core](extending.md) | How the OpenAPI contract is built from its sources and checked, every operation with its SDK method, and one operation traced from its fragment to the CLI |
 | [SDK](sdk.md) and the [Rust SDK](../sdk/rust/README.md) | The one client of the API: errors, retries, watches, streams and every operation |
 | [Core testing](testing.md), the [Linux lab](lab.md) and the [cluster rehearsal](../script/lab/cluster.md) | Checks, coverage and rehearsals |
 | [Evidence matrix](evidence.md) | What is proven on which platform, and the rehearsal records |

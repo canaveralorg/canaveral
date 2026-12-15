@@ -12,8 +12,10 @@ The foundation daemon and store currently target Linux and macOS.
 
 Validation covers the new core only. It was suspended on 2026-12-14 while
 release 0.9 was removed, then rebuilt without the 0.9 jobs. Release 0.9 and
-its workflows stay readable at tag `v0.9.0`. No workflow runs on a schedule,
-and none publishes a release or deploys.
+its workflows stay readable at tag `v0.9.0`. No workflow runs on a schedule
+or deploys. Only the [Release](../.github/workflows/release.yaml) workflow
+publishes, when an administrator pushes an annotated `v*` tag; it is outside
+validation and `ci-required` never waits for it.
 
 | Stage | What runs | Reports |
 | --- | --- | --- |
@@ -22,7 +24,7 @@ and none publishes a release or deploys.
 | Merge queue candidate | Every job, once for each candidate | `ci-required`, which merges it |
 | Push to `main` | A lookup of the queue result for the exact SHA. The jobs that save a shared cache also run when one of its keys changed. | Verification summary |
 | Manual | [Validate Canaveral](../.github/workflows/validate.yaml) for a full run, [Canaveral core soak](../.github/workflows/core-soak.yaml) for a full run with repeated and extended suites, [Linux images](../.github/workflows/linux-images.yaml) to build and boot the desktop and browser images (not gating) | The dispatched run |
-| Manual, release | [Release candidate](../.github/workflows/release-candidate.yaml) builds each target, packages, verifies, runs the install trial on both Linux runners and attests the candidate. It is not part of validation and the gate does not read it. See [releasing](releasing.md#build-a-candidate). | The dispatched run and its `canaveral-<version>-candidate` artifact |
+| Manual and tag, release | [Release candidate](../.github/workflows/release-candidate.yaml), dispatched by hand, builds each target, packages, verifies, runs the install trial and attests the candidate. Pushing an administrator's annotated `v*` tag runs [Release](../.github/workflows/release.yaml), which verifies, signs and publishes that candidate and installs it again; a dispatch of it is a dry run. Neither is part of validation and the gate reads neither. See [releasing](releasing.md#promote-and-publish-a-candidate). | The dispatched or tag run, its artifacts and the published release |
 
 A missing, renamed, skipped or failed job fails the gate. See
 [required CI](#required-ci-and-draft-feedback) for the rules of each stage.
