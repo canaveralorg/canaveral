@@ -92,6 +92,20 @@ Cross-check [apply.rs](../../crates/canaveral-domain/src/apply.rs),
 [store.rs](../../crates/canaveral-domain/src/store.rs). Names below are
 `RecordKey` families. A trailing `*` includes every matching variant.
 The writer above is also the only source of projections to its listed readers.
+`key_owner` and `handler_owner` in
+[apply/scope.rs](../../crates/canaveral-domain/src/apply/scope.rs) encode
+these tables and the dispatch index below, and change together with them.
+In test builds every prepared plan is checked against them: a handler that
+stages another owner's key fails unless `LEGACY_FOREIGN_WRITES` lists the
+write with the issue that removes it, or marks a composition arm.
+Families added since this map was first written fall under the wildcard
+rows: VolumeCopy, VolumeCopyIdentity, VolumeRecoveryAudit,
+VolumeFloorRevision, VolumeConsumerStopped, VolumeUsage and
+VolumeOperationSequence under `Volume*`, and ServiceHealth under `Service*`.
+ServiceReplicaSpan and ServiceRestartStreak resolve by the kind of their
+object, which is a service. `handler_owner` classifies Initialise and the
+tenant arms Delete and EditProjectMember as composition, because they stage
+several owners' rows in one plan.
 
 | Writer | Keys |
 | --- | --- |

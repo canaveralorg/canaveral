@@ -476,7 +476,8 @@ fn protected_admission_is_internal_immutable_and_bound_to_the_active_execution()
             },
         )
     };
-    let ledger_key = RecordKey::LeaseAdmission(execution.execution_generation);
+    let ledger_key =
+        crate::cluster::protected::records::testing::admission_key(execution.execution_generation);
     let row = serde_json::to_vec(&tx.get(&ledger_key).unwrap().unwrap()).unwrap();
     tx.put(ledger_key, serde_json::from_slice(&row).unwrap())
         .unwrap();
@@ -4595,9 +4596,13 @@ fn host_contact_is_incarnation_bound_and_replay_safe() {
     node.cluster.placement.draining = true;
     put_node(&mut tx, node.clone());
     // Draining stops new placements. Existing workloads can still renew.
-    assert!(crate::cluster::host_contact::observe(&tx, HOST, None)
-        .unwrap()
-        .is_ok());
+    assert!(crate::cluster::host_contact::observe(
+        &crate::apply::scope::OwnerView::reader(&tx),
+        HOST,
+        None
+    )
+    .unwrap()
+    .is_ok());
     let mut report = contact(HOST, 20, 2);
     let Mutation::ObserveHost {
         received_at,
@@ -4614,12 +4619,18 @@ fn host_contact_is_incarnation_bound_and_replay_safe() {
     assert!(!matches!(result, Outcome::V1(Applied::Rejected(_))));
     node = fixture_node(&tx, HOST);
     assert_eq!(node.cluster.updated_at, committed);
-    let recorded = crate::cluster::host_contact::read(&tx, HOST)
-        .unwrap()
-        .unwrap();
+    let recorded =
+        crate::cluster::host_contact::read(&crate::apply::scope::OwnerView::reader(&tx), HOST)
+            .unwrap()
+            .unwrap();
     assert_eq!((recorded.revision, recorded.last_report_at), (3, Some(3)));
     assert_eq!(
-        crate::cluster::host_contact::observe(&tx, HOST, Some((3, 4))).unwrap(),
+        crate::cluster::host_contact::observe(
+            &crate::apply::scope::OwnerView::reader(&tx),
+            HOST,
+            Some((3, 4))
+        )
+        .unwrap(),
         Err(ErrorCode::RateLimited)
     );
     node.cluster.placement.draining = false;
@@ -4811,7 +4822,9 @@ fn fenced_or_removed_nodes_refuse_assign_contact_and_renewal() {
     fenced.cluster.placement.fenced = true;
     let mut removed = active.clone();
     removed.cluster.state = NodeState::Removed;
-    let lease_key = RecordKey::LeaseAdmission(renewal.execution.execution_generation);
+    let lease_key = crate::cluster::protected::records::testing::admission_key(
+        renewal.execution.execution_generation,
+    );
     let mut seq = 10;
     for (node, assign, contact, renewed) in [
         // A fenced host's VM replica is no longer runnable, so the committed
@@ -4832,7 +4845,11 @@ fn fenced_or_removed_nodes_refuse_assign_contact_and_renewal() {
         put_node(&mut tx, node.clone());
         let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
         let lease = tx.get(&lease_key).unwrap();
-        let contact_row = tx.get(&RecordKey::HostContact(HOST.node_id)).unwrap();
+        let contact_row = tx
+            .get(&crate::cluster::protected::records::testing::contact_key(
+                HOST.node_id,
+            ))
+            .unwrap();
         seq += 10;
         assert_eq!(
             run(
@@ -4862,7 +4879,10 @@ fn fenced_or_removed_nodes_refuse_assign_contact_and_renewal() {
         assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), ledger);
         assert_eq!(tx.get(&lease_key).unwrap(), lease);
         assert_eq!(
-            tx.get(&RecordKey::HostContact(HOST.node_id)).unwrap(),
+            tx.get(&crate::cluster::protected::records::testing::contact_key(
+                HOST.node_id
+            ))
+            .unwrap(),
             contact_row
         );
         assert_eq!(tx.get(&RecordKey::AssignmentNode(id(500))).unwrap(), None);
@@ -4880,7 +4900,9 @@ fn stale_committing_terms_and_replayed_challenges_are_refused() {
         ..admitted_protected_execution(&mut tx)
     };
     assert_eq!(renew(&mut tx, renewal, 3), Applied::Empty);
-    let lease_key = RecordKey::LeaseAdmission(renewal.execution.execution_generation);
+    let lease_key = crate::cluster::protected::records::testing::admission_key(
+        renewal.execution.execution_generation,
+    );
     let accepted = tx.get(&lease_key).unwrap();
     let later = LeaseRenewal {
         challenge: renewal.challenge + 1,
@@ -4975,5 +4997,61 @@ fn only_an_active_control_actor_assigns_failover_claims() {
             .unwrap()
             .reservations[&id(500)]
             .failover
+    );
+}
+
+/// The protected-execution port stages exactly the rows, in the order, that
+/// the apply arms wrote before it: the permit before the admission, and the
+/// ledger before the host contact.
+#[test]
+fn protected_execution_port_keeps_the_write_order() {
+    use crate::apply::scope::OwnerView;
+    use crate::cluster::protected::{self, records::testing as sealed};
+    let (mut tx, _) = fixture();
+    let renewal = admitted_protected_execution(&mut tx);
+    let id = renewal.execution.execution_generation;
+    let permit = sealed::permit_key(renewal.permit_id);
+    let ledger = sealed::admission_key(id);
+    let admitted = [
+        (permit.clone(), tx.get(&permit).unwrap().unwrap()),
+        (ledger.clone(), tx.get(&ledger).unwrap().unwrap()),
+    ];
+    let admission = protected::ledger(&OwnerView::reader(&tx), id)
+        .unwrap()
+        .unwrap()
+        .admission;
+    let fresh = MemoryTransaction::from_rows(
+        tx.rows()
+            .iter()
+            .filter(|(key, _)| **key != permit && **key != ledger)
+            .map(|(key, row)| (key.clone(), row.clone())),
+    );
+    let staged: Vec<_> = protected::admit(&OwnerView::reader(&fresh), &admission)
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(super::scope::Staged::into_write)
+        .collect();
+    assert_eq!(staged, admitted);
+    // A repeated identical admission stages nothing.
+    assert_eq!(
+        protected::admit(&OwnerView::reader(&tx), &admission).unwrap(),
+        Ok(Vec::new())
+    );
+
+    let staged: Vec<_> = protected::renew(&OwnerView::reader(&tx), &renewal, 1)
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(super::scope::Staged::into_write)
+        .collect();
+    assert_eq!(renew(&mut tx, renewal, 1), Applied::Empty);
+    let contact = sealed::contact_key(HOST.node_id);
+    assert_eq!(
+        staged,
+        [
+            (ledger.clone(), tx.get(&ledger).unwrap().unwrap()),
+            (contact.clone(), tx.get(&contact).unwrap().unwrap()),
+        ]
     );
 }

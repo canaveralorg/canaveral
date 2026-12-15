@@ -958,6 +958,29 @@ coverage:
           - canaveral_domain::persistence::tests::persistence_snapshot_row_checks_keep_the_store_reasons
           - canaveral_domain::persistence::tests::persistence_ingress_fence_maintenance_issue_reads_none_and_some
   - capabilities:
+      - feature:record-owner-ratchet
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::scope::tests::key_owner_classifies_one_key_per_owner
+          - canaveral_domain::apply::scope::tests::key_owner_resolves_subjects_by_collection_and_kind
+          - canaveral_domain::apply::scope::tests::handler_owner_classifies_one_mutation_per_family
+          - canaveral_domain::apply::scope::tests::the_inventory_is_sorted_without_duplicates
+          - canaveral_domain::apply::scope::tests::check_plan_accepts_compatible_writes
+          - canaveral_domain::apply::scope::tests::check_plan_accepts_a_listed_foreign_write
+          - canaveral_domain::apply::scope::tests::check_plan_rejects_an_unlisted_foreign_write
+  - capabilities:
+      - feature:protected-execution-port
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::scope::tests::check_plan_accepts_a_write_staged_through_a_port
+          - canaveral_domain::cluster::protected::records::tests::owner_view_reads_staged_writes_over_the_reader
+          - canaveral_domain::cluster::protected::records::tests::owner_view_refuses_a_record_of_another_type
+          - canaveral_domain::cluster::protected::records::tests::sealed_keys_keep_the_inner_encoding_and_order
+          - canaveral_domain::apply::cluster_tests::protected_execution_port_keeps_the_write_order
+          - canaveral_domain::persistence::tests::record_key_encoding_is_stable
+  - capabilities:
       - feature:snapshot-build-during-apply
     checks:
       - job: core/foundation-store

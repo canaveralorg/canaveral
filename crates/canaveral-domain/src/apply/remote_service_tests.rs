@@ -1436,10 +1436,13 @@ fn committed_terminal_report_retires_only_the_exact_container_admission() {
         // A replay of the exact committed terminal report still retires an
         // admission the first report left in place, such as one committed
         // by a release that did not retire on report.
-        let mut ledger = crate::lease::lease_ledger(&tx, id).unwrap().unwrap();
+        let mut ledger =
+            crate::cluster::protected::ledger(&crate::apply::scope::OwnerView::reader(&tx), id)
+                .unwrap()
+                .unwrap();
         ledger.retired = false;
         tx.put(
-            RecordKey::LeaseAdmission(id),
+            crate::cluster::protected::records::testing::admission_key(id),
             Record::LeaseLedger(Box::new(ledger)),
         )
         .unwrap();

@@ -444,15 +444,12 @@ pub(super) fn prepare(
             inventory,
         } => {
             let contact = crate::cluster::host_contact::observe(
-                reader,
+                &super::super::scope::OwnerView::reader(reader),
                 *node,
                 Some((*previous_revision, *received_at)),
             )??;
             let mut plan = report_inventory(reader, node.node_id, inventory, at)?;
-            plan.put(
-                RecordKey::HostContact(node.node_id),
-                Record::HostContact(contact),
-            );
+            plan.stage(crate::cluster::protected::stage_host_contact(contact));
             Ok(plan)
         }
         Mutation::ReportInventory {
@@ -1121,74 +1118,37 @@ pub(super) fn prepare(
 
 /// Admits, renews and retires a protected execution's lease ledger.
 fn protected_execution(reader: &impl Reader, command: &CommandV2) -> Decision<Plan> {
-    match &command.mutation {
+    use crate::cluster::protected::{self, AdmitRefusal, RenewRefusal};
+    let mut plan = Plan::new(Applied::Empty);
+    let staged = match &command.mutation {
         Mutation::AdmitProtectedExecution { admission } => {
-            crate::cluster::protected::check_admission(reader, admission)?.map_err(|reason| {
-                match reason {
-                    LeaseRefusal::SharedContainerHost => ErrorCode::NoEligibleNode,
-                    _ => ErrorCode::InvalidRequest,
-                }
-            })?;
-            let id = admission.execution.execution_generation;
-            let mut plan = Plan::new(Applied::Empty);
-            let permit = RecordKey::LeasePermit(admission.permit_id);
-            match crate::cluster::protected::lease_ledger(reader, id)? {
-                Some(current) if !current.retired && current.admission == *admission => {}
-                Some(_) => return Err(ErrorCode::AlreadyExists.into()),
-                None if reader.get(&permit)?.is_none() => {
-                    plan.put(permit, Record::LeaseExecution(id));
-                    plan.put(
-                        RecordKey::LeaseAdmission(id),
-                        Record::LeaseLedger(Box::new(LeaseLedger {
-                            admission: *admission,
-                            retired: false,
-                            last: None,
-                        })),
-                    );
-                }
-                None => return Err(ErrorCode::AlreadyExists.into()),
-            }
-            Ok(plan)
+            protected::admit(&plan.view(reader), admission)?.map_err(|refusal| match refusal {
+                AdmitRefusal::Lease(LeaseRefusal::SharedContainerHost) => ErrorCode::NoEligibleNode,
+                AdmitRefusal::Lease(_) => ErrorCode::InvalidRequest,
+                AdmitRefusal::Taken => ErrorCode::AlreadyExists,
+            })?
         }
         Mutation::RenewProtectedExecution {
             renewal,
             committing_term,
         } => {
-            check_lease_renewal(reader, renewal)?.map_err(|_| ErrorCode::InvalidRequest)?;
-            let id = renewal.execution.execution_generation;
-            let ledger =
-                crate::cluster::protected::lease_ledger(reader, id)?.ok_or(StoreError::Corrupt)?;
-            let mut plan = Plan::new(Applied::Empty);
-            plan.put(
-                RecordKey::LeaseAdmission(id),
-                Record::LeaseLedger(Box::new(ledger.record(renewal, *committing_term)??)),
-            );
-            let node = renewal.execution.node;
-            let contact = crate::cluster::host_contact::observe(reader, node, None)??;
-            plan.put(
-                RecordKey::HostContact(node.node_id),
-                Record::HostContact(contact),
-            );
-            Ok(plan)
+            protected::renew(&plan.view(reader), renewal, *committing_term)?.map_err(|refusal| {
+                match refusal {
+                    RenewRefusal::Lease(_) => ErrorCode::InvalidRequest,
+                    RenewRefusal::Code(code) => code,
+                }
+            })?
         }
         Mutation::RetireProtectedExecution {
             execution_generation,
-        } => {
-            let id = *execution_generation;
-            let mut ledger =
-                crate::cluster::protected::lease_ledger(reader, id)?.ok_or(ErrorCode::NotFound)?;
-            let mut plan = Plan::new(Applied::Empty);
-            if !ledger.retired {
-                ledger.retired = true;
-                plan.put(
-                    RecordKey::LeaseAdmission(id),
-                    Record::LeaseLedger(Box::new(ledger)),
-                );
-            }
-            Ok(plan)
-        }
-        _ => Err(StoreError::Corrupt.into()),
+        } => protected::retire(&plan.view(reader), *execution_generation)?
+            .ok_or(ErrorCode::NotFound)?,
+        _ => return Err(StoreError::Corrupt.into()),
+    };
+    for write in staged {
+        plan.stage(write);
     }
+    Ok(plan)
 }
 
 pub(in crate::apply) fn write_ledger(

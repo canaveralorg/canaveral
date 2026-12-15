@@ -20,6 +20,10 @@ pub(super) struct Plan {
     pub outcome: Applied,
     pub writes: Vec<(RecordKey, Record)>,
     pub events: Vec<(Subject, Change)>,
+    /// Keys staged through an owner's typed port. The ownership check in
+    /// test builds accepts them without an inventory row.
+    #[cfg(any(test, feature = "testing"))]
+    pub ported: Vec<RecordKey>,
 }
 
 impl Plan {
@@ -28,6 +32,8 @@ impl Plan {
             outcome,
             writes: Vec::new(),
             events: Vec::new(),
+            #[cfg(any(test, feature = "testing"))]
+            ported: Vec::new(),
         }
     }
 
@@ -48,8 +54,22 @@ impl Plan {
         }
     }
 
+    /// The adapter for handlers whose owner has no typed port yet.
     pub(super) fn put(&mut self, key: RecordKey, row: Record) {
         self.writes.push((key, row));
+    }
+
+    /// Stages a write an owner's port built from its typed key.
+    pub(super) fn stage(&mut self, staged: super::scope::Staged) {
+        let (key, record) = staged.into_write();
+        #[cfg(any(test, feature = "testing"))]
+        self.ported.push(key.clone());
+        self.writes.push((key, record));
+    }
+
+    /// An owner's typed view of `reader` with this plan's writes laid over it.
+    pub(super) fn view<'a>(&'a self, reader: &'a dyn Reader) -> super::scope::OwnerView<'a> {
+        super::scope::OwnerView::new(reader, &self.writes)
     }
 
     pub(super) fn upsert(&mut self, subject: Subject, value: Resource) {

@@ -34,3 +34,25 @@
 //! ```
 //! use canaveral_domain::persistence::RecordKey;
 //! ```
+//!
+//! # sealed-protected-execution-keys
+//!
+//! Only Cluster builds the keys of its protected-execution records. Another
+//! crate can decode a stored key through the persistence facade and read its
+//! value, but cannot build one.
+//!
+//! ```compile_fail
+//! use canaveral_domain::persistence::{ContactId, RecordKey};
+//! let key = RecordKey::HostContact(ContactId(uuid::Uuid::nil()));
+//! ```
+//!
+//! ```
+//! use canaveral_domain::persistence::RecordKey;
+//! let json = r#"{"kind":"host_contact","value":"00000000-0000-0000-0000-000000000001"}"#;
+//! let key: RecordKey = serde_json::from_str(json).unwrap();
+//! let RecordKey::HostContact(id) = &key else {
+//!     panic!("not a host contact key");
+//! };
+//! assert_eq!(id.get(), uuid::Uuid::from_u128(1));
+//! assert_eq!(serde_json::to_string(&key).unwrap(), json);
+//! ```

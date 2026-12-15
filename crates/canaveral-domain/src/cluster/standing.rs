@@ -107,22 +107,13 @@ pub(crate) fn slot_reservation(
 }
 
 /// The retirement of a container execution's live protected admission: the
-/// record to write in the same transaction, or `None` when there is no live
-/// admission for exactly this work.
+/// typed write to stage in the same transaction, or `None` when there is no
+/// live admission for exactly this work.
 pub(crate) fn container_admission_retirement(
     reader: &impl Reader,
     work: PermanentWork,
-) -> StorageResult<Option<(RecordKey, Record)>> {
-    let Some(mut admission) =
-        super::protected::container_admission(reader, work)?.filter(|entry| !entry.retired)
-    else {
-        return Ok(None);
-    };
-    admission.retired = true;
-    Ok(Some((
-        RecordKey::LeaseAdmission(admission.admission.execution.execution_generation),
-        Record::LeaseLedger(Box::new(admission)),
-    )))
+) -> StorageResult<Option<crate::apply::scope::Staged>> {
+    super::protected::retire_for_work(&crate::apply::scope::OwnerView::reader(reader), work)
 }
 
 #[cfg(test)]

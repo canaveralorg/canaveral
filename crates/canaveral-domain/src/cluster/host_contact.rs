@@ -1,5 +1,7 @@
+use super::protected::ContactId;
+use crate::apply::scope::OwnerView;
 use crate::{
-    Collection, ErrorCode, NodeActor, NodeState, Object, Reader, Record, RecordKey, Resource,
+    Collection, ErrorCode, NodeActor, NodeState, Object, Record, RecordKey, Resource,
     StorageResult, StoreError, Subject, Timestamp, Version,
 };
 use serde::{Deserialize, Serialize};
@@ -16,9 +18,9 @@ pub struct HostContact {
     pub last_report_at: Option<Timestamp>,
 }
 
-pub(crate) fn read(reader: &dyn Reader, node: NodeActor) -> StorageResult<Option<HostContact>> {
-    match reader.get(&RecordKey::HostContact(node.node_id))? {
-        Some(Record::HostContact(contact)) if contact.node.node_id == node.node_id => {
+pub(crate) fn read(view: &OwnerView<'_>, node: NodeActor) -> StorageResult<Option<HostContact>> {
+    match view.get(&ContactId::new(node.node_id))? {
+        Some(contact) if contact.node.node_id == node.node_id => {
             Ok((contact.node == node).then_some(contact))
         }
         None => Ok(None),
@@ -27,15 +29,16 @@ pub(crate) fn read(reader: &dyn Reader, node: NodeActor) -> StorageResult<Option
 }
 
 pub(crate) fn observe(
-    reader: &dyn Reader,
+    view: &OwnerView<'_>,
     node: NodeActor,
     report: Option<(Version, Timestamp)>,
 ) -> StorageResult<Result<HostContact, ErrorCode>> {
     let Some(Record::Resource(Resource::Node(current))) =
-        reader.get(&RecordKey::Subject(Subject::Object(Object {
-            collection: Collection::Nodes,
-            id: node.node_id,
-        })))?
+        view.committed()
+            .get(&RecordKey::Subject(Subject::Object(Object {
+                collection: Collection::Nodes,
+                id: node.node_id,
+            })))?
     else {
         return Ok(Err(ErrorCode::NotFound));
     };
@@ -46,7 +49,7 @@ pub(crate) fn observe(
     {
         return Ok(Err(ErrorCode::Forbidden));
     }
-    let previous = read(reader, node)?;
+    let previous = read(view, node)?;
     let revision = previous.map_or(0, |contact| contact.revision);
     let mut last_report_at = previous.and_then(|contact| contact.last_report_at);
     if let Some((expected, at)) = report {

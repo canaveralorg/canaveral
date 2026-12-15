@@ -15,6 +15,7 @@ mod network;
 mod permanent;
 mod project_endpoints;
 mod project_network;
+pub(crate) mod scope;
 // TODO(CVRL-98): callers outside Container still name `remote_service`;
 // switch them to `container::placement` and drop this alias.
 use container::placement as remote_service;
@@ -165,9 +166,9 @@ pub enum RecordKey {
     PruneQueue(u64),
     SchedulerMaintenance,
     SchedulerPruneQueue(u64),
-    HostContact(Uuid),
-    LeaseAdmission(Uuid),
-    LeasePermit(Version),
+    HostContact(crate::cluster::protected::ContactId),
+    LeaseAdmission(crate::cluster::protected::AdmissionId),
+    LeasePermit(crate::cluster::protected::PermitId),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -951,6 +952,8 @@ fn apply_command(tx: &mut impl Transaction, command: &CommandV2) -> Decision<Out
             Err(error) => return Err(error),
         },
     };
+    #[cfg(any(test, feature = "testing"))]
+    scope::check_plan(&command.mutation, &plan.writes, &plan.ported);
     let changed = !plan.writes.is_empty() || !plan.events.is_empty();
     let mut applied = plan.outcome;
     // A terminal command records its fact once. A redundant one (the fact is
@@ -1183,7 +1186,10 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
         }
         QueryKind::HostContact { node } => {
             check(reader, identity, Action::Internal, Target::Public)?;
-            View::HostContact(crate::host_contact::read(reader, node)?)
+            View::HostContact(crate::host_contact::read(
+                &scope::OwnerView::reader(reader),
+                node,
+            )?)
         }
         QueryKind::LeaseAdmission {
             execution_generation,

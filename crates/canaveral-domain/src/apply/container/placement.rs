@@ -922,8 +922,8 @@ fn retire_admission(
     reader: &impl Reader,
     work: PermanentWork,
 ) -> StorageResult<()> {
-    if let Some((key, record)) = crate::cluster::container_admission_retirement(reader, work)? {
-        plan.put(key, record);
+    if let Some(staged) = crate::cluster::container_admission_retirement(reader, work)? {
+        plan.stage(staged);
     }
     Ok(())
 }

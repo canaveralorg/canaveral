@@ -29,6 +29,9 @@ pub use crate::apply::{
     PruneTarget, Reader, ReceiptBudget, ReceiptKey, ReceiptPrincipal, Record, RecordKey,
     SetupRecord, Transaction,
 };
+/// The sealed keys of Cluster's protected-execution records. Only Cluster
+/// builds them; the persistence adapter decodes and reads them.
+pub use crate::cluster::protected::records::{AdmissionId, ContactId, PermitId};
 
 /// The installation row, if the store has been initialised. Any other record
 /// under the installation key is corrupt.
@@ -359,5 +362,72 @@ mod tests {
             ingress_fence_maintenance_issue(&tx),
             Err(StoreError::Corrupt)
         );
+    }
+
+    /// The stored bytes of one key per family. Sealing a key's payload in a
+    /// newtype must not change them: they are SQLite primary keys, snapshot
+    /// rows and replayed records.
+    #[test]
+    fn record_key_encoding_is_stable() {
+        use crate::cluster::protected::records::testing as sealed;
+        let one = Uuid::from_u128(1);
+        let two = Uuid::from_u128(2);
+        let project = crate::ProjectScope {
+            organisation_id: one,
+            project_id: two,
+        };
+        let cases = [
+            (RecordKey::HostnameLimits, r#"{"kind":"hostname_limits"}"#),
+            (
+                sealed::contact_key(one),
+                r#"{"kind":"host_contact","value":"00000000-0000-0000-0000-000000000001"}"#,
+            ),
+            (
+                sealed::admission_key(two),
+                r#"{"kind":"lease_admission","value":"00000000-0000-0000-0000-000000000002"}"#,
+            ),
+            (
+                sealed::permit_key(7),
+                r#"{"kind":"lease_permit","value":7}"#,
+            ),
+            (
+                RecordKey::PermanentFence(crate::NodeActor {
+                    node_id: one,
+                    incarnation: 3,
+                }),
+                r#"{"kind":"permanent_fence","value":{"nodeId":"00000000-0000-0000-0000-000000000001","incarnation":3}}"#,
+            ),
+            (
+                RecordKey::Receipt(ReceiptKey {
+                    principal: ReceiptPrincipal::Internal,
+                    method: "PUT".into(),
+                    path: "/x".into(),
+                    operation_id: two,
+                }),
+                r#"{"kind":"receipt","value":{"principal":{"kind":"internal"},"method":"PUT","path":"/x","operationId":"00000000-0000-0000-0000-000000000002"}}"#,
+            ),
+            (
+                RecordKey::Subject(Subject::Installation),
+                r#"{"kind":"subject","value":{"kind":"installation"}}"#,
+            ),
+            (
+                RecordKey::Subject(Subject::Object(Object {
+                    collection: Collection::Nodes,
+                    id: one,
+                })),
+                r#"{"kind":"subject","value":{"kind":"object","value":{"collection":{"kind":"nodes"},"id":"00000000-0000-0000-0000-000000000001"}}}"#,
+            ),
+            (
+                RecordKey::EphemeralShapeId {
+                    project,
+                    fit: "a".into(),
+                },
+                r#"{"kind":"ephemeral_shape_id","value":{"project":{"organisationId":"00000000-0000-0000-0000-000000000001","projectId":"00000000-0000-0000-0000-000000000002"},"fit":"a"}}"#,
+            ),
+        ];
+        for (key, expected) in cases {
+            assert_eq!(serde_json::to_string(&key).unwrap(), expected);
+            assert_eq!(serde_json::from_str::<RecordKey>(expected).unwrap(), key);
+        }
     }
 }
