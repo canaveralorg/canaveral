@@ -4,7 +4,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <stdlib.h>
-int canaveral_model_socket_owned(int pid, unsigned short port) {
+int canaveral_socket_owned(int pid, unsigned short port) {
     int size = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
     if (size <= 0) return 0;
     struct proc_fdinfo *fds = malloc((size_t)size);

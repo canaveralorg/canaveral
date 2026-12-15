@@ -1,9 +1,9 @@
 #[cfg(target_os = "macos")]
 pub fn owned(pid: u32, port: u16) -> bool {
     unsafe extern "C" {
-        fn canaveral_model_socket_owned(pid: i32, port: u16) -> i32;
+        fn canaveral_socket_owned(pid: i32, port: u16) -> i32;
     }
-    unsafe { canaveral_model_socket_owned(pid as i32, port) == 1 }
+    unsafe { canaveral_socket_owned(pid as i32, port) == 1 }
 }
 #[cfg(target_os = "linux")]
 pub fn owned(pid: u32, port: u16) -> bool {
