@@ -444,19 +444,27 @@ to register the credential, with the generation Environment assigned, when a
 request is submitted, and to remove it when the request leaves the waiting
 and running states. Identity issues the key itself.
 
+Shared quota handoff: Environment keeps the ceiling, the policies and
+ephemeral held usage. Composition passes the permanent owners (Compute and
+Container) a read-only `TenantQuota` fact, `Quota`, built from them, so those
+owners read limits and held usage only through it and write only
+`PermanentUsage`. Environment reads permanent use through `total_held`.
+
 Handoffs to Cluster:
 
 - `ephemeral_assign` and `ephemeral_unassign`: Environment has Cluster
   reserve an admitted lease's capacity on the chosen node, and release it
   when the lease ends. Cluster reads `EphemeralAssignment`, keyed by lease
   ID, but never writes it.
-- Holds: an assignment on a held node goes through `assignment_hold`, which
-  allows only the command the hold was taken for, and `consume_hold`, which
-  removes the hold once that command commits. `placement_allowed` tells
-  every other placement whether a held node may take its work.
-- Fencing: when Cluster fences a node, `fence_lease` ends each lease on it
-  and gathers the returned quota in a `HeldReturn`, which writes each
-  scope's usage row once.
+- Holds: Cluster defines the `PlacementHolds` port and Environment
+  implements it (`Holds`); composition passes it in. An assignment on a held
+  node asks the port for the hold, which allows only the command the hold
+  was taken for, and consumes it once that command commits. The port also
+  tells every other placement whether a held node may take its work, and
+  whether a workload is a lease.
+- Fencing: when Cluster fences a node, the port ends each lease on it and
+  gathers the returned quota, which it writes once per scope when Cluster
+  finishes the fence.
 
 Handoffs to the host and to Compute:
 

@@ -413,6 +413,7 @@ pub(in crate::apply) fn prepare(
             };
             plan = mutation::ephemeral_assign(
                 reader,
+                &Holds,
                 identity,
                 command,
                 expected,

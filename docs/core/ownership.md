@@ -143,6 +143,16 @@ edit triggers it. Ingress permission is Network policy evaluated with an
 Identity grant. Identity issues lease credentials using a prepared Environment
 generation. Environment alone advances that generation.
 
+The shared quota stays with Environment (decision 13): the organisation
+ceiling, the organisation and project ephemeral policies and ephemeral held
+usage. Composition passes the owners of permanent compute (Compute and
+Container) a read-only `TenantQuota` fact, `limits` and `ephemeral_held`,
+and those owners write only `PermanentUsage`. Environment reads permanent use
+through `total_held`. The `/ephemeral-policy` and `/ephemeral-ceiling`
+operations stay with Environment. Preemption holds run the other way:
+Cluster defines the `PlacementHolds` port and Environment implements it, so
+Cluster and Container no longer import Environment.
+
 ### Stored values
 
 The key determines the writer even when the same `Record` encoding serves
@@ -175,9 +185,9 @@ issue that splits it.
 | Owner | Current source and responsibility |
 | --- | --- |
 | Foundation | lib composition, persistence (the record layout's one public path), store ports and memory adapter, testing, boundary_fixtures, wire watch envelopes, routes, apply dispatch, settle, replay, relative time, generic get/list/scan, apply/maintenance receipts and change retention |
-| Identity | identity (credentials and role policy), apply/identity (session, setup and tenant handlers, identification and watch access), apply/mutation tenant CRUD, apply/lease_key credential checks |
+| Identity | identity (credentials and role policy), apply/identity (session, setup and tenant handlers, identification and watch access), apply/mutation tenant CRUD, apply/identity/lease_key credential checks |
 | Cluster | cluster (capacity, consensus, control, host_contact, node, placement, protected execution and relay), the alias modules lease, host_contact and scheduler until CVRL-95 S10 removes them, apply/mutation/cluster enrolment, inventory and assignments, installation bootstrap and edits in apply/mutation, placement explanation in apply |
-| Environment | ephemeral, lease_scope, apply/ephemeral queue, preemption, expiry and cleanup, apply/lease_key target and generation checks |
+| Environment | ephemeral, lease_scope, apply/ephemeral queue, preemption, expiry and cleanup, the lease facts and liveness rule that Identity's lease-key checks read (`lease_facts`, `live_lease`) |
 | Compute | compute (the VM spec) and apply/permanent VM transitions |
 | Container | container (the service spec), container_output, remote_service, apply/container (placement, readiness and restart) and its alias apply::remote_service until CVRL-98 removes it, apply/permanent service transitions |
 | Storage | storage, apply/storage and apply/storage/images, copy and attachment accounting in apply/permanent |

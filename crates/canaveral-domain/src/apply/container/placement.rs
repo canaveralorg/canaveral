@@ -1,4 +1,6 @@
+use crate::apply::mutation::PlacementHolds;
 use crate::apply::network::Gate;
+use crate::apply::permanent::TenantQuota;
 use crate::apply::*;
 use std::collections::BTreeMap;
 
@@ -46,16 +48,20 @@ pub(in crate::apply) fn eligible(node: &Node, project: ProjectScope) -> bool {
         && !node.cluster.placement.fenced
 }
 
-fn registry_allowed(reader: &impl Reader, project: ProjectScope) -> Decision<bool> {
-    Ok(
-        ephemeral::policy(reader, EphemeralScope::Project { project })?
-            .image_sources
-            .contains(&ImageSource::Registry),
-    )
+fn registry_allowed(
+    reader: &impl Reader,
+    quota: &impl TenantQuota,
+    project: ProjectScope,
+) -> Decision<bool> {
+    Ok(quota
+        .limits(reader, EphemeralScope::Project { project })?
+        .image_sources
+        .contains(&ImageSource::Registry))
 }
 
 fn choose(
     reader: &impl Reader,
+    holds: &impl PlacementHolds,
     controller: NodeActor,
     object: Object,
     replica: u16,
@@ -86,9 +92,9 @@ fn choose(
     let mut candidates = Vec::new();
     for node in nodes(reader)? {
         let gate = Gate::Controller { controller, time };
-        if let HostVerdict::Candidate(explanation) =
-            host_verdict(reader, &node, value, assignment, required, clock, gate)?
-        {
+        if let HostVerdict::Candidate(explanation) = host_verdict(
+            reader, holds, &node, value, assignment, required, clock, gate,
+        )? {
             candidates.push((explanation, held.get(&node.id).copied().unwrap_or(0)));
         }
     }
@@ -124,8 +130,10 @@ pub(in crate::apply) enum HostVerdict {
 
 /// Judge one host for one replica slot. Placement takes only candidates;
 /// the public status also reads the refusals.
+#[allow(clippy::too_many_arguments)]
 pub(in crate::apply) fn host_verdict(
     reader: &impl Reader,
+    holds: &impl PlacementHolds,
     node: &Node,
     value: &PermanentResource,
     assignment: Uuid,
@@ -187,7 +195,7 @@ pub(in crate::apply) fn host_verdict(
         .spec
         .placement_for(value.project, node)
         .ok_or(StoreError::Corrupt)?;
-    if !ephemeral::placement_allowed(reader, node.id, clock, assignment, &request)? {
+    if !holds.allows(reader, node.id, clock, assignment, &request)? {
         return Ok(HostVerdict::Refused(CapacityHeld));
     }
     let ledger = mutation::node_ledger(reader, node.id)?;
@@ -217,6 +225,8 @@ fn allocation_refusal(code: ErrorCode) -> PlacementBlockReason {
 /// order is shown.
 pub(in crate::apply) fn replica_steps(
     reader: &impl Reader,
+    quota: &impl TenantQuota,
+    holds: &impl PlacementHolds,
     object: Object,
     value: &PermanentResource,
 ) -> Decision<Vec<ReplicaSteps>> {
@@ -226,7 +236,7 @@ pub(in crate::apply) fn replica_steps(
         return Ok(Vec::new());
     }
     let images_pinned = storage::pinned_images(reader, object, value.generation)?.is_some();
-    let service_block = if !registry_allowed(reader, value.project)? {
+    let service_block = if !registry_allowed(reader, quota, value.project)? {
         Some(PlacementBlockReason::ImageSourceNotAllowed)
     } else if !images_pinned
         && value
@@ -257,7 +267,7 @@ pub(in crate::apply) fn replica_steps(
             None => match service_block {
                 Some(reason) => RemotePlacementStep::Blocked { reason },
                 None if !images_pinned => RemotePlacementStep::Pending,
-                None => host_step(reader, object, replica, value, &nodes, clock)?,
+                None => host_step(reader, holds, object, replica, value, &nodes, clock)?,
             },
         };
         steps.push(ReplicaSteps {
@@ -270,6 +280,7 @@ pub(in crate::apply) fn replica_steps(
 
 fn host_step(
     reader: &impl Reader,
+    holds: &impl PlacementHolds,
     object: Object,
     replica: u16,
     value: &PermanentResource,
@@ -290,6 +301,7 @@ fn host_step(
     for node in nodes {
         let reason = match host_verdict(
             reader,
+            holds,
             node,
             value,
             assignment,
@@ -358,11 +370,13 @@ fn fits_when_empty(value: &PermanentResource, node: &Node) -> Decision<bool> {
 /// raises one `placement_blocked` condition naming the lowest blocked slot.
 pub(in crate::apply) fn project_status(
     reader: &impl Reader,
+    quota: &impl TenantQuota,
+    holds: &impl PlacementHolds,
     object: Object,
     value: &mut PermanentResource,
 ) -> Decision<()> {
     permanent::strip_retired_conditions(value);
-    value.replica_steps = replica_steps(reader, object, value)?;
+    value.replica_steps = replica_steps(reader, quota, holds, object, value)?;
     if let Some((replica, reason)) =
         value
             .replica_steps
@@ -438,6 +452,8 @@ fn volume_target(
 
 pub(in crate::apply) fn placement(
     reader: &impl Reader,
+    quota: &impl TenantQuota,
+    holds: &impl PlacementHolds,
     identity: Identity,
     object: Object,
     replica: u16,
@@ -450,8 +466,8 @@ pub(in crate::apply) fn placement(
     let (value, _) = service(reader, object)?;
     Ok(View::ServicePlacement {
         images_pinned: storage::pinned_images(reader, object, value.generation)?.is_some(),
-        registry_allowed: registry_allowed(reader, value.project)?,
-        decision: choose(reader, controller, object, replica, &value, time)?,
+        registry_allowed: registry_allowed(reader, quota, value.project)?,
+        decision: choose(reader, holds, controller, object, replica, &value, time)?,
     })
 }
 
@@ -471,8 +487,9 @@ fn progress(reader: &impl Reader, work: PermanentWork) -> StorageResult<Option<R
     }
 }
 
-pub(crate) fn committed_container_work(
+pub(in crate::apply) fn committed_container_work(
     reader: &impl Reader,
+    quota: &impl TenantQuota,
     node: &Node,
     project: ProjectScope,
     work: PermanentWork,
@@ -500,7 +517,7 @@ pub(crate) fn committed_container_work(
             && view.reservation_revision == work.permit.reservation_revision
             && view.resource.project == project
             && view.volumes.access == VolumeAccess::Ready
-            && registry_allowed(reader, project)?
+            && registry_allowed(reader, quota, project)?
             && storage::pinned_images(reader, work.object, work.generation())?.is_some_and(
                 |images| container_launch_digest(&view.resource.spec, &images) == launch,
             )
@@ -528,6 +545,7 @@ fn scaling_down(view: &PermanentExecution, replica: u16) -> bool {
 
 pub(in crate::apply) fn dispatch(
     reader: &impl Reader,
+    quota: &impl TenantQuota,
     identity: Identity,
     after: Option<Uuid>,
     enrolment_key: &str,
@@ -572,7 +590,7 @@ pub(in crate::apply) fn dispatch(
     let dispatch = if (retiring
         || (view.runnable
             && view.volumes.access == VolumeAccess::Ready
-            && registry_allowed(reader, view.resource.project)?))
+            && registry_allowed(reader, quota, view.resource.project)?))
         && view.permit == Some(work.permit)
         && eligible(&node, view.resource.project)
         && admitted(
@@ -612,8 +630,11 @@ fn nested(command: &CommandV2, mutation: Mutation) -> CommandV2 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::apply) fn prepare(
     reader: &impl Reader,
+    quota: &impl TenantQuota,
+    holds: &impl PlacementHolds,
     identity: Identity,
     command: &CommandV2,
     controller: NodeActor,
@@ -631,7 +652,15 @@ pub(in crate::apply) fn prepare(
         enrolment_key,
     } = action
     {
-        return report(reader, command, *progress, enrolment_key, controller, time);
+        return report(
+            reader,
+            quota,
+            command,
+            *progress,
+            enrolment_key,
+            controller,
+            time,
+        );
     }
     let clock = maintenance::clock(reader)?.at;
     let mut plan = Plan::new(Applied::Empty);
@@ -678,7 +707,7 @@ pub(in crate::apply) fn prepare(
                     .iter()
                     .map(|container| container.image.id)
                     .collect();
-                if !registry_allowed(reader, value.project)?
+                if !registry_allowed(reader, quota, value.project)?
                     || !images.keys().copied().eq(ids)
                     || images
                         .values()
@@ -713,12 +742,12 @@ pub(in crate::apply) fn prepare(
             let (value, _) = service(reader, object)?;
             if value.generation != generation
                 || storage::pinned_images(reader, object, generation)?.is_none()
-                || !registry_allowed(reader, value.project)?
+                || !registry_allowed(reader, quota, value.project)?
             {
                 return Err(ErrorCode::PermanentReportAuthority.into());
             }
             if !matches!(
-                choose(reader, controller, object, replica, &value, time)?,
+                choose(reader, holds, controller, object, replica, &value, time)?,
                 PlacementDecision::Place { node: selected, expected_revision, .. }
                     if selected == node && expected_revision == ledger_revision
             ) {
@@ -788,12 +817,13 @@ pub(in crate::apply) fn prepare(
                 || !eligible(&target, value.project)
                 || storage::pinned_images(reader, object, generation)?.is_none()
                 || !admitted(reader, &target, clock, controller, time)?
-                || !registry_allowed(reader, value.project)?
+                || !registry_allowed(reader, quota, value.project)?
             {
                 return Err(ErrorCode::PermanentReportAuthority.into());
             }
             plan = permanent::prepare(
                 reader,
+                quota,
                 identity,
                 &nested(
                     command,
@@ -857,6 +887,7 @@ pub(in crate::apply) fn prepare(
             if retiring {
                 return permanent::prepare(
                     reader,
+                    quota,
                     identity,
                     &nested(
                         command,
@@ -930,6 +961,7 @@ fn retire_admission(
 
 fn report(
     reader: &impl Reader,
+    quota: &impl TenantQuota,
     command: &CommandV2,
     next: RemoteProgress,
     enrolment_key: &str,
@@ -1035,7 +1067,7 @@ fn report(
                     controller,
                     time,
                 )?
-                && registry_allowed(reader, view.resource.project)? =>
+                && registry_allowed(reader, quota, view.resource.project)? =>
         {
             update(PermanentRunUpdate::MarkDispatched {
                 operation_id: permanent::remote_operation(work),
@@ -1138,7 +1170,7 @@ fn report(
         }
         _ => return Err(ErrorCode::PermanentReportStale.into()),
     };
-    let mut plan = permanent::prepare(reader, identity, &nested(command, mutation))?;
+    let mut plan = permanent::prepare(reader, quota, identity, &nested(command, mutation))?;
     plan.put(
         RecordKey::RemoteProgress(work.object, work.replica),
         Record::RemoteProgress(next),

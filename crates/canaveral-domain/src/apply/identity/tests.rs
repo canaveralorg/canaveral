@@ -1856,3 +1856,248 @@ fn receipt_principals_name_people_by_account() {
         );
     }
 }
+
+/// A world whose member holds a running lease with an issued key, and whose
+/// nodes are enrolled so that a bulk check can pass.
+fn keyed_lease() -> (MemoryTransaction, Timestamp, Verifier) {
+    let mut world = world();
+    let member = world.actor(Who::Member);
+    let key = verifier(60);
+    world.send(
+        member,
+        None,
+        Mutation::IssueLeaseKey {
+            scope: LEASE,
+            generation: world.generation,
+            previous: None,
+            verifier: key,
+        },
+    );
+    for actor in [CONTROL, HOST] {
+        let mut value = node(
+            actor,
+            actor == CONTROL,
+            if actor == CONTROL { 0 } else { 1_000 },
+        );
+        value.cluster.identity.enrolment_public_key = Some("fixture".into());
+        put_node(&mut world.tx, value);
+    }
+    let deadline = request(&world.tx, LEASE).lease.unwrap().deadline;
+    (world.tx, deadline - 1, key)
+}
+
+/// Rewrites the lease request in a copy of the state.
+fn with_request(
+    tx: &MemoryTransaction,
+    edit: impl FnOnce(&mut EphemeralRequest),
+) -> MemoryTransaction {
+    let mut copy = tx.clone();
+    let mut value = request(tx, LEASE);
+    edit(&mut value);
+    copy.put(
+        RecordKey::Subject(Subject::Object(obj(
+            Collection::Ephemeral {
+                project: LEASE.project,
+            },
+            LEASE.request_id,
+        ))),
+        Record::Resource(Resource::Ephemeral(Box::new(value))),
+    )
+    .unwrap();
+    copy
+}
+
+/// Removes the lease owner's project grant in a copy of the state.
+fn without_owner_access(tx: &MemoryTransaction) -> MemoryTransaction {
+    let mut copy = tx.clone();
+    copy.put(
+        RecordKey::Subject(Subject::Object(project_grant(PROJECT, MEMBER_GRANT))),
+        Record::Tombstone,
+    )
+    .unwrap();
+    copy
+}
+
+#[test]
+fn lease_key_check_refuses_in_a_fixed_order() {
+    let (tx, at, key) = keyed_lease();
+    let target = LeaseTarget {
+        scope: LEASE,
+        node: HOST,
+    };
+    let check = |tx: &MemoryTransaction, key, lifecycle| {
+        code(lease_key::check_key(tx, at, LEASE, key, lifecycle))
+    };
+    assert_eq!(check(&tx, key, true), Ok(target));
+    let noticed = |value: &mut EphemeralRequest| {
+        value.lease.as_mut().unwrap().notice_deadline = Some(at + 1);
+    };
+    let fenced_node = |tx: &MemoryTransaction| {
+        let mut copy = tx.clone();
+        let mut value = node(HOST, false, 1_000);
+        value.cluster.identity.enrolment_public_key = Some("fixture".into());
+        value.cluster.placement.fenced = true;
+        put_node(&mut copy, value);
+        copy
+    };
+
+    // A wrong verifier is refused before anything else is read, so an ended
+    // lease notice cannot show through it.
+    let noticed_tx = with_request(&tx, noticed);
+    assert_eq!(
+        check(&noticed_tx, verifier(61), true),
+        Err(ErrorCode::NotFound)
+    );
+    // The owner's access is checked before the notice.
+    assert_eq!(
+        check(&without_owner_access(&noticed_tx), key, true),
+        Err(ErrorCode::NotFound)
+    );
+    // An ended lease and a stale generation are not found.
+    let ended = with_request(&tx, |value| {
+        value.lease.as_mut().unwrap().ended_as = Some(EphemeralState::Released);
+    });
+    assert_eq!(check(&ended, key, true), Err(ErrorCode::NotFound));
+    let stale = with_request(&tx, |value| value.generation += 1);
+    assert_eq!(check(&stale, key, true), Err(ErrorCode::NotFound));
+    // A notice ends a lifecycle use before the node is looked at; a plain
+    // use goes on to the node.
+    let noticed_fenced = fenced_node(&noticed_tx);
+    assert_eq!(
+        check(&noticed_fenced, key, true),
+        Err(ErrorCode::CapabilityLeaseEnded)
+    );
+    assert_eq!(check(&noticed_fenced, key, false), Err(ErrorCode::NotFound));
+    // An unready request is unavailable before the node is looked at.
+    let unready = with_request(&tx, |value| value.state = EphemeralState::Admitted);
+    assert_eq!(
+        check(&fenced_node(&unready), key, true),
+        Err(ErrorCode::CapabilityUnavailable)
+    );
+    // A node that no longer serves the lease's incarnation is not found.
+    let mut moved = tx.clone();
+    let mut value = node(HOST, false, 1_000);
+    value.cluster.identity.enrolment_public_key = Some("fixture".into());
+    value.cluster.incarnation += 1;
+    put_node(&mut moved, value);
+    assert_eq!(check(&moved, key, true), Err(ErrorCode::NotFound));
+    assert_eq!(
+        check(&fenced_node(&tx), key, true),
+        Err(ErrorCode::NotFound)
+    );
+}
+
+#[test]
+fn bulk_lease_check_refuses_in_a_fixed_order() {
+    use BulkLeaseRefusal::*;
+    let (tx, at, key) = keyed_lease();
+    let target = LeaseTarget {
+        scope: LEASE,
+        node: HOST,
+    };
+    let bulk = |tx: &MemoryTransaction, at, target, key| {
+        code(lease_key::check_bulk(tx, at, CONTROL, target, key)).unwrap()
+    };
+    assert_eq!(bulk(&tx, at, target, key), Ok(at + 1));
+    let wrong = verifier(61);
+
+    // The control node's authority comes first.
+    let mut control = node(CONTROL, false, 0);
+    control.cluster.identity.enrolment_public_key = Some("fixture".into());
+    let mut no_control = tx.clone();
+    put_node(&mut no_control, control);
+    assert_eq!(
+        bulk(&no_control, at, target, wrong),
+        Err(ControlAuthorityRevoked)
+    );
+    // Then the tenant, then the lease, then the credential.
+    let other_tenant = LeaseTarget {
+        scope: LeaseScope {
+            project: FOREIGN_PROJECT,
+            ..LEASE
+        },
+        ..target
+    };
+    assert_eq!(bulk(&tx, at, other_tenant, wrong), Err(WrongTenant));
+    let other_lease = LeaseTarget {
+        scope: LeaseScope {
+            lease_id: id(902),
+            ..LEASE
+        },
+        ..target
+    };
+    assert_eq!(bulk(&tx, at, other_lease, wrong), Err(WrongExecution));
+    // The credential comes before the node it names.
+    let other_node = LeaseTarget {
+        node: CONTROL,
+        ..target
+    };
+    assert_eq!(bulk(&tx, at, other_node, wrong), Err(Revoked));
+    assert_eq!(bulk(&tx, at, other_node, key), Err(WrongExecution));
+    let stale_node = LeaseTarget {
+        node: NodeActor {
+            incarnation: HOST.incarnation + 1,
+            ..HOST
+        },
+        ..target
+    };
+    assert_eq!(
+        bulk(&without_owner_access(&tx), at, stale_node, key),
+        Err(Revoked)
+    );
+    assert_eq!(bulk(&tx, at, stale_node, key), Err(StaleIncarnation));
+    // A fenced lease is reported before its deadline, and an expired one
+    // before it is called revoked or unavailable.
+    let fenced = with_request(&tx, |value| value.lease.as_mut().unwrap().fenced = true);
+    assert_eq!(bulk(&fenced, at + 5, target, key), Err(Fenced));
+    let ended = with_request(&tx, |value| {
+        value.lease.as_mut().unwrap().ended_as = Some(EphemeralState::Released);
+    });
+    assert_eq!(bulk(&ended, at + 5, target, key), Err(Expired));
+    assert_eq!(bulk(&ended, at, target, key), Err(Revoked));
+    // A request that is not yet ready is unavailable only once nothing else
+    // refuses it.
+    let unready = with_request(&tx, |value| value.state = EphemeralState::Admitted);
+    assert_eq!(bulk(&unready, at, target, key), Err(TargetUnavailable));
+    let unready_ended = with_request(&unready, |value| {
+        value.lease.as_mut().unwrap().ended_as = Some(EphemeralState::Released);
+    });
+    assert_eq!(bulk(&unready_ended, at, target, key), Err(Revoked));
+}
+
+#[test]
+fn identity_answers_account_write_only_and_operator_queries() {
+    let world = world();
+    let expected = [
+        // (who, account, write only, operator)
+        (Who::Operator, true, false, true),
+        (Who::Owner, true, false, false),
+        (Who::Member, true, false, false),
+        (Who::Key, false, false, false),
+        (Who::Node, false, false, false),
+        (Who::Anonymous, false, false, false),
+        (Who::Revoked, false, false, false),
+        (Who::Internal, false, false, false),
+    ];
+    for (who, has_account, write_only, operator) in expected {
+        let identity = identity_of(&world, who);
+        assert_eq!(identity.account().is_some(), has_account, "{who:?}");
+        assert_eq!(identity.write_only(), write_only, "{who:?}");
+        assert_eq!(identity.is_operator(), operator, "{who:?}");
+    }
+    let id = Uuid::from_u128(77);
+    let person = Identity::Person {
+        account: id,
+        operator: false,
+    };
+    assert_eq!(person.account(), Some(id));
+    let key = |read| Identity::Key {
+        object: key_object(PROJECT, KEY),
+        read,
+        ephemeral_use: false,
+        permanent_write: true,
+    };
+    assert!(key(false).write_only());
+    assert!(!key(true).write_only());
+    assert_eq!(key(false).account(), None);
+}

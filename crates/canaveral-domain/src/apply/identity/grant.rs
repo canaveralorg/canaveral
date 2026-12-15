@@ -60,6 +60,25 @@ impl Identity {
         }
     }
 
+    /// The account behind a signed-in person, `None` for any other caller.
+    pub(in crate::apply) fn account(self) -> Option<Uuid> {
+        match self {
+            Identity::Person { account, .. } => Some(account),
+            _ => None,
+        }
+    }
+
+    /// True for a project key that may write but cannot read the project,
+    /// so a write answers with a receipt and not the resource.
+    pub(in crate::apply) fn write_only(self) -> bool {
+        matches!(self, Identity::Key { read: false, .. })
+    }
+
+    /// True for a signed-in person who is an operator.
+    pub(in crate::apply) fn is_operator(self) -> bool {
+        matches!(self, Identity::Person { operator: true, .. })
+    }
+
     /// The principal a public route's receipt is stored under, for callers
     /// whose identity alone names it. A project key's verifier lives on the
     /// actor, and internal commands use their own receipt method, so both

@@ -6,8 +6,8 @@ use axum::{
     Json,
 };
 use canaveral_domain::{
-    authorise, Action, Actor, ControlSetConfirmation, ErrorCode, JoinMaterial, NodeState,
-    Principal, QueryKind, StorageResult, Store, View, Visibility,
+    operator_decision, Action, Actor, ControlSetConfirmation, ErrorCode, JoinMaterial, NodeState,
+    QueryKind, StorageResult, Store, View,
 };
 use canaveral_store::{
     replication::{LogPosition, MembershipChange, PromotionBlocker, Revision},
@@ -251,13 +251,9 @@ pub(crate) async fn require_operator<S: Store>(
     actor: Actor,
     action: Action,
 ) -> ApiResult<()> {
-    let identity = match state.read(actor, QueryKind::Me).await {
+    let operator = match state.read(actor, QueryKind::Me).await {
         Ok(snapshot) => match snapshot.value {
-            View::Me(me) => Principal::Session {
-                operator: me.account.operator,
-                organisation: None,
-                project: None,
-            },
+            View::Me(me) => me.account.operator,
             _ => return Err(ErrorCode::Internal.into()),
         },
         Err(error) if matches!(error.0.status(), 401 | 403 | 404) => {
@@ -265,7 +261,7 @@ pub(crate) async fn require_operator<S: Store>(
         }
         Err(error) => return Err(error),
     };
-    Ok(authorise(identity, action, Visibility::Hidden)?)
+    Ok(operator_decision(operator, action)?)
 }
 
 pub(crate) async fn membership<S: Store>(

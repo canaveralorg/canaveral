@@ -48,6 +48,32 @@ pub(in crate::apply) fn policy(
     })
 }
 
+/// Environment's quota fact for the owners of permanent compute.
+pub(in crate::apply) struct Quota;
+
+impl permanent::TenantQuota for Quota {
+    fn limits(
+        &self,
+        reader: &impl Reader,
+        scope: EphemeralScope,
+    ) -> Decision<permanent::TenantLimits> {
+        let policy = policy(reader, scope)?;
+        Ok(permanent::TenantLimits {
+            held: policy.held,
+            max_size: policy.max_size,
+            image_sources: policy.image_sources,
+        })
+    }
+
+    fn ephemeral_held(
+        &self,
+        reader: &impl Reader,
+        scope: EphemeralScope,
+    ) -> StorageResult<EphemeralCapacity> {
+        Ok(usage(reader, scope)?.held)
+    }
+}
+
 fn usage_row(record: Option<Record>) -> StorageResult<EphemeralUsage> {
     match record {
         None => Ok(EphemeralUsage::default()),

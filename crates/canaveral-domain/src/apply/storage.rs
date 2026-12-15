@@ -86,7 +86,7 @@ fn audit_recovery(
     copy: VolumeCopy,
     action: VolumeRecoveryAction,
 ) -> Decision<()> {
-    let Identity::Person { account, .. } = identity else {
+    let Some(account) = identity.account() else {
         return Err(ErrorCode::Forbidden.into());
     };
     let operation = command
@@ -701,9 +701,7 @@ fn publish_write(
     copy: Option<VolumeCopy>,
 ) -> Decision<()> {
     publish(plan, object, value, copy)?;
-    if let (Identity::Key { read: false, .. }, Applied::Resource(resource)) =
-        (identity, &plan.outcome)
-    {
+    if let (true, Applied::Resource(resource)) = (identity.write_only(), &plan.outcome) {
         plan.outcome = Applied::PermanentReceipt {
             version: resource.version(),
         };

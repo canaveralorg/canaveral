@@ -25,6 +25,31 @@ pub(super) fn total_held(
     Ok(combine(ephemeral, usage(reader, scope)?))
 }
 
+/// What Environment publishes about a tenant scope for the owners of
+/// permanent compute: the held ceiling, the largest replica and the image
+/// sources the effective policy allows. It is a read-only fact.
+#[derive(Clone, Debug)]
+pub(in crate::apply) struct TenantLimits {
+    pub(in crate::apply) held: EphemeralCapacity,
+    pub(in crate::apply) max_size: Resources,
+    pub(in crate::apply) image_sources: BTreeSet<ImageSource>,
+}
+
+/// The shared quota as the permanent owners see it. Environment owns the
+/// ceiling, the policies and ephemeral held usage; composition passes an
+/// implementation in. Two methods keep each caller's reads, and their order,
+/// as they were.
+pub(in crate::apply) trait TenantQuota {
+    /// The effective limits for the scope.
+    fn limits(&self, reader: &impl Reader, scope: EphemeralScope) -> Decision<TenantLimits>;
+    /// What the scope's ephemeral requests hold now.
+    fn ephemeral_held(
+        &self,
+        reader: &impl Reader,
+        scope: EphemeralScope,
+    ) -> StorageResult<EphemeralCapacity>;
+}
+
 fn combine(left: EphemeralCapacity, right: EphemeralCapacity) -> EphemeralCapacity {
     EphemeralCapacity {
         count: left.count.saturating_add(right.count),
@@ -35,6 +60,7 @@ fn combine(left: EphemeralCapacity, right: EphemeralCapacity) -> EphemeralCapaci
 fn update_quota(
     plan: &mut Plan,
     reader: &impl Reader,
+    quota: &impl TenantQuota,
     project: ProjectScope,
     before: Option<&PermanentSpec>,
     after: Option<&PermanentSpec>,
@@ -57,8 +83,8 @@ fn update_quota(
             after_charge,
         );
         if let Some(after) = after {
-            let limits = ephemeral::policy(reader, scope)?;
-            let held = ephemeral::usage(reader, scope)?.held;
+            let limits = quota.limits(reader, scope)?;
+            let held = quota.ephemeral_held(reader, scope)?;
             let previous = combine(used, held);
             let ceiling = EphemeralCapacity {
                 count: limits.held.count.max(previous.count),
@@ -1912,6 +1938,7 @@ pub(super) fn guard(reader: &impl Reader, identity: Identity, mutation: &Mutatio
 
 pub(super) fn prepare(
     reader: &impl Reader,
+    quota: &impl TenantQuota,
     identity: Identity,
     command: &CommandV2,
 ) -> Decision<Plan> {
@@ -2007,7 +2034,7 @@ pub(super) fn prepare(
         {
             return Err(ErrorCode::AlreadyExists.into());
         }
-        update_quota(&mut plan, reader, project, None, Some(spec))?;
+        update_quota(&mut plan, reader, quota, project, None, Some(spec))?;
         storage::update_references(
             &mut plan,
             object,
@@ -2140,7 +2167,14 @@ pub(super) fn prepare(
                                 .push(PermanentConditionType::ScalingDown.condition());
                         }
                     } else {
-                        update_quota(&mut plan, reader, project, Some(&value.spec), Some(&spec))?;
+                        update_quota(
+                            &mut plan,
+                            reader,
+                            quota,
+                            project,
+                            Some(&value.spec),
+                            Some(&spec),
+                        )?;
                     }
                 } else {
                     let first = if value.spec.placement_shape() == spec.placement_shape() {
@@ -2158,7 +2192,14 @@ pub(super) fn prepare(
                     value
                         .observed
                         .retain(|report| report.replica < spec.replica_count());
-                    update_quota(&mut plan, reader, project, Some(&value.spec), Some(&spec))?;
+                    update_quota(
+                        &mut plan,
+                        reader,
+                        quota,
+                        project,
+                        Some(&value.spec),
+                        Some(&spec),
+                    )?;
                     storage::update_references(
                         &mut plan,
                         object,
@@ -2370,6 +2411,7 @@ pub(super) fn prepare(
             update_quota(
                 &mut plan,
                 reader,
+                quota,
                 project,
                 Some(&value.spec.with_replica_count(remaining + 1)),
                 Some(&value.spec.with_replica_count(remaining)),
@@ -2389,7 +2431,7 @@ pub(super) fn prepare(
                 return Err(ErrorCode::PermanentBusy.into());
             }
             ensure_unbound(&mut plan, reader, object, &value, 0)?;
-            update_quota(&mut plan, reader, project, Some(&value.spec), None)?;
+            update_quota(&mut plan, reader, quota, project, Some(&value.spec), None)?;
             storage::update_references(
                 &mut plan,
                 object,
@@ -2426,9 +2468,7 @@ pub(super) fn prepare(
 }
 
 fn redact_write(plan: &mut Plan, identity: Identity) {
-    if let (Identity::Key { read: false, .. }, Applied::Resource(resource)) =
-        (identity, &plan.outcome)
-    {
+    if let (true, Applied::Resource(resource)) = (identity.write_only(), &plan.outcome) {
         plan.outcome = Applied::PermanentReceipt {
             version: resource.version(),
         };

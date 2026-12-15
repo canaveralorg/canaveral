@@ -4,6 +4,7 @@
 use super::*;
 
 pub(super) mod grant;
+pub(in crate::apply) mod lease_key;
 // The queries other owners use instead of reading Identity's records.
 pub(super) use grant::{
     organisation_active, project_member_role, project_membership, require_project,

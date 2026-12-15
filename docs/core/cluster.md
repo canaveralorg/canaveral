@@ -169,6 +169,12 @@ node does not establish exclusion. A draining hold preserves reservations.
 Role, tenancy and budget changes and reports that change physical capacity
 also invalidate earlier revisions.
 
+Cluster does not read Environment's hold records. It defines the
+`PlacementHolds` port (allow a placement on a held node, take and consume the
+hold an assignment is for, fence leases with the node, and tell whether a
+workload is a lease) and Environment implements it. Composition passes the
+implementation to Cluster and Container.
+
 The reserve caps what a failover can borrow from currently free ephemeral
 budget. Ephemeral reservations record whether they are preemptible. A
 failover that would fit after preemption returns `preemption_required` and

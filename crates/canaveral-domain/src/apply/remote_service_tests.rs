@@ -2855,6 +2855,69 @@ fn placed(node: NodeActor) -> RemotePlacementStep {
     }
 }
 
+/// A quota fact whose image sources differ from the stored policy.
+struct WithoutRegistry;
+
+impl permanent::TenantQuota for WithoutRegistry {
+    fn limits(
+        &self,
+        reader: &impl Reader,
+        scope: EphemeralScope,
+    ) -> Decision<permanent::TenantLimits> {
+        let mut limits = ephemeral::Quota.limits(reader, scope)?;
+        limits.image_sources.remove(&ImageSource::Registry);
+        Ok(limits)
+    }
+
+    fn ephemeral_held(
+        &self,
+        reader: &impl Reader,
+        scope: EphemeralScope,
+    ) -> StorageResult<EphemeralCapacity> {
+        ephemeral::Quota.ephemeral_held(reader, scope)
+    }
+}
+
+#[test]
+fn service_registry_gate_reads_the_quota_fact() {
+    let (tx, object, owner) = status_fixture(&[HOST], 1);
+    let value = shown(&tx, owner, object);
+    // The stored policy allows registry images; only the fact decides.
+    let allowed =
+        remote_service::replica_steps(&tx, &ephemeral::Quota, &ephemeral::Holds, object, &value)
+            .ok()
+            .unwrap();
+    assert_eq!(allowed[0].remote_placement, PENDING);
+    let denied =
+        remote_service::replica_steps(&tx, &WithoutRegistry, &ephemeral::Holds, object, &value)
+            .ok()
+            .unwrap();
+    assert_eq!(
+        denied[0].remote_placement,
+        RemotePlacementStep::Blocked {
+            reason: PlacementBlockReason::ImageSourceNotAllowed
+        }
+    );
+    // The registry flag of a placement read follows the fact too.
+    let View::ServicePlacement {
+        registry_allowed, ..
+    } = remote_service::placement(
+        &tx,
+        &WithoutRegistry,
+        &ephemeral::Holds,
+        Identity::Node(CONTROL),
+        object,
+        0,
+        SAMPLE,
+    )
+    .ok()
+    .unwrap()
+    else {
+        panic!("not a placement")
+    };
+    assert!(!registry_allowed);
+}
+
 #[test]
 fn placement_status_names_the_host_and_clears_once_placed() {
     let (mut tx, object, owner) = status_fixture(&[HOST, SECOND], 2);
@@ -3236,6 +3299,7 @@ fn every_placement_block_reason_is_reachable_and_shown() {
     let verdict = |required| {
         host_verdict(
             &tx,
+            &ephemeral::Holds,
             &host,
             &value,
             permanent_assignment(object, 0),

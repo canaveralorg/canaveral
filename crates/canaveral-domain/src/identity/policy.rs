@@ -94,6 +94,20 @@ pub const OPERATOR_ORGANISATION_FIELDS: &[&str] = &[
     "ownerSetup",
 ];
 
+/// The decision for a caller who is only known as an operator or not, with
+/// no organisation or project role, as a failure reads to a hidden route.
+pub fn operator_decision(operator: bool, action: Action) -> Result<(), ErrorCode> {
+    authorise(
+        Principal::Session {
+            operator,
+            organisation: None,
+            project: None,
+        },
+        action,
+        Visibility::Hidden,
+    )
+}
+
 pub fn authorise(
     principal: Principal,
     action: Action,
@@ -257,5 +271,45 @@ impl KeyAction {
                 Action::WritePermanent | Action::WriteVolume
             )
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operator_decision_is_the_hidden_session_decision() {
+        for operator in [true, false] {
+            for action in [Action::ManageCluster, Action::ReadInstallation] {
+                assert_eq!(
+                    operator_decision(operator, action),
+                    authorise(
+                        Principal::Session {
+                            operator,
+                            organisation: None,
+                            project: None,
+                        },
+                        action,
+                        Visibility::Hidden,
+                    ),
+                    "operator {operator}, {action:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn operator_decision_admits_only_operators_to_cluster_actions() {
+        assert_eq!(operator_decision(true, Action::ManageCluster), Ok(()));
+        assert_eq!(
+            operator_decision(false, Action::ManageCluster),
+            Err(ErrorCode::NotFound)
+        );
+        assert_eq!(operator_decision(true, Action::ReadInstallation), Ok(()));
+        assert_eq!(
+            operator_decision(false, Action::ReadInstallation),
+            Err(ErrorCode::NotFound)
+        );
     }
 }

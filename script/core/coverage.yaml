@@ -2539,6 +2539,9 @@ coverage:
           - canaveral_domain::apply::identity::tests::check_answers_exactly_what_authorize_decides
           - canaveral_domain::apply::identity::tests::project_membership_is_only_a_persons_own_grant
           - canaveral_domain::apply::identity::tests::receipt_principals_name_people_by_account
+          - canaveral_domain::apply::identity::tests::identity_answers_account_write_only_and_operator_queries
+          - canaveral_domain::identity::policy::tests::operator_decision_is_the_hidden_session_decision
+          - canaveral_domain::identity::policy::tests::operator_decision_admits_only_operators_to_cluster_actions
   - capabilities:
       - state:NodeState.joining
       - state:NodeState.active
@@ -5797,6 +5800,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_fencing_writes_each_scope_once
+          - canaveral_domain::apply::cluster_tests::cluster_consults_only_the_holds_port
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_destroy_after_fence_releases_capacity_once
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_preemption_and_fencing_are_atomic
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_generated_commands_track_quota_and_capacity
@@ -5808,6 +5812,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_quotas_enforce_each_dimension_independently
+          - canaveral_domain::apply::cluster_tests::ephemeral_tests::tenant_quota_fact_matches_policy_and_usage
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::ephemeral_generated_commands_track_quota_and_capacity
   - capabilities:
       - feature:ephemeral-format-gate
@@ -5933,6 +5938,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::snapshot::populated_ephemeral_snapshot_round_trips_and_refuses_older_format
+          - canaveral_domain::apply::identity::tests::lease_key_check_refuses_in_a_fixed_order
           - command_roundtrip::command_roundtrip
   - capabilities:
       - api:getCapabilities
@@ -7677,6 +7683,7 @@ coverage:
         tests:
           # Includes owner access loss and stale credential generations.
           - canaveral_domain::apply::cluster_tests::ephemeral_tests::lease_verifier_requires_live_parents_node_and_notice
+          - canaveral_domain::apply::identity::tests::bulk_lease_check_refuses_in_a_fixed_order
   - capabilities:
       - feature:bulk-capability-enrolled-node-routing
       - feature:bulk-capability-live-guest-binding
@@ -7857,6 +7864,8 @@ coverage:
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::generated_permanent_intent_preserves_quota_versions_and_project_parents
           - canaveral_domain::apply::cluster_tests::permanent_tests::permanent_and_ephemeral_compete_for_the_same_held_quota
+          - canaveral_domain::apply::cluster_tests::permanent_tests::permanent_quota_refusals_keep_their_order
+          - canaveral_domain::apply::cluster_tests::permanent_tests::permanent_charge_reads_only_the_quota_fact
           - canaveral_domain::apply::cluster_tests::permanent_tests::independent_permanent_writes_have_the_same_state_when_permuted
   - capabilities:
       - feature:permanent-service-placement
@@ -10565,6 +10574,7 @@ coverage:
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::placement_status_names_the_host_and_clears_once_placed
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::every_placement_block_reason_is_reachable_and_shown
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::service_registry_gate_reads_the_quota_fact
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::the_shown_reason_is_the_furthest_progress_and_other_tenants_stay_hidden
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::placement_status_is_a_pure_function_of_committed_state
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::resolver_pending_is_gone_from_new_and_stored_services

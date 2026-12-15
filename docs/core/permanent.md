@@ -102,6 +102,14 @@ Neither bucket may increase a dimension beyond the new limit. On the node,
 the scheduler still uses distinct permanent and ephemeral budgets within
 one ledger.
 
+Environment owns the shared quota: the organisation ceiling, the policies
+and ephemeral held usage. The permanent owners (Compute and Container)
+receive the effective limits and ephemeral held usage as a read-only fact,
+`TenantQuota`, that composition passes in, and write only `PermanentUsage`.
+They never read the ephemeral policy or usage records. The quota checks and
+their order are unchanged: limits are read first, then ephemeral held usage.
+Environment reads permanent use through `total_held`.
+
 `PermanentSpec::placement_for` returns the request to evaluate for one
 replica on a candidate node. The resource dimensions sum across containers.
 On shared Linux and all Macs, placement includes a conservative per-replica

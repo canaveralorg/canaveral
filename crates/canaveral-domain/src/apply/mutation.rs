@@ -2,9 +2,11 @@ use super::*;
 
 mod cluster;
 use super::identity::setup::put_bootstrap_setup;
+#[cfg(test)]
+pub(super) use cluster::prepare as prepare_cluster;
 pub(super) use cluster::{
     cluster_guard, current_node, ephemeral_assign, ephemeral_unassign, node_defaults, node_ledger,
-    write_ledger,
+    write_ledger, PlacementHolds,
 };
 // Cluster's handlers still find objects through Identity's tenant lookup.
 use super::identity::tenant::any_object;
@@ -511,7 +513,16 @@ pub(super) fn prepare(
             controller,
             time,
             action,
-        } => remote_service::prepare(reader, identity, command, *controller, *time, action),
+        } => remote_service::prepare(
+            reader,
+            &ephemeral::Quota,
+            &ephemeral::Holds,
+            identity,
+            command,
+            *controller,
+            *time,
+            action,
+        ),
         Mutation::CreateVolume { .. }
         | Mutation::GrowVolume { .. }
         | Mutation::DeleteVolume { .. }
@@ -534,7 +545,9 @@ pub(super) fn prepare(
         | Mutation::UpdatePermanentRun { .. }
         | Mutation::FencePermanentExecution { .. }
         | Mutation::FinishServiceScaleDown { .. }
-        | Mutation::ConfirmPermanentRemoval { .. } => permanent::prepare(reader, identity, command),
+        | Mutation::ConfirmPermanentRemoval { .. } => {
+            permanent::prepare(reader, &ephemeral::Quota, identity, command)
+        }
         Mutation::RelativeTime { .. } | Mutation::AdvanceClock { .. } => {
             Err(StoreError::Corrupt.into())
         }
@@ -658,7 +671,7 @@ pub(super) fn prepare(
         {
             ephemeral::prepare(reader, identity, command)
         }
-        mutation => cluster::prepare(reader, identity, command, mutation),
+        mutation => cluster::prepare(reader, &ephemeral::Holds, identity, command, mutation),
     }
 }
 

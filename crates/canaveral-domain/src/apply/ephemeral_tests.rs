@@ -1,4 +1,5 @@
 use super::*;
+use crate::apply::mutation::PlacementHolds;
 
 const PROJECT: ProjectScope = ProjectScope {
     organisation_id: Uuid::from_u128(10_001),
@@ -1979,24 +1980,18 @@ fn ephemeral_preemption_is_scoped_minimal_and_cancellable() {
             expected
         );
     }
-    assert!(
-        !ephemeral::placement_allowed(&tx, HOST.node_id, 10, id(99), &placement_request()).unwrap()
-    );
+    assert!(!ephemeral::Holds
+        .allows(&tx, HOST.node_id, 10, id(99), &placement_request())
+        .unwrap());
     let mut overdue = tx.clone();
     ephemeral::maintain(&mut overdue, 79).unwrap();
-    assert!(!ephemeral::placement_allowed(
-        &overdue,
-        HOST.node_id,
-        79,
-        id(99),
-        &placement_request()
-    )
-    .unwrap());
+    assert!(!ephemeral::Holds
+        .allows(&overdue, HOST.node_id, 79, id(99), &placement_request())
+        .unwrap());
     ephemeral::maintain(&mut overdue, 80).unwrap();
-    assert!(
-        ephemeral::placement_allowed(&overdue, HOST.node_id, 80, id(99), &placement_request())
-            .unwrap()
-    );
+    assert!(ephemeral::Holds
+        .allows(&overdue, HOST.node_id, 80, id(99), &placement_request())
+        .unwrap());
 
     state(
         send(
@@ -2012,9 +2007,9 @@ fn ephemeral_preemption_is_scoped_minimal_and_cancellable() {
         ),
         EphemeralState::Cancelled,
     );
-    assert!(
-        ephemeral::placement_allowed(&tx, HOST.node_id, 11, id(99), &placement_request()).unwrap()
-    );
+    assert!(ephemeral::Holds
+        .allows(&tx, HOST.node_id, 11, id(99), &placement_request())
+        .unwrap());
     assert!(matches!(read_ephemeral(&tx, owner, PROJECT, id(3)),
         Ok(View::Resource(Resource::Ephemeral(value))) if value.state == EphemeralState::Admitted));
 }
@@ -4060,9 +4055,9 @@ fn ephemeral_delayed_failover_cancel_leaves_a_replacement_hold() {
     let value = request_state(&tx, PROJECT, id(1));
     assert_eq!(value.state, EphemeralState::PreemptionNotice);
     assert_eq!(value.lease.unwrap().notice_hold, Some(second.hold_id));
-    assert!(
-        !ephemeral::placement_allowed(&tx, HOST.node_id, at, id(99), &placement_request()).unwrap()
-    );
+    assert!(!ephemeral::Holds
+        .allows(&tx, HOST.node_id, at, id(99), &placement_request())
+        .unwrap());
 
     // B's own ID withdraws B.
     assert_eq!(
@@ -4507,13 +4502,12 @@ fn ephemeral_expired_unswept_hold_is_gone_for_hold_commands() {
     // expiry and not from that second.
     let (tx, _, hold) = failover();
     let other = placement_request();
-    assert!(
-        !ephemeral::placement_allowed(&tx, HOST.node_id, hold.expires_at - 1, id(99), &other)
-            .unwrap()
-    );
-    assert!(
-        ephemeral::placement_allowed(&tx, HOST.node_id, hold.expires_at, id(99), &other).unwrap()
-    );
+    assert!(!ephemeral::Holds
+        .allows(&tx, HOST.node_id, hold.expires_at - 1, id(99), &other)
+        .unwrap());
+    assert!(ephemeral::Holds
+        .allows(&tx, HOST.node_id, hold.expires_at, id(99), &other)
+        .unwrap());
 
     // Cancelling a waiting trigger at its hold's expiry ends the request and
     // leaves the hold to the sweep, which restores the notice.
@@ -5691,5 +5685,62 @@ fn ephemeral_unsupported_configuration_still_refuses() {
             "shape {n}"
         );
         assert_eq!(choose(&tx, 11), None, "shape {n}");
+    }
+}
+
+#[test]
+fn tenant_quota_fact_matches_policy_and_usage() {
+    use permanent::TenantQuota;
+    let (mut tx, operator, _, _) = world();
+    let ceiling = EphemeralPolicy {
+        held: EphemeralCapacity {
+            count: 3,
+            resources: cpu(60),
+        },
+        max_size: cpu(40),
+        ..EphemeralPolicy::default()
+    };
+    assert!(matches!(
+        send(
+            &mut tx,
+            operator,
+            1,
+            10,
+            Mutation::SetEphemeralCeiling {
+                organisation_id: PROJECT.organisation_id,
+                policy: ceiling,
+            }
+        ),
+        Applied::EphemeralPolicyChanged { .. }
+    ));
+    for scope in EphemeralScope::for_project(PROJECT) {
+        tx.put(
+            RecordKey::EphemeralUsage(scope),
+            Record::EphemeralUsage(EphemeralUsage {
+                held: EphemeralCapacity {
+                    count: 2,
+                    resources: cpu(30),
+                },
+                ..EphemeralUsage::default()
+            }),
+        )
+        .unwrap();
+        let effective = ephemeral::policy(&tx, scope).ok().unwrap();
+        let fact = ephemeral::Quota.limits(&tx, scope).ok().unwrap();
+        assert_eq!(fact.held, effective.held, "{scope:?}");
+        assert_eq!(fact.max_size, effective.max_size, "{scope:?}");
+        assert_eq!(fact.image_sources, effective.image_sources, "{scope:?}");
+        // The ceiling's narrowing reaches the fact.
+        assert_eq!(fact.held.count, 3, "{scope:?}");
+        assert_eq!(fact.max_size, cpu(40), "{scope:?}");
+        assert_eq!(
+            ephemeral::Quota.ephemeral_held(&tx, scope).unwrap(),
+            ephemeral::usage(&tx, scope).unwrap().held,
+            "{scope:?}"
+        );
+        assert_eq!(
+            ephemeral::Quota.ephemeral_held(&tx, scope).unwrap().count,
+            2
+        );
     }
 }

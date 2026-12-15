@@ -232,7 +232,7 @@ fn clear_hold(plan: &mut Plan, reader: &impl Reader, node: Uuid, hold: &Hold) ->
     Ok(())
 }
 
-pub(in crate::apply) fn placement_allowed(
+fn placement_allowed(
     reader: &impl Reader,
     node: Uuid,
     at: Timestamp,
@@ -244,7 +244,7 @@ pub(in crate::apply) fn placement_allowed(
     }))
 }
 
-pub(in crate::apply) fn assignment_hold(
+fn assignment_hold(
     reader: &impl Reader,
     node: Uuid,
     at: Timestamp,
@@ -287,14 +287,69 @@ pub(in crate::apply) fn assignment_hold(
     }
 }
 
-pub(in crate::apply) fn consume_hold(
-    plan: &mut Plan,
-    reader: &impl Reader,
-    node: Uuid,
-    hold: Hold,
-) -> Decision<()> {
+fn consume_hold(plan: &mut Plan, reader: &impl Reader, node: Uuid, hold: Hold) -> Decision<()> {
     let outcome = plan.outcome.clone();
     withdraw_hold(plan, reader, node, hold)?;
     plan.outcome = outcome;
     Ok(())
+}
+
+/// Environment's side of the `PlacementHolds` port Cluster defines.
+pub(in crate::apply) struct Holds;
+
+impl mutation::PlacementHolds for Holds {
+    type Hold = Hold;
+    type Fenced = HeldReturn;
+
+    fn allows(
+        &self,
+        reader: &impl Reader,
+        node: Uuid,
+        at: Timestamp,
+        workload: Uuid,
+        request: &PlacementRequest,
+    ) -> StorageResult<bool> {
+        placement_allowed(reader, node, at, workload, request)
+    }
+
+    fn for_assignment(
+        &self,
+        reader: &impl Reader,
+        node: Uuid,
+        at: Timestamp,
+        command: &Mutation,
+    ) -> Decision<Option<Hold>> {
+        assignment_hold(reader, node, at, command)
+    }
+
+    fn consume(
+        &self,
+        plan: &mut Plan,
+        reader: &impl Reader,
+        node: Uuid,
+        hold: Hold,
+    ) -> Decision<()> {
+        consume_hold(plan, reader, node, hold)
+    }
+
+    fn fence(
+        &self,
+        plan: &mut Plan,
+        fenced: &mut HeldReturn,
+        reader: &impl Reader,
+        workload: Uuid,
+        node: NodeActor,
+    ) -> Decision<()> {
+        fence_lease(plan, fenced, reader, workload, node)
+    }
+
+    fn finish_fence(&self, plan: &mut Plan, fenced: HeldReturn) {
+        fenced.write(plan);
+    }
+
+    fn is_lease(&self, reader: &impl Reader, workload: Uuid) -> StorageResult<bool> {
+        Ok(reader
+            .get(&RecordKey::EphemeralAssignment(workload))?
+            .is_some())
+    }
 }

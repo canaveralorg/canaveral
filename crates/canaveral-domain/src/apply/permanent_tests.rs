@@ -1087,6 +1087,228 @@ fn permanent_and_ephemeral_compete_for_the_same_held_quota() {
     );
 }
 
+/// Characterises the quota refusals so the quota fact can be threaded through
+/// without changing which one a command meets.
+#[test]
+fn permanent_quota_refusals_keep_their_order() {
+    // Over the organisation ceiling's held count: refused, usage unchanged.
+    let (mut tx, operator, owner, project) = fixture_with_project();
+    let mut ceiling = EphemeralPolicy::default();
+    ceiling.held.count = 1;
+    run(
+        &mut tx,
+        command(
+            operator,
+            1,
+            None,
+            Mutation::SetEphemeralCeiling {
+                organisation_id: project.organisation_id,
+                policy: ceiling,
+            },
+        ),
+    );
+    resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            2,
+            None,
+            create(
+                object(project, PermanentKind::Route, 1_401),
+                spec(PermanentKind::Route, 0),
+                PermanentManager::Direct,
+            ),
+        ),
+    ));
+    let scope = EphemeralScope::Project { project };
+    assert_eq!(
+        run(
+            &mut tx,
+            command(
+                owner,
+                3,
+                None,
+                create(
+                    object(project, PermanentKind::Route, 1_402),
+                    spec(PermanentKind::Route, 0),
+                    PermanentManager::Direct
+                )
+            )
+        ),
+        Applied::Rejected(ErrorCode::PermanentQuota)
+    );
+    assert_eq!(permanent::usage(&tx, scope).unwrap().count, 1);
+
+    // A replica over the project's max size.
+    let (mut tx, _, owner, project) = fixture_with_project();
+    let mut policy = EphemeralPolicy::default();
+    policy.max_size.cpu_millicores = 50;
+    tx.put(
+        RecordKey::EphemeralPolicy(EphemeralScope::Project { project }),
+        Record::EphemeralPolicy(policy),
+    )
+    .unwrap();
+    assert_eq!(
+        run(
+            &mut tx,
+            command(
+                owner,
+                1,
+                None,
+                create(
+                    object(project, PermanentKind::Vm, 1_403),
+                    spec(PermanentKind::Vm, 51),
+                    PermanentManager::Direct
+                )
+            )
+        ),
+        Applied::Rejected(ErrorCode::PermanentQuota)
+    );
+
+    // Lowering replicas under a lowered limit is accepted: use can drain.
+    let (mut tx, _, owner, project) = fixture_with_project();
+    let scope = EphemeralScope::Project { project };
+    let service = object(project, PermanentKind::Service, 1_404);
+    let created = resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            1,
+            None,
+            create(
+                service,
+                spec(PermanentKind::Service, 20).with_replica_count(3),
+                PermanentManager::Direct,
+            ),
+        ),
+    ));
+    let mut lowered = EphemeralPolicy::default();
+    lowered.held.count = 1;
+    tx.put(
+        RecordKey::EphemeralPolicy(scope),
+        Record::EphemeralPolicy(lowered),
+    )
+    .unwrap();
+    resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            2,
+            Some(created.version),
+            Mutation::EditPermanent {
+                object: service,
+                patch: serde_json::json!({"workload":{"config":{"replicas":2}}}),
+                manager: PermanentManager::Direct,
+            },
+        ),
+    ));
+    // The retiring slot keeps its charge until it is released.
+    assert_eq!(permanent::usage(&tx, scope).unwrap().count, 3);
+
+    // A policy below permanent use reports what is over the limit.
+    let mut below = EphemeralPolicy::default();
+    below.held.count = 0;
+    assert_eq!(
+        run(
+            &mut tx,
+            command(
+                owner,
+                3,
+                None,
+                Mutation::SetEphemeralPolicy {
+                    scope,
+                    policy: below
+                }
+            )
+        ),
+        Applied::EphemeralPolicyChanged {
+            waiting: 0,
+            held: 3
+        }
+    );
+}
+
+/// A quota fact that replaces the stored policy outright.
+struct FixedQuota {
+    limits: permanent::TenantLimits,
+    reads: Cell<u32>,
+}
+
+impl permanent::TenantQuota for FixedQuota {
+    fn limits(&self, _: &impl Reader, _: EphemeralScope) -> Decision<permanent::TenantLimits> {
+        self.reads.set(self.reads.get() + 1);
+        Ok(self.limits.clone())
+    }
+
+    fn ephemeral_held(
+        &self,
+        _: &impl Reader,
+        _: EphemeralScope,
+    ) -> StorageResult<EphemeralCapacity> {
+        Ok(EphemeralCapacity::default())
+    }
+}
+
+fn fixed_quota(held_count: u32) -> FixedQuota {
+    let policy = EphemeralPolicy::default();
+    let mut held = policy.held;
+    held.count = held_count;
+    FixedQuota {
+        limits: permanent::TenantLimits {
+            held,
+            max_size: policy.max_size,
+            image_sources: policy.image_sources,
+        },
+        reads: Cell::new(0),
+    }
+}
+
+#[test]
+fn permanent_charge_reads_only_the_quota_fact() {
+    let (mut tx, _, owner, project) = fixture_with_project();
+    let create_route = |number| CommandV2 {
+        actor: owner,
+        at: AT + 1,
+        if_match: None,
+        operation: Some(Operation {
+            id: id(number),
+            fingerprint: Fingerprint::of(&number.to_be_bytes()),
+        }),
+        mutation: create(
+            object(project, PermanentKind::Route, number),
+            spec(PermanentKind::Route, 0),
+            PermanentManager::Direct,
+        ),
+    };
+    let identity = identity::identify(&tx, owner, AT + 1).unwrap();
+    let proposed = create_route(1_405);
+
+    // The stored policy allows the create; the fact refuses it.
+    let strict = fixed_quota(0);
+    assert!(matches!(
+        permanent::prepare(&tx, &strict, identity, &proposed),
+        Err(Failure::Rejected(ErrorCode::PermanentQuota))
+    ));
+    assert!(strict.reads.get() > 0);
+
+    // The stored policy refuses it; the fact allows it.
+    let mut stored = EphemeralPolicy::default();
+    stored.held.count = 0;
+    tx.put(
+        RecordKey::EphemeralPolicy(EphemeralScope::Project { project }),
+        Record::EphemeralPolicy(stored),
+    )
+    .unwrap();
+    assert!(permanent::prepare(&tx, &fixed_quota(10), identity, &proposed).is_ok());
+    assert!(matches!(
+        run(
+            &mut tx,
+            command(owner, 2, None, create_route(1_406).mutation)
+        ),
+        Applied::Rejected(ErrorCode::PermanentQuota)
+    ));
+}
+
 #[test]
 fn independent_permanent_writes_have_the_same_state_when_permuted() {
     let (base, _, owner, project) = fixture_with_project();

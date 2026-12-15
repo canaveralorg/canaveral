@@ -48,15 +48,16 @@ pub(super) use queue::{Queue, Service};
 // Mutation dispatch.
 pub(super) use lifecycle::prepare;
 
-// Cluster handoffs: placement on a held node, a hold consumed by the
-// assignment it was taken for, and leases fenced with their node.
-pub(super) use hold::{assignment_hold, consume_hold, placement_allowed};
-pub(super) use lifecycle::{fence_lease, HeldReturn};
+// Cluster handoff: Cluster defines `mutation::PlacementHolds` and
+// `Holds` implements it, so a hold is read, consumed and fenced only through
+// that port.
+pub(super) use hold::Holds;
 
 // Quota facts for Compute, Container and Identity. Environment keeps the
 // shared quota; peers read the effective policy and held usage, and Identity
 // drops a removed project's queue state.
 pub(super) use cleanup::drop_project;
+pub(super) use policy::Quota;
 pub(super) use policy::{policy, usage};
 
 // Index keys that only the domain tests build by hand.

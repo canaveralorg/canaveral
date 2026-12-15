@@ -6,8 +6,8 @@ pub(crate) mod compute;
 mod container;
 mod endpoint_projection;
 mod ephemeral;
-mod lease_key;
-pub use lease_key::LeaseCredential;
+use identity::lease_key;
+pub use identity::lease_key::LeaseCredential;
 mod identity;
 mod maintenance;
 mod mutation;
@@ -41,7 +41,18 @@ pub(crate) use project_network::{
     committed_host_networks, committed_project_network, host_project_networks,
     project_member_address, routed_project_slices,
 };
-pub(crate) use remote_service::committed_container_work;
+
+/// Whether Container has committed `work` for `launch` on `node`. Composition
+/// passes Environment's quota fact for the registry gate.
+pub(crate) fn committed_container_work(
+    reader: &impl Reader,
+    node: &Node,
+    project: ProjectScope,
+    work: PermanentWork,
+    launch: Fingerprint,
+) -> StorageResult<bool> {
+    remote_service::committed_container_work(reader, &ephemeral::Quota, node, project, work, launch)
+}
 
 /// Keys define the storage indexes. Scoped IDs are always looked up with their
 /// complete collection key. Credential indexes are internal and never enumerated.
@@ -1156,8 +1167,14 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             let mut value = required(reader, object)?;
             project_member_name(reader, &mut value).map_err(projection_failure)?;
             if let Resource::Permanent(permanent) = &mut value {
-                remote_service::project_status(reader, object, permanent)
-                    .map_err(projection_failure)?;
+                remote_service::project_status(
+                    reader,
+                    &ephemeral::Quota,
+                    &ephemeral::Holds,
+                    object,
+                    permanent,
+                )
+                .map_err(projection_failure)?;
                 network::project_status(
                     reader,
                     object,
@@ -1217,19 +1234,41 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
                 Target::Installation,
             )?;
             request.validate()?;
-            View::Placement(placement_explanation(reader, &request, at, None)?)
+            View::Placement(placement_explanation(
+                reader,
+                &ephemeral::Holds,
+                &request,
+                at,
+                None,
+            )?)
         }
         QueryKind::ServicePlacement {
             object,
             replica,
             time,
-        } => remote_service::placement(reader, identity, object, replica, time)?,
+        } => remote_service::placement(
+            reader,
+            &ephemeral::Quota,
+            &ephemeral::Holds,
+            identity,
+            object,
+            replica,
+            time,
+        )?,
         QueryKind::RemoteDispatch {
             after,
             ref enrolment_key,
             controller,
             time,
-        } => remote_service::dispatch(reader, identity, after, enrolment_key, controller, time)?,
+        } => remote_service::dispatch(
+            reader,
+            &ephemeral::Quota,
+            identity,
+            after,
+            enrolment_key,
+            controller,
+            time,
+        )?,
         QueryKind::PlanPlacement {
             workload_id,
             request,
@@ -1240,7 +1279,16 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
                 Some(Record::AssignmentNode(_)) => {
                     PlacementDecision::blocked(ErrorCode::AssignmentAlreadyReserved)
                 }
-                None => placement_explanation(reader, &request, at, Some(workload_id))?.decision,
+                None => {
+                    placement_explanation(
+                        reader,
+                        &ephemeral::Holds,
+                        &request,
+                        at,
+                        Some(workload_id),
+                    )?
+                    .decision
+                }
                 _ => return Err(StoreError::Corrupt.into()),
             };
             View::PlacementDecision(decision)
@@ -1532,6 +1580,7 @@ fn scheduler_control(reader: &impl Reader, identity: Identity) -> Decision<()> {
 
 fn placement_explanation(
     reader: &impl Reader,
+    holds: &impl mutation::PlacementHolds,
     request: &PlacementRequest,
     at: Timestamp,
     workload: Option<Uuid>,
@@ -1552,7 +1601,7 @@ fn placement_explanation(
                 return Err(StoreError::Corrupt.into());
             };
             if let Some(workload) = workload {
-                if !ephemeral::placement_allowed(reader, node.id, at, workload, request)? {
+                if !holds.allows(reader, node.id, at, workload, request)? {
                     continue;
                 }
             }

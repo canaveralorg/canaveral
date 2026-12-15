@@ -2973,6 +2973,144 @@ fn failover_prefers_free_permanent_budget_and_never_uses_occupied_ephemeral_spac
     );
 }
 
+/// A holds port that records its calls and answers as told.
+#[derive(Default)]
+struct StubHolds {
+    refuse_assignment: bool,
+    lease: bool,
+    for_assignment_calls: std::cell::Cell<u32>,
+    fence_calls: std::cell::Cell<u32>,
+    finish_calls: std::cell::Cell<u32>,
+}
+
+impl mutation::PlacementHolds for StubHolds {
+    type Hold = ();
+    type Fenced = u32;
+
+    fn allows(
+        &self,
+        _: &impl Reader,
+        _: Uuid,
+        _: Timestamp,
+        _: Uuid,
+        _: &PlacementRequest,
+    ) -> StorageResult<bool> {
+        Ok(true)
+    }
+
+    fn for_assignment(
+        &self,
+        _: &impl Reader,
+        _: Uuid,
+        _: Timestamp,
+        _: &Mutation,
+    ) -> Decision<Option<()>> {
+        self.for_assignment_calls
+            .set(self.for_assignment_calls.get() + 1);
+        if self.refuse_assignment {
+            Err(ErrorCode::Unavailable.into())
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn consume(&self, _: &mut mutation::Plan, _: &impl Reader, _: Uuid, _: ()) -> Decision<()> {
+        Ok(())
+    }
+
+    fn fence(
+        &self,
+        _: &mut mutation::Plan,
+        fenced: &mut u32,
+        _: &impl Reader,
+        _: Uuid,
+        _: NodeActor,
+    ) -> Decision<()> {
+        *fenced += 1;
+        self.fence_calls.set(self.fence_calls.get() + 1);
+        Ok(())
+    }
+
+    fn finish_fence(&self, _: &mut mutation::Plan, _: u32) {
+        self.finish_calls.set(self.finish_calls.get() + 1);
+    }
+
+    fn is_lease(&self, _: &impl Reader, _: Uuid) -> StorageResult<bool> {
+        Ok(self.lease)
+    }
+}
+
+#[test]
+fn cluster_consults_only_the_holds_port() {
+    let (mut tx, _) = fixture();
+    let actor = Actor::Node(CONTROL);
+    let assign = |workload_id, expected_revision| Mutation::Assign {
+        node: HOST,
+        expected_revision,
+        workload_id,
+        request: placement_request(),
+        slot: None,
+    };
+    let prepared = |tx: &MemoryTransaction, holds: &StubHolds, seq, mutation: Mutation| {
+        let command = command(actor, seq, None, mutation);
+        let identity = identify(tx, command.actor, command.at).unwrap();
+        mutation::prepare_cluster(tx, holds, identity, &command, &command.mutation)
+    };
+
+    // An Assign whose hold is unavailable is refused with no writes.
+    let refusing = StubHolds {
+        refuse_assignment: true,
+        ..StubHolds::default()
+    };
+    let before = tx.clone();
+    assert!(matches!(
+        prepared(&tx, &refusing, 1, assign(id(821), 1)),
+        Err(Failure::Rejected(ErrorCode::Unavailable))
+    ));
+    assert_eq!(refusing.for_assignment_calls.get(), 1);
+    assert_eq!(tx, before);
+
+    // An Unassign of a lease is a transition Environment owns.
+    let leasing = StubHolds {
+        lease: true,
+        ..StubHolds::default()
+    };
+    let release = Mutation::Unassign {
+        node: HOST,
+        expected_revision: 1,
+        workload_id: id(821),
+    };
+    assert!(matches!(
+        prepared(&tx, &leasing, 2, release),
+        Err(Failure::Rejected(ErrorCode::EphemeralTransition))
+    ));
+
+    // A fenced hold fences each released workload once and finishes once.
+    for (seq, workload) in [(3, 822), (4, 823)] {
+        let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+        assert!(matches!(
+            run(
+                &mut tx,
+                command(actor, seq, None, assign(id(workload), revision))
+            ),
+            Applied::Resource(_)
+        ));
+    }
+    let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let counting = StubHolds::default();
+    let fence = Mutation::SetPlacementHold {
+        node: HOST,
+        expected_revision: revision,
+        hold: PlacementHold {
+            fenced: true,
+            draining: false,
+        },
+    };
+    assert!(prepared(&tx, &counting, 5, fence).is_ok());
+    assert_eq!(counting.fence_calls.get(), 2);
+    assert_eq!(counting.finish_calls.get(), 1);
+}
+
 #[test]
 fn placement_revisions_and_scheduler_receipts_survive_interleaved_commands() {
     let (mut tx, _) = fixture();

@@ -41,7 +41,6 @@
     "canaveral-domain::apply::endpoint_projection": "foundation",
     "canaveral-domain::apply::ephemeral": "environment converted",
     "canaveral-domain::apply::identity": "identity converted",
-    "canaveral-domain::apply::lease_key": "unsplit identity environment CVRL-101",
     "canaveral-domain::apply::maintenance": "foundation converted",
     "canaveral-domain::apply::mutation": "unsplit foundation identity cluster CVRL-94",
     "canaveral-domain::apply::network": "network converted",

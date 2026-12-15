@@ -1,5 +1,62 @@
 use super::*;
 
+// Ports Cluster consumes.
+
+/// Environment's preemption holds, as Cluster sees them. Cluster defines the
+/// port and Environment implements it (Environment's `Holds`); composition
+/// passes the implementation in. Calls stay generic so placement and
+/// admission remain monomorphic.
+pub(in crate::apply) trait PlacementHolds {
+    /// A hold Cluster consumes together with the assignment it was taken for.
+    type Hold;
+    /// Leases fenced so far in one command, written once at the end.
+    type Fenced: Default;
+
+    /// Whether `workload` may be placed on `node` at `at` despite any hold.
+    fn allows(
+        &self,
+        reader: &impl Reader,
+        node: Uuid,
+        at: Timestamp,
+        workload: Uuid,
+        request: &PlacementRequest,
+    ) -> StorageResult<bool>;
+
+    /// The hold an assignment consumes, `Unavailable` when a hold forbids it.
+    fn for_assignment(
+        &self,
+        reader: &impl Reader,
+        node: Uuid,
+        at: Timestamp,
+        command: &Mutation,
+    ) -> Decision<Option<Self::Hold>>;
+
+    /// Withdraws the hold the assignment consumed.
+    fn consume(
+        &self,
+        plan: &mut Plan,
+        reader: &impl Reader,
+        node: Uuid,
+        hold: Self::Hold,
+    ) -> Decision<()>;
+
+    /// Fences the lease of `workload` held on `node`, if it is a lease.
+    fn fence(
+        &self,
+        plan: &mut Plan,
+        fenced: &mut Self::Fenced,
+        reader: &impl Reader,
+        workload: Uuid,
+        node: NodeActor,
+    ) -> Decision<()>;
+
+    /// Writes what the fences returned, once per command.
+    fn finish_fence(&self, plan: &mut Plan, fenced: Self::Fenced);
+
+    /// Whether `workload` is an ephemeral lease.
+    fn is_lease(&self, reader: &impl Reader, workload: Uuid) -> StorageResult<bool>;
+}
+
 pub(super) fn internal_access(action: &str, id: Uuid) -> Access {
     Access {
         action: Action::Internal,
@@ -223,7 +280,7 @@ pub(in crate::apply) fn cluster_guard(
             incarnation,
             ..
         } => {
-            if matches!(identity, Identity::Person { operator: true, .. }) {
+            if identity.is_operator() {
                 current_node(
                     reader,
                     NodeActor {
@@ -236,7 +293,7 @@ pub(in crate::apply) fn cluster_guard(
         Mutation::ConfigureNode { node, .. }
         | Mutation::RemoveNode { node, .. }
         | Mutation::RotateNodeIdentity { node, .. } => {
-            if matches!(identity, Identity::Person { operator: true, .. }) {
+            if identity.is_operator() {
                 current_node(reader, *node)?;
             }
         }
@@ -428,8 +485,9 @@ fn report_inventory(
     }
 }
 
-pub(super) fn prepare(
+pub(in crate::apply) fn prepare(
     reader: &impl Reader,
+    holds: &impl PlacementHolds,
     identity: Identity,
     command: &CommandV2,
     mutation: &Mutation,
@@ -920,6 +978,7 @@ pub(super) fn prepare(
             let workload_id = permanent_assignment(*object, *replica);
             let mut plan = prepare(
                 reader,
+                holds,
                 identity,
                 command,
                 &Mutation::Assign {
@@ -985,7 +1044,7 @@ pub(super) fn prepare(
             expect_version(ledger.revision, Some(*expected_revision))?;
             request.validate()?;
             permanent::bind_slot(reader, &value, *workload_id, request, slot.as_ref())?;
-            let hold = ephemeral::assignment_hold(reader, node.node_id, at, &command.mutation)?;
+            let hold = holds.for_assignment(reader, node.node_id, at, &command.mutation)?;
             let key = RecordKey::AssignmentNode(*workload_id);
             match reader.get(&key)? {
                 Some(Record::AssignmentNode(_)) => {
@@ -1026,7 +1085,7 @@ pub(super) fn prepare(
             );
             plan.put(key, Record::AssignmentNode(node.node_id));
             if let Some(hold) = hold {
-                ephemeral::consume_hold(&mut plan, reader, node.node_id, hold)?;
+                holds.consume(&mut plan, reader, node.node_id, hold)?;
             }
             Ok(plan)
         }
@@ -1082,17 +1141,17 @@ pub(super) fn prepare(
                 project_network::fence(&mut plan, reader, *node)?;
                 network::fence_node(&mut plan, reader, *node)?;
             }
-            let mut returned = ephemeral::HeldReturn::default();
+            let mut returned = <_>::default();
             for key in released {
                 let RecordKey::AssignmentNode(workload) = key else {
                     return Err(StoreError::Corrupt.into());
                 };
-                ephemeral::fence_lease(&mut plan, &mut returned, reader, workload, *node)?;
+                holds.fence(&mut plan, &mut returned, reader, workload, *node)?;
                 plan.put(RecordKey::AssignmentRevision(workload), Record::Pruned);
                 plan.put(RecordKey::PermanentReservation(workload), Record::Pruned);
                 plan.put(key, Record::Pruned);
             }
-            returned.write(&mut plan);
+            holds.finish_fence(&mut plan, returned);
             Ok(plan)
         }
         Mutation::Unassign {
@@ -1100,10 +1159,7 @@ pub(super) fn prepare(
             expected_revision,
             workload_id,
         } => {
-            if reader
-                .get(&RecordKey::EphemeralAssignment(*workload_id))?
-                .is_some()
-            {
+            if holds.is_lease(reader, *workload_id)? {
                 return Err(ErrorCode::EphemeralTransition.into());
             }
             permanent::ensure_permanent_stopped(reader, *workload_id)?;
@@ -1170,6 +1226,7 @@ pub(in crate::apply) fn write_ledger(
 
 pub(in crate::apply) fn ephemeral_assign(
     reader: &impl Reader,
+    holds: &impl PlacementHolds,
     identity: Identity,
     command: &CommandV2,
     expected: &EphemeralAdmission,
@@ -1178,6 +1235,7 @@ pub(in crate::apply) fn ephemeral_assign(
 ) -> Decision<Plan> {
     prepare(
         reader,
+        holds,
         identity,
         command,
         &Mutation::Assign {
