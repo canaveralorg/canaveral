@@ -224,15 +224,14 @@ items in full.
 | Met locally | 78 |
 | Met by document | 12 |
 | Met on GitHub | 2 |
-| Needs hosted run | 20 |
+| Needs hosted run | 21 |
 | Needs owner or hardware | 1 |
 | Deferred by decision | 7 |
-| Not met | 3 |
+| Not met | 2 |
 | Total | 123 |
 
 "Not met" items:
 
-- Draft validation exceeded its one-minute median target (CVRL-122).
 - Two owner crates, `canaveral-domain-environment` and
   `canaveral-domain-storage`, have no tests of their own, and no test
   substitutes a Compute driver through composition (CVRL-108).
@@ -350,7 +349,7 @@ crate paths in ownership.
 | CVRL-117 | Each builder runs without `coordination/` | Met locally | `git grep coordination/ -- tools` finds nothing |
 | CVRL-117 | A built Linux image boots and the agent answers | Needs hosted run | the image boot of `linux-images.yaml`, or a recorded native trial |
 | CVRL-117 | `docs/canaveral-os.md` and `docs/images.md` describe the new inputs | Met by document | [Canaveral OS](canaveral-os.md), [images](images.md) |
-| CVRL-122 | Median targets over five real runs | Not met | [Hosted timing samples](testing.md#hosted-timing-samples) show draft 1:41 (target under 1:00), queue 13:35 (under 15:00). Ready and main samples incomplete. |
+| CVRL-122 | Median targets over five real runs | Needs hosted run | [Hosted timing samples](testing.md#hosted-timing-samples) show draft 0:56 (down from 1:41) and queue 13:35. Ready needs one more run and verified main needs two. |
 | CVRL-122 | No `schedule` trigger and no deleted path | Met locally | `git grep schedule: -- .github/workflows` finds nothing; `node --test script/ci/workflow-startup.test.mjs` |
 | CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Met on GitHub | [Draft validation](https://github.com/seventwo-studio/canaveral/actions/runs/49590936165) ran the combined Node suite, source coverage and workflow lint. The queue checks compiled inventories.
 | CVRL-122 | Docs-only, single-crate and shared-input pull requests select the right jobs | Met on GitHub | [Planner output and job lists](testing.md#hosted-planner-results) for [#288](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [#287](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886) and [#286](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036) |
