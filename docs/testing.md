@@ -693,6 +693,22 @@ All three lists include `foundation`, `foundation-store`, `host-executor-native`
 | [One crate, #287](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886/job/152660858473) | The Swift helper lives under `canaveral-vm`. | `vm-driver`, `vm-linux`, `apple-helper`, `host-supervisor`, `vm-firecracker`, `swift-package` |
 | [Shared input, #286](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036/job/152660069328) | The root `Cargo.lock` change accompanied the `canaveral-apple-native` manifest and source change. | `apple-native` |
 
+### Hosted timing samples
+
+Measure successful first attempts from workflow creation to the final update
+(`updatedAt - createdAt` in seconds). Use the first five qualifying runs per
+stage after the rebuild, including the first queue candidate with the new
+workflow. Sort each set and compare its middle value with the strict target.
+
+Use `gh run list -w validate.yaml --event pull_request --json databaseId,createdAt,updatedAt,conclusion,attempt`
+and inspect `gh run view <id> --json jobs`. Separate drafts (`ci-draft`) from
+ready runs (`ci-required` with a ready plan). Exclude carry-forward and full
+runs such as [#285](https://github.com/seventwo-studio/canaveral/actions/runs/49564623406).
+For the queue use `--event merge_group`. For main use
+`-w main.yaml --event push --branch main` and check that verification
+accepted the queue result and skipped fallback validation. Include any
+cache refresh in the elapsed time.
+
 ### Hosted checklist
 
 - [ ] Push to a draft and time the selected fast jobs against the one-minute target.
@@ -705,13 +721,8 @@ All three lists include `foundation`, `foundation-store`, `host-executor-native`
   suite on a new SHA after changing the base or batch.
 - [ ] Merge a lockfile change and confirm that `refresh-caches` saves the new keys
   and that the next candidate restores them.
-- [ ] Take the median over at least five real runs each: a draft under 1
-  minute, a ready pull request under 5, the merge queue under 15 and `main`
-  after a verified queue run under 1. Measure with
-  `gh run list --workflow validate.yaml --event pull_request --limit 20 --json databaseId,createdAt,updatedAt,conclusion`
-  and `--event merge_group`, then
-  `jq '[.[] | select(.conclusion=="success") | ((.updatedAt|fromdate)-(.createdAt|fromdate))] | sort | .[length/2|floor]'`.
-  For `main`, use `--workflow main.yaml --branch main`.
+- [ ] Meet the [median targets](#hosted-timing-samples) over five real runs each.
+  Draft under 1 minute, ready under 5, queue under 15 and verified main under 1.
 - [x] [One crate and a shared input](#hosted-planner-results) select their declared readers.
 - [ ] A dispatched core soak completes the `ubuntu-24.04` and `macos-15`
   repeat legs inside 50 minutes and the lease soak inside 15.
