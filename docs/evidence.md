@@ -221,10 +221,10 @@ they exercise. Native trials remain separate under [mandatory proof](#mandatory-
 | --- | --- |
 | Met by document | 12 |
 | Met locally | 79 |
-| Met on GitHub | 14 |
+| Met on GitHub | 16 |
 | Deferred by decision | 7 |
 | Not met | 2 |
-| Needs hosted run | 9 |
+| Needs hosted run | 7 |
 | Total | 123 |
 
 "Not met" items, each also reported to the lead:
@@ -344,7 +344,7 @@ crate paths in ownership.
 | CVRL-109 | Missing mandatory proof blocks acceptance | Met locally | `node script/ci/check-evidence.mjs --release 0.10.0` exits 1 with three blockers; `node --test script/ci/check-evidence.test.mjs` |
 | CVRL-109 | Clean builds, matching offline and HTTP discovery, SDK operations versus contract | Met locally | `offline_and_http_discovery_match_on_loopback`; `cargo test -p canaveral-sdk --test contract`; [extending the core](extending.md) demonstrates one operation |
 | CVRL-117 | Each builder runs without `coordination/` | Met locally | `git grep coordination/ -- tools` finds nothing |
-| CVRL-117 | A built Linux image boots and the agent answers | Needs hosted run | the image boot of `linux-images.yaml`, or a recorded native trial |
+| CVRL-117 | A built Linux image boots and the agent answers | Met on GitHub | [Desktop and browser boot](https://github.com/seventwo-studio/canaveral/actions/runs/49600299558) at `7e85705f`. Both agents answered `files.stat`. Chromium, Firefox and WebKit each rendered all 6,144 expected pixels. |
 | CVRL-117 | `docs/canaveral-os.md` and `docs/images.md` describe the new inputs | Met by document | [Canaveral OS](canaveral-os.md), [images](images.md) |
 | CVRL-122 | Median targets over five real runs | Needs hosted run | the median targets in [core testing](testing.md) |
 | CVRL-122 | No `schedule` trigger and no deleted path | Met locally | `git grep schedule: -- .github/workflows` finds nothing; `node --test script/ci/workflow-startup.test.mjs` |
@@ -361,7 +361,7 @@ crate paths in ownership.
 | CVRL-124 | actionlint with ShellCheck passes on every workflow | Met locally | `actionlint -shellcheck=shellcheck` |
 | CVRL-124 | Every action pin carries its version; the Renovate config validates | Met locally | `node --test script/ci/workflow-startup.test.mjs script/ci/renovate.test.mjs` |
 | CVRL-124 | A queue run after a lockfile change restores a warm cache | Needs hosted run | a merge queue run after a lockfile change |
-| CVRL-124 | A manual core soak completes both platform legs | Needs hosted run | a dispatched `core-soak.yaml` |
+| CVRL-124 | A manual core soak completes both platform legs | Met on GitHub | [Manual soak](https://github.com/seventwo-studio/canaveral/actions/runs/49595349488) at `11158dbd`. Linux passed in 32:41, macOS in 35:32 and the lease protocol in 1:03. |
 | CVRL-125 | The workflow token reads `read` and `false` | Met on GitHub | The repository Actions API returned `default_workflow_permissions: read` and `can_approve_pull_request_reviews: false` on 15 December 2026. |
 | CVRL-125 | A workflow change cannot merge without code-owner review | Deferred by decision | D95: code-owner review stays advisory |
 | CVRL-125 | A deliberately failed run produces the chosen notification | Met on GitHub | The [expected failure](https://github.com/seventwo-studio/canaveral/actions/runs/49595668274) at 16:55:56 UTC produced a matching GitHub notification at 16:56:18 UTC. The test branch was removed. |
