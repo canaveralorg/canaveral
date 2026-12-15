@@ -102,8 +102,13 @@ pub fn describe(error: &Error) -> Wording {
         ),
         Error::Api(api) => {
             let mut wording = code(&api.problem.code);
-            // The API says how long to wait. Only whole seconds are worth reading.
-            if let Some(wait) = error.retry_after().filter(|wait| wait.as_secs() > 0) {
+            // A rate limit says how long to wait. Only whole seconds are worth
+            // reading. Other refusals keep their own advice, even with Retry-After.
+            let wait = (api.problem.code == ErrorCode::RateLimited)
+                .then(|| error.retry_after())
+                .flatten()
+                .filter(|wait| wait.as_secs() > 0);
+            if let Some(wait) = wait {
                 wording.then = match wait.as_secs() {
                     1 => "Try again in a second.".into(),
                     seconds => format!("Try again in {seconds} seconds.").into(),
@@ -847,6 +852,41 @@ mod other_failures {
         ] {
             let wording = describe(&error);
             assert!(wording.what.ends_with('.') && wording.then.ends_with('.'));
+        }
+    }
+
+    fn refused(status: u16, code: ErrorCode, retry_after: &str) -> Error {
+        Error::Api(Box::new(canaveral_sdk::ApiError {
+            status,
+            problem: canaveral_sdk::Problem {
+                code,
+                title: None,
+                field: None,
+                detail: None,
+            },
+            retry_after: Some(retry_after.into()),
+            version: None,
+            leader: None,
+        }))
+    }
+
+    #[test]
+    fn a_rate_limit_says_how_long_to_wait() {
+        let wording = describe(&refused(429, ErrorCode::RateLimited, "30"));
+        assert_eq!(wording.then, "Try again in 30 seconds.");
+        let wording = describe(&refused(429, ErrorCode::RateLimited, "1"));
+        assert_eq!(wording.then, "Try again in a second.");
+    }
+
+    #[test]
+    fn other_refusals_keep_their_advice_with_retry_after() {
+        for (status, code) in [
+            (503, ErrorCode::Unavailable),
+            (503, ErrorCode::ControlLeaderRequired),
+            (503, ErrorCode::ControlQuorumUnavailable),
+        ] {
+            let wording = describe(&refused(status, code.clone(), "5"));
+            assert_eq!(wording, super::code(&code), "{code}");
         }
     }
 }
