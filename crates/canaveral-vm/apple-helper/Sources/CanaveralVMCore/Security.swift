@@ -32,7 +32,7 @@ public struct KeychainAccessError: Error, LocalizedError, Sendable {
     public var needsAuthorization: Bool { [errSecInteractionNotAllowed, errSecAuthFailed, errSecUserCanceled].contains(status) }
     public var errorDescription: String? {
         #if os(macOS)
-        needsAuthorization ? "Saved credentials need access. Open Canaveral guest settings. Approve Canaveral once; normal background access does not show password prompts." : "Keychain is unavailable (\(status))."
+        needsAuthorization ? "Canaveral is not allowed to read its saved credentials. Allow access to them in Keychain Access, then try again." : "Keychain is unavailable (\(status))."
         #else
         needsAuthorization ? "Unlock your device to access its saved connection credentials." : "Keychain is unavailable (\(status))."
         #endif
