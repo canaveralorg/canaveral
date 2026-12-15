@@ -1175,14 +1175,19 @@ cost about 10 s for `nginx` in lab runs. A launch could skip the transfer
 only under the three conditions listed in
 [containers](containers.md#registry-resolution-and-pull): the manifest and
 config fetched again by digest, a durable local acceptance record and a
-containerd lease held until create. No recommendation yet. The skip is not
-built.
+containerd lease held until create. The recommendation (lead, 15 December
+2026) is to keep the full pull for 0.10.0, because correctness of the pulled
+bytes matters more than 10 s per launch, and to build the skip after the first
+release, only with all three conditions. The skip is not built.
 
 **Probe count after a control cut.** After a control cut longer than the
 observation deadline, control resets a health-checked replica's probe count,
 so its name returns only after a running report and `success_threshold`
 passing probe reports. The option not taken credits a fresh passing probe that
-arrives with the first running sample after the cut. No recommendation yet.
+arrives with the first running sample after the cut. The recommendation (lead,
+15 December 2026) is to keep the reset: a replica that comes back after a cut
+longer than the deadline earns its name again from probes observed after the
+cut, which is slower but never trusts a probe that may predate it.
 See [containers](containers.md#service-readiness-timing).
 
 **Egress default and placement on egress.** The network adapter defaults to
@@ -1190,14 +1195,21 @@ no external egress and can offer `Egress::Outbound` through the uplink, but
 the host executor attaches every workload with no egress. The owner sets the
 product default. Placement does not consider egress: adding an egress
 requirement to the service specification, with a host egress capability and a
-placement reason for hosts without it, is a format change. No recommendation
-yet. See [workload networks](workload-networks.md#linux-data-path).
+placement reason for hosts without it, is a format change. The recommendation
+(lead, 15 December 2026) is to keep no egress as the default and to add
+egress as an explicit opt-in on the service specification, with the host
+capability and placement reason, as one format change with a forward
+migration. See [workload networks](workload-networks.md#linux-data-path).
 
 **A separate user for agent commands.** Commands in a guest run as the agent's
 own user, so they can signal it and lower its resource limits. A separate user
 would stop that, but the agent would need privileges to switch users and to
-manage that user's processes and files, while it now starts with none. No
-recommendation yet. See [guest
+manage that user's processes and files, while it now starts with none. The
+recommendation (lead, 15 December 2026) is to keep one user: a guest serves one
+lease and is discarded, so the agent is not a boundary against its own
+commands, and giving it the privileges to switch users would widen what a
+compromised agent can do. Revisit if a guest ever serves more than one
+tenant. See [guest
 agent](guest-agent.md#what-a-command-can-do-to-the-agent).
 
 **Borrowed charges and replica spreading.** A permanent failover that borrows
@@ -1206,7 +1218,11 @@ back to the permanent budget when space frees up is not decided. Service
 replica placement already prefers the host with the fewest replicas of the
 same service, which only orders the candidates; whether placement should
 spread further, across services or by moving running replicas, is not
-decided. No recommendation yet for either. See
+decided. The recommendation (lead, 15 December 2026) is to move a borrowed
+charge back to the permanent budget when space frees up, as an accounting
+change that moves no workload, and to keep spreading to the current candidate
+ordering, with no moving of running replicas, until real clusters show a
+need. See
 [cluster](cluster.md#open-placement-decisions).
 
 The earlier numbers are retired and not reused: O1 became D33, O4, O5, O7 and
