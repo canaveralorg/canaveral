@@ -41,8 +41,8 @@ ignore = [
 allow = ["MIT", "MIT-0", "Apache-2.0", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0"]
 # 2026-12-15: all of these arrive through GPUI or GPUI Kit, unmodified.
 exceptions = [
-    # MPL-2.0 applies at file level. NOTICES.md names the source of each one
-    # that the application ships.
+    # MPL-2.0 applies at file level. THIRD_PARTY_NOTICES.md names the source
+    # of each one that the application ships.
     { name = "option-ext", allow = ["MPL-2.0"] },
     # Windows only.
     { name = "dwrote", allow = ["MPL-2.0"] },
