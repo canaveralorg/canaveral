@@ -117,12 +117,12 @@ Linux desktop helper tests.
 `linux-agent` runs the tests of the guest agent and its protocol on an ARM64
 runner, the architecture of the guests, then builds the shipped agent with
 `tools/linux-agent/build.sh` and runs the agent check of `tools/image-trial` on
-it. `capability-agent` runs the same tests on x86-64 Linux and macOS. The
-check proves that the binary starts as an unprivileged user on its own mount
-and writes its generation. It builds and boots no image: an image build
+it. The check proves that the binary starts as an unprivileged user on its
+own mount and writes its generation. It builds and boots no image: an image build
 downloads a Debian disk and packages, and these runners have no KVM, so the
 boot would run under software emulation. Run `tools/image-trial/boot.sh` on a
-built image for that.
+built image for that. `capability-agent` runs the same agent tests on x86-64
+Linux and macOS.
 
 `console` checks formatting, runs Clippy and runs the tests of
 [Canaveral Console](console.md) in its own workspace and on its own toolchain.
