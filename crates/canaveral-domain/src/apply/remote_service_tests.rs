@@ -4411,3 +4411,6 @@ fn reports_of_executing_work_need_standing_not_a_mesh_grant() {
 
 #[path = "remote_service_tests/ingress.rs"]
 mod ingress_projection;
+
+#[path = "remote_service_tests/endpoint_readiness.rs"]
+mod endpoint_readiness;

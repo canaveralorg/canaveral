@@ -2274,3 +2274,5 @@ fn watch_target(watch: WatchScope, subject: Subject) -> Option<(Action, Target)>
 
 #[cfg(test)]
 mod cluster_tests;
+#[cfg(test)]
+mod identity_tests;
