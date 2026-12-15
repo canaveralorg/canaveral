@@ -88,7 +88,9 @@ jobs:
         with:
           platform: ubuntu-24.04
           build: daemon-default
-      - name: Check boundaries and the dependency graph alongside validation tests
+      # Resolve rust-toolchain.toml before concurrent Cargo calls can race rustup.
+      - run: cargo --version
+      - name: Run boundary, graph and validation checks
         shell: bash
         run: >-
           (npm run check:boundaries && node script/ci/dependency-graph.mjs --check) &

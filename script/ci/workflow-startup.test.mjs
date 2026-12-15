@@ -499,6 +499,7 @@ test('a change to a boundary input always runs boundary enforcement', () => {
   const steps = validate.steps.filter(step => step.run === expected);
   assert.equal(steps.length, 1);
   const [step] = steps;
+  assert.deepEqual(validate.steps[validate.steps.indexOf(step) - 1], { run: 'cargo --version' });
   assert.equal(step.shell, 'bash');
   assert.equal(step.if, undefined);
   assert.equal(step['continue-on-error'], undefined);
