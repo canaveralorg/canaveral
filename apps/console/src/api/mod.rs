@@ -2,26 +2,28 @@
 //! client, calls, credentials and session file. Everything else asks this
 //! module, and gets plain data and [`canaveral_sdk::Error`] back.
 
+mod changes;
+pub mod live;
 mod mutations;
 mod profiles;
 mod sign_in;
 
-use std::{collections::HashMap, ffi::OsString, fmt, path::PathBuf, sync::Arc, time::Duration};
+use std::{ffi::OsString, fmt, path::PathBuf, sync::Arc, time::Duration};
 
 use canaveral_sdk::{
     stored::{read_ca_certificate, Profile, ProfileName, ProfileStore, SessionStore, StoreError},
     types::Id,
-    ApiOrigin, CanaveralClient, ClientOptions, ConfigError, Credentials, Error, ErrorCode,
-    ListOptions, Url,
+    ApiOrigin, CanaveralClient, ClientOptions, ConfigError, Credentials, Error, ErrorCode, Url,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
 
+pub use changes::{accept_invitation, create_organisation, edit_me, rename_installation};
+pub use live::Live;
 pub use mutations::{MutationId, MutationState, Mutations};
 
 use crate::{
     bridge,
     model::{
-        account::organisation_names,
         errors::{self, Wording},
         session::{self as model, Attempt, ProfileRow, SignedOut},
     },
@@ -339,6 +341,11 @@ pub struct Session {
     generation: Option<u64>,
     /// The client with the session's credentials, while signed in.
     client: Option<CanaveralClient>,
+    /// Counts the sign-ins of this run, so data read for an earlier one is
+    /// not shown for the next.
+    epoch: u64,
+    /// Reads who is signed in again, after a change to the account.
+    refreshing: Option<Task<()>>,
     /// The session's credentials, while signed in.
     credentials: Option<Credentials>,
     /// The client without credentials and the session file, once the address
@@ -376,6 +383,8 @@ pub fn init(connection: Connection, cx: &mut App) {
             profile: None,
             generation: None,
             client: None,
+            epoch: 0,
+            refreshing: None,
             credentials: None,
             signing: None,
             profiles: None,
@@ -440,6 +449,7 @@ impl Session {
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         self.client = None;
         self.credentials = None;
+        self.refreshing = None;
         self.set(model::Session::Connecting, cx);
         let connection = self.connection.clone();
         let opened = bridge::run_blocking(cx, move || {
@@ -510,6 +520,7 @@ impl Session {
             let _ = this.update(cx, |this, cx| match answer {
                 Ok(me) => {
                     this.client = Some(client);
+                    this.epoch += 1;
                     this.credentials = Some(credentials);
                     this.set(model::Session::SignedIn(me.value), cx);
                 }
@@ -526,9 +537,43 @@ impl Session {
         }
     }
 
+    /// The sign-in that data belongs to: it changes with every sign-in, and is
+    /// `None` while nobody is signed in.
+    pub fn epoch(&self) -> Option<u64> {
+        self.client.as_ref().map(|_| self.epoch)
+    }
+
+    /// Asks the API again who is signed in, after a change to the account or
+    /// its memberships. The screens follow the new answer. A failure leaves
+    /// the account as it was, unless the session has ended.
+    pub fn refresh_me(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let call = client.get_me();
+        let epoch = self.epoch;
+        let answer = bridge::run(
+            cx,
+            async move { Ok::<_, Error>(call.await?.value()?.value) },
+        );
+        self.refreshing = Some(cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch() != Some(epoch) {
+                    return;
+                }
+                match answer {
+                    Ok(me) => this.set(model::Session::SignedIn(me), cx),
+                    Err(error) => this.report(&error, cx),
+                }
+            });
+        }));
+    }
+
     fn failed(&mut self, error: &Error, cx: &mut Context<Self>) {
         self.client = None;
         self.credentials = None;
+        self.refreshing = None;
         let state = if expired(error) {
             model::Session::Expired
         } else {
@@ -543,29 +588,6 @@ impl Session {
         }
         self.state = state;
         cx.notify();
-    }
-
-    /// The names of the organisations the account can see, by ID. `None`
-    /// while signed out.
-    pub fn organisation_names(&self, cx: &App) -> Option<Task<Result<HashMap<Id, String>, Error>>> {
-        let client = self.client.clone()?;
-        Some(bridge::run(cx, async move {
-            let mut items = Vec::new();
-            let mut cursor = None;
-            loop {
-                let call = client.list_organisations(ListOptions {
-                    cursor,
-                    limit: None,
-                });
-                let page = call.await?.value()?.value;
-                items.extend(page.items);
-                match page.next_cursor {
-                    Some(next) => cursor = Some(next),
-                    None => break,
-                }
-            }
-            Ok(organisation_names(&items))
-        }))
     }
 }
 

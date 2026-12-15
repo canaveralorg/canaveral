@@ -61,7 +61,8 @@ pub fn render(snapshot: &Snapshot) -> Result<RgbaImage> {
             let lab = fixture.save_profile("lab", "http://127.0.0.1:9");
             fixture.sign_in_profile("lab", &lab);
         }
-        FakeSession::SignedIn => fixture.answer_me(),
+        // An operator, so the Installation screen has data too.
+        FakeSession::SignedIn => fixture.answer_operator(),
         FakeSession::Connecting => fixture.api.hang("getMe"),
         FakeSession::Expired => fixture
             .api

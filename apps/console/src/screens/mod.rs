@@ -1,5 +1,127 @@
 //! Screens that show data from the API. A screen gets it from
 //! [`crate::api`] and renders it with [`crate::kit`].
+//!
+//! [`Screens`] keeps one entity per built route, created on its first visit,
+//! so a screen that is never opened reads nothing.
 
 pub mod account;
+pub mod change_dialog;
 pub mod connection;
+pub mod installation;
+pub mod organisation;
+pub mod organisations;
+pub mod secret_dialog;
+
+use std::{collections::HashMap, rc::Rc};
+
+use canaveral_sdk::types::Id;
+use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, Window};
+
+use crate::{
+    api::Session,
+    kit,
+    model::{route::Route, text},
+};
+
+use self::{
+    account::AccountScreen, connection::ConnectionScreen, installation::InstallationScreen,
+    organisation::OrganisationScreen, organisations::OrganisationsScreen,
+};
+
+/// Goes to a screen, as the navigation does.
+pub type Navigate = Rc<dyn Fn(Route, &mut Window, &mut App)>;
+
+/// The screens that are built, each made on its first visit.
+pub struct Screens {
+    navigate: Navigate,
+    connection: Entity<ConnectionScreen>,
+    account: Option<Entity<AccountScreen>>,
+    installation: Option<Entity<InstallationScreen>>,
+    organisations: Option<Entity<OrganisationsScreen>>,
+    organisation: HashMap<Id, Entity<OrganisationScreen>>,
+}
+
+impl Screens {
+    /// The Connection screen is made at once: it is where the window opens.
+    pub fn new<V: 'static>(navigate: Navigate, window: &mut Window, cx: &mut Context<V>) -> Self {
+        Self {
+            navigate,
+            connection: cx.new(|cx| ConnectionScreen::new(window, cx)),
+            account: None,
+            installation: None,
+            organisations: None,
+            organisation: HashMap::new(),
+        }
+    }
+
+    /// The screen of `route`, made now if this is its first visit. `None` for
+    /// a screen that is not built yet.
+    pub fn content(&mut self, route: Route, cx: &mut App) -> Option<AnyElement> {
+        Some(match route {
+            Route::Connection => self.connection.clone().into_any_element(),
+            Route::Account => self
+                .account
+                .get_or_insert_with(|| cx.new(AccountScreen::new))
+                .clone()
+                .into_any_element(),
+            Route::Installation => self
+                .installation
+                .get_or_insert_with(|| cx.new(InstallationScreen::new))
+                .clone()
+                .into_any_element(),
+            Route::Organisations => {
+                let navigate = self.navigate.clone();
+                self.organisations
+                    .get_or_insert_with(|| cx.new(|cx| OrganisationsScreen::new(navigate, cx)))
+                    .clone()
+                    .into_any_element()
+            }
+            Route::Organisation(id) => self
+                .organisation
+                .entry(id)
+                .or_insert_with(|| cx.new(|cx| OrganisationScreen::new(id, cx)))
+                .clone()
+                .into_any_element(),
+            Route::Nodes
+            | Route::Projects
+            | Route::VirtualMachines
+            | Route::Queue
+            | Route::Routes => return None,
+        })
+    }
+
+    pub fn connection(&self) -> &Entity<ConnectionScreen> {
+        &self.connection
+    }
+
+    /// The Account screen, once it has been visited.
+    pub fn account(&self) -> Option<&Entity<AccountScreen>> {
+        self.account.as_ref()
+    }
+
+    pub fn installation(&self) -> Option<&Entity<InstallationScreen>> {
+        self.installation.as_ref()
+    }
+
+    pub fn organisations(&self) -> Option<&Entity<OrganisationsScreen>> {
+        self.organisations.as_ref()
+    }
+
+    pub fn organisation(&self, id: Id) -> Option<&Entity<OrganisationScreen>> {
+        self.organisation.get(&id)
+    }
+}
+
+/// What a screen that reads from the API shows while nobody is signed in,
+/// with Try again when connecting again could help.
+fn signed_out(session: &Entity<Session>, cx: &App) -> AnyElement {
+    let state = session.read(cx).state();
+    let session = session.clone();
+    kit::signed_out(
+        text::unavailable(state),
+        state.can_retry(),
+        move |_, _, cx| session.update(cx, |session, cx| session.connect(cx)),
+        cx,
+    )
+    .into_any_element()
+}

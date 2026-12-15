@@ -20,16 +20,18 @@ use canaveral_console::{
     bridge,
     model::{
         errors,
+        live::LiveState,
+        route::Route,
         session::{self as model, SignedOut},
         text,
     },
-    screens::account::Names,
     shell::Shell,
 };
 use canaveral_sdk::{
     generate_credential,
     stored::{Profile, ProfileName, SessionStore},
     testing::FakeResponse,
+    types::OrganisationListItem,
     ApiOrigin, Body, ClientOptions, ConfigError, CredentialKind, Credentials, Error, ErrorCode,
 };
 use common::{open, settle, Fixture};
@@ -43,8 +45,33 @@ fn state(cx: &mut TestAppContext) -> model::Session {
     cx.update(|cx| Session::global(cx).read(cx).state().clone())
 }
 
-fn names(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Names {
-    cx.update(|cx| shell.read(cx).account().read(cx).names().clone())
+/// The organisations that the Account screen read.
+fn organisations(
+    cx: &mut TestAppContext,
+    shell: &Entity<Shell>,
+) -> LiveState<Vec<OrganisationListItem>> {
+    cx.update(|cx| {
+        let account = shell
+            .read(cx)
+            .account()
+            .expect("the Account screen was visited");
+        account.read(cx).organisations().read(cx).state().clone()
+    })
+}
+
+/// Goes to the Account screen, which reads the organisations on its first
+/// visit.
+fn visit_account(
+    cx: &mut TestAppContext,
+    window: gpui_kit::AnyWindowHandle,
+    shell: &Entity<Shell>,
+) {
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| shell.go_to(Route::Account, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx);
 }
 
 /// The text a screen reader gets for the whole window.
@@ -61,24 +88,21 @@ fn spoken(cx: &mut TestAppContext, window: gpui_kit::AnyWindowHandle) -> String 
 async fn the_session_of_the_command_line_tool_signs_the_console_in(cx: &mut TestAppContext) {
     let fixture = Fixture::signed_in();
     fixture.answer_me();
-    let (_, shell) = open(cx, fixture.connection()).await;
+    let (window, shell) = open(cx, fixture.connection()).await;
     settle(cx);
 
     let model::Session::SignedIn(me) = state(cx) else {
         panic!("not signed in: {:?}", state(cx));
     };
     assert_eq!(me.account.display_name, "Ada Example");
-    let Names::Loaded(names) = names(cx, &shell) else {
+    // A screen reads only once it is visited.
+    assert_eq!(common::operations(&fixture), ["getMe"]);
+    visit_account(cx, window, &shell);
+    let LiveState::Loaded(items) = organisations(cx, &shell) else {
         panic!("the organisations did not load");
     };
-    assert_eq!(names.len(), 2);
-    let asked: Vec<_> = fixture
-        .api
-        .requests()
-        .into_iter()
-        .map(|r| r.operation)
-        .collect();
-    assert_eq!(asked, ["getMe", "listOrganisations"]);
+    assert_eq!(items.len(), 2);
+    assert_eq!(common::operations(&fixture), ["getMe", "listOrganisations"]);
     // Read-only: the session file is still the tool's.
     assert!(fixture.store.load(fixture.api.client().origin()).is_ok());
 }
@@ -89,12 +113,7 @@ async fn the_account_screen_shows_who_is_signed_in(cx: &mut TestAppContext) {
     fixture.answer_me();
     let (window, shell) = open(cx, fixture.connection()).await;
     settle(cx);
-    cx.update_window(window, |_, window, cx| {
-        shell.update(cx, |shell, cx| {
-            shell.go_to(canaveral_console::model::route::Route::Account, window, cx)
-        });
-    })
-    .unwrap();
+    visit_account(cx, window, &shell);
     let tree = spoken(cx, window);
     for expected in [
         "Signed in as Ada Example",
@@ -120,12 +139,7 @@ async fn an_account_without_organisations_says_so(cx: &mut TestAppContext) {
     );
     let (window, shell) = open(cx, fixture.connection()).await;
     settle(cx);
-    cx.update_window(window, |_, window, cx| {
-        shell.update(cx, |shell, cx| {
-            shell.go_to(canaveral_console::model::route::Route::Account, window, cx)
-        });
-    })
-    .unwrap();
+    visit_account(cx, window, &shell);
     assert!(spoken(cx, window).contains(text::NO_ORGANISATIONS));
 }
 
@@ -141,17 +155,15 @@ async fn a_failed_list_shows_why_and_loads_again(cx: &mut TestAppContext) {
     );
     let (window, shell) = open(cx, fixture.connection()).await;
     settle(cx);
+    visit_account(cx, window, &shell);
     let expected = errors::code(&ErrorCode::Unavailable);
-    assert_eq!(names(cx, &shell), Names::Failed(expected.clone()));
+    assert_eq!(
+        organisations(cx, &shell),
+        LiveState::Failed(expected.clone())
+    );
     // The session itself is fine.
     assert!(matches!(state(cx), model::Session::SignedIn(_)));
 
-    cx.update_window(window, |_, window, cx| {
-        shell.update(cx, |shell, cx| {
-            shell.go_to(canaveral_console::model::route::Route::Account, window, cx)
-        });
-    })
-    .unwrap();
     assert!(spoken(cx, window).contains(expected.what.as_ref()));
     fixture.api.reply(
         "listOrganisations",
@@ -163,7 +175,7 @@ async fn a_failed_list_shows_why_and_loads_again(cx: &mut TestAppContext) {
     })
     .unwrap();
     settle(cx);
-    assert!(matches!(names(cx, &shell), Names::Loaded(_)));
+    assert!(matches!(organisations(cx, &shell), LiveState::Loaded(_)));
 }
 
 #[gpui_kit::test]
@@ -219,9 +231,12 @@ async fn a_list_refused_for_an_expired_session_ends_it(cx: &mut TestAppContext) 
         "listOrganisations",
         FakeResponse::problem(401, "unauthenticated"),
     );
-    open(cx, fixture.connection()).await;
+    let (window, shell) = open(cx, fixture.connection()).await;
     settle(cx);
+    visit_account(cx, window, &shell);
     assert_eq!(state(cx), model::Session::Expired);
+    // The screen forgets what it read for the ended session.
+    assert_eq!(organisations(cx, &shell), LiveState::SignedOut);
 }
 
 #[gpui_kit::test]

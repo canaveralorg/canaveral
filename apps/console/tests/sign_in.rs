@@ -66,10 +66,7 @@ async fn signing_in_saves_the_profile_and_the_session(cx: &mut TestAppContext) {
         "{:?}",
         state(cx)
     );
-    assert_eq!(
-        operations(&fixture),
-        ["signIn", "getMe", "listOrganisations"]
-    );
+    assert_eq!(operations(&fixture), ["signIn", "getMe"]);
     let sign_in = &fixture.api.requests()[0];
     assert_eq!(sign_in.body["delivery"], "bearer");
     assert_eq!(sign_in.body["accountId"], ADA);
@@ -192,10 +189,7 @@ async fn signing_out_forgets_the_session(cx: &mut TestAppContext) {
     click(cx, window, "sign-out");
 
     assert_eq!(state(cx), model::Session::SignedOut(SignedOut::NotSignedIn));
-    assert_eq!(
-        operations(&fixture),
-        ["getMe", "listOrganisations", "signOut"]
-    );
+    assert_eq!(operations(&fixture), ["getMe", "signOut"]);
     assert_eq!(
         fixture
             .store
@@ -239,16 +233,7 @@ async fn signing_out_keeps_a_newer_sign_in_by_another_program(cx: &mut TestAppCo
         "{:?}",
         state(cx)
     );
-    assert_eq!(
-        operations(&fixture),
-        [
-            "getMe",
-            "listOrganisations",
-            "signOut",
-            "getMe",
-            "listOrganisations"
-        ]
-    );
+    assert_eq!(operations(&fixture), ["getMe", "signOut", "getMe"]);
 }
 
 #[gpui_kit::test]

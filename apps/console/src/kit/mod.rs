@@ -13,14 +13,16 @@ use gpui_kit::{
         label::Label,
         live_region::LiveRegion,
         sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarMenu, SidebarMenuItem},
-        ActiveTheme as _, Disableable as _, StyledExt as _,
+        ActiveTheme as _, Disableable as _, StyledExt as _, WindowExt as _,
     },
     div,
     prelude::FluentBuilder as _,
     App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
 };
+
+use crate::model::{live::LiveState, text::TRY_AGAIN};
 
 pub use gpui_kit::component::IconName as Icon;
 
@@ -202,6 +204,13 @@ impl Field {
 
     pub fn value(&self, cx: &App) -> String {
         self.state.read(cx).value().to_string()
+    }
+
+    /// Replaces what the field holds, such as a name to edit.
+    pub fn set(&self, text: &str, window: &mut Window, cx: &mut App) {
+        let text = text.to_owned();
+        self.state
+            .update(cx, |state, cx| state.set_value(text, window, cx));
     }
 
     /// Empties the field, with its undo history.
@@ -417,4 +426,112 @@ pub fn announcement(id: &'static str, text: impl Into<SharedString>) -> impl Int
         .absolute()
         .size_0()
         .overflow_hidden()
+}
+
+/// What a screen shows for data it reads, in every state but
+/// [`LiveState::Loaded`], which `loaded` draws. A screen shows its own
+/// signed-out form, with [`signed_out`], before it gets here.
+pub struct LiveText {
+    /// Said while the read is on its way, such as "Loading organisations…".
+    pub loading: &'static str,
+    /// Said when the API answered with nothing to show.
+    pub empty: Vec<String>,
+}
+
+/// The states of data that a screen reads. `id` names this part of the
+/// screen, so two of them can sit on one screen. A failed read offers Try
+/// again, which calls `reload`.
+pub fn live<T>(
+    id: &'static str,
+    state: &LiveState<T>,
+    text: LiveText,
+    reload: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    loaded: impl FnOnce(&T) -> gpui_kit::AnyElement,
+    cx: &App,
+) -> impl IntoElement {
+    let content = match state {
+        // Signed out only until the read starts: the screen says the rest.
+        LiveState::SignedOut | LiveState::Loading => {
+            paragraphs("loading", vec![text.loading.into()], cx).into_any_element()
+        }
+        LiveState::Empty => paragraphs("empty", text.empty, cx).into_any_element(),
+        LiveState::Failed(wording) => div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(paragraphs(
+                "failed",
+                vec![wording.what.to_string(), wording.then.to_string()],
+                cx,
+            ))
+            .child(button("reload", TRY_AGAIN, reload))
+            .into_any_element(),
+        LiveState::Loaded(value) => loaded(value),
+    };
+    div().id(id).test_support().child(content)
+}
+
+/// What a screen that reads from the API shows while nobody is signed in:
+/// why, and Try again when connecting again could help.
+pub fn signed_out(
+    texts: Vec<String>,
+    can_retry: bool,
+    retry: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .child(paragraphs("unavailable", texts, cx))
+        .when(can_retry, move |this| {
+            this.child(button("try-again", TRY_AGAIN, retry))
+        })
+}
+
+/// Opens a dialog over the window, named by `title`, with `content` inside.
+/// Focus stays inside it, and returns to where it was when the dialog closes.
+/// A `dismissable` dialog also closes with Escape, its close button or a
+/// click beside it; otherwise only `content` can close it, with
+/// [`close_dialog`].
+pub fn open_dialog(
+    title: &'static str,
+    content: gpui_kit::AnyView,
+    dismissable: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog
+            .title(title)
+            .close_button(dismissable)
+            .keyboard(dismissable)
+            .overlay_closable(dismissable)
+            .child(content.clone())
+    });
+}
+
+/// Closes the dialog on top, and gives the focus back.
+pub fn close_dialog(window: &mut Window, cx: &mut App) {
+    window.close_dialog(cx);
+}
+
+/// Whether a dialog is open.
+pub fn has_dialog(window: &mut Window, cx: &mut App) -> bool {
+    window.has_active_dialog(cx)
+}
+
+/// Puts text on the system clipboard.
+pub fn copy(text: &str, cx: &mut App) {
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_owned()));
+}
+
+/// Paragraphs of text set apart, such as a warning in a dialog.
+pub fn note(id: &'static str, texts: Vec<String>, cx: &App) -> impl IntoElement {
+    div()
+        .id(id)
+        .p_3()
+        .rounded_md()
+        .bg(cx.theme().muted)
+        .child(paragraphs("text", texts, cx))
 }

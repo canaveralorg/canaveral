@@ -13,7 +13,8 @@ use canaveral_console::{
     window_options,
 };
 use gpui_kit::{
-    test::TestWindowExt as _, AnyWindowHandle, AppContext as _, Entity, TestAppContext,
+    test::{TestQueryExt as _, TestWindowExt as _},
+    AnyWindowHandle, AppContext as _, Entity, TestAppContext,
 };
 
 pub use fixture::*;
@@ -131,4 +132,92 @@ pub fn operations(fixture: &Fixture) -> Vec<String> {
         .into_iter()
         .map(|request| request.operation)
         .collect()
+}
+
+/// Goes to a screen, draws it and waits for what it reads.
+pub fn visit(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    shell: &Entity<Shell>,
+    route: canaveral_console::model::route::Route,
+) {
+    cx.update_window(window, |_, window, cx| {
+        shell.update(cx, |shell, cx| shell.go_to(route, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx);
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+}
+
+/// The organisations that the screens share.
+pub fn organisations_state(
+    cx: &mut TestAppContext,
+) -> canaveral_console::model::live::LiveState<Vec<canaveral_sdk::types::OrganisationListItem>> {
+    cx.update(|cx| {
+        canaveral_console::api::live::organisations(cx)
+            .read(cx)
+            .state()
+            .clone()
+    })
+}
+
+/// Presses keys in the window, then waits for the SDK.
+pub fn press(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &[&str]) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        for key in keys {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+    })
+    .unwrap();
+    settle(cx);
+}
+
+/// Clicks the control `id` inside the element `scope`, then waits for the SDK.
+pub fn click_within(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    scope: impl Into<gpui_kit::ElementId>,
+    id: impl Into<gpui_kit::ElementId>,
+) {
+    let (scope, id) = (scope.into(), id.into());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.within(scope).click(id, cx);
+    })
+    .unwrap();
+    settle(cx);
+}
+
+/// Whether a dialog is open, after its frames are drawn.
+pub fn dialog_open(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        canaveral_console::kit::has_dialog(window, cx)
+    })
+    .unwrap()
+}
+
+/// The name of what has the focus, or its role when it has no name.
+pub fn focused(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let element = window
+            .elements()
+            .into_iter()
+            .filter(|element| element.focused() == Some(true))
+            .max_by_key(|element| element.path().len());
+        match element {
+            None => String::new(),
+            Some(element) => element
+                .label()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("{:?}", element.role())),
+        }
+    })
+    .unwrap()
 }

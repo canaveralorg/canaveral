@@ -6,7 +6,7 @@
 //! operation ID and body: the API answers with the first outcome instead of
 //! making the change twice.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use canaveral_sdk::{Call, Error};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
@@ -29,9 +29,15 @@ pub enum MutationState {
     Failed(Error),
 }
 
+/// What the application does once a change settles, such as reading the
+/// changed data again. It runs after each send, even when the view that
+/// started the change has closed.
+pub type Then = Rc<dyn Fn(&MutationState, &mut App)>;
+
 struct Entry {
     call: Call,
     state: MutationState,
+    then: Option<Then>,
     /// Owned here, so closing a view does not abort the request.
     _sending: Option<Task<()>>,
 }
@@ -60,6 +66,26 @@ impl Mutations {
     /// Sends a change and keeps it until [`Mutations::forget`]. The store
     /// keeps the response as JSON, whatever the call's type.
     pub fn send<R>(&mut self, call: Call<R>, cx: &mut Context<Self>) -> MutationId {
+        self.insert(call, None, cx)
+    }
+
+    /// Sends a change, and runs `then` each time a send of it settles, also
+    /// after [`Mutations::retry`].
+    pub fn send_then<R>(
+        &mut self,
+        call: Call<R>,
+        then: impl Fn(&MutationState, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> MutationId {
+        self.insert(call, Some(Rc::new(then)), cx)
+    }
+
+    fn insert<R>(
+        &mut self,
+        call: Call<R>,
+        then: Option<Then>,
+        cx: &mut Context<Self>,
+    ) -> MutationId {
         let call = call.untyped();
         let id = MutationId(self.next);
         self.next += 1;
@@ -68,6 +94,7 @@ impl Mutations {
             Entry {
                 call,
                 state: MutationState::Sending,
+                then,
                 _sending: None,
             },
         );
@@ -109,12 +136,16 @@ impl Mutations {
                 Ok(response) => MutationState::Done(response.data),
                 Err(error) => MutationState::Failed(error),
             };
-            let _ = this.update(cx, |this, cx| {
-                if let Some(entry) = this.entries.get_mut(&id) {
-                    entry.state = state;
-                    cx.notify();
-                }
+            let then = this.update(cx, |this, cx| {
+                let entry = this.entries.get_mut(&id)?;
+                entry.state = state.clone();
+                cx.notify();
+                entry.then.clone()
             });
+            // Outside the store's update, so `then` may read the store.
+            if let Ok(Some(then)) = then {
+                cx.update(|cx| then(&state, cx));
+            }
         }));
         cx.notify();
     }

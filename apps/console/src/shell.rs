@@ -17,7 +17,7 @@ use crate::{
         route::{Route, SECTIONS},
         text,
     },
-    screens::{account::AccountScreen, connection::ConnectionScreen},
+    screens::{account::AccountScreen, connection::ConnectionScreen, Screens},
 };
 
 gpui_kit::actions!(console, [GoBack, GoForward, Quit]);
@@ -71,8 +71,7 @@ pub(crate) fn init(cx: &mut App) {
 
 pub struct Shell {
     session: Entity<Session>,
-    account: Entity<AccountScreen>,
-    connection: Entity<ConnectionScreen>,
+    screens: Screens,
     history: History,
     back: FocusHandle,
     forward: FocusHandle,
@@ -92,10 +91,13 @@ impl Shell {
         let content = cx.focus_handle();
         // Keys reach the window's actions only while something has focus.
         window.focus(&content, cx);
+        let shell = cx.entity().downgrade();
+        let navigate: crate::screens::Navigate = Rc::new(move |route, window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.go_to(route, window, cx));
+        });
         Self {
             session,
-            account: cx.new(AccountScreen::new),
-            connection: cx.new(|cx| ConnectionScreen::new(window, cx)),
+            screens: Screens::new(navigate, window, cx),
             history: History::new(Route::Connection),
             back: cx.focus_handle(),
             forward: cx.focus_handle(),
@@ -110,12 +112,18 @@ impl Shell {
         self.history.current()
     }
 
-    pub fn account(&self) -> &Entity<AccountScreen> {
-        &self.account
+    /// The screens, each made on its first visit.
+    pub fn screens(&self) -> &Screens {
+        &self.screens
+    }
+
+    /// The Account screen, once it has been visited.
+    pub fn account(&self) -> Option<&Entity<AccountScreen>> {
+        self.screens.account()
     }
 
     pub fn connection(&self) -> &Entity<ConnectionScreen> {
-        &self.connection
+        self.screens.connection()
     }
 
     pub fn go_to(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -155,7 +163,8 @@ impl Shell {
                 NavigationItem {
                     title: route.title(),
                     icon: icon(route),
-                    current: route == self.route(),
+                    // A screen of one thing highlights its list.
+                    current: route == self.route().parent(),
                     on_select: Rc::new(move |window, cx| {
                         shell.update(cx, |shell, cx| shell.go_to(route, window, cx));
                     }),
@@ -174,7 +183,7 @@ impl Shell {
         )
     }
 
-    fn screen(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn screen(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let route = self.route();
         div()
             .id("main")
@@ -230,11 +239,10 @@ impl Shell {
 
 impl Shell {
     /// What the current screen shows below its title.
-    fn content(&self, route: Route, cx: &mut Context<Self>) -> AnyElement {
-        match route {
-            Route::Account => self.account.clone().into_any_element(),
-            Route::Connection => self.connection.clone().into_any_element(),
-            _ => kit::paragraphs("not-built", text::not_built(route), cx).into_any_element(),
+    fn content(&mut self, route: Route, cx: &mut Context<Self>) -> AnyElement {
+        match self.screens.content(route, cx) {
+            Some(screen) => screen,
+            None => kit::paragraphs("not-built", text::not_built(route), cx).into_any_element(),
         }
     }
 }
@@ -269,7 +277,7 @@ fn icon(route: Route) -> Icon {
         Route::Connection => Icon::Globe,
         Route::Account => Icon::CircleUser,
         Route::Installation => Icon::Settings,
-        Route::Organisations => Icon::Building2,
+        Route::Organisations | Route::Organisation(_) => Icon::Building2,
         Route::Nodes => Icon::HardDrive,
         Route::Projects => Icon::Folder,
         Route::VirtualMachines => Icon::Cpu,

@@ -1,12 +1,16 @@
 //! The screens a person can go to.
 
-/// One screen. A route that shows a single thing will carry its identifier.
+use canaveral_sdk::types::Id;
+
+/// One screen. A route that shows a single thing carries its identifier.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     Connection,
     Account,
     Installation,
     Organisations,
+    /// One organisation, below [`Route::Organisations`].
+    Organisation(Id),
     Nodes,
     Projects,
     VirtualMachines,
@@ -43,7 +47,8 @@ pub const SECTIONS: &[Section] = &[
 ];
 
 impl Route {
-    /// Every screen, in navigation order.
+    /// Every top-level screen, in navigation order. A screen that shows one
+    /// thing is reached from its parent.
     pub fn all() -> impl Iterator<Item = Route> {
         SECTIONS.iter().flat_map(|section| section.routes).copied()
     }
@@ -55,6 +60,7 @@ impl Route {
             Route::Account => "Account",
             Route::Installation => "Installation",
             Route::Organisations => "Organisations",
+            Route::Organisation(_) => "Organisation",
             Route::Nodes => "Nodes",
             Route::Projects => "Projects",
             Route::VirtualMachines => "Virtual machines",
@@ -62,11 +68,21 @@ impl Route {
             Route::Routes => "Routes",
         }
     }
+
+    /// The top-level screen that the navigation highlights for this one.
+    pub fn parent(self) -> Route {
+        match self {
+            Route::Organisation(_) => Route::Organisations,
+            route => route,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LAB: &str = "7e000000-0000-4000-8000-000000000001";
 
     #[test]
     fn the_navigation_lists_no_screen_twice() {
@@ -82,8 +98,22 @@ mod tests {
     #[test]
     fn every_screen_has_its_own_name() {
         let mut titles: Vec<_> = Route::all().map(Route::title).collect();
+        titles.push(Route::Organisation(LAB.parse().unwrap()).title());
         titles.sort_unstable();
         titles.dedup();
-        assert_eq!(titles.len(), Route::all().count());
+        assert_eq!(titles.len(), Route::all().count() + 1);
+    }
+
+    #[test]
+    fn a_detail_screen_belongs_to_its_list() {
+        let lab = Route::Organisation(LAB.parse().unwrap());
+        assert_eq!(lab.parent(), Route::Organisations);
+        assert!(!Route::all().any(|route| route == lab));
+        for route in Route::all() {
+            assert_eq!(route.parent(), route);
+        }
+        // Two organisations are two screens.
+        let other = Route::Organisation("7e000000-0000-4000-8000-000000000002".parse().unwrap());
+        assert_ne!(lab, other);
     }
 }

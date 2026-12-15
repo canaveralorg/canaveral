@@ -35,9 +35,70 @@ pub fn date(unix_seconds: u64) -> String {
     format!("{day} {} {year}", MONTHS[month as usize - 1])
 }
 
+/// A size in bytes, in binary units above a kibibyte, such as "2.0 MiB".
+pub fn bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["KiB", "MiB", "GiB", "TiB", "PiB"];
+    if bytes < 1024 {
+        return match bytes {
+            1 => "1 byte".into(),
+            bytes => format!("{bytes} bytes"),
+        };
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+/// A length of time in its two largest units, such as "1 day 2 hours".
+pub fn duration(seconds: u64) -> String {
+    let parts = [
+        (seconds / 86_400, "day", "days"),
+        (seconds / 3_600 % 24, "hour", "hours"),
+        (seconds / 60 % 60, "minute", "minutes"),
+        (seconds % 60, "second", "seconds"),
+    ];
+    let Some(first) = parts.iter().position(|(count, ..)| *count > 0) else {
+        return "0 seconds".into();
+    };
+    parts[first..]
+        .iter()
+        .take(2)
+        .filter(|(count, ..)| *count > 0)
+        .map(|(count, one, many)| match count {
+            1 => format!("1 {one}"),
+            count => format!("{count} {many}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_use_binary_units() {
+        assert_eq!(bytes(0), "0 bytes");
+        assert_eq!(bytes(1), "1 byte");
+        assert_eq!(bytes(1023), "1023 bytes");
+        assert_eq!(bytes(1536), "1.5 KiB");
+        assert_eq!(bytes(2 * 1024 * 1024), "2.0 MiB");
+        assert_eq!(bytes(3 << 50), "3.0 PiB");
+    }
+
+    #[test]
+    fn durations_name_their_two_largest_units() {
+        assert_eq!(duration(0), "0 seconds");
+        assert_eq!(duration(1), "1 second");
+        assert_eq!(duration(61), "1 minute 1 second");
+        assert_eq!(duration(3_600), "1 hour");
+        assert_eq!(duration(93_784), "1 day 2 hours");
+        assert_eq!(duration(86_400 + 59), "1 day");
+    }
 
     #[test]
     fn dates_are_written_out_in_utc() {

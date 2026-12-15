@@ -96,10 +96,7 @@ async fn a_new_account_is_set_up_and_signed_in(cx: &mut TestAppContext) {
         "{:?}",
         state(cx)
     );
-    assert_eq!(
-        operations(&fixture),
-        ["redeemSetup", "signIn", "getMe", "listOrganisations"]
-    );
+    assert_eq!(operations(&fixture), ["redeemSetup", "signIn", "getMe"]);
     let requests = fixture.api.requests();
     assert_eq!(
         requests[0].body,

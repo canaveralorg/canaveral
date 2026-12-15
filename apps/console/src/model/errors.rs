@@ -81,6 +81,67 @@ pub const PROFILE_BUSY: Wording = w(
     "Wait for the answer, then remove the profile.",
 );
 
+/// A change was started while nobody is signed in.
+pub const NOT_SIGNED_IN: Wording = w(
+    "You are not signed in.",
+    "Sign in on the Connection screen.",
+);
+
+/// An edit was started before the thing it changes was read.
+pub const NOT_LOADED: Wording = w(
+    "The Console has not read this yet.",
+    "Wait until it shows, then make your change.",
+);
+
+/// A name field was left empty.
+pub const NAME_MISSING: Wording = w("A name is needed.", "Enter a name.");
+
+/// The first owner of a new organisation is not an account ID.
+pub const FIRST_OWNER_INVALID: Wording = w(
+    "The first owner is not an account ID.",
+    "Enter the account ID of the person who will own the organisation.",
+);
+
+/// A setup credential that an account cannot accept. The API gives a used, an
+/// expired, an unknown credential and one that sets up a new account the same
+/// refusal, and so does the Console.
+pub const INVITATION_REFUSED: Wording = w(
+    "The installation did not accept this setup credential.",
+    "It may be used, expired or meant to set up a new account. Ask for a new invitation, or set up an account on the Connection screen.",
+);
+
+/// An edit on a version that someone changed meanwhile. The Console has read
+/// it again.
+pub const CHANGED_MEANWHILE: Wording = w(
+    "Someone changed this while you were editing it.",
+    "The Console has read it again. Make your change on the new version.",
+);
+
+/// A change whose answer was lost, and which the API keeps no receipt of, so
+/// it cannot be sent again as itself. The Console has read the state again.
+pub const CHANGE_UNCERTAIN: Wording = w(
+    "The change may have been made, but its answer was lost.",
+    "The Console has read it again. If the change is not there, make it again.",
+);
+
+/// The text for a failed change in a dialog: [`describe`], except where the
+/// dialog has done something about it.
+pub fn describe_change(error: &Error) -> Wording {
+    match error {
+        Error::UncertainMutation(uncertain) if !uncertain.can_retry() => CHANGE_UNCERTAIN,
+        error if error.code() == Some(&ErrorCode::VersionConflict) => CHANGED_MEANWHILE,
+        error => describe(error),
+    }
+}
+
+/// The text for a failed acceptance of an invitation.
+pub fn describe_invitation(error: &Error) -> Wording {
+    match error.code() {
+        Some(ErrorCode::InvalidCredentials) => INVITATION_REFUSED,
+        _ => describe_change(error),
+    }
+}
+
 /// The answer of a setup was lost, so the account may exist. The account ID
 /// does not depend on the answer.
 pub fn setup_uncertain(account_id: &str) -> Wording {
@@ -825,6 +886,13 @@ mod tests {
             PROFILE_CA_UNREADABLE,
             PROFILE_CA_INVALID,
             PROFILE_BUSY,
+            NOT_SIGNED_IN,
+            NOT_LOADED,
+            NAME_MISSING,
+            FIRST_OWNER_INVALID,
+            INVITATION_REFUSED,
+            CHANGED_MEANWHILE,
+            CHANGE_UNCERTAIN,
             setup_uncertain("0b7d6c1e-3f2a-4c5d-8e9f-a0b1c2d3e4f5"),
         ] {
             sentences(&wording);

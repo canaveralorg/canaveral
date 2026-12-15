@@ -93,7 +93,8 @@ async fn choosing_a_profile_switches_to_it_and_its_session(cx: &mut TestAppConte
     assert_eq!(current(cx).as_deref(), Some("work"));
     let address = cx.update(|cx| Session::global(cx).read(cx).address().to_owned());
     assert_eq!(address, work.to_string());
-    assert_eq!(operations(&fixture), ["getMe", "listOrganisations"]);
+    // No screen that reads was visited, so only the account is read.
+    assert_eq!(operations(&fixture), ["getMe"]);
     let rows = profiles(cx);
     assert!(rows.iter().any(|row| row.name == "work" && row.current));
 
@@ -260,10 +261,7 @@ async fn removing_the_profile_in_use_switches_to_default(cx: &mut TestAppContext
     let index = index_of(cx, "work");
     click(cx, window, ("remove", index));
     click(cx, window, "confirm-remove");
-    assert_eq!(
-        operations(&fixture),
-        ["getMe", "listOrganisations", "signOut"]
-    );
+    assert_eq!(operations(&fixture), ["getMe", "signOut"]);
     assert_eq!(current(cx).as_deref(), Some("default"));
     assert_eq!(state(cx), model::Session::SignedOut(SignedOut::NotSignedIn));
 }

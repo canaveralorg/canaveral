@@ -4,11 +4,14 @@ Canaveral Console is the native desktop application for Canaveral, written in
 Rust with GPUI ([D73](../architecture.md#decision-log)). It lives in
 `apps/console`, and its package and binary are called `canaveral-console`.
 
-**It reads one screen so far.** Today it is one window with the navigation, the
-history and the theme. The connection screen signs in and out, chooses, adds and
-removes profiles and sets up an account, sharing the session with the command
-line tool, and the account screen shows who is signed in. Every other screen
-says only that it is not built. There is no
+**It reads four screens so far.** Today it is one window with the navigation,
+the history and the theme. The connection screen signs in and out, chooses, adds
+and removes profiles and sets up an account, sharing the session with the
+command line tool. The account screen shows who is signed in, changes the name
+and accepts invitations. The installation screen shows its settings and
+diagnostics and renames it, and the organisations screen lists organisations,
+creates one and opens one. Every other screen says only that it is not built.
+There is no
 release, bundle or installer, and the application has not been accepted in a
 real window or against a real installation on any platform.
 
@@ -48,6 +51,36 @@ real window or against a real installation on any platform.
   a screen reader should read goes through `src/kit/`: GPUI leaves a plain string
   out of the accessibility tree.
 - **No invented data.** A screen that has nothing to show says so.
+- **A screen reads through a live entity.** `api::Live` (`src/api/live.rs`) reads
+  when someone signs in, clears when they sign out, the session ends or the
+  person switches profiles, and reads again when someone signs in again. Its
+  state, `LiveState` in `src/model/live.rs`, is signed out, loading, loaded,
+  empty or failed, and each screen supplies its own rule for empty.
+  `kit::live` draws every state but loaded the same way on every screen, with
+  Try again for a failed read. A read is never tried again by itself, a newer
+  read replaces and aborts an older one, and a read refused for an ended
+  session ends it everywhere. Screens that list the same thing share one
+  entity, such as the organisations of the Account and Organisations screens.
+  A screen does not follow changes yet: it reads once.
+- **A change goes through a dialog.** The change dialog
+  (`src/screens/change_dialog.rs`) asks for what the change needs, builds the
+  SDK's call in `src/api/changes.rs` and hands it to `api::Mutations`, with
+  what to read again once it settles. Submit is disabled while it is on its
+  way. A refusal is worded in the dialog, which stays open; a version conflict
+  (412) says that someone changed the thing meanwhile, and the Console reads it
+  again. When the answer is lost, Try again sends the same call, with the same
+  operation ID and body. The API keeps no receipt of a setup, so a lost answer
+  to one cannot be sent again: the Console reads the account again instead and
+  says so. Closing the dialog never aborts a change, and what it reads again
+  afterwards still happens.
+- **A secret is shown once.** The one-time credential dialog
+  (`src/screens/secret_dialog.rs`) shows a credential with a warning that it is
+  not shown again, and a Copy button. Only "I have saved it" closes it, not
+  Escape or a click beside it, and the dialog then drops the credential, whose
+  memory the SDK's `Secret` wipes.
+- **A dialog keeps the keyboard.** It is named by its title, takes the focus in
+  its first field, keeps it inside, and gives it back to the control that
+  opened it when it closes. Escape closes a change dialog.
 
 `tests/boundaries.rs` checks the rules on the SDK, `src/api/`, GPUI Kit,
 `src/model/` and wire types: no file outside `src/api/` derives `Serialize` or
@@ -61,13 +94,21 @@ real window or against a real installation on any platform.
 | `src/lib.rs` | The window and its options |
 | `src/shell.rs` | Navigation, history, keys, menu and the current screen |
 | `src/model/` | Routes, history, session, account, form checks, palette, error text and every string |
-| `src/kit/` | The controls, such as buttons and text fields, and the theme, on GPUI Kit |
+| `src/model/live.rs` | The states of data that a screen reads |
+| `src/model/text/` | Every string: shared ones in `mod.rs`, and one file for each screen with many |
+| `src/kit/` | The controls, such as buttons, text fields and dialogs, the states of read data, and the theme, on GPUI Kit |
 | `src/bridge.rs` | The tokio runtime and the step from an SDK future to a GPUI task |
 | `src/api/` | The SDK client, the session and the changes that were sent |
+| `src/api/live.rs` | Data that a screen reads, as an entity that follows the session |
+| `src/api/changes.rs` | The changes that the screens send, and what each reads again |
 | `src/api/sign_in.rs` | Signing in and out, and setting up an account |
 | `src/api/profiles.rs` | Listing, choosing, adding and removing profiles |
-| `src/screens/` | Screens with data of their own, such as the account |
+| `src/screens/` | Screens with data of their own. `mod.rs` keeps one entity per built route, made on its first visit, so a screen that is never opened reads nothing |
 | `src/screens/connection.rs` | The connection screen: sign-in, profiles and setup |
+| `src/screens/account.rs` | The account, its name and organisations, and invitations |
+| `src/screens/installation.rs` | The installation's settings and diagnostics, for an operator |
+| `src/screens/organisations.rs` and `organisation.rs` | The organisations, a new one, and one organisation |
+| `src/screens/change_dialog.rs` and `secret_dialog.rs` | The dialog that sends a change, and the one that shows a secret once |
 | `tests/` | Tests of the whole window, without a display |
 | `examples/snapshot/` | Draws a screen to a PNG file, for development |
 
@@ -176,6 +217,41 @@ A read that the API refuses for an ended session ends the session everywhere.
 Other errors stay on the screen that read. Reads are not tried again on their
 own: a person chooses Try again.
 
+## Screens
+
+Who sees an action follows the operation's `x-authorization` in the contract.
+
+- **Account.** The details come from `getMe`, the organisations' names from
+  `listOrganisations`. **Change name** sends `editMe` with the name and, as
+  If-Match, the account's version from `getMe`; then the Console reads `getMe`
+  again, so the navigation and the screen show the new name. **Accept an
+  invitation** takes a setup credential that an owner issued to this account
+  and sends `redeemSetup` with only the credential and the session, as
+  `canaveral setup --accept` does; then it reads `getMe` and the organisations
+  again, so the new membership shows. The API gives a used, an expired, an
+  unknown credential and one meant to set up a new account the same refusal,
+  `invalid_credentials`, and so does the Console, which empties the field. A
+  refusal of the credential does not end the session. Text that is not a setup
+  credential is refused before anything is sent, and a rate limit says how long
+  to wait.
+- **Installation.** Only an operator may read it, so anybody else is told so
+  and nothing is read. The settings come from `getInstallation`: the name, the
+  ID, when it was created and its revision. **Rename** sends
+  `editInstallation` on that revision. The diagnostics come from
+  `getInstallationDiagnostics`, with every field under a plain label. The
+  control node that answers the request reports them, and the screen says so:
+  another control node may report other values.
+- **Organisations.** `listOrganisations`, every page, with each organisation's
+  state and its member and project counts. **New organisation**, shown only to
+  an operator, sends `createOrganisation` with a new organisation ID, a name
+  and the account ID of its first owner, without issuing a setup credential.
+  **Open** goes to the organisation's own screen, which reads
+  `getOrganisation`. That screen is a route with the organisation's ID: the
+  navigation highlights Organisations, and Back and Forward reach it like any
+  other screen. Its members, invitations and audit come in a later step. The
+  API cannot rename an organisation: `editOrganisation` only disables or
+  enables one, which the Console does not offer yet.
+
 ## Theme
 
 The Console follows the system appearance and has no switch of its own. The
@@ -200,6 +276,7 @@ colours are in `src/model/palette.rs`, with tests for their contrast, and
 | `Mod`+`1` to `Mod`+`9` | Go to a screen, in the order of the navigation |
 | `Tab` and `Shift`+`Tab` | Move between controls |
 | `Enter` in a text field | Sends its form, such as the sign-in |
+| `Escape` in a dialog | Closes it, except the dialog that shows a secret once |
 | `Mod`+`Q` | Quit |
 
 ## Build, run and test
@@ -235,8 +312,10 @@ The default is the connection screen in light, 1280 by 800 points, with one
 pixel for each point. `--scale 2` matches a Retina display. `--keys` presses keys
 first, which shows the keyboard focus. `--session` picks the session of a fake
 API, with invented data: `signed-out` (the default, with two made-up
-profiles), `signed-in`, `connecting`, `expired` or `unreachable`. Look at both appearances when you change
-what a screen looks like, and do not commit the images.
+profiles), `signed-in` (an operator, so the installation screen has data too),
+`connecting`, `expired` or `unreachable`. Look at both appearances when you
+change what a screen looks like, and do not commit the images. A dialog opened
+with `--keys` is not drawn yet: the image is taken before its entrance ends.
 
 The image has the window's content, without the title bar that the system draws.
 It is an example because Cargo builds examples with the development dependencies
@@ -267,11 +346,11 @@ Each step is one change, in this order.
 - [x] Tokio bridge, a fake client and error text. This change also reads the
   session of the command line tool and adds a read-only account screen.
 - [x] Profiles, sign-in, setup and sign-out
-- [ ] Live-data entity and the account screen. The account screen reads once
+- [x] Live-data entity and the account screen. The account screen reads once
   and has its loading, empty, error and signed-out states. It does not follow
   changes yet.
-- [ ] Mutation and one-time credential dialogs, profile edit and invitations
-- [ ] Installation, organisations and diagnostics
+- [x] Mutation and one-time credential dialogs, profile edit and invitations
+- [x] Installation, organisations and diagnostics
 - [ ] Organisation members, invitations and audit
 - [ ] Project, grants and keys
 - [ ] Nodes, capacity and configuration
@@ -306,6 +385,10 @@ storage supports it.
 - The Apple driver does not advertise the display capability.
 - The daemon does not yet start permanent virtual machines or admit queued
   requests.
+- An organisation cannot be renamed: `editOrganisation` only disables or
+  enables one.
+- The diagnostics describe only the control node that answers. No operation
+  reads them from a chosen node.
 
 ### Open, for the owner
 

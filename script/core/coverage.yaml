@@ -4800,6 +4800,8 @@ coverage:
           - canaveral_console::model::errors::tests::an_unknown_code_is_named_and_still_readable
           - canaveral_console::model::errors::tests::store_and_address_problems_have_wording
           - canaveral_console::model::errors::other_failures::failures_without_a_code_have_wording
+          - canaveral_console::model::errors::other_failures::a_rate_limit_says_how_long_to_wait
+          - canaveral_console::model::errors::other_failures::other_refusals_keep_their_advice_with_retry_after
   - capabilities:
       - feature:console-sign-in-and-out
     checks:
@@ -4851,6 +4853,75 @@ coverage:
           - boundaries::the_sdk_paths_are_read_with_their_groups
           - boundaries::only_the_sdk_brings_an_http_or_websocket_client
           - boundaries::dependencies_are_read_in_every_form
+  - capabilities:
+      - feature:console-live-data
+    checks:
+      - job: core/console
+        tests:
+          - live::a_read_loads_once
+          - live::signing_out_clears_and_signing_in_reads_again
+          - live::a_failed_read_says_why_and_try_again_reads_again
+          - live::an_expired_answer_ends_the_session
+          - live::a_profile_switch_drops_the_old_result
+          - live::a_newer_read_replaces_an_older_one
+          - canaveral_console::model::live::tests::an_answer_is_loaded_or_empty_by_the_screens_rule
+          - canaveral_console::model::live::tests::a_failed_read_keeps_its_wording
+          - canaveral_console::model::live::tests::only_an_answer_has_answered
+  - capabilities:
+      - feature:console-change-dialogs
+    checks:
+      - job: core/console
+        tests:
+          - dialogs::a_dialog_takes_the_focus_and_escape_gives_it_back
+          - dialogs::a_new_name_is_sent_on_the_version_read_and_shown_everywhere
+          - dialogs::a_change_on_an_old_version_says_so_and_reads_again
+          - dialogs::a_lost_answer_is_tried_again_as_the_same_change
+          - dialogs::closing_the_dialog_while_sending_keeps_the_outcome
+          - dialogs::every_control_of_a_dialog_is_read_out
+          - canaveral_console::model::forms::tests::a_name_is_trimmed_and_not_empty
+  - capabilities:
+      - feature:console-one-time-credentials
+    checks:
+      - job: core/console
+        tests:
+          - dialogs::a_secret_is_shown_once_copied_and_forgotten
+  - capabilities:
+      - feature:console-invitations
+    checks:
+      - job: core/console
+        tests:
+          - invitations::accepting_sends_only_the_credential_and_shows_the_new_organisation
+          - invitations::a_refused_credential_says_so_and_is_cleared
+          - invitations::text_that_is_not_a_credential_is_not_sent
+          - invitations::a_rate_limit_says_how_long_to_wait
+          - invitations::a_lost_answer_reads_the_account_again
+  - capabilities:
+      - feature:console-installation
+    checks:
+      - job: core/console
+        tests:
+          - installation::an_operator_sees_the_settings_and_the_diagnostics
+          - installation::only_an_operator_reads_the_installation
+          - installation::a_refused_read_says_why_and_reads_again
+          - installation::an_operator_renames_the_installation
+          - installation::a_rename_on_an_old_version_says_so_and_reads_again
+          - canaveral_console::model::text::installation::tests::every_diagnostic_has_a_label
+          - canaveral_console::model::format::tests::sizes_use_binary_units
+          - canaveral_console::model::format::tests::durations_name_their_two_largest_units
+  - capabilities:
+      - feature:console-organisations
+    checks:
+      - job: core/console
+        tests:
+          - organisations::the_organisations_are_listed
+          - organisations::an_empty_list_says_so
+          - organisations::a_refused_list_says_why
+          - organisations::an_operator_creates_an_organisation
+          - organisations::an_organisation_opens_and_back_and_forward_work
+          - organisations::a_missing_organisation_says_so
+          - canaveral_console::model::route::tests::a_detail_screen_belongs_to_its_list
+          - canaveral_console::model::history::tests::detail_screens_are_retraced_too
+          - canaveral_console::model::text::organisations::tests::counts_read_well
   - capabilities:
       - feature:release-reproducible-packages
     checks:

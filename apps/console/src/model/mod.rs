@@ -6,6 +6,7 @@ pub mod errors;
 pub mod format;
 pub mod forms;
 pub mod history;
+pub mod live;
 pub mod palette;
 pub mod route;
 pub mod session;

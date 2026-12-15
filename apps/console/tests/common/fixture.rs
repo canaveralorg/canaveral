@@ -154,3 +154,65 @@ pub fn organisations() -> Value {
         "watchCursor": "c1",
     })
 }
+
+/// The ID of Example Lab, the first organisation of [`organisations`].
+pub const LAB: &str = "7e000000-0000-4000-8000-000000000001";
+
+impl Fixture {
+    /// The API knows Ada Example as an operator, and answers each read of the
+    /// Installation screen once.
+    pub fn answer_operator(&self) {
+        self.api.reply("getMe", FakeResponse::new(200, operator()));
+        self.api
+            .reply("listOrganisations", FakeResponse::new(200, organisations()));
+        self.answer_installation();
+    }
+
+    /// The installation and its diagnostics, once each.
+    pub fn answer_installation(&self) {
+        self.api
+            .reply("getInstallation", FakeResponse::new(200, installation()));
+        self.api.reply(
+            "getInstallationDiagnostics",
+            FakeResponse::new(200, diagnostics()),
+        );
+    }
+}
+
+/// Ada Example, as an operator of the installation.
+pub fn operator() -> Value {
+    let mut me = me();
+    me["account"]["operator"] = json!(true);
+    me
+}
+
+pub fn installation() -> Value {
+    json!({
+        "id": "1a000000-0000-4000-8000-000000000001", "name": "Example Installation",
+        "createdAt": 1_765_756_800, "version": 3,
+    })
+}
+
+pub fn diagnostics() -> Value {
+    json!({
+        "daemonVersion": "0.10.0", "nodeId": "4d000000-0000-4000-8000-000000000001",
+        "roles": ["control", "host"], "uptimeSeconds": 93_784,
+        "store": { "lastApplied": 412, "schemaVersion": 3, "sizeBytes": 2_097_152 },
+    })
+}
+
+/// Example Lab, as `getOrganisation` answers.
+pub fn organisation() -> Value {
+    json!({
+        "id": LAB, "name": "Example Lab", "state": "active", "createdAt": 1_765_756_800,
+        "ownerSetup": "complete", "memberCount": 3, "projectCount": 2,
+    })
+}
+
+/// A setup credential, made up for this run.
+pub fn setup_credential() -> String {
+    generate_credential(CredentialKind::Setup)
+        .unwrap()
+        .expose()
+        .to_owned()
+}

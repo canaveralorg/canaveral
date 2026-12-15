@@ -1,6 +1,12 @@
 //! What the interface says. Every visible or spoken string is here, in
 //! [`Route::title`](super::route::Route::title) or in
-//! [`errors`](super::errors), so it can be translated.
+//! [`errors`](super::errors), so it can be translated. A screen with many
+//! words has a module of its own.
+
+pub mod account;
+pub mod dialogs;
+pub mod installation;
+pub mod organisations;
 
 use canaveral_sdk::types::OrganisationRole;
 
@@ -17,6 +23,8 @@ pub const FORWARD: &str = "Forward";
 pub const GO_MENU: &str = "Go";
 pub const QUIT: &str = "Quit Canaveral Console";
 pub const TRY_AGAIN: &str = "Try again";
+pub const CONNECTING: &str = "Connecting…";
+pub const LOADING: &str = "Loading…";
 
 pub const ACCOUNT_SECTION: &str = "Details";
 pub const NAME: &str = "Name";
@@ -149,6 +157,14 @@ pub fn connection(session: &Session, address: &str, profile: Option<&str>) -> Ve
 pub fn account_unavailable(session: &Session) -> Vec<String> {
     match session {
         Session::Connecting => vec!["Loading your account…".into()],
+        session => unavailable(session),
+    }
+}
+
+/// What a screen that reads from the API says while nobody is signed in.
+pub fn unavailable(session: &Session) -> Vec<String> {
+    match session {
+        Session::Connecting => vec![CONNECTING.into()],
         Session::SignedIn(_) => Vec::new(),
         Session::SignedOut(_) => vec![
             "You are not signed in.".into(),
