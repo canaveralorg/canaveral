@@ -956,4 +956,204 @@ mod tests {
             }
         }
     }
+
+    fn golden_hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn golden_unhex(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// A fixed record that fills every field of the version 6 format.
+    fn golden_record() -> Record {
+        use crate::renewal::{Execution, Heartbeat, LeaseDuration, LogId, JOURNAL_LIMIT};
+        let target = Target {
+            installation: Uuid::from_u128(0x11),
+            host: Uuid::from_u128(0x12),
+            workload: Uuid::from_u128(0x13),
+        };
+        let placement = Placement {
+            epoch: 3,
+            incarnation: 2,
+            generation: 4,
+        };
+        let origin = ClockOrigin {
+            boot: Uuid::from_u128(0x21),
+            supervisor: 5,
+        };
+        let request = Request {
+            origin,
+            challenge: 7,
+            sent: Instant(100),
+        };
+        let deadline = Deadline {
+            sent: Instant(100),
+            duration_ns: 50,
+            due: Instant(150),
+            initiate_by: Instant(160),
+            complete_by: Instant(170),
+        };
+        let policy = RenewalPolicy {
+            roster: LogId {
+                term: 1,
+                index: 2,
+                leader: Uuid::from_u128(0x31),
+            },
+            duration: LeaseDuration(50),
+            voter_keys_digest: [9; 32],
+        };
+        let expiry = ProtectedLeaseExpired {
+            execution: Uuid::from_u128(0x41),
+            origin,
+            due: Instant(90),
+        };
+        let execution = Execution {
+            target,
+            placement,
+            generation: Uuid::from_u128(0x51),
+        };
+        let mut entries = [None; JOURNAL_LIMIT];
+        entries[0] = Some(Heartbeat {
+            execution,
+            request,
+            policy,
+            term_floor: 6,
+        });
+        Record {
+            supervisor_token: serde_json::from_str(
+                r#"["00000000-0000-0000-0000-000000000061","00000000-0000-0000-0000-000000000062"]"#,
+            )
+            .unwrap(),
+            target,
+            placement,
+            admitted: true,
+            required_revocation: 2,
+            applied_revocation: 1,
+            caught_up: true,
+            process_counter: 5,
+            outstanding: Some(request),
+            request: Some(request),
+            duration_ns: 50,
+            deadline: Some(deadline),
+            last_report: Some(Report {
+                target,
+                origin,
+                clock_floor: Instant(120),
+                placement: Some(placement),
+                authority: Some(deadline),
+                inventory: crate::Inventory::unknown(Some(Uuid::from_u128(0x51))),
+                superseded: Vec::new(),
+                emergency_stop: None,
+                emergency_generation: None,
+                condition: None,
+                protected_lease_expired: Some(expiry),
+            }),
+            renewal_policy: Some(policy),
+            renewal_term: 6,
+            renewal_disabled: true,
+            renewal_journal: Some(Journal {
+                execution,
+                policy,
+                entries,
+            }),
+            pending_expiry: Some(expiry),
+        }
+    }
+
+    /// Pins the bytes of the authority record: magic `CNVS`, version 6, the
+    /// SHA-256 of the payload, then the JSON payload. Changing them needs a
+    /// new version and a migration, never an edit of this constant alone.
+    #[test]
+    fn cnvs_golden() {
+        // Magic, version byte and SHA-256 digest.
+        const HEADER_LEN: usize = 4 + 1 + 32;
+        const HEADER: &str = concat!(
+            "434e5653",                                                         // CNVS
+            "06",                                                               // version 6
+            "93046a4813c8bc852ec7ccb6cff284e6108ed656b337fe293f457169a005ce3e", // SHA-256 of the payload
+        );
+        const PAYLOAD: &str = include_str!("../tests/fixtures/record-cnvs-v6.json");
+        let record = golden_record();
+        let encoded = record.encode().unwrap();
+        assert_eq!(golden_hex(&encoded[..HEADER_LEN]), HEADER);
+        assert_eq!(
+            std::str::from_utf8(&encoded[HEADER_LEN..]).unwrap(),
+            PAYLOAD.trim_end()
+        );
+
+        let golden = [golden_unhex(HEADER), PAYLOAD.trim_end().as_bytes().to_vec()].concat();
+        assert_eq!(Record::decode(&golden).unwrap(), record);
+        assert_eq!(
+            Record::containment(&golden).unwrap(),
+            Containment {
+                target: record.target,
+                supervisor_token: record.supervisor_token,
+            }
+        );
+
+        // Every earlier version of the same magic is refused, not migrated.
+        for version in 1..6 {
+            let mut predecessor = golden.clone();
+            predecessor[4] = version;
+            assert!(matches!(
+                Record::decode(&predecessor),
+                Err(RecordError::UnsupportedVersion(found)) if found == version
+            ));
+        }
+        for length in 0..golden.len() {
+            assert!(
+                Record::decode(&golden[..length]).is_err(),
+                "a record truncated to {length} bytes decoded"
+            );
+        }
+    }
+
+    /// Pins the bytes of the transition receipt: magic `CNVT`, the SHA-256
+    /// of the payload, then the JSON payload naming both record digests and
+    /// the floor of the next record.
+    #[test]
+    fn cnvt_golden() {
+        const HEADER: &str = concat!(
+            "434e5654",                                                         // CNVT
+            "83d1a7fddef4ab1eb6768be8f441336a271671d0939c21d4087a2ac814bd0452", // SHA-256 of the payload
+        );
+        const PAYLOAD: &str = include_str!("../tests/fixtures/transition-cnvt.json");
+        let floor = Floor::from(&golden_record());
+        let receipt = TransitionReceipt {
+            previous: [0xa1; DIGEST_SIZE],
+            next: [0xb2; DIGEST_SIZE],
+            floor,
+        };
+        let encoded = receipt.encode().unwrap();
+        assert_eq!(golden_hex(&encoded[..4 + DIGEST_SIZE]), HEADER);
+        assert_eq!(
+            std::str::from_utf8(&encoded[4 + DIGEST_SIZE..]).unwrap(),
+            PAYLOAD.trim_end()
+        );
+
+        let golden = [golden_unhex(HEADER), PAYLOAD.trim_end().as_bytes().to_vec()].concat();
+        let decoded = TransitionReceipt::decode(&golden).unwrap();
+        assert_eq!(decoded.previous, [0xa1; DIGEST_SIZE]);
+        assert_eq!(decoded.next, [0xb2; DIGEST_SIZE]);
+        assert!(decoded.floor == floor);
+
+        // CNVT has no earlier magic; the record magic is the nearest
+        // neighbour and must never read as a receipt.
+        let mut predecessor = golden.clone();
+        predecessor[..4].copy_from_slice(b"CNVS");
+        assert!(matches!(
+            TransitionReceipt::decode(&predecessor),
+            Err(RecordError::ReceiptMismatch)
+        ));
+        for length in 0..golden.len() {
+            assert!(
+                TransitionReceipt::decode(&golden[..length]).is_err(),
+                "a receipt truncated to {length} bytes decoded"
+            );
+        }
+    }
 }

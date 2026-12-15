@@ -1337,3 +1337,203 @@ impl LocalVolumes {
 
 #[cfg(test)]
 mod tests;
+
+// The golden test lives here rather than in `local/tests.rs` so that it sits
+// beside the format it pins.
+#[cfg(test)]
+mod golden {
+    use super::*;
+
+    fn operation(id: u64) -> OperationId {
+        NonZeroU64::new(id).unwrap()
+    }
+
+    fn uuid<T: TryFrom<Uuid>>(id: u128) -> T
+    where
+        T::Error: std::fmt::Debug,
+    {
+        T::try_from(Uuid::from_u128(id)).unwrap()
+    }
+
+    fn binding(inode: u64, nonce: u128) -> Binding {
+        serde_json::from_value(serde_json::json!({
+            "file": { "device": 7, "inode": inode },
+            "nonce": Uuid::from_u128(nonce),
+        }))
+        .unwrap()
+    }
+
+    /// Pins the bytes of the local volume journal: magic `CNVOL03` and a NUL,
+    /// the SHA-256 of the payload, then the JSON payload. Changing them needs
+    /// a new magic and a migration, never an edit of this constant alone.
+    #[test]
+    fn cnvol03_golden() {
+        const HEADER: &str = concat!(
+            // CNVOL03 and a NUL
+            "434e564f4c303300",
+            // SHA-256 of the payload
+            "1171bd72a9eecb65933fb246f6919136db6bd50917b5b40242e53e85b413093d",
+        );
+        const PAYLOAD: &str = include_str!("../tests/fixtures/volume-journal-cnvol03.json");
+        let limits = Limits {
+            max_volumes: 4,
+            max_receipts: 8,
+            max_logical_bytes: 1 << 20,
+        };
+        let identity = Identity {
+            volume: uuid(0x11),
+            copy: uuid(0x12),
+            generation: operation(2),
+            epoch: operation(3),
+            consumer: uuid(0x13),
+        };
+        let holder = Identity {
+            epoch: operation(4),
+            consumer: uuid(0x14),
+            ..identity
+        };
+        let removed = Identity {
+            volume: uuid(0x21),
+            copy: uuid(0x22),
+            generation: operation(1),
+            epoch: operation(1),
+            consumer: uuid(0x23),
+        };
+        let attestation = StopAttestation {
+            proof: uuid(0x15),
+            stopped: identity,
+        };
+        let exposure = Exposure::Descriptor(Confinement::OtherUser);
+        let attached = Entry {
+            identity,
+            binding: binding(1, 0x31),
+            logical: 8192,
+            last_holder: Some(holder),
+            last_resolution: Some(attestation),
+            attached: Some(exposure),
+            deleted: false,
+        };
+        let deleted = Entry {
+            identity: removed,
+            binding: binding(2, 0x32),
+            logical: 4096,
+            last_holder: None,
+            last_resolution: None,
+            attached: None,
+            deleted: true,
+        };
+        let journal = Journal {
+            entries: vec![attached, deleted],
+            floor: Some(operation(4)),
+            receipts: BTreeMap::from([
+                (
+                    operation(5),
+                    Receipt {
+                        identity,
+                        action: Action::Provision(8192),
+                        outcome: Outcome::Provisioned(
+                            Usage {
+                                logical: 8192,
+                                allocated: 4096,
+                            },
+                            CopyFloor::of(&attached),
+                        ),
+                    },
+                ),
+                (
+                    operation(6),
+                    Receipt {
+                        identity: holder,
+                        action: Action::Attach(exposure),
+                        outcome: Outcome::Attached(CopyFloor::of(&attached)),
+                    },
+                ),
+                (
+                    operation(7),
+                    Receipt {
+                        identity: removed,
+                        action: Action::Delete,
+                        outcome: Outcome::Deleted(CopyFloor::of(&deleted)),
+                    },
+                ),
+                (
+                    operation(8),
+                    Receipt {
+                        identity: holder,
+                        action: Action::Grow(1 << 21),
+                        outcome: Outcome::Refused(Refusal::InvalidSize),
+                    },
+                ),
+            ]),
+            pending: Some(Intent {
+                request: Request {
+                    operation: operation(9),
+                    identity: holder,
+                },
+                action: Action::Detach(Some(StopAttestation {
+                    proof: uuid(0x16),
+                    stopped: holder,
+                })),
+                binding: Some(binding(1, 0x31)),
+                provision_nonce: Some(Uuid::from_u128(0x41)),
+            }),
+        };
+
+        let encoded = journal.encode().unwrap();
+        // Magic with its NUL, then the SHA-256 digest.
+        let header: String = encoded[..8 + 32]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(header, HEADER);
+        assert_eq!(
+            std::str::from_utf8(&encoded[8 + 32..]).unwrap(),
+            PAYLOAD.trim_end()
+        );
+
+        let header: Vec<u8> = (0..HEADER.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&HEADER[at..at + 2], 16).unwrap())
+            .collect();
+        let golden = [header, PAYLOAD.trim_end().as_bytes().to_vec()].concat();
+        // The journal has no equality; its own encoding stands in for it.
+        let decoded = Journal::decode(&golden, limits).unwrap();
+        assert_eq!(decoded.encode().unwrap(), golden);
+        assert_eq!(decoded.entries.len(), 2);
+        assert_eq!(decoded.entries[0].identity, identity);
+        assert_eq!(decoded.entries[0].last_holder, Some(holder));
+        assert_eq!(decoded.entries[1].identity, removed);
+        assert!(decoded.entries[1].deleted);
+        assert_eq!(decoded.floor, Some(operation(4)));
+        assert_eq!(
+            decoded.receipts.keys().copied().collect::<Vec<_>>(),
+            [5, 6, 7, 8].map(operation)
+        );
+        assert_eq!(
+            decoded.receipts[&operation(8)].outcome,
+            Outcome::Refused(Refusal::InvalidSize)
+        );
+        assert_eq!(
+            decoded.pending.map(|intent| intent.request.operation),
+            Some(operation(9))
+        );
+
+        for magic in [b"CNVOL02\0", b"CNVOL01\0"] {
+            let mut predecessor = golden.clone();
+            predecessor[..8].copy_from_slice(magic);
+            assert!(matches!(
+                Journal::decode(&predecessor, limits),
+                Err(Error::Journal)
+            ));
+        }
+        for length in 0..golden.len() {
+            assert!(
+                matches!(
+                    Journal::decode(&golden[..length], limits),
+                    Err(Error::Journal)
+                ),
+                "a journal truncated to {length} bytes decoded"
+            );
+        }
+    }
+}

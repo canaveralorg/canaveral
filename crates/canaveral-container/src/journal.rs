@@ -371,3 +371,108 @@ impl Drop for Journal {
 fn digest(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// The journal frames any payload; this stands in for the runtime state.
+    #[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+    struct Sample {
+        organisation: Uuid,
+        replicas: Vec<String>,
+        floor: Option<u64>,
+        sequence: u64,
+    }
+
+    /// Pins the bytes of the replica journal file `.replicas`: magic
+    /// `CNVREPL4`, the SHA-256 of the payload, then the JSON payload; and
+    /// the JSON shape of the directory anchor that vouches for it. Changing
+    /// them needs a new magic and a migration, never an edit of this
+    /// constant alone.
+    #[test]
+    fn cnvrepl4_golden() {
+        const HEADER: &str = concat!(
+            // CNVREPL4
+            "434e565245504c34",
+            // SHA-256 of the payload
+            "68ffd763fbcbcfe9faf3dcdc3a59237e9f2e513b4675861a19f84587f669e425",
+        );
+        const PAYLOAD: &str = r#"{"organisation":"00000000-0000-0000-0000-000000000011","replicas":["web","sidecar"],"floor":4,"sequence":9}"#;
+        const ANCHOR_JSON: &str = r#"{"root":"00000000-0000-0000-0000-000000000021","device":7,"inode":8,"digest":[161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161,161],"initializing":false}"#;
+        let sample = Sample {
+            organisation: Uuid::from_u128(0x11),
+            replicas: vec!["web".into(), "sidecar".into()],
+            floor: Some(4),
+            sequence: 9,
+        };
+        let initial = || Sample {
+            organisation: Uuid::from_u128(0x11),
+            replicas: Vec::new(),
+            floor: None,
+            sequence: 0,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = path.join(".replicas");
+
+        let mut journal = Journal::open(&path).unwrap();
+        assert_eq!(journal.load(initial()).unwrap(), initial());
+        journal.store(&sample).unwrap();
+        drop(journal);
+        let encoded = std::fs::read(&file).unwrap();
+        let header: String = encoded[..8 + 32]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(header, HEADER);
+        assert_eq!(std::str::from_utf8(&encoded[8 + 32..]).unwrap(), PAYLOAD);
+
+        let header: Vec<u8> = (0..HEADER.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&HEADER[at..at + 2], 16).unwrap())
+            .collect();
+        let golden = [header, PAYLOAD.as_bytes().to_vec()].concat();
+
+        // The anchor is pinned with fixed identities; a live one names the
+        // real lock file and a random root.
+        let anchor = Anchor {
+            root: Uuid::from_u128(0x21),
+            device: 7,
+            inode: 8,
+            digest: [0xa1; 32],
+            initializing: false,
+        };
+        assert_eq!(serde_json::to_string(&anchor).unwrap(), ANCHOR_JSON);
+        let decoded: Anchor = serde_json::from_str(ANCHOR_JSON).unwrap();
+        assert_eq!(
+            (decoded.root, decoded.device, decoded.inode, decoded.digest),
+            (anchor.root, anchor.device, anchor.inode, anchor.digest)
+        );
+        assert!(!decoded.initializing);
+
+        // Write an image and make the anchor vouch for it, so that only the
+        // envelope check stands between the image and a load.
+        let vouch_and_load = |image: &[u8]| {
+            let mut journal = Journal::open(&path).unwrap();
+            journal.anchor.as_mut().unwrap().digest = digest(image);
+            journal.pin().unwrap();
+            drop(journal);
+            std::fs::write(&file, image).unwrap();
+            Journal::open(&path).unwrap().load(initial())
+        };
+        assert_eq!(vouch_and_load(&golden).unwrap(), sample);
+
+        let mut predecessor = golden.clone();
+        predecessor[..8].copy_from_slice(b"CNVREPL3");
+        assert!(matches!(vouch_and_load(&predecessor), Err(Error::Journal)));
+        for length in [0, 7, 8, 39, 40, golden.len() - 1] {
+            assert!(
+                matches!(vouch_and_load(&golden[..length]), Err(Error::Journal)),
+                "a journal truncated to {length} bytes loaded"
+            );
+        }
+    }
+}
