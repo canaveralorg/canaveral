@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 pub(crate) mod compute;
 mod container;
+mod endpoint_projection;
 mod ephemeral;
 mod lease_key;
 pub use lease_key::LeaseCredential;
@@ -1123,7 +1124,12 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
     let identity = identify(reader, query.actor, at)?;
     let value = match query.kind {
         QueryKind::Hostname(query) => network::read_hostname(reader, identity, query)?,
-        QueryKind::Ingress(query) => network::read_ingress(reader, identity, query)?,
+        QueryKind::Ingress(query) => network::read_ingress(
+            reader,
+            identity,
+            query,
+            &endpoint_projection::ComposedEndpoints { reader },
+        )?,
         QueryKind::Get(Subject::Installation) => {
             check(
                 reader,
@@ -1145,7 +1151,13 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             if let Resource::Permanent(permanent) = &mut value {
                 remote_service::project_status(reader, object, permanent)
                     .map_err(projection_failure)?;
-                network::project_status(reader, object, permanent).map_err(projection_failure)?;
+                network::project_status(
+                    reader,
+                    object,
+                    permanent,
+                    &endpoint_projection::ComposedEndpoints { reader },
+                )
+                .map_err(projection_failure)?;
             }
             View::Resource(value)
         }
@@ -1304,7 +1316,25 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             View::PermanentScanAfter(reader.next_object_id(collection, after)?)
         }
         QueryKind::ProjectEndpoints { consumer } => {
-            project_endpoints::read(reader, identity, consumer)?
+            // Composition authorises the consumer and supplies the ready
+            // replicas; Network addresses them in its committed network.
+            let project = endpoint_projection::consumer_project(reader, identity, consumer)?;
+            project_endpoints::read(
+                reader,
+                project,
+                (
+                    consumer.node(),
+                    permanent_assignment(consumer.object, consumer.replica),
+                ),
+                |assignments, clock| {
+                    endpoint_projection::project_candidates(
+                        reader,
+                        consumer.object.collection,
+                        assignments,
+                        clock,
+                    )
+                },
+            )?
         }
         QueryKind::ServiceEndpoints {
             object,

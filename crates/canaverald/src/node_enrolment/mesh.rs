@@ -200,13 +200,16 @@ pub(super) struct Request {
     pub applied: Option<u64>,
 }
 
+/// One mesh member a plan names: the Network-side fact control derives from
+/// a Cluster member (see `control::mesh_members`). The plan names no Cluster
+/// record.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PlannedPeer {
-    node: Uuid,
-    incarnation: u64,
-    public_key: String,
-    endpoint: SocketAddr,
+pub(super) struct PlannedPeer {
+    pub(super) node: Uuid,
+    pub(super) incarnation: u64,
+    pub(super) public_key: String,
+    pub(super) endpoint: SocketAddr,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -297,32 +300,6 @@ pub(super) fn replacement(
     Ok((&next != before).then_some(next))
 }
 
-fn planned(node: &Node) -> Option<PlannedPeer> {
-    if node.cluster.state != NodeState::Active
-        || (!node.cluster.roles.control && node.cluster.roles.host.is_empty())
-    {
-        return None;
-    }
-    let identity = &node.cluster.identity;
-    if !identity
-        .endpoints
-        .iter()
-        .any(|value| value.starts_with(MESH_ENDPOINT_PREFIX))
-    {
-        return None;
-    }
-    let Some(endpoint) = identity.mesh_endpoint() else {
-        tracing::warn!(node_id = %node.id, condition = "mesh_endpoint_invalid", "ignoring invalid mesh publication");
-        return None;
-    };
-    Some(PlannedPeer {
-        node: node.id,
-        incarnation: node.cluster.incarnation,
-        public_key: identity.mesh_public_key.clone(),
-        endpoint,
-    })
-}
-
 fn mesh_key(value: &str) -> Option<[u8; 32]> {
     STANDARD.decode(value).ok()?.try_into().ok()
 }
@@ -332,7 +309,7 @@ impl Plan {
         recipient: SubjectId,
         scope: Scope,
         revision: u64,
-        nodes: &[Node],
+        members: &[PlannedPeer],
         request: &Request,
     ) -> Result<Self, Failure> {
         if scope.installation != recipient.installation_id || scope.epoch != EPOCH {
@@ -340,14 +317,13 @@ impl Plan {
         }
         let mut peers = Vec::new();
         let mut admitted = false;
-        for node in nodes {
-            let Some(peer) = planned(node) else { continue };
+        for peer in members {
             if peer.node == recipient.node_id {
                 admitted = peer.incarnation == recipient.incarnation
                     && mesh_key(&peer.public_key) == Some(request.public_key)
                     && peer.endpoint == request.endpoint;
             } else {
-                peers.push(peer);
+                peers.push(peer.clone());
                 if peers.len() > MAX_PEERS {
                     return Err(unavailable());
                 }
@@ -368,7 +344,7 @@ impl Plan {
 
     pub(super) fn add_project_networks(
         &mut self,
-        slices: Vec<ProjectNetworkSlice>,
+        slices: Vec<canaveral_domain::network::ProjectNetworkSlice>,
     ) -> Result<(), Failure> {
         for slice in slices {
             if self.peers.iter().any(|peer| {

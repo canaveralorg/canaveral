@@ -15,6 +15,7 @@ mod ports;
 
 pub use ingress::IngressBudget;
 pub(in crate::apply) use mesh_admission::{attest as attest_mesh, mesh_admitted, Gate};
+pub(in crate::apply) use ports::EndpointGrants;
 use ports::IngressHost;
 
 /// Network's admission for a mutation: hostname first, then ingress.
@@ -70,11 +71,12 @@ pub(in crate::apply) fn prepare(
     reader: &impl Reader,
     identity: Identity,
     command: &CommandV2,
+    grants: &impl EndpointGrants,
 ) -> Decision<Plan> {
     if hostname_mutation(&command.mutation) {
-        hostname::prepare(reader, identity, command)
+        hostname::prepare(reader, identity, command, grants)
     } else if ingress_mutation(&command.mutation) {
-        ingress::prepare(reader, identity, command)
+        ingress::prepare(reader, identity, command, grants)
     } else {
         Err(StoreError::Corrupt.into())
     }
@@ -107,8 +109,9 @@ pub(in crate::apply) fn read_ingress(
     reader: &impl Reader,
     identity: Identity,
     query: IngressQuery,
+    grants: &impl EndpointGrants,
 ) -> Decision<View> {
-    ingress::read(reader, identity, query)
+    ingress::read(reader, identity, query, grants)
 }
 
 /// Network's maintenance when the clock advances.
@@ -125,8 +128,9 @@ pub(in crate::apply) fn project_status(
     reader: &impl Reader,
     object: Object,
     value: &mut PermanentResource,
+    grants: &impl EndpointGrants,
 ) -> Decision<()> {
-    ingress::project_status(reader, object, value)
+    ingress::project_status(reader, object, value, grants)
 }
 
 /// Refuse to edit or delete a route that is still published or claimed.

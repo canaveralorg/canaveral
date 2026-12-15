@@ -26,6 +26,7 @@ use tokio::{
 
 const CA_FILE: &str = "control-ca.json";
 
+mod endpoints_control;
 mod ingress_control;
 #[path = "replica.rs"]
 pub(super) mod replica;
@@ -1313,11 +1314,7 @@ async fn connection(
     }
     if let Request::PlacementV1 { request } = request {
         let report = matches!(request, placement::Request::Report { .. });
-        let reply_limit = if matches!(request, placement::Request::ProjectEndpoints { .. }) {
-            placement::PROJECT_ENDPOINT_REPLY_BYTES
-        } else {
-            placement::REPLY_BYTES
-        };
+        let reply_limit = endpoints_control::reply_limit(&request);
         let (reply, named) = match peer {
             Some(chain) => match placement_reply(&mut stream, services, &chain, request).await {
                 Ok(reply) => (Reply::PlacementV1 { reply }, None),
@@ -1471,7 +1468,7 @@ async fn placement_reply(
     request: placement::Request,
 ) -> Result<placement::Reply, Failure> {
     let store = services.store;
-    let project_read = matches!(request, placement::Request::ProjectEndpoints { .. });
+    let project_read = endpoints_control::is_project_read(&request);
     let (current, project_roster) = if project_read {
         let unavailable = Failure::Api(ErrorCode::ServiceClockUnavailable);
         services
@@ -1746,23 +1743,8 @@ async fn placement_reply(
             }
         }
         placement::Request::ProjectEndpoints { nonce, consumer } => {
-            if nonce.is_nil() {
-                return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
-            }
-            let roster = project_roster.ok_or_else(crypto_error)?;
-            // The read runs as the authenticated host: the domain refuses a
-            // consumer that is not one of its own executions.
-            let snapshot = store
-                .read_project_endpoints(roster, subject.actor(), consumer)
-                .await
-                .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
-                .map_err(Failure::Api)?;
-            placement::Reply::ProjectEndpoints {
-                nonce,
-                controller,
-                recipient: subject,
-                snapshot,
-            }
+            endpoints_control::reply(store, project_roster, controller, subject, nonce, consumer)
+                .await?
         }
         placement::Request::ServiceEndpoints {
             nonce,
@@ -1982,9 +1964,44 @@ fn issue_mesh(
             epoch: current.epoch,
         },
         current.mesh_revision,
-        &current.nodes,
+        &mesh_members(&current.nodes),
         request,
     )
+}
+
+/// The Cluster-to-Network fact mapping for mesh plans: every active node
+/// with a role and a valid published mesh endpoint, as the member a plan
+/// names. Joining, removed and roleless nodes, and nodes that published no
+/// mesh endpoint, are not members.
+pub(super) fn mesh_members(nodes: &[Node]) -> Vec<mesh::PlannedPeer> {
+    nodes
+        .iter()
+        .filter_map(|node| {
+            if node.cluster.state != NodeState::Active
+                || (!node.cluster.roles.control && node.cluster.roles.host.is_empty())
+            {
+                return None;
+            }
+            let identity = &node.cluster.identity;
+            if !identity
+                .endpoints
+                .iter()
+                .any(|value| value.starts_with(MESH_ENDPOINT_PREFIX))
+            {
+                return None;
+            }
+            let Some(endpoint) = identity.mesh_endpoint() else {
+                tracing::warn!(node_id = %node.id, condition = "mesh_endpoint_invalid", "ignoring invalid mesh publication");
+                return None;
+            };
+            Some(mesh::PlannedPeer {
+                node: node.id,
+                incarnation: node.cluster.incarnation,
+                public_key: identity.mesh_public_key.clone(),
+                endpoint,
+            })
+        })
+        .collect()
 }
 
 /// How many times a mesh plan fetch reads the snapshot again when the store
@@ -2025,7 +2042,7 @@ async fn at_one_position<C, P, R, RF, S, SF>(
     mut reread: R,
     issue: impl Fn(&C) -> Result<P, Failure>,
     mut slices: S,
-    add: impl Fn(&mut P, Vec<canaveral_domain::ProjectNetworkSlice>) -> Result<(), Failure>,
+    add: impl Fn(&mut P, Vec<canaveral_domain::network::ProjectNetworkSlice>) -> Result<(), Failure>,
 ) -> Result<P, Failure>
 where
     R: FnMut() -> RF,
@@ -2033,7 +2050,7 @@ where
     S: FnMut(u64) -> SF,
     SF: std::future::Future<
         Output = Result<
-            Option<Vec<canaveral_domain::ProjectNetworkSlice>>,
+            Option<Vec<canaveral_domain::network::ProjectNetworkSlice>>,
             canaveral_domain::StoreError,
         >,
     >,
@@ -2059,8 +2076,11 @@ where
 /// has moved past is answered `Unavailable` under its own cause once the
 /// retries are exhausted.
 fn slices_at_plan_position(
-    read: Result<Option<Vec<canaveral_domain::ProjectNetworkSlice>>, canaveral_domain::StoreError>,
-) -> Result<Vec<canaveral_domain::ProjectNetworkSlice>, Failure> {
+    read: Result<
+        Option<Vec<canaveral_domain::network::ProjectNetworkSlice>>,
+        canaveral_domain::StoreError,
+    >,
+) -> Result<Vec<canaveral_domain::network::ProjectNetworkSlice>, Failure> {
     read.map_err(|_| Failure::Api(ErrorCode::Unavailable))?
         .ok_or(Failure::Local(MESH_POSITION_MOVED))
 }
@@ -5580,5 +5600,47 @@ mod tests {
             .await
             .unwrap();
         scan();
+    }
+
+    /// Only active nodes with a role and a valid mesh endpoint become mesh
+    /// members; the member keeps the node's exact incarnation.
+    #[test]
+    fn mesh_members_keep_only_active_roled_nodes_with_a_mesh_endpoint() {
+        let subject = |id: u128| SubjectId {
+            installation_id: Uuid::from_u128(1),
+            node_id: Uuid::from_u128(id),
+            incarnation: 3,
+        };
+        let node = |id: u128| mesh::tests::plan_node(subject(id), [7; 32], "192.0.2.7:51820");
+        let member = node(10);
+        let mut joining = node(11);
+        joining.cluster.state = NodeState::Joining;
+        let mut removed = node(12);
+        removed.cluster.state = NodeState::Removed;
+        let mut roleless = node(13);
+        roleless.cluster.roles.control = false;
+        roleless.cluster.roles.host.clear();
+        let mut unpublished = node(14);
+        unpublished.cluster.identity.endpoints.clear();
+        let invalid = mesh::tests::plan_node(subject(15), [7; 32], "127.0.0.1:51820");
+        let mut host_only = node(16);
+        host_only.cluster.roles.control = false;
+        let members = mesh_members(&[
+            member,
+            joining,
+            removed,
+            roleless,
+            unpublished,
+            invalid,
+            host_only,
+        ]);
+        assert_eq!(
+            members
+                .iter()
+                .map(|peer| (peer.node, peer.incarnation))
+                .collect::<Vec<_>>(),
+            [(Uuid::from_u128(10), 3), (Uuid::from_u128(16), 3)]
+        );
+        assert_eq!(members[0].endpoint, "192.0.2.7:51820".parse().unwrap());
     }
 }

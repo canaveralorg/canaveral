@@ -38,6 +38,7 @@
     "canaveral-domain::apply": "unsplit foundation cluster CVRL-95",
     "canaveral-domain::apply::compute": "compute converted",
     "canaveral-domain::apply::container": "container converted",
+    "canaveral-domain::apply::endpoint_projection": "foundation",
     "canaveral-domain::apply::ephemeral": "environment converted",
     "canaveral-domain::apply::identity": "identity converted",
     "canaveral-domain::apply::lease_key": "unsplit identity environment CVRL-101",

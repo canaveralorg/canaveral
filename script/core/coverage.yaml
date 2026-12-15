@@ -9968,6 +9968,9 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::mesh::tests::plan_binding_replay_and_deadline_keep_the_gate_closed
+          - canaverald-bin::node_enrolment::mesh::tests::projected_plan_bytes_stay_pinned
+          - canaverald-bin::node_enrolment::mesh::tests::a_member_of_another_incarnation_is_not_admitted_and_its_route_is_refused
+          - canaverald-bin::node_enrolment::control::tests::mesh_members_keep_only_active_roled_nodes_with_a_mesh_endpoint
           - canaverald-bin::node_enrolment::mesh::tests::journal_cuts_require_a_new_revision_before_reopening
   - capabilities:
       - mesh-operation:Mesh.stage_direct_probe
@@ -10984,9 +10987,17 @@ coverage:
           - canaverald-bin::node_enrolment::executor::project_endpoints::tests::budget_is_shared_across_execution_handover_and_project_churn
           - canaverald-bin::node_enrolment::executor::project_endpoints::tests::duplicate_replicas_and_ambiguous_slices_fail_closed
           - canaverald-bin::node_enrolment::control::renewal_tests::project_endpoint_reads_run_as_the_authenticated_host
+          - canaverald-bin::node_enrolment::control::endpoints_control::tests::a_nil_nonce_is_refused_before_the_store_is_read
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::project_endpoint_snapshot_reads_ready_remote_replicas_and_withdraws_only_the_fenced_member
+          - canaveral_domain::network::endpoints::tests::a_candidate_on_a_slice_of_another_incarnation_is_corrupt
+          - canaveral_domain::network::endpoints::tests::shuffled_candidates_give_byte_identical_snapshots
+          - canaveral_domain::network::endpoints::tests::empty_slices_are_omitted
+          - canaveral_domain::network::endpoints::tests::a_consumer_outside_the_network_has_no_address
+          - canaveral_domain::apply::project_endpoints::tests::ingress_sources_never_appear_as_endpoints
+          - canaveral_domain::apply::endpoint_projection::tests::consumer_refusals_keep_their_codes_and_precedence
+          - canaveral_domain::apply::endpoint_projection::tests::a_reservation_on_another_node_is_corrupt
           - canaveral_store::replication::tests::project_endpoint_read_checks_applied_single_voter_and_refuses_a_learner
   - capabilities:
       - feature:project-dns-local-first-rotation
@@ -11451,6 +11462,9 @@ coverage:
           - canaveral_domain::apply::network::ingress::budget::tests::project_share_division_is_deterministic_and_conserves_capacity
           - canaveral_domain::apply::network::ingress::budget::tests::retained_ingress_shares_conserve_capacity_across_layout_and_cap_changes
           - canaveral_domain::apply::network::ingress::budget::tests::live_ingress_grants_conserve_the_committed_cap_across_small_histories
+          - canaveral_domain::apply::network::ingress::projection::tests::endpoint_grants::only_ready_replicas_on_routed_slices_become_backends
+          - canaveral_domain::apply::network::ingress::projection::tests::endpoint_grants::a_withdrawn_replica_disappears_from_the_next_projection
+          - canaveral_domain::apply::network::ingress::projection::tests::endpoint_grants::a_replaced_permit_appears_only_once_ready
           - command_roundtrip::command_roundtrip
   - capabilities:
       - feature:ingress-tcp-forwarding-deadline-and-budgets

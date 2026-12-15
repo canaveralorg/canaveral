@@ -1092,24 +1092,7 @@ impl Host {
         &self,
         work: PermanentWork,
     ) -> Result<ProjectEndpointSnapshot, Failure> {
-        let member = self.member()?;
-        let (subject, key) = member.local_identity()?;
-        if subject != self.queue.subject {
-            return Err(local("host_executor_enrolment_changed"));
-        }
-        let request = placement::Request::ProjectEndpoints {
-            nonce: Uuid::new_v4(),
-            consumer: work,
-        };
-        let (probe, _unused) = mesh::probe_channel();
-        let reply = member::contact_placement(&member, &key, request, probe).await?;
-        let placement::Reply::ProjectEndpoints { snapshot, .. } = reply else {
-            return Err(crypto_error());
-        };
-        if !project_endpoints::valid(&snapshot) {
-            return Err(crypto_error());
-        }
-        Ok(snapshot)
+        project_endpoints::request(&self.member()?, self.queue.subject, work).await
     }
 
     fn member(&self) -> Result<member::MemberState, Failure> {

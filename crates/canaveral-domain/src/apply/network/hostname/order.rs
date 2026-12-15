@@ -907,6 +907,7 @@ mod tests {
                         challenge_ack: None,
                     },
                 },
+                &crate::apply::endpoint_projection::ComposedEndpoints { reader: &*tx },
             ) else {
                 panic!("could not issue HTTPS projection");
             };

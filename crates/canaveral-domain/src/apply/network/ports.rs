@@ -2,7 +2,8 @@
 //! that reads Identity's records, calls Identity's queries or calls Cluster's
 //! node helpers; the rest of Network takes the decisions and facts made here
 //! as inputs. CVRL-95's published node facts later replace the Cluster
-//! adapters below.
+//! adapters below. Container's ready replicas reach Network only through
+//! the [`EndpointGrants`] port, which composition implements.
 
 use super::*;
 use crate::apply::identity;
@@ -167,17 +168,59 @@ pub(in crate::apply::network) fn find_ingress_host(
     )
 }
 
-/// Whether the incarnation `node` can still run container workloads of
-/// `project`; `StaleIncarnation` when the node has moved on.
-pub(in crate::apply::network) fn container_eligible(
-    reader: &impl Reader,
-    node: NodeActor,
-    project: ProjectScope,
-) -> Decision<bool> {
-    Ok(remote_service::eligible(
-        &mutation::current_node(reader, node)?,
-        project,
-    ))
+/// Network's endpoint input: what a service declares and which of its
+/// replicas are ready to receive traffic. Composition implements it from
+/// committed Container and Cluster facts (`apply::endpoint_projection`), so
+/// Network never reads Container's records or judges readiness itself.
+pub(in crate::apply) trait EndpointGrants {
+    /// The port named `port_name` of the service `service_id` in `project`:
+    /// `Some` exactly when the service exists, is desired and declares that
+    /// port. A row that is not a service is `Corrupt`.
+    fn declared_port(
+        &self,
+        project: ProjectScope,
+        service_id: Uuid,
+        port_name: &str,
+    ) -> Decision<Option<u16>>;
+
+    /// The ready replicas of the service `service_id` at the committed clock
+    /// `clock` whose hosts may still serve `project`, in replica order.
+    fn ready(
+        &self,
+        project: ProjectScope,
+        service_id: Uuid,
+        clock: Timestamp,
+    ) -> Decision<Vec<crate::network::EndpointCandidate>>;
+}
+
+/// A fixed endpoint input for Network's own tests: one declared port and
+/// the candidates of every service.
+#[cfg(test)]
+#[derive(Default)]
+pub(in crate::apply) struct FakeEndpoints {
+    pub(in crate::apply) port: Option<u16>,
+    pub(in crate::apply) ready: Vec<crate::network::EndpointCandidate>,
+}
+
+#[cfg(test)]
+impl EndpointGrants for FakeEndpoints {
+    fn declared_port(&self, _: ProjectScope, _: Uuid, _: &str) -> Decision<Option<u16>> {
+        Ok(self.port)
+    }
+
+    fn ready(
+        &self,
+        _: ProjectScope,
+        service_id: Uuid,
+        _: Timestamp,
+    ) -> Decision<Vec<crate::network::EndpointCandidate>> {
+        Ok(self
+            .ready
+            .iter()
+            .filter(|candidate| candidate.service_id == service_id)
+            .copied()
+            .collect())
+    }
 }
 
 /// Bump the capacity ledger revision of `node` and rewrite its record, in

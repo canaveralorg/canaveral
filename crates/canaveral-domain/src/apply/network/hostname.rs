@@ -433,6 +433,7 @@ fn create(
     route: Object,
     route_generation: Version,
     nodes: &[Uuid],
+    grants: &impl EndpointGrants,
 ) -> Decision<Plan> {
     let project = ingress::route_project(route)?;
     let row = permanent::row(reader, route)?;
@@ -448,7 +449,7 @@ fn create(
     let hostname = canonical_hostname(&hostname)?;
     if row.state != PermanentState::Desired
         || spec.audience != RouteAudience::Public
-        || !ingress::backend_exists(reader, project, &spec.backend)?
+        || !ingress::backend_exists(grants, project, &spec.backend)?
         || nodes.is_empty()
         || nodes.len() > MAX_INGRESS_NODES_PER_ROUTE
     {
@@ -864,6 +865,7 @@ pub(in crate::apply::network) fn prepare(
     reader: &impl Reader,
     identity: Identity,
     command: &CommandV2,
+    grants: &impl EndpointGrants,
 ) -> Decision<Plan> {
     let mut plan = Plan::new(Applied::Empty);
     let (route, generation) = match &command.mutation {
@@ -903,7 +905,7 @@ pub(in crate::apply::network) fn prepare(
             route,
             route_generation,
             nodes,
-        } => return create(reader, *route, *route_generation, nodes),
+        } => return create(reader, *route, *route_generation, nodes, grants),
         Mutation::VerifyHostname { route, .. }
         | Mutation::WithdrawHostname { route }
         | Mutation::RefreshHostnameProof { route, .. } => (*route, None),

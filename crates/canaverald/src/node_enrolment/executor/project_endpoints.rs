@@ -369,6 +369,34 @@ pub(super) fn valid(snapshot: &ProjectEndpointSnapshot) -> bool {
         })
 }
 
+/// Network's client for the project endpoint read: asks placement for the
+/// snapshot of the consumer `work` as the enrolled host `expected`, and
+/// accepts only a project endpoint reply that passes [`valid`].
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) async fn request(
+    member: &member::MemberState,
+    expected: SubjectId,
+    work: PermanentWork,
+) -> Result<ProjectEndpointSnapshot, Failure> {
+    let (subject, key) = member.local_identity()?;
+    if subject != expected {
+        return Err(local("host_executor_enrolment_changed"));
+    }
+    let request = placement::Request::ProjectEndpoints {
+        nonce: Uuid::new_v4(),
+        consumer: work,
+    };
+    let (probe, _unused) = mesh::probe_channel();
+    let reply = member::contact_placement(member, &key, request, probe).await?;
+    let placement::Reply::ProjectEndpoints { snapshot, .. } = reply else {
+        return Err(crypto_error());
+    };
+    if !valid(&snapshot) {
+        return Err(crypto_error());
+    }
+    Ok(snapshot)
+}
+
 pub(super) fn owns(slice: &ProjectNetworkSlice, address: std::net::Ipv4Addr) -> bool {
     u32::from(address)
         .checked_sub(u32::from(slice.base))

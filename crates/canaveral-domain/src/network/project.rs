@@ -145,6 +145,13 @@ impl ProjectNetwork {
         let offset = slice.members.get(&assignment)?;
         Some((self.base(slot) + u32::from(*offset)).into())
     }
+
+    /// The address of a consumer's own reservation `assignment` on the exact
+    /// incarnation `node`, or `None` when the consumer is outside this
+    /// network.
+    pub fn consumer_address(&self, node: NodeActor, assignment: Uuid) -> Option<Ipv4Addr> {
+        self.address(node, assignment)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

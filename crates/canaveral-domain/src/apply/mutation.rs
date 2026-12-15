@@ -481,7 +481,12 @@ pub(super) fn prepare(
     let at = command.at;
     let version = command.if_match;
     match &command.mutation {
-        mutation if network::owns(mutation) => network::prepare(reader, identity, command),
+        mutation if network::owns(mutation) => network::prepare(
+            reader,
+            identity,
+            command,
+            &super::endpoint_projection::ComposedEndpoints { reader },
+        ),
         Mutation::RemotePlacement {
             controller,
             time,

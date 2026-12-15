@@ -8,6 +8,7 @@ pub(super) fn issue(
     identity_revision: Version,
     observations: &IngressObservations,
     challenge_ack: Option<Version>,
+    grants: &impl EndpointGrants,
 ) -> Decision<Plan> {
     if !matches!(identity, Identity::Node(caller) if caller == node) {
         return Err(ErrorCode::Unauthenticated.into());
@@ -129,7 +130,7 @@ pub(super) fn issue(
             }
             continue;
         }
-        let backends = backends(reader, project, &spec.backend, &network, clock)?;
+        let backends = backends(grants, project, &spec.backend, &network, clock)?;
         let key = RecordKey::IngressObservation(route, node);
         if backends.is_empty() {
             plan.put(
@@ -281,8 +282,12 @@ pub(super) fn revision(reader: &impl Reader, key: &RecordKey) -> StorageResult<V
     }
 }
 
+/// The exact ready backends of a route: every ready replica of the route's
+/// service, as composition supplies it, that holds an address in `network`
+/// and runs on a host with a routed slice. A service that does not declare
+/// the route's port has none.
 fn backends(
-    reader: &impl Reader,
+    grants: &impl EndpointGrants,
     project: ProjectScope,
     backend: &RouteBackend,
     network: &ProjectNetwork,
@@ -291,41 +296,13 @@ fn backends(
     let RouteBackend::Service { service_id, port } = backend else {
         return Ok(Vec::new());
     };
-    let object = obj(
-        Collection::Permanent {
-            project,
-            resource_kind: PermanentKind::Service,
-        },
-        *service_id,
-    );
-    let Some(Resource::Permanent(value)) = object_resource(reader, object)? else {
-        return Ok(Vec::new());
-    };
-    let PermanentConfig::Service(service) = &value.spec.workload else {
-        return Err(StoreError::Corrupt.into());
-    };
-    if value.state != PermanentState::Desired {
-        return Ok(Vec::new());
-    }
-    let Some(port) = service
-        .containers
-        .iter()
-        .flat_map(|container| &container.ports)
-        .find(|declared| &declared.name == port)
-        .map(|declared| declared.port)
-    else {
+    let Some(port) = grants.declared_port(project, *service_id, port)? else {
         return Ok(Vec::new());
     };
     let mut backends = Vec::new();
-    for replica in 0..service.replicas {
-        let Some((work, valid_until)) =
-            permanent::service::ready_replica(reader, object, replica, &value, service, clock)?
-        else {
-            continue;
-        };
-        let node = work.node();
-        let assignment = permanent_assignment(object, replica);
-        let Some(address) = network.address(node, assignment) else {
+    for candidate in grants.ready(project, *service_id, clock)? {
+        let node = candidate.node;
+        let Some(address) = network.address(node, candidate.assignment) else {
             continue;
         };
         let Some(slice) = network
@@ -334,17 +311,14 @@ fn backends(
         else {
             continue;
         };
-        if !ports::container_eligible(reader, node, project)? {
-            continue;
-        }
         backends.push(IngressBackend {
-            permit: work.permit.id,
+            permit: candidate.permit,
             node,
             slice_generation: slice.generation,
             slice_base: slice.base,
             address,
             port,
-            valid_until,
+            valid_until: candidate.valid_until,
         });
     }
     Ok(backends)
@@ -608,5 +582,140 @@ mod tests {
         assert!(observed_reason(&tx, &claims[0])
             .unwrap_or_else(|_| panic!("expected readable status"))
             .is_none());
+    }
+
+    mod endpoint_grants {
+        use super::*;
+        use crate::apply::network::ports::FakeEndpoints;
+        use crate::network::testing::{candidate, NetworkBuilder};
+        use crate::network::EndpointCandidate;
+
+        const FIRST: NodeActor = NodeActor {
+            node_id: Uuid::from_u128(0x10),
+            incarnation: 1,
+        };
+        const SECOND: NodeActor = NodeActor {
+            node_id: Uuid::from_u128(0x11),
+            incarnation: 1,
+        };
+        const UNROUTED: NodeActor = NodeActor {
+            node_id: Uuid::from_u128(0x12),
+            incarnation: 1,
+        };
+        const SERVICE: Uuid = Uuid::from_u128(0x30);
+
+        fn project() -> ProjectScope {
+            ProjectScope {
+                organisation_id: Uuid::from_u128(1),
+                project_id: Uuid::from_u128(2),
+            }
+        }
+
+        fn assignment(replica: u16) -> Uuid {
+            Uuid::from_u128(0x100 + u128::from(replica))
+        }
+
+        fn network() -> ProjectNetwork {
+            NetworkBuilder::new(0)
+                .slice(0, FIRST, 1)
+                .member(FIRST, assignment(0), 2)
+                .member(FIRST, assignment(2), 3)
+                .slice(1, SECOND, 2)
+                .member(SECOND, assignment(1), 2)
+                .slice(2, UNROUTED, 3)
+                .member(UNROUTED, assignment(3), 2)
+                .unrouted(UNROUTED)
+                .build()
+        }
+
+        fn ready(node: NodeActor, replica: u16) -> EndpointCandidate {
+            candidate(node, assignment(replica), SERVICE, replica)
+        }
+
+        fn project_backends(fake: &FakeEndpoints) -> Vec<(u16, Version)> {
+            let route = RouteBackend::Service {
+                service_id: SERVICE,
+                port: "http".into(),
+            };
+            let Ok(backends) = backends(fake, project(), &route, &network(), 50) else {
+                panic!("expected backends");
+            };
+            backends
+                .iter()
+                .map(|backend| (backend.port, backend.permit))
+                .collect()
+        }
+
+        #[test]
+        fn only_ready_replicas_on_routed_slices_become_backends() {
+            let fake = FakeEndpoints {
+                port: Some(8080),
+                // Replica 2 is not ready; replica 3 runs on an unrouted slice.
+                ready: vec![ready(FIRST, 0), ready(SECOND, 1), ready(UNROUTED, 3)],
+            };
+            let route = RouteBackend::Service {
+                service_id: SERVICE,
+                port: "http".into(),
+            };
+            let Ok(found) = backends(&fake, project(), &route, &network(), 50) else {
+                panic!("expected backends");
+            };
+            let network = network();
+            assert_eq!(
+                found,
+                [
+                    IngressBackend {
+                        permit: 10,
+                        node: FIRST,
+                        slice_generation: 1,
+                        slice_base: network.slices().next().unwrap().base,
+                        address: network.address(FIRST, assignment(0)).unwrap(),
+                        port: 8080,
+                        valid_until: 100,
+                    },
+                    IngressBackend {
+                        permit: 11,
+                        node: SECOND,
+                        slice_generation: 2,
+                        slice_base: network.slices().nth(1).unwrap().base,
+                        address: network.address(SECOND, assignment(1)).unwrap(),
+                        port: 8080,
+                        valid_until: 101,
+                    },
+                ]
+            );
+            // A service without the route's port has no backends at all.
+            let undeclared = FakeEndpoints { port: None, ..fake };
+            assert!(project_backends(&undeclared).is_empty());
+        }
+
+        #[test]
+        fn a_withdrawn_replica_disappears_from_the_next_projection() {
+            let mut fake = FakeEndpoints {
+                port: Some(8080),
+                ready: vec![ready(FIRST, 0), ready(SECOND, 1)],
+            };
+            assert_eq!(project_backends(&fake), [(8080, 10), (8080, 11)]);
+            fake.ready.retain(|candidate| candidate.replica != 1);
+            assert_eq!(project_backends(&fake), [(8080, 10)]);
+        }
+
+        #[test]
+        fn a_replaced_permit_appears_only_once_ready() {
+            let old = ready(FIRST, 0);
+            let mut fake = FakeEndpoints {
+                port: Some(8080),
+                ready: vec![old],
+            };
+            assert_eq!(project_backends(&fake), [(8080, 10)]);
+            // The replacement permit is issued but not yet ready: the old one
+            // stays until Container withdraws it, the new one is absent.
+            let replaced = EndpointCandidate { permit: 20, ..old };
+            assert_eq!(project_backends(&fake), [(8080, 10)]);
+            fake.ready = Vec::new();
+            assert!(project_backends(&fake).is_empty());
+            fake.ready = vec![replaced];
+            assert_eq!(project_backends(&fake), [(8080, 20)]);
+        }
     }
 }

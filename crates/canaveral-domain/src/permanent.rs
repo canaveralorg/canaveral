@@ -66,6 +66,8 @@ pub struct SecretRef {
 }
 
 pub use crate::network::route::{RouteAudience, RouteBackend, RouteListener, RouteSpec};
+// Network owns the project endpoint snapshot; its public paths stay here.
+pub use crate::network::{ProjectEndpoint, ProjectEndpointSnapshot};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "config", rename_all = "snake_case")]
@@ -778,26 +780,4 @@ pub(crate) fn label(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-}
-
-/// Bounded host discovery view, one row per ready replica regardless of port count.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProjectEndpointSnapshot {
-    pub version: u8,
-    pub project: ProjectScope,
-    pub revision: crate::Cursor,
-    pub clock: Timestamp,
-    pub slices: Vec<crate::ProjectNetworkSlice>,
-    pub endpoints: Vec<ProjectEndpoint>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ProjectEndpoint {
-    pub service_id: Uuid,
-    pub replica: u16,
-    pub permit: Version,
-    pub address: std::net::Ipv4Addr,
-    pub valid_until: Timestamp,
 }

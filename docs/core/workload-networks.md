@@ -271,6 +271,22 @@ controller idle.
 - The mesh gets a versioned prefix projection bound to the peer's node
   key and incarnation. Linux installs and reads back the peer AllowedIPs
   and the matching routes under the closed mesh gate.
+- The Network contract. Network takes Network-defined inputs only:
+  `EndpointCandidate` values (node incarnation, assignment, service,
+  replica, permit and readiness deadline) and the mesh members control
+  derives from Cluster facts. Its outputs are `ProjectEndpointSnapshot`
+  version 1, the mesh prefix projection version 1 and
+  `HostProjectNetwork`. Composition (`apply::endpoint_projection`) is the
+  only place that binds Container readiness and Cluster node facts into
+  candidates, for both the project endpoint read and the ingress backends;
+  Network addresses candidates in its committed network and never judges
+  readiness. A candidate without an address under its exact incarnation is
+  corrupt.
+- Service DNS across several voters is deferred (decided 15 December 2026).
+  Service-name answers need a single-voter control cluster in 0.10. A read
+  on an installation with several voters returns `service_clock_unavailable`.
+  A read carrying proof of current authority and clock freshness comes in a
+  later release.
 
 This package covers the local and routed Linux IPv4 data paths. Ingress
 and public route publication are separate packages.

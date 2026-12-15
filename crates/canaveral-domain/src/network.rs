@@ -4,13 +4,18 @@
 //! the adapter in `apply`; the functions here are the Network owner's public
 //! reads over that adapter.
 
+pub(crate) mod endpoints;
 pub(crate) mod mesh;
 pub(crate) mod project;
 pub(crate) mod route;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 use crate::{NodeActor, PermanentWork, Reader, StorageResult};
 use std::net::Ipv4Addr;
 
+pub(crate) use endpoints::endpoint_snapshot;
+pub use endpoints::{EndpointCandidate, ProjectEndpoint, ProjectEndpointSnapshot};
 pub use mesh::MeshPlacementAdmission;
 pub use project::{
     disjoint_workload_range, HostProjectNetwork, ProjectNetwork, ProjectNetworkSlice,

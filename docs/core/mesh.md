@@ -26,6 +26,12 @@ membership and revocation history. A later plan may enroll a returning node
 with its new incarnation and key. The daemon must authenticate the plan and
 verify the recipient's identity and incarnation before calling the crate.
 
+Control builds each plan from Cluster member facts. `mesh_members` in the
+control lane maps every active node with a role and a valid published mesh
+endpoint to the member a plan names: node ID, incarnation, public key and
+endpoint. The mesh plan itself names no Cluster record, and a member of
+another incarnation never admits the recipient.
+
 `Mesh::apply(PeerPlan) -> Result<AppliedRevision, MeshError>` orders full
 snapshots by `(epoch, revision)`. A mesh instance serves one installation and
 epoch. It rejects a foreign plan and any revision at or below its durable

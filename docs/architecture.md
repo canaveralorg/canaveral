@@ -576,7 +576,9 @@ The single-voter executor reads committed project endpoint and prefix evidence
 from a dedicated snapshot path with no ReadIndex. It admits eight active
 projects per node, with one request per project every 700 ms and 64 accepted
 reads per node per five seconds (D42). Multi-voter reads need proof of current
-authority and applied clock freshness within the consumer margin.
+authority and applied clock freshness within the consumer margin. That proof is
+deferred beyond 0.10: until then service names need a single-voter control
+cluster.
 
 An ephemeral environment starts with no route to its node, to other
 environments or to the mesh. A request states the access it needs (public

@@ -250,6 +250,7 @@ pub(in crate::apply::network) fn read(
     reader: &impl Reader,
     identity: Identity,
     query: IngressQuery,
+    grants: &impl EndpointGrants,
 ) -> Decision<View> {
     match query {
         IngressQuery::Limits => {
@@ -307,38 +308,21 @@ pub(in crate::apply::network) fn read(
                 route,
                 &permanent::row(reader, route)?,
                 None,
+                grants,
             )?))
         }
     }
 }
 
 pub(in crate::apply::network) fn backend_exists(
-    reader: &impl Reader,
+    grants: &impl EndpointGrants,
     project: ProjectScope,
     backend: &RouteBackend,
-) -> StorageResult<bool> {
+) -> Decision<bool> {
     let RouteBackend::Service { service_id, port } = backend else {
         return Ok(false);
     };
-    let object = obj(
-        Collection::Permanent {
-            project,
-            resource_kind: PermanentKind::Service,
-        },
-        *service_id,
-    );
-    let Some(Resource::Permanent(service)) = object_resource(reader, object)? else {
-        return Ok(false);
-    };
-    let PermanentConfig::Service(spec) = service.spec.workload else {
-        return Err(StoreError::Corrupt);
-    };
-    Ok(service.state == PermanentState::Desired
-        && spec
-            .containers
-            .iter()
-            .flat_map(|container| &container.ports)
-            .any(|declared| declared.name == *port))
+    Ok(grants.declared_port(project, *service_id, port)?.is_some())
 }
 
 fn status(
@@ -346,6 +330,7 @@ fn status(
     route: Object,
     value: &PermanentResource,
     budget_transition: Option<bool>,
+    grants: &impl EndpointGrants,
 ) -> Decision<IngressStatus> {
     let PermanentConfig::Route(spec) = &value.spec.workload else {
         return Err(StoreError::Corrupt.into());
@@ -390,7 +375,7 @@ fn status(
             IngressReason::NodeUnavailable
         } else if !allowed {
             IngressReason::BindAddressRevoked
-        } else if !backend_exists(reader, value.project, &spec.backend)? {
+        } else if !backend_exists(grants, value.project, &spec.backend)? {
             IngressReason::BackendUnresolved
         } else {
             if let Some(observed) = projection::observed_reason(reader, &claim)? {
@@ -485,6 +470,7 @@ fn publish(
     route: Object,
     binds: &[IngressBind],
     expected_generation: Version,
+    grants: &impl EndpointGrants,
 ) -> Decision<Plan> {
     let project = route_project(route)?;
     let mut binds = binds.to_vec();
@@ -501,7 +487,7 @@ fn publish(
     };
     if value.state != PermanentState::Desired
         || spec.audience != RouteAudience::Public
-        || !backend_exists(reader, project, &spec.backend)?
+        || !backend_exists(grants, project, &spec.backend)?
         || binds.is_empty()
         || binds.len() > MAX_INGRESS_NODES_PER_ROUTE
         || !binds
@@ -851,6 +837,7 @@ pub(in crate::apply::network) fn prepare(
     reader: &impl Reader,
     identity: Identity,
     command: &CommandV2,
+    grants: &impl EndpointGrants,
 ) -> Decision<Plan> {
     let mut plan = Plan::new(Applied::Empty);
     match &command.mutation {
@@ -867,6 +854,7 @@ pub(in crate::apply::network) fn prepare(
                 *identity_revision,
                 observations,
                 *challenge_ack,
+                grants,
             );
         }
         Mutation::SetIngressLimits { limits } => {
@@ -968,7 +956,7 @@ pub(in crate::apply::network) fn prepare(
             binds,
             route_generation,
         } => {
-            return publish(reader, *route, binds, *route_generation);
+            return publish(reader, *route, binds, *route_generation, grants);
         }
         Mutation::WithdrawIngress { route } => {
             let mut claim = claim(reader, *route)?.ok_or(ErrorCode::NotFound)?;
@@ -995,10 +983,11 @@ pub(in crate::apply::network) fn project_status(
     reader: &impl Reader,
     object: Object,
     value: &mut PermanentResource,
+    grants: &impl EndpointGrants,
 ) -> Decision<()> {
     match value.spec.kind() {
         PermanentKind::Route => {
-            let publication = status(reader, object, value, None)?;
+            let publication = status(reader, object, value, None, grants)?;
             if publication.state != IngressState::Inert {
                 value.ingress_routes.push(publication);
             }
@@ -1012,9 +1001,13 @@ pub(in crate::apply::network) fn project_status(
                     PermanentConfig::Route(RouteSpec { backend: RouteBackend::Service { service_id, .. }, .. })
                     if *service_id == object.id)
                 {
-                    value
-                        .ingress_routes
-                        .push(status(reader, route, &route_value, Some(pending))?);
+                    value.ingress_routes.push(status(
+                        reader,
+                        route,
+                        &route_value,
+                        Some(pending),
+                        grants,
+                    )?);
                 }
             }
             value.ingress_routes.sort_by_key(|route| route.route_id);
