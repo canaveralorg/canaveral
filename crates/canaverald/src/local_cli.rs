@@ -96,14 +96,13 @@ pub enum Failure {
     Api(ErrorCode),
     Local(&'static str),
     Startup(String),
-    DashboardConfigRemoved,
     Network,
 }
 
 impl Failure {
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Local(_) | Self::Startup(_) | Self::DashboardConfigRemoved => 2,
+            Self::Local(_) | Self::Startup(_) => 2,
             Self::Network => 7,
             Self::Api(code) => match code.status() {
                 401 | 403 => 3,
@@ -119,9 +118,6 @@ impl Failure {
     pub fn json(&self) -> Value {
         match self {
             Self::Api(code) => json!(canaveral_domain::Problem::from(*code)),
-            Self::DashboardConfigRemoved => {
-                json!({"code": "dashboard_config_removed", "title": self.to_string()})
-            }
             Self::Network => json!({"code": "network_error", "title": self.to_string()}),
             _ => json!({"code": "local_error", "title": self.to_string()}),
         }
@@ -134,9 +130,6 @@ impl fmt::Display for Failure {
             Self::Api(code) => write!(out, "{} ({})", code.title(), code.code()),
             Self::Local(message) => out.write_str(message),
             Self::Startup(message) => out.write_str(message),
-            Self::DashboardConfigRemoved => {
-                out.write_str("Remove the dashboard key from the daemon configuration file.")
-            }
             Self::Network => out.write_str("could not complete request to Canaveral"),
         }
     }

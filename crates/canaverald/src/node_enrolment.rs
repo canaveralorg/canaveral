@@ -29,7 +29,7 @@ pub(crate) mod mesh;
 mod output;
 pub(crate) mod placement;
 mod renewal;
-pub(crate) use control::replica::BootstrapReplica;
+pub(crate) use control::replica::{BootstrapReplica, ReplicaTransport};
 pub(crate) use control::{listen, run_local_mesh, Listener};
 #[cfg(test)]
 use member::recover_fixture;

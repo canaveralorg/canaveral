@@ -4,12 +4,14 @@ use crate::{
     control_renewal::ControlRenewalGate,
 };
 use canaveral_domain::{
-    Collection, CredentialKind, Fingerprint, HostPlatform, HostRole, HostnameCertificateState,
-    IngressProjection, NodeInventory, Operation, PasswordHash, PermanentKind, Resource, SetupGrant,
-    SharedWebListeners,
+    Actor, Collection, Command, CommandV2, CredentialKind, Fingerprint, HostPlatform, HostRole,
+    HostnameCertificateState, IngressProjection, NodeActor, NodeInventory, Operation, PasswordHash,
+    PermanentKind, Query, Resource, SetupGrant, SharedWebListeners,
 };
 use canaveral_store::{
-    replication::{MemoryNetwork, PeerIdentity, ReplicationOptions, TokioClock},
+    replication::{
+        LeaderCommandAuthority, MemoryNetwork, PeerIdentity, ReplicationOptions, TokioClock,
+    },
     OpenOptions,
 };
 use std::sync::{
@@ -435,13 +437,16 @@ impl Fixture {
         Self { store, ..self }
     }
 
-    async fn scheduler(&self) -> Scheduler<'_> {
+    async fn scheduler(&self) -> Scheduler<'_, LeaderControl<'_>> {
         let leader = leader(&self.store).await;
         assert!(self.store.ephemeral_clock_available().await.unwrap());
         Scheduler {
+            control: LeaderControl {
+                store: &self.store,
+                leader,
+            },
             store: &self.store,
             directory: Directory::Staging,
-            leader,
             dns: &self.dns,
             wrapping: Some(
                 self.wrapping
@@ -474,6 +479,7 @@ impl Fixture {
         let View::HostnameOrder { claim, order, .. } = self
             .scheduler()
             .await
+            .control
             .read(QueryKind::Hostname(HostnameQuery::Order {
                 route: self.route,
             }))
@@ -495,31 +501,40 @@ impl Fixture {
         authority: &Authority,
         retries: &mut RouteRetries,
     ) -> Result<(), AuthorityError> {
-        let scheduler = self.scheduler().await;
-        let at = scheduler.clock().await?;
-        let View::HostnameOrderWork { routes, .. } = scheduler
-            .read(QueryKind::Hostname(HostnameQuery::Work { after: None }))
-            .await?
-        else {
-            panic!("missing work query")
-        };
-        for route in routes {
-            if let Some((claim, order)) = scheduler.prepare_due(route, retries, at).await? {
-                let result = scheduler.step(&claim, &order, authority).await;
-                retries.record(route, order.attempt_id, scheduler.clock().await?, result);
-                result?;
-            }
+        tick_scheduler(&self.scheduler().await, authority, retries).await
+    }
+
+    async fn recording_scheduler<'a>(
+        &'a self,
+        commits: &'a Mutex<Vec<Mutation>>,
+    ) -> Scheduler<'a, Recording<'a>> {
+        let Scheduler {
+            control,
+            store,
+            directory,
+            dns,
+            wrapping,
+        } = self.scheduler().await;
+        Scheduler {
+            control: Recording {
+                inner: control,
+                commits,
+            },
+            store,
+            directory,
+            dns,
+            wrapping,
         }
-        Ok(())
     }
 
     async fn advance_to(&self, target: Timestamp) {
         let scheduler = self.scheduler().await;
-        let mut at = scheduler.clock().await.unwrap();
+        let mut at = scheduler.control.clock().await.unwrap();
         while at < target {
             let elapsed_seconds =
                 (target - at).min(u64::from(canaveral_domain::CLOCK_TICK_CAP)) as u8;
             scheduler
+                .control
                 .commit(Mutation::AdvanceClock {
                     expected_at: at,
                     elapsed_seconds,
@@ -528,7 +543,7 @@ impl Fixture {
                 .unwrap();
             at += u64::from(elapsed_seconds);
         }
-        assert_eq!(scheduler.clock().await.unwrap(), target);
+        assert_eq!(scheduler.control.clock().await.unwrap(), target);
     }
 
     async fn projection(&self, challenge_ack: Option<u64>) -> Box<IngressProjection> {
@@ -548,6 +563,66 @@ impl Fixture {
             panic!("missing challenge projection")
         };
         projection
+    }
+}
+
+async fn tick_scheduler<C: OrderControl>(
+    scheduler: &Scheduler<'_, C>,
+    authority: &Authority,
+    retries: &mut RouteRetries,
+) -> Result<(), AuthorityError> {
+    let at = scheduler.control.clock().await?;
+    let View::HostnameOrderWork { routes, .. } = scheduler
+        .control
+        .read(QueryKind::Hostname(HostnameQuery::Work { after: None }))
+        .await?
+    else {
+        panic!("missing work query")
+    };
+    for route in routes {
+        if let Some((claim, order)) = scheduler.prepare_due(route, retries, at).await? {
+            let result = scheduler.step(&claim, &order, authority).await;
+            retries.record(
+                route,
+                order.attempt_id,
+                scheduler.control.clock().await?,
+                result,
+            );
+            result?;
+        }
+    }
+    Ok(())
+}
+
+/// A control that records every commit the worker makes.
+struct Recording<'a> {
+    inner: LeaderControl<'a>,
+    commits: &'a Mutex<Vec<Mutation>>,
+}
+
+impl OrderControl for Recording<'_> {
+    fn read(&self, kind: QueryKind) -> impl Future<Output = Result<View, AuthorityError>> + Send {
+        self.inner.read(kind)
+    }
+
+    fn clock(&self) -> impl Future<Output = Result<Timestamp, AuthorityError>> + Send {
+        self.inner.clock()
+    }
+
+    fn check_leader(&self) -> impl Future<Output = Result<(), AuthorityError>> + Send {
+        self.inner.check_leader()
+    }
+
+    fn commit(
+        &self,
+        mutation: Mutation,
+    ) -> impl Future<Output = Result<Applied, AuthorityError>> + Send {
+        self.commits.lock().unwrap().push(mutation.clone());
+        self.inner.commit(mutation)
+    }
+
+    fn verifier(&self) -> NodeActor {
+        self.inner.verifier()
     }
 }
 
@@ -684,9 +759,9 @@ async fn worker_reports_wrapping_key_issues_and_refuses_mismatched_custody() {
     );
 
     let paused = Scheduler {
+        control: LeaderControl { store, leader },
         store,
         directory: Directory::Production,
-        leader,
         dns: &fixture.dns,
         wrapping: None,
     };
@@ -694,6 +769,7 @@ async fn worker_reports_wrapping_key_issues_and_refuses_mismatched_custody() {
     assert_eq!(fixture.dns.1.load(Ordering::Relaxed), 0);
     assert!(matches!(
         paused
+            .control
             .read(QueryKind::Hostname(HostnameQuery::AcmeAccount {
                 environment: canaveral_domain::AcmeEnvironment::Production
             }))
@@ -742,6 +818,7 @@ async fn worker_reports_wrapping_key_issues_and_refuses_mismatched_custody() {
     );
     assert!(paused.prepare(fixture.route).await.unwrap().is_none());
     let View::HostnameOrder { claim, .. } = paused
+        .control
         .read(QueryKind::Hostname(HostnameQuery::Order {
             route: fixture.route,
         }))
@@ -880,9 +957,9 @@ async fn leader_resumes_known_orders_and_reconciles_a_lost_finalise_reply() {
     fixture.tick(&authority).await.unwrap();
     assert_eq!(authority.0.lock().unwrap().creates, 1);
     let mut previous = fixture.scheduler().await;
-    previous.leader = first_term;
+    previous.control.leader = first_term;
     assert_eq!(
-        previous.check_leader().await,
+        previous.control.check_leader().await,
         Err(AuthorityError::Unavailable)
     );
     previous
@@ -1052,5 +1129,63 @@ async fn worker_releases_a_withdrawing_claim_during_unknown_creation_hold() {
     assert!(claim.order_attempt.is_none());
     assert!(order.is_none());
     assert_eq!(authority.0.lock().unwrap().creates, 1);
+    fixture.store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_restarted_worker_resumes_its_order_without_spending_budget() {
+    let fixture = Fixture::start().await;
+    let authority = Authority::default();
+    let commits = Mutex::new(Vec::new());
+    let begun = |commits: &Mutex<Vec<Mutation>>| {
+        commits
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|mutation| matches!(mutation, Mutation::BeginHostnameOrder { .. }))
+            .count()
+    };
+    let tick = async |fixture: &Fixture, commits| {
+        let scheduler = fixture.recording_scheduler(commits).await;
+        tick_scheduler(&scheduler, &authority, &mut RouteRetries::default()).await
+    };
+
+    tick(&fixture, &commits).await.unwrap(); // begin: the one budget slot
+    tick(&fixture, &commits).await.unwrap(); // dispatch and record the locator
+    assert_eq!(begun(&commits), 1);
+    let original = fixture.order().await.1.unwrap();
+    assert_eq!(original.state, State::Creating);
+    assert!(original.authority_order.is_some());
+    let started = fixture.status().await.last_attempt_at;
+
+    // Restart mid-order: a new process, store handle, leader term and worker
+    // with empty retry state.
+    let fixture = fixture.restart().await;
+    let commits = Mutex::new(Vec::new());
+    tick(&fixture, &commits).await.unwrap(); // publish the known order's challenge
+    let initial = fixture.projection(None).await;
+    fixture.projection(Some(initial.revision)).await;
+    tick(&fixture, &commits).await.unwrap(); // validate after the ACK
+    tick(&fixture, &commits).await.unwrap(); // recheck proof and seal the CSR key
+    assert_eq!(
+        tick(&fixture, &commits).await,
+        Err(AuthorityError::Uncertain)
+    );
+
+    // Restart again while the finalisation reply is unknown.
+    let fixture = fixture.restart().await;
+    tick(&fixture, &commits).await.unwrap(); // inspect the valid order
+    tick(&fixture, &commits).await.unwrap(); // download and store
+    let status = fixture.status().await;
+    assert_eq!(status.state, HostnameCertificateState::Ready);
+    assert_eq!(status.last_attempt_at, started);
+
+    assert_eq!(begun(&commits), 0, "a restarted worker began a new attempt");
+    assert!(!commits.lock().unwrap().is_empty());
+    let (claim, order) = fixture.order().await;
+    assert!(claim.order_attempt.is_none());
+    assert_eq!(order.unwrap().attempt_id, original.attempt_id);
+    assert_eq!(authority.0.lock().unwrap().creates, 1);
+    assert_eq!(authority.0.lock().unwrap().finalises, 1);
     fixture.store.shutdown().await.unwrap();
 }

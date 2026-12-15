@@ -7,11 +7,19 @@ coverage:
         tests:
           - durable::system_install_contract
   - capabilities:
-      - feature:removed-dashboard-configuration
+      - feature:unknown-daemon-configuration-keys
     checks:
       - job: core/foundation
         tests:
-          - canaverald-bin::config::tests::removed_dashboard_configuration_has_a_named_error
+          - canaverald-bin::config::tests::unknown_configuration_keys_are_rejected
+  - capabilities:
+      - feature:daemon-composition-root
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::config::compose::tests::resolve_merges_flags_over_the_file_and_platform_defaults
+          - canaverald-bin::config::compose::tests::resolve_reports_every_inconsistent_setting
+          - canaverald-bin::config::compose::tests::resolve_defers_the_control_listener_checks
   - capabilities:
       - feature:standalone-version-probes
     checks:
@@ -11244,6 +11252,10 @@ coverage:
           - canaverald::acme::worker::tests::worker_backs_off_authority_outages_on_the_committed_clock
           - canaverald::acme::worker::tests::worker_records_a_rejected_csr_once
           - canaverald::acme::worker::tests::worker_records_a_validation_refusal_after_confirmation
+          - canaverald::acme::worker::tests::a_restarted_worker_resumes_its_order_without_spending_budget
+          - canaverald::acme::plan::tests::prepare_plans_every_claim_and_attempt
+          - canaverald::acme::plan::tests::the_clock_is_read_only_for_a_published_challenge
+          - canaverald::acme::plan::tests::reconcile_plans_every_state_and_phase
           - http::hostname_cases::hostname_claim_verifies_replays_hides_and_withdraws_via_http
           - canaveral-bin::cli::ingress_client::tests::hostname_client_uses_only_public_http_resources
   - capabilities:

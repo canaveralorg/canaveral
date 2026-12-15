@@ -13,7 +13,9 @@ use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
 mod challenge_control;
+mod control;
 mod custody;
+mod plan;
 mod worker;
 pub use custody::{CheckedWrappingKey, WrappingKey};
 pub use worker::run_hostname_orders;

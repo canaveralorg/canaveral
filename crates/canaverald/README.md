@@ -78,9 +78,6 @@ The daemon serves no dashboard files. The desktop client is the
 [foundation contract](../../docs/core/foundation.md) describes the cookie
 sessions the API still offers to browsers.
 
-Remove the `dashboard` key from any existing daemon JSON configuration.
-The daemon reports `dashboard_config_removed` in JSON error output.
-
 ## Install and remove the system service
 
 The default build includes the installer. On Apple silicon macOS or Linux
