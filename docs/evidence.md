@@ -226,10 +226,10 @@ repeat every command marked “Met locally”.
 | --- | --- |
 | Met by document | 12 |
 | Met locally | 78 |
-| Met on GitHub | 21 |
+| Met on GitHub | 22 |
 | Deferred by decision | 7 |
 | Not met | 2 |
-| Needs hosted run | 3 |
+| Needs hosted run | 2 |
 | Total | 123 |
 
 "Not met" items:
@@ -365,7 +365,7 @@ crate paths in ownership.
 | CVRL-123 | Every artifact was started and health-checked before a stable name | Needs hosted run | [The first candidate run](https://github.com/seventwo-studio/canaveral/actions/runs/49595356643) built and packaged all three targets but skipped the trials, attestations and record. [The next run](https://github.com/seventwo-studio/canaveral/actions/runs/49614438327) started all three trials. Each failed the store directory ownership or mode check during sign-in. Promotion still requires three successful trials. |
 | CVRL-124 | actionlint with ShellCheck passes on every workflow | Met locally | `actionlint -shellcheck=shellcheck` |
 | CVRL-124 | Every action pin carries its version; the Renovate config validates | Met locally | `node --test script/ci/workflow-startup.test.mjs script/ci/renovate.test.mjs` |
-| CVRL-124 | A queue run after a lockfile change restores a warm cache | Needs hosted run | a merge queue run after a lockfile change |
+| CVRL-124 | A queue run after a lockfile change restores a warm cache | Met on GitHub | After #286 changed `Cargo.lock`, [main at `bc421a56`](https://github.com/seventwo-studio/canaveral/actions/runs/49582407154/job/152677435928) saved the Linux domain and store build cache. [The next candidate after the refresh](https://github.com/seventwo-studio/canaveral/actions/runs/49610058905/job/152776657328) restored 250,577,325 bytes with an exact key match, including the lockfile hash beginning `b7c1bf77`. |
 | CVRL-124 | A manual core soak completes both platform legs | Met on GitHub | [Manual soak](https://github.com/seventwo-studio/canaveral/actions/runs/49595349488) at `11158dbd`. Linux passed in 32:41, macOS in 35:32 and the lease protocol in 1:03. |
 | CVRL-125 | The workflow token reads `read` and `false` | Met on GitHub | The repository Actions API returned `default_workflow_permissions: read` and `can_approve_pull_request_reviews: false` on 15 December 2026. |
 | CVRL-125 | A workflow change cannot merge without code-owner review | Deferred by decision | D95: code-owner review stays advisory |

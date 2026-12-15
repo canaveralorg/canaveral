@@ -756,10 +756,14 @@ and cache refreshes.
 - [x] [A draft changing only this guide](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912/job/152671796784)
   had no affected areas and skipped core builds. Drafts always defer smoke.
 - [ ] Check that an ordinary label edit carries the current result.
-- [ ] Verify a failing merge group cannot land and that GitHub runs the full
-  suite on a new SHA after changing the base or batch.
-- [ ] Merge a lockfile change and confirm that `refresh-caches` saves the new keys
-  and that the next candidate restores them.
+- [x] GitHub removed [failed candidate `49c5a2fd`](https://github.com/seventwo-studio/canaveral/actions/runs/49618524480)
+  from the queue. It rebuilt #291 from [`bbb68b2a`](https://github.com/seventwo-studio/canaveral/actions/runs/49618593539)
+  on the shorter batch as [`7751d51a`](https://github.com/seventwo-studio/canaveral/actions/runs/49621203107).
+  All 57 core jobs ran. The Console failure blocked that candidate too.
+- [x] After #286 changed `Cargo.lock`, [the main refresh](https://github.com/seventwo-studio/canaveral/actions/runs/49582407154/job/152677435928)
+  saved a new Ubuntu domain and store build cache. [The next queue candidate
+  after the refresh](https://github.com/seventwo-studio/canaveral/actions/runs/49610058905/job/152776657328)
+  restored the exact build key and the matching download cache.
 - [x] [Draft and queue medians](#hosted-timing-samples) over five runs each fall below 1 and 15 minutes respectively.
 - [x] [Ready and verified main](#hosted-timing-samples) took 2:56 and 0:22 at the median, below 5 minutes and 1 minute respectively.
 - [x] [One crate and a shared input](#hosted-planner-results) select their declared readers.
