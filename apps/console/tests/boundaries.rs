@@ -54,8 +54,8 @@ fn only_the_kit_module_names_the_component_library() {
     assert_eq!(found, Vec::<PathBuf>::new());
 }
 
-/// What the rest of the application may name of the SDK: what went wrong,
-/// never what sends.
+/// What the rest of the application may name of the SDK: what went wrong and
+/// the generated wire types, which are plain data, never what sends.
 const OUTSIDE_THE_API: &[&str] = &[
     "ApiError",
     "ConfigError",
@@ -104,9 +104,10 @@ fn sdk_paths(text: &str) -> Vec<String> {
     let mut found = Vec::new();
     for (index, _) in text.match_indices("canaveral_sdk::") {
         let rest = &text[index + "canaveral_sdk::".len()..];
-        let named = if let Some(group) = rest.strip_prefix('{') {
+        // The length of a group that starts right after its `{`.
+        let group_length = |group: &str| {
             let mut depth = 1;
-            let end = group
+            group
                 .char_indices()
                 .find(|&(_, character)| {
                     depth += match character {
@@ -117,13 +118,21 @@ fn sdk_paths(text: &str) -> Vec<String> {
                     depth == 0
                 })
                 .unwrap()
-                .0;
-            &group[..end]
+                .0
+        };
+        let named = if let Some(group) = rest.strip_prefix('{') {
+            &group[..group_length(group)]
         } else {
             let end = rest
                 .find(|character: char| !(character.is_alphanumeric() || "_:".contains(character)))
                 .unwrap_or(rest.len());
-            rest[..end].trim_end_matches(':')
+            match rest[end..].strip_prefix('{') {
+                // `canaveral_sdk::a::{b, c}`
+                Some(group) if rest[..end].ends_with("::") => {
+                    &rest[..end + 1 + group_length(group) + 1]
+                }
+                _ => rest[..end].trim_end_matches(':'),
+            }
         };
         expand("", named, &mut found);
     }
@@ -138,7 +147,8 @@ fn only_the_api_module_names_what_reaches_the_api() {
     let mut named = Vec::new();
     for (path, text) in files(|path| !path.starts_with("api")) {
         for sdk_path in sdk_paths(&text) {
-            if !OUTSIDE_THE_API.contains(&sdk_path.as_str()) {
+            let plain_data = sdk_path.starts_with("types::");
+            if !plain_data && !OUTSIDE_THE_API.contains(&sdk_path.as_str()) {
                 named.push(format!("{}: {sdk_path}", path.display()));
             }
         }
@@ -146,9 +156,28 @@ fn only_the_api_module_names_what_reaches_the_api() {
     assert_eq!(named, Vec::<String>::new());
 }
 
+/// The Console reads the SDK's generated types and declares none of its own.
+/// Only `src/api/` may write JSON for the API, and it uses the SDK's types too.
+#[test]
+fn the_console_declares_no_wire_types() {
+    let mut found = Vec::new();
+    for (path, text) in files(|path| !path.starts_with("api")) {
+        for derive in ["Deserialize", "Serialize"] {
+            if text.contains(&format!("derive({derive}"))
+                || text.contains(&format!(", {derive}"))
+                || text.contains(&format!("serde::{derive}"))
+            {
+                found.push(format!("{}: {derive}", path.display()));
+            }
+        }
+    }
+    assert_eq!(found, Vec::<String>::new());
+}
+
 #[test]
 fn the_sdk_paths_are_read_with_their_groups() {
     let text = "use canaveral_sdk::{stored::{SessionStore, StoreError}, Error as Failure};\n\
+                use canaveral_sdk::types::{Id, Me};\n\
                 fn f(_: canaveral_sdk::Call) {}";
     assert_eq!(
         sdk_paths(text),
@@ -156,6 +185,8 @@ fn the_sdk_paths_are_read_with_their_groups() {
             "stored::SessionStore",
             "stored::StoreError",
             "Error",
+            "types::Id",
+            "types::Me",
             "Call"
         ]
     );

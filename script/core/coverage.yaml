@@ -4689,6 +4689,8 @@ coverage:
           - window::tab_follows_the_reading_order
           - window::the_focus_survives_the_ends_of_the_history
           - window::a_screen_reader_gets_every_screen
+          - window::the_profile_and_setup_forms_work_from_the_keyboard
+          - window::a_screen_reader_gets_every_control_of_the_connection_screen
   - capabilities:
       - feature:console-theme
     checks:
@@ -4762,6 +4764,45 @@ coverage:
           - canaveral_console::model::errors::tests::store_and_address_problems_have_wording
           - canaveral_console::model::errors::other_failures::failures_without_a_code_have_wording
   - capabilities:
+      - feature:console-sign-in-and-out
+    checks:
+      - job: core/console
+        tests:
+          - sign_in::signing_in_saves_the_profile_and_the_session
+          - sign_in::a_wrong_password_says_so_and_keeps_the_person_signed_out
+          - sign_in::an_unreachable_installation_fails_the_sign_in_without_writing
+          - sign_in::an_account_id_that_is_not_one_is_refused_before_sending
+          - sign_in::signing_out_forgets_the_session
+          - sign_in::a_session_the_api_no_longer_knows_is_signed_out_too
+          - sign_in::signing_out_keeps_a_newer_sign_in_by_another_program
+          - sign_in::a_refused_sign_out_keeps_the_session
+          - sign_in::the_form_works_from_the_keyboard
+          - canaveral_console::model::forms::tests::an_account_id_is_a_uuid
+  - capabilities:
+      - feature:console-profiles
+    checks:
+      - job: core/console
+        tests:
+          - profiles::the_profiles_are_listed_with_their_sessions
+          - profiles::choosing_a_profile_switches_to_it_and_its_session
+          - profiles::adding_a_profile_checks_it_saves_it_and_switches_to_it
+          - profiles::removing_a_signed_in_profile_signs_it_out_first
+          - profiles::a_refused_sign_out_keeps_the_profile
+          - profiles::removing_the_profile_in_use_switches_to_default
+          - profiles::the_profile_in_use_is_not_removed_while_a_request_is_out
+          - profiles::a_profile_added_by_another_program_appears_after_the_poll
+  - capabilities:
+      - feature:console-account-setup
+    checks:
+      - job: core/console
+        tests:
+          - setup::a_new_account_is_set_up_and_signed_in
+          - setup::mismatched_passwords_are_refused_before_sending
+          - setup::a_refused_credential_gets_the_apis_one_error
+          - setup::an_unknown_outcome_shows_the_account_id
+          - setup::too_many_attempts_show_how_long_to_wait
+          - canaveral_console::model::forms::tests::a_new_account_needs_a_name_and_the_same_password_twice
+  - capabilities:
       - feature:console-layer-boundaries
     checks:
       - job: core/console
@@ -4769,6 +4810,7 @@ coverage:
           - boundaries::the_model_does_not_use_gpui
           - boundaries::only_the_kit_module_names_the_component_library
           - boundaries::only_the_api_module_names_what_reaches_the_api
+          - boundaries::the_console_declares_no_wire_types
           - boundaries::the_sdk_paths_are_read_with_their_groups
           - boundaries::only_the_sdk_brings_an_http_or_websocket_client
           - boundaries::dependencies_are_read_in_every_form

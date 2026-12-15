@@ -27,6 +27,69 @@ pub const SESSION_FILE_AND_PROFILE: Wording = w(
     "Unset one of them, then start the Console again.",
 );
 
+/// An account ID that is not one, refused before anything is sent.
+pub const ACCOUNT_ID_INVALID: Wording = w(
+    "That is not an account ID.",
+    "Enter the account ID you got at setup.",
+);
+
+/// A new account without a name.
+pub const DISPLAY_NAME_MISSING: Wording = w(
+    "The new account needs a name.",
+    "Enter the name that others see.",
+);
+
+/// A new account without a password.
+pub const PASSWORD_MISSING: Wording = w(
+    "The new account needs a password.",
+    "Enter a new password twice.",
+);
+
+/// The new password and its repetition differ.
+pub const PASSWORDS_DIFFER: Wording = w(
+    "The two passwords are not the same.",
+    "Enter the new password twice.",
+);
+
+/// A new profile under the name of one that exists.
+pub const PROFILE_EXISTS: Wording = w(
+    "A profile with this name exists.",
+    "Choose another name, or remove that profile first.",
+);
+
+/// A new profile for an https address, without a certificate authority.
+pub const PROFILE_CA_REQUIRED: Wording = w(
+    "An https address needs the installation's certificate authority.",
+    "Enter the path of its certificate file.",
+);
+
+/// The certificate authority file of a new profile cannot be read.
+pub const PROFILE_CA_UNREADABLE: Wording = w(
+    "The certificate authority file cannot be read.",
+    "Check the path of the certificate file.",
+);
+
+/// The certificate authority file of a new profile is not a certificate.
+pub const PROFILE_CA_INVALID: Wording = w(
+    "The certificate authority file is not a certificate.",
+    "Check the path of the certificate file.",
+);
+
+/// The profile in use cannot be removed while one of its requests is out.
+pub const PROFILE_BUSY: Wording = w(
+    "The Console is still waiting for this profile's installation.",
+    "Wait for the answer, then remove the profile.",
+);
+
+/// The answer of a setup was lost, so the account may exist. The account ID
+/// does not depend on the answer.
+pub fn setup_uncertain(account_id: &str) -> Wording {
+    Wording {
+        what: "Setup may have finished.".into(),
+        then: format!("Your account ID is {account_id}; try signing in.").into(),
+    }
+}
+
 const TRY_AGAIN: &str = "Try again in a moment.";
 const ASK_OPERATOR: &str = "Ask the operator of the installation to look at it.";
 
@@ -37,7 +100,17 @@ pub fn describe(error: &Error) -> Wording {
             "The change may have been made, but its answer was lost.",
             "Try again. The Console sends the same change, so it is not made twice.",
         ),
-        Error::Api(api) => code(&api.problem.code),
+        Error::Api(api) => {
+            let mut wording = code(&api.problem.code);
+            // The API says how long to wait. Only whole seconds are worth reading.
+            if let Some(wait) = error.retry_after().filter(|wait| wait.as_secs() > 0) {
+                wording.then = match wait.as_secs() {
+                    1 => "Try again in a second.".into(),
+                    seconds => format!("Try again in {seconds} seconds.").into(),
+                };
+            }
+            wording
+        }
         Error::Transport(_) => w(
             "The Console could not reach the installation.",
             "Check that the installation is running and that this computer can reach it, then try again.",
@@ -63,6 +136,16 @@ pub fn describe(error: &Error) -> Wording {
             "The Console could not send this request.",
             "This is a fault in the Console. Report it with what you were doing.",
         ),
+    }
+}
+
+/// The text for a failed sign-in or sign-out. The API keeps no receipt of
+/// them, so trying again is a new request and sending the same one again does
+/// not apply: what matters is why the latest attempt failed.
+pub fn describe_without_receipt(error: &Error) -> Wording {
+    match error {
+        Error::UncertainMutation(uncertain) => describe(&uncertain.cause),
+        error => describe(error),
     }
 }
 
@@ -125,11 +208,16 @@ pub fn store(error: StoreError) -> Option<Wording> {
             "The saved profile cannot be read or is damaged.",
             "Sign in again with the canaveral command.",
         ),
-        // Only writing and removing report these, which the Console does not do yet.
-        StoreError::UnwritableSession
-        | StoreError::UnremovableSession
-        | StoreError::UnreadableCredential
-        | StoreError::UnwritableProfile => w(
+        StoreError::UnwritableSession | StoreError::UnremovableSession => w(
+            "The Console could not save the session.",
+            "Check that you can write to your home folder, then try again.",
+        ),
+        StoreError::UnwritableProfile => w(
+            "The Console could not save the profile.",
+            "Check that you can write to your home folder, then try again.",
+        ),
+        // Only reading a credential file reports this, which the Console does not do.
+        StoreError::UnreadableCredential => w(
             "The Console could not use its saved session.",
             "Sign in again with the canaveral command.",
         ),
@@ -721,7 +809,21 @@ mod tests {
         ] {
             sentences(&store(error).unwrap());
         }
-        sentences(&SESSION_FILE_AND_PROFILE);
+        for wording in [
+            SESSION_FILE_AND_PROFILE,
+            ACCOUNT_ID_INVALID,
+            DISPLAY_NAME_MISSING,
+            PASSWORD_MISSING,
+            PASSWORDS_DIFFER,
+            PROFILE_EXISTS,
+            PROFILE_CA_REQUIRED,
+            PROFILE_CA_UNREADABLE,
+            PROFILE_CA_INVALID,
+            PROFILE_BUSY,
+            setup_uncertain("0b7d6c1e-3f2a-4c5d-8e9f-a0b1c2d3e4f5"),
+        ] {
+            sentences(&wording);
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use canaveral_sdk::types::Id;
 use gpui_kit::{
     div, prelude::FluentBuilder as _, Context, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, Subscription, Task, Window,
@@ -23,7 +24,7 @@ pub enum Names {
     /// Not signed in, so nothing to load.
     Idle,
     Loading,
-    Loaded(HashMap<String, String>),
+    Loaded(HashMap<Id, String>),
     Failed(Wording),
 }
 
@@ -127,7 +128,7 @@ impl Render for AccountScreen {
                 (text::NAME, account.display_name.clone()),
                 (text::OPERATOR, operator.into()),
                 (text::CREATED, format::date(account.created_at)),
-                (text::ACCOUNT_ID, account.id.clone()),
+                (text::ACCOUNT_ID, account.id.to_string()),
             ],
             cx,
         );
@@ -142,7 +143,7 @@ impl Render for AccountScreen {
             Names::Loaded(names) => {
                 let rows = membership_rows(&me, names)
                     .into_iter()
-                    .map(|row| (row.organisation, text::role(row.role)))
+                    .map(|row| (row.organisation, text::role(&row.role)))
                     .collect();
                 kit::list("memberships", text::ORGANISATIONS_SECTION, rows, cx).into_any_element()
             }

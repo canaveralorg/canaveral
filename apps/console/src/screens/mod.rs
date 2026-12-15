@@ -2,3 +2,4 @@
 //! [`crate::api`] and renders it with [`crate::kit`].
 
 pub mod account;
+pub mod connection;

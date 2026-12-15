@@ -2,11 +2,12 @@
 //! [`Route::title`](super::route::Route::title) or in
 //! [`errors`](super::errors), so it can be translated.
 
+use canaveral_sdk::types::OrganisationRole;
+
 use super::{
-    account::Role,
     errors::Wording,
     route::Route,
-    session::{Session, SignedOut},
+    session::{ProfileRow, Session, SignedOut},
 };
 
 pub const APP_NAME: &str = "Canaveral Console";
@@ -28,9 +29,35 @@ pub const ORGANISATIONS_SECTION: &str = "Organisations";
 pub const LOADING_ORGANISATIONS: &str = "Loading organisations…";
 pub const NO_ORGANISATIONS: &str = "You are not a member of any organisation.";
 
-/// How a signed-out person signs in, until the Console can do it itself.
-const SIGN_IN: &str =
-    "Sign in with the command canaveral login, and the Console uses the same session.";
+pub const SIGN_IN_SECTION: &str = "Sign in";
+pub const PASSWORD: &str = "Password";
+pub const SIGN_IN: &str = "Sign in";
+pub const SIGNING_IN: &str = "Signing in…";
+pub const SIGN_OUT: &str = "Sign out";
+pub const SIGNING_OUT: &str = "Signing out…";
+
+pub const PROFILES_SECTION: &str = "Profiles";
+pub const PROFILE_NAME: &str = "Profile name";
+pub const ADDRESS: &str = "Address";
+pub const CA_CERTIFICATE_FILE: &str = "Certificate authority file (https only)";
+pub const ADD_PROFILE: &str = "Add a profile";
+pub const SAVE_PROFILE: &str = "Save profile";
+pub const CANCEL: &str = "Cancel";
+pub const REMOVE: &str = "Remove";
+pub const USE: &str = "Use";
+pub const NO_PROFILES: &str = "No profile is saved yet.";
+
+pub const SETUP_SECTION: &str = "Set up an account";
+pub const SETUP_INTRO: &str = "Use the setup credential that the operator gave you. It works once.";
+pub const SETUP_CREDENTIAL: &str = "Setup credential";
+pub const DISPLAY_NAME: &str = "Your name";
+pub const NEW_PASSWORD: &str = "New password";
+pub const REPEAT_PASSWORD: &str = "New password again";
+pub const SET_UP: &str = "Set up account";
+
+/// How to sign in with the command line tool, the second way.
+const SIGN_IN_WITH_TOOL: &str =
+    "Sign in here, or with the command canaveral login: the Console and the command share the session.";
 
 /// The profile, if it is worth naming: every profile but `default`.
 fn named(profile: Option<&str>) -> Option<&str> {
@@ -40,9 +67,9 @@ fn named(profile: Option<&str>) -> Option<&str> {
 /// How to sign in to the profile in use.
 fn sign_in(profile: Option<&str>) -> String {
     match named(profile) {
-        None => SIGN_IN.into(),
+        None => SIGN_IN_WITH_TOOL.into(),
         Some(profile) => format!(
-            "Sign in with the command canaveral login --profile {profile}, and the Console uses the same session."
+            "Sign in here, or with the command canaveral login --profile {profile}: the Console and the command share the session."
         ),
     }
 }
@@ -88,19 +115,18 @@ pub fn connection(session: &Session, address: &str, profile: Option<&str>) -> Ve
                 }
             },
             sign_in(profile),
-            "Signing in here is not built yet.".into(),
         ],
         Session::SignedOut(SignedOut::OtherInstallation) => vec![
             "Your saved session is for another installation.".into(),
             match (profile, named(profile)) {
                 (None, _) => format!(
-                    "The Console uses {address}. Sign in to it with canaveral login, or set CANAVERAL_CORE_API to the installation you signed in to."
+                    "The Console uses {address}. Sign in to it here or with canaveral login, or set CANAVERAL_CORE_API to the installation you signed in to."
                 ),
                 (Some(_), None) => format!(
-                    "The Console uses {address}. Sign in to it with canaveral login, or set CANAVERAL_CORE_PROFILE to the profile you signed in with."
+                    "The Console uses {address}. Sign in to it here or with canaveral login, or use the profile you signed in with: choose it below, or set CANAVERAL_CORE_PROFILE."
                 ),
                 (Some(_), Some(profile)) => format!(
-                    "The Console uses {address}. Sign in to it with canaveral login --profile {profile}, or set CANAVERAL_CORE_PROFILE to the profile you signed in with."
+                    "The Console uses {address}. Sign in to it here or with canaveral login --profile {profile}, or use the profile you signed in with: choose it below, or set CANAVERAL_CORE_PROFILE."
                 ),
             },
         ],
@@ -108,9 +134,9 @@ pub fn connection(session: &Session, address: &str, profile: Option<&str>) -> Ve
         Session::Expired => vec![
             format!("Your session with {address} has ended."),
             match profile {
-                None => format!("{SIGN_IN} Then choose Try again."),
+                None => SIGN_IN_WITH_TOOL.into(),
                 Some(_) => format!(
-                    "{} Or set CANAVERAL_CORE_PROFILE to another profile. Then choose Try again.",
+                    "{} Or choose another profile below, or set CANAVERAL_CORE_PROFILE to one.",
                     sign_in(profile)
                 ),
             },
@@ -126,11 +152,11 @@ pub fn account_unavailable(session: &Session) -> Vec<String> {
         Session::SignedIn(_) => Vec::new(),
         Session::SignedOut(_) => vec![
             "You are not signed in.".into(),
-            "The Connection screen says how to sign in.".into(),
+            "Sign in on the Connection screen.".into(),
         ],
         Session::Expired => vec![
             "Your session has ended.".into(),
-            format!("{SIGN_IN} Then choose Try again."),
+            "Sign in again on the Connection screen.".into(),
         ],
         Session::ConnectionLost(wording) => wording_paragraphs(wording),
     }
@@ -141,12 +167,65 @@ pub fn not_built(route: Route) -> Vec<String> {
     vec![format!("The {} screen is not built yet.", route.title())]
 }
 
-pub fn role(role: Role) -> &'static str {
+pub fn role(role: &OrganisationRole) -> &'static str {
     match role {
-        Role::Owner => "Owner",
-        Role::Member => "Member",
-        Role::Other => "Other role",
+        OrganisationRole::Owner => "Owner",
+        OrganisationRole::Member => "Member",
+        // A role that this version does not know.
+        OrganisationRole::Unknown(_) => "Other role",
     }
+}
+
+/// The account ID of an account that was just set up, which the person signs
+/// in with from now on.
+pub fn new_account(account_id: &str) -> Vec<String> {
+    vec![
+        format!("Your account ID is {account_id}."),
+        "Keep it: you sign in with it and your password.".into(),
+    ]
+}
+
+/// A profile in the list, as it is read out: its name, its address and
+/// whether it is signed in or in use.
+pub fn profile_row(row: &ProfileRow) -> String {
+    let mut text = format!("{}, {}", row.name, row.address);
+    if row.signed_in {
+        text.push_str(", signed in");
+    }
+    if row.current {
+        text.push_str(", in use");
+    }
+    text
+}
+
+/// What a profile in the list shows below its name.
+pub fn profile_detail(row: &ProfileRow) -> String {
+    if row.signed_in {
+        format!("{} · signed in", row.address)
+    } else {
+        row.address.clone()
+    }
+}
+
+/// The name of the button that switches to a profile.
+pub fn use_profile(name: &str) -> String {
+    format!("Use profile {name}")
+}
+
+/// The name of the button that removes a profile.
+pub fn remove_profile(name: &str) -> String {
+    format!("Remove profile {name}")
+}
+
+/// The question before a profile is removed, one paragraph each.
+pub fn confirm_removal(row: &ProfileRow) -> Vec<String> {
+    let mut text = vec![format!("Remove the profile {}?", row.name)];
+    text.push(if row.signed_in {
+        "The Console signs its session out first, as canaveral logout does.".into()
+    } else {
+        "It has no session.".into()
+    });
+    text
 }
 
 pub fn wording_paragraphs(wording: &Wording) -> Vec<String> {
@@ -155,8 +234,9 @@ pub fn wording_paragraphs(wording: &Wording) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use canaveral_sdk::types::{Account, Me};
+
     use super::*;
-    use crate::model::account::{Account, Me};
 
     #[test]
     fn every_session_says_where_it_stands() {
@@ -194,10 +274,11 @@ mod tests {
     fn signed_in() -> Session {
         Session::SignedIn(Me {
             account: Account {
-                id: "0b7d6c1e-3f2a-4c5d-8e9f-a0b1c2d3e4f5".into(),
+                id: "0b7d6c1e-3f2a-4c5d-8e9f-a0b1c2d3e4f5".parse().unwrap(),
                 display_name: "Ada Example".into(),
                 created_at: 1_765_756_800,
                 operator: false,
+                version: 4,
             },
             memberships: Vec::new(),
         })

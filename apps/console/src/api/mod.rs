@@ -3,13 +3,16 @@
 //! module, and gets plain data and [`canaveral_sdk::Error`] back.
 
 mod mutations;
+mod profiles;
+mod sign_in;
 
-use std::{collections::HashMap, ffi::OsString, path::PathBuf, time::Duration};
+use std::{collections::HashMap, ffi::OsString, fmt, path::PathBuf, sync::Arc, time::Duration};
 
 use canaveral_sdk::{
-    collect_pages,
     stored::{read_ca_certificate, Profile, ProfileName, ProfileStore, SessionStore, StoreError},
-    ApiOrigin, CanaveralClient, ClientOptions, Credentials, Error, ErrorCode, ListOptions, Url,
+    types::Id,
+    ApiOrigin, CanaveralClient, ClientOptions, ConfigError, Credentials, Error, ErrorCode,
+    ListOptions, Url,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
 
@@ -18,9 +21,9 @@ pub use mutations::{MutationId, MutationState, Mutations};
 use crate::{
     bridge,
     model::{
-        account::{organisation_names, Me},
+        account::organisation_names,
         errors::{self, Wording},
-        session::{self as model, SignedOut},
+        session::{self as model, Attempt, ProfileRow, SignedOut},
     },
 };
 
@@ -48,9 +51,23 @@ pub struct Settings {
     pub profiles_root: Option<PathBuf>,
 }
 
+/// Makes the client for an address, a certificate authority and credentials.
+/// The application uses [`CanaveralClient::new`]; a test can hand out clients
+/// of a fake API.
+pub type Clients = Arc<dyn Fn(ClientOptions) -> Result<CanaveralClient, ConfigError> + Send + Sync>;
+
 /// Where the installation is, and where the session is kept.
 #[derive(Clone)]
-pub struct Connection(Source);
+pub struct Connection {
+    source: Source,
+    clients: Clients,
+}
+
+impl fmt::Debug for Connection {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("Connection").finish_non_exhaustive()
+    }
+}
 
 #[derive(Clone)]
 enum Source {
@@ -78,6 +95,9 @@ struct Opened {
     store: SessionStore,
     /// The installation's address, as it is shown.
     address: String,
+    /// The certificate authority that the client trusts, when it was read
+    /// from a file or a profile.
+    ca_certificate: Option<Vec<u8>>,
 }
 
 impl Connection {
@@ -96,13 +116,13 @@ impl Connection {
     }
 
     pub fn from_settings(settings: Settings) -> Self {
-        Self(Source::Settings(settings))
+        Self::with_source(Source::Settings(settings))
     }
 
     /// A client and a lone session file of your own, such as a fake API's in
     /// tests. Nothing is polled.
     pub fn new(client: CanaveralClient, store: SessionStore) -> Self {
-        Self(Source::Given {
+        Self::with_source(Source::Given {
             client,
             store,
             profile: None,
@@ -112,16 +132,46 @@ impl Connection {
     /// A client of your own and the session of a profile, whose changes the
     /// Console follows.
     pub fn profile(client: CanaveralClient, profiles: ProfileStore, name: ProfileName) -> Self {
-        Self(Source::Given {
+        Self::with_source(Source::Given {
             client,
             store: profiles.session(&name),
             profile: Some((profiles, name)),
         })
     }
 
+    fn with_source(source: Source) -> Self {
+        Self {
+            source,
+            clients: Arc::new(CanaveralClient::new),
+        }
+    }
+
+    /// Makes the clients for the profiles that the person switches to, and
+    /// for the settings, with `clients` instead of [`CanaveralClient::new`].
+    pub fn with_clients(
+        mut self,
+        clients: impl Fn(ClientOptions) -> Result<CanaveralClient, ConfigError> + Send + Sync + 'static,
+    ) -> Self {
+        self.clients = Arc::new(clients);
+        self
+    }
+
+    /// The saved profile `name`, with its own address, certificate authority
+    /// and session. The settings no longer apply: the person chose.
+    fn switch_to(&self, profiles: &ProfileStore, name: &ProfileName) -> Self {
+        Self {
+            source: Source::Settings(Settings {
+                profile: Some(name.as_str().into()),
+                profiles_root: Some(profiles.root().to_owned()),
+                ..Settings::default()
+            }),
+            clients: self.clients.clone(),
+        }
+    }
+
     /// The address as it is shown, before it is checked.
     fn address(&self) -> String {
-        match &self.0 {
+        match &self.source {
             Source::Settings(settings) => settings
                 .api
                 .as_ref()
@@ -133,7 +183,8 @@ impl Connection {
     /// Builds the client and finds the session. This reads files, so it runs
     /// off the UI thread.
     fn open(self) -> Opening {
-        let settings = match self.0 {
+        let clients = self.clients;
+        let settings = match self.source {
             Source::Given {
                 client,
                 store,
@@ -148,6 +199,7 @@ impl Connection {
                         client,
                         store,
                         address,
+                        ca_certificate: None,
                     }),
                 };
             }
@@ -172,11 +224,14 @@ impl Connection {
             return Opening {
                 profile: None,
                 generation: None,
-                opened: open_client(api, ca_certificate, None).map(|(client, address)| Opened {
-                    client,
-                    store: SessionStore::new(path),
-                    address,
-                }),
+                opened: open_client(&clients, api, ca_certificate, None).map(
+                    |(client, address, ca_certificate)| Opened {
+                        client,
+                        store: SessionStore::new(path),
+                        address,
+                        ca_certificate,
+                    },
+                ),
             };
         }
         let name = match profile {
@@ -199,11 +254,13 @@ impl Connection {
         let opened = (|| {
             let (profiles, name) = profile.as_ref().expect("a profile");
             let saved = profiles.get(name).map_err(store_wording)?;
-            let (client, address) = open_client(api, ca_certificate, saved)?;
+            let (client, address, ca_certificate) =
+                open_client(&clients, api, ca_certificate, saved)?;
             Ok(Opened {
                 client,
                 store: profiles.session(name),
                 address,
+                ca_certificate,
             })
         })();
         Opening {
@@ -215,12 +272,14 @@ impl Connection {
 }
 
 /// The client for the settings and the saved profile, if any, with the address
-/// to show. The settings come first, then the profile, then the defaults.
+/// to show and the certificate authority it trusts. The settings come first,
+/// then the profile, then the defaults.
 fn open_client(
+    clients: &Clients,
     api: Option<OsString>,
     ca_certificate: Option<PathBuf>,
     saved: Option<Profile>,
-) -> Result<(CanaveralClient, String), Wording> {
+) -> Result<(CanaveralClient, String, Option<Vec<u8>>), Wording> {
     let address = match (api, &saved) {
         (Some(api), _) => api.to_string_lossy().into_owned(),
         (None, Some(saved)) => saved.origin.to_string(),
@@ -230,9 +289,7 @@ fn open_client(
         .parse()
         .map_err(|_| errors::config(canaveral_sdk::ConfigError::InvalidOrigin))?;
     let origin = ApiOrigin::new(url).map_err(errors::config)?;
-    let mut options = ClientOptions::new(origin, Credentials::anonymous());
-    // The Console waits for a person, who decides whether to try again.
-    options.read_retries = 0;
+    let mut options = client_options(origin, Credentials::anonymous());
     if options.origin.is_https() {
         options.ca_certificate = Some(match (ca_certificate, saved) {
             (Some(path), _) => read_ca_certificate(&path).map_err(store_wording)?,
@@ -250,8 +307,17 @@ fn open_client(
             }
         });
     }
-    let client = CanaveralClient::new(options).map_err(errors::config)?;
-    Ok((client, address))
+    let trusted = options.ca_certificate.clone();
+    let client = clients(options).map_err(errors::config)?;
+    Ok((client, address, trusted))
+}
+
+/// The options of every client of the Console.
+fn client_options(origin: ApiOrigin, credentials: Credentials) -> ClientOptions {
+    let mut options = ClientOptions::new(origin, credentials);
+    // The Console waits for a person, who decides whether to try again.
+    options.read_retries = 0;
+    options
 }
 
 fn generation(profile: Option<&(ProfileStore, ProfileName)>) -> Option<u64> {
@@ -273,6 +339,22 @@ pub struct Session {
     generation: Option<u64>,
     /// The client with the session's credentials, while signed in.
     client: Option<CanaveralClient>,
+    /// The session's credentials, while signed in.
+    credentials: Option<Credentials>,
+    /// The client without credentials and the session file, once the address
+    /// could be used: what signing in needs.
+    signing: Option<Signing>,
+    /// The profiles in use. `None` for a lone session file.
+    profiles: Option<ProfileStore>,
+    /// The saved profiles, at the latest reading.
+    rows: Vec<ProfileRow>,
+    /// What the person started on the Connection screen.
+    attempt: Attempt,
+    /// Sends it. Dropping the session ends it.
+    working: Option<Task<()>>,
+    /// The account that the person set up in this run, until they sign out or
+    /// switch profiles.
+    new_account: Option<Id>,
     connecting: Option<Task<()>>,
     /// Looks for changes by other programs while profiles are in use.
     /// Dropping the session ends it.
@@ -294,6 +376,13 @@ pub fn init(connection: Connection, cx: &mut App) {
             profile: None,
             generation: None,
             client: None,
+            credentials: None,
+            signing: None,
+            profiles: None,
+            rows: Vec::new(),
+            attempt: Attempt::Idle,
+            working: None,
+            new_account: None,
             connecting: None,
             poll: None,
         };
@@ -325,40 +414,80 @@ impl Session {
         self.profile.as_ref().map(ProfileName::as_str)
     }
 
-    /// Reads the session that the command line tool saved and asks the API
-    /// whose it is. Nothing is written: signing in is the tool's job for now.
+    /// What the person started on the Connection screen, and how it went.
+    pub fn attempt(&self) -> &Attempt {
+        &self.attempt
+    }
+
+    /// The saved profiles, by name. Empty for a lone session file.
+    pub fn profiles(&self) -> &[ProfileRow] {
+        &self.rows
+    }
+
+    /// Whether the Console uses profiles, which the person can then choose,
+    /// add and remove.
+    pub fn uses_profiles(&self) -> bool {
+        self.profiles.is_some()
+    }
+
+    /// The ID of the account that the person set up in this run.
+    pub fn new_account(&self) -> Option<String> {
+        self.new_account.map(|id| id.to_string())
+    }
+
+    /// Reads the shared session and asks the API whose it is. The command line
+    /// tool or the Console itself may have saved it.
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         self.client = None;
+        self.credentials = None;
         self.set(model::Session::Connecting, cx);
         let connection = self.connection.clone();
         let opened = bridge::run_blocking(cx, move || {
             let opening = connection.open();
+            let current = opening.profile.as_ref().map(|(_, name)| name.clone());
+            let rows = opening
+                .profile
+                .as_ref()
+                .map(|(profiles, _)| profiles::rows(profiles, current.as_ref()));
             let loaded = opening.opened.map(|opened| {
                 let credentials = opened.store.load(opened.client.origin());
-                (opened.client, opened.address, credentials)
+                (opened, credentials)
             });
-            (opening.profile, opening.generation, loaded)
+            (opening.profile, opening.generation, rows, loaded)
         });
         self.connecting = Some(cx.spawn(async move |this, cx| {
-            let (profile, generation, loaded) = opened.await;
+            let (profile, generation, rows, loaded) = opened.await;
             let loaded = this.update(cx, |this, cx| {
                 this.generation = generation;
+                this.signing = None;
+                if let Some(rows) = rows {
+                    this.rows = rows;
+                }
                 if let Some((profiles, name)) = profile {
                     this.profile = Some(name);
                     if this.poll.is_none() {
-                        this.poll = Some(poll(profiles, cx));
+                        this.poll = Some(poll(profiles.clone(), cx));
                     }
+                    this.profiles = Some(profiles);
                 }
-                let (client, address, credentials) = match loaded {
+                let (opened, credentials) = match loaded {
                     Ok(loaded) => loaded,
                     Err(wording) => {
                         this.set(model::Session::SignedOut(SignedOut::Unusable(wording)), cx);
                         return None;
                     }
                 };
-                this.address = address;
+                this.address = opened.address;
+                let client = opened.client.clone();
+                this.signing = Some(Signing {
+                    client: opened.client,
+                    store: opened.store,
+                    ca_certificate: opened.ca_certificate,
+                });
                 match credentials {
-                    Ok(credentials) => Some(client.with_credentials(credentials)),
+                    Ok(credentials) => {
+                        Some((client.with_credentials(credentials.clone()), credentials))
+                    }
                     Err(error) => {
                         let state =
                             model::Session::SignedOut(match (error, errors::store(error)) {
@@ -371,19 +500,20 @@ impl Session {
                     }
                 }
             });
-            let Ok(Some(client)) = loaded else {
+            let Ok(Some((client, credentials))) = loaded else {
                 return;
             };
             let call = client.get_me();
-            let answer = cx.update(|cx| bridge::run(cx, call.send())).await;
-            let _ = this.update(cx, |this, cx| {
-                match answer.and_then(|me| me.decode::<Me>()) {
-                    Ok(me) => {
-                        this.client = Some(client);
-                        this.set(model::Session::SignedIn(me), cx);
-                    }
-                    Err(error) => this.failed(&error, cx),
+            let answer = cx
+                .update(|cx| bridge::run(cx, async move { call.await?.value() }))
+                .await;
+            let _ = this.update(cx, |this, cx| match answer {
+                Ok(me) => {
+                    this.client = Some(client);
+                    this.credentials = Some(credentials);
+                    this.set(model::Session::SignedIn(me.value), cx);
                 }
+                Err(error) => this.failed(&error, cx),
             });
         }));
     }
@@ -398,6 +528,7 @@ impl Session {
 
     fn failed(&mut self, error: &Error, cx: &mut Context<Self>) {
         self.client = None;
+        self.credentials = None;
         let state = if expired(error) {
             model::Session::Expired
         } else {
@@ -416,22 +547,35 @@ impl Session {
 
     /// The names of the organisations the account can see, by ID. `None`
     /// while signed out.
-    pub fn organisation_names(
-        &self,
-        cx: &App,
-    ) -> Option<Task<Result<HashMap<String, String>, Error>>> {
+    pub fn organisation_names(&self, cx: &App) -> Option<Task<Result<HashMap<Id, String>, Error>>> {
         let client = self.client.clone()?;
         Some(bridge::run(cx, async move {
-            let list = collect_pages(move |cursor| {
-                client.list_organisations(ListOptions {
+            let mut items = Vec::new();
+            let mut cursor = None;
+            loop {
+                let call = client.list_organisations(ListOptions {
                     cursor,
                     limit: None,
-                })
-            })
-            .await?;
-            Ok(organisation_names(&list.items))
+                });
+                let page = call.await?.value()?.value;
+                items.extend(page.items);
+                match page.next_cursor {
+                    Some(next) => cursor = Some(next),
+                    None => break,
+                }
+            }
+            Ok(organisation_names(&items))
         }))
     }
+}
+
+/// What signing in needs: a client without credentials, the session file to
+/// save to, and the certificate authority that the client trusts.
+#[derive(Clone)]
+struct Signing {
+    client: CanaveralClient,
+    store: SessionStore,
+    ca_certificate: Option<Vec<u8>>,
 }
 
 /// Reads the number of changes to the profiles once a second, and connects

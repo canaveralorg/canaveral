@@ -17,7 +17,6 @@ gpui-kit = "~1.0"
 # The only way to the API. It brings the HTTP and WebSocket libraries, so the
 # Console names none itself. See tests/boundaries.rs.
 canaveral-sdk = { path = "../../sdk/rust", features = ["stored-credentials"] }
-serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The runtime the SDK's futures run on. See src/bridge.rs.
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }

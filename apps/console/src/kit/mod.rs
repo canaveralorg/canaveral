@@ -9,13 +9,17 @@ use std::rc::Rc;
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants as _},
+        input::{Input, InputEvent, InputState},
         label::Label,
         live_region::LiveRegion,
         sidebar::{Sidebar, SidebarFooter, SidebarGroup, SidebarMenu, SidebarMenuItem},
         ActiveTheme as _, Disableable as _, StyledExt as _,
     },
-    div, App, ClickEvent, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div,
+    prelude::FluentBuilder as _,
+    App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
 };
 
 pub use gpui_kit::component::IconName as Icon;
@@ -154,6 +158,104 @@ pub fn button(
         .child(Button::new(id).outline().label(label).on_click(on_click))
 }
 
+/// A button with words on it, and a name of its own for a screen reader when
+/// the words alone are not enough, such as "Remove" in a list. A disabled
+/// button cannot be chosen and is not a Tab stop.
+pub fn action(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    name: Option<String>,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div().flex().child(
+        Button::new(id)
+            .outline()
+            .label(label)
+            .when_some(name, |button, name| button.accessibility_label(name))
+            .disabled(!enabled)
+            .on_click(on_click),
+    )
+}
+
+/// A one-line text field with a visible label, which is also its name for a
+/// screen reader. A secret field hides what is typed and does not expose it.
+/// A clone is the same field.
+#[derive(Clone)]
+pub struct Field {
+    id: &'static str,
+    label: &'static str,
+    state: Entity<InputState>,
+}
+
+impl Field {
+    pub fn new(
+        id: &'static str,
+        label: &'static str,
+        secret: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let state = cx.new(|cx| InputState::new(window, cx).masked(secret));
+        Self { id, label, state }
+    }
+
+    pub fn value(&self, cx: &App) -> String {
+        self.state.read(cx).value().to_string()
+    }
+
+    /// Empties the field, with its undo history.
+    pub fn clear(&self, window: &mut Window, cx: &mut App) {
+        self.state
+            .update(cx, |state, cx| state.set_value("", window, cx));
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.state.update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    /// Calls `submit` when Enter is pressed in the field.
+    pub fn on_submit<V: 'static>(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        submit: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> Subscription {
+        cx.subscribe_in(&self.state, window, move |view, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                submit(view, window, cx);
+            }
+        })
+    }
+
+    pub fn render(&self, cx: &App) -> impl IntoElement {
+        div()
+            .id(self.id)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .max_w_96()
+            .child(
+                Label::new(self.label)
+                    .id("label")
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(Input::new(&self.state).id("input").aria_label(self.label))
+    }
+}
+
+/// Controls side by side, such as the buttons of a form.
+pub fn row(id: impl Into<ElementId>, children: Vec<gpui_kit::AnyElement>) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .children(children)
+}
+
 /// A titled part of a screen.
 pub fn section(
     id: &'static str,
@@ -236,6 +338,76 @@ pub fn list(
         .aria_label(name)
         .flex()
         .flex_col()
+        .children(rows)
+}
+
+/// A row of [`rows`].
+pub struct ListRow {
+    pub main: String,
+    pub beside: String,
+    /// What a screen reader reads for the row.
+    pub name: String,
+    /// The row in use has a tone and a dot, as in the navigation.
+    pub current: bool,
+    /// Buttons at the end of the row.
+    pub actions: Vec<gpui_kit::AnyElement>,
+}
+
+/// A list of rows, each with a main text, a quieter one below it and buttons.
+pub fn rows(
+    id: &'static str,
+    name: &'static str,
+    rows: Vec<ListRow>,
+    cx: &App,
+) -> impl IntoElement {
+    let quiet = cx.theme().muted_foreground;
+    let tone = cx.theme().sidebar_accent;
+    let dot = cx.theme().sidebar_accent_foreground;
+    let rows = rows.into_iter().enumerate().map(move |(index, row)| {
+        div()
+            .id(index)
+            .role(Role::ListItem)
+            .aria_label(SharedString::from(row.name))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .px_2()
+            .py_2()
+            .rounded_md()
+            .when(row.current, |this| this.bg(tone))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .when(row.current, |this| {
+                        this.child(div().flex_none().size_1p5().rounded_full().bg(dot))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(Label::new(row.main).id("main"))
+                            .child(
+                                Label::new(row.beside)
+                                    .id("beside")
+                                    .text_sm()
+                                    .text_color(quiet),
+                            ),
+                    ),
+            )
+            .child(div().flex().flex_none().gap_2().children(row.actions))
+    });
+    div()
+        .id(id)
+        .role(Role::List)
+        .aria_label(name)
+        .flex()
+        .flex_col()
+        .gap_1()
         .children(rows)
 }
 

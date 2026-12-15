@@ -4,6 +4,7 @@
 pub mod account;
 pub mod errors;
 pub mod format;
+pub mod forms;
 pub mod history;
 pub mod palette;
 pub mod route;

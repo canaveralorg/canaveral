@@ -162,10 +162,18 @@ async fn tab_follows_the_reading_order(cx: &mut TestAppContext) {
     in_shell(cx, |_, window, cx| {
         assert_eq!(focus(window), "content", "keys work as the window opens");
         // The next stop after the screen is on it, and Back and Forward are
-        // disabled.
-        for expected in [text::TRY_AGAIN, "navigation", text::TRY_AGAIN] {
+        // disabled. The form comes first, in reading order.
+        let screen = [
+            text::ACCOUNT_ID,
+            text::PASSWORD,
+            text::SIGN_IN,
+            text::TRY_AGAIN,
+            text::ADD_PROFILE,
+            text::SETUP_SECTION,
+        ];
+        for expected in screen.iter().chain(&["navigation", text::ACCOUNT_ID]) {
             press(window, cx, &["tab"]);
-            assert_eq!(focus(window), expected);
+            assert_eq!(focus(window), *expected);
         }
         press(window, cx, &["shift-tab"]);
         assert_eq!(focus(window), "navigation");
@@ -248,4 +256,78 @@ async fn a_screen_reader_gets_every_screen(cx: &mut TestAppContext) {
             assert_eq!(tree.matches(&name).count(), 4, "{route:?}: {tree}");
         });
     }
+}
+
+#[gpui_kit::test]
+async fn the_profile_and_setup_forms_work_from_the_keyboard(cx: &mut TestAppContext) {
+    in_shell(cx, |_, window, cx| {
+        // Opening a form puts the focus in its first field; Tab follows the
+        // reading order through it.
+        window.click("add-profile", cx);
+        window.render_frame(cx);
+        assert_eq!(focus(window), text::PROFILE_NAME);
+        for expected in [
+            text::ADDRESS,
+            text::CA_CERTIFICATE_FILE,
+            text::SAVE_PROFILE,
+            text::CANCEL,
+            text::SETUP_SECTION,
+        ] {
+            press(window, cx, &["tab"]);
+            assert_eq!(focus(window), expected);
+        }
+        press(window, cx, &["enter"]);
+        window.render_frame(cx);
+        assert_eq!(focus(window), text::SETUP_CREDENTIAL);
+        for expected in [
+            text::DISPLAY_NAME,
+            text::NEW_PASSWORD,
+            text::REPEAT_PASSWORD,
+            text::SET_UP,
+            text::CANCEL,
+            "navigation",
+        ] {
+            press(window, cx, &["tab"]);
+            assert_eq!(focus(window), expected);
+        }
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn a_screen_reader_gets_every_control_of_the_connection_screen(cx: &mut TestAppContext) {
+    let (window, _) = open(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("add-profile", cx);
+        window.click("open-setup", cx);
+    })
+    .unwrap();
+    let tree = common::spoken(cx, window);
+    for name in [
+        text::ACCOUNT_ID,
+        text::PASSWORD,
+        text::SIGN_IN,
+        text::PROFILE_NAME,
+        text::ADDRESS,
+        text::CA_CERTIFICATE_FILE,
+        text::SAVE_PROFILE,
+        text::SETUP_CREDENTIAL,
+        text::DISPLAY_NAME,
+        text::NEW_PASSWORD,
+        text::REPEAT_PASSWORD,
+        text::SET_UP,
+        text::PROFILES_SECTION,
+    ] {
+        assert!(
+            tree.contains(&format!(r#""label": "{name}""#)),
+            "lacks {name}: {tree}"
+        );
+    }
+    // The secrets are password fields, whose value is not read out.
+    assert_eq!(
+        tree.matches(r#""role": "PasswordInput""#).count(),
+        4,
+        "{tree}"
+    );
 }

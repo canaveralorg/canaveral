@@ -8,8 +8,13 @@ use std::{thread, time::Duration};
 
 mod fixture;
 
-use canaveral_console::{api::Connection, bridge, init, shell::Shell, window_options};
-use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
+use canaveral_console::{
+    api::Connection, bridge, init, kit::Field, screens::connection::ConnectionScreen, shell::Shell,
+    window_options,
+};
+use gpui_kit::{
+    test::TestWindowExt as _, AnyWindowHandle, AppContext as _, Entity, TestAppContext,
+};
 
 pub use fixture::*;
 
@@ -43,4 +48,87 @@ pub fn settle(cx: &mut TestAppContext) {
         thread::sleep(Duration::from_millis(1));
     }
     panic!("the SDK's runtime did not settle");
+}
+
+/// The session's state.
+pub fn state(cx: &mut TestAppContext) -> canaveral_console::model::session::Session {
+    cx.update(|cx| {
+        canaveral_console::api::Session::global(cx)
+            .read(cx)
+            .state()
+            .clone()
+    })
+}
+
+/// The text a screen reader gets for the whole window.
+pub fn spoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> String {
+    gpui_kit::VisualTestContext::from_window(window, cx).simulate_accessibility_activation();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.debug_a11y_tree_json().unwrap()
+    })
+    .unwrap()
+}
+
+/// A field of the Connection screen, chosen by `pick`.
+pub fn field(
+    cx: &mut TestAppContext,
+    shell: &Entity<Shell>,
+    pick: impl FnOnce(&ConnectionScreen) -> Field,
+) -> Field {
+    cx.update(|cx| pick(shell.read(cx).connection().read(cx)))
+}
+
+/// Types `text` into a field, as a person would after clicking it.
+pub fn type_into(cx: &mut TestAppContext, window: AnyWindowHandle, field: &Field, text: &str) {
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        field.focus(window, cx);
+        window.render_frame(cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+}
+
+/// Clicks the control with this id, then waits for the SDK.
+pub fn click(cx: &mut TestAppContext, window: AnyWindowHandle, id: impl Into<gpui_kit::ElementId>) {
+    let id = id.into();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    })
+    .unwrap();
+    settle(cx);
+}
+
+/// Empties a field, then types `text` into it.
+pub fn retype(cx: &mut TestAppContext, window: AnyWindowHandle, field: &Field, text: &str) {
+    cx.update_window(window, |_, window, cx| field.clear(window, cx))
+        .unwrap();
+    type_into(cx, window, field, text);
+}
+
+/// The value of a field.
+pub fn value(cx: &mut TestAppContext, field: &Field) -> String {
+    cx.update(|cx| field.value(cx))
+}
+
+/// The profiles that the Connection screen lists.
+pub fn profiles(cx: &mut TestAppContext) -> Vec<canaveral_console::model::session::ProfileRow> {
+    cx.update(|cx| {
+        canaveral_console::api::Session::global(cx)
+            .read(cx)
+            .profiles()
+            .to_vec()
+    })
+}
+
+/// The operations the fake installation was asked for, in order.
+pub fn operations(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .api
+        .requests()
+        .into_iter()
+        .map(|request| request.operation)
+        .collect()
 }

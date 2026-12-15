@@ -5,9 +5,10 @@ Rust with GPUI ([D73](../architecture.md#decision-log)). It lives in
 `apps/console`, and its package and binary are called `canaveral-console`.
 
 **It reads one screen so far.** Today it is one window with the navigation, the
-history and the theme. It uses the session of the command line tool, and the
-account screen shows who is signed in. It cannot sign in itself yet. Every other
-screen except the connection screen says only that it is not built. There is no
+history and the theme. The connection screen signs in and out, chooses, adds and
+removes profiles and sets up an account, sharing the session with the command
+line tool, and the account screen shows who is signed in. Every other screen
+says only that it is not built. There is no
 release, bundle or installer, and the application has not been accepted in a
 real window or against a real installation on any platform.
 
@@ -15,9 +16,12 @@ real window or against a real installation on any platform.
 
 - **Only the [Rust SDK](sdk.md) reaches the API.** The Console contains no HTTP
   or WebSocket client and no wire types of its own, and its manifest names none.
+  It reads and sends the SDK's generated types (`canaveral_sdk::types`) through
+  the SDK's typed calls; a role or other value that this version does not know
+  arrives as the generated enum's `Unknown` and still reads well.
 - **Only `src/api/` names what reaches the API**: the SDK client, its calls,
-  credentials and the session file. Every other module gets plain data and the
-  SDK's error types from it.
+  credentials, the profiles and the session file. Every other module gets plain
+  data, the SDK's generated types and its error types from it.
 - **The SDK runs on a tokio runtime that the application owns.** `src/bridge.rs`
   keeps it as a GPUI global, and its `run` turns an SDK future into a GPUI task.
   Dropping that task aborts the request. So a view never owns the task of a
@@ -45,8 +49,9 @@ real window or against a real installation on any platform.
   out of the accessibility tree.
 - **No invented data.** A screen that has nothing to show says so.
 
-`tests/boundaries.rs` checks the rules on the SDK, `src/api/`, GPUI Kit and
-`src/model/`.
+`tests/boundaries.rs` checks the rules on the SDK, `src/api/`, GPUI Kit,
+`src/model/` and wire types: no file outside `src/api/` derives `Serialize` or
+`Deserialize`.
 
 ## Layout
 
@@ -55,20 +60,23 @@ real window or against a real installation on any platform.
 | `src/main.rs` | Starts the application |
 | `src/lib.rs` | The window and its options |
 | `src/shell.rs` | Navigation, history, keys, menu and the current screen |
-| `src/model/` | Routes, history, session, account, palette, error text and every string |
-| `src/kit/` | The controls and the theme, on GPUI Kit |
+| `src/model/` | Routes, history, session, account, form checks, palette, error text and every string |
+| `src/kit/` | The controls, such as buttons and text fields, and the theme, on GPUI Kit |
 | `src/bridge.rs` | The tokio runtime and the step from an SDK future to a GPUI task |
 | `src/api/` | The SDK client, the session and the changes that were sent |
+| `src/api/sign_in.rs` | Signing in and out, and setting up an account |
+| `src/api/profiles.rs` | Listing, choosing, adding and removing profiles |
 | `src/screens/` | Screens with data of their own, such as the account |
+| `src/screens/connection.rs` | The connection screen: sign-in, profiles and setup |
 | `tests/` | Tests of the whole window, without a display |
 | `examples/snapshot/` | Draws a screen to a PNG file, for development |
 
 ## Session
 
 The Console shares the profiles of the command line tool (see
-[the SDK](sdk.md#profiles-and-the-shared-sign-in)), so a person who ran
-`canaveral login` is signed in when the Console starts. It reads the same
-settings, when it starts:
+[the SDK](sdk.md#profiles-and-the-shared-sign-in)) both ways: a person who ran
+`canaveral login` is signed in when the Console starts, and a sign-in in the
+Console signs the command in too. It reads the same settings, when it starts:
 
 | Variable | Means | Without it |
 | --- | --- | --- |
@@ -101,16 +109,67 @@ A lone session file is not polled: Try again reads it again. The connection
 screen and the foot of the navigation name the profile when it is not
 `default`.
 
-The Console only reads the session. It uses the session when the file holds
-one for the same address, and then asks the API who is signed in. The session
-model in `src/model/session.rs` has these states:
+### Profiles
+
+The connection screen lists every saved profile with its address and whether it
+holds a session. The profile in use has a tone and a dot, as in the navigation.
+
+- **Use** switches the Console to that profile: its address, certificate
+  authority and session, ignoring the settings above, and connects again. The
+  choice lasts for this run. The Console keeps no preference file, so the next
+  start opens `CANAVERAL_CORE_PROFILE` or `default` again.
+- **Add a profile** asks for a name (1 to 64 lowercase letters, digits, `-` or
+  `_`), an address (`https`, or `http` on this computer) and, for `https`, the
+  path of the certificate authority file, which is read and copied into the
+  profile. A path field stands in for a file dialog, which needs a real window.
+  The Console saves the profile without an account, switches to it and shows the
+  sign-in form. A name that is in use is refused.
+- **Remove** asks to confirm in place. A profile with a session is signed out
+  first, as `canaveral logout` does; then the profile and its session are
+  deleted. Removing the profile in use switches to `default`, and is refused
+  while the Console still waits for that profile's installation.
+
+The poll below also reads the list again, so a profile that another program
+adds or removes appears or goes.
+
+### Signing in and out
+
+The sign-in form shows while nobody is signed in to the address in use, or the
+session has ended. It takes the account ID from setup and the password. An
+account ID that is not a UUID is refused before anything is sent. The Console
+then does what `canaveral login` does: it sends `signIn` with a new session ID
+and `delivery: "bearer"`, checks the token's form, saves the profile with its
+origin, the account and the certificate authority that this sign-in trusted,
+saves the session, and connects. The password field is emptied at every
+attempt. After a lost answer the person signs in again: a second session does
+no harm, and the API keeps no receipt of a sign-in to replay.
+
+**Sign out** sends `signOut` with the session, treats an unknown session as
+signed out, and then forgets only that session, so a newer sign-in by another
+program stays.
+
+### Setting up an account
+
+**Set up an account** takes a setup credential, a name and a new password
+twice, which must match. The Console sends `redeemSetup` without a session, as
+`canaveral setup` does, then signs in to the new account with that password and
+shows its account ID, which follows from the credential. When the answer to
+`redeemSetup` is lost, it says that setup may have finished and names the
+account ID to sign in with. A credential that is used, expired or unknown gets
+the API's one refusal, and so does text that is not a setup credential.
+
+### States
+
+The Console uses the session when the file holds one for the same address, and
+then asks the API who is signed in. The session model in
+`src/model/session.rs` has these states:
 
 | State | When | The screens show |
 | --- | --- | --- |
 | Connecting | Reading the file and asking the API | Loading |
 | Signed in | The API answered who is signed in | The data |
-| Signed out | No session, one for another address, or a file it cannot read | How to sign in, and Try again |
-| Session ended | The API refused the session | How to sign in again, and Try again |
+| Signed out | No session, one for another address, or a file it cannot read | The sign-in form, the profiles and setup, and Try again |
+| Session ended | The API refused the session | The sign-in form, the profiles and setup, and Try again |
 | Connection lost | The API could not be reached or answered wrongly | What happened, and Try again |
 
 A read that the API refuses for an ended session ends the session everywhere.
@@ -140,6 +199,7 @@ colours are in `src/model/palette.rs`, with tests for their contrast, and
 | `Alt`+`Left` and `Alt`+`Right` | The same, except on macOS |
 | `Mod`+`1` to `Mod`+`9` | Go to a screen, in the order of the navigation |
 | `Tab` and `Shift`+`Tab` | Move between controls |
+| `Enter` in a text field | Sends its form, such as the sign-in |
 | `Mod`+`Q` | Quit |
 
 ## Build, run and test
@@ -174,8 +234,8 @@ cargo run --example snapshot -- account.png --route account --session signed-in
 The default is the connection screen in light, 1280 by 800 points, with one
 pixel for each point. `--scale 2` matches a Retina display. `--keys` presses keys
 first, which shows the keyboard focus. `--session` picks the session of a fake
-API, with invented data: `signed-out` (the default), `signed-in`, `connecting`,
-`expired` or `unreachable`. Look at both appearances when you change
+API, with invented data: `signed-out` (the default, with two made-up
+profiles), `signed-in`, `connecting`, `expired` or `unreachable`. Look at both appearances when you change
 what a screen looks like, and do not commit the images.
 
 The image has the window's content, without the title bar that the system draws.
@@ -206,7 +266,7 @@ Each step is one change, in this order.
 - [x] Theme, shell and navigation
 - [x] Tokio bridge, a fake client and error text. This change also reads the
   session of the command line tool and adds a read-only account screen.
-- [ ] Profiles, sign-in, setup and sign-out
+- [x] Profiles, sign-in, setup and sign-out
 - [ ] Live-data entity and the account screen. The account screen reads once
   and has its loading, empty, error and signed-out states. It does not follow
   changes yet.

@@ -943,7 +943,6 @@ dependencies = [
  "canaveral-sdk",
  "gpui-kit",
  "image",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",

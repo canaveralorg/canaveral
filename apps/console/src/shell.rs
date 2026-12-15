@@ -17,7 +17,7 @@ use crate::{
         route::{Route, SECTIONS},
         text,
     },
-    screens::account::AccountScreen,
+    screens::{account::AccountScreen, connection::ConnectionScreen},
 };
 
 gpui_kit::actions!(console, [GoBack, GoForward, Quit]);
@@ -72,6 +72,7 @@ pub(crate) fn init(cx: &mut App) {
 pub struct Shell {
     session: Entity<Session>,
     account: Entity<AccountScreen>,
+    connection: Entity<ConnectionScreen>,
     history: History,
     back: FocusHandle,
     forward: FocusHandle,
@@ -94,6 +95,7 @@ impl Shell {
         Self {
             session,
             account: cx.new(AccountScreen::new),
+            connection: cx.new(|cx| ConnectionScreen::new(window, cx)),
             history: History::new(Route::Connection),
             back: cx.focus_handle(),
             forward: cx.focus_handle(),
@@ -110,6 +112,10 @@ impl Shell {
 
     pub fn account(&self) -> &Entity<AccountScreen> {
         &self.account
+    }
+
+    pub fn connection(&self) -> &Entity<ConnectionScreen> {
+        &self.connection
     }
 
     pub fn go_to(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -227,28 +233,7 @@ impl Shell {
     fn content(&self, route: Route, cx: &mut Context<Self>) -> AnyElement {
         match route {
             Route::Account => self.account.clone().into_any_element(),
-            Route::Connection => {
-                let session = self.session.read(cx);
-                let state = session.state();
-                let retry = state.can_retry();
-                let paragraphs = text::connection(state, session.address(), session.profile());
-                let session = self.session.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(kit::paragraphs("connection", paragraphs, cx))
-                    .when(retry, |this| {
-                        this.child(kit::button(
-                            "try-again",
-                            text::TRY_AGAIN,
-                            move |_, _, cx| {
-                                session.update(cx, |session, cx| session.connect(cx));
-                            },
-                        ))
-                    })
-                    .into_any_element()
-            }
+            Route::Connection => self.connection.clone().into_any_element(),
             _ => kit::paragraphs("not-built", text::not_built(route), cx).into_any_element(),
         }
     }

@@ -4,7 +4,7 @@
 use canaveral_console::api::Connection;
 use canaveral_sdk::{
     generate_credential,
-    stored::{ProfileName, ProfileStore, SessionStore},
+    stored::{Profile, ProfileName, ProfileStore, SessionStore},
     testing::{FakeApi, FakeResponse},
     ApiOrigin, CredentialKind,
 };
@@ -46,13 +46,39 @@ impl Fixture {
     }
 
     /// The fake installation and the profile `default`, which the Console
-    /// follows.
+    /// follows. A profile that the person switches to reaches the fake
+    /// installation too, whatever its address.
     pub fn connection(&self) -> Connection {
+        let api = self.api.clone();
         Connection::profile(
             self.api.client(),
             self.profiles.clone(),
             ProfileName::default_profile(),
         )
+        .with_clients(move |options| Ok(api.client_with(options)))
+    }
+
+    /// Saves a profile without a session.
+    pub fn save_profile(&self, name: &str, origin: &str) -> ApiOrigin {
+        let origin = ApiOrigin::new(origin.parse().unwrap()).unwrap();
+        self.profiles
+            .save(&Profile {
+                name: ProfileName::new(name).unwrap(),
+                origin: origin.clone(),
+                account: None,
+                ca_certificate: None,
+            })
+            .unwrap();
+        origin
+    }
+
+    /// Saves a session for the profile `name` and its address.
+    pub fn sign_in_profile(&self, name: &str, origin: &ApiOrigin) {
+        let token = generate_credential(CredentialKind::Session).unwrap();
+        self.profiles
+            .session(&ProfileName::new(name).unwrap())
+            .save(origin, token.expose())
+            .unwrap();
     }
 
     /// The fixture's own folder, for files of a test's own.
@@ -65,6 +91,33 @@ impl Fixture {
         self.api.reply("getMe", FakeResponse::new(200, me()));
         self.api
             .reply("listOrganisations", FakeResponse::new(200, organisations()));
+    }
+}
+
+/// The account ID of Ada Example.
+pub const ADA: &str = "0b7d6c1e-3f2a-4c5d-8e9f-a0b1c2d3e4f5";
+
+impl Fixture {
+    /// The API accepts the next sign-in, as Ada Example, and answers with a
+    /// new session, which this returns.
+    pub fn answer_sign_in(&self) -> String {
+        let token = generate_credential(CredentialKind::Session).unwrap();
+        let token = token.expose().to_owned();
+        self.api.reply(
+            "signIn",
+            FakeResponse::new(
+                201,
+                json!({
+                    "delivery": "bearer",
+                    "token": token,
+                    "session": {
+                        "id": "5e000000-0000-4000-8000-000000000001", "accountId": ADA,
+                        "createdAt": 1_765_756_800, "expiresAt": 1_765_843_200,
+                    },
+                }),
+            ),
+        );
+        token
     }
 }
 
@@ -91,9 +144,11 @@ pub fn organisations() -> Value {
     json!({
         "items": [
             { "id": "7e000000-0000-4000-8000-000000000001", "name": "Example Lab",
-              "state": "active", "createdAt": 1, "memberCount": 3, "projectCount": 2 },
+              "state": "active", "createdAt": 1, "version": 1, "ownerSetup": "complete",
+              "memberCount": 3, "projectCount": 2 },
             { "id": "7e000000-0000-4000-8000-000000000002", "name": "Example Works",
-              "state": "active", "createdAt": 1, "memberCount": 9, "projectCount": 4 },
+              "state": "active", "createdAt": 1, "version": 1, "ownerSetup": "complete",
+              "memberCount": 9, "projectCount": 4 },
         ],
         "nextCursor": null,
         "watchCursor": "c1",

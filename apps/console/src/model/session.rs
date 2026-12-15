@@ -1,9 +1,12 @@
 //! Whether the Console is signed in to an installation, and as whom.
 
-use super::{account::Me, errors::Wording};
+use canaveral_sdk::types::Me;
 
-/// What the Console knows about its session. Only the SDK changes it: the
-/// session file that the command line tool writes, and the API's answers.
+use super::errors::Wording;
+
+/// What the Console knows about its session. The SDK changes it: the session
+/// file, which the Console and the command line tool share, and the API's
+/// answers.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Session {
     /// Reading the session and asking the API who it belongs to.
@@ -40,4 +43,41 @@ impl Session {
     pub fn can_retry(&self) -> bool {
         !matches!(self, Self::Connecting | Self::SignedIn(_))
     }
+
+    /// Whether the person can sign in here: the address works, and there is
+    /// no session it accepts.
+    pub fn can_sign_in(&self) -> bool {
+        matches!(
+            self,
+            Self::SignedOut(SignedOut::NotSignedIn | SignedOut::OtherInstallation) | Self::Expired
+        )
+    }
+}
+
+/// Something the person started on the Connection screen: signing in or out,
+/// setting up an account, or a change to the profiles. One runs at a time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Attempt {
+    #[default]
+    Idle,
+    Sending,
+    Failed(Wording),
+}
+
+impl Attempt {
+    pub fn is_sending(&self) -> bool {
+        matches!(self, Self::Sending)
+    }
+}
+
+/// A profile, as the Connection screen lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileRow {
+    pub name: String,
+    /// The installation's address.
+    pub address: String,
+    /// Whether the profile holds a session for its address.
+    pub signed_in: bool,
+    /// Whether the Console uses it now.
+    pub current: bool,
 }

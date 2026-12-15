@@ -1,0 +1,53 @@
+//! The checks a form makes before it sends anything.
+
+use canaveral_sdk::types::Id;
+
+use super::errors::{self, Wording};
+
+/// The account ID that a person typed, as `canaveral login` reads it.
+pub fn account_id(text: &str) -> Result<Id, Wording> {
+    Id::parse_str(text.trim()).map_err(|_| errors::ACCOUNT_ID_INVALID)
+}
+
+/// What a new account needs besides its setup credential: a name, and the same
+/// password twice.
+pub fn new_account(display_name: &str, password: &str, repeated: &str) -> Result<(), Wording> {
+    if display_name.trim().is_empty() {
+        return Err(errors::DISPLAY_NAME_MISSING);
+    }
+    if password.is_empty() {
+        return Err(errors::PASSWORD_MISSING);
+    }
+    if password != repeated {
+        return Err(errors::PASSWORDS_DIFFER);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_id_is_a_uuid() {
+        let id = "0b7d6c1e-3f2a-4c5d-8e9f-a0b1c2d3e4f5";
+        assert_eq!(account_id(&format!(" {id}\n")).unwrap().to_string(), id);
+        for text in ["", "ada", "0b7d6c1e-3f2a"] {
+            assert_eq!(account_id(text), Err(errors::ACCOUNT_ID_INVALID));
+        }
+    }
+
+    #[test]
+    fn a_new_account_needs_a_name_and_the_same_password_twice() {
+        assert_eq!(new_account("Ada", "secret", "secret"), Ok(()));
+        assert_eq!(
+            new_account(" ", "secret", "secret"),
+            Err(errors::DISPLAY_NAME_MISSING)
+        );
+        assert_eq!(new_account("Ada", "", ""), Err(errors::PASSWORD_MISSING));
+        assert_eq!(
+            new_account("Ada", "secret", "secrets"),
+            Err(errors::PASSWORDS_DIFFER)
+        );
+    }
+}

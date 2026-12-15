@@ -23,7 +23,7 @@ use image::RgbaImage;
 /// The session to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FakeSession {
-    /// Nobody has signed in.
+    /// Nobody has signed in to the profile in use. Two profiles are saved.
     SignedOut,
     /// Ada Example, a member of two organisations.
     SignedIn,
@@ -55,7 +55,12 @@ pub fn render(snapshot: &Snapshot) -> Result<RgbaImage> {
         _ => Fixture::signed_in(),
     };
     match snapshot.session {
-        FakeSession::SignedOut => {}
+        // Two made-up profiles, one of them signed in.
+        FakeSession::SignedOut => {
+            fixture.save_profile("default", "http://localhost");
+            let lab = fixture.save_profile("lab", "http://127.0.0.1:9");
+            fixture.sign_in_profile("lab", &lab);
+        }
         FakeSession::SignedIn => fixture.answer_me(),
         FakeSession::Connecting => fixture.api.hang("getMe"),
         FakeSession::Expired => fixture
