@@ -695,6 +695,18 @@ All three lists include `foundation`, `foundation-store`, `host-executor-native`
 | [One crate, #287](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886/job/152660858473) | The Swift helper lives under `canaveral-vm`. | `vm-driver`, `vm-linux`, `apple-helper`, `host-supervisor`, `vm-firecracker`, `swift-package` |
 | [Shared input, #286](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036/job/152660069328) | The root `Cargo.lock` change accompanied the `canaveral-apple-native` manifest and source change. | `apple-native` |
 
+### Draft validation time
+
+The validation workflow pins Node 24.22.3, which the Ubuntu 24.04 runner
+image cached during measurement. A cache miss downloads the same version.
+The job resolves the pinned Rust toolchain once before the tests start.
+Otherwise two Cargo processes can race to install the same components.
+
+The boundary and dependency graph checks run in sequence while Node runs
+up to four test files at a time. The step waits for both groups and fails
+if either fails. Seeded boundary tests scan each distinct Rust source text
+once while it remains cached. A changed overlay gets a fresh scan.
+
 ### Hosted timing samples
 
 Measure successful first attempts from workflow creation to the final update
