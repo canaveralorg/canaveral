@@ -4,11 +4,18 @@ import { parseVersion } from './version.mjs';
 export const BINARIES = ['canaverald', 'canaveral'];
 /** Cargo package of each binary, for its dependency closure. */
 export const PACKAGES = { canaverald: 'canaverald', canaveral: 'canaveral-cli' };
+/**
+ * Supported targets. `glibc` and `macos` are the oldest system each binary
+ * must run on: glibc 2.36 is that of Debian 12. Packaging refuses a binary
+ * that needs a newer one.
+ */
 export const TARGETS = {
-  'linux-x86_64': { os: 'linux', arch: 'x86_64', triple: 'x86_64-unknown-linux-gnu' },
-  'linux-arm64': { os: 'linux', arch: 'arm64', triple: 'aarch64-unknown-linux-gnu' },
-  'macos-arm64': { os: 'macos', arch: 'arm64', triple: 'aarch64-apple-darwin' },
+  'linux-x86_64': { os: 'linux', arch: 'x86_64', triple: 'x86_64-unknown-linux-gnu', glibc: '2.36' },
+  'linux-arm64': { os: 'linux', arch: 'arm64', triple: 'aarch64-unknown-linux-gnu', glibc: '2.36' },
+  'macos-arm64': { os: 'macos', arch: 'arm64', triple: 'aarch64-apple-darwin', macos: '15.0' },
 };
+/** The standard library notices of the pinned Rust toolchain, in every archive. */
+export const STD_NOTICES = 'RUST_STD_NOTICES.html';
 export const RECORD = 'release.json';
 export const SUMS = 'SHA256SUMS';
 

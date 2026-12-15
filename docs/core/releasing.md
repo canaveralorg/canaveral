@@ -14,7 +14,7 @@ it.
 
 | File | Content |
 | --- | --- |
-| `canaveral-<version>-<os>-<arch>.tar.gz` | `canaverald`, `canaveral`, `LICENSE`, `THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES.txt`, in a directory named like the archive. One archive each for `linux-x86_64`, `linux-arm64` and `macos-arm64`. |
+| `canaveral-<version>-<os>-<arch>.tar.gz` | `canaverald`, `canaveral`, `LICENSE`, `RUST_STD_NOTICES.html`, `THIRD_PARTY_LICENSES.txt` and `THIRD_PARTY_NOTICES.md`, in a directory named like the archive. One archive each for `linux-x86_64`, `linux-arm64` and `macos-arm64`. |
 | `<archive>.cdx.json` | CycloneDX 1.6 bill of materials for that archive |
 | `release.json` | The release record described below |
 | `SHA256SUMS` | SHA-256 of every other file |
@@ -45,13 +45,14 @@ uncommitted changes. The steps below package a macOS arm64 build and use
 placeholders for the Linux targets.
 
 1. Build both binaries. The remapping keeps paths of the build machine out of
-   them. Cargo separates encoded flags with the byte `0x1f`.
+   them. Cargo separates encoded flags with the byte `0x1f`. The deployment
+   target holds the binaries to the [macOS floor](#platform-floors).
 
    ```sh
    export CARGO_ENCODED_RUSTFLAGS="$(printf '%s\037%s' \
      "--remap-path-prefix=$HOME/.cargo=/cargo" \
      "--remap-path-prefix=$PWD=/canaveral")"
-   cargo build --release --locked -p canaverald -p canaveral-cli
+   MACOSX_DEPLOYMENT_TARGET=15.0 cargo build --release --locked -p canaverald -p canaveral-cli
    mkdir -p target/builds/macos-arm64
    cp target/release/canaverald target/release/canaveral target/builds/macos-arm64/
    ```
@@ -90,16 +91,17 @@ placeholders for the Linux targets.
 
 - it was described at another commit, or its binaries changed afterwards;
 - its binaries are for another system or processor;
+- its binaries need a newer system than the [platform floor](#platform-floors);
 - a binary reports another version than the release; or
 - the targets disagree about the state format.
 
 Every crate still reports `0.1.0`, so only version `0.1.0` can be packaged
 until the workspace has a single release version.
 
-Packaging the same inputs twice with the same Node version on the same kind of
-machine gives identical files. Another Node version or processor may compress
-the archives differently. Rebuilding the binaries is not claimed to be
-reproducible.
+Packaging the same inputs twice with the same Node version and Rust toolchain
+on the same kind of machine gives identical files. Another Node version or
+processor may compress the archives differently. Rebuilding the binaries is
+not claimed to be reproducible.
 
 ### SBOM and licences
 
@@ -107,12 +109,45 @@ The SBOM and `THIRD_PARTY_LICENSES.txt` list the packages Cargo links into the
 two binaries for that target. `cargo metadata` supplies the package facts and
 `Cargo.lock` the checksums. `cargo tree` supplies the dependency edges because
 metadata resolves features for the whole workspace and names packages that
-neither binary contains. Build scripts, procedural macros and the Rust
-standard library are not listed.
+neither binary contains. Build scripts and procedural macros are not listed.
+
+The Rust standard library is linked into both binaries but is not a Cargo
+package. Packaging copies the `share/doc/rust/COPYRIGHT-library.html` of the
+installed toolchain into every archive as `RUST_STD_NOTICES.html`, and the
+SBOM lists the library as `rust-std` at the toolchain version, with the
+SHA-256 of that file in the property `canaveral:notices:sha256`. Packaging
+fails when `rustc --version` is not the channel pinned in
+`rust-toolchain.toml`, or when the toolchain lacks the file. The notices come
+from the toolchain of the machine that packages, so build the binaries with
+the same pinned toolchain; `build.json` does not record the compiler.
 
 A package published without a licence file fails packaging unless it offers
 Apache-2.0 or [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md) names
 that exact version.
+
+### Platform floors
+
+Each target in [`assets.mjs`](../../script/release/assets.mjs) names the
+oldest system its binaries must run on: glibc 2.36, that of Debian 12, for
+both Linux targets, and macOS 15.0 for `macos-arm64`. `describe` and
+`package` read each binary and refuse one that needs more:
+
+- **Linux.** The tooling walks the ELF section headers to every
+  `SHT_GNU_verneed` section, reads the symbol versions it needs from each
+  shared library through the linked string table, and refuses any
+  `GLIBC_x.y` above the floor. Other version names, such as `GLIBC_PRIVATE`
+  or those of `libgcc_s`, are not compared. A binary without section headers
+  is refused because its needs cannot be read.
+- **macOS.** The tooling reads the minimum macOS from every
+  `LC_BUILD_VERSION` load command, and from `LC_VERSION_MIN_MACOSX` where an
+  older linker wrote one, and refuses anything above the floor. A binary with
+  neither command, or built for another Apple platform, is refused. Build with
+  `MACOSX_DEPLOYMENT_TARGET=15.0`.
+
+Placeholder builds marked as test data carry no version information, so only
+they may lack it. A malformed section table or load command fails packaging.
+The check reads what the binary declares; it does not run it on the oldest
+system.
 
 ## Write the release notes
 
@@ -177,6 +212,6 @@ archives, but it does not check the signature either.
 
 - No Linux build has been packaged. The Linux targets have run only with
   placeholders.
-- The oldest supported glibc, intended to be that of Debian 12, is neither
-  enforced nor tested.
+- No binary has been started on Debian 12 or macOS 15.0. Packaging checks the
+  glibc and macOS versions the binaries declare, not that they run there.
 - No macOS binary has been signed with a Developer ID or notarised.

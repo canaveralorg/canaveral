@@ -2,13 +2,17 @@
 import { createHash } from 'node:crypto';
 
 /**
- * Describe the binaries and every package linked into them. The document has
+ * Describe the binaries, every package linked into them and the Rust standard
+ * library. `std` is `{ version, notices: { name, sha256 } }`: the toolchain
+ * version and the notices file the archive carries for it. The document has
  * no timestamp, and its serial number comes from its content, so the same
  * inputs give the same bytes.
  */
-export function createSbom({ name, version, binaries, closure }) {
+export function createSbom({ name, version, binaries, closure, std }) {
   const roots = new Map(Object.entries(closure.roots).map(([binary, key]) => [key, binary]));
+  const standard = `rust-std@${std.version}`;
   const reference = key => {
+    if (key === standard) return key;
     if (roots.has(key)) return roots.get(key);
     return closure.packages.get(key).registry ? `pkg:cargo/${key}` : key;
   };
@@ -26,8 +30,19 @@ export function createSbom({ name, version, binaries, closure }) {
       ...(item.license ? { licenses: [{ expression: item.license }] } : {}),
       ...(item.registry ? { purl: `pkg:cargo/${key}` } : {}),
     });
-    dependencies.push({ ref: reference(key), dependsOn: [...item.dependencies].map(reference).sort() });
+    dependencies.push({ ref: reference(key), dependsOn: [...item.dependencies, ...(binary ? [standard] : [])].map(reference).sort() });
   }
+  // Every binary links the standard library. Its licences are those of the
+  // library and the packages it vendors, collected in the notices file.
+  components.push({
+    type: 'library',
+    'bom-ref': standard,
+    name: 'rust-std',
+    version: std.version,
+    licenses: [{ license: { name: `Rust standard library notices in ${std.notices.name}` } }],
+    properties: [{ name: 'canaveral:notices:sha256', value: std.notices.sha256 }],
+  });
+  dependencies.push({ ref: standard, dependsOn: [] });
   const content = {
     metadata: { component: { type: 'application', 'bom-ref': name, name: 'canaveral', version, licenses: [{ expression: 'MIT' }] } },
     components,
