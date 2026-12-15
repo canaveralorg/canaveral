@@ -80,8 +80,7 @@ CANAVERAL_LAB_PROFILE=cluster enables three smaller guests in a dedicated home.
 Forward runs until stopped and binds only to 127.0.0.1 on the Mac.
 Cluster prints the rehearsal recipe without creating guests.
 Networks-native, mesh-native and executor-native check that REF holds
-their suite, then sync it and run that suite in a running guest. Main
-does not yet provide those suites; use a compatible ref.
+their suite, then sync it and run that suite in a running guest.
 HELP
 }
 
@@ -575,13 +574,13 @@ require_ref() {
   for path in "$@"; do
     case $path in
       *'#'*)
-        git -C "$worktree" show "$commit:${path%%#*}" 2>/dev/null | grep -Eq "^${path#*#}[[:space:]]*=" ||
+        grep -Eq "^${path#*#}[[:space:]]*=" < <(git -C "$worktree" show "$commit:${path%%#*}" 2>/dev/null) ||
           missing+=("Cargo feature ${path#*#} in ${path%%#*}") ;;
       *) git -C "$worktree" cat-file -e "$commit:$path" 2>/dev/null || missing+=("$path") ;;
     esac
   done
   if (( ${#missing[@]} )); then
-    die "REF $ref lacks: ${missing[*]}. This suite needs a compatible ref; main does not yet provide it. Nothing was synced."
+    die "REF $ref lacks: ${missing[*]}. Use a newer ref. Nothing was synced."
   fi
   printf '%s\n' "$commit"
 }

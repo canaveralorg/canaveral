@@ -718,7 +718,10 @@ test('cluster recipe is read-only and runtime installation is sent only to an ow
   assert.match(recipe.stdout, /service create/);
   assert.match(recipe.stdout, /cargo build --locked -p canaverald/);
   assert.match(recipe.stdout, /require exactly 200/);
-  assert.match(recipe.stdout, /compatible ref that main does not yet provide/);
+  assert.match(recipe.stdout, /\[results log\]\(cluster-results\.md\)/);
+  assert.match(recipe.stdout, /KeepConfiguration=dhcp/);
+  assert.match(recipe.stdout, /journalctl --vacuum-size=300M/);
+  assert.doesNotMatch(recipe.stdout, /compatible ref|## Result at/);
   assert.equal(lab.run(['container-runtime', 'cnv-lab-foreign']).status, 1);
   assert.deepEqual(lab.calls(), []);
   lab.instance('cnv-lab-a');
@@ -860,7 +863,7 @@ test('native suites refuse a ref that lacks their files before syncing', t => {
     const result = lab.run([verb, 'cnv-lab-a', worktree, ref]);
     assert.equal(result.status, 1, verb);
     for (const path of Object.keys(files)) assert.ok(result.stderr.includes(path), `${verb}: ${path}`);
-    assert.match(result.stderr, /main does not yet provide it\. Nothing was synced/);
+    assert.match(result.stderr, /Use a newer ref\. Nothing was synced/);
     const unknown = lab.run([verb, 'cnv-lab-a', worktree, 'no-such-ref']);
     assert.match(unknown.stderr, /cannot resolve REF/);
   }
@@ -1228,21 +1231,21 @@ test('Apple rehearsal refuses a ref without the VM driver types before building'
   mkdirSync(evidence, { mode: 0o700 });
   const env = { ...process.env, PATH: `${join(lab.root, 'bin')}:${process.env.PATH}`, CNV_APPLE_SIGN_IDENTITY: 'Apple Development: fixture' };
   const rehearse = (worktree, ref, extra = []) => spawnSync(apple, [worktree, ref, evidence, ...extra], { env, encoding: 'utf8' });
-  const main = commitFixture(lab, { 'crates/canaveral-vm/Cargo.toml': '', 'crates/canaveral-vm/src/lib.rs': 'pub struct VmSpec;\n' });
-  const linux = rehearse(main.worktree, main.ref);
+  const older = commitFixture(lab, { 'crates/canaveral-vm/Cargo.toml': '', 'crates/canaveral-vm/src/lib.rs': 'pub struct VmSpec;\n' });
+  const linux = rehearse(older.worktree, older.ref);
   assert.equal(linux.status, 1);
-  assert.match(linux.stderr, /lacks: SupervisorToken in crates\/canaveral-vm\/src\. These examples need a compatible ref/);
-  const macos = rehearse(main.worktree, main.ref, ['macos', join(lab.root, 'restore.ipsw'), 'a'.repeat(64)]);
+  assert.match(linux.stderr, /lacks: SupervisorToken in crates\/canaveral-vm\/src\. Use a newer ref\./);
+  const macos = rehearse(older.worktree, older.ref, ['macos', join(lab.root, 'restore.ipsw'), 'a'.repeat(64)]);
   assert.match(macos.stderr, /SupervisorToken.*MacOsInstallation.*MacOsRestoreImage.*MacOsRestoreStaging/);
   const bare = commitFixture(lab, {});
   assert.match(rehearse(bare.worktree, bare.ref).stderr, /lacks: crates\/canaveral-vm\/Cargo\.toml/);
-  const compatible = commitFixture(lab, {
+  const current = commitFixture(lab, {
     'crates/canaveral-vm/Cargo.toml': '',
     'crates/canaveral-vm/src/lib.rs': 'pub struct SupervisorToken;\npub struct MacOsRestoreImage;\npub enum MacOsRestoreStaging {}\n',
     'crates/canaveral-vm/src/apple.rs': 'pub struct MacOsInstallation;\n',
   });
   writeFileSync(join(evidence, 'existing'), '');
-  const passed = rehearse(compatible.worktree, compatible.ref);
+  const passed = rehearse(current.worktree, current.ref);
   assert.equal(passed.status, 1);
   assert.doesNotMatch(passed.stderr, /lacks/);
   assert.match(passed.stderr, /evidence directory must be empty/);

@@ -126,12 +126,11 @@ unset CNV_APPLE_SIGN_IDENTITY CNV_APPLE_SIGN_KEYCHAIN
   || fail 'run as a non-root user on an Apple silicon Mac'
 ref=''
 if ! $fetch_restore; then
-  command -v jq >/dev/null || fail 'jq is required to capture sanitized fence events'
+  command -v jq >/dev/null || fail 'jq is required to check stop proofs and capture sanitized log events'
   source_tree=$(cd "$1" && pwd -P)
   ref=$(git -C "$source_tree" rev-parse --verify --end-of-options "$2^{commit}")
   # Check that the ref has the driver types these examples build against
-  # before anything is built, signed or written. Main does not yet have the
-  # macOS types.
+  # before anything is built, signed or written.
   required=(SupervisorToken)
   if [[ ${modes[0]} == macos ]]; then required+=(MacOsInstallation MacOsRestoreImage MacOsRestoreStaging); fi
   missing=()
@@ -142,7 +141,7 @@ if ! $fetch_restore; then
       missing+=("$type in crates/canaveral-vm/src")
   done
   (( ${#missing[@]} == 0 )) ||
-    fail "REF $2 lacks: ${missing[*]}. These examples need a compatible ref; main does not yet provide the macOS types."
+    fail "REF $2 lacks: ${missing[*]}. Use a newer ref."
 fi
 [[ -d $evidence_arg && ! -L $evidence_arg ]] || fail 'create a private evidence directory outside the repository'
 evidence=$(cd "$evidence_arg" && pwd -P)
@@ -584,6 +583,18 @@ capture_crash() {
   done
 }
 
+# The driver's acceptance rule for a stop proof: it names the run's generation
+# and comes from the helper recorded for that generation.
+# shellcheck disable=SC2016 # jq program, not shell expansions
+stop_proof_jq='
+  def generation: select(type == "string") | ascii_downcase;
+  # Input: the expected generation, already lowercased.
+  def accepted:
+    . as $expected |
+    ($proof[0].generation | generation) == $expected and
+    ($helper[0][0] | generation) == $expected and
+    $proof[0].helper_pid == $helper[0][1].pid;'
+
 capture_retained_receipts() {
   local root=$1 receipt directory modified
   while IFS= read -r -d '' receipt; do
@@ -591,13 +602,26 @@ capture_retained_receipts() {
     [[ -f $directory/run.json && -f $directory/helper-process.json ]] || continue
     modified=$(stat -f %Fm "$receipt")
     jq -nc --slurpfile run "$directory/run.json" --slurpfile proof "$receipt" \
-      --slurpfile helper "$directory/helper-process.json" --arg modified "$modified" '
-      def generation: select(type == "string") | ascii_downcase;
+      --slurpfile helper "$directory/helper-process.json" --arg modified "$modified" "$stop_proof_jq"'
       ($run[0].reference.generation | generation) as $generation |
-      select(($proof[0] | generation) == $generation and ($helper[0][0] | generation) == $generation) |
+      select($generation | accepted) |
       {generation: $generation, helperPID: $helper[0][1].pid,
        event: {kind: "framework-stop-receipt", modifiedUnixSeconds: $modified}}'
-  done < <(find "$root" -mindepth 2 -maxdepth 3 -type f -name framework-stopped.json -print0)
+  done < <(find "$root" -mindepth 2 -maxdepth 3 -type f -name 'framework-stopped-*.json' -print0)
+}
+
+# A VM case copies the stop proof it accepted and the helper record into its
+# evidence, because cleanup removes the instance directory.
+case_stop_proven() {
+  local directory=$1 pid
+  [[ -f $directory/framework-stopped.json && -f $directory/helper-process.json && -s $directory/helper.pid ]] ||
+    return 1
+  read -r pid < "$directory/helper.pid"
+  [[ $pid =~ ^[0-9]+$ ]] || return 1
+  jq -ne --slurpfile proof "$directory/framework-stopped.json" \
+    --slurpfile helper "$directory/helper-process.json" --argjson pid "$pid" "$stop_proof_jq"'
+    ($helper[0][0] | generation) as $generation |
+    ($generation | accepted) and $helper[0][1].pid == $pid' >/dev/null
 }
 
 result=0
@@ -644,31 +668,26 @@ for mode in "${modes[@]}"; do
     capture_retained_receipts "$state" > "$case_evidence/retained-stop.ndjson"
   fi
   if [[ -s $case_evidence/helper.pid ]]; then
-    refused_pid=''
-    if [[ -s $case_evidence/refused-helper.pid ]]; then
-      read -r refused_pid < "$case_evidence/refused-helper.pid"
-    fi
     while IFS= read -r pid; do
       suffix=''
       if [[ $mode == macos ]]; then suffix="-$pid"; fi
+      # Fence log events are supporting evidence only: the helper on main does
+      # not log them, so their absence is noted rather than failing the case.
       fence_file="$case_evidence/fence$suffix.ndjson"
       if ! capture_events "$pid" "$start" "$end" fence > "$fence_file" ||
         [[ ! -s $fence_file ]]; then
-        if [[ $pid != "$refused_pid" ]]; then
-          printf '%s\n' 'No fence events captured for this helper in its run window.' >&2
-          case_result=1
-        fi
+        printf 'No fence log events captured for helper PID %s in its run window.\n' "$pid" >> "$case_evidence/cleanup.log"
       fi
       if [[ $mode == macos ]]; then
         capture_events "$pid" "$start" "$end" install > "$case_evidence/install$suffix.ndjson" ||
           printf 'Install log query failed for helper PID %s.\n' "$pid" >> "$case_evidence/cleanup.log"
       fi
-      if [[ $case_result == 0 && $mode != macos ]] && ! grep -Fq 'framework stop proof persisted' "$fence_file"; then
-        printf '%s\n' 'The successful VM run is missing its Unified Log proof event.' >&2
-        case_result=1
-      fi
       capture_crash "$pid" "$case_evidence/window-start" "$case_evidence/helper-crash$suffix.ips"
     done < "$case_evidence/helper.pid"
+  fi
+  if [[ $case_result == 0 && $mode != macos ]] && ! case_stop_proven "$case_evidence"; then
+    printf '%s\n' 'The successful VM run lacks a stop proof for its generation from its recorded helper.' >&2
+    case_result=1
   fi
   if [[ $case_result != 0 ]]; then result=$case_result; fi
   if pgrep -f "^($helper|$runner)([[:space:]]|$)" >/dev/null; then fail 'trial process still live'; fi

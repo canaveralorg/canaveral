@@ -181,8 +181,8 @@ command exits.
 after checking that no lab command is running.
 
 Use the [three-guest cluster recipe](../../script/lab/cluster.md) for the
-smaller, opt-in cluster profile and direct containerd setup. The recipe
-**requires a compatible ref that main does not yet provide**.
+smaller, opt-in cluster profile and direct containerd setup. Earlier runs
+are in its [results log](../../script/lab/cluster-results.md).
 Its project checks use `script/lab/project-probe.sh` for DNS and HTTP
 from inside a task's network namespace. They use
 `script/lab/capture-http.sh` for a DNS and HTTP capture on the project
@@ -219,13 +219,12 @@ and `core/lab-macos` jobs also run.
 
 ## Reproduce the Linux suites
 
-**Requires a compatible ref that main does not yet provide.** These suites
-use `script/core/host-executor-fixture.sh`, the `canaveral-network` crate
-and the daemon `mesh_linux_wire` test, none of which is on main. Each
+These suites use `script/core/host-executor-fixture.sh`, the
+`canaveral-network` crate and the daemon `mesh_linux_wire` test. Each
 command resolves REF and checks the files its suite needs before syncing,
 and names any that are missing. The coverage IDs for these commands record
 only the stubbed dispatch; the suites themselves run in their own hosted
-jobs on refs that contain them.
+jobs.
 
 Run the hosted `Linux mesh wire` steps from a trusted source ref. The command
 archives that ref into a running guest and runs the portable checks, wire
@@ -260,26 +259,21 @@ trusted ref and supplies guest scratch space for the fixture.
 script/lab/lab executor-native cnv-lab-c1 /path/to/executor-worktree REF
 ```
 
-The QEMU and installer trials also **require a compatible ref that main
-does not yet provide**: the installer commands are in
-`crates/canaveral-install/TRIAL.md`, which is not on main, and the harness
-does not check these refs. For QEMU, follow the verification section in
-`crates/canaveral-vm/README.md` on the driver ref. Build the helper and
-native test as the Lima user. Run the native test with a KVM-capable
-identity, a checksummed raw base, an ARM64 kernel and initramfs with a
-serial readiness marker. A delegated cgroup v2 subtree adds a check on
+The harness does not check refs for the QEMU and installer trials. For
+QEMU, follow the verification section in `crates/canaveral-vm/README.md`
+on the driver ref. Build the helper and native test as the Lima user. Run
+the native test with a KVM-capable identity, a checksummed raw base, an
+ARM64 kernel and initramfs with a serial readiness marker. A delegated cgroup v2 subtree adds a check on
 the placement of QEMU and its watchdog. The installer uses a fresh
 systemd guest and the commands in `crates/canaveral-install/TRIAL.md`
 on the installer ref.
 
 ## Rehearse Apple virtualisation
 
-The rehearsal builds against the `SupervisorToken` type in `canaveral-vm`,
-which main has had since #195; building it against main is unverified. The
-**macOS examples require a compatible ref that main does not yet provide**:
-they also build against the `MacOs*` restore and installation types, which
-are not on main. The command checks REF for these types before building,
-signing or writing evidence.
+The rehearsal builds against the `SupervisorToken` type in `canaveral-vm`.
+The macOS examples also build against main's `MacOs*` restore and
+installation types. The command still checks REF for these types before
+building, signing or writing evidence, and stops on a ref that lacks them.
 
 Run `script/lab/apple /path/to/worktree REF /path/to/private-evidence [MODE]`
 as a non-root user in an operator-approved macOS login session. Supply
@@ -304,16 +298,22 @@ The default `exchange` mode sends and receives bytes, then closes the relay.
 `late-close` closes the relay about 600 ms before the deadline and then kills
 the launcher. `control` boots without a socket device. `all` runs the four
 cases sequentially with one build and stops the sequence if runtime cleanup
-is unproven. Each case records continuous-clock timings and the helper's
-fence log events with UTC timestamps.
+is unproven. Each case records continuous-clock timings and keeps the stop
+proof it accepted with the helper's process record. A case passes only when
+that proof names the run's generation and the helper PID recorded for it, the
+rule the driver applies. Any fence events the helper writes to Unified Log
+are captured with UTC timestamps as supporting evidence; the helper on main
+does not log them, so their absence is noted in the cleanup log and does not
+fail the case.
 
 Except in `late-close`, the launcher is killed two seconds before the armed deadline. A
-generation-matched framework stop in the interval between deadline and
-reconnect-grace expiry establishes independent fencing in this trial. A fresh
+framework stop proof for the run's generation and recorded helper, observed
+after the deadline and within five seconds of the launcher kill, establishes
+independent fencing in this trial. A fresh
 driver checks durable stop evidence before removal and checks for empty
 inventory. If framework stop cannot be proven, the command retains the runtime
 directory and reports its path. This rehearses post-deadline recovery, with the original
-launcher gone. Successful live reattachment within grace, EFI, host sleep,
+launcher gone. Successful live reattachment, EFI, host sleep,
 bridged networking, timing guarantees under load and independent-machine
 acceptance require other trials.
 
@@ -403,7 +403,7 @@ the media for inspection when installation lacks an `Installed` receipt,
 even if a separate stop is proved. After
 `Installed`, the harness starts the guest, observes `Running` for
 60 seconds, pauses it and resumes it. It kills the launcher before expiry,
-checks the generation-matched stop proof, and restarts the same instance
+checks that the stop proof names the generation and its recorded helper PID, and restarts the same instance
 with a fresh generation while checking continuity of the disk, auxiliary
 storage and machine identifier. Admission uses that instance and a second,
 configured but uninstalled guest in a separate root. The third request
@@ -413,9 +413,9 @@ With split storage it exports that disk after stop proof and cleanup,
 verifies its digest, and records the external path in the cleanup log.
 The retained disk is an artifact of that instance.
 
-The private evidence includes per-PID install and fence NDJSON from
-Unified Log, plus driver stop replies and the generation-matched receipt
-timestamps. A build read from inside the guest needs an existing guest
+The private evidence includes per-PID install NDJSON from Unified Log, any
+fence events the helper logs, driver stop replies and the timestamps of
+stop proofs that match both generation and helper PID. A build read from inside the guest needs an existing guest
 access path. The default isolated, headless rehearsal has neither network
 access nor an agent connection.
 
@@ -435,30 +435,30 @@ inside the guest, leaving its supervisor runnable. Freezing processes and
 releasing them after their deadline exercises overdue admission. It does
 not reproduce host suspend, kernel clock behaviour or pre-sleep callbacks.
 
-Branch names below identify implementations or models available to try
-together once their integration exists. **Partly** means the lab can run
+The components below name the crates, daemon modules and models each
+proof exercises. **Partly** means the lab can run
 a smaller proof or reproduce only part of the specified fault. The phase
 1 [acceptance list](../architecture.md#what-phase-1-must-prove) defines
 the exact workload and timing requirements.
 
-| Proof | Lab | Branches or components | Topology and remaining gap |
+| Proof | Lab | Components | Topology and remaining gap |
 | --- | --- | --- | --- |
-| 0. Single-node install | Partly | `feat/core-installer` | A fresh Linux guest runs both roles under systemd. The guest CLI creates an organisation, project and key and checks them after a cold boot. The macOS half needs a separate Mac or a provisioned macOS guest for rehearsal. |
-| 1.1 Three voters, host power loss | Partly | `feat/control-replication`, `feat/scheduler`, `feat/lease-heartbeats`, `feat/vm-supervised-ownership` | Guest A holds three separate voter processes and a replacement host, guest B the original KVM VM. Stop B abruptly. Voters share a physical failure domain, and the isolated branches need the integrated placement and replacement path. |
-| 1.2 Live partition, then paused and killed daemon | Partly | `feat/mesh-macos`, `feat/lease-heartbeats`, `feat/vm-supervised-ownership` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon stopped by SIGSTOP and SIGKILL. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. |
-| 1.3 Sleep past deadline and wake | Partly | `feat/host-supervisor`, `feat/vm-supervised-ownership`, `feat/mesh-macos` | Guest A holds control, B the VM. Exercise overdue resume with B's workload frozen and authority withdrawn. Real sleep, pre-sleep pause hooks, elapsed-time semantics and mesh re-admission need native suspend and integrated wiring. |
-| 1.4 Deposed leader still receives heartbeats | Partly | `feat/control-replication`, `feat/lease-heartbeats`, `feat/host-supervisor` | Put the old voter and host in B, two voters in A. Cut old leader quorum traffic while leaving host-to-old-leader traffic. The pieces can be exercised independently. Show both refusal and a real VM stop once the transport, grants and supervisor are wired together. |
-| 1.5 Sequential leader losses and one-way split | Partly | `feat/control-replication`, `feat/lease-loss-model`, `feat/mesh-macos` | Run at least three voter processes across A and B. Drop selected directions at guest namespace boundaries and rotate the isolated voter. The model explores safety, but this arrangement shares failure domains and needs end-to-end VM replacement wiring. |
-| 1.6 Leader and membership change within one lease | Partly | `feat/control-replication`, `feat/store-membership-safety`, `feat/lease-heartbeats` | Use isolated voter processes across A and B. Replace a voter and transfer leadership while a host in B holds a lease. Can exercise membership and lease decisions, with a timed live lost-node proof still requiring their integration. |
-| 1.7 Two-node recovery with approval | Partly | `feat/lease-loss-model`, `feat/control-replication`, `feat/host-supervisor` | One voter and host per guest. Block both directions, power off B, approve recovery in A and boot B. The exact two-node guest layout fits, but operator recovery, return cleanup and duplicate-free workload restart need a complete end-to-end path. |
-| 1.8 Two of four voters lost; concurrent recovery | Partly | `feat/lease-loss-model`, `feat/store-membership-safety`, `feat/control-replication` | Two voter processes per guest. Kill one per guest, exercise concurrent recovery in the survivors and crash an acknowledger. Old epoch, cleanup acknowledgement and incarnation checks can be rehearsed in the model. The lab cannot independently power off four machines, and the full recovery path needs integration. |
-| 1.9 Relay misses a revocation | Partly | `feat/mesh-macos`, `feat/mesh-control`, `feat/lease-heartbeats` | Run relay in a guest namespace in B and peers across A and B. Block the control link delivering revocations to B, leave the data path up and test expiry then re-admission. The wire suite checks the closed relay boundary. A real control-plane revocation replay before forwarding needs integrated roles. |
-| 1.10 Planned and unplanned single-control maintenance | Partly | `feat/lease-loss-model`, `feat/lease-heartbeats`, `feat/host-supervisor` | Control in A, protected VM and supervisor in B. Stop A after acknowledged maintenance, at each pre-acknowledgement point and without warning beyond the lease. The model and supervisor cover slices. Full control maintenance issuance, propagation and restart need integration. |
-| 1.11 Default timing home-network soak | No | Integrated phase 1 branches | Two guests can soak traffic and leases over user-mode networking. Shared CPU, clocks, uplink and power cannot exercise an ordinary home network across independent machines. |
-| 2. Linux sandboxes | Partly | `feat/ephemeral-queue`, `feat/ephemeral-capabilities`, `feat/sandbox-firecracker` driver work | Linux guest can host a nested KVM microVM if the device and Firecracker kernel work. Agent lease, isolated guest access and cleanup need the Firecracker driver and end-to-end queue integration. |
-| 2. Mobile devices | No | `feat/ephemeral-queue`, `feat/ephemeral-capabilities`; Android and iOS drivers pending | iOS needs Xcode and a bootable macOS guest with compatible Simulator. Android needs a compatible emulator and acceleration. Neither is provisioned or integrated by this Linux lab. |
-| 2. Full desktops | Partly | `feat/vm-supervised-ownership`, `feat/vm-macos-guests`, `feat/ephemeral-capabilities` | Nested QEMU and the signed Apple helper can boot Linux. The macOS restore rehearsal targets framework installation, lifecycle and admission. Desktop setup, display and guest-agent wiring still need integration. |
-| 2. Browser sessions | Partly | `feat/ephemeral-queue`, `feat/ephemeral-capabilities`; browser driver pending | A Linux guest can run an isolated browser process. The browser driver, leased target and capability integration are needed to rehearse the agent-facing proof. |
+| 0. Single-node install | Partly | `canaveral-install` | A fresh Linux guest runs both roles under systemd. The guest CLI creates an organisation, project and key and checks them after a cold boot. The macOS half needs a separate Mac or a provisioned macOS guest for rehearsal. |
+| 1.1 Three voters, host power loss | Partly | `canaveral-store`, `canaveral-domain` scheduler, `canaverald` heartbeats, `canaveral-vm` | Guest A holds three separate voter processes and a replacement host, guest B the original KVM VM. Stop B abruptly. Voters share a physical failure domain. |
+| 1.2 Live partition, then paused and killed daemon | Partly | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon stopped by SIGSTOP and SIGKILL. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. |
+| 1.3 Sleep past deadline and wake | Partly | `canaveral-supervisor`, `canaveral-vm`, `canaveral-mesh` | Guest A holds control, B the VM. Exercise overdue resume with B's workload frozen and authority withdrawn. Real sleep, pre-sleep pause hooks, elapsed-time semantics and mesh re-admission need native suspend and integrated wiring. |
+| 1.4 Deposed leader still receives heartbeats | Partly | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | Put the old voter and host in B, two voters in A. Cut old leader quorum traffic while leaving host-to-old-leader traffic. The pieces can be exercised independently. Show both refusal and a real VM stop once the transport, grants and supervisor are wired together. |
+| 1.5 Sequential leader losses and one-way split | Partly | `canaveral-store`, `models/lease`, `canaveral-mesh` | Run at least three voter processes across A and B. Drop selected directions at guest namespace boundaries and rotate the isolated voter. The model explores safety, but this arrangement shares failure domains and needs end-to-end VM replacement wiring. |
+| 1.6 Leader and membership change within one lease | Partly | `canaveral-store` replication and membership, `canaverald` heartbeats | Use isolated voter processes across A and B. Replace a voter and transfer leadership while a host in B holds a lease. Can exercise membership and lease decisions, with a timed live lost-node proof still requiring their integration. |
+| 1.7 Two-node recovery with approval | Partly | `models/lease`, `canaveral-store`, `canaveral-supervisor` | One voter and host per guest. Block both directions, power off B, approve recovery in A and boot B. The exact two-node guest layout fits, but operator recovery, return cleanup and duplicate-free workload restart need a complete end-to-end path. |
+| 1.8 Two of four voters lost; concurrent recovery | Partly | `models/lease`, `canaveral-store` replication and membership | Two voter processes per guest. Kill one per guest, exercise concurrent recovery in the survivors and crash an acknowledger. Old epoch, cleanup acknowledgement and incarnation checks can be rehearsed in the model. The lab cannot independently power off four machines, and the full recovery path needs integration. |
+| 1.9 Relay misses a revocation | Partly | `canaveral-mesh`, `canaverald` mesh control, `canaverald` heartbeats | Run relay in a guest namespace in B and peers across A and B. Block the control link delivering revocations to B, leave the data path up and test expiry then re-admission. The wire suite checks the closed relay boundary. A real control-plane revocation replay before forwarding needs integrated roles. |
+| 1.10 Planned and unplanned single-control maintenance | Partly | `models/lease`, `canaverald` heartbeats, `canaveral-supervisor` | Control in A, protected VM and supervisor in B. Stop A after acknowledged maintenance, at each pre-acknowledgement point and without warning beyond the lease. The model and supervisor cover slices. Full control maintenance issuance, propagation and restart need integration. |
+| 1.11 Default timing home-network soak | No | The integrated core | Two guests can soak traffic and leases over user-mode networking. Shared CPU, clocks, uplink and power cannot exercise an ordinary home network across independent machines. |
+| 2. Linux sandboxes | Partly | `canaveral-domain` ephemeral apply, `canaveral-capability`, `canaveral-vm` Firecracker driver | Linux guest can host a nested KVM microVM if the device and Firecracker kernel work. Agent lease, isolated guest access and cleanup need the Firecracker driver and end-to-end queue integration. |
+| 2. Mobile devices | No | `canaveral-domain` ephemeral apply, `canaveral-capability`, `canaveral-mobile` | iOS needs Xcode and a bootable macOS guest with compatible Simulator. Android needs a compatible emulator and acceleration. Neither is provisioned or integrated by this Linux lab. |
+| 2. Full desktops | Partly | `canaveral-vm` QEMU and macOS guests, `canaveral-capability` | Nested QEMU and the signed Apple helper can boot Linux. The macOS restore rehearsal targets framework installation, lifecycle and admission. Desktop setup, display and guest-agent wiring still need integration. |
+| 2. Browser sessions | Partly | `canaveral-domain` ephemeral apply, `canaveral-capability`; browser driver pending | A Linux guest can run an isolated browser process. The browser driver, leased target and capability integration are needed to rehearse the agent-facing proof. |
 
 A macOS rehearsal would need a separate, provisioned Apple-silicon macOS
 guest booted via Virtualization.framework, a compatible restore image,

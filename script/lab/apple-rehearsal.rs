@@ -1,4 +1,4 @@
-// Built as an example in a private archive of the caller's driver ref.
+// Built as an example of canaveral-vm at the given ref.
 use canaveral_vm::{
     apple::{AppleDriver, NativeBackend},
     Architecture, Boot, BootDisk, Driver, InstanceHandle, Network, SupervisorToken, VmSpec,
@@ -59,6 +59,13 @@ struct Ready {
     agent_socket: Option<PathBuf>,
 }
 
+/// The stop proof the signed helper writes for its own generation.
+#[derive(Deserialize)]
+struct StopProof {
+    generation: Uuid,
+    helper_pid: i32,
+}
+
 fn wait_for<T>(timeout: Duration, mut poll: impl FnMut() -> Result<Option<T>>) -> Result<T> {
     let end = Instant::now() + timeout;
     loop {
@@ -74,8 +81,7 @@ fn wait_for<T>(timeout: Duration, mut poll: impl FnMut() -> Result<Option<T>>) -
 
 impl Trial {
     fn driver(&self, installation: Uuid) -> Result<AppleDriver<NativeBackend>> {
-        let backend = NativeBackend::new(self.helper.clone())?
-            .with_reconnect_grace(Duration::from_secs(5))?;
+        let backend = NativeBackend::new(self.helper.clone())?;
         Ok(AppleDriver::new(self.state.clone(), installation, backend)?)
     }
 
@@ -119,6 +125,7 @@ impl Trial {
                 network: Network::None,
                 serial_log: true,
                 agent_channel: self.mode.has_vsock(),
+                additional_devices: Vec::new(),
             },
         )?;
         let run = driver.start_paused(&guest.instance)?;
@@ -186,7 +193,6 @@ impl Trial {
                 .as_millis()
                 .try_into()?)
         };
-        let proof = directory.join("framework-stopped.json");
         let result: Result<()> = (|| {
             let ready: Ready = wait_for(Duration::from_secs(55), || {
                 if let Some(status) = child.0.try_wait()? {
@@ -198,6 +204,7 @@ impl Trial {
                     Err(error) => Err(error.into()),
                 }
             })?;
+            let proof = directory.join(format!("framework-stopped-{}.json", ready.generation));
             let identity: (Uuid, serde_json::Value) =
                 serde_json::from_slice(&fs::read(directory.join("helper-process.json"))?)?;
             if identity.0 != ready.generation {
@@ -250,17 +257,28 @@ impl Trial {
                 "Launcher killed at {killed_at} ms. Lease due at {} ms.",
                 ready.deadline_ms
             );
-            let stop_at = wait_for(Duration::from_secs(7), || {
+            let (stop_at, helper_pid) = wait_for(Duration::from_secs(7), || {
                 if !proof.exists() {
                     return Ok(None);
                 }
-                let stopped: Uuid = serde_json::from_slice(&fs::read(&proof)?)?;
-                if stopped != ready.generation {
+                let stopped: StopProof = serde_json::from_slice(&fs::read(&proof)?)?;
+                if stopped.generation != ready.generation {
                     return Err("framework stop proof belongs to another generation".into());
                 }
-                Ok(Some(now_ms()?))
+                // The driver accepts a proof only from the helper recorded for this generation.
+                if u64::try_from(stopped.helper_pid).ok() != Some(pid) {
+                    return Err("stop proof belongs to another helper".into());
+                }
+                // The driver removes the instance directory on cleanup, so keep
+                // the accepted proof and helper record as case evidence.
+                fs::copy(&proof, self.evidence.join("framework-stopped.json"))?;
+                fs::copy(
+                    directory.join("helper-process.json"),
+                    self.evidence.join("helper-process.json"),
+                )?;
+                Ok(Some((now_ms()?, stopped.helper_pid)))
             })?;
-            println!("Generation-matched framework stop observed at {stop_at} ms.");
+            println!("Generation-matched framework stop from helper {helper_pid} observed at {stop_at} ms.");
             drop(socket);
             let state = successor.observe(&ready.instance)?.state;
             if state != VmState::Stopped {
@@ -268,7 +286,7 @@ impl Trial {
             }
             println!("Fresh driver observed a stopped guest and did not adopt an executing run.");
             if stop_at < ready.deadline_ms || stop_at >= killed_at + 5_000 {
-                return Err("stop proof was outside the deadline-before-grace window".into());
+                return Err("stop proof was outside the lease deadline window".into());
             }
             Ok(())
         })();
