@@ -731,12 +731,16 @@ of the one-minute budget before the planner and gate tests ran.
 
 | Stage | Target | Elapsed per run (min:sec) | Median |
 | --- | ---: | --- | ---: |
-| Draft | < 1:00 | [1:48](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912), [1:30](https://github.com/seventwo-studio/canaveral/actions/runs/49581459124), [1:34](https://github.com/seventwo-studio/canaveral/actions/runs/49581897691), [1:53](https://github.com/seventwo-studio/canaveral/actions/runs/49582336788), [1:41](https://github.com/seventwo-studio/canaveral/actions/runs/49582890184) | 1:41, missed |
+| Draft before optimization | < 1:00 | [1:48](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912), [1:30](https://github.com/seventwo-studio/canaveral/actions/runs/49581459124), [1:34](https://github.com/seventwo-studio/canaveral/actions/runs/49581897691), [1:53](https://github.com/seventwo-studio/canaveral/actions/runs/49582336788), [1:41](https://github.com/seventwo-studio/canaveral/actions/runs/49582890184) | 1:41, missed |
 | Ready | < 5:00 | [3:02](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036), [3:25](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886), [2:56](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [1:52](https://github.com/seventwo-studio/canaveral/actions/runs/49579105905) | Pending fifth run |
 | Queue | < 15:00 | [13:35](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933), [13:27](https://github.com/seventwo-studio/canaveral/actions/runs/49579373042), [15:05](https://github.com/seventwo-studio/canaveral/actions/runs/49579376215), [13:05](https://github.com/seventwo-studio/canaveral/actions/runs/49579383089), [14:14](https://github.com/seventwo-studio/canaveral/actions/runs/49579581422) | 13:35, met |
 | Verified main | < 1:00 | [13:55](https://github.com/seventwo-studio/canaveral/actions/runs/49571766881), [15:00](https://github.com/seventwo-studio/canaveral/actions/runs/49582407154), [0:22](https://github.com/seventwo-studio/canaveral/actions/runs/49582805214) | Pending two runs |
 
-All five drafts were successive revisions of #290. The queue merged
+The baseline uses the first five drafts of #290. Repeat the measurement
+with the first five successful draft runs starting at `797bcb76`, when the
+[validation changes](#draft-validation-time) were all present. Count each
+workflow run ID once, including fresh draft validation on PR edits.
+The queue merged
 #287–289 in a single push, so they contribute one main measurement.
 The verification jobs for #285, #286 and #289 took 15, 17 and 16 seconds
 respectively. The first two pushes also refreshed caches.
