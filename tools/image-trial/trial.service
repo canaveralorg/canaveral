@@ -3,4 +3,6 @@ Description=Disposable image trial
 
 [Service]
 Type=oneshot
+# Keep the probe's failure reason on the serial console after poweroff.
+StandardError=journal+console
 ExecStart=/bin/bash /root/trial/guest.sh
