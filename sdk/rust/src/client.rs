@@ -2,7 +2,7 @@ use crate::{
     mutation::{self, Progress},
     secret::Body,
     transport::{Request, Response, Socket, Transport, Upgrade},
-    ApiError, Credentials, Error, InvalidResponseError, Problem, Route, Url,
+    ApiError, Credentials, Decoded, Error, InvalidResponseError, Problem, Route, Url,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -38,6 +38,10 @@ impl ApiOrigin {
             return Err(ConfigError::InvalidOrigin);
         }
         Ok(Self(url))
+    }
+
+    pub(crate) fn url(&self) -> &Url {
+        &self.0
     }
 
     /// An HTTPS origin needs [`ClientOptions::ca_certificate`].
@@ -287,9 +291,13 @@ impl Call {
 
     /// Name a mutation yourself, so that another process or a later run can
     /// replay it. Reuse the ID only for the same intent. A read ignores it.
+    /// Naming the ID that the call already has keeps what its earlier sends
+    /// showed.
     pub fn operation_id(mut self, id: Uuid) -> Self {
-        self.operation_id = id;
-        self.progress = Arc::default();
+        if id != self.operation_id {
+            self.operation_id = id;
+            self.progress = Arc::default();
+        }
         self
     }
 
@@ -420,6 +428,13 @@ impl ApiResponse {
     /// is lost, so start an edit from `data` instead.
     pub fn decode<T: DeserializeOwned>(self) -> Result<T, Error> {
         serde_json::from_value(self.data).map_err(|_| invalid(self.status, None))
+    }
+
+    /// Read the body into your own type, and name the fields that the type
+    /// does not declare. Refuse to save an edit over a resource with unknown
+    /// fields, or start the edit from `data`.
+    pub fn decode_checked<T: DeserializeOwned>(&self) -> Result<Decoded<T>, Error> {
+        Decoded::from_json(&self.data).map_err(|_| invalid(self.status, None))
     }
 }
 

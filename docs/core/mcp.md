@@ -98,13 +98,14 @@ or repeat an effect automatically.
 | `not_found`, `unauthenticated`, `forbidden`, `capability_not_found` | `isError` with the API code | Retry when access or the target changes. |
 | `capability_unsupported` | `isError` with the same stable code | Choose an operation the target supports. |
 | `display_size_exceeded` | `isError` with the same code and status 422 | Capture again after the guest fits the view limits. |
-| `ssh_host_key_changed` | `isError` with the same code and status 502 | Resolve the host identity change with the operator before retrying. |
-| `request_timeout` or `deadline_exceeded` after sending a mutation, or a connection loss with no definitive reply | `outcome_unknown` with `operationId` and the API code when available | Replay the same intent and operation ID. Ordered mutations must also reuse their channel and number. |
+| `ssh_host_key_changed` | `isError` with the same code and status 502, also after a mutation: the API compares the key before anything runs. When it refuses a replay of an attempt whose answer was lost, `outcome_unknown` with that `apiCode` | Resolve the host identity change with the operator before retrying. |
+| A 5xx or `request_timeout` after sending a mutation, including an ordered target mutation, or a connection loss with no definitive reply | `outcome_unknown` with `operationId` and the API code when available | Replay the same intent and operation ID. Ordered mutations must also reuse their channel and number. |
 | `lease_key_claim_raced` or a lost claim response | API code or `outcome_unknown` for the internal claim | Retry the same tool in the same process, which keeps the claim ID. |
 | `lease_key_already_issued` with no cached key | `isError` with the same code | Release the lease and request a new one. |
 | `capability_channel_lost` | `isError` with the same code | Rediscover before sending new work. An old ordered mutation cannot safely be submitted as new work on the replacement channel. |
 | A submitted request whose API resource has state `refused` | `isError` with the refusal reason and the request resource | Follow the admission policy indicated by the code. |
 | Other API codes | `isError` with the original code and numeric status, plus `retryAfter` when supplied | Follow the API contract for that code. |
+| An answer or a stream message that does not match the API contract, such as a binary message where JSON is due | `invalid_api_response` | Report it; repeating the call does not help. |
 | Read transport failure, wait timeout or local result limit | `transport_unavailable`, `wait_timeout` or `result_limit_exceeded` | Reads can be repeated or made smaller. |
 | Invalid MCP method, schema or framing | JSON-RPC error | Correct the request. |
 

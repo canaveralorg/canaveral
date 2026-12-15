@@ -327,7 +327,7 @@ mod tests {
             panic!("expected an ingress client command");
         };
         let url = "http://127.0.0.1:1".parse().unwrap();
-        let client = super::super::connect(url, None, |_| {}).unwrap();
+        let client = super::super::connect(url, None, None, |_| {}).unwrap();
         let call = command.call(&client).unwrap();
         Request {
             method: call.route().method,

@@ -140,6 +140,19 @@ async fn an_unreadable_answer_to_a_mutation_leaves_its_outcome_unknown() {
 }
 
 #[tokio::test]
+async fn localhost_reaches_the_loopback_listener() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let me = async || axum::Json(json!({"account": {"id": "a"}}));
+    let api = Router::new().nest("/api/v1", Router::new().route("/me", get(me)));
+    tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+    let origin = ApiOrigin::new(format!("http://localhost:{port}").parse().unwrap()).unwrap();
+    let client =
+        CanaveralClient::new(ClientOptions::new(origin, Credentials::anonymous())).unwrap();
+    assert_eq!(client.get_me().await.unwrap().data["account"]["id"], "a");
+}
+
+#[tokio::test]
 async fn a_redirect_is_not_followed() {
     let moved = async || (StatusCode::FOUND, [("location", "/api/v1/installation")]);
     let reached = async || -> StatusCode { panic!("followed the redirect") };
@@ -164,15 +177,17 @@ async fn a_watch_uses_its_protocol_and_closes_when_it_is_dropped() {
                     .send(Message::Ping("still there".into()))
                     .await
                     .unwrap();
-                let checkpoint = json!({"type": "checkpoint", "cursor": "c2"});
+                let checkpoint = json!({"version": 1, "type": "checkpoint", "cursor": "c2"});
                 let checkpoint = Message::Text(checkpoint.to_string().into());
                 socket.send(checkpoint).await.unwrap();
+                let mut answered = false;
                 while let Some(Ok(message)) = socket.recv().await {
                     if let Message::Pong(pong) = message {
                         assert_eq!(pong, "still there");
+                        answered = true;
                     }
                 }
-                closed.send(()).unwrap();
+                closed.send(answered).unwrap();
             })
     };
     let (client, _) = serve(Router::new().route("/watch", get(watch)), |_| {}).await;
@@ -183,10 +198,36 @@ async fn a_watch_uses_its_protocol_and_closes_when_it_is_dropped() {
         .unwrap();
     assert_eq!(watch.next().await.unwrap().unwrap().cursor, "c2");
     drop(watch);
-    tokio::time::timeout(Duration::from_secs(5), on_close.recv())
+    let answered = tokio::time::timeout(Duration::from_secs(5), on_close.recv())
         .await
         .expect("the connection closes")
         .unwrap();
+    assert!(answered, "the client answers the ping");
+}
+
+#[tokio::test]
+async fn a_watch_message_over_the_limit_is_final() {
+    let watch = async |upgrade: WebSocketUpgrade| {
+        upgrade
+            .protocols(["canaveral.watch.v1"])
+            .on_upgrade(async |mut socket| {
+                let cursor = "c".repeat(128 * 1024);
+                let large = json!({"version": 1, "type": "checkpoint", "cursor": cursor});
+                let _ = socket.send(Message::Text(large.to_string().into())).await;
+                while let Some(Ok(_)) = socket.recv().await {}
+            })
+    };
+    let (client, _) = serve(Router::new().route("/watch", get(watch)), |_| {}).await;
+    let mut watch = client
+        .watch_once(WatchScope::Installation, None)
+        .await
+        .unwrap();
+    let error = watch.next().await.unwrap().unwrap_err();
+    assert!(
+        matches!(error, Error::ResponseTooLarge { limit: 131072 }),
+        "{error:?}"
+    );
+    assert!(!error.is_transient());
 }
 
 #[tokio::test]

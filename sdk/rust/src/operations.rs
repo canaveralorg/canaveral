@@ -52,6 +52,13 @@ macro_rules! options {
                 pairs
             }
         }
+
+        #[cfg(feature = "testing")]
+        impl $name {
+            fn sample() -> Self {
+                Self { $($field: Sample::sample($query),)+ }
+            }
+        }
     )+};
 }
 
@@ -151,6 +158,84 @@ options! {
     }
 }
 
+/// A sample value of a path or query parameter, derived from its name in the
+/// API description, for the contract test.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn sample_id(name: &str) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(name.as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&hash[..16]);
+    uuid::Builder::from_random_bytes(bytes).into_uuid()
+}
+
+/// `organisation_id` as the API description names it: `organisationId`.
+#[cfg(feature = "testing")]
+fn camel(snake: &str) -> String {
+    let mut parts = snake.split('_');
+    let mut name = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        let mut letters = part.chars();
+        name.extend(letters.next().map(|first| first.to_ascii_uppercase()));
+        name.push_str(letters.as_str());
+    }
+    name
+}
+
+/// A sample value of each type of query parameter.
+#[cfg(feature = "testing")]
+trait Sample {
+    fn sample(name: &'static str) -> Self;
+}
+
+#[cfg(feature = "testing")]
+mod samples {
+    use super::{sample_id, Sample, ServiceOutput};
+    use uuid::Uuid;
+
+    impl Sample for String {
+        fn sample(name: &'static str) -> Self {
+            format!("{name}-value")
+        }
+    }
+    impl Sample for u16 {
+        fn sample(_: &'static str) -> Self {
+            7
+        }
+    }
+    impl Sample for u64 {
+        fn sample(_: &'static str) -> Self {
+            9
+        }
+    }
+    impl Sample for bool {
+        fn sample(_: &'static str) -> Self {
+            true
+        }
+    }
+    impl Sample for Uuid {
+        fn sample(name: &'static str) -> Self {
+            sample_id(name)
+        }
+    }
+    impl Sample for ServiceOutput {
+        fn sample(_: &'static str) -> Self {
+            Self::Running
+        }
+    }
+    impl<T: Sample> Sample for Option<T> {
+        fn sample(name: &'static str) -> Self {
+            Some(T::sample(name))
+        }
+    }
+    impl Sample for Vec<Uuid> {
+        fn sample(name: &'static str) -> Self {
+            vec![sample_id(name), sample_id(&format!("{name}+"))]
+        }
+    }
+}
+
 macro_rules! or {
     ($default:expr) => {
         $default
@@ -191,6 +276,24 @@ macro_rules! operations {
                     $(.body($body))?
             }
         )+}
+
+        #[cfg(feature = "testing")]
+        impl CanaveralClient {
+            /// One call of each operation above with sample arguments, for the
+            /// contract test. A path parameter's value is [`sample_id`] of its
+            /// name in the API description.
+            #[doc(hidden)]
+            pub fn sample_calls(&self) -> Vec<Call> {
+                vec![$(
+                    self.$name(
+                        $(sample_id(&camel(stringify!($param))),)*
+                        $({ let _ = stringify!($version); 3 },)?
+                        $(<$options_type>::sample(),)?
+                        $({ let _ = stringify!($body); serde_json::json!({"sample": $id}) },)?
+                    ),
+                )+]
+            }
+        }
     };
     (@route $id:literal $method:ident $path:literal [$($version:ident)?] [$($options:ident)?] [$($body:ident)?]) => {
         Route {

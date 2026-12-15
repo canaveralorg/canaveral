@@ -15,7 +15,10 @@ use std::{
     fmt,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{
+    mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
+    oneshot,
+};
 use uuid::Uuid;
 
 /// Answers each operation with the replies queued for its `operationId`, in
@@ -31,6 +34,7 @@ struct State {
 
 enum Reply {
     Response(FakeResponse),
+    Later(oneshot::Receiver<FakeResponse>),
     Stream(FakeSocket),
     Disconnect,
     Hang,
@@ -67,8 +71,9 @@ impl FakeResponse {
     }
 }
 
-/// What the client sent. It holds no credential.
-#[derive(Clone, Debug, PartialEq)]
+/// What the client sent. It holds no credential, and its `Debug` output leaves
+/// the body out, as the client's does.
+#[derive(Clone, PartialEq)]
 pub struct FakeRequest {
     /// The `operationId` in the API description.
     pub operation: String,
@@ -108,11 +113,25 @@ impl FakeApi {
     pub fn accept(&self, operation: &str) -> FakeStream {
         let (to_client, from_api) = unbounded_channel();
         let (to_api, from_client) = unbounded_channel();
-        self.queue(operation, Reply::Stream(FakeSocket { to_api, from_api }));
+        self.queue(
+            operation,
+            Reply::Stream(FakeSocket {
+                to_api,
+                from_api,
+                limit: usize::MAX,
+            }),
+        );
         FakeStream {
             to_client,
             from_client,
         }
+    }
+
+    /// Answer the next request of an operation when the test says so.
+    pub fn reply_later(&self, operation: &str) -> FakeReply {
+        let (sender, receiver) = oneshot::channel();
+        self.queue(operation, Reply::Later(receiver));
+        FakeReply(sender)
     }
 
     /// Take the next request of an operation and lose its answer.
@@ -152,6 +171,10 @@ impl FakeApi {
         match reply {
             None => panic!("no reply is queued for {}", request.operation_id),
             Some(Reply::Hang) => std::future::pending().await,
+            Some(Reply::Later(answer)) => match answer.await {
+                Ok(response) => Ok(Reply::Response(response)),
+                Err(_) => std::future::pending().await,
+            },
             Some(Reply::Disconnect) => Err(Failure {
                 status: None,
                 retry_after: None,
@@ -169,29 +192,54 @@ impl FakeApi {
         let Reply::Response(reply) = self.answer(request).await? else {
             panic!("the reply to {} is a stream", request.operation_id);
         };
-        let response = Response::from(reply);
-        match max_bytes.filter(|limit| response.body.len() > *limit) {
-            None => Ok(response),
-            Some(limit) => Err(Failure {
-                status: Some(response.status),
-                retry_after: None,
-                error: Error::ResponseTooLarge { limit },
-            }),
-        }
+        limited(Response::from(reply), max_bytes)
     }
 
-    pub(crate) async fn upgrade(&self, request: &Request) -> Result<Upgrade, Failure> {
+    /// Applies the limits of the real transport: of a refusal's body and of
+    /// each message.
+    pub(crate) async fn upgrade(
+        &self,
+        request: &Request,
+        max_message_bytes: usize,
+        max_bytes: Option<usize>,
+    ) -> Result<Upgrade, Failure> {
         Ok(match self.answer(request).await? {
-            Reply::Stream(socket) => Upgrade::Socket(crate::transport::Socket::Fake(socket)),
-            Reply::Response(response) => Upgrade::Refused(response.into()),
-            Reply::Disconnect | Reply::Hang => unreachable!("answered above"),
+            Reply::Stream(mut socket) => {
+                socket.limit = max_message_bytes;
+                Upgrade::Socket(crate::transport::Socket::Fake(socket))
+            }
+            Reply::Response(response) => Upgrade::Refused(limited(response.into(), max_bytes)?),
+            Reply::Disconnect | Reply::Hang | Reply::Later(_) => unreachable!("answered above"),
         })
+    }
+}
+
+/// A response within the client's limit, as the real transport reads it.
+fn limited(response: Response, max_bytes: Option<usize>) -> Result<Response, Failure> {
+    match max_bytes.filter(|limit| response.body.len() > *limit) {
+        None => Ok(response),
+        Some(limit) => Err(Failure {
+            status: Some(response.status),
+            retry_after: None,
+            error: Error::ResponseTooLarge { limit },
+        }),
     }
 }
 
 impl fmt::Debug for FakeApi {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str("FakeApi")
+    }
+}
+
+impl fmt::Debug for FakeRequest {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("FakeRequest")
+            .field("operation", &self.operation)
+            .field("path", &self.path)
+            .field("operation_id", &self.operation_id)
+            .field("expected_version", &self.expected_version)
+            .finish_non_exhaustive()
     }
 }
 
@@ -237,6 +285,17 @@ impl From<FakeResponse> for Response {
     }
 }
 
+/// An answer that the test sends when it chooses. Dropping it leaves the
+/// request waiting.
+#[derive(Debug)]
+pub struct FakeReply(oneshot::Sender<FakeResponse>);
+
+impl FakeReply {
+    pub fn send(self, response: FakeResponse) {
+        let _ = self.0.send(response);
+    }
+}
+
 /// The API's end of an accepted stream.
 #[derive(Debug)]
 pub struct FakeStream {
@@ -259,6 +318,11 @@ impl FakeStream {
         let _ = self.to_client.send(Err(Error::Closed { code: Some(code) }));
     }
 
+    /// The client's next message if it has sent one, without waiting.
+    pub fn try_receive(&mut self) -> Option<Value> {
+        self.from_client.try_recv().ok()
+    }
+
     /// The client's next message, or `None` after it closed the stream.
     pub async fn receive(&mut self) -> Option<Value> {
         self.from_client.recv().await
@@ -268,6 +332,8 @@ impl FakeStream {
 pub(crate) struct FakeSocket {
     to_api: UnboundedSender<Value>,
     from_api: UnboundedReceiver<Result<Frame, Error>>,
+    /// The largest message, as the client configures the real transport.
+    limit: usize,
 }
 
 impl FakeSocket {
@@ -280,6 +346,14 @@ impl FakeSocket {
 
     pub async fn receive(&mut self) -> Result<Frame, Error> {
         let ended = || Err(TransportError::ended().into());
-        self.from_api.recv().await.unwrap_or_else(ended)
+        let frame = self.from_api.recv().await.unwrap_or_else(ended)?;
+        let size = match &frame {
+            Frame::Text(text) => text.len(),
+            Frame::Binary(bytes) => bytes.len(),
+        };
+        if size > self.limit {
+            return Err(Error::ResponseTooLarge { limit: self.limit });
+        }
+        Ok(frame)
     }
 }

@@ -13,7 +13,7 @@ component = "client"
 
 [features]
 # Sign-in state and trust settings on disk, shared by the first-party programs.
-stored-credentials = ["dep:libc", "dep:tempfile"]
+stored-credentials = ["dep:libc", "dep:rustix", "dep:tempfile"]
 # An API in memory, for the tests of programs that use the SDK.
 testing = ["tokio/sync"]
 
@@ -23,8 +23,10 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 getrandom = "0.4"
 httpdate = "1"
 libc = { version = "0.2", optional = true }
+rustix = { version = "1.1", features = ["fs", "process"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-manual-roots"] }
 serde.workspace = true
+serde_ignored = "0.1"
 serde_json.workspace = true
 sha2 = "0.10"
 tempfile = { version = "3", optional = true }

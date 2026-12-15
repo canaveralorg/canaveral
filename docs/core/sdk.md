@@ -22,8 +22,13 @@ let organisations = collect_pages({
 ```
 
 A response body is JSON as the API sent it, so a field that this version does
-not know is still there. `decode` reads it into a type of your own. Start an
-edit from the JSON, because a type drops the fields it does not declare.
+not know is still there. `decode` reads it into a type of your own, and drops
+the fields that the type does not declare. `decode_checked` also returns their
+JSON Pointers in `Decoded::unknown_fields`, and `Decoded::from_json` does the
+same for any JSON, such as the resource of a watch message. An editor that
+sends a whole resource back should refuse to save while that list is not
+empty, or start the edit from the JSON. Nothing checks a body against the
+schema.
 
 The client runs on your tokio runtime. It starts no runtime and no task, and it
 never blocks a thread. Its clones are cheap and share their connections. Calls
@@ -35,23 +40,97 @@ borrow a client or session need a clone inside such a task.
 
 The API address is an HTTPS origin or a loopback HTTP origin. For HTTPS, pass
 the installation's CA certificate. The client trusts no other authority, and it
-ignores proxy settings and redirects.
+ignores proxy settings and redirects. A cleartext `localhost` origin connects
+only to `127.0.0.1` and `::1`, whatever a resolver or a hosts file says.
 
 `Credentials` holds a session token, a project key or a lease key. `Debug`
-output of credentials, calls and responses leaves secrets out. `Secret`,
-`Credentials` and request bodies clear their memory when they are dropped.
-Copies that the HTTP library makes while it sends a request are not cleared,
-and neither are the bodies of responses.
+output of credentials, calls, capability calls and responses leaves secrets
+out. `Secret`, `Credentials` and request bodies clear their memory when they
+are dropped. These copies can still hold a secret after use:
 
-With the feature `stored-credentials`, `stored::SessionStore::shared()` is the
-sign-in that the first-party programs share. It is a file that only its owner
-can read, and it belongs to one API origin:
+- the buffers in which the HTTP and WebSocket libraries assemble and send a
+  request, including its `Authorization` header;
+- response bodies, such as a new project key or lease key, and the values
+  decoded from them;
+- the arguments of a `CapabilityCall` that you keep, such as text typed into a
+  terminal;
+- anything you copy out of a `Secret` with `expose`.
 
-- macOS: `~/Library/Application Support/Canaveral Core/state/session.json`
-- Linux: `$XDG_STATE_HOME/canaveral-core/session.json`, by default below
-  `~/.local/state`
+### Profiles and the shared sign-in
 
-The client itself never reads a file.
+With the feature `stored-credentials`, `stored::ProfileStore` keeps one profile
+per installation that a person uses. A profile has a name, an API origin, the
+account of its latest sign-in, a copy of the installation's CA certificate and
+a session of its own:
+
+```text
+<state>/profiles/.generation          grows with every change
+<state>/profiles/<name>/profile.json  name, origin, account
+<state>/profiles/<name>/ca.pem        CA certificate, for HTTPS
+<state>/profiles/<name>/session.json  the session token and its origin
+```
+
+`<state>` is `~/Library/Application Support/Canaveral Core/state` on macOS and
+`$XDG_STATE_HOME/canaveral-core` on Linux, by default below `~/.local/state`.
+A profile name is 1 to 64 lowercase letters, digits, `-` or `_`.
+
+`SessionStore::shared()` is the session of the profile `default`, which a
+program uses when the person names no profile. The first call of
+`ProfileStore::shared()` moves the single `session.json` of earlier versions
+into that profile, once, while the profile does not exist. A file that is not a
+valid session stays where it is.
+
+- Every change holds an exclusive lock on the `profiles` directory, and every
+  read a shared one. A program waits up to five seconds for another one, and
+  then reports `StoreError::Busy`.
+- `SessionStore::forget` removes a session only if the file still holds the
+  one that was signed out. Another program's newer sign-in stays.
+- `ProfileStore::generation` is one small file read. Poll it, for example once
+  a second, and read the profiles again when it changes. There is no file
+  watcher.
+- `ProfileStore::remove` deletes a profile with its session without signing it
+  out. Sign out first.
+
+These functions block for a short file operation, so call them outside a UI
+thread. The client itself never reads a file.
+
+### What the store checks
+
+A session, profile or credential file is read only if, checked on the opened
+file:
+
+- it is a regular file and not a symbolic link;
+- the user who runs the program owns it;
+- its group and others have no permission;
+- it has one name, so no hard link elsewhere can change it;
+- on macOS, it carries no extended access control list.
+
+The directory that holds a session or profile file must belong to that user or
+to root, and no other user may change it, unless its sticky bit stops others
+from replacing a file they do not own, as on `/tmp`. Writes create directories
+with mode `0700` and files with mode `0600`, remove the ACL entries that a new
+file inherits on macOS, and replace a file in one step.
+
+The store does not check:
+
+- directories above the one that holds the file;
+- the access control lists of directories;
+- on Linux, POSIX ACLs: a file's mode `0600` masks every named user and group;
+- CA certificate files, which are public; a profile's copy is checked like
+  the other profile files.
+
+### Windows
+
+The module is built only on Unix. Windows would need:
+
+- an access control list that grants the user alone access, set on each file
+  and directory and checked on read in place of mode bits and the owner;
+- or the Windows Credential Manager or DPAPI for the session token;
+- `%LOCALAPPDATA%\Canaveral Core` as the state directory;
+- a lock on a file of its own with `LockFileEx`, because a directory cannot be
+  locked;
+- a replacement of a file in one step with `MoveFileEx` or `ReplaceFile`, and a
+  removal of a profile that tolerates files that another program has open.
 
 ## Errors and repeated requests
 
@@ -61,9 +140,21 @@ reported.
 
 A mutation that was sent and got no definite answer may have taken effect.
 The client then reports `Error::UncertainMutation`, and never a definite error,
-until the API settles the outcome. `retry` sends the same operation ID, version
-and body again, so it returns the outcome instead of making the change twice.
-After a sign-in, `retry_with` does this with the new credentials.
+until the API settles the outcome. A 408 or a 5xx is no definite answer, except
+`ssh_host_key_changed`, a 5xx that the API returns only before it starts a
+change. `refused_before_change` tells which refusals are definite.
+
+`retry` sends the same operation ID, version and body again, so it returns the
+outcome instead of making the change twice.
+After a new sign-in, `retry_with` does this with the new session. The API
+keeps a receipt per account, so name the account that the original session
+belonged to: the client asks the API whom the new session belongs to and
+sends nothing else unless that is the account. A project key's receipts belong
+to that key, so only `retry` with the original key can replay them. Naming the
+operation ID that a call already has keeps what its earlier sends showed.
+
+A `Retry-After` header asks for at most an hour: a longer one counts as an
+hour.
 
 If the task that waits can be cancelled, keep a clone of the call. Dropping the
 future ends only the wait. `may_have_committed` on the clone tells whether the
@@ -105,10 +196,22 @@ instead of filling memory. Drop the stream to close its connection.
 
 The cursor moves past a message when you ask for the next event. After a lost
 connection a message can therefore arrive twice: compare its resource version
-with the one you have.
+with the one you have. A change without its resource version, or a
+message of another protocol version, ends the watch with an error instead, so
+the cursor never moves past a change that the SDK could not read. So does a
+message over 128 KiB, with `Error::ResponseTooLarge`: it would arrive again
+after a reconnect.
+
+A `CapabilityConnection` carries one call at a time. A call that stops
+waiting before its whole reply arrived, because its future was dropped, its
+time ran out or the reply was unreadable, closes the connection, because a
+later call would read that reply as its own. Open another connection then.
 
 A display stream checks the size, digest and dimensions of each image against
-the API's manifest, and asks for the next image only when you do.
+the API's manifest, and asks for the next image only when you do. It checks
+the PNG signature and the width and height in its header, but it does not
+decode the image. A program that shows it must handle a decoder that refuses
+the image.
 
 The API has no stream for service output. Read it with `get_service`. The SDK
 does not cover [network access](capabilities.md) to a lease.
@@ -121,16 +224,39 @@ needs a tokio context.
 
 ## Transport
 
-Only `sdk/rust/src/transport/http.rs` uses an HTTP or WebSocket library.
-`npm run check:boundaries` enforces this, and refuses a direct dependency on
-such a library in any other client. It also keeps the SDK free of Canaveral's
-server crates.
+Only `sdk/rust/src/transport/http.rs` uses an HTTP or WebSocket library or
+opens a connection. `npm run check:boundaries` enforces this. Outside its
+tests, no other client may:
+
+- depend on an HTTP or WebSocket client library, such as reqwest, ureq,
+  hyper, h2 or a tungstenite crate, or an extension of one;
+- name such a library, or open a connection with `std::net`, `tokio::net` or
+  `std::os::unix::net`. Address types such as `std::net::SocketAddr` stay
+  allowed.
+
+The SDK exports neither its transport module nor a library type. The check
+also reads `apps/console/Cargo.toml` and the Console's `src` and `examples`,
+because the Console is a workspace of its own: it may not name such a library
+or `std::net` at all. It keeps the SDK free of Canaveral's server crates.
+
+## Open points
+
+- A reply on a capability stream names no call, so a connection carries one
+  call at a time, and the SDK closes a connection whose call stopped waiting
+  before its whole reply arrived. A correlation ID in each request and reply
+  would let a connection survive that and carry calls side by side. It needs a
+  change of the `canaveral.capability.v1` protocol.
 
 ## Operations
 
 `cargo test -p canaveral-sdk --test contract` compares every method with
 [`api/openapi.yaml`](../../api/openapi.yaml): its HTTP method, path, query
-parameters, version and body. It also compares the error codes and this table.
+parameters, version and body. It also sends a real request of every operation,
+including the watch and capability requests that the SDK builds by hand,
+through the in-memory transport. Each path parameter gets a value derived from
+its name, so a parameter in the wrong place, an undescribed or missing query
+parameter, a repeated name where the description says `explode: false`, or a
+missing version or body fails the test. It also compares the error codes and this table.
 To write the table after a change, run the test with `CANAVERAL_UPDATE_DOCS=1`.
 
 <!-- operations: generated by sdk/rust/tests/contract.rs -->

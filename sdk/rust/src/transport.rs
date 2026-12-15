@@ -92,7 +92,7 @@ impl Transport {
                     .await
             }
             #[cfg(feature = "testing")]
-            Self::Fake(api) => api.upgrade(request).await,
+            Self::Fake(api) => api.upgrade(request, max_message_bytes, max_bytes).await,
         }
     }
 }

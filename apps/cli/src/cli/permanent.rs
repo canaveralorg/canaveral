@@ -211,13 +211,14 @@ pub(super) async fn watch(
         project_id,
     };
     let client = api.client.with_credentials(api.session()?);
-    let mut watch = client
-        .watch_once(scope, cursor)
-        .await
-        .map_err(|error| super::refusal(&error).map_or(Failure::Network, Failure::Api))?;
+    // The API refuses a watch when it connects or, for example when the
+    // cursor expires or access ends, in a frame before it closes the stream.
+    let refused =
+        |error: canaveral_sdk::Error| super::refusal(&error).map_or(Failure::Network, Failure::Api);
+    let mut watch = client.watch_once(scope, cursor).await.map_err(refused)?;
     let next = async {
         while let Some(message) = watch.next().await {
-            let message = message.map_err(|_| Failure::Network)?;
+            let message = message.map_err(refused)?;
             let matches = message.subject.is_some_and(|subject| subject.kind == kind);
             if message.kind == WatchKind::Checkpoint || matches {
                 if message.kind == WatchKind::Upsert {
@@ -580,6 +581,7 @@ mod tests {
             canaveral_sdk::stored::SessionStore::new(directory.path().join("session")),
             None,
             None,
+            None,
         )
         .unwrap();
         let token = canaveral_domain::CredentialKind::Session
@@ -607,5 +609,44 @@ mod tests {
         assert!(failure.to_string().ends_with(r#"Current ETag: "2""#));
         shutdown.send(()).unwrap();
         server.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+    use canaveral_sdk::testing::{FakeApi, FakeResponse};
+
+    #[tokio::test]
+    async fn watch_reports_the_refusal_that_ends_it() {
+        let fake = FakeApi::new();
+        let directory = tempfile::tempdir().unwrap();
+        let api = super::super::fake_api(&fake, directory.path());
+        let id = Uuid::from_u128(1);
+
+        // The API refuses an expired cursor in a frame after the upgrade.
+        let stream = fake.accept("watchResources");
+        stream.send(serde_json::json!({
+            "type": "problem",
+            "problem": {"status": 410, "code": "cursor_expired", "title": "Cursor expired"},
+        }));
+        let failure = watch(&api, "vm", id, id, Some("7".into()))
+            .await
+            .unwrap_err();
+        assert_eq!(failure.exit_code(), 4);
+        assert_eq!(failure.json()["code"], "cursor_expired");
+
+        // And access in a refusal of the upgrade itself.
+        fake.reply("watchResources", FakeResponse::problem(403, "forbidden"));
+        let failure = watch(&api, "vm", id, id, None).await.unwrap_err();
+        assert_eq!(
+            (failure.exit_code(), failure.json()["code"].clone()),
+            (3, "forbidden".into())
+        );
+
+        // A stream that ends without a problem is still a network failure.
+        drop(fake.accept("watchResources"));
+        let failure = watch(&api, "vm", id, id, None).await.unwrap_err();
+        assert_eq!(failure.exit_code(), 7);
     }
 }

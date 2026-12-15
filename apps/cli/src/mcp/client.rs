@@ -41,14 +41,18 @@ impl Problem {
         }
     }
 
-    /// Report a failed call. `id` names a mutation.
+    /// Report a failed call. `id` names a mutation; an ordered capability
+    /// mutation has none, and the SDK reports its outcome as uncertain.
     fn from_error(error: Error, id: Option<Uuid>) -> Self {
         // The failure of the only attempt says more than that the outcome is
         // unknown.
-        let error = match error {
-            Error::UncertainMutation(error) => error.cause,
-            error => error,
+        let (error, mutation, uncertain) = match error {
+            Error::UncertainMutation(error) => (error.cause, true, true),
+            error => (error, id.is_some(), false),
         };
+        // The SDK answers with a bare refusal only when it settles the outcome.
+        let definite = !uncertain
+            && matches!(&error, Error::Api(error) if canaveral_sdk::refused_before_change(error));
         let (status, code, retry_after) = match &error {
             Error::Api(error) => (
                 error.status,
@@ -58,10 +62,11 @@ impl Problem {
             Error::InvalidResponse(error) if !(200..300).contains(&error.status) => {
                 (error.status, "api_error", &error.retry_after)
             }
-            Error::ResponseTooLarge { .. } if id.is_none() => {
+            Error::ResponseTooLarge { .. } if !mutation => {
                 return Self::local("result_limit_exceeded")
             }
-            _ => return Self::transport(id),
+            _ if mutation => return Self::unknown(id),
+            _ => return Self::transport(),
         };
         let code = if code.len() <= 64 && code.bytes().all(|c| c.is_ascii_lowercase() || c == b'_')
         {
@@ -69,8 +74,10 @@ impl Problem {
         } else {
             "api_error"
         };
-        if id.is_some() && matches!(status, 408 | 504) {
-            let mut problem = Self::transport(id);
+        // A mutation that the API answered with 408 or a 5xx may have
+        // committed.
+        if mutation && matches!(status, 408 | 500..=599) && !definite {
+            let mut problem = Self::unknown(id);
             problem.api_code = Some(code.into());
             problem.status = Some(status);
             return problem;
@@ -95,12 +102,13 @@ impl Problem {
         }
     }
 
-    fn transport(id: Option<Uuid>) -> Self {
-        let mut problem = Self::local(if id.is_some() {
-            "outcome_unknown"
-        } else {
-            "transport_unavailable"
-        });
+    fn transport() -> Self {
+        Self::local("transport_unavailable")
+    }
+
+    /// A mutation was sent and no answer established its outcome.
+    fn unknown(id: Option<Uuid>) -> Self {
+        let mut problem = Self::local("outcome_unknown");
         problem.operation_id = id;
         problem
     }
@@ -151,7 +159,10 @@ impl Client {
         ];
         let mut body = body(response);
         if !body.is_object() {
-            return Err(Problem::transport(id));
+            return Err(match id {
+                Some(_) => Problem::unknown(id),
+                None => Problem::transport(),
+            });
         }
         for (property, number) in clock {
             if let Some(number) = number {
@@ -231,7 +242,7 @@ impl Client {
                 let resource = self.read(request).await?;
                 let generation = resource["generation"]
                     .as_u64()
-                    .ok_or_else(|| Problem::transport(None))?;
+                    .ok_or_else(Problem::transport)?;
                 entry.insert(Claim {
                     operation_id: Uuid::new_v4(),
                     generation,
@@ -260,7 +271,7 @@ impl Client {
                         let key = issued.data["leaseKey"]
                             .as_str()
                             .and_then(|key| Credentials::lease_key(key.to_owned()).ok())
-                            .ok_or_else(|| Problem::transport(Some(id)))?;
+                            .ok_or_else(|| Problem::unknown(Some(id)))?;
                         let session = self.api.capability_session(
                             self.organisation,
                             self.project,
@@ -527,7 +538,9 @@ mod tests {
             assert_eq!(refusal.retry_after, Some(2));
 
             let refusal = Problem::from_error(error(), Some(operation));
-            if matches!(code.status(), 408 | 504) {
+            // A host key change stops an SSH call before it authenticates.
+            let definite = *code == ErrorCode::CapabilitySshHostKeyChanged;
+            if matches!(code.status(), 408 | 500..=599) && !definite {
                 assert_eq!(refusal.code, "outcome_unknown");
                 assert_eq!(refusal.api_code.as_deref(), Some(code.code()));
                 assert_eq!(refusal.retry_after, None);
@@ -536,6 +549,32 @@ mod tests {
             }
             assert_eq!(refusal.operation_id, Some(operation));
         }
+    }
+
+    #[tokio::test]
+    async fn mcp_reports_a_stream_that_breaks_the_contract() {
+        use canaveral_sdk::testing::{FakeApi, FakeResponse};
+        let fake = FakeApi::new();
+        let id = Uuid::from_u128(1);
+        let session = fake
+            .client()
+            .capability_session(id, id, id, id, Credentials::anonymous());
+        let inspect = || CapabilityCall {
+            channel: id,
+            operation: "commands.inspect".into(),
+            mutation: None,
+            arguments: json!({"handle": "h"}),
+        };
+        // A binary first message after a valid upgrade, and an HTTP answer
+        // instead of an upgrade: the API broke its contract either way, and
+        // repeating the call would not help.
+        let server = fake.accept("streamCapabilities");
+        server.send_binary(vec![1, 2, 3]);
+        let binary = session.request(inspect()).await.unwrap_err();
+        assert_eq!(Problem::from_stream(binary).code, "invalid_api_response");
+        fake.reply("streamCapabilities", FakeResponse::new(200, json!("{")));
+        let plain = session.request(inspect()).await.unwrap_err();
+        assert_eq!(Problem::from_stream(plain).code, "invalid_api_response");
     }
 
     #[test]
@@ -558,8 +597,8 @@ mod tests {
             ),
             (
                 Problem::from_error(invalid(502), operation),
-                "api_error",
-                None,
+                "outcome_unknown",
+                Some("api_error"),
                 Some(502),
             ),
             (

@@ -124,16 +124,28 @@ async fn an_unknown_outcome_stays_unknown_until_the_operation_succeeds() {
     let code = &refused.api_error.as_ref().unwrap().problem.code;
     assert_eq!(code, &ErrorCode::Unauthenticated);
 
-    // A replay needs the same kind of credential.
+    // A replay needs a session of the same account: a key is another
+    // principal, and so is another account.
+    let account = Uuid::from_u128(7);
     let key = credentials(CredentialKind::ProjectKey);
-    let unsent = uncertain(refused.retry_with(key).await);
+    let unsent = uncertain(refused.retry_with(key, account).await);
     assert!(matches!(unsent.cause, Error::InvalidRequest { .. }));
-
-    api.reply("createOrganisation", FakeResponse::new(201, json!({})));
+    let me = |id: u128| FakeResponse::new(200, json!({"account": {"id": Uuid::from_u128(id)}}));
+    api.reply("getMe", me(8));
     let session = credentials(CredentialKind::Session);
-    assert_eq!(refused.retry_with(session).await.unwrap().status, 201);
+    let other = uncertain(refused.retry_with(session.clone(), account).await);
+    assert!(matches!(other.cause, Error::InvalidRequest { .. }));
 
-    let requests = api.requests();
+    api.reply("getMe", me(7));
+    api.reply("createOrganisation", FakeResponse::new(201, json!({})));
+    let replay = refused.retry_with(session, account).await;
+    assert_eq!(replay.unwrap().status, 201);
+
+    let requests: Vec<_> = api
+        .requests()
+        .into_iter()
+        .filter(|request| request.operation != "getMe")
+        .collect();
     assert_eq!(requests.len(), 4);
     assert!(requests[0].operation_id.is_some());
     assert_eq!(requests[0].operation_id, lost.operation_id);
@@ -156,6 +168,13 @@ async fn a_cancelled_mutation_can_be_asked_for_again() {
     waiting.abort();
     assert!(waiting.await.unwrap_err().is_cancelled());
     assert!(call.may_have_committed());
+    // Naming the ID it already has keeps what the call showed.
+    let id = api.requests()[0].operation_id.unwrap();
+    assert!(call.clone().operation_id(id).may_have_committed());
+    assert!(!call
+        .clone()
+        .operation_id(Uuid::new_v4())
+        .may_have_committed());
 
     // Only a success settles it now.
     let missing = FakeResponse::problem(404, "not_found");
@@ -168,6 +187,48 @@ async fn a_cancelled_mutation_can_be_asked_for_again() {
     let requests = api.requests();
     assert_eq!(requests[0].expected_version, Some(3));
     assert!(requests.iter().all(|request| *request == requests[0]));
+}
+
+#[tokio::test]
+async fn a_late_refusal_keeps_what_another_attempt_showed() {
+    let api = FakeApi::new();
+    let call = client(&api).create_organisation(Uuid::new_v4(), json!({}));
+    let late = api.reply_later("createOrganisation");
+    api.reply("createOrganisation", FakeResponse::new(201, json!({})));
+    let first = tokio::spawn(call.clone().send());
+    while api.requests().is_empty() {
+        tokio::task::yield_now().await;
+    }
+    // A second clone sends the same operation, and it commits.
+    call.clone().send().await.unwrap();
+    // Then the first attempt is refused before the daemon looked it up.
+    late.send(FakeResponse::problem(401, "unauthenticated"));
+    let first = uncertain(first.await.unwrap());
+    assert_eq!(first.reason, UncertainReason::Refused);
+    assert!(call.may_have_committed());
+}
+
+#[tokio::test]
+async fn no_retry_after_value_overflows_the_clock() {
+    let api = FakeApi::new();
+    let call = client(&api).create_organisation(Uuid::new_v4(), json!({}));
+    let busy =
+        FakeResponse::problem(503, "unavailable").header("retry-after", "18446744073709551615");
+    api.reply("createOrganisation", busy.clone());
+    let error = uncertain(call.send().await);
+    let latest = std::time::SystemTime::now() + Duration::from_secs(60 * 60);
+    assert!(error.retry_at.unwrap() <= latest);
+    assert_eq!(
+        error.cause.retry_after(),
+        Some(Duration::from_secs(60 * 60))
+    );
+
+    // A watch waits no longer either.
+    let client = client(&api);
+    let mut watch = client.watch_resources(WatchScope::Installation, None);
+    api.reply("watchResources", busy);
+    let event = tokio::time::timeout(Duration::from_secs(1), watch.next()).await;
+    assert!(matches!(event, Ok(Some(Ok(WatchEvent::Reconnecting)))));
 }
 
 #[tokio::test]
@@ -246,12 +307,12 @@ async fn pages_are_collected_with_the_first_checkpoint() {
 }
 
 fn checkpoint(cursor: &str) -> Value {
-    json!({"type": "checkpoint", "cursor": cursor})
+    json!({"version": 1, "type": "checkpoint", "cursor": cursor})
 }
 
 fn upsert(cursor: &str, id: Uuid, version: u64) -> Value {
     json!({
-        "type": "upsert", "cursor": cursor, "subject": {"kind": "node", "id": id},
+        "version": 1, "type": "upsert", "cursor": cursor, "subject": {"kind": "node", "id": id},
         "resourceVersion": version, "resource": {"name": "mac-1"},
     })
 }
@@ -329,10 +390,29 @@ async fn a_watch_ends_without_access_and_on_a_message_it_cannot_read() {
     assert!(watch.next().await.is_none());
     assert_eq!(api.requests()[0].query.len(), 4);
 
+    let id = Uuid::new_v4();
+    let without = |field: &str| {
+        let mut frame = upsert("c2", id, 3);
+        frame.as_object_mut().unwrap().remove(field);
+        frame
+    };
+    let mut delete = without("resource");
+    delete["type"] = json!("delete");
+    let mut newer = checkpoint("c2");
+    newer["version"] = json!(2);
+    // Each is a protocol error: the cursor never moves past a change that
+    // the SDK cannot read completely.
     for frame in [
-        json!({"type": "rename", "cursor": "c2"}),
-        json!({"type": "delete", "cursor": "c2"}),
-        json!({"type": "upsert", "cursor": "c2", "subject": {"kind": "node", "id": Uuid::new_v4()}}),
+        json!({"version": 1, "type": "rename", "cursor": "c2"}),
+        json!({"version": 1, "type": "delete", "cursor": "c2"}),
+        without("resource"),
+        without("resourceVersion"),
+        without("version"),
+        {
+            delete.as_object_mut().unwrap().remove("resourceVersion");
+            delete
+        },
+        newer,
     ] {
         api.accept("watchResources").send(frame);
         let mut watch = client.watch_resources(scope, Some("c1".into()));
@@ -340,6 +420,29 @@ async fn a_watch_ends_without_access_and_on_a_message_it_cannot_read() {
         assert!(matches!(error, Error::InvalidResponse(_)), "{error:?}");
         assert!(watch.next().await.is_none());
     }
+}
+
+#[tokio::test]
+async fn a_watch_message_over_the_limit_ends_the_watch() {
+    let api = FakeApi::new();
+    let server = api.accept("watchResources");
+    server.send(checkpoint("c1"));
+    server.send(checkpoint(&"c".repeat(128 * 1024)));
+    let mut watch = client(&api).watch_resources(WatchScope::Installation, None);
+    assert_eq!(watch.next().await.unwrap().unwrap(), WatchEvent::Relist);
+    assert_eq!(watch.next().await.unwrap().unwrap(), WatchEvent::Live);
+    assert!(matches!(
+        watch.next().await,
+        Some(Ok(WatchEvent::Message(_)))
+    ));
+    // The same message would come again after a reconnect, so it is final.
+    let error = watch.next().await.unwrap().unwrap_err();
+    assert!(
+        matches!(error, Error::ResponseTooLarge { limit: 131072 }),
+        "{error:?}"
+    );
+    assert!(!error.is_transient());
+    assert!(watch.next().await.is_none());
 }
 
 #[tokio::test]
@@ -418,6 +521,57 @@ async fn a_capability_connection_carries_calls_in_turn() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_call_that_stops_waiting_closes_its_connection() {
+    let api = FakeApi::new();
+    let mut server = api.accept("streamCapabilities");
+    let mut connection = session(&api).connect().await.unwrap();
+    // The caller drops the call after the request went out.
+    let read = connection.call(operation("files.read", None));
+    assert!(tokio::time::timeout(Duration::from_millis(10), read)
+        .await
+        .is_err());
+    assert!(server.receive().await.is_some());
+    // Its reply arrives late and must not answer the next call.
+    server.send(json!({"type": "result", "value": "the first call's"}));
+    assert!(!connection.is_usable());
+    let next = connection.call(operation("files.read", None)).await;
+    assert!(
+        matches!(next, Err(Error::InvalidRequest { .. })),
+        "{next:?}"
+    );
+    assert_eq!(server.receive().await, None, "the connection is closed");
+
+    // The same after the call's own time limit.
+    let server = api.accept("streamCapabilities");
+    let mut connection = session(&api).connect().await.unwrap();
+    let read = connection.call(operation("files.read", None)).await;
+    assert!(matches!(read, Err(Error::Transport(_))));
+    server.send(json!({"type": "result", "value": "late"}));
+    let next = connection.call(operation("files.read", None)).await;
+    assert!(
+        matches!(next, Err(Error::InvalidRequest { .. })),
+        "{next:?}"
+    );
+
+    // A refusal is a whole reply, so the connection stays.
+    let server = api.accept("streamCapabilities");
+    let mut connection = session(&api).connect().await.unwrap();
+    server.send(json!({"type": "problem", "problem": {"status": 404, "code": "not_found"}}));
+    server.send(json!({"type": "result", "value": 2}));
+    assert!(matches!(
+        connection.call(operation("files.read", None)).await,
+        Err(Error::Api(_))
+    ));
+    assert_eq!(
+        connection
+            .call(operation("files.read", None))
+            .await
+            .unwrap(),
+        2
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_capability_request_has_one_time_limit() {
     let api = FakeApi::new();
     let _server = api.accept("streamCapabilities");
@@ -484,11 +638,55 @@ async fn a_command_is_followed_until_its_output_ends() {
     assert_eq!(reads[2].code, Some(0));
 }
 
+/// A valid PNG of grey RGB pixels: IHDR, one stored zlib block, IEND.
 fn png(width: u32, height: u32) -> Vec<u8> {
-    let mut image = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
-    image.extend(width.to_be_bytes());
-    image.extend(height.to_be_bytes());
-    image.extend([7; 64]);
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 {
+                    0xedb8_8320 ^ (crc >> 1)
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+    fn chunk(image: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+        image.extend((data.len() as u32).to_be_bytes());
+        let start = image.len();
+        image.extend(kind);
+        image.extend(data);
+        let sum = crc(&image[start..]);
+        image.extend(sum.to_be_bytes());
+    }
+    let mut header = Vec::new();
+    header.extend(width.to_be_bytes());
+    header.extend(height.to_be_bytes());
+    header.extend([8, 2, 0, 0, 0]);
+    // Each row starts with filter type 0.
+    let mut rows = Vec::new();
+    for _ in 0..height {
+        rows.push(0);
+        rows.extend(std::iter::repeat_n(0x80, width as usize * 3));
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &rows {
+        a = (a + u32::from(*byte)) % 65521;
+        b = (b + a) % 65521;
+    }
+    let length = rows.len() as u16;
+    let mut data = vec![0x78, 0x01, 1];
+    data.extend(length.to_le_bytes());
+    data.extend((!length).to_le_bytes());
+    data.extend(&rows);
+    data.extend(((b << 16) | a).to_be_bytes());
+    let mut image = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut image, b"IHDR", &header);
+    chunk(&mut image, b"IDAT", &data);
+    chunk(&mut image, b"IEND", &[]);
     image
 }
 
@@ -509,21 +707,29 @@ async fn a_display_yields_complete_images_and_grants_credit_for_each() {
     let mut server = api.accept("streamCapabilities");
     server.send(json!({"type": "open"}));
     server.send(json!({"type": "resize", "width": 3, "height": 2}));
-    send_image(&server, 1, &png(3, 2), 3);
-    send_image(&server, 2, &png(3, 2), 3);
+    let credit = json!({"type": "credit", "bytes": 4 * 1024 * 1024});
     let mut images = session(&api).display_frames(Uuid::nil(), 8);
-    let first = images.next().await.unwrap().unwrap();
+    // The API sends an image only after the credit for it.
+    let (first, ()) = tokio::join!(images.next(), async {
+        let subscription = server.receive().await.unwrap();
+        assert_eq!(subscription["request"]["operation"], "display.frames");
+        assert_eq!(subscription["request"]["arguments"]["view"], 8);
+        assert_eq!(server.receive().await.unwrap(), credit);
+        send_image(&server, 1, &png(3, 2), 3);
+    });
+    let first = first.unwrap().unwrap();
     assert_eq!((first.sequence, first.width, first.height), (1, 3, 2));
     assert_eq!(first.png, png(3, 2));
 
-    let subscription = server.receive().await.unwrap();
-    assert_eq!(subscription["request"]["operation"], "display.frames");
-    assert_eq!(subscription["request"]["arguments"]["view"], 8);
-    let credit = json!({"type": "credit", "bytes": 4 * 1024 * 1024});
-    assert_eq!(server.receive().await.unwrap(), credit);
-    // The second credit waits until the caller asks for the second image.
-    assert_eq!(images.next().await.unwrap().unwrap().sequence, 2);
-    assert_eq!(server.receive().await.unwrap(), credit);
+    // No credit for the second image until the caller asks for it.
+    tokio::task::yield_now().await;
+    assert_eq!(server.try_receive(), None);
+    let (second, ()) = tokio::join!(images.next(), async {
+        assert_eq!(server.receive().await.unwrap(), credit);
+        send_image(&server, 2, &png(3, 2), 3);
+    });
+    assert_eq!(second.unwrap().unwrap().sequence, 2);
+    assert_eq!(server.try_receive(), None);
     drop(images);
     assert_eq!(server.receive().await, None);
 }

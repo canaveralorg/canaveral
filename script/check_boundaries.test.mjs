@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
-  coreDependencyViolations, daemonAssetViolations, daemonCommandViolations, sdkViolations,
+  consoleViolations, coreDependencyViolations, daemonAssetViolations, daemonCommandViolations,
+  sdkViolations,
 } from './check_boundaries.mjs';
 
 test('core boundaries reject indirect internal crates and daemon HTTP clients', () => {
@@ -87,6 +88,74 @@ test('clients reach the API only through the SDK', () => {
   ]);
   metadata.workspace_members = ['canaveral-cli'];
   assert.throws(() => sdkViolations(metadata, sources), /Missing core package canaveral-sdk/);
+});
+
+test('no client opens a connection or names an unlisted HTTP library', () => {
+  const dependency = (name, kind = null, features = []) => ({ name, kind, features });
+  const packageInfo = (name, dependencies = []) => ({ id: name, name, dependencies });
+  const client = { metadata: { canaveral: { component: 'client' } } };
+  const cli = packageInfo('canaveral-cli', [dependency('canaveral-sdk')]);
+  const sdk = { ...packageInfo('canaveral-sdk'), ...client };
+  const packages = [cli, sdk];
+  const metadata = { packages, workspace_members: packages.map(pkg => pkg.id) };
+  const tests = '#[cfg(test)]\nmod tests {\n    use tokio::net::TcpListener;\n    fn f() { let _ = std::net::TcpStream::connect("x"); }\n}\n';
+  const allowed = [
+    ['apps/cli/src/cli.rs', `enum Failure { ControlLeader(std::net::SocketAddr) }\n${tests}`],
+  ];
+  const sdkSources = [['sdk/rust/src/lib.rs', 'mod transport;\npub use error::TransportError;']];
+  assert.deepEqual(sdkViolations(metadata, sdkSources, allowed), []);
+
+  cli.dependencies.push(dependency('ureq'), dependency('reqwest-middleware'), dependency('hyper', null, ['server']));
+  const clientSources = [
+    ...allowed,
+    ['apps/cli/src/raw.rs', 'use std::net::{SocketAddr, TcpStream};'],
+    ['apps/cli/src/tokio.rs', 'let socket = tokio::net::TcpStream::connect(address).await?;'],
+    ['apps/cli/src/library.rs', 'let client = ureq::agent();'],
+  ];
+  const exposed = [
+    ['sdk/rust/src/lib.rs', 'pub mod transport;'],
+    ['sdk/rust/src/client.rs', 'pub use reqwest::Client as HttpClient;'],
+    ['sdk/rust/src/stream.rs', 'use std::net::UdpSocket;'],
+  ];
+  assert.deepEqual(sdkViolations(metadata, exposed, clientSources), [
+    'apps/cli/src/library.rs opens a connection instead of reaching the API through canaveral-sdk',
+    'apps/cli/src/raw.rs opens a connection instead of reaching the API through canaveral-sdk',
+    'apps/cli/src/tokio.rs opens a connection instead of reaching the API through canaveral-sdk',
+    'canaveral-cli depends on hyper instead of reaching the API through canaveral-sdk',
+    'canaveral-cli depends on reqwest-middleware instead of reaching the API through canaveral-sdk',
+    'canaveral-cli depends on ureq instead of reaching the API through canaveral-sdk',
+    'sdk/rust/src/client.rs exposes the transport or its library',
+    'sdk/rust/src/client.rs uses an HTTP or WebSocket library outside sdk/rust/src/transport/http.rs',
+    'sdk/rust/src/lib.rs exposes the transport or its library',
+    'sdk/rust/src/stream.rs uses an HTTP or WebSocket library outside sdk/rust/src/transport/http.rs',
+  ]);
+});
+
+test('the Console reaches the API only through the SDK', () => {
+  const manifest = [
+    '[workspace]', '', '[package]', 'name = "canaveral-console"', '',
+    '[dependencies]', 'gpui-kit = "~1.0"', '', '[dev-dependencies]', 'image = "0.25"',
+  ].join('\n');
+  const model = ['apps/console/src/model.rs', 'pub struct Model;\n#[cfg(test)]\nmod tests { use std::net::TcpListener; }'];
+  assert.deepEqual(consoleViolations(manifest, [model]), []);
+
+  const named = [
+    manifest,
+    '[dependencies.tungstenite]', 'version = "0.29"',
+    "[target.'cfg(unix)'.dependencies]", 'http = { package = "reqwest", version = "0.12" }',
+    '[build-dependencies]', 'hyper-util = "0.1"',
+  ].join('\n');
+  assert.deepEqual(consoleViolations(named, [
+    model,
+    ['apps/console/src/shell.rs', 'let address: std::net::SocketAddr = text.parse()?;'],
+    ['apps/console/src/kit/fetch.rs', 'reqwest::get(url)'],
+  ]), [
+    'apps/console depends on hyper-util',
+    'apps/console depends on reqwest',
+    'apps/console depends on tungstenite',
+    'apps/console/src/kit/fetch.rs opens a connection instead of reaching the API through canaveral-sdk',
+    'apps/console/src/shell.rs opens a connection instead of reaching the API through canaveral-sdk',
+  ]);
 });
 
 test('daemon boundary rejects API subcommands', () => {

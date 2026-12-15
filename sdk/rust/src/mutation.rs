@@ -17,7 +17,7 @@
 //! retry says nothing about the earlier dispatch.
 
 use crate::{
-    backoff::{retry_after_delay, retry_delay, wait_until},
+    backoff::{after, retry_after_delay, retry_delay, wait_until},
     client::{interpret, Call},
     transport::Request,
     ApiError, ApiResponse, CanaveralClient, Credentials, Error, ErrorCode, InvalidResponseError,
@@ -43,6 +43,18 @@ pub(crate) const RECEIPT_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 /// earlier attempt committed. Until it does, the list is empty: only a 2xx
 /// settles an unknown outcome.
 const ESTABLISHING_CODES: &[ErrorCode] = &[];
+
+/// Server errors that the API returns only before it starts a change: the SSH
+/// route compares the host key before it authenticates, so nothing ran. They
+/// answer the attempt that they refuse as definitely as a 4xx does.
+const REFUSED_BEFORE_CHANGE: &[ErrorCode] = &[ErrorCode::SshHostKeyChanged];
+
+/// Whether the API refused this attempt before it started the change. A
+/// refusal like that still leaves an earlier attempt's outcome unknown.
+pub fn refused_before_change(error: &ApiError) -> bool {
+    (error.status != 408 && error.status < 500)
+        || REFUSED_BEFORE_CHANGE.contains(&error.problem.code)
+}
 
 /// Whether a refusal of a same-ID retry settles an outcome that an earlier
 /// dispatch left unknown.
@@ -103,13 +115,36 @@ impl UncertainMutationError {
     }
 
     /// Like [`UncertainMutationError::retry`], after signing in again to the
-    /// same account. A receipt belongs to the account, not to the session.
-    pub async fn retry_with(&self, credentials: Credentials) -> Result<ApiResponse, Error> {
+    /// same account. The API keeps a receipt per account, so a replay under
+    /// another account would be a new operation. Name the account that the
+    /// original session belonged to: the SDK asks the API whom the new session
+    /// belongs to and sends nothing else unless that is the account.
+    ///
+    /// A project key's receipts belong to that key, so only the original key
+    /// can replay its operations: use [`UncertainMutationError::retry`].
+    pub async fn retry_with(
+        &self,
+        credentials: Credentials,
+        account: Uuid,
+    ) -> Result<ApiResponse, Error> {
         let Some(call) = &self.call else {
             return Err(self.unsent("this operation cannot be replayed"));
         };
-        if !call.client.credentials.can_replace(&credentials) {
-            return Err(self.unsent("a replay needs credentials of the original kind"));
+        if !(call.client.credentials.is_session() && credentials.is_session()) {
+            return Err(self.unsent("only a session of the same account can replay"));
+        }
+        let me = match call
+            .client
+            .with_credentials(credentials.clone())
+            .get_me()
+            .send()
+            .await
+        {
+            Ok(me) => me,
+            Err(error) => return Err(self.unsent_because(error)),
+        };
+        if me.data["account"]["id"].as_str() != Some(account.to_string().as_str()) {
+            return Err(self.unsent("the session belongs to another account"));
         }
         call.clone().credentials(credentials).send().await
     }
@@ -117,8 +152,12 @@ impl UncertainMutationError {
     /// Nothing was sent, so the outcome is still the one that this error
     /// reports.
     fn unsent(&self, reason: &'static str) -> Error {
+        self.unsent_because(Error::InvalidRequest { reason })
+    }
+
+    fn unsent_because(&self, cause: Error) -> Error {
         Error::UncertainMutation(Box::new(Self {
-            cause: Error::InvalidRequest { reason },
+            cause,
             ..self.clone()
         }))
     }
@@ -166,6 +205,9 @@ pub(crate) struct Progress {
     /// `None` while the operation certainly changed nothing.
     outcome: Option<Unknown>,
     first_sent: Option<SystemTime>,
+    /// Every dispatch of any clone, so that an answer can tell whether another
+    /// attempt was sent besides its own.
+    dispatches: u64,
     failures: u32,
     retry_at: Option<SystemTime>,
 }
@@ -177,13 +219,14 @@ impl Progress {
 
     fn in_window(&self, at: SystemTime) -> bool {
         self.first_sent
-            .is_none_or(|sent| at < sent + RECEIPT_WINDOW)
+            .and_then(|sent| sent.checked_add(RECEIPT_WINDOW))
+            .is_none_or(|end| at < end)
     }
 
-    /// Record a dispatch before the daemon can receive it, and return what was
-    /// known until then.
-    fn dispatch(&mut self) -> Option<Unknown> {
-        let earlier = self.outcome.clone();
+    /// Record a dispatch before the daemon can receive it, and return its
+    /// number.
+    fn dispatch(&mut self) -> u64 {
+        self.dispatches += 1;
         self.first_sent.get_or_insert_with(SystemTime::now);
         self.outcome.get_or_insert_with(|| Unknown {
             reason: UncertainReason::Interrupted,
@@ -191,7 +234,7 @@ impl Progress {
             validation_error: None,
             cause: TransportError::ended().into(),
         });
-        earlier
+        self.dispatches
     }
 
     fn unresolved(&mut self, reason: UncertainReason, error: Error, delay: Duration) {
@@ -208,7 +251,7 @@ impl Progress {
                 .or_else(|| earlier.as_ref()?.validation_error.clone()),
             cause: error,
         });
-        self.retry_at = Some(SystemTime::now() + delay);
+        self.retry_at = Some(after(delay));
     }
 }
 
@@ -237,7 +280,7 @@ async fn exchange(client: &CanaveralClient, request: &Request) -> Answer {
             let status = response.status;
             match interpret(response) {
                 Ok(response) => return Answer::Success(response),
-                Err(Error::Api(error)) if status != 408 && status < 500 => {
+                Err(Error::Api(error)) if refused_before_change(&error) => {
                     return Answer::Refused(error)
                 }
                 Err(error) => {
@@ -295,7 +338,7 @@ pub(crate) async fn send(call: &Call) -> Result<ApiResponse, Error> {
         if let Some(at) = retry_at {
             wait_until(at).await;
         }
-        let earlier = {
+        let dispatch = {
             let mut progress = call.progress();
             let replay = progress.may_have_committed();
             if replay && !(call.replayable() && progress.in_window(SystemTime::now())) {
@@ -308,11 +351,18 @@ pub(crate) async fn send(call: &Call) -> Result<ApiResponse, Error> {
             // an unknown outcome until it succeeds too.
             Answer::Success(response) => return Ok(response),
             Answer::Refused(error) => {
+                // Read the shared state as it is now: another clone may have
+                // sent the operation while this answer was on its way.
                 let mut progress = call.progress();
-                // A definite answer to the only dispatch, or an answer that is
-                // recorded under this operation ID.
-                if earlier.is_none() || establishes_outcome(&error) {
+                let only = dispatch == 1 && progress.dispatches == 1;
+                // A definite answer to the only dispatch settles the operation.
+                // A refusal of one attempt never erases what another attempt
+                // may have done, so it settles only this answer.
+                if only {
                     *progress = Progress::default();
+                    return Err(Error::Api(error));
+                }
+                if establishes_outcome(&error) {
                     return Err(Error::Api(error));
                 }
                 let delay = retry_after_delay(error.retry_after.as_deref()).unwrap_or_default();
@@ -328,7 +378,7 @@ pub(crate) async fn send(call: &Call) -> Result<ApiResponse, Error> {
                 let delay = retry_after.max(retry_delay(progress.failures));
                 progress.failures += 1;
                 progress.unresolved(reason, error, delay);
-                if automatic == 0 || !progress.in_window(SystemTime::now() + delay) {
+                if automatic == 0 || !progress.in_window(after(delay)) {
                     return Err(uncertain(call, &progress));
                 }
                 automatic -= 1;
@@ -381,5 +431,28 @@ mod tests {
         assert!(!late.can_retry());
         assert_eq!(late.reason, UncertainReason::Server);
         assert_eq!(api.requests().len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_key_change_settles_only_the_attempt_it_refuses() {
+        let changed = || FakeResponse::problem(502, "ssh_host_key_changed");
+        let api = FakeApi::new();
+        let call = api.client().create_organisation(Uuid::new_v4(), json!({}));
+        api.reply("createOrganisation", changed());
+        let Err(Error::Api(error)) = call.clone().send().await else {
+            panic!("the refusal before the change left the outcome unknown");
+        };
+        assert_eq!(error.status, 502);
+        assert!(!call.may_have_committed());
+        assert_eq!(api.requests().len(), 1, "the refusal was sent again");
+
+        let call = api.client().create_organisation(Uuid::new_v4(), json!({}));
+        api.disconnect("createOrganisation");
+        api.reply("createOrganisation", changed());
+        let Err(Error::UncertainMutation(error)) = call.clone().send().await else {
+            panic!("a refusal of the replay settled the lost attempt");
+        };
+        assert_eq!(error.reason, UncertainReason::Refused);
+        assert!(call.may_have_committed());
     }
 }

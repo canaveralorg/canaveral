@@ -2,9 +2,11 @@
 // Enforces the boundaries of the Rust core: the daemon links no client program,
 // makes no API calls, declares only local commands and serves no static assets.
 // Every client reaches the API through the SDK, the CLI links no workspace crate
-// but the domain and the SDK, and the SDK links none.
+// but the domain and the SDK, and the SDK links none. No client but the SDK's
+// transport opens a connection, and neither does the Console, a workspace of
+// its own.
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -82,16 +84,49 @@ export function coreDependencyViolations(metadata, sources = []) {
   return [...violations].sort();
 }
 
+// HTTP and WebSocket client libraries, with their extensions such as
+// reqwest-middleware. A client names none of them except through the SDK.
+const clientLibrary = /^(?:reqwest|ureq|isahc|curl|awc|surf|attohttpc|minreq|ehttp|http_req|hyper|h2|h3|quinn|tungstenite|tokio-tungstenite|async-tungstenite|tokio-websockets|fastwebsockets|websocket)(?:$|[-_])/;
+// Rust paths of those libraries.
+const libraryPath = /\b(?:reqwest|ureq|isahc|hyper|hyper_util|h2|tungstenite|tokio_tungstenite|async_tungstenite|fastwebsockets)\s*::/;
+// Standard and Tokio items that open a connection. Address types such as
+// std::net::SocketAddr stay allowed.
+const connectionPath = /\b(?:std\s*::\s*net\s*::\s*(?:\{[^}]*\b)?(?:TcpStream|TcpListener|UdpSocket|ToSocketAddrs)\b|tokio\s*::\s*net\b|std\s*::\s*os\s*::\s*unix\s*::\s*net\b)/;
+
+/** The source without the items that `#[cfg(test)]` marks. */
+export function withoutTests(source) {
+  let result = source;
+  for (let at = result.indexOf('#[cfg(test)]'); at !== -1; at = result.indexOf('#[cfg(test)]', at)) {
+    const open = result.indexOf('{', at);
+    const statement = result.indexOf(';', at);
+    if (open === -1 || (statement !== -1 && statement < open)) {
+      result = result.slice(0, at) + result.slice(statement === -1 ? result.length : statement + 1);
+      continue;
+    }
+    let depth = 0;
+    let end = open;
+    for (; end < result.length; end += 1) {
+      if (result[end] === '{') depth += 1;
+      if (result[end] === '}' && --depth === 0) break;
+    }
+    result = result.slice(0, at) + result.slice(end + 1);
+  }
+  return result;
+}
+
+const opensConnection = code => libraryPath.test(code) || connectionPath.test(code);
+
 // The SDK is the one client of the API. Only its transport knows how bytes
-// travel, and no other client can build a request of its own.
-export function sdkViolations(metadata, sdkSources) {
+// travel, and no other client can build a request or open a connection of its
+// own. `clientSources` holds the sources of the other clients.
+export function sdkViolations(metadata, sdkSources, clientSources = []) {
   const members = metadata.packages.filter(pkg => metadata.workspace_members.includes(pkg.id));
   const names = new Set(members.map(pkg => pkg.name));
   if (!names.has(sdk)) throw new Error(`Missing core package ${sdk}`);
   const violations = [];
   for (const pkg of members.filter(isClient)) {
     for (const dependency of pkg.dependencies) {
-      if (pkg.name !== sdk && isHttpClient(dependency)) {
+      if (pkg.name !== sdk && (isHttpClient(dependency) || clientLibrary.test(dependency.name))) {
         violations.push(`${pkg.name} depends on ${dependency.name} instead of reaching the API through ${sdk}`);
       }
       if (pkg.name === sdk && dependency.kind !== 'dev' && names.has(dependency.name)) {
@@ -100,11 +135,53 @@ export function sdkViolations(metadata, sdkSources) {
     }
   }
   for (const [path, source] of sdkSources) {
-    if (path !== sdkTransport && /\b(?:reqwest|tokio_tungstenite|tungstenite|hyper|hyper_util)\s*::/.test(source)) {
+    const code = withoutTests(source);
+    if (path !== sdkTransport && opensConnection(code)) {
       violations.push(`${path} uses an HTTP or WebSocket library outside ${sdkTransport}`);
+    }
+    // The client is the SDK's surface; its transport stays inside.
+    if (/\bpub\s+mod\s+(?:transport|http)\b/.test(code)
+      || /\bpub\s+use\s+[^;]*\b(?:transport|reqwest|hyper|hyper_util|tungstenite|tokio_tungstenite)\b/.test(code)) {
+      violations.push(`${path} exposes the transport or its library`);
+    }
+  }
+  for (const [path, source] of clientSources) {
+    if (opensConnection(withoutTests(source))) {
+      violations.push(`${path} opens a connection instead of reaching the API through ${sdk}`);
     }
   }
   return violations.sort();
+}
+
+// The Console is a workspace of its own, which the core's Cargo metadata does
+// not list. Its own tests keep its internal layers; this keeps it on the SDK.
+export function consoleViolations(manifest, sources) {
+  const violations = new Set();
+  const dependency = name => {
+    if (clientLibrary.test(name)) violations.add(`apps/console depends on ${name}`);
+  };
+  let section = '';
+  for (const line of manifest.split('\n')) {
+    const header = /^\s*\[([^\]]+)\]\s*$/.exec(line);
+    if (header) {
+      section = header[1].replace(/\s+/g, '');
+      const table = /(?:^|\.)(?:dev-|build-)?dependencies\.([\w-]+)$/.exec(section);
+      if (table) dependency(table[1]);
+      continue;
+    }
+    if (!/(?:^|\.)(?:dev-|build-)?dependencies(?:\.[\w-]+)?$/.test(section)) continue;
+    const renamed = /\bpackage\s*=\s*"([\w-]+)"/.exec(line);
+    if (renamed) dependency(renamed[1]);
+    const key = /^\s*([\w-]+)\s*=/.exec(line);
+    if (key && /(?:^|\.)(?:dev-|build-)?dependencies$/.test(section)) dependency(key[1]);
+  }
+  for (const [path, source] of sources) {
+    const code = withoutTests(source);
+    if (opensConnection(code) || /\bstd\s*::\s*net\b/.test(code)) {
+      violations.add(`${path} opens a connection instead of reaching the API through ${sdk}`);
+    }
+  }
+  return [...violations].sort();
 }
 
 export function daemonCommandViolations(source) {
@@ -170,11 +247,26 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     ...daemonPackage.targets.filter(target => target.kind.includes('custom-build'))
       .map(target => target.src_path),
   ].map(read);
-  const sdkSources = assetSources(join(dirname(member(sdk).manifest_path), 'src')).map(read);
+  const rust = directory => assetSources(directory).filter(path => path.endsWith('.rs'));
+  const sdkSources = rust(join(dirname(member(sdk).manifest_path), 'src')).map(read);
+  const clientSources = metadata.packages
+    .filter(pkg => metadata.workspace_members.includes(pkg.id) && isClient(pkg) && pkg.name !== sdk)
+    .flatMap(pkg => rust(join(dirname(pkg.manifest_path), 'src')))
+    .map(read);
+  const consoleRoot = join(ROOT, 'apps/console');
+  const consoleSources = ['src', 'examples']
+    .map(directory => join(consoleRoot, directory))
+    .filter(directory => existsSync(directory))
+    .flatMap(rust)
+    .map(read);
+  const consoleManifest = join(consoleRoot, 'Cargo.toml');
   const core = [
     ...daemonAssetViolations(daemonPackage, daemonSources),
     ...coreDependencyViolations(metadata, daemonSources),
-    ...sdkViolations(metadata, sdkSources),
+    ...sdkViolations(metadata, sdkSources, clientSources),
+    ...(existsSync(consoleManifest)
+      ? consoleViolations(readFileSync(consoleManifest, 'utf8'), consoleSources)
+      : []),
     ...daemonCommandViolations(readFileSync(join(ROOT, 'crates/canaverald/src/local_cli.rs'), 'utf8')),
   ];
   for (const violation of core) console.error(`Core boundary crossing: ${violation}`);

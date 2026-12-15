@@ -31,6 +31,15 @@ pending member ID as the second argument to replace that member's setup.
 A session file belongs to the exact API origin that issued it. Without
 `--session-file`, the CLI shares its sign-in with the other first-party programs.
 
+A profile keeps a sign-in per installation. `--profile NAME`, or
+`CANAVERAL_CORE_PROFILE`, picks one: `login` creates or updates it with the
+origin of `--api`, the account and a copy of `--ca-cert`, and later commands
+use that origin and certificate unless `--api` or `--ca-cert` says otherwise.
+Without `--profile` the CLI uses the profile `default`, with `--api` and
+`--ca-cert` as before. The first run moves an existing sign-in into it.
+`logout` forgets the session only if it is still the one it signed out, so a
+newer sign-in by another program stays. See [profiles](../../docs/core/sdk.md#profiles-and-the-shared-sign-in).
+
 `org` manages organisations and pending first-owner setup. `member
 --organisation UUID` manages organisation members and lists setup audit
 records. Add `--project UUID` for project membership operations. `project`
@@ -49,6 +58,15 @@ list commands to page through results.
 | 5 | Conflict or failed version precondition |
 | 6 | Rate limited |
 | 7 | Network or server failure |
+| 8 | Outcome unknown: a change may have been applied |
+
+A change that Canaveral answers with a server error or a timeout may have
+been applied. The CLI then exits with 8 and reports `outcome_unknown` with
+the operation ID. Repeat the same command with `--operation-id <id>` within
+24 hours: Canaveral applies it at most once and returns its outcome. Setup,
+login and logout cannot be repeated that way, so read the current state
+instead, for example with `whoami`. A refusal in a `watch` stream, such as
+`cursor_expired`, exits with the code of that refusal.
 
 ## API connection
 

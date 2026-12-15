@@ -2,9 +2,12 @@ use crate::local;
 use canaveral_domain::ErrorCode;
 use canaveral_sdk::{
     generate_credential, setup_account_id,
-    stored::{read_ca_certificate, read_credential, SessionStore, StoreError},
+    stored::{
+        read_ca_certificate, read_credential, Profile, ProfileName, ProfileStore, SessionStore,
+        StoreError,
+    },
     ApiOrigin, Call, CanaveralClient, ClientOptions, ConfigError, CredentialKind, Credentials,
-    Error, ListOptions, Secret, Url,
+    Error, ListOptions, Secret, UncertainReason, Url,
 };
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::{json, Value};
@@ -38,11 +41,19 @@ pub struct Args {
         long,
         global = true,
         env = "CANAVERAL_CORE_API",
-        default_value = "http://127.0.0.1:8080"
+        help = "API origin [default: the profile's origin, or http://127.0.0.1:8080]"
     )]
-    api: Url,
+    api: Option<Url>,
     #[arg(long, global = true, env = "CANAVERAL_CORE_SESSION_FILE")]
     session_file: Option<PathBuf>,
+    #[arg(
+        long,
+        global = true,
+        env = "CANAVERAL_CORE_PROFILE",
+        conflicts_with = "session_file",
+        help = "Use the sign-in, origin and CA of this profile. login creates it"
+    )]
+    profile: Option<String>,
     #[arg(
         long,
         global = true,
@@ -153,10 +164,20 @@ enum Operation {
 #[derive(Debug)]
 pub enum Failure {
     Api(ErrorCode),
-    CurrentVersion { code: ErrorCode, version: u64 },
+    CurrentVersion {
+        code: ErrorCode,
+        version: u64,
+    },
     ControlLeader(std::net::SocketAddr),
     Local(&'static str),
     Network,
+    /// The API answered a mutation with 408 or a 5xx, so the change may have
+    /// been applied.
+    Uncertain {
+        operation_id: Option<Uuid>,
+        status: Option<u16>,
+        code: Option<ErrorCode>,
+    },
 }
 
 impl Failure {
@@ -164,6 +185,7 @@ impl Failure {
         match self {
             Self::Local(_) => 2,
             Self::Network | Self::ControlLeader(_) => 7,
+            Self::Uncertain { .. } => 8,
             Self::Api(code) | Self::CurrentVersion { code, .. } => match code.status() {
                 401 | 403 => 3,
                 404 | 410 => 4,
@@ -187,6 +209,14 @@ impl Failure {
                 json!({"code": "control_leader_required", "leader": address})
             }
             Self::Network => json!({"code": "network_error", "title": self.to_string()}),
+            Self::Uncertain {
+                operation_id,
+                status,
+                code,
+            } => json!({
+                "code": "outcome_unknown", "title": self.to_string(), "operationId": operation_id,
+                "status": status, "apiCode": code.map(|code| code.code()),
+            }),
             _ => json!({"code": "local_error", "title": self.to_string()}),
         }
     }
@@ -208,6 +238,27 @@ impl fmt::Display for Failure {
             ),
             Self::Local(message) => out.write_str(message),
             Self::Network => out.write_str("could not complete request to Canaveral"),
+            Self::Uncertain {
+                operation_id,
+                status,
+                code,
+            } => {
+                match (code, status) {
+                    (Some(code), _) => {
+                        write!(out, "Canaveral answered {} ({})", code.title(), code.code())?
+                    }
+                    (None, Some(status)) => write!(out, "Canaveral answered with status {status}")?,
+                    (None, None) => out.write_str("Canaveral did not answer")?,
+                }
+                out.write_str(" before it confirmed the change, so the change may have been applied (outcome_unknown). ")?;
+                match operation_id {
+                    Some(id) => write!(
+                        out,
+                        "Repeat the same command with --operation-id {id} within 24 hours: Canaveral then applies it at most once and reports the outcome."
+                    ),
+                    None => out.write_str("Read the current state before you repeat it."),
+                }
+            }
         }
     }
 }
@@ -237,6 +288,15 @@ impl From<StoreError> for Failure {
             StoreError::NoHome => "HOME is unset",
             StoreError::UnreadableCredential => "could not read user-only credential file",
             StoreError::UnreadableCaCertificate => "could not read HTTPS CA certificate",
+            StoreError::UnsafeDirectory => {
+                "another user can change the directory of the session or profile"
+            }
+            StoreError::Busy => "another Canaveral program is changing the sign-in; try again",
+            StoreError::InvalidProfileName => {
+                "a profile name is 1 to 64 lowercase letters, digits, - or _"
+            }
+            StoreError::UnreadableProfile => "could not read user-only profile",
+            StoreError::UnwritableProfile => "could not write user-only profile",
         })
     }
 }
@@ -248,6 +308,19 @@ fn refusal(error: &Error) -> Option<ErrorCode> {
 
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
+        if let Error::UncertainMutation(uncertain) = &error {
+            if matches!(
+                uncertain.reason,
+                UncertainReason::Server | UncertainReason::Timeout
+            ) {
+                return Self::Uncertain {
+                    // Sign-in, setup and sign-out cannot be repeated with their ID.
+                    operation_id: uncertain.operation_id.filter(|_| uncertain.can_retry()),
+                    status: uncertain.cause.status(),
+                    code: refusal(&error),
+                };
+            }
+        }
         let (Some(code), Some(reply)) = (refusal(&error), error.api_error()) else {
             return Self::Network;
         };
@@ -261,15 +334,26 @@ impl From<Error> for Failure {
     }
 }
 
+const LOCAL_API: &str = "http://127.0.0.1:8080";
+
+fn local_api() -> Url {
+    LOCAL_API.parse().expect("a URL")
+}
+
+/// `saved` is the CA certificate of a profile, which `--ca-cert` overrides.
 fn connect(
     url: Url,
     ca_cert: Option<&Path>,
+    saved: Option<Vec<u8>>,
     adjust: fn(&mut ClientOptions),
 ) -> Result<CanaveralClient, Failure> {
     let mut options = ClientOptions::new(ApiOrigin::new(url)?, Credentials::anonymous());
     if options.origin.is_https() {
-        let path = ca_cert.ok_or(ConfigError::CaCertificateRequired)?;
-        options.ca_certificate = Some(read_ca_certificate(path)?);
+        options.ca_certificate = Some(match (ca_cert, saved) {
+            (Some(path), _) => read_ca_certificate(path)?,
+            (None, Some(pem)) => pem,
+            (None, None) => return Err(ConfigError::CaCertificateRequired.into()),
+        });
     }
     adjust(&mut options);
     Ok(CanaveralClient::new(options)?)
@@ -281,15 +365,23 @@ struct Api {
     operation_id: Option<Uuid>,
 }
 
+/// The profile that a command signs in to.
+struct Signing {
+    profiles: ProfileStore,
+    name: ProfileName,
+    ca_certificate: Option<Vec<u8>>,
+}
+
 impl Api {
     fn open(
         url: Url,
         store: SessionStore,
         operation_id: Option<Uuid>,
         ca_cert: Option<&Path>,
+        saved: Option<Vec<u8>>,
     ) -> Result<Self, Failure> {
         // The person who runs a command decides whether to repeat it.
-        let client = connect(url, ca_cert, |options| {
+        let client = connect(url, ca_cert, saved, |options| {
             options.read_retries = 0;
             options.mutation_retries = 0;
         })?;
@@ -345,15 +437,47 @@ fn token(kind: CredentialKind) -> Result<Secret, Failure> {
 
 pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
     if let Operation::Mcp(options) = args.command {
-        let api = connect(args.api, args.ca_cert.as_deref(), mcp::limits)?;
+        let url = args.api.unwrap_or_else(local_api);
+        let api = connect(url, args.ca_cert.as_deref(), None, mcp::limits)?;
         mcp::run(api, options).await?;
         return Ok(None);
     }
-    let store = match args.session_file {
-        Some(file) => SessionStore::new(file),
-        None => SessionStore::shared()?,
+    let (store, url, signing) = match (args.session_file, args.profile) {
+        (Some(file), _) => (SessionStore::new(file), args.api, None),
+        (None, named) => {
+            let profiles = ProfileStore::shared()?;
+            let name = match &named {
+                Some(name) => ProfileName::new(name)?,
+                None => ProfileName::default_profile(),
+            };
+            // Only a named profile supplies its origin and certificate, so a
+            // person who names none keeps the defaults of earlier versions.
+            let saved = match named {
+                Some(_) => profiles.get(&name)?,
+                None => None,
+            };
+            let url = args
+                .api
+                .or_else(|| saved.as_ref()?.origin.to_string().parse().ok());
+            let signing = Signing {
+                ca_certificate: saved.and_then(|profile| profile.ca_certificate),
+                profiles,
+                name,
+            };
+            (signing.profiles.session(&signing.name), url, Some(signing))
+        }
     };
-    let api = Api::open(args.api, store, args.operation_id, args.ca_cert.as_deref())?;
+    let saved = signing
+        .as_ref()
+        .and_then(|signing| signing.ca_certificate.clone());
+    let url = url.unwrap_or_else(local_api);
+    let api = Api::open(
+        url,
+        store,
+        args.operation_id,
+        args.ca_cert.as_deref(),
+        saved,
+    )?;
     let client = &api.client;
     let result = match args.command {
         Operation::Mcp(_) => unreachable!(),
@@ -381,7 +505,9 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
                 let result = api.send_signed_out(client.redeem_setup(body)).await;
                 if matches!(
                     result,
-                    Err(Failure::Network | Failure::Api(ErrorCode::Unavailable))
+                    Err(Failure::Network
+                        | Failure::Api(ErrorCode::Unavailable)
+                        | Failure::Uncertain { .. })
                 ) {
                     eprintln!("Setup status is uncertain. Login ID: {account_id}");
                 }
@@ -405,16 +531,38 @@ pub async fn run(args: Args) -> Result<Option<Value>, Failure> {
                 .and_then(Value::as_str)
                 .filter(|token| CredentialKind::Session.check(token).is_ok())
                 .ok_or(Failure::Network)?;
+            if let Some(signing) = &signing {
+                // The certificate that this sign-in trusted, for the next one.
+                let ca_certificate = match (&args.ca_cert, client.origin().is_https()) {
+                    (Some(path), true) => Some(read_ca_certificate(path)?),
+                    (None, true) => signing.ca_certificate.clone(),
+                    (_, false) => None,
+                };
+                signing.profiles.save(&Profile {
+                    name: signing.name.clone(),
+                    origin: client.origin().clone(),
+                    account: Some(account_id),
+                    ca_certificate,
+                })?;
+            }
             api.store.save(client.origin(), token)?;
             result.get("session").cloned().ok_or(Failure::Network)?
         }
-        Operation::Logout => match api.send(client.sign_out()).await {
-            Ok(_) | Err(Failure::Api(ErrorCode::Unauthenticated)) => {
-                api.store.remove()?;
-                json!({})
+        Operation::Logout => {
+            let session = match api.session() {
+                Err(Failure::Api(ErrorCode::Unauthenticated)) => return Ok(Some(json!({}))),
+                session => session?,
+            };
+            let sign_out = client.sign_out().credentials(session.clone());
+            match api.send_signed_out(sign_out).await {
+                Ok(_) | Err(Failure::Api(ErrorCode::Unauthenticated)) => {
+                    // Another program may have signed in again meanwhile.
+                    api.store.forget(&session)?;
+                    json!({})
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) => return Err(error),
-        },
+        }
         Operation::Whoami => api.send(client.get_me()).await?,
         Operation::Status => {
             let installation = api.send(client.get_installation()).await?;
@@ -498,5 +646,94 @@ mod tests {
             )
             .collect();
         println!("CORE_INSTALLER_CLI_FLAGS={}", serde_json::json!(flags));
+    }
+}
+
+/// A CLI that talks to an API in memory, signed in.
+#[cfg(test)]
+fn fake_api(fake: &canaveral_sdk::testing::FakeApi, directory: &Path) -> Api {
+    let origin = ApiOrigin::new("http://localhost".parse().unwrap()).unwrap();
+    let mut options = ClientOptions::new(origin, Credentials::anonymous());
+    options.read_retries = 0;
+    options.mutation_retries = 0;
+    let api = Api {
+        client: fake.client_with(options),
+        store: SessionStore::new(directory.join("session.json")),
+        operation_id: None,
+    };
+    let token = generate_credential(CredentialKind::Session).unwrap();
+    api.store.save(api.client.origin(), token.expose()).unwrap();
+    api
+}
+
+#[cfg(test)]
+mod outcome_tests {
+    use super::*;
+    use canaveral_sdk::testing::{FakeApi, FakeResponse};
+
+    #[tokio::test]
+    async fn a_mutation_answered_with_a_server_error_has_an_unknown_outcome() {
+        let fake = FakeApi::new();
+        let directory = tempfile::tempdir().unwrap();
+        let api = fake_api(&fake, directory.path());
+        let create = || api.send(api.client.create_organisation(Uuid::new_v4(), json!({})));
+
+        fake.reply(
+            "createOrganisation",
+            FakeResponse::problem(503, "unavailable"),
+        );
+        let failure = create().await.unwrap_err();
+        let id = fake.requests()[0].operation_id.unwrap();
+        assert_eq!(failure.exit_code(), 8);
+        let problem = failure.json();
+        assert_eq!(problem["code"], "outcome_unknown");
+        assert_eq!(problem["operationId"], json!(id));
+        assert_eq!(problem["apiCode"], "unavailable");
+        assert_eq!(problem["status"], 503);
+        assert!(failure
+            .to_string()
+            .contains(&format!("--operation-id {id}")));
+
+        // A proxy's answer without a problem, and a timeout.
+        fake.reply(
+            "createOrganisation",
+            FakeResponse::new(502, json!("bad gateway")),
+        );
+        let failure = create().await.unwrap_err();
+        assert_eq!(
+            (failure.exit_code(), failure.json()["apiCode"].clone()),
+            (8, Value::Null)
+        );
+        fake.reply(
+            "createOrganisation",
+            FakeResponse::problem(408, "request_timeout"),
+        );
+        assert_eq!(create().await.unwrap_err().exit_code(), 8);
+
+        // A refusal changed nothing, and a read has no outcome to report.
+        fake.reply(
+            "createOrganisation",
+            FakeResponse::problem(409, "already_exists"),
+        );
+        let failure = create().await.unwrap_err();
+        assert_eq!(
+            (failure.exit_code(), failure.json()["code"].clone()),
+            (5, json!("already_exists"))
+        );
+        fake.reply("getMe", FakeResponse::problem(503, "unavailable"));
+        let failure = api.send(api.client.get_me()).await.unwrap_err();
+        assert_eq!(
+            (failure.exit_code(), failure.json()["code"].clone()),
+            (7, json!("unavailable"))
+        );
+
+        // Sign-out is never repeated, so there is no ID to repeat it with.
+        fake.reply("signOut", FakeResponse::problem(500, "internal"));
+        let failure = api.send(api.client.sign_out()).await.unwrap_err();
+        assert_eq!(failure.exit_code(), 8);
+        assert_eq!(failure.json()["operationId"], Value::Null);
+        assert!(failure
+            .to_string()
+            .ends_with("Read the current state before you repeat it."));
     }
 }

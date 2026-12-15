@@ -1,10 +1,12 @@
-#![forbid(unsafe_code)]
+// Only the macOS check of access control lists on stored credentials calls C.
+#![deny(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
 mod backoff;
 mod capability;
 mod client;
 mod credentials;
+mod decode;
 mod error;
 mod error_code;
 mod join;
@@ -28,10 +30,16 @@ pub use client::{ApiOrigin, ApiResponse, Call, CanaveralClient, ClientOptions, C
 pub use credentials::{
     generate_credential, setup_account_id, CredentialError, CredentialKind, Credentials,
 };
+pub use decode::Decoded;
 pub use error::{ApiError, Error, InvalidResponseError, Problem, TransportError};
 pub use error_code::ErrorCode;
 pub use join::{compose_join_string, ControlAuthority, JoinMaterial, JoinStringError};
-pub use mutation::{establishes_outcome, UncertainMutationError, UncertainReason};
+pub use mutation::{
+    establishes_outcome, refused_before_change, UncertainMutationError, UncertainReason,
+};
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use operations::sample_id;
 pub use operations::{
     routes, GrantCandidateOptions, ListOptions, PlacementOptions, RemoveNodeOptions, Route,
     ServiceOptions, ServiceOutput,
