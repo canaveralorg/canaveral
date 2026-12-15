@@ -91,6 +91,11 @@ jobs:
           build: daemon-default
       - run: node --test script/core/ci-plan.test.mjs script/core/ci-gate.test.mjs script/core/ci-integration.test.mjs
       - run: node --test script/core/check-coverage.test.mjs script/core/workflow-startup.test.mjs
+      - run: node --test script/core/check-evidence.test.mjs script/core/dependency-graph.test.mjs
+      - name: Check the evidence matrix against the coverage map
+        run: node script/core/check-evidence.mjs
+      - name: Check the generated crate dependency graph
+        run: node script/core/dependency-graph.mjs --check
       - id: core-coverage
         env:
           FULL: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}

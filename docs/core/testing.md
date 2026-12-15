@@ -91,9 +91,25 @@ Each crate's job runs Clippy with warnings denied and the crate's tests. The
 
 On Linux and macOS, `core/foundation-store` tests the domain and store and
 checks advisories, licenses, sources and bans. `core/foundation` tests the
-default daemon and standalone CLI. It builds the test agent and CLI before the
-HTTP tests run. The `validate` job has 15 minutes, including compilation of
-test binaries to list their names. The jobs run in parallel.
+default daemon and standalone CLI, and runs Clippy and the tests of
+`canaveral-api-gen`, which fail when `api/openapi.yaml` no longer matches its
+fragments. It builds the test agent and CLI before the HTTP tests run. The
+`validate` job has 15 minutes, including compilation of test binaries to list
+their names. The jobs run in parallel.
+
+On every event, `validate` also runs two checks that keep documents true to the
+code. `node script/core/check-evidence.mjs` compares the
+[evidence matrix](evidence.md) with the coverage map: every capability has a
+family, every family has a capability and an owned job, every cell uses the
+matrix vocabulary, every `trial record` links a tracked record and a revision,
+and every row of its mandatory proof list is met by a `trial record`.
+`node script/core/dependency-graph.mjs --check` regenerates the
+[crate dependency graph](dependency-graph.md) from `cargo metadata --locked`
+for the root workspace and `apps/console/` and fails when the page differs. Run
+it without `--check` after a change to a manifest or lockfile and commit the
+page. Both scripts and their tests sit in the `tooling` area. The documents and
+manifests they read need no area of their own, because `validate` runs on every
+event.
 
 `swift-package` builds the whole `VirtualMachines/` package and packages the
 guest app with an ad-hoc signature, which uses no identity or entitlement and
@@ -168,7 +184,9 @@ Then follow the case that applies:
   its directory, such as `apps/<name>/`, and no `cargo` selector: the planner
   reads only the root workspace graph. Add the areas of the root crates it
   uses to its job. For the Console, that is one entry: `core/console`
-  carries the `sdk` area, because the Console builds against `sdk/rust/`. Its
+  carries the `sdk` area, because the Console builds against `sdk/rust/`. The
+  scope check reads the app's `Cargo.toml` and fails when a `path` dependency
+  lies outside the job's areas, by directory or by package selector. Its
   job runs Cargo from that directory, where it may omit `-p`, and must run its own format
   check, because `validate` formats only the root workspace. `cargo deny` in
   `foundation-store` does not read its lockfile either. A cache for it needs
@@ -177,6 +195,10 @@ Then follow the case that applies:
 - **A crate that is removed.** Delete its rows. Until a `cargo` selector without a
   package is gone, the planner selects every job, and the coverage checker
   fails on a job row without a job.
+
+A test in `ci-integration.test.mjs` fails when `paths`, `sharedInputs` or
+`opaqueScripts` names a path that is not in the tracked tree, so a move or an
+extraction must update the area map in the same change.
 
 A job's only condition is the planner flag,
 `inputs.jobs == '' || fromJSON(inputs.jobs)['JOB'] == true`. Use pinned action
@@ -555,25 +577,33 @@ A newer push never cancels or replaces a run on `main`.
 See [ruleset rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
 and [merge queue configuration](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
 
+### Dependency updates
+
+[Renovate](https://docs.renovatebot.com/) proposes updates to GitHub Actions,
+npm and Cargo dependencies from `renovate.json` at the repository root, which
+extends the organisation preset. Automerge is off: every update arrives as a
+pull request that goes through the same checks and review as any other change.
+The file sits in the `tooling` area, so a change to it runs `core/tools` and
+the always-on checks rather than the full suite. Installing the Renovate app on
+the repository is the owner's step.
+
 ### Runner use
 
-The last full queue run before the rebuild used 257.9 runner minutes on 76
-runners, with every check of both designs
+The first full run of the new core
+([run 49426900932](https://github.com/seventwo-studio/canaveral/actions/runs/49426900932))
+used 63 jobs and about 194 runner minutes, and took 13 min 56 s from start to
+finish. The last full queue run before the rebuild, with every check of both
+designs, used 257.9 runner minutes on 76 runners
 ([run 49378551677](https://github.com/seventwo-studio/canaveral/actions/runs/49378551677)).
-The new core figures are an estimate until the first full run replaces them.
 
-| Full validation | Runners | Runner minutes |
-| --- | ---: | ---: |
-| Last run with 0.9 | 76 | 257.9 |
-| Removed 0.9 jobs | −18 | −55.6 |
-| Added `boot-bundle`, `apple-native`, `mobile-native`, `swift-package` and `tools` | +8 | about +13 |
-| Removed web jobs: SDK and dashboard tests, browser acceptance and two smoke tests | −7 | −21.9 |
-| Added `linux-agent`, `console` and `sdk` | +4 | about +12 |
-| New core only | 63 | about 205 |
+| Full validation | Jobs | Runner minutes | Elapsed |
+| --- | ---: | ---: | ---: |
+| Last run with 0.9 | 76 | 257.9 | |
+| New core, measured | 63 | about 194 | 13 min 56 s |
 
-The longest jobs set the time to merge. In that run they were the Linux mesh
-wire fixture (782 s), the macOS daemon job (737 s) and the macOS
-feature-disabled installer (734 s).
+The longest jobs set the time to merge. In the measured run they were the
+Linux mesh wire fixture (791 s), the macOS daemon job (661 s) and the macOS
+feature-disabled installer (639 s).
 
 ### Hosted checklist
 

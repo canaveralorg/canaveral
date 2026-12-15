@@ -143,7 +143,6 @@ export function classify(paths, cargo, docInputs = new Map()) {
     const found = Object.entries(config.paths).filter(([, entries]) => entries.some(entry => matches(path, entry))).map(([area]) => area);
     if (coverageCheckerInput(path)) found.push('coverage-checker');
     for (const [prefix, rust] of cargo) if (path.startsWith(prefix)) found.push(...rust);
-    if (found.length && /^crates\/(?:canaveral-[^/]+|canaverald)\//.test(path)) found.push('core');
     // cargo-deny checks licenses and advisories for the workspace graph.
     if (cargo.has(packageRoot(path)) && path === packageRoot(path) + 'Cargo.toml') found.push(...config.workspaceGraph);
     return found;
@@ -864,6 +863,46 @@ const computedWord = { type: 'word', value: '', dynamic: true, subs: [], raw: '<
 const cargoValueFlags = new Set(['--target-dir', '--target', '-j', '--jobs', '--features', '-F', '--color', '--message-format',
   '--profile', '--test', '--bin', '--example', '--bench', '--config', '-Z']);
 
+// The path dependencies a Cargo manifest names, from every dependency and
+// patch table: `name = { path = "..." }` lines and `[dependencies.name]`
+// tables with a `path` key. The package name is the `package` key when the
+// dependency is renamed.
+export function pathDependencies(text) {
+  const found = [];
+  let section = '', table;
+  const dependencyTable = header => /(?:^|\.)(?:dev-|build-)?dependencies$/.test(header) || /^patch\./.test(header);
+  const flush = () => {
+    if (table?.path !== undefined) found.push({ name: table.package ?? table.name, path: table.path });
+    table = undefined;
+  };
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\s+#.*$/, '').trim();
+    if (!line || line.startsWith('#')) continue;
+    const header = /^\[([^\[\]]+)\]$/.exec(line)?.[1]?.replace(/\s+/g, '');
+    if (header !== undefined) {
+      flush();
+      section = header;
+      const nested = /^(.*)\.([\w-]+|"[^"]+")$/.exec(header);
+      if (nested && dependencyTable(nested[1])) table = { name: nested[2].replace(/"/g, '') };
+      continue;
+    }
+    if (/^\[\[/.test(line)) { flush(); section = ''; continue; }
+    if (table) {
+      const pair = /^([\w-]+)\s*=\s*"([^"]*)"/.exec(line);
+      if (pair?.[1] === 'path' || pair?.[1] === 'package') table[pair[1]] = pair[2];
+      continue;
+    }
+    if (!dependencyTable(section)) continue;
+    const entry = /^([\w-]+|"[^"]+")\s*=\s*\{(.*)\}$/.exec(line);
+    const path = entry && /(?:^|[,{\s])path\s*=\s*"([^"]*)"/.exec(entry[2])?.[1];
+    if (path === undefined || path === null) continue;
+    const renamed = /(?:^|[,{\s])package\s*=\s*"([^"]*)"/.exec(entry[2])?.[1];
+    found.push({ name: renamed ?? entry[1].replace(/"/g, ''), path });
+  }
+  flush();
+  return found;
+}
+
 export function commandScopeIssues(commands, { scopes = config, always = [], tracked = [], scripts = {}, read } = {}) {
   const issues = [];
   const files = new Set(tracked);
@@ -926,6 +965,20 @@ export function commandScopeIssues(commands, { scopes = config, always = [], tra
         // Cargo reads that whole workspace there, whatever packages it names.
         if (!areas.some(([area]) => scopes.paths?.[area]?.includes(workspace + '/'))) {
           report(`Job ${id} runs \`cargo ${command}\` in the separate workspace ${workspace}/ but no area of the job lists it`, via);
+        }
+        // It also reads every path dependency its manifest names, so a change
+        // there must select the job too.
+        const manifestPath = workspace + '/Cargo.toml';
+        if (read && files.has(manifestPath)) {
+          for (const { name, path } of pathDependencies(read(manifestPath))) {
+            const directory = posix.normalize(posix.join(workspace, path));
+            if (directory === workspace || directory.startsWith(workspace + '/')) continue;
+            const placed = areas.some(([area, selector]) => covers(selector, name)
+              || scopes.paths?.[area]?.some(entry => entry.endsWith('/') && (directory + '/').startsWith(entry)));
+            if (!placed) {
+              report(`Job ${id} runs \`cargo ${command}\` in the separate workspace ${workspace}/, which reads the path dependency ${directory}/ (${name}) outside its areas`, via);
+            }
+          }
         }
         return;
       }

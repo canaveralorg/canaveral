@@ -21,6 +21,9 @@
 /rust-toolchain.toml @lucasilverentand
 /deny.toml @lucasilverentand
 
+# Dependency update proposals. Automerge stays off.
+/renovate.json @lucasilverentand
+
 # Canaveral Console.
 /apps/console/ @lucasilverentand
 

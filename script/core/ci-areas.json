@@ -1,6 +1,5 @@
 {
   "paths": {
-    "core": [],
     "soak": [
       "script/core/repeat-tests.sh"
     ],
@@ -42,10 +41,15 @@
       "script/lab/"
     ],
     "tooling": [
+      "renovate.json",
       "script/check_boundaries.mjs",
       "script/check_boundaries.test.mjs",
       "script/check_no_python.mjs",
       "script/check_no_python.test.mjs",
+      "script/core/check-evidence.mjs",
+      "script/core/check-evidence.test.mjs",
+      "script/core/dependency-graph.mjs",
+      "script/core/dependency-graph.test.mjs",
       "script/githooks.mjs",
       "script/githooks.test.mjs",
       "script/verify_linux_boot_inputs.mjs",
@@ -336,8 +340,12 @@
     "script/check_boundaries.test.mjs",
     "script/check_no_python.test.mjs",
     "script/core/build-firecracker-fixture.sh",
+    "script/core/check-evidence.mjs",
+    "script/core/check-evidence.test.mjs",
     "script/core/container-fixture.sh",
     "script/core/coverage.yaml",
+    "script/core/dependency-graph.mjs",
+    "script/core/dependency-graph.test.mjs",
     "script/core/host-executor-fixture.sh",
     "script/core/linux-mesh-fixture.test.mjs",
     "script/core/repeat-tests.sh",

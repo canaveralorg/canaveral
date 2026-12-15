@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { changedCoverageJobs, changedLockPackages, changedMembers, packageKey, workflowJobs } from './ci-inputs.mjs';
 import { jobCommands } from './check-coverage.mjs';
-import { activeEvent, classify, commandScopeIssues, condition, config, declaredInputJobs, diffPaths, lexShell, lockAreas, pullRequestPlan, planJobs, planReady, processCalls, rustAreas } from './ci-plan.mjs';
+import { activeEvent, classify, commandScopeIssues, condition, config, declaredInputJobs, diffPaths, lexShell, lockAreas, pathDependencies, pullRequestPlan, planJobs, planReady, processCalls, rustAreas } from './ci-plan.mjs';
 
 const cwd = '/repo';
 const packageAt = (name, source = null) => ({ id: name, name, version: '1', source, manifest_path: `/repo/crates/${name}/Cargo.toml` });
@@ -38,9 +38,10 @@ const cargo = new Map([
 for (const [label, paths, enabled, full, inputs] of [
   ['docs', ['docs/core/testing.md', 'crates/canaveral-domain/README.md'], [], false],
   ['test-read docs', ['docs/core/mesh.md'], ['lab'], false, new Map([['docs/core/mesh.md', ['script/lab/lab.test.mjs']]])],
-  ['core dependency', ['crates/canaveral-domain/src/lib.rs'], ['foundation', 'core', 'installer'], false],
+  ['core dependency', ['crates/canaveral-domain/src/lib.rs'], ['foundation', 'installer'], false],
   ['native helper', ['crates/mobile-native/src/lib.rs'], ['mobile-native'], false],
   ['release tooling', ['script/release/package.mjs'], ['release'], false],
+  ['Renovate configuration selects the tooling checks only', ['renovate.json'], ['tooling'], false],
   ['guest agent build and trial', ['tools/linux-agent/build.sh', 'tools/image-trial/guest.sh'], ['linux-agent', 'tooling'], false],
   ['Console source, lockfile and toolchain', ['apps/console/src/main.rs', 'apps/console/Cargo.lock', 'apps/console/rust-toolchain.toml'], ['console'], false],
   ['unknown program', ['apps/who-knows/src/main.rs'], [], true],
@@ -62,7 +63,7 @@ for (const [label, paths, enabled, full, inputs] of [
   ['new core scripts run the full suite', ['script/core/another.mjs'], [], true],
   ['code owners run the full suite', ['.github/CODEOWNERS'], [], true],
   ['coverage checker changes run the full suite', ['script/core/check-coverage.mjs'], [], true],
-  ['member manifests select the workspace graph jobs', ['crates/canaveral-domain/Cargo.toml'], ['foundation', 'core', 'installer', 'tooling'], false],
+  ['member manifests select the workspace graph jobs', ['crates/canaveral-domain/Cargo.toml'], ['foundation', 'installer', 'tooling'], false],
   ['full event or failed comparison', null, [], true],
 ]) test(label, () => {
   const result = classify(paths, cargo, inputs);
@@ -321,6 +322,44 @@ test('Cargo in a workspace that the root one excludes needs an area that lists i
   assert.deepEqual(check({ mesh: ['cargo test --manifest-path=apps/desktop/Cargo.toml -p canaveral-mesh'] }), outside('mesh'));
   // Without a lockfile of its own, a directory belongs to the root workspace.
   assert.equal(check({ tool: ['cd apps/tool\ncargo test --locked'] }).length, 1);
+});
+
+test('a separate workspace needs areas that cover the path dependencies its manifest names', () => {
+  const tracked = ['Cargo.lock', 'apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml', 'sdk/rust/Cargo.toml', 'crates/canaveral-domain/Cargo.toml'];
+  const manifest = [
+    '[package]', 'name = "desktop"', '', '[[bin]]', 'path = "src/main.rs"', '',
+    '[dependencies]', 'canaveral-sdk = { path = "../../sdk/rust", features = ["testing"] }', 'serde = "1"',
+    '# skipped = { path = "../../nowhere" }', '',
+    '[target.\'cfg(unix)\'.dependencies]', 'domain = { package = "canaveral-domain", path = "../../crates/canaveral-domain" }', '',
+    '[dev-dependencies.local]', 'path = "crates/local"',
+  ].join('\n');
+  const scopes = {
+    paths: { desktop: ['apps/desktop/'], sdk: ['sdk/rust/'], foundation: [] },
+    cargo: { sdk: { packages: ['canaveral-sdk'] }, foundation: { packages: ['canaveral-domain'] } },
+    jobs: { full: ['desktop', 'sdk', 'foundation'], sdk: ['desktop', 'sdk'], alone: ['desktop'] },
+  };
+  const check = commands => commandScopeIssues(commands, { scopes, tracked, read: path => path === 'apps/desktop/Cargo.toml' ? manifest : '' });
+  const missing = (id, directory, name) => `Job ${id} runs \`cargo test\` in the separate workspace apps/desktop/, which reads the path dependency ${directory}/ (${name}) outside its areas`;
+  // A path dependency counts when an area lists its directory or selects its package.
+  assert.deepEqual(check({ full: ['cd apps/desktop\ncargo test --locked'] }), []);
+  // A renamed dependency is matched by its package name; a path inside the workspace needs nothing more.
+  assert.deepEqual(check({ sdk: ['cargo test --manifest-path apps/desktop/Cargo.toml'] }), [missing('sdk', 'crates/canaveral-domain', 'canaveral-domain')]);
+  assert.deepEqual(check({ alone: ['cd apps/desktop\ncargo test'] }), [
+    missing('alone', 'sdk/rust', 'canaveral-sdk'), missing('alone', 'crates/canaveral-domain', 'canaveral-domain'),
+  ]);
+});
+
+test('pathDependencies reads dependency and patch tables only', () => {
+  const text = [
+    '[workspace.dependencies]', 'a = { version = "1", path = "../a" }',
+    '[patch.crates-io]', 'b = { path = "../b" }',
+    '[lib]', 'path = "src/lib.rs"',
+    '[build-dependencies]', 'c = { path = "../c", package = "real-c" } # trailing comment',
+    '[features]', 'default = []',
+  ].join('\n');
+  assert.deepEqual(pathDependencies(text), [
+    { name: 'a', path: '../a' }, { name: 'b', path: '../b' }, { name: 'real-c', path: '../c' },
+  ]);
 });
 
 test('the scope check follows the scripts a job runs into the Cargo commands they start', () => {

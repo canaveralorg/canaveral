@@ -17,8 +17,9 @@ and preserves local edits, so review both `git diff --cached` and `git diff`
 after formatting.
 
 The hook checks whitespace, conflict markers, file size, Python sources,
-config syntax and workflow lint. Install actionlint
-1.7.12 and Mike Farah yq v4 for workflow and TOML checks. Missing optional
+config syntax and workflow lint. Install actionlint 1.7.12, ShellCheck and
+Mike Farah yq v4 for workflow and TOML checks. The hook passes ShellCheck to
+actionlint, so the shell in `run:` steps is checked as in CI. Missing optional
 parsers or linters produce a local warning. CI requires the tools and checks
 the committed diff without rewriting it.
 

@@ -4132,7 +4132,6 @@ coverage:
           - coverage-checker::a workflow job missing from the area map fails the check
           - ci-scoping::core jobs from main run only when their own inputs change
           - ci-scoping::lease models and lab harness select their own core jobs when present
-          - ci-scoping::standalone Linux probe and soak scripts are scoped to their workflows
   - capabilities:
       - feature:ci-required-gate
     checks:

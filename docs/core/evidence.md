@@ -14,6 +14,17 @@ run of the new core is a single-machine rehearsal. Which records are enough to
 call a capability supported is the [mandatory proof](#mandatory-proof) list,
 which the owner has not chosen.
 
+## How it is checked
+
+[`check-evidence.mjs`](../../script/core/check-evidence.mjs) reads this page and
+the coverage map in the `validate` job. It fails when a coverage capability
+matches no family, a family matches no capability, a hosted job has no owning
+family, a cell uses a word outside the vocabulary, a `trial record` cell links
+no tracked record file or gives no revision of 7 to 40 hexadecimal digits, or a
+[mandatory proof](#mandatory-proof) row has no `trial record` in its cell. Keep
+the tables in the form they have: one family per row, terms in code spans and
+each detail in parentheses.
+
 ## Vocabulary
 
 Each cell holds one or more of these terms, each followed by its detail in
@@ -173,8 +184,8 @@ and gated ones under `uncovered`. None is proven on any platform.
 
 The owner has not yet chosen which families need a trial record on which
 platform before the first release may call them supported. Until that list is
-chosen this table stays empty, and the evidence checker that reads it enforces
-nothing. Each row will name one family, one platform and the proof required.
+chosen this table stays empty, and the evidence checker, which already applies
+the rule, enforces nothing. Each row will name one family, one platform and the proof required.
 
 Only a `trial record` cell meets a required proof. A `fixture only` cell never
 does, and neither does a single-machine rehearsal, whatever it showed; the

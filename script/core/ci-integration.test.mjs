@@ -602,6 +602,19 @@ test('every job in the checked-in workflows has inputs in the area map', () => {
   }
 });
 
+test('every path the area map names is in the tracked tree', () => {
+  // An extraction that moves files must move their entries too; a stale entry
+  // silently stops selecting the job it fed.
+  const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
+  const exists = entry => entry.endsWith('/') ? tracked.some(path => path.startsWith(entry)) : tracked.includes(entry);
+  const named = [
+    ...Object.entries(config.paths).flatMap(([area, entries]) => entries.map(entry => [`paths.${area}`, entry])),
+    ...config.sharedInputs.map(entry => ['sharedInputs', entry]),
+    ...Object.keys(config.opaqueScripts ?? {}).map(entry => ['opaqueScripts', entry]),
+  ];
+  assert.deepEqual(named.filter(([, entry]) => !exists(entry)).map(([key, entry]) => `${key}: ${entry}`), []);
+});
+
 test('Foundation builds the agent and client before running daemon tests', () => {
   const job = workflows.core.jobs.foundation;
   const tests = job.steps.findIndex(step => !step.if && step.run === 'cargo test -p canaverald -p canaveral-cli --locked');
