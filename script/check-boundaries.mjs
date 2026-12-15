@@ -646,8 +646,19 @@ export function ownerDocDrift(markdown, registryOwners) {
   return drift;
 }
 
-/** Comments, strings and character literals become spaces. */
+// Seeded checks revisit the same sources with different overlays. Key by
+// contents so edits are always scanned, and bound the cache for long runs.
+const scannedSources = new Map();
 function rustCode(source) {
+  if (scannedSources.has(source)) return scannedSources.get(source);
+  const code = maskRustLiterals(source);
+  if (scannedSources.size >= 4096) scannedSources.delete(scannedSources.keys().next().value);
+  scannedSources.set(source, code);
+  return code;
+}
+
+/** Comments, strings and character literals become spaces. */
+function maskRustLiterals(source) {
   let code = '';
   for (let at = 0; at < source.length;) {
     const rest = source.slice(at);
