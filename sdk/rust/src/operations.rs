@@ -1,8 +1,10 @@
 //! One method per API operation. A method carries the operation's
-//! `operationId` in snake_case, and `tests/contract.rs` compares every route
-//! here with `api/openapi.yaml`.
+//! `operationId` in snake_case. Its route comes from `generated/routes.rs`,
+//! which `canaveral-sdk-codegen` writes from `api/openapi.yaml`, and
+//! `tests/contract.rs` compares every route with the contract.
 
 use crate::client::{Call, CanaveralClient};
+use crate::generated::routes;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -23,9 +25,7 @@ pub struct Route {
 
 /// Every operation that this SDK covers.
 pub fn routes() -> impl Iterator<Item = &'static Route> {
-    ROUTES
-        .iter()
-        .chain([&INVOKE_CAPABILITY, &STREAM_CAPABILITIES, &WATCH_RESOURCES])
+    routes::ROUTES.iter()
 }
 
 /// Query parameters of an operation.
@@ -245,22 +245,69 @@ macro_rules! or {
     };
 }
 
+/// Whether two lists of names are equal, at compile time.
+const fn same_names(left: &[&str], right: &[&str]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < left.len() {
+        let (a, b) = (left[index].as_bytes(), right[index].as_bytes());
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut byte = 0;
+        while byte < a.len() {
+            if a[byte] != b[byte] {
+                return false;
+            }
+            byte += 1;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// The number of `{parameter}` segments of a path template.
+const fn path_parameters(path: &str) -> usize {
+    let bytes = path.as_bytes();
+    let (mut count, mut index) = (0, 0);
+    while index < bytes.len() {
+        if bytes[index] == b'{' {
+            count += 1;
+        }
+        index += 1;
+    }
+    count
+}
+
+/// One method per operation. The route comes from the table generated from
+/// the contract; the compiler checks that each signature matches it.
 macro_rules! operations {
     ($(
         $(#[$doc:meta])*
-        $name:ident: $id:literal $method:ident $path:literal ($($param:ident),*)
+        $name:ident: $route:ident ($($param:ident),*)
         $(if_match [$version:ident])?
         $(query [$options:ident: $options_type:ident])?
         $(json [$body:ident])?;
     )+) => {
-        const ROUTES: &[Route] = &[$(
-            operations!(@route $id $method $path [$($version)?] [$($options_type)?] [$($body)?]),
-        )+];
+        $(
+            const _: () = assert!(
+                routes::$route.versioned == or!(false $(, { let _ = stringify!($version); true })?)
+                    && routes::$route.body == or!(false $(, { let _ = stringify!($body); true })?)
+                    && same_names(
+                        routes::$route.query,
+                        or!(&[] $(, <$options_type as QueryOptions>::NAMES)?),
+                    )
+                    && path_parameters(routes::$route.path) == <[&str]>::len(&[$(stringify!($param)),*]),
+                concat!("the signature of ", stringify!($name), " does not match the contract"),
+            );
+        )+
 
         impl CanaveralClient {$(
             $(#[$doc])*
             #[doc = ""]
-            #[doc = concat!("`", $id, "`: `", stringify!($method), " ", $path, "`")]
+            #[doc = routes::route_doc!($route)]
             pub fn $name(
                 &self
                 $(, $param: Uuid)*
@@ -268,9 +315,7 @@ macro_rules! operations {
                 $(, $options: $options_type)?
                 $(, $body: Value)?
             ) -> Call {
-                const ROUTE: Route =
-                    operations!(@route $id $method $path [$($version)?] [$($options_type)?] [$($body)?]);
-                Call::new(self, &ROUTE, &[$($param.to_string()),*])
+                Call::new(self, &routes::$route, &[$($param.to_string()),*])
                     $(.version($version))?
                     $(.query($options.pairs()))?
                     $(.body($body))?
@@ -289,386 +334,349 @@ macro_rules! operations {
                         $(sample_id(&camel(stringify!($param))),)*
                         $({ let _ = stringify!($version); 3 },)?
                         $(<$options_type>::sample(),)?
-                        $({ let _ = stringify!($body); serde_json::json!({"sample": $id}) },)?
+                        $({ let _ = stringify!($body); serde_json::json!({"sample": routes::$route.operation_id}) },)?
                     ),
                 )+]
             }
-        }
-    };
-    (@route $id:literal $method:ident $path:literal [$($version:ident)?] [$($options:ident)?] [$($body:ident)?]) => {
-        Route {
-            operation_id: $id,
-            method: stringify!($method),
-            path: $path,
-            query: or!(&[] $(, <$options as QueryOptions>::NAMES)?),
-            versioned: or!(false $(, { let _ = stringify!($version); true })?),
-            body: or!(false $(, { let _ = stringify!($body); true })?),
         }
     };
 }
 
 operations! {
     /// Claim the lease key.
-    issue_lease_key: "issueLeaseKey" PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/key"
+    issue_lease_key: ISSUE_LEASE_KEY
         (organisation_id, project_id, request_id, lease_id) json [body];
     /// Discover a lease's target capabilities.
-    get_capabilities: "getCapabilities" GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/capabilities"
+    get_capabilities: GET_CAPABILITIES
         (organisation_id, project_id, request_id, lease_id);
     /// List volumes.
-    list_volumes: "listVolumes" GET "/organisations/{organisationId}/projects/{projectId}/volumes"
+    list_volumes: LIST_VOLUMES
         (organisation_id, project_id) query [page: ListOptions];
     /// Read a volume.
-    get_volume: "getVolume" GET "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}"
+    get_volume: GET_VOLUME
         (organisation_id, project_id, resource_id);
     /// Create a volume.
-    create_volume: "createVolume" PUT "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}"
+    create_volume: CREATE_VOLUME
         (organisation_id, project_id, resource_id) json [body];
     /// Grow a volume.
-    grow_volume: "growVolume" PATCH "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}"
+    grow_volume: GROW_VOLUME
         (organisation_id, project_id, resource_id) if_match [version] json [body];
     /// Mark a volume for deletion.
-    delete_volume: "deleteVolume" DELETE "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}"
+    delete_volume: DELETE_VOLUME
         (organisation_id, project_id, resource_id) if_match [version];
     /// Read recovery status for a volume copy.
-    get_volume_recovery: "getVolumeRecovery" GET "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}/recovery"
+    get_volume_recovery: GET_VOLUME_RECOVERY
         (organisation_id, project_id, resource_id);
     /// Record an operator clear of a volume hold.
-    clear_volume_hold: "clearVolumeHold" PUT "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}/clear-hold"
+    clear_volume_hold: CLEAR_VOLUME_HOLD
         (organisation_id, project_id, resource_id) json [body];
     /// Record operator discard of a stale volume copy.
-    discard_volume_copy: "discardVolumeCopy" PUT "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}/discard-copy"
+    discard_volume_copy: DISCARD_VOLUME_COPY
         (organisation_id, project_id, resource_id) json [body];
     /// List VMs.
-    list_vms: "listVms" GET "/organisations/{organisationId}/projects/{projectId}/vms"
+    list_vms: LIST_VMS
         (organisation_id, project_id) query [page: ListOptions];
     /// Read a VM.
-    get_vm: "getVm" GET "/organisations/{organisationId}/projects/{projectId}/vms/{resourceId}"
+    get_vm: GET_VM
         (organisation_id, project_id, resource_id);
     /// Create a VM.
-    create_vm: "createVm" PUT "/organisations/{organisationId}/projects/{projectId}/vms/{resourceId}"
+    create_vm: CREATE_VM
         (organisation_id, project_id, resource_id) json [body];
     /// Edit the desired state of a VM.
-    edit_vm: "editVm" PATCH "/organisations/{organisationId}/projects/{projectId}/vms/{resourceId}"
+    edit_vm: EDIT_VM
         (organisation_id, project_id, resource_id) if_match [version] json [body];
     /// Mark a VM for deletion.
-    delete_vm: "deleteVm" DELETE "/organisations/{organisationId}/projects/{projectId}/vms/{resourceId}"
+    delete_vm: DELETE_VM
         (organisation_id, project_id, resource_id) if_match [version];
     /// Set who manages a VM.
-    manage_vm: "manageVm" PUT "/organisations/{organisationId}/projects/{projectId}/vms/{resourceId}/management"
+    manage_vm: MANAGE_VM
         (organisation_id, project_id, resource_id) if_match [version] json [body];
     /// List services.
-    list_services: "listServices" GET "/organisations/{organisationId}/projects/{projectId}/services"
+    list_services: LIST_SERVICES
         (organisation_id, project_id) query [page: ListOptions];
     /// Read a service.
-    get_service: "getService" GET "/organisations/{organisationId}/projects/{projectId}/services/{resourceId}"
+    get_service: GET_SERVICE
         (organisation_id, project_id, resource_id) query [options: ServiceOptions];
     /// Create a service.
-    create_service: "createService" PUT "/organisations/{organisationId}/projects/{projectId}/services/{resourceId}"
+    create_service: CREATE_SERVICE
         (organisation_id, project_id, resource_id) json [body];
     /// Edit the desired state of a service.
-    edit_service: "editService" PATCH "/organisations/{organisationId}/projects/{projectId}/services/{resourceId}"
+    edit_service: EDIT_SERVICE
         (organisation_id, project_id, resource_id) if_match [version] json [body];
     /// Mark a service for deletion.
-    delete_service: "deleteService" DELETE "/organisations/{organisationId}/projects/{projectId}/services/{resourceId}"
+    delete_service: DELETE_SERVICE
         (organisation_id, project_id, resource_id) if_match [version];
     /// Set who manages a service.
-    manage_service: "manageService" PUT "/organisations/{organisationId}/projects/{projectId}/services/{resourceId}/management"
+    manage_service: MANAGE_SERVICE
         (organisation_id, project_id, resource_id) if_match [version] json [body];
     /// List routes.
-    list_routes: "listRoutes" GET "/organisations/{organisationId}/projects/{projectId}/routes"
+    list_routes: LIST_ROUTES
         (organisation_id, project_id) query [page: ListOptions];
     /// Read a route.
-    get_route: "getRoute" GET "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}"
+    get_route: GET_ROUTE
         (organisation_id, project_id, resource_id);
     /// Create a route.
-    create_route: "createRoute" PUT "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}"
+    create_route: CREATE_ROUTE
         (organisation_id, project_id, resource_id) json [body];
     /// Edit the desired state of a route.
-    edit_route: "editRoute" PATCH "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}"
+    edit_route: EDIT_ROUTE
         (organisation_id, project_id, resource_id) if_match [version] json [body];
     /// Mark a route for deletion.
-    delete_route: "deleteRoute" DELETE "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}"
+    delete_route: DELETE_ROUTE
         (organisation_id, project_id, resource_id) if_match [version];
     /// Set who manages a route.
-    manage_route: "manageRoute" PUT "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/management"
+    manage_route: MANAGE_ROUTE
         (organisation_id, project_id, resource_id) if_match [version] json [body];
     /// List ephemeral requests.
-    list_ephemeral: "listEphemeral" GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests"
+    list_ephemeral: LIST_EPHEMERAL
         (organisation_id, project_id) query [page: ListOptions];
     /// Read an ephemeral request.
-    get_ephemeral: "getEphemeral" GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}"
+    get_ephemeral: GET_EPHEMERAL
         (organisation_id, project_id, request_id);
     /// Submit an ephemeral request.
-    submit_ephemeral: "submitEphemeral" PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}"
+    submit_ephemeral: SUBMIT_EPHEMERAL
         (organisation_id, project_id, request_id) json [body];
     /// Cancel a waiting ephemeral request.
-    cancel_ephemeral: "cancelEphemeral" PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/cancel"
+    cancel_ephemeral: CANCEL_EPHEMERAL
         (organisation_id, project_id, request_id) json [body];
     /// Renew an ephemeral lease.
-    renew_ephemeral: "renewEphemeral" PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/renew"
+    renew_ephemeral: RENEW_EPHEMERAL
         (organisation_id, project_id, request_id) json [body];
     /// Release an ephemeral lease.
-    release_ephemeral: "releaseEphemeral" PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/release"
+    release_ephemeral: RELEASE_EPHEMERAL
         (organisation_id, project_id, request_id) json [body];
     /// Explain placement for an ephemeral request.
-    explain_ephemeral: "explainEphemeral" GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/placement"
+    explain_ephemeral: EXPLAIN_EPHEMERAL
         (organisation_id, project_id, request_id);
     /// Get organisation ephemeral policy.
-    get_organisation_ephemeral_policy: "getOrganisationEphemeralPolicy" GET "/organisations/{organisationId}/ephemeral-policy"
+    get_organisation_ephemeral_policy: GET_ORGANISATION_EPHEMERAL_POLICY
         (organisation_id);
     /// Set organisation ephemeral policy.
-    set_organisation_ephemeral_policy: "setOrganisationEphemeralPolicy" PUT "/organisations/{organisationId}/ephemeral-policy"
+    set_organisation_ephemeral_policy: SET_ORGANISATION_EPHEMERAL_POLICY
         (organisation_id) json [body];
     /// Get project ephemeral policy.
-    get_project_ephemeral_policy: "getProjectEphemeralPolicy" GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-policy"
+    get_project_ephemeral_policy: GET_PROJECT_EPHEMERAL_POLICY
         (organisation_id, project_id);
     /// Set project ephemeral policy.
-    set_project_ephemeral_policy: "setProjectEphemeralPolicy" PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-policy"
+    set_project_ephemeral_policy: SET_PROJECT_EPHEMERAL_POLICY
         (organisation_id, project_id) json [body];
     /// Get organisation ephemeral ceiling.
-    get_organisation_ephemeral_ceiling: "getOrganisationEphemeralCeiling" GET "/organisations/{organisationId}/ephemeral-ceiling"
+    get_organisation_ephemeral_ceiling: GET_ORGANISATION_EPHEMERAL_CEILING
         (organisation_id);
     /// Set organisation ephemeral ceiling.
-    set_organisation_ephemeral_ceiling: "setOrganisationEphemeralCeiling" PUT "/organisations/{organisationId}/ephemeral-ceiling"
+    set_organisation_ephemeral_ceiling: SET_ORGANISATION_EPHEMERAL_CEILING
         (organisation_id) json [body];
     /// Get ephemeral queue.
-    get_ephemeral_queue: "getEphemeralQueue" GET "/ephemeral-queue"
+    get_ephemeral_queue: GET_EPHEMERAL_QUEUE
         ();
     /// Read hostname limits.
-    get_hostname_limits: "getHostnameLimits" GET "/installation/hostname-limits"
+    get_hostname_limits: GET_HOSTNAME_LIMITS
         ();
     /// Set hostname limits.
-    set_hostname_limits: "setHostnameLimits" PUT "/installation/hostname-limits"
+    set_hostname_limits: SET_HOSTNAME_LIMITS
         () json [body];
     /// Read shared web listener reservations.
-    get_shared_web_listeners: "getSharedWebListeners" GET "/nodes/{nodeId}/shared-web-listeners"
+    get_shared_web_listeners: GET_SHARED_WEB_LISTENERS
         (node_id);
     /// Reserve shared web listeners on a node.
-    set_shared_web_listeners: "setSharedWebListeners" PUT "/nodes/{nodeId}/shared-web-listeners"
+    set_shared_web_listeners: SET_SHARED_WEB_LISTENERS
         (node_id) json [body];
     /// Read the hostname claim, DNS proof and certificate status.
-    get_hostname: "getHostname" GET "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname"
+    get_hostname: GET_HOSTNAME
         (organisation_id, project_id, resource_id);
     /// Claim the exact hostname of an HTTPS route.
-    claim_hostname: "claimHostname" PUT "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname"
+    claim_hostname: CLAIM_HOSTNAME
         (organisation_id, project_id, resource_id) json [body];
     /// Withdraw the hostname claim.
-    withdraw_hostname: "withdrawHostname" DELETE "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname"
+    withdraw_hostname: WITHDRAW_HOSTNAME
         (organisation_id, project_id, resource_id) if_match [version];
     /// Verify the TXT record at `_canaveral.<hostname>` and commit the result.
-    verify_hostname: "verifyHostname" POST "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname/verification"
+    verify_hostname: VERIFY_HOSTNAME
         (organisation_id, project_id, resource_id) if_match [version];
     /// Read ingress limits.
-    get_ingress_limits: "getIngressLimits" GET "/installation/ingress-limits"
+    get_ingress_limits: GET_INGRESS_LIMITS
         ();
     /// Set ingress limits.
-    set_ingress_limits: "setIngressLimits" PUT "/installation/ingress-limits"
+    set_ingress_limits: SET_INGRESS_LIMITS
         () json [body];
     /// Read ingress addresses.
-    get_ingress_addresses: "getIngressAddresses" GET "/nodes/{nodeId}/ingress-addresses"
+    get_ingress_addresses: GET_INGRESS_ADDRESSES
         (node_id);
     /// Set ingress addresses.
-    set_ingress_addresses: "setIngressAddresses" PUT "/nodes/{nodeId}/ingress-addresses"
+    set_ingress_addresses: SET_INGRESS_ADDRESSES
         (node_id) json [body];
     /// Read ingress delegation.
-    get_ingress_delegation: "getIngressDelegation" GET "/organisations/{organisationId}/projects/{projectId}/ingress-delegation"
+    get_ingress_delegation: GET_INGRESS_DELEGATION
         (organisation_id, project_id);
     /// Set ingress delegation.
-    set_ingress_delegation: "setIngressDelegation" PUT "/organisations/{organisationId}/projects/{projectId}/ingress-delegation"
+    set_ingress_delegation: SET_INGRESS_DELEGATION
         (organisation_id, project_id) json [body];
     /// Read ingress permission.
-    get_ingress_permission: "getIngressPermission" GET "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}/ingress-permission"
+    get_ingress_permission: GET_INGRESS_PERMISSION
         (organisation_id, project_id, project_member_id);
     /// Set ingress permission.
-    set_ingress_permission: "setIngressPermission" PUT "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}/ingress-permission"
+    set_ingress_permission: SET_INGRESS_PERMISSION
         (organisation_id, project_id, project_member_id) json [body];
     /// Read ingress publication.
-    get_ingress_publication: "getIngressPublication" GET "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/publication"
+    get_ingress_publication: GET_INGRESS_PUBLICATION
         (organisation_id, project_id, resource_id);
     /// Reserve a TCP publication.
-    publish_ingress: "publishIngress" PUT "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/publication"
+    publish_ingress: PUBLISH_INGRESS
         (organisation_id, project_id, resource_id) json [body];
     /// Withdraw a TCP publication.
-    withdraw_ingress: "withdrawIngress" DELETE "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/publication"
+    withdraw_ingress: WITHDRAW_INGRESS
         (organisation_id, project_id, resource_id) if_match [version];
     /// Read installation settings.
-    get_installation: "getInstallation" GET "/installation"
+    get_installation: GET_INSTALLATION
         ();
     /// Rename the installation.
-    edit_installation: "editInstallation" PATCH "/installation"
+    edit_installation: EDIT_INSTALLATION
         () if_match [version] json [body];
     /// Read diagnostics from the answering control node.
-    get_installation_diagnostics: "getInstallationDiagnostics" GET "/installation/diagnostics"
+    get_installation_diagnostics: GET_INSTALLATION_DIAGNOSTICS
         ();
     /// Read the committed control set and member confirmations.
-    get_control_set: "getControlSet" GET "/installation/control-set"
+    get_control_set: GET_CONTROL_SET
         ();
     /// Prepare, apply, archive or withdraw a control membership intent.
-    manage_control_membership: "manageControlMembership" PUT "/installation/control-membership"
+    manage_control_membership: MANAGE_CONTROL_MEMBERSHIP
         () json [body];
     /// Explain placement for an operator-supplied request.
-    explain_placement: "explainPlacement" GET "/placement"
+    explain_placement: EXPLAIN_PLACEMENT
         () query [options: PlacementOptions];
     /// List nodes.
-    list_nodes: "listNodes" GET "/nodes"
+    list_nodes: LIST_NODES
         () query [page: ListOptions];
     /// Read aggregate node budget usage.
-    get_node_usage: "getNodeUsage" GET "/nodes/{nodeId}/usage"
+    get_node_usage: GET_NODE_USAGE
         (node_id);
     /// Read public join string material.
-    get_join_material: "getJoinMaterial" GET "/installation/join-material"
+    get_join_material: GET_JOIN_MATERIAL
         ();
     /// Read a node.
-    get_node: "getNode" GET "/nodes/{nodeId}"
+    get_node: GET_NODE
         (node_id);
     /// Edit a node's name, roles or budgets.
-    edit_node: "editNode" PATCH "/nodes/{nodeId}"
+    edit_node: EDIT_NODE
         (node_id) if_match [version] json [body];
     /// Remove a node from the installation.
-    remove_node: "removeNode" DELETE "/nodes/{nodeId}"
+    remove_node: REMOVE_NODE
         (node_id) if_match [version] query [options: RemoveNodeOptions];
     /// List visible organisations.
-    list_organisations: "listOrganisations" GET "/organisations"
+    list_organisations: LIST_ORGANISATIONS
         () query [page: ListOptions];
     /// Read organisation metadata.
-    get_organisation: "getOrganisation" GET "/organisations/{organisationId}"
+    get_organisation: GET_ORGANISATION
         (organisation_id);
     /// Create an organisation and provision its first owner.
-    create_organisation: "createOrganisation" PUT "/organisations/{organisationId}"
+    create_organisation: CREATE_ORGANISATION
         (organisation_id) json [body];
     /// Disable or re-enable an organisation.
-    edit_organisation: "editOrganisation" PATCH "/organisations/{organisationId}"
+    edit_organisation: EDIT_ORGANISATION
         (organisation_id) if_match [version] json [body];
     /// List organisation members.
-    list_organisation_members: "listOrganisationMembers" GET "/organisations/{organisationId}/members"
+    list_organisation_members: LIST_ORGANISATION_MEMBERS
         (organisation_id) query [page: ListOptions];
     /// Read an organisation member.
-    get_organisation_member: "getOrganisationMember" GET "/organisations/{organisationId}/members/{organisationMemberId}"
+    get_organisation_member: GET_ORGANISATION_MEMBER
         (organisation_id, organisation_member_id);
     /// Provision an organisation member with a setup credential.
-    create_organisation_member: "createOrganisationMember" PUT "/organisations/{organisationId}/members/{organisationMemberId}"
+    create_organisation_member: CREATE_ORGANISATION_MEMBER
         (organisation_id, organisation_member_id) json [body];
     /// Change an organisation member role.
-    edit_organisation_member: "editOrganisationMember" PATCH "/organisations/{organisationId}/members/{organisationMemberId}"
+    edit_organisation_member: EDIT_ORGANISATION_MEMBER
         (organisation_id, organisation_member_id) if_match [version] json [body];
     /// Remove an organisation member.
-    delete_organisation_member: "deleteOrganisationMember" DELETE "/organisations/{organisationId}/members/{organisationMemberId}"
+    delete_organisation_member: DELETE_ORGANISATION_MEMBER
         (organisation_id, organisation_member_id) if_match [version];
     /// List setup credential audit records.
-    list_setup_audit: "listSetupAudit" GET "/organisations/{organisationId}/setup-credentials"
+    list_setup_audit: LIST_SETUP_AUDIT
         (organisation_id) query [page: ListOptions];
     /// Read a setup credential audit record.
-    get_setup_audit: "getSetupAudit" GET "/organisations/{organisationId}/setup-credentials/{setupId}"
+    get_setup_audit: GET_SETUP_AUDIT
         (organisation_id, setup_id);
     /// Replace a pending member setup credential.
-    issue_setup_credential: "issueSetupCredential" PUT "/organisations/{organisationId}/setup-credentials/{setupId}"
+    issue_setup_credential: ISSUE_SETUP_CREDENTIAL
         (organisation_id, setup_id) json [body];
     /// Replace the pending first owner's setup credential.
-    issue_first_owner_setup: "issueFirstOwnerSetup" PUT "/organisations/{organisationId}/first-owner-setup"
+    issue_first_owner_setup: ISSUE_FIRST_OWNER_SETUP
         (organisation_id) json [body];
     /// List visible projects in an organisation.
-    list_projects: "listProjects" GET "/organisations/{organisationId}/projects"
+    list_projects: LIST_PROJECTS
         (organisation_id) query [page: ListOptions];
     /// Read a project.
-    get_project: "getProject" GET "/organisations/{organisationId}/projects/{projectId}"
+    get_project: GET_PROJECT
         (organisation_id, project_id);
     /// Create a project with the caller as first owner.
-    create_project: "createProject" PUT "/organisations/{organisationId}/projects/{projectId}"
+    create_project: CREATE_PROJECT
         (organisation_id, project_id) json [body];
     /// Rename a project.
-    edit_project: "editProject" PATCH "/organisations/{organisationId}/projects/{projectId}"
+    edit_project: EDIT_PROJECT
         (organisation_id, project_id) if_match [version] json [body];
     /// Delete an empty project.
-    delete_project: "deleteProject" DELETE "/organisations/{organisationId}/projects/{projectId}"
+    delete_project: DELETE_PROJECT
         (organisation_id, project_id) if_match [version];
     /// List project members.
-    list_project_members: "listProjectMembers" GET "/organisations/{organisationId}/projects/{projectId}/members"
+    list_project_members: LIST_PROJECT_MEMBERS
         (organisation_id, project_id) query [page: ListOptions];
     /// Read a project member.
-    get_project_member: "getProjectMember" GET "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}"
+    get_project_member: GET_PROJECT_MEMBER
         (organisation_id, project_id, project_member_id);
     /// Grant project access to an organisation member.
-    create_project_member: "createProjectMember" PUT "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}"
+    create_project_member: CREATE_PROJECT_MEMBER
         (organisation_id, project_id, project_member_id) json [body];
     /// Change a project member role.
-    edit_project_member: "editProjectMember" PATCH "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}"
+    edit_project_member: EDIT_PROJECT_MEMBER
         (organisation_id, project_id, project_member_id) if_match [version] json [body];
     /// Remove a project membership.
-    delete_project_member: "deleteProjectMember" DELETE "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}"
+    delete_project_member: DELETE_PROJECT_MEMBER
         (organisation_id, project_id, project_member_id) if_match [version];
     /// List project key metadata.
-    list_project_keys: "listProjectKeys" GET "/organisations/{organisationId}/projects/{projectId}/keys"
+    list_project_keys: LIST_PROJECT_KEYS
         (organisation_id, project_id) query [page: ListOptions];
     /// Read project key metadata.
-    get_project_key: "getProjectKey" GET "/organisations/{organisationId}/projects/{projectId}/keys/{keyId}"
+    get_project_key: GET_PROJECT_KEY
         (organisation_id, project_id, key_id);
     /// Register a project key verifier.
-    create_project_key: "createProjectKey" PUT "/organisations/{organisationId}/projects/{projectId}/keys/{keyId}"
+    create_project_key: CREATE_PROJECT_KEY
         (organisation_id, project_id, key_id) json [body];
     /// Revoke a project key.
-    delete_project_key: "deleteProjectKey" DELETE "/organisations/{organisationId}/projects/{projectId}/keys/{keyId}"
+    delete_project_key: DELETE_PROJECT_KEY
         (organisation_id, project_id, key_id) if_match [version];
     /// List organisation memberships eligible for a project grant.
-    list_grant_candidates: "listGrantCandidates" GET "/projects/{projectId}/grant-candidates"
+    list_grant_candidates: LIST_GRANT_CANDIDATES
         (project_id) query [options: GrantCandidateOptions];
     /// Read the signed-in account and its organisation memberships.
-    get_me: "getMe" GET "/me"
+    get_me: GET_ME
         ();
     /// Change the signed-in display name.
-    edit_me: "editMe" PATCH "/me"
+    edit_me: EDIT_ME
         () if_match [version] json [body];
     /// Redeem an unexpired setup credential.
-    redeem_setup: "redeemSetup" PUT "/auth/setup"
+    redeem_setup: REDEEM_SETUP
         () json [body];
     /// Sign in using an account ID and password.
-    sign_in: "signIn" PUT "/auth/sessions/{sessionId}"
+    sign_in: SIGN_IN
         (session_id) json [body];
     /// Revoke the current session.
-    sign_out: "signOut" DELETE "/auth/sessions/current"
+    sign_out: SIGN_OUT
         ();
     /// Read defaults for joining nodes.
-    get_node_defaults: "getNodeDefaults" GET "/installation/node-defaults"
+    get_node_defaults: GET_NODE_DEFAULTS
         ();
     /// Set the defaults applied to joining nodes.
-    set_node_defaults: "setNodeDefaults" PATCH "/installation/node-defaults"
+    set_node_defaults: SET_NODE_DEFAULTS
         () if_match [version] json [body];
     /// Replace a node's public identity material.
-    rotate_node_identity: "rotateNodeIdentity" PATCH "/nodes/{nodeId}/identity"
+    rotate_node_identity: ROTATE_NODE_IDENTITY
         (node_id) if_match [version] json [body];
     /// List join token metadata.
-    list_join_tokens: "listJoinTokens" GET "/join-tokens"
+    list_join_tokens: LIST_JOIN_TOKENS
         () query [page: ListOptions];
     /// Create a join token.
-    create_join_token: "createJoinToken" PUT "/join-tokens/{joinTokenId}"
+    create_join_token: CREATE_JOIN_TOKEN
         (join_token_id) json [body];
     /// Revoke a join token.
-    revoke_join_token: "revokeJoinToken" DELETE "/join-tokens/{joinTokenId}"
+    revoke_join_token: REVOKE_JOIN_TOKEN
         (join_token_id) if_match [version];
 }
-
-pub(crate) const INVOKE_CAPABILITY: Route = Route {
-    operation_id: "invokeCapability",
-    method: "PUT",
-    path: "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/capabilities/{capabilityOperation}",
-    query: &[],
-    versioned: false,
-    body: true,
-};
-
-pub(crate) const STREAM_CAPABILITIES: Route = Route {
-    operation_id: "streamCapabilities",
-    method: "GET",
-    path: "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/capability-stream",
-    query: &[],
-    versioned: false,
-    body: false,
-};
-
-pub(crate) const WATCH_RESOURCES: Route = Route {
-    operation_id: "watchResources",
-    method: "GET",
-    path: "/watch",
-    query: &["scope", "organisationId", "projectId", "cursor"],
-    versioned: false,
-    body: false,
-};

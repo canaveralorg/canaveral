@@ -247,6 +247,66 @@ or `std::net` at all. It keeps the SDK free of Canaveral's server crates.
   would let a connection survive that and carry calls side by side. It needs a
   change of the `canaveral.capability.v1` protocol.
 
+## Generated code
+
+The crate `canaveral-sdk-codegen` (`sdk/codegen`) writes
+`sdk/rust/src/generated/` from the assembled contract,
+[`api/openapi.yaml`](../../api/openapi.yaml), which
+[the API contract guide](api-contract.md) describes:
+
+- `routes.rs`: one route per operation (method, path, query parameters,
+  whether it takes `If-Match` and a body) and the table that `routes()`
+  returns. Each method of the client names its route, and the compiler checks
+  that the method's signature matches it, so a contract change that adds a
+  version, a body, a query parameter or a path parameter stops the build until
+  the method follows. Method signatures and the hand-written helpers (watches,
+  pages, capability sessions) stay hand-written.
+- `error_codes.rs`: `ErrorCode`, one variant per code of the contract's
+  `ErrorCode`, sorted.
+- `types.rs`: the wire types, public as `canaveral_sdk::types`.
+
+The SDK does not depend on the generator (D72): the output is committed. After
+a contract change, run `cargo run --locked -p canaveral-sdk-codegen`.
+`cargo run --locked -p canaveral-sdk-codegen -- --check` writes nothing and
+fails, naming each stale or missing file, when the committed output differs
+from what the contract gives; `cargo test -p canaveral-sdk-codegen` runs the
+same check.
+
+### How a schema becomes a type
+
+- Every component schema keeps its name. An inline request or response body
+  is named `<OperationId>Request` or `<OperationId>Response`, with the status
+  code appended when an operation has several inline responses, and a nested
+  inline object `<Parent><Property>`, all in PascalCase. A name used twice
+  fails the generator.
+- An object becomes a struct with a serde rename on every field. The client
+  tolerates unknown fields whatever `additionalProperties` says, so a newer
+  server does not break it; an object with `additionalProperties: true` keeps
+  them in `extra`. `allOf` merges its parts into one struct.
+- A field the contract does not require is an `Option`. One that may also be
+  `null` is an `Option<Option<_>>`, so an absent field and `null` both
+  survive a round trip. A nullable component is an alias of `Option`.
+- A string enum becomes an enum with an `Unknown(String)` fallback for values
+  this version does not know. The component `ErrorCode` is the SDK's own
+  `ErrorCode`.
+- A `oneOf` or `anyOf` becomes an enum with one variant per alternative.
+  Decoding takes the first alternative that decodes, matches every value the
+  contract fixes (`const`), holds no unknown enum value and encodes back to the
+  same JSON; failing that, the first that decodes and matches; failing that,
+  the first that decodes. The contract uses no `discriminator`, and the
+  generator refuses one until it supports it.
+- `format: uuid` becomes `Uuid`. An integer with a minimum of zero or more is
+  a `u64`, any other integer an `i64`, a number an `f64`, and a schema without
+  a type `serde_json::Value`. The contract has no `date-time` field. Lengths,
+  patterns and bounds are the server's to check.
+
+`cargo test -p canaveral-sdk --test types` decodes every example in the
+contract and every body of the first-release exchange corpus
+([`api/fixtures/exchanges/first-release.json`](../../api/fixtures/exchanges/first-release.json))
+into its type, and checks that it fits and encodes back to the same JSON. A
+request body counts only when the server accepted it, since the corpus also
+records requests that are malformed on purpose.
+
 ## Operations
 
 `cargo test -p canaveral-sdk --test contract` compares every method with

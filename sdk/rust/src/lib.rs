@@ -9,6 +9,8 @@ mod credentials;
 mod decode;
 mod error;
 mod error_code;
+mod generated;
+mod generated_support;
 mod join;
 mod mutation;
 mod operations;
@@ -33,6 +35,9 @@ pub use credentials::{
 pub use decode::Decoded;
 pub use error::{ApiError, Error, InvalidResponseError, Problem, TransportError};
 pub use error_code::ErrorCode;
+/// The wire types of the API, generated from its contract. See the SDK guide,
+/// `docs/core/sdk.md`.
+pub use generated::types;
 pub use join::{compose_join_string, ControlAuthority, JoinMaterial, JoinStringError};
 pub use mutation::{
     establishes_outcome, refused_before_change, UncertainMutationError, UncertainReason,

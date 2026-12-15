@@ -1,7 +1,7 @@
 use crate::{
     backoff::{retry_delay, wait_until},
     client::Call,
-    operations::WATCH_RESOURCES,
+    generated::routes::WATCH_RESOURCES,
     transport::{invalid_frame, Frame, Socket},
     ApiError, CanaveralClient, Error, ErrorCode, EventStream,
 };

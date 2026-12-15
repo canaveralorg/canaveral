@@ -1,6 +1,6 @@
 use crate::{
     client::{Call, Identity},
-    operations::{INVOKE_CAPABILITY, STREAM_CAPABILITIES},
+    generated::routes::{INVOKE_CAPABILITY, STREAM_CAPABILITIES},
     transport::{invalid_frame, Frame, Socket},
     ApiError, CanaveralClient, Credentials, Error, ErrorCode, EventStream, TransportError,
 };

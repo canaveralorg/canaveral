@@ -672,6 +672,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "canaveral-sdk-codegen"
+version = "0.10.0-rc.1"
+dependencies = [
+ "serde_json",
+ "serde_yaml_ng",
+]
+
+[[package]]
 name = "canaveral-storage"
 version = "0.10.0-rc.1"
 dependencies = [

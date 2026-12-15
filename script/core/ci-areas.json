@@ -68,6 +68,7 @@
       "apps/console/"
     ],
     "sdk": [
+      "sdk/codegen/",
       "sdk/rust/"
     ],
     "storage": [],
@@ -161,7 +162,8 @@
     },
     "sdk": {
       "packages": [
-        "canaveral-sdk"
+        "canaveral-sdk",
+        "canaveral-sdk-codegen"
       ]
     },
     "mobile-native": {

@@ -4345,6 +4345,17 @@ coverage:
           - contract::every_request_matches_the_api_description
           - contract::the_guide_lists_every_operation
   - capabilities:
+      - feature:sdk-generated-wire-types
+    checks:
+      - job: core/sdk
+        tests:
+          - types::every_exchange_body_round_trips
+          - types::every_contract_example_round_trips
+          - types::every_component_schema_and_inline_body_has_a_type
+          - types::unknown_fields_and_enum_values_are_tolerated
+          - types::the_error_code_type_is_the_sdk_error_code
+          - types::the_service_member_output_shape_is_generated
+  - capabilities:
       - feature:clients-reach-the-api-only-through-the-sdk
     checks:
       - job: validate

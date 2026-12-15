@@ -22,6 +22,7 @@
     "crates/canaveral-vm": "library",
     "crates/canaverald": "daemon",
     "crates/mobile-native": "library",
+    "sdk/codegen": "tool",
     "sdk/rust": "sdk"
   },
   "kinds": {
