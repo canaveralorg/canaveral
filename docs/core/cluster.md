@@ -309,6 +309,25 @@ key and requires separately recoverable wrapping authority. Keeping a single
 CA on the bootstrap node was rejected because loss of that node could halt
 issuance before custody was transferred.
 
+## Protected execution records
+
+Cluster alone writes a protected execution's records: the lease admission
+ledger, the permit binding and the host contact, under keys whose
+constructors are private to
+[`cluster/protected`](../../crates/canaveral-domain/src/cluster/protected.rs).
+Its port functions there return typed staged writes: `admit` binds the permit
+and then the ledger, `renew` records an accepted renewal and then the host
+contact it proves, `retire` retires a ledger and `retire_for_work` retires the
+live admission bound to one exact piece of container work. Apply reaches the
+first three through the `ExecutionPermits` port in
+[`apply/ports.rs`](../../crates/canaveral-domain/src/apply/ports.rs), whose
+adapter is `ClusterPermits`. Container consumes `retire_for_work` through
+`container_admission_retirement`, which stages the retirement in the same
+transaction as its terminal report, and reads `retired_container_execution`
+before a late exit decides a restart. Neither command keeps a receipt: a
+duplicate is answered from the ledger, so it never applies twice. See
+[owner-scoped record access](foundation.md#owner-scoped-record-access).
+
 ## Forwarded commands and control-role effects
 
 Cluster decides who may relay a command to the replicated log and what a

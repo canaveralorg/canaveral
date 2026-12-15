@@ -881,7 +881,308 @@ pub async fn store_conformance_at_with_clock<S: Store>(
     );
     verify_retention(store, at, operator).await;
     verify_first_owner_setup(store, at, operator, peer).await;
+    // A separate step, so the first-release journal and its goldens stay as
+    // they are. It runs before the membership step, which expires the
+    // operator's session.
+    Box::pin(verify_protected_execution(store, at, operator)).await;
     verify_scoped_memberships(store, at, operator, a, owner_a, peer, expire_receipts).await;
+}
+
+/// Arms a fault that rejects the command carrying `operation` with
+/// `InvalidRequest` once Cluster's protected-execution port has staged more
+/// than `after` writes for it. An admission stages the permit and then the
+/// ledger, so `after: 1` rejects it after the permit was staged. The fault
+/// is disarmed when the guard drops. It is keyed by operation so that a
+/// durable store, which applies on its own thread, sees it too.
+#[must_use = "the fault is disarmed when the guard drops"]
+pub fn fail_stage_after(operation: Uuid, after: usize) -> StageFault {
+    crate::apply::scope::arm_stage_fault(operation, after);
+    StageFault(operation)
+}
+
+/// Disarms the fault [`fail_stage_after`] armed when dropped.
+#[derive(Debug)]
+pub struct StageFault(Uuid);
+
+impl Drop for StageFault {
+    fn drop(&mut self) {
+        crate::apply::scope::disarm_stage_fault(self.0);
+    }
+}
+
+/// One protected execution of a placed VM: its admission at `position`, the
+/// renewal that follows and the commands for both and for its retirement.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProtectedSequence {
+    pub admission: LeaseAdmission,
+    pub renewal: LeaseRenewal,
+}
+
+impl ProtectedSequence {
+    /// The execution `execution_generation` of `vm` in `installation_id`,
+    /// admitted under the roster `position` led by its leader.
+    pub fn new(
+        installation_id: Uuid,
+        vm: &compute::VmExecutionFixture,
+        execution_generation: Uuid,
+        position: LeasePosition,
+    ) -> Self {
+        let execution = ProtectedExecution {
+            installation_id,
+            workload_id: vm.workload_id,
+            node: vm.node,
+            generation: vm.generation,
+            execution_generation,
+            epoch: LEASE_EPOCH,
+            boot_origin: Uuid::from_u128(93),
+            supervisor_origin: 5,
+        };
+        let admission = LeaseAdmission {
+            binding: LeaseBinding::Vm,
+            execution,
+            permit_id: vm.permit.id,
+            admission: LeasePosition {
+                index: position.index + 1,
+                ..position
+            },
+            required_revocation: position.index.saturating_sub(1),
+            roster: position,
+            voter_keys_digest: [7; 32],
+        };
+        let renewal = LeaseRenewal {
+            execution,
+            challenge: 11,
+            sent_nanos: 19,
+            roster: position,
+            voter_keys_digest: [7; 32],
+            duration_nanos: LEASE_DURATION_NS,
+            term_floor: 1,
+            permit_id: admission.permit_id,
+            admission: admission.admission,
+            required_revocation: admission.required_revocation,
+        };
+        Self { admission, renewal }
+    }
+
+    pub fn execution_generation(&self) -> Uuid {
+        self.admission.execution.execution_generation
+    }
+
+    fn internal(at: Timestamp, operation: Uuid, mutation: Mutation) -> Command {
+        Command::V2(CommandV2 {
+            actor: Actor::Internal,
+            at,
+            operation: Some(Operation {
+                id: operation,
+                fingerprint: Fingerprint::of(operation.as_bytes()),
+            }),
+            if_match: None,
+            mutation,
+        })
+    }
+
+    pub fn admit(&self, at: Timestamp, operation: Uuid) -> Command {
+        Self::internal(
+            at,
+            operation,
+            Mutation::AdmitProtectedExecution {
+                admission: self.admission,
+            },
+        )
+    }
+
+    pub fn renew(&self, at: Timestamp, operation: Uuid) -> Command {
+        Self::internal(
+            at,
+            operation,
+            Mutation::RenewProtectedExecution {
+                renewal: self.renewal,
+                committing_term: 1,
+            },
+        )
+    }
+
+    pub fn retire(&self, at: Timestamp, operation: Uuid) -> Command {
+        Self::internal(
+            at,
+            operation,
+            Mutation::RetireProtectedExecution {
+                execution_generation: self.execution_generation(),
+            },
+        )
+    }
+}
+
+/// Places a VM on the store's local node `id(1)` through real apply, as a
+/// protected admission needs: the node gains the VM host role and a
+/// permanent budget, a new organisation's owner creates a project and the VM,
+/// and the node places it and grants itself the report permit.
+async fn place_protected_vm(
+    store: &impl Store,
+    at: Timestamp,
+    operator: Actor,
+    seq: u128,
+) -> compute::VmExecutionFixture {
+    use compute::{vm_object, VmExecutionPlan};
+    let local = || async {
+        let View::Resource(Resource::Node(node)) = read(
+            store,
+            at,
+            Actor::Internal,
+            QueryKind::LocalNode { node_id: id(1) },
+        )
+        .await
+        .unwrap()
+        .value
+        else {
+            panic!("no local fixture node");
+        };
+        node
+    };
+    let host = local().await;
+    let node = NodeActor {
+        node_id: host.id,
+        incarnation: host.cluster.incarnation,
+    };
+    let mut roles = host.cluster.roles.clone();
+    roles.host.insert(HostRole::Vm);
+    let configured = send(
+        store,
+        at,
+        operator,
+        seq,
+        Some(host.version),
+        Mutation::ConfigureNode {
+            node,
+            name: None,
+            roles: Some(roles),
+            tenancy: Some(NodeTenancy::Shared),
+            budgets: Some(NodeBudgets {
+                permanent: Resources {
+                    cpu_millicores: 100,
+                    ..Default::default()
+                },
+                ..host.cluster.budgets
+            }),
+        },
+    )
+    .await;
+    assert!(matches!(configured, Applied::Resource(_)), "{configured:?}");
+    let (organisation_id, owner) = create_org(store, at, operator, seq + 1).await;
+    let project = project(organisation_id);
+    assert!(matches!(
+        send(
+            store,
+            at,
+            owner,
+            seq + 2,
+            None,
+            Mutation::CreateProject {
+                project,
+                name: "Protected VMs".into(),
+                first_owner_id: id(1),
+            }
+        )
+        .await,
+        Applied::Resource(Resource::Project(_))
+    ));
+    let plan = VmExecutionPlan {
+        object: vm_object(project, id(seq + 3)),
+        owner,
+        controller: node,
+        node,
+        architecture: host.inventory.architecture.clone(),
+        at,
+    };
+    let step = |command| async move {
+        let applied = propose(store, command).await;
+        assert!(!matches!(applied, Applied::Rejected(_)), "{applied:?}");
+        applied
+    };
+    step(plan.create()).await;
+    step(plan.assign(local().await.cluster.ledger_revision)).await;
+    let Applied::PermanentPermit(permit) = step(plan.permit()).await else {
+        panic!("no VM permit");
+    };
+    plan.placed(permit)
+}
+
+/// The same protected-execution sequence on every backend: admit, renew and
+/// retire one execution, read its admission and its host's contact, and
+/// replay each command with its operation, which changes nothing. These
+/// commands keep no receipt: a duplicate is answered from the ledger.
+async fn verify_protected_execution(store: &impl Store, at: Timestamp, operator: Actor) {
+    let vm = place_protected_vm(store, at, operator, 93_000).await;
+    let sequence = ProtectedSequence::new(
+        id(1),
+        &vm,
+        id(93_010),
+        LeasePosition {
+            term: 1,
+            index: 51,
+            leader: id(1),
+        },
+    );
+    let admission = QueryKind::LeaseAdmission {
+        execution_generation: sequence.execution_generation(),
+    };
+    let contact = QueryKind::HostContact { node: vm.node };
+    let state = || async {
+        (
+            read(store, at, Actor::Internal, admission.clone())
+                .await
+                .unwrap()
+                .value,
+            read(store, at, Actor::Internal, contact.clone())
+                .await
+                .unwrap()
+                .value,
+        )
+    };
+    assert_eq!(state().await.0, View::LeaseAdmission(None));
+    // Only the daemon's internal actor may read either view.
+    assert!(read(store, at, operator, admission.clone()).await.is_err());
+    assert!(read(store, at, operator, contact.clone()).await.is_err());
+
+    let admit = sequence.admit(at, id(93_011));
+    assert_eq!(propose(store, admit.clone()).await, Applied::Empty);
+    let admitted = state().await;
+    assert_eq!(admitted.0, View::LeaseAdmission(Some(sequence.admission)));
+    // A duplicate admission is the live one: it stages nothing.
+    assert_eq!(propose(store, admit).await, Applied::Empty);
+    assert_eq!(state().await, admitted);
+
+    let renew = sequence.renew(at, id(93_012));
+    assert_eq!(propose(store, renew.clone()).await, Applied::Empty);
+    let renewed = state().await;
+    let View::LeaseAdmission(Some(ledger)) = &renewed.0 else {
+        panic!("no admission after renewal");
+    };
+    assert_eq!(ledger, &sequence.admission);
+    assert!(
+        matches!(&renewed.1, View::HostContact(Some(_))),
+        "{:?}",
+        renewed.1
+    );
+    // A duplicate renewal is refused and records nothing twice.
+    assert_eq!(
+        propose(store, renew).await,
+        Applied::Rejected(ErrorCode::AlreadyExists)
+    );
+    assert_eq!(state().await, renewed);
+
+    let retire = sequence.retire(at, id(93_013));
+    assert_eq!(propose(store, retire.clone()).await, Applied::Empty);
+    let retired = state().await;
+    assert_eq!(retired.1, renewed.1);
+    assert_eq!(propose(store, retire).await, Applied::Empty);
+    assert_eq!(state().await, retired);
+    // A retired execution renews no longer.
+    assert!(matches!(
+        propose(store, sequence.renew(at, id(93_014))).await,
+        Applied::Rejected(_)
+    ));
+    assert_eq!(state().await, retired);
 }
 
 async fn verify_first_owner_setup(

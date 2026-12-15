@@ -187,10 +187,12 @@ struct TestGate {
 
 impl ConsensusGate for TestGate {
     fn requires_leader_proof(&self, command: &Command) -> bool {
+        // A protected renewal is confirmed by its leader, as the daemon's gate
+        // does; the test gate needs no renewal signing for it.
         matches!(&command,
             Command::V2(command) if matches!(command.mutation,
                 canaveral_domain::Mutation::SignIn { session_id, .. } if session_id == Uuid::from_u128(6_200)
-            )
+            ) || matches!(command.mutation, canaveral_domain::Mutation::RenewProtectedExecution { .. })
         )
     }
 
@@ -431,7 +433,11 @@ impl ConsensusGate for TestGate {
                 | canaveral_domain::Mutation::AdvanceClock { .. }
         ) {
             assert_eq!(outcome, &Outcome::V1(canaveral_domain::Applied::Empty));
-        } else {
+        } else if !matches!(
+            body.mutation,
+            canaveral_domain::Mutation::RenewProtectedExecution { .. }
+        ) {
+            // A protected renewal's outcome is the domain's own.
             assert!(matches!(
                 outcome,
                 Outcome::V1(canaveral_domain::Applied::Session(_))
@@ -12556,4 +12562,121 @@ async fn unavailable_causes_are_named_and_shutdown_releases_its_own_lane_holds()
             "unclassified"
         ]
     );
+}
+
+/// The committed `last` renewal of the one protected-execution ledger.
+async fn protected_ledger_last(store: &SqliteStore) -> serde_json::Value {
+    store
+        .database
+        .run(|handle| {
+            let data: Vec<u8> = handle
+                .connection
+                .query_row(
+                    "SELECT data FROM records WHERE instr(CAST(key AS TEXT), '\"lease_admission\"') > 0",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(crate::database::sql_error)?;
+            let value: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            Ok(value["value"]["last"].clone())
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn protected_renewal_across_a_leader_change_applies_at_most_once() {
+    use canaveral_domain::{testing::ProtectedSequence, Applied, LeasePosition};
+    const AT: u64 = 10;
+    let seed = review_seed(290);
+    println!("seed {seed}: a protected renewal whose leader changes before confirmation");
+    let mut group = Group::start_group(seed, 1, GateMode::Test, false).await;
+    let store = group.node(0);
+    // The group bootstraps its first member, the operator included.
+    let vm = crate::tests::placed_vm(store, 41).await;
+    let identity = store.identity();
+    let sequence = ProtectedSequence::new(
+        identity.installation_id,
+        &vm,
+        Uuid::from_u128(42),
+        LeasePosition {
+            term: 1,
+            index: 51,
+            leader: identity.node_id,
+        },
+    );
+    let operation = Uuid::from_u128(0x5c0e_2000);
+    assert_eq!(
+        store.propose(sequence.admit(AT, operation)).await.unwrap(),
+        Applied::Empty.into()
+    );
+    assert_eq!(protected_ledger_last(store).await, serde_json::Value::Null);
+
+    // The leader stages the renewal's intent, then loses its term before
+    // the confirmation.
+    let renew = sequence.renew(AT, Uuid::from_u128(0x5c0e_2001));
+    let authority = store.leader_command_authority().await.unwrap();
+    let request = Box::new(LeaderCommand {
+        authority,
+        command: renew.clone(),
+    });
+    let staged = store
+        .raft
+        .client_write(Prepared::LeaderIntent(request.clone()))
+        .await
+        .unwrap();
+    assert!(staged.data.is_none());
+    let intent = LogPosition::from_log_id(&staged.log_id);
+    group.stop(0).await;
+    group.restart(0).await;
+    assert_eq!(group.leader(usize::MAX).await, 0);
+    let restored = group.node(0);
+    let authority = restored.leader_command_authority().await.unwrap();
+    assert!(authority.term > request.authority.term);
+    // The old term's confirmation applies nothing.
+    let reply = restored
+        .raft
+        .client_write(Prepared::LeaderConfirmation {
+            intent,
+            request: request.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.data, Some(rejected_leader_command()));
+    assert_eq!(
+        protected_ledger_last(restored).await,
+        serde_json::Value::Null
+    );
+
+    // The retry under the new leader applies once.
+    let request = Box::new(LeaderCommand {
+        authority,
+        command: renew,
+    });
+    let staged = restored
+        .raft
+        .client_write(Prepared::LeaderIntent(request.clone()))
+        .await
+        .unwrap();
+    let intent = LogPosition::from_log_id(&staged.log_id);
+    let reply = restored
+        .raft
+        .client_write(Prepared::LeaderConfirmation {
+            intent,
+            request: request.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(reply.data, Some(Applied::Empty.into()));
+    let once = protected_ledger_last(restored).await;
+    assert!(!once.is_null());
+    // A duplicate confirmation of the same intent does not apply it again.
+    let reply = restored
+        .raft
+        .client_write(Prepared::LeaderConfirmation { intent, request })
+        .await
+        .unwrap();
+    assert_ne!(reply.data, Some(Applied::Empty.into()));
+    assert_eq!(protected_ledger_last(restored).await, once);
+    group.close().await;
 }

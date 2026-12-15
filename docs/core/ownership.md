@@ -12,8 +12,8 @@ boundaries below that CI does not yet check are targets.
 
 [`script/boundaries.json`](../../script/boundaries.json) is the machine copy
 of the workspace and module rows below: `components` gives every manifest
-directory a kind, and `modules` gives every domain and daemon module one
-owner. `npm run check:boundaries` fails on an unmapped or stale module, and
+directory a kind and, inside the owner graph, an owner, and `modules` gives
+every domain and daemon module one owner. `npm run check:boundaries` fails on an unmapped or stale module, and
 `npm run check:boundaries -- --report` prints the map. See
 [the module map](../../script/README.md#the-module-map).
 
@@ -47,6 +47,11 @@ the [public contract](api-ownership.md).
 The order below runs from consumers to providers. Only the table grants
 imports. Foundation primitives are a leaf. The Foundation coordinator is
 part of composition and cannot be imported by any domain.
+`owners` in [`script/boundaries.json`](../../script/boundaries.json) is the
+machine-readable copy of the consumer table, and `npm run check:boundaries`
+enforces it, between crates and between converted modules, locally and in
+the validate job; a test fails when the two differ. See
+[the owner order](../../script/README.md#the-owner-order).
 
 ```text
 daemon composition and transaction coordinator
@@ -94,7 +99,11 @@ Cross-check [apply.rs](../../crates/canaveral-domain/src/apply.rs),
 The writer above is also the only source of projections to its listed readers.
 `key_owner` and `handler_owner` in
 [apply/scope.rs](../../crates/canaveral-domain/src/apply/scope.rs) encode
-these tables and the dispatch index below, and change together with them.
+these tables and the dispatch index below, and change together with them;
+the `recordAccess` entries in
+[`script/boundaries.json`](../../script/boundaries.json) list the modules
+that still name the record layout, and
+[Foundation](foundation.md#owner-scoped-record-access) describes the path.
 In test builds every prepared plan is checked against them: a handler that
 stages another owner's key fails unless `LEGACY_FOREIGN_WRITES` lists the
 write with the issue that removes it, or marks a composition arm.
@@ -221,7 +230,9 @@ coordinate cleanup intents and each affected owner deletes its own rows.
 The [workspace](../../Cargo.toml) has 23 members, and the Console is a
 workspace of its own that the core excludes. Every one is a component in
 [`script/boundaries.json`](../../script/boundaries.json); the kind column is
-its `components` entry. The owner publishes the adapter interface to
+its `components` entry, and the owner column its owner. `Mixed` crates name
+`mixed` there and divide by module; contracts, tools, the SDK and clients
+stay outside the owner graph. The owner publishes the adapter interface to
 composition. Reuse applies to the implementation, even where callers need
 narrower interfaces. The 0.9 crates the first version of this table listed
 (guest-agent, guest-protocol, libvirt-native, apple-satellite, runner-client,
@@ -230,12 +241,12 @@ tag `v0.9.0` keeps them.
 
 | Owner | Member directory | Kind | Disposition |
 | --- | --- | --- | --- |
-| Foundation | `crates/canaveral-domain` (split above) | library | Refactor |
+| Mixed | `crates/canaveral-domain` (split above) | library | Refactor |
 | Foundation | `crates/canaveral-store` (SQLite with Raft and snapshots) | persistence | Refactor |
-| Foundation | `crates/canaverald` (composition below) | daemon | Refactor |
-| Foundation | `crates/canaveral-api` (the server's generated wire types) | contract | Reuse; generated, never edited |
-| Foundation | `crates/canaveral-api-gen` (assembles `api/openapi.yaml` and `api/openapi.json` and generates `canaveral-api`) | tool | Reuse |
-| Clients | `sdk/codegen` (`canaveral-sdk-codegen`: writes the SDK route table, error codes and wire types from `api/openapi.yaml`) | tool | Reuse |
+| Mixed | `crates/canaverald` (composition below) | daemon | Refactor |
+| None (contract) | `crates/canaveral-api` (the server's generated wire types) | contract | Reuse; generated, never edited |
+| None (tool) | `crates/canaveral-api-gen` (assembles `api/openapi.yaml` and `api/openapi.json` and generates `canaveral-api`) | tool | Reuse |
+| None (tool) | `sdk/codegen` (`canaveral-sdk-codegen`: writes the SDK route table, error codes and wire types from `api/openapi.yaml`) | tool | Reuse |
 | Clients | `sdk/rust` (the one SDK, D72) | sdk | Refactor onto the generated contract |
 | Clients | `apps/cli` (CLI and MCP) | client | Refactor onto the SDK |
 | Clients | `apps/console` (excluded from the workspace, D73) | client | Reuse |
@@ -244,7 +255,7 @@ tag `v0.9.0` keeps them.
 | Compute | `crates/apple-native` | library | Refactor ownership helper into the Apple driver; kept until a real-hardware Apple trial |
 | Container | `crates/canaveral-container` | library | Reuse containerd, registry transport, unpack, task recovery and output |
 | Storage | `crates/canaveral-storage`, `crates/canaveral-image-cache` | library | Reuse disk and image custody |
-| Storage | `crates/boot-bundle` (an image tool: boot bundle construction and bootstrap inputs) | tool | Reuse |
+| None (tool) | `crates/boot-bundle` (an image tool for Storage: boot bundle construction and bootstrap inputs, outside the daemon's link closure) | tool | Reuse |
 | Network | `crates/canaveral-mesh`, `crates/canaveral-network` | library | Reuse mesh, attachment and resolver adapters |
 | Access | `crates/canaveral-capability`, `crates/canaveral-agent`, `crates/canaveral-agent-protocol` | library | Reuse capability bounds, guest and wire implementation |
 | Environment | `crates/canaveral-mobile`, `crates/mobile-native` | library | Reuse lease logic and the native lease supervisor for the mobile drivers |
@@ -260,7 +271,8 @@ assets stay outside the daemon.
 
 | Owner | Module or responsibility |
 | --- | --- |
-| Foundation | main, lib, config, limits, private_file, transport, diagnostics, cursor, watch, openapi (the contract that the `--openapi` probe prints), api envelope, api/input decoding. Split operation handlers per [API map](api-ownership.md) (`api` is `unsplit`, CVRL-105) |
+| Composition | main, lib, config and the api envelope (`composition` in the module map). Split operation handlers per [API map](api-ownership.md) (`api` is `unsplit`, CVRL-105) |
+| Foundation | limits, private_file, transport, diagnostics, cursor, watch, openapi (the contract that the `--openapi` probe prints), api/input decoding |
 | Lifecycle | local_cli, local_status, install_cli, version and format probes |
 | Identity | auth, request actor and scope validation |
 | Cluster | control_features, control_membership, control_proof, control_renewal, host bootstrap and inventory, node_enrolment root, control, member, replica, renewal, first_placement and placement authority (`node_enrolment` is `unsplit`, CVRL-95) |

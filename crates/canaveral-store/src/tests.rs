@@ -2425,7 +2425,7 @@ async fn current_layout_can_snapshot_and_restore() {
 /// Places a committed Linux VM replica on the local node through real apply,
 /// for a protected VM admission. The first call also creates the project and
 /// gives the node a permanent budget.
-async fn placed_vm(
+pub(super) async fn placed_vm(
     store: &SqliteStore,
     number: u128,
 ) -> canaveral_domain::testing::compute::VmExecutionFixture {
@@ -2633,6 +2633,205 @@ async fn snapshot_install_preserves_renewal_identity_and_retirement() {
         .unwrap();
     restored.shutdown().await.unwrap();
     source.shutdown().await.unwrap();
+}
+
+/// A store with a VM placed on its node and one protected execution of it.
+async fn protected_store(
+    path: &Path,
+) -> (SqliteStore, canaveral_domain::testing::ProtectedSequence) {
+    let store = create(path).await;
+    let identity = store.identity();
+    bootstrap(&store).await;
+    let vm = placed_vm(&store, 31).await;
+    let sequence = canaveral_domain::testing::ProtectedSequence::new(
+        identity.installation_id,
+        &vm,
+        Uuid::from_u128(32),
+        canaveral_domain::LeasePosition {
+            term: 1,
+            index: 51,
+            leader: identity.node_id,
+        },
+    );
+    (store, sequence)
+}
+
+/// Every record row and the change bounds, to prove a command changed nothing.
+async fn committed_rows(store: &SqliteStore) -> (Vec<(Vec<u8>, Vec<u8>)>, (u64, u64)) {
+    store
+        .database
+        .run(|handle| {
+            let mut statement = handle
+                .connection
+                .prepare("SELECT key, data FROM records ORDER BY key")
+                .map_err(database::sql_error)?;
+            let rows = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(database::sql_error)?
+                .collect::<Result<Vec<(Vec<u8>, Vec<u8>)>, _>>()
+                .map_err(database::sql_error)?;
+            let (floor, latest) = Rows::new(&handle.connection, None).change_bounds()?;
+            Ok((rows, (floor.0, latest.0)))
+        })
+        .await
+        .unwrap()
+}
+
+/// Rows whose encoded key names one of the protected-execution families.
+fn protected_rows(rows: &[(Vec<u8>, Vec<u8>)]) -> Vec<String> {
+    rows.iter()
+        .map(|(key, _)| String::from_utf8_lossy(key).into_owned())
+        .filter(|key| key.contains("\"lease_admission\"") || key.contains("\"lease_permit\""))
+        .collect()
+}
+
+fn protected_operation(value: u128) -> Uuid {
+    Uuid::from_u128(0x5c0e_1000 + value)
+}
+
+#[tokio::test]
+async fn protected_rejection_after_early_stage_commits_nothing() {
+    use canaveral_domain::testing::fail_stage_after;
+    let directory = tempdir().unwrap();
+    let (store, sequence) = protected_store(&directory.path().join("store.db")).await;
+    let before = committed_rows(&store).await;
+    {
+        // The admission stages the permit binding, then the ledger: the
+        // second stage fails.
+        let _fault = fail_stage_after(protected_operation(1), 1);
+        assert_eq!(
+            store
+                .propose(sequence.admit(AT, protected_operation(1)))
+                .await
+                .unwrap(),
+            Applied::Rejected(ErrorCode::InvalidRequest).into()
+        );
+    }
+    // No staged write committed, and these commands keep no receipt.
+    assert_eq!(committed_rows(&store).await, before);
+    assert_eq!(
+        store
+            .propose(sequence.admit(AT, protected_operation(1)))
+            .await
+            .unwrap(),
+        Applied::Empty.into()
+    );
+    let admitted = committed_rows(&store).await;
+    assert_eq!(protected_rows(&admitted.0).len(), 2);
+    {
+        // A renewal stages the ledger, then the host contact.
+        let _fault = fail_stage_after(protected_operation(2), 1);
+        assert_eq!(
+            store
+                .propose(sequence.renew(AT, protected_operation(2)))
+                .await
+                .unwrap(),
+            Applied::Rejected(ErrorCode::InvalidRequest).into()
+        );
+    }
+    assert_eq!(committed_rows(&store).await, admitted);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn interrupted_protected_admission_leaves_no_partial_row() {
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("store.db");
+    let (store, sequence) = protected_store(&path).await;
+    let before = committed_rows(&store).await;
+    assert!(protected_rows(&before.0).is_empty());
+    // The apply fails after the permit binding is written and before the
+    // ledger is.
+    store
+        .database
+        .run(|handle| {
+            handle
+                .connection
+                .execute_batch(
+                    "CREATE TEMP TRIGGER interrupt_admission BEFORE INSERT ON records
+             WHEN instr(CAST(new.key AS TEXT), '\"lease_admission\"') > 0
+             BEGIN SELECT RAISE(ABORT, 'test interruption'); END;",
+                )
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(
+            STARTUP_TIMEOUT,
+            store.propose(sequence.admit(AT, protected_operation(3)))
+        )
+        .await
+        .unwrap(),
+        Err(StoreError::Unavailable)
+    );
+    let _ = store.shutdown().await;
+    // Neither the permit binding nor the ledger survived the interruption.
+    let db = Connection::open(&path).unwrap();
+    let mut statement = db.prepare("SELECT key FROM records").unwrap();
+    let keys = statement
+        .query_map([], |row| row.get::<_, Vec<u8>>(0))
+        .unwrap()
+        .map(|key| (key.unwrap(), Vec::new()))
+        .collect::<Vec<_>>();
+    assert!(protected_rows(&keys).is_empty());
+    drop(statement);
+    drop(db);
+    // Recovery replays the committed entry whole: both rows, once.
+    let reopened = open(&path).await;
+    let admission = reopened
+        .read(Query {
+            actor: Actor::Internal,
+            at: AT,
+            kind: QueryKind::LeaseAdmission {
+                execution_generation: sequence.execution_generation(),
+            },
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(admission, View::LeaseAdmission(Some(sequence.admission)));
+    assert_eq!(protected_rows(&committed_rows(&reopened).await.0).len(), 2);
+    reopened.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn duplicate_protected_commands_never_apply_twice() {
+    let directory = tempdir().unwrap();
+    let (store, sequence) = protected_store(&directory.path().join("store.db")).await;
+    for (command, first, repeat) in [
+        (
+            sequence.admit(AT, protected_operation(4)),
+            Applied::Empty,
+            Applied::Empty,
+        ),
+        (
+            sequence.renew(AT, protected_operation(5)),
+            Applied::Empty,
+            Applied::Rejected(ErrorCode::AlreadyExists),
+        ),
+        (
+            sequence.retire(AT, protected_operation(6)),
+            Applied::Empty,
+            Applied::Empty,
+        ),
+    ] {
+        assert_eq!(
+            store.propose(command.clone()).await.unwrap(),
+            first.into(),
+            "{command:?}"
+        );
+        let once = committed_rows(&store).await;
+        assert_eq!(
+            store.propose(command.clone()).await.unwrap(),
+            repeat.into(),
+            "{command:?}"
+        );
+        assert_eq!(committed_rows(&store).await, once, "{command:?}");
+    }
+    store.shutdown().await.unwrap();
 }
 
 #[tokio::test]

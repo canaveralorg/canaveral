@@ -48,6 +48,7 @@ coverage:
           - boundaries::core boundaries reject indirect internal crates and daemon HTTP clients
           - boundaries::daemon boundary rejects API subcommands
           - boundaries::boundary runner reports when cargo is missing
+          - boundaries::a seeded daemon link to a client and an HTTP client fails
           - coverage-checker::client and daemon status commands have separate coverage IDs
           - coverage-checker::Windows installer inventory never invokes Unix command discovery
   - capabilities:
@@ -1000,6 +1001,8 @@ coverage:
           - canaveral_domain::apply::scope::tests::check_plan_rejects_an_unlisted_foreign_write
           - canaveral_domain::apply::identity::tests::identity_staged_writes_keep_their_order
           - canaveral_domain::apply::network::ingress::tests::publication_decides_on_a_scripted_identity
+          - canaveral_domain::apply::scope::tests::protected_execution::rejection_after_early_stage_commits_nothing
+          - canaveral_store::tests::protected_rejection_after_early_stage_commits_nothing
   - capabilities:
       - feature:protected-execution-port
     checks:
@@ -4646,6 +4649,35 @@ coverage:
           - boundaries::a record family is named only in its owner's files
           - boundaries::record family imports through use groups and aliases are caught
           - boundaries::a stale or unnumbered record family exception fails
+  - capabilities:
+      - feature:domain-boundary
+    checks:
+      - job: validate
+        tests:
+          - boundaries::the owner graph accepts the permitted crate edges and rejects every other kind of edge
+          - boundaries::the owner graph is acyclic, Foundation is a leaf and no owner uses composition
+          - boundaries::a component names a known owner, and only inside the owner graph
+          - boundaries::the committed owner graph matches the consumer table in ownership.md
+          - boundaries::the synthetic module map passes the module rules
+          - boundaries::a converted module imports no glob from the root, its parent or a peer, and re-exports none
+          - boundaries::a converted module names no item the crate root only re-exports
+          - boundaries::a converted module reaches other owners only in the owner order and never composition
+          - boundaries::owner edges of converted modules and crates form no cycle
+          - boundaries::a converted module names the record layout only as the port or with its issue
+          - boundaries::module exceptions name their issue and rules and only shrink
+          - boundaries::every fixture a module lists is a heading in its boundary fixtures
+          - boundaries::a synthetic module is converted end to end
+          - boundaries::--complete fails on every module not yet converted and every exception left
+          - boundaries::seeded violations against the repository
+          - boundaries::the unmodified repository passes
+          - boundaries::a seeded peer implementation import into a converted module fails
+          - boundaries::a seeded crate edge against the owner order fails
+          - boundaries::a seeded crate cycle fails
+          - boundaries::seeded direct record access in the daemon fails
+          - boundaries::a seeded unregistered component fails
+          - boundaries::a seeded unregistered module fails
+          - boundaries::a seeded glob import in a converted module fails
+          - boundaries::--complete reports what CVRL-108 must still finish
   - capabilities:
       - feature:boot-bundle-crate
     checks:
@@ -10242,6 +10274,12 @@ coverage:
           - canaveral_domain::apply::compute::compute_tests::renewal_after_a_vm_edit_is_refused
           - command_roundtrip::command_roundtrip
           - canaveral_store::tests::snapshot_install_preserves_renewal_identity_and_retirement
+          - canaveral_domain::apply::scope::tests::protected_execution::rejection_after_early_stage_commits_nothing
+          - canaveral_domain::apply::scope::tests::protected_execution::duplicate_protected_commands_never_apply_twice
+          - canaveral_store::tests::protected_rejection_after_early_stage_commits_nothing
+          - canaveral_store::tests::interrupted_protected_admission_leaves_no_partial_row
+          - canaveral_store::tests::duplicate_protected_commands_never_apply_twice
+          - canaveral_store::replication::tests::protected_renewal_across_a_leader_change_applies_at_most_once
   - capabilities:
       - feature:lease-control-heartbeat-mtls
       - feature:lease-control-same-term-transport-retry

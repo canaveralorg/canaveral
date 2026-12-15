@@ -291,6 +291,49 @@ an internal query. The daemon checks the password and sends an internal
 account version changed. Internal actors and private views are never mapped
 from HTTP input.
 
+### Owner-scoped record access
+
+The record layout (`Record`, `RecordKey`, `Reader`, `Transaction`, `apply`,
+`read_view` and `scan_changes`) is public only as the persistence facade,
+`canaveral_domain::persistence`; the crate root does not re-export it. Outside
+the domain, only the `persistence` component, `canaveral-store`, imports the
+facade, plus the daemon files that `persistenceAccessExceptions` in
+[`script/boundaries.json`](../../script/boundaries.json) lists with their
+issues. That list only shrinks, and `npm run check:boundaries` enforces it;
+inside the domain, the `recordAccess` entries list the modules that still
+name the layout. [Ownership](ownership.md#replicated-records) holds the
+tables of who writes which key.
+
+Within apply, an owner writes through its own typed keys. A key type
+implements `OwnedKey`, which names its owner and its value type. A port
+reads through an `OwnerView`, the committed rows with the plan's staged
+writes laid over them, and returns `Staged` writes, which can only be built
+from an owned key and its typed value. `Plan::stage` adds them to the plan;
+`Plan::put` remains the adapter for handlers whose owner has no typed port
+yet. `key_owner` and `handler_owner` in
+[`apply/scope.rs`](../../crates/canaveral-domain/src/apply/scope.rs) classify
+every key and every mutation exhaustively. Under test and the `testing`
+feature, every prepared plan is checked against them: a handler that stages
+another owner's key fails unless `LEGACY_FOREIGN_WRITES` lists the write with
+the issue that removes it, and each extraction deletes its own rows.
+
+Some keys are sealed: their constructor is private to the owner, so no other
+module or crate can build one. The protected-execution keys are the first:
+only Cluster builds the lease admission, permit and host-contact keys, and
+another crate can decode a stored key through the facade but not build one.
+The owners' typed facts, reservations and permits are the ports in
+[`apply/ports.rs`](../../crates/canaveral-domain/src/apply/ports.rs), each
+with an adapter over today's code and an in-memory fake for tests.
+
+None of this changes the commit order. Apply prepares the plan, writes its
+rows, projects member names, appends each change after
+`ephemeral::record_terminal`, writes the receipt and schedules maintenance;
+a replicated store keeps its `control_command` savepoint around the command.
+`canaveral_domain::testing::fail_stage_after` lets a test reject a command
+after an early staged write, to prove that nothing of it commits.
+
+### Backends
+
 Implement `Reader` with exact typed key lookups and bounded, ordered scans over
 the read snapshot. Implement `Transaction` over the same read interface plus
 row replacement and change append. For each committed entry, open one SQLite

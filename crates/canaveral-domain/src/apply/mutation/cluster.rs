@@ -967,6 +967,14 @@ fn protected_execution(reader: &impl Reader, command: &CommandV2) -> Decision<Pl
         } => ClusterPermits.retire(&mut plan, reader, *execution_generation)?,
         _ => return Err(StoreError::Corrupt.into()),
     }
+    // A test's armed fault turns a later staged write into a rejection.
+    #[cfg(any(test, feature = "testing"))]
+    if crate::apply::scope::stage_fault_tripped(
+        command.operation.as_ref().map(|operation| operation.id),
+        plan.ported.len(),
+    ) {
+        return Err(ErrorCode::InvalidRequest.into());
+    }
     Ok(plan)
 }
 

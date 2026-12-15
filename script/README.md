@@ -13,7 +13,8 @@ private. It has no dependencies and publishes nothing.
 | `node --test tools/linux-guest-builder/*.test.mjs` | Runs the Linux guest builder tests |
 | `node script/release/cli.mjs` | Packages, verifies and writes notes for a release, see [releasing](../docs/core/releasing.md) |
 | `npm run check:no-python` | Scans tracked and new files for Python sources, interpreter calls and embedded source |
-| `npm run check:boundaries` | Checks that the daemon and the CLI stay separate programs: their workspace dependencies, HTTP clients, daemon subcommands and static assets, plus the component registry, record and persistence access and the module map below. `-- --report` prints the module map. Needs cargo. |
+| `npm run check:boundaries` | Checks that the daemon and the CLI stay separate programs: their workspace dependencies, HTTP clients, daemon subcommands and static assets, plus the component registry, the owner order, record and persistence access and the module map below. `-- --report` prints the module map and what each module still breaks; `-- --complete` adds the end state. Needs cargo. |
+| `node script/check_boundaries.mjs --seed-compile` | Local only, not in CI: compiles a scratch copy of the domain crate with a module that builds a sealed Cluster key, and expects a privacy error |
 | `node script/verify_linux_boot_inputs.mjs` | Read-only check of Linux boot bundle inputs, see [Linux boot bundle](../docs/linux-boot-bundle.md) |
 
 | Path | Contains |
@@ -34,6 +35,28 @@ A `contract` is a generated wire-types crate that depends on no workspace
 crate except another contract. `npm run check:boundaries` rejects a manifest
 without a component, a component without a manifest, an edge its kind does not
 allow and a cycle between components.
+
+## The owner order
+
+Decision 8 orders the owners: Access > Environment > {Compute, Container} >
+{Network, Storage} > Cluster > Identity > Foundation. `owners` is the
+machine-readable copy of the consumer table under 'Permitted dependencies' in
+the [ownership map](../docs/core/ownership.md): each owner lists the owners it
+may use, as the table grants them and not their closure. Host and Lifecycle
+follow the outer publisher table, and `composition`, the daemon's composition
+and the transaction coordinator, may use every owner. The check rejects a
+cycle, a Foundation that uses anything and any owner that uses composition, and
+a test fails when `owners` and the table differ.
+
+A `daemon`, `library` or `persistence` component names its owner after its
+kind, as in `"crates/canaveral-vm": "library compute"`, or `mixed` for a
+crate whose modules have several owners: the domain and the daemon, which the
+module map below divides. Clients, the SDK, tools and the contract crate name
+no owner; their kinds govern them. Every crate edge between owned components,
+whether normal, build or development, behind a feature or for one platform,
+stays within one owner or is one that `owners` permits. The metadata is read
+with `--all-features` and without a platform filter for that reason. A change
+that adds a crate registers its kind and owner in the same commit.
 
 The same check rejects a file outside `crates/canaveral-domain` and the
 `persistence` component that names `Record`, `RecordKey`, `Reader`,
@@ -65,8 +88,8 @@ not mapped. An entry reads:
 
 | Entry | Meaning |
 | --- | --- |
-| `identity` | Identity owns the module |
-| `identity converted` | As above, and the module reaches a mapped peer only through the peer's root: a `crate::` path into a peer's submodule fails |
+| `identity` | Identity owns the module; the owner rules below are reported, not enforced |
+| `identity converted` | As above, and the module keeps the owner rules: it reaches a mapped peer only through the peer's root, so a `crate::` path into a peer's submodule fails |
 | `unsplit compute container CVRL-103` | The module still holds several owners' code; the issue splits it |
 | `alias cluster CVRL-95` | A path kept for old callers, a module or a `use … as name;`; the issue removes it |
 
@@ -79,9 +102,51 @@ only `apply/endpoint_projection.rs` combines Container readiness with Network.
 `npm run check:boundaries -- --report` prints the map, needs no cargo, and
 fails only on the module rules.
 
+`composition` marks the coordinator: the domain's `apply` root and its
+`apply::mutation` dispatch root (both still `unsplit`), the daemon's `config`
+and the `api` envelope. Foundation keeps the primitives, such as `model`,
+`store`, `wire` and `cursor`, and the persistence facade.
+
+Outside test code, a `converted` module also keeps these owner rules, named
+as an exception cites them:
+
+| Rule | What it rejects |
+| --- | --- |
+| `glob` | `use crate::*`, a glob of the parent (`use super::*`) or of a peer, and any `pub use …::*`; a `#[cfg(test)]` item or a `*_tests.rs` file may glob its parent |
+| `root-path` | A single-segment `crate::Name` for an item the crate root only re-exports; name the owner's module instead |
+| `owner-order` | A path into another owner's module that `owners` does not permit, and any path into a `composition` module |
+| `record` | A `Record`, `RecordKey`, `Reader`, `Transaction`, `read_view` or `scan_changes` path; the `key_owner` ratchet in `apply/scope.rs` stays the precise guard for writes |
+
+The owner edges of converted modules, with the crate edges, form no cycle.
+`recordAccess` marks the persistence port (`port`), and lists each converted
+module that still names the record layout with its issue. `moduleExceptions`
+lists, for each converted module, the issue that clears it and the rules it
+still breaks. Both lists only shrink: an entry whose module no longer breaks
+the rule fails, so the change that fixes a module deletes its entry.
+`fixtures` names, per module, the negative-compile fixtures that its crate's
+`src/boundary_fixtures.rs` holds as `# <name>` headings; a missing heading
+fails.
+
+`--report` lists, after the map, every crossing a module not yet converted
+would break, and the crossings an exception excuses: the extraction owners'
+to-do list. `node script/check_boundaries.mjs --complete` also fails on every
+module that is not converted and on every `moduleExceptions`,
+`persistenceAccessExceptions` and issue-bearing `recordAccess` entry. It
+fails today; CVRL-108 switches it on.
+
+`check_boundaries.test.mjs` also runs the real check on the real repository
+and its Cargo metadata, with one violation seeded at a time: a peer
+implementation import, an edge against the owner order, a crate cycle, direct
+record access, a daemon link to a client, an unregistered component or module,
+and a glob import. It needs cargo, and fails rather than skips without it.
+`--seed-compile` proves in a scratch copy of the domain crate that a module
+outside Cluster cannot build a sealed protected-execution key; it compiles the
+crate, so it runs locally and not in CI.
+
 From now on, a change that adds, removes or renames a mapped module edits its
 own `modules` line in the same pull request, and a change that moves a module behind
-its peers' roots marks it `converted`.
+its peers' roots and passes the owner rules marks it `converted`, in the same
+commit.
 
 ## Record families
 

@@ -1,14 +1,15 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
-import { test } from 'node:test';
+import { before, describe, test } from 'node:test';
 import {
   consolePackage, consoleViolations, coreDependencyViolations, daemonAssetViolations,
   daemonCommandViolations, declaredModules, formatRegistry, kinds, moduleMapViolations, moduleReport,
   networkPeerViolations, parseModuleEntry, persistenceAccessViolations, recordAccessViolations, recordFamilyNames,
   recordFamilyViolations, registryViolations, rustPaths,
-  sdkViolations,
+  sdkViolations, parseComponent, ownerGraph, ownerGraphViolations, ownerDocDrift, documentedOwnerGraph, cyclesOf,
+  moduleRuleFindings, moduleRuleViolations, completeViolations, conversionReport, checkRepository, cargoMetadata, owners,
 } from './check_boundaries.mjs';
 
 test('core boundaries reject indirect internal crates and daemon HTTP clients', () => {
@@ -350,7 +351,7 @@ test('the committed registry is sorted, one entry per line, with known kinds', (
     for (const target of allowed) assert.ok(kinds.includes(target), `${kind} allows the unknown kind ${target}`);
   }
   assert.deepEqual(registry.kinds.contract, ['contract']);
-  for (const kind of Object.values(registry.components)) assert.ok(kinds.includes(kind), kind);
+  for (const value of Object.values(registry.components)) assert.ok(kinds.includes(parseComponent(value).kind), value);
   assert.equal(formatRegistry({ b: { y: ['b', 'a'], x: 'k' }, a: {} }), '{\n  "a": {},\n  "b": {\n    "x": "k",\n    "y": ["a", "b"]\n  }\n}\n');
 });
 
@@ -664,4 +665,455 @@ test('a stale or unnumbered record family exception fails', () => {
   const committed = JSON.parse(readFileSync(new URL('./boundaries.json', import.meta.url), 'utf8'));
   for (const issue of Object.values(committed.recordFamilyExceptions)) assert.match(issue, /^CVRL-\d+$/);
   for (const module of Object.values(committed.recordFamilies)) assert.ok(module in committed.modules, module);
+});
+
+const committed = () => JSON.parse(readFileSync(new URL('./boundaries.json', import.meta.url), 'utf8'));
+const emptyMetadata = { workspace_root: '/w', workspace_members: [], packages: [] };
+const ownedPackage = (directory, dependencies = []) => ({
+  id: directory, name: directory.split('/').pop(), manifest_path: `/w/${directory}/Cargo.toml`,
+  dependencies: dependencies.map(({ to, kind = null, optional = false, target = null }) => ({
+    name: to.split('/').pop(), kind, optional, target, path: `/w/${to}`,
+  })),
+});
+
+test('the owner graph accepts the permitted crate edges and rejects every other kind of edge', () => {
+  const registry = {
+    owners: committed().owners,
+    components: {
+      'crates/access-lib': 'library access', 'crates/cluster-lib': 'library cluster', 'crates/dom': 'library mixed',
+      'crates/env-lib': 'library environment', 'crates/foundation-lib': 'persistence foundation',
+      'crates/net-lib': 'library network', 'crates/store-lib': 'library storage', 'crates/tool': 'tool',
+    },
+  };
+  const metadata = edges => {
+    const packages = Object.keys(registry.components).map(directory => ownedPackage(directory, edges[directory] ?? []));
+    return { workspace_root: '/w', workspace_members: packages.map(pkg => pkg.id), packages };
+  };
+  const permitted = {
+    'crates/store-lib': [{ to: 'crates/cluster-lib' }, { to: 'crates/foundation-lib' }],
+    'crates/env-lib': [{ to: 'crates/cluster-lib', kind: 'dev' }],
+    'crates/access-lib': [{ to: 'crates/env-lib' }, { to: 'crates/access-lib', kind: 'dev' }],
+    // A mixed crate's edges pass here; the module rules judge them.
+    'crates/cluster-lib': [{ to: 'crates/dom' }],
+    'crates/dom': [{ to: 'crates/access-lib' }],
+    // A tool is outside the owner graph.
+    'crates/tool': [{ to: 'crates/access-lib' }],
+  };
+  assert.deepEqual(ownerGraphViolations(metadata(permitted), registry), []);
+  const { edges } = ownerGraph(metadata(permitted), registry);
+  assert.deepEqual([...edges.get('storage')].sort(), ['cluster', 'foundation']);
+  const seeded = {
+    ...permitted,
+    // Storage reaching up to Access.
+    'crates/store-lib': [...permitted['crates/store-lib'], { to: 'crates/access-lib' }],
+    // A reverse edge through a development dependency.
+    'crates/cluster-lib': [...permitted['crates/cluster-lib'], { to: 'crates/env-lib', kind: 'dev' }],
+    // A reverse edge behind a feature.
+    'crates/net-lib': [{ to: 'crates/store-lib', optional: true }],
+    // A reverse edge for one platform, at build time.
+    'crates/foundation-lib': [{ to: 'crates/cluster-lib', kind: 'build', target: 'cfg(unix)' }],
+  };
+  assert.deepEqual(ownerGraphViolations(metadata(seeded), registry).sort(), [
+    'crates/cluster-lib (cluster) depends on crates/env-lib (environment) (dev): cluster may not use environment',
+    'crates/foundation-lib (foundation) depends on crates/cluster-lib (cluster) (build, for cfg(unix)): foundation may not use cluster',
+    'crates/net-lib (network) depends on crates/store-lib (storage) (optional): network may not use storage',
+    'crates/store-lib (storage) depends on crates/access-lib (access): storage may not use access',
+  ]);
+});
+
+test('the owner graph is acyclic, Foundation is a leaf and no owner uses composition', () => {
+  const graph = committed().owners;
+  assert.deepEqual(Object.keys(graph).sort(), [...owners].sort());
+  assert.deepEqual(graph.foundation, []);
+  assert.deepEqual(graph.composition, owners.filter(owner => owner !== 'composition'));
+  assert.deepEqual(ownerGraphViolations(emptyMetadata, { owners: graph, components: {} }), []);
+  const seeded = change => ownerGraphViolations(emptyMetadata, { owners: { ...graph, ...change }, components: {} });
+  // A back edge: Identity using Cluster.
+  assert.deepEqual(seeded({ identity: ['cluster', 'foundation'] }), ['owners form a cycle: cluster, identity']);
+  assert.deepEqual(seeded({ foundation: ['identity'] }), [
+    'foundation is a leaf but uses identity',
+    'owners form a cycle: foundation, identity',
+  ]);
+  assert.deepEqual(seeded({ network: [...graph.network, 'composition'] }), [
+    'network uses composition, which no owner may use',
+  ]);
+  const { lifecycle, ...withoutLifecycle } = graph;
+  assert.ok(lifecycle);
+  assert.deepEqual(ownerGraphViolations(emptyMetadata, {
+    owners: { ...withoutLifecycle, billing: ['foundation'], storage: [...graph.storage, 'billing'] }, components: {},
+  }), [
+    'owners names the unknown owner billing',
+    'owners has no entry for lifecycle',
+    'storage uses the unknown owner billing',
+  ]);
+  assert.deepEqual(cyclesOf(['a', 'b', 'c'], new Map([['a', ['b']], ['b', ['a']], ['c', ['c']]])), [['a', 'b'], ['c']]);
+});
+
+test('a component names a known owner, and only inside the owner graph', () => {
+  const registry = {
+    owners: committed().owners,
+    components: {
+      'crates/a': 'library', 'crates/b': 'tool storage', 'crates/c': 'library billing',
+      'crates/d': 'library storage extra', 'crates/e': 'daemon mixed', 'sdk/rust': 'sdk',
+    },
+  };
+  assert.deepEqual(ownerGraphViolations(emptyMetadata, registry), [
+    'crates/a (library) names no owner',
+    'crates/b (tool) is outside the owner graph but names the owner storage',
+    'crates/c has the unknown owner billing',
+    'crates/d has a malformed component entry "library storage extra": expected a kind and at most one owner',
+  ]);
+  assert.deepEqual(parseComponent('persistence foundation'), { kind: 'persistence', owner: 'foundation', malformed: false });
+  assert.deepEqual(parseComponent('client'), { kind: 'client', owner: null, malformed: false });
+  // Every library, daemon and persistence component of the committed registry has its owner.
+  assert.deepEqual(ownerGraphViolations(emptyMetadata, committed()), []);
+});
+
+test('the committed owner graph matches the consumer table in ownership.md', () => {
+  const markdown = readFileSync(new URL('../docs/core/ownership.md', import.meta.url), 'utf8');
+  const registry = committed();
+  assert.deepEqual(ownerDocDrift(markdown, registry.owners), []);
+  assert.deepEqual(documentedOwnerGraph(markdown).identity, ['foundation']);
+  assert.deepEqual(documentedOwnerGraph(markdown).foundation, []);
+  // The document grants Storage the use of Network: the copy drifts.
+  const row = '| Network | Project attachment, endpoint lease and publication result | Compute, Container |';
+  assert.ok(markdown.includes(row));
+  assert.deepEqual(ownerDocDrift(markdown.replace(row, row.replace('Compute, Container', 'Compute, Container, Storage')), registry.owners), [
+    'storage: ownership.md grants [cluster, foundation, identity, network] but boundaries.json lists [cluster, foundation, identity]',
+  ]);
+  // boundaries.json drops a grant the document makes.
+  const narrowed = { ...registry.owners, access: registry.owners.access.filter(owner => owner !== 'identity') };
+  assert.deepEqual(ownerDocDrift(markdown, narrowed), [
+    'access: ownership.md grants [cluster, compute, container, environment, foundation, identity] but boundaries.json lists [cluster, compute, container, environment, foundation]',
+  ]);
+  assert.throws(() => documentedOwnerGraph('# Core ownership\n'), /no Permitted dependencies section/);
+});
+
+const domain = 'crates/canaveral-domain/src';
+const ruleFiles = () => new Map([
+  [`${domain}/lib.rs`, 'mod apply;\nmod boundary_fixtures;\nmod cluster;\nmod compose;\nmod identity;\nmod lease_scope;\nmod persistence;\npub use cluster::*;\npub struct Version;'],
+  [`${domain}/apply.rs`, 'mod storage;\npub struct Plan;'],
+  [`${domain}/apply/storage.rs`, 'use crate::cluster::Permit;\nuse crate::Version;\nfn f(_: Permit, _: Version) {}'],
+  [`${domain}/boundary_fixtures.rs`, '//! # sealed-keys\n//!\n//! ```compile_fail\n//! ```'],
+  [`${domain}/cluster/mod.rs`, 'mod protected;\npub use protected::Permit;\nuse crate::identity::Actor;'],
+  [`${domain}/cluster/protected.rs`, 'pub struct Permit;'],
+  [`${domain}/compose.rs`, 'pub struct Coordinator;'],
+  [`${domain}/identity.rs`, 'pub struct Actor;\n#[cfg(test)]\nmod tests { use super::*; use crate::Permit; }'],
+  [`${domain}/lease_scope.rs`, 'pub struct Scope;'],
+  [`${domain}/persistence.rs`, 'pub struct RecordKey;\nfn read(_: &dyn crate::persistence::Reader) {}'],
+]);
+const ruleRegistry = () => ({
+  owners: committed().owners,
+  fixtures: { 'canaveral-domain::cluster': ['sealed-keys'] },
+  modules: {
+    'canaveral-domain::apply': 'unsplit composition storage CVRL-95',
+    'canaveral-domain::apply::storage': 'storage converted',
+    'canaveral-domain::boundary_fixtures': 'foundation converted',
+    'canaveral-domain::cluster': 'cluster converted',
+    'canaveral-domain::compose': 'composition',
+    'canaveral-domain::identity': 'identity converted',
+    'canaveral-domain::lease_scope': 'environment converted',
+    'canaveral-domain::persistence': 'foundation converted',
+  },
+  recordAccess: { 'canaveral-domain::persistence': 'port' },
+});
+const storageFile = `${domain}/apply/storage.rs`;
+const inStorage = `${storageFile} in converted canaveral-domain::apply::storage`;
+const seededRules = (path, source, registry = ruleRegistry()) => {
+  const files = ruleFiles();
+  files.set(path, `${files.get(path)}\n${source}`);
+  return moduleRuleViolations(files, registry);
+};
+
+test('the synthetic module map passes the module rules', () => {
+  assert.deepEqual(moduleMapViolations(ruleFiles(), ruleRegistry().modules), []);
+  assert.deepEqual(moduleRuleViolations(ruleFiles(), ruleRegistry()), []);
+});
+
+test('a converted module imports no glob from the root, its parent or a peer, and re-exports none', () => {
+  assert.deepEqual(seededRules(storageFile, 'use crate::*;\nuse crate::cluster::*;\nuse super::*;\npub use self::inner::*;\nuse crate::apply::storage::inner::*;'), [
+    `${inStorage} imports the glob crate::*`,
+    `${inStorage} imports the glob crate::cluster::*`,
+    `${inStorage} imports the glob super::*`,
+    `${inStorage} re-exports the glob self::inner::*`,
+  ]);
+  // A test may glob its parent.
+  assert.deepEqual(seededRules(storageFile, '#[cfg(test)]\nmod tests { use super::*; }'), []);
+});
+
+test('a converted module names no item the crate root only re-exports', () => {
+  assert.deepEqual(seededRules(storageFile, 'fn g(_: crate::Permit, _: crate::Version) {}'), [
+    `${inStorage} names crate::Permit, which the crate root only re-exports`,
+  ]);
+});
+
+test('a converted module reaches other owners only in the owner order and never composition', () => {
+  assert.deepEqual(seededRules(storageFile, 'use crate::lease_scope::Scope;\nuse crate::compose::Coordinator;'), [
+    `${inStorage} imports the composition module canaveral-domain::compose`,
+    `${inStorage} reaches canaveral-domain::lease_scope (environment), which storage may not use`,
+  ]);
+  // A peer implementation import: past the peer's published root.
+  const files = ruleFiles();
+  files.set(storageFile, 'use crate::cluster::protected::Permit;');
+  assert.deepEqual(moduleMapViolations(files, ruleRegistry().modules), [
+    `${inStorage} reaches crate::cluster::protected instead of the root of canaveral-domain::cluster`,
+  ]);
+  // A module that is only mapped is not held to the order.
+  const registry = ruleRegistry();
+  registry.modules['canaveral-domain::apply::storage'] = 'storage';
+  assert.deepEqual(seededRules(storageFile, 'use crate::lease_scope::Scope;', registry), []);
+});
+
+test('owner edges of converted modules and crates form no cycle', () => {
+  const identity = `${domain}/identity.rs in converted canaveral-domain::identity`;
+  assert.deepEqual(seededRules(`${domain}/identity.rs`, 'fn g(_: crate::cluster::Permit) {}'), [
+    `${identity} reaches canaveral-domain::cluster (cluster), which identity may not use`,
+    'owner edges form a cycle: cluster, identity',
+  ]);
+  // A crate edge closes the cycle as well.
+  assert.deepEqual(moduleRuleViolations(ruleFiles(), ruleRegistry(), new Map([['identity', new Set(['cluster'])]])), [
+    'owner edges form a cycle: cluster, identity',
+  ]);
+});
+
+test('a converted module names the record layout only as the port or with its issue', () => {
+  const seeded = 'fn g(_: crate::persistence::RecordKey) {}';
+  assert.deepEqual(seededRules(storageFile, seeded), [
+    `${inStorage} names the record layout as crate::persistence::RecordKey`,
+  ]);
+  const registry = ruleRegistry();
+  registry.recordAccess['canaveral-domain::apply::storage'] = 'CVRL-92';
+  assert.deepEqual(seededRules(storageFile, seeded, registry), []);
+  // The entry only shrinks: once the module is clean it fails, and it names its issue.
+  assert.deepEqual(moduleRuleViolations(ruleFiles(), registry), [
+    'canaveral-domain::apply::storage is a stale record access entry (CVRL-92)',
+  ]);
+  registry.recordAccess['canaveral-domain::apply::storage'] = 'later';
+  assert.deepEqual(moduleRuleViolations(ruleFiles(), registry), [
+    'canaveral-domain::apply::storage has a record access entry without an issue ID',
+  ]);
+});
+
+test('module exceptions name their issue and rules and only shrink', () => {
+  const registry = ruleRegistry();
+  registry.moduleExceptions = { 'canaveral-domain::apply::storage': 'CVRL-108 glob' };
+  assert.deepEqual(seededRules(storageFile, 'use crate::*;', registry), []);
+  assert.deepEqual(seededRules(storageFile, 'use crate::*;\nfn g(_: crate::Permit) {}', registry), [
+    `${inStorage} names crate::Permit, which the crate root only re-exports`,
+  ]);
+  assert.deepEqual(moduleRuleViolations(ruleFiles(), registry), [
+    'canaveral-domain::apply::storage is a stale module exception for glob (CVRL-108)',
+  ]);
+  registry.moduleExceptions = {
+    'canaveral-domain::apply::storage': 'CVRL-108 everything',
+    'canaveral-domain::compose': 'CVRL-108 glob',
+  };
+  assert.deepEqual(seededRules(`${domain}/compose.rs`, 'use crate::*;', registry), [
+    'canaveral-domain::apply::storage has a malformed module exception "CVRL-108 everything": expected an issue ID and rules from glob, owner-order, record, root-path',
+    'canaveral-domain::compose has a module exception but is not converted',
+  ]);
+});
+
+test('every fixture a module lists is a heading in its boundary fixtures', () => {
+  const registry = ruleRegistry();
+  registry.fixtures['canaveral-domain::cluster'].push('missing');
+  registry.fixtures['canaveral-domain::gone'] = ['sealed-keys'];
+  assert.deepEqual(moduleRuleViolations(ruleFiles(), registry), [
+    'canaveral-domain::cluster lists the fixture "missing" but crates/canaveral-domain/src/boundary_fixtures.rs has no such heading',
+    'canaveral-domain::gone lists fixtures but is not mapped',
+  ]);
+});
+
+test('a synthetic module is converted end to end', () => {
+  const files = ruleFiles();
+  const registry = ruleRegistry();
+  files.set(`${domain}/lib.rs`, `${files.get(`${domain}/lib.rs`)}\nmod billing;`);
+  assert.deepEqual(moduleMapViolations(files, registry.modules), ['canaveral-domain::billing is not mapped to an owner']);
+  // Mapped first: the rules are reported as its to-do list, not enforced.
+  registry.modules['canaveral-domain::billing'] = 'storage';
+  files.set(`${domain}/billing.rs`, 'use crate::*;\nuse crate::lease_scope::Scope;');
+  assert.deepEqual(moduleRuleViolations(files, registry), []);
+  assert.equal(conversionReport(files, registry), [
+    'To convert or to clear:',
+    'canaveral-domain::billing (storage)',
+    `  glob: ${domain}/billing.rs imports the glob crate::*`,
+    `  owner-order: ${domain}/billing.rs reaches canaveral-domain::lease_scope (environment), which storage may not use`,
+  ].join('\n'));
+  assert.ok(completeViolations(registry).includes('canaveral-domain::billing is not converted'));
+  // The extraction clears the crossings and flips its own line.
+  files.set(`${domain}/billing.rs`, 'use crate::cluster::Permit;\npub struct Invoice(Permit);');
+  assert.equal(conversionReport(files, registry), 'Every module passes the owner rules.');
+  registry.modules['canaveral-domain::billing'] = 'storage converted';
+  assert.deepEqual(moduleMapViolations(files, registry.modules), []);
+  assert.deepEqual(moduleRuleViolations(files, registry), []);
+  assert.ok(!completeViolations(registry).some(violation => violation.startsWith('canaveral-domain::billing')));
+});
+
+test('--complete fails on every module not yet converted and every exception left', () => {
+  const registry = ruleRegistry();
+  registry.moduleExceptions = { 'canaveral-domain::cluster': 'CVRL-108 root-path' };
+  registry.recordAccess['canaveral-domain::cluster'] = 'CVRL-92';
+  registry.persistenceAccessExceptions = { 'crates/canaverald/src/control.rs': 'CVRL-95' };
+  registry.modules['canaveral-domain::alias'] = 'alias cluster CVRL-95';
+  assert.deepEqual(completeViolations(registry), [
+    'canaveral-domain::alias is alias (CVRL-95)',
+    'canaveral-domain::apply is unsplit (CVRL-95)',
+    'canaveral-domain::compose is not converted',
+    'canaveral-domain::cluster still has a moduleExceptions entry (CVRL-108 root-path)',
+    'crates/canaverald/src/control.rs still has a persistenceAccessExceptions entry (CVRL-95)',
+    'canaveral-domain::cluster still names the record layout (CVRL-92)',
+  ]);
+  delete registry.modules['canaveral-domain::alias'];
+  registry.modules['canaveral-domain::apply'] = 'composition converted';
+  registry.modules['canaveral-domain::compose'] = 'composition converted';
+  delete registry.moduleExceptions;
+  delete registry.persistenceAccessExceptions;
+  delete registry.recordAccess['canaveral-domain::cluster'];
+  assert.deepEqual(completeViolations(registry), []);
+});
+
+describe('seeded violations against the repository', () => {
+  let metadata;
+  before(() => {
+    try {
+      metadata = cargoMetadata();
+    } catch (error) {
+      // A skipped test supplies no coverage, so a missing cargo fails.
+      throw new Error(`The seeded boundary tests need cargo on PATH to read the workspace metadata: ${error.message}`);
+    }
+  });
+  const registry = committed();
+  const root = fileURLToPath(new URL('..', import.meta.url)).replace(/\/$/, '');
+  const read = path => readFileSync(`${root}/${path}`, 'utf8');
+  const copy = () => structuredClone(metadata);
+  const pkg = (data, name) => data.packages.find(item => item.name === name && data.workspace_members.includes(item.id));
+  const entries = Object.entries(registry.modules).map(([key, value]) => [key, parseModuleEntry(value)]);
+  const fileOf = key => {
+    const base = `${domain}/${key.split('::').slice(1).join('/')}`;
+    return [`${base}.rs`, `${base}/mod.rs`].find(path => existsSync(`${root}/${path}`));
+  };
+  const converted = entries.filter(([key, entry]) => key.startsWith('canaveral-domain::') && entry.status === 'converted' && fileOf(key));
+
+  test('the unmodified repository passes', () => {
+    assert.deepEqual(checkRepository({ metadata }), []);
+  });
+
+  test('a seeded peer implementation import into a converted module fails', () => {
+    // A converted module, and a peer of another owner it may use that has a private submodule.
+    let seed;
+    for (const [key, entry] of converted) {
+      for (const [peer, peerEntry] of entries) {
+        if (!peer.startsWith('canaveral-domain::') || peerEntry.status === 'unsplit' || !fileOf(peer)) continue;
+        if (peer === key || peer.startsWith(`${key}::`) || key.startsWith(`${peer}::`)) continue;
+        if (!(registry.owners[entry.owners[0]] ?? []).includes(peerEntry.owners[0])) continue;
+        const child = declaredModules(read(fileOf(peer))).modules.find(name => !(`${peer}::${name}` in registry.modules));
+        if (child) {
+          seed = { key, peer, child };
+          break;
+        }
+      }
+      if (seed) break;
+    }
+    assert.ok(seed, 'no converted module with a permitted peer that has a private submodule');
+    const path = fileOf(seed.key);
+    const peerPath = seed.peer.split('::').slice(1).join('::');
+    const overlay = new Map([[path, `${read(path)}\nuse crate::${peerPath}::${seed.child}::Seeded;\n`]]);
+    assert.deepEqual(checkRepository({ metadata, overlay }), [
+      `${path} in converted ${seed.key} reaches crate::${peerPath}::${seed.child} instead of the root of ${seed.peer}`,
+    ]);
+  });
+
+  test('a seeded crate edge against the owner order fails', () => {
+    const data = copy();
+    const container = pkg(data, 'canaveral-container');
+    pkg(data, 'canaveral-mesh').dependencies.push({
+      name: 'canaveral-container', source: null, req: '*', kind: null, rename: null, optional: false,
+      uses_default_features: true, features: [], target: null, registry: null,
+      path: container.manifest_path.replace(/\/Cargo\.toml$/, ''),
+    });
+    const found = checkRepository({ metadata: data });
+    assert.deepEqual(found.filter(violation => !violation.startsWith('owner edges form a cycle')), [
+      'crates/canaveral-mesh (network) depends on crates/canaveral-container (container): network may not use container',
+    ]);
+    for (const cycle of found.filter(violation => violation.startsWith('owner edges form a cycle'))) {
+      assert.match(cycle, /container.*network/);
+    }
+  });
+
+  test('a seeded crate cycle fails', () => {
+    const data = copy();
+    const store = pkg(data, 'canaveral-store');
+    pkg(data, 'canaveral-domain').dependencies.push({
+      name: 'canaveral-store', source: null, req: '*', kind: 'dev', rename: null, optional: false,
+      uses_default_features: true, features: [], target: null, registry: null,
+      path: store.manifest_path.replace(/\/Cargo\.toml$/, ''),
+    });
+    assert.deepEqual(checkRepository({ metadata: data }), [
+      'components form a cycle: crates/canaveral-domain -> crates/canaveral-store -> crates/canaveral-domain',
+    ]);
+  });
+
+  test('seeded direct record access in the daemon fails', () => {
+    const overlay = new Map([
+      ['crates/canaverald/src/seeded.rs', 'pub fn seeded(_: canaveral_domain::persistence::RecordKey) {}\n'],
+      ['crates/canaverald/src/seeded_root.rs', 'pub fn seeded(_: canaveral_domain::RecordKey) {}\n'],
+    ]);
+    assert.deepEqual(checkRepository({ metadata, overlay }), [
+      'crates/canaverald/src/seeded_root.rs names canaveral_domain::{RecordKey} outside canaveral_domain::persistence',
+      'crates/canaverald/src/seeded.rs names canaveral_domain::persistence outside the domain and the store',
+    ]);
+  });
+
+  test('a seeded daemon link to a client and an HTTP client fails', () => {
+    const data = copy();
+    const daemon = pkg(data, 'canaverald');
+    const client = pkg(data, 'canaveral-sdk');
+    daemon.dependencies.push(
+      { name: 'canaveral-sdk', source: null, req: '*', kind: null, rename: null, optional: false,
+        uses_default_features: true, features: [], target: null, registry: null,
+        path: client.manifest_path.replace(/\/Cargo\.toml$/, '') },
+      { name: 'reqwest', source: 'registry+https://github.com/rust-lang/crates.io-index', req: '*', kind: null,
+        rename: null, optional: false, uses_default_features: true, features: [], target: null, registry: null },
+    );
+    data.resolve.nodes.find(node => node.id === daemon.id).deps
+      .push({ name: 'canaveral_sdk', pkg: client.id, dep_kinds: [{ kind: null, target: null }] });
+    assert.deepEqual(checkRepository({ metadata: data }), [
+      'canaverald depends on canaveral-sdk',
+      'canaverald has an HTTP client dependency on reqwest',
+      'crates/canaverald (daemon) depends on sdk/rust (sdk)',
+    ]);
+  });
+
+  test('a seeded unregistered component fails', () => {
+    const data = copy();
+    const id = 'path+file:///seeded#canaveral-seeded@0.0.0';
+    data.packages.push({
+      id, name: 'canaveral-seeded', manifest_path: `${data.workspace_root}/crates/canaveral-seeded/Cargo.toml`,
+      dependencies: [], targets: [], features: {},
+    });
+    data.workspace_members.push(id);
+    data.resolve.nodes.push({ id, deps: [], dependencies: [], features: [] });
+    assert.deepEqual(checkRepository({ metadata: data }), ['crates/canaveral-seeded is not a registered component']);
+  });
+
+  test('a seeded unregistered module fails', () => {
+    const overlay = new Map([
+      [`${domain}/seeded.rs`, 'pub struct Seeded;\n'],
+      [`${domain}/lib.rs`, `${read(`${domain}/lib.rs`)}\nmod seeded;\n`],
+    ]);
+    assert.deepEqual(checkRepository({ metadata, overlay }), ['canaveral-domain::seeded is not mapped to an owner']);
+  });
+
+  test('a seeded glob import in a converted module fails', () => {
+    const [key] = converted.find(([module]) => !(registry.moduleExceptions?.[module] ?? '').split(' ').includes('glob'));
+    const path = fileOf(key);
+    const overlay = new Map([[path, `${read(path)}\nuse crate::*;\n`]]);
+    assert.deepEqual(checkRepository({ metadata, overlay }), [`${path} in converted ${key} imports the glob crate::*`]);
+  });
+
+  test('--complete reports what CVRL-108 must still finish', () => {
+    const found = checkRepository({ metadata, complete: true });
+    assert.ok(found.length > 0);
+    assert.ok(found.includes('canaveral-domain::apply is unsplit (CVRL-95)'), found.join('\n'));
+  });
 });

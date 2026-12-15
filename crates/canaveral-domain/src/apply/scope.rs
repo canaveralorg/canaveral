@@ -570,6 +570,47 @@ fn check_writes(
     }
 }
 
+/// A fault for tests: the command with an armed operation ID is rejected
+/// with `InvalidRequest` once its owner's port has staged more than the armed
+/// number of writes, so a test can prove that a rejection after an early
+/// staged change commits nothing. It is keyed by operation, not by thread,
+/// because a durable store applies on its own worker thread and tests run
+/// side by side. `canaveral_domain::testing::fail_stage_after` arms it.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use stage_fault::{
+    arm as arm_stage_fault, disarm as disarm_stage_fault, tripped as stage_fault_tripped,
+};
+
+#[cfg(any(test, feature = "testing"))]
+mod stage_fault {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, MutexGuard};
+    use uuid::Uuid;
+
+    static ARMED: Mutex<BTreeMap<Uuid, usize>> = Mutex::new(BTreeMap::new());
+
+    fn armed() -> MutexGuard<'static, BTreeMap<Uuid, usize>> {
+        ARMED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(crate) fn arm(operation: Uuid, after: usize) {
+        armed().insert(operation, after);
+    }
+
+    pub(crate) fn disarm(operation: Uuid) {
+        armed().remove(&operation);
+    }
+
+    /// Whether a plan that staged `staged` writes for `operation` fails.
+    pub(crate) fn tripped(operation: Option<Uuid>, staged: usize) -> bool {
+        operation
+            .and_then(|operation| armed().get(&operation).copied())
+            .is_some_and(|after| staged > after)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::Record;
@@ -810,5 +851,170 @@ mod tests {
             &[(key.clone(), Record::Pruned)],
             &[key],
         );
+    }
+
+    /// The acceptance tests for the converted protected-execution slice,
+    /// against the memory backend. canaveral-store repeats them on SQLite.
+    mod protected_execution {
+        use crate::apply::cluster_tests::{fixture, AT, HOST};
+        use crate::cluster::protected::records::testing::{admission_key, contact_key};
+        use crate::store::MemoryTransaction;
+        use crate::testing::compute::{vm_object, VmExecutionPlan};
+        use crate::testing::{fail_stage_after, ProtectedSequence};
+        use crate::{
+            Applied, Command, ErrorCode, LeasePosition, NodeActor, Outcome, ProjectScope, Reader,
+            Record,
+        };
+        use uuid::Uuid;
+
+        const CONTROL: NodeActor = NodeActor {
+            node_id: Uuid::from_u128(1),
+            incarnation: 1,
+        };
+
+        fn apply(tx: &mut MemoryTransaction, command: Command) -> Applied {
+            let Outcome::V1(applied) = crate::apply::apply(tx, command).unwrap();
+            applied
+        }
+
+        /// A VM the fixture host holds a permit for, and one protected
+        /// execution of it, all through real apply.
+        fn placed() -> (MemoryTransaction, ProtectedSequence) {
+            let (mut tx, operator) = fixture();
+            let plan = VmExecutionPlan {
+                object: vm_object(
+                    ProjectScope {
+                        organisation_id: Uuid::from_u128(95),
+                        project_id: Uuid::from_u128(96),
+                    },
+                    Uuid::from_u128(91),
+                ),
+                owner: operator,
+                controller: CONTROL,
+                node: HOST,
+                architecture: "aarch64".into(),
+                at: AT,
+            };
+            let step = |tx: &mut MemoryTransaction, command| {
+                let applied = apply(tx, command);
+                assert!(!matches!(applied, Applied::Rejected(_)), "{applied:?}");
+                applied
+            };
+            for command in plan.tenant() {
+                step(&mut tx, command);
+            }
+            step(&mut tx, plan.create());
+            let revision = crate::apply::mutation::node_ledger(&tx, HOST.node_id)
+                .unwrap()
+                .revision;
+            step(&mut tx, plan.assign(revision));
+            let Applied::PermanentPermit(permit) = step(&mut tx, plan.permit()) else {
+                panic!("no VM permit");
+            };
+            let sequence = ProtectedSequence::new(
+                Uuid::from_u128(90),
+                &plan.placed(permit),
+                Uuid::from_u128(92),
+                LeasePosition {
+                    term: 1,
+                    index: 51,
+                    leader: CONTROL.node_id,
+                },
+            );
+            (tx, sequence)
+        }
+
+        fn operation(value: u128) -> Uuid {
+            Uuid::from_u128(0x5c0e_0000 + value)
+        }
+
+        #[test]
+        fn rejection_after_early_stage_commits_nothing() {
+            let (mut tx, sequence) = placed();
+            let before = tx.clone();
+            // An admission stages the permit binding, then the ledger: fail
+            // the second stage.
+            {
+                let _fault = fail_stage_after(operation(1), 1);
+                assert_eq!(
+                    apply(&mut tx, sequence.admit(AT, operation(1))),
+                    Applied::Rejected(ErrorCode::InvalidRequest)
+                );
+            }
+            assert_eq!(tx.domain_rows(), before.domain_rows());
+            assert_eq!(tx.change_bounds(), before.change_bounds());
+            // Protected-execution commands keep no receipt, so nothing at all
+            // was written, the permit binding included.
+            assert_eq!(tx.rows(), before.rows());
+            // With room for both stages the same command commits both.
+            {
+                let _fault = fail_stage_after(operation(1), 2);
+                assert_eq!(
+                    apply(&mut tx, sequence.admit(AT, operation(1))),
+                    Applied::Empty
+                );
+            }
+            let admitted = tx.clone();
+            assert!(admitted
+                .get(&admission_key(sequence.execution_generation()))
+                .unwrap()
+                .is_some());
+            // A renewal stages the ledger, then the host contact.
+            {
+                let _fault = fail_stage_after(operation(2), 1);
+                assert_eq!(
+                    apply(&mut tx, sequence.renew(AT, operation(2))),
+                    Applied::Rejected(ErrorCode::InvalidRequest)
+                );
+            }
+            assert_eq!(tx.rows(), admitted.rows());
+            assert_eq!(tx.change_bounds(), admitted.change_bounds());
+            assert_eq!(tx.get(&contact_key(HOST.node_id)).unwrap(), None);
+            // The guard disarmed the fault when it dropped.
+            assert_eq!(
+                apply(&mut tx, sequence.renew(AT, operation(2))),
+                Applied::Empty
+            );
+        }
+
+        #[test]
+        fn duplicate_protected_commands_never_apply_twice() {
+            let (mut tx, sequence) = placed();
+            let ledger = |tx: &MemoryTransaction| {
+                let Some(Record::LeaseLedger(ledger)) = tx
+                    .get(&admission_key(sequence.execution_generation()))
+                    .unwrap()
+                else {
+                    panic!("no ledger");
+                };
+                ledger
+            };
+            for (command, first, repeat) in [
+                (
+                    sequence.admit(AT, operation(3)),
+                    Applied::Empty,
+                    Applied::Empty,
+                ),
+                (
+                    sequence.renew(AT, operation(4)),
+                    Applied::Empty,
+                    Applied::Rejected(ErrorCode::AlreadyExists),
+                ),
+                (
+                    sequence.retire(AT, operation(5)),
+                    Applied::Empty,
+                    Applied::Empty,
+                ),
+            ] {
+                assert_eq!(apply(&mut tx, command.clone()), first, "{command:?}");
+                let once = tx.clone();
+                assert_eq!(apply(&mut tx, command.clone()), repeat, "{command:?}");
+                assert_eq!(tx.domain_rows(), once.domain_rows(), "{command:?}");
+                assert_eq!(tx.change_bounds(), once.change_bounds(), "{command:?}");
+            }
+            let ledger = ledger(&tx);
+            assert!(ledger.retired);
+            assert!(ledger.last.is_some());
+        }
     }
 }
