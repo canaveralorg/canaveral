@@ -1,6 +1,6 @@
 use super::*;
+use crate::apply::container::placement::{host_verdict, HostVerdict};
 use crate::apply::network::Gate;
-use crate::apply::remote_service::{host_verdict, HostVerdict};
 use base64::{engine::general_purpose::STANDARD, Engine};
 
 const HOST_KEY: &str = "fixture-host-spki";
@@ -2883,7 +2883,7 @@ fn service_registry_gate_reads_the_quota_fact() {
     let (tx, object, owner) = status_fixture(&[HOST], 1);
     let value = shown(&tx, owner, object);
     // The stored policy allows registry images; only the fact decides.
-    let allowed = remote_service::replica_steps(
+    let allowed = container::placement::replica_steps(
         &tx,
         &environment::Quota,
         &environment::Holds,
@@ -2893,10 +2893,15 @@ fn service_registry_gate_reads_the_quota_fact() {
     .ok()
     .unwrap();
     assert_eq!(allowed[0].remote_placement, PENDING);
-    let denied =
-        remote_service::replica_steps(&tx, &WithoutRegistry, &environment::Holds, object, &value)
-            .ok()
-            .unwrap();
+    let denied = container::placement::replica_steps(
+        &tx,
+        &WithoutRegistry,
+        &environment::Holds,
+        object,
+        &value,
+    )
+    .ok()
+    .unwrap();
     assert_eq!(
         denied[0].remote_placement,
         RemotePlacementStep::Blocked {
@@ -2906,7 +2911,7 @@ fn service_registry_gate_reads_the_quota_fact() {
     // The registry flag of a placement read follows the fact too.
     let View::ServicePlacement {
         registry_allowed, ..
-    } = remote_service::placement(
+    } = container::placement::placement(
         &tx,
         &WithoutRegistry,
         &environment::Holds,

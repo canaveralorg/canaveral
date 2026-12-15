@@ -602,13 +602,15 @@ test('Network files stay out of Container and Cluster internals', () => {
     `${domain}apply/project_network.rs is Network and names remote_service::`,
     `${domain}network/mesh.rs is Network and names permanent::service`,
   ]);
-  // Identity keys and Cluster helpers belong to ports.rs alone.
+  // Identity and Cluster keys and Cluster helpers belong to ports.rs alone.
   const keys = files();
   keys.set(`${domain}apply/network/ingress.rs`, 'fn f() { node_ledger(); }');
   keys.set(`${domain}apply/network/hostname.rs`, 'fn f() { reader.get(&RecordKey::ProjectGrant(p, id)); }');
+  keys.set(`${domain}apply/project_network.rs`, 'fn f() { reader.get(&RecordKey::PermanentReservation(id)); }');
   assert.deepEqual(networkPeerViolations(keys), [
     `${domain}apply/network/hostname.rs reads the Identity key RecordKey::ProjectGrant outside ${domain}apply/network/ports.rs`,
     `${domain}apply/network/ingress.rs calls the Cluster helper node_ledger outside ${domain}apply/network/ports.rs`,
+    `${domain}apply/project_network.rs reads the Cluster key RecordKey::PermanentReservation outside ${domain}apply/network/ports.rs`,
   ]);
   // Only the endpoint composition combines readiness with Network.
   const combined = files();

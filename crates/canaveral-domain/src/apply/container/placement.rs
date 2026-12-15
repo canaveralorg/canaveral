@@ -480,11 +480,10 @@ fn standing(reader: &impl Reader, node: NodeActor) -> Decision<Node> {
 }
 
 fn progress(reader: &impl Reader, work: PermanentWork) -> StorageResult<Option<RemoteProgress>> {
-    match reader.get(&RecordKey::RemoteProgress(work.object, work.replica))? {
-        Some(Record::RemoteProgress(progress)) => Ok((progress.work == work).then_some(progress)),
-        None => Ok(None),
-        _ => Err(StoreError::Corrupt),
-    }
+    Ok(
+        super::progress(&OwnerView::reader(reader), work.object, work.replica)?
+            .filter(|progress| progress.work == work),
+    )
 }
 
 pub(in crate::apply) fn committed_container_work(
@@ -1105,10 +1104,7 @@ fn report(
                 exit_status,
             )?;
             retire_admission(&mut plan, reader, work)?;
-            plan.put(
-                RecordKey::RemoteProgress(work.object, work.replica),
-                Record::RemoteProgress(next),
-            );
+            plan.stage(super::stage_progress(work.object, work.replica, Some(next)));
             return Ok(plan);
         }
         (Some(Accepted | Started | Probe { .. }), Unknown) => {
@@ -1131,10 +1127,7 @@ fn report(
                 permanent::publish(&mut plan, work.object, value)?;
             }
             retire_admission(&mut plan, reader, work)?;
-            plan.put(
-                RecordKey::RemoteProgress(work.object, work.replica),
-                Record::RemoteProgress(next),
-            );
+            plan.stage(super::stage_progress(work.object, work.replica, Some(next)));
             return Ok(plan);
         }
         (Some(Accepted), Refused { reason })
@@ -1162,18 +1155,12 @@ fn report(
             permanent::retire_refused_remote_run(&mut plan, reader, &mut value, work)?;
             retire_admission(&mut plan, reader, work)?;
             permanent::publish(&mut plan, work.object, value)?;
-            plan.put(
-                RecordKey::RemoteProgress(work.object, work.replica),
-                Record::RemoteProgress(next),
-            );
+            plan.stage(super::stage_progress(work.object, work.replica, Some(next)));
             return Ok(plan);
         }
         _ => return Err(ErrorCode::PermanentReportStale.into()),
     };
     let mut plan = permanent::prepare(reader, quota, identity, &nested(command, mutation))?;
-    plan.put(
-        RecordKey::RemoteProgress(work.object, work.replica),
-        Record::RemoteProgress(next),
-    );
+    plan.stage(super::stage_progress(work.object, work.replica, Some(next)));
     Ok(plan)
 }

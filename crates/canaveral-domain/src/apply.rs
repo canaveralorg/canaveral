@@ -25,9 +25,6 @@ mod project_network;
 pub(crate) mod scope;
 use ports::{CapacityReservations as _, NodeFacts as _};
 pub(crate) use scope::{OwnedKey, Owner, OwnerView, Staged};
-// TODO(CVRL-98): callers outside Container still name `remote_service`;
-// switch them to `container::placement` and drop this alias.
-use container::placement as remote_service;
 mod storage;
 // Network's handlers keep their `apply::hostname` and `apply::ingress` paths.
 pub use maintenance::{
@@ -60,7 +57,7 @@ pub(crate) fn committed_container_work(
     work: PermanentWork,
     launch: Fingerprint,
 ) -> StorageResult<bool> {
-    remote_service::committed_container_work(
+    container::placement::committed_container_work(
         reader,
         &environment::Quota,
         node,
@@ -371,7 +368,7 @@ pub enum Record {
     VolumeObjects(Vec<Object>),
     PermanentRestart(PermanentRestart),
     ServiceReplicaSpan(u16),
-    ServiceHealth(Box<permanent::service::Health>),
+    ServiceHealth(Box<container::readiness::Health>),
     ServiceRestartStreak {
         generation: Version,
         count: u32,
@@ -1184,7 +1181,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             let mut value = required(reader, object)?;
             project_member_name(reader, &mut value).map_err(projection_failure)?;
             if let Resource::Permanent(permanent) = &mut value {
-                remote_service::project_status(
+                container::placement::project_status(
                     reader,
                     &environment::Quota,
                     &environment::Holds,
@@ -1263,7 +1260,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             object,
             replica,
             time,
-        } => remote_service::placement(
+        } => container::placement::placement(
             reader,
             &environment::Quota,
             &environment::Holds,
@@ -1277,7 +1274,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             ref enrolment_key,
             controller,
             time,
-        } => remote_service::dispatch(
+        } => container::placement::dispatch(
             reader,
             &environment::Quota,
             identity,
@@ -1416,7 +1413,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             consumer,
             after,
             limit,
-        } => permanent::service::endpoints(reader, identity, object, consumer, after, limit)?,
+        } => container::readiness::endpoints(reader, identity, object, consumer, after, limit)?,
         QueryKind::PermanentExecution { object, replica } => View::PermanentExecution(Box::new(
             permanent::execution(reader, identity, object, replica)?,
         )),

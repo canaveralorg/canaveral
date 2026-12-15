@@ -5,7 +5,7 @@
 //! `apply::endpoint_projection`, never here.
 
 use crate::apply::{
-    committed_project_network, maintenance, Decision, Reader, Record, RecordKey, View,
+    committed_project_network, maintenance, network, Decision, OwnerView, Reader, View,
 };
 use crate::network::EndpointCandidate;
 use crate::{
@@ -54,19 +54,15 @@ fn ingress_sources(
     reader: &impl Reader,
     project: ProjectScope,
 ) -> StorageResult<BTreeSet<(NodeActor, Uuid)>> {
-    let objects = match reader.get(&RecordKey::IngressProject(project))? {
+    let view = OwnerView::reader(reader);
+    let objects = match network::ingress_project_routes(&view, project)? {
         None => return Ok(BTreeSet::new()),
-        Some(Record::IngressRoutes(objects))
-            if objects.len() <= usize::from(MAX_INGRESS_ROUTES_PER_PROJECT) =>
-        {
-            objects
-        }
+        Some(objects) if objects.len() <= usize::from(MAX_INGRESS_ROUTES_PER_PROJECT) => objects,
         _ => return Err(StoreError::Corrupt),
     };
     let mut sources = BTreeSet::new();
     for object in objects {
-        let Some(Record::IngressClaim(claim)) = reader.get(&RecordKey::IngressClaim(object))?
-        else {
+        let Some(claim) = network::ingress_claim(&view, object)? else {
             return Err(StoreError::Corrupt);
         };
         sources.extend(

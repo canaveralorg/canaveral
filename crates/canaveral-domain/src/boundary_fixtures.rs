@@ -160,3 +160,45 @@
 //! ```
 //! use canaveral_domain::{VmBoot, VmSpec};
 //! ```
+//!
+//! # container-service-view
+//!
+//! Only Container reads and stages a service's by-kind records, its restart
+//! streaks, retiring replica span, remote placement progress and probe
+//! health, through its `ServiceView` port and key functions in
+//! `apply::container`; another crate reaches Container through its published
+//! spec and wire types only. Inside this crate the seal is the port's
+//! `pub(in crate::apply)` visibility and its keys' private fields, which
+//! `compile_fail` cannot reach; the unit test
+//! `apply::container::tests::the_service_view_stages_only_service_records_as_container`
+//! pins that it stages service rows only, under Container, and the boundary
+//! check's `recordFamilies` entries fail any other domain file that names
+//! `RecordKey::RemoteProgress` or `RecordKey::ServiceHealth`.
+//!
+//! ```compile_fail
+//! use canaveral_domain::apply::container::ServiceView;
+//! ```
+//!
+//! ```
+//! use canaveral_domain::{RemoteProgress, ServiceSpec};
+//! ```
+//!
+//! # network-project-view
+//!
+//! Only Network reads and stages its project network, host slice, slot,
+//! slice sequence and mesh admission records, through the read and stage
+//! functions of `apply::network::records`, whose keys are private to that
+//! module; another crate reaches the project network through Network's
+//! published queries only. Inside this crate the boundary check's
+//! `recordFamilies` entries fail any domain file outside Network that names
+//! one of these record keys, and its Network peer rule fails a Network file
+//! other than `apply/network/ports.rs` that names a Cluster key such as
+//! `RecordKey::PermanentReservation` or Container's readiness.
+//!
+//! ```compile_fail
+//! use canaveral_domain::apply::network::records::project_network;
+//! ```
+//!
+//! ```
+//! use canaveral_domain::network::{host_networks, HostProjectNetwork};
+//! ```

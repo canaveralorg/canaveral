@@ -28,8 +28,8 @@ pub(in crate::apply) fn mesh_admitted(
     gate: Gate,
 ) -> StorageResult<bool> {
     Ok(matches!(
-        reader.get(&RecordKey::MeshPlacementAdmission(node.id))?,
-        Some(Record::MeshPlacementAdmission(grant))
+        records::mesh_admission(&OwnerView::reader(reader), node.id)?,
+        Some(grant)
             if grant.node.incarnation == node.cluster.incarnation
                 && grant.identity_revision == node.cluster.identity.revision
                 && clock < grant.expires_at
@@ -70,16 +70,16 @@ pub(in crate::apply) fn attest(
     {
         return Err(ErrorCode::InvalidRequest.into());
     }
-    plan.put(
-        RecordKey::MeshPlacementAdmission(node.node_id),
-        Record::MeshPlacementAdmission(MeshPlacementAdmission {
+    plan.stage(records::stage_mesh_admission(
+        node.node_id,
+        MeshPlacementAdmission {
             node,
             identity_revision,
             expires_at,
             controller,
             observed,
-        }),
-    );
+        },
+    ));
     Ok(())
 }
 

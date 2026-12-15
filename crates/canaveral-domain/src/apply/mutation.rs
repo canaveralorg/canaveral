@@ -585,7 +585,7 @@ pub(super) fn prepare(
             controller,
             time,
             action,
-        } => remote_service::prepare(
+        } => container::placement::prepare(
             reader,
             &environment::Quota,
             &environment::Holds,

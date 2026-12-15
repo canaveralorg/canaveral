@@ -869,16 +869,17 @@ const endpointComposition = `${networkDomain}apply/endpoint_projection.rs`;
 const containerInternals = /\b(?:permanent\s*::\s*service|container\s*::\s*(?:readiness|placement)|remote_service\s*::|mutation\s*::\s*cluster)\b/;
 const readinessPath = /\b(?:readiness|permanent\s*::\s*service)\s*::\s*(?:ready|ready_set|ReadyReplica)\b/;
 const identityKey = /\bRecordKey\s*::\s*(?:OrganisationGrant|ProjectGrant|Password|AccountMemberships|MembershipRevision|OrganisationWatchRevision|ProjectWatchRevision|OrganisationRevision|Session|JoinVerifier|JoinBinding)\b/;
+const clusterKey = /\bRecordKey\s*::\s*(?:CapacityLedger|AssignmentNode|AssignmentRevision|PermanentUsage|PermanentPermit|PermanentPermitSequence|PermanentFence|PermanentDrain|PermanentExecutionFence|PermanentReservation|NodeDefaults|HostContact|LeaseAdmission|LeasePermit)\b/;
 const clusterHelper = /(?<![\w])(?:current_node|node_ledger|write_ledger)\b/;
 const networkName = /\b(?:EndpointCandidate|ProjectEndpointSnapshot|endpoint_snapshot|IngressBackend|committed_project_network)\b/;
 
 /**
  * Network peer violations in the domain crate. Network files, outside their
  * tests, name no Container readiness or placement, no remote-service
- * placement and no Cluster mutation module; Identity record keys and the
- * Cluster helpers current_node, node_ledger and write_ledger appear only in
- * Network's ports file; and only the endpoint composition combines Container
- * readiness with Network. `files` maps repository paths to sources.
+ * placement and no Cluster mutation module; Identity and Cluster record
+ * keys and the Cluster helpers current_node, node_ledger and write_ledger
+ * appear only in Network's ports file; and only the endpoint composition
+ * combines Container readiness with Network. `files` maps repository paths to sources.
  */
 export function networkPeerViolations(files) {
   const violations = [];
@@ -891,6 +892,8 @@ export function networkPeerViolations(files) {
       if (path !== networkPorts) {
         const key = identityKey.exec(code);
         if (key) violations.push(`${path} reads the Identity key ${key[0].replace(/\s/g, '')} outside ${networkPorts}`);
+        const cluster = clusterKey.exec(code);
+        if (cluster) violations.push(`${path} reads the Cluster key ${cluster[0].replace(/\s/g, '')} outside ${networkPorts}`);
         const helper = clusterHelper.exec(code);
         if (helper) violations.push(`${path} calls the Cluster helper ${helper[0]} outside ${networkPorts}`);
       }

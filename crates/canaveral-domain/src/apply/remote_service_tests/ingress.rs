@@ -271,7 +271,7 @@ fn ingress_projection_pins_named_ready_backends_and_waits_for_share_expiry() {
     for work in &backends {
         assert!(
             matches!(
-                permanent::service::ready(&tx, service, work.replica, now),
+                container::readiness::ready(&tx, service, work.replica, now),
                 Ok(Some(_))
             ),
             "replica {} is not ready: {:?}",

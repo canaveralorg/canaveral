@@ -17,18 +17,11 @@ struct Probe {
 }
 
 fn health(reader: &impl Reader, permit: ReportPermit) -> StorageResult<Health> {
-    match reader.get(&RecordKey::ServiceHealth(permit.id))? {
-        None => Ok(Health::default()),
-        Some(Record::ServiceHealth(health)) => Ok(*health),
-        _ => Err(StoreError::Corrupt),
-    }
+    Ok(super::health(&OwnerView::reader(reader), permit.id)?.unwrap_or_default())
 }
 
 fn save(plan: &mut Plan, permit: ReportPermit, health: Health) {
-    plan.put(
-        RecordKey::ServiceHealth(permit.id),
-        Record::ServiceHealth(Box::new(health)),
-    );
+    plan.stage(super::stage_health(permit.id, Some(health)));
 }
 
 /// Probe results travel on the same per-execution report channel as running

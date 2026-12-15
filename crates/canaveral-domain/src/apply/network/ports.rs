@@ -223,6 +223,35 @@ impl EndpointGrants for FakeEndpoints {
     }
 }
 
+/// Cluster's reservation fact for a retiring network member: the declarative
+/// slot `assignment` holds, if any. Any other row under the key reads as no
+/// reservation, as the member retirement always read it.
+pub(in crate::apply) fn member_reservation(
+    reader: &impl Reader,
+    assignment: Uuid,
+) -> StorageResult<Option<PermanentReservation>> {
+    Ok(
+        match reader.get(&RecordKey::PermanentReservation(assignment))? {
+            Some(Record::PermanentReservation(reservation)) => Some(reservation),
+            _ => None,
+        },
+    )
+}
+
+/// Cluster's fact for the revision at which `assignment` retired, if one is
+/// recorded as an execution revision.
+pub(in crate::apply) fn retirement_revision(
+    reader: &impl Reader,
+    assignment: Uuid,
+) -> StorageResult<Option<Version>> {
+    Ok(
+        match reader.get(&RecordKey::AssignmentRevision(assignment))? {
+            Some(Record::ExecutionRevision(revision)) => Some(revision),
+            _ => None,
+        },
+    )
+}
+
 /// Bump the capacity ledger revision of `node` and rewrite its record, in
 /// that order. Returns the plan and the new revision.
 pub(in crate::apply::network) fn bump_node_ledger(

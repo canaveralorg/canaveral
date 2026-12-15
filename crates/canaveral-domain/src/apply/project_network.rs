@@ -7,25 +7,17 @@ pub fn committed_project_network(
     reader: &impl Reader,
     project: ProjectScope,
 ) -> StorageResult<Option<ProjectNetwork>> {
-    match reader.get(&RecordKey::ProjectNetwork(project))? {
-        Some(Record::ProjectNetwork(network)) => Ok(Some(network)),
-        None => Ok(None),
-        _ => Err(StoreError::Corrupt),
-    }
+    network::project_network(&OwnerView::reader(reader), project)
 }
 
 pub fn committed_host_networks(
     reader: &impl Reader,
     node: Uuid,
 ) -> StorageResult<Vec<ProjectScope>> {
-    match reader.get(&RecordKey::ProjectNetworkHost(node))? {
-        Some(Record::ProjectNetworkHost(projects))
-            if projects.len() <= MAX_HOST_PROJECT_NETWORKS =>
-        {
-            Ok(projects)
-        }
+    match network::host_networks(&OwnerView::reader(reader), node)? {
+        Some(projects) if projects.len() <= MAX_HOST_PROJECT_NETWORKS => Ok(projects),
         None => Ok(Vec::new()),
-        _ => Err(StoreError::Corrupt),
+        Some(_) => Err(StoreError::Corrupt),
     }
 }
 
@@ -107,10 +99,10 @@ pub fn routed_project_slices(
 }
 
 fn slots(reader: &impl Reader) -> StorageResult<Vec<u8>> {
-    match reader.get(&RecordKey::ProjectNetworkSlots)? {
-        Some(Record::ProjectNetworkSlots(slots)) if slots.len() <= 256 => Ok(slots),
+    match network::network_slots(&OwnerView::reader(reader))? {
+        Some(slots) if slots.len() <= 256 => Ok(slots),
         None => Ok(Vec::new()),
-        _ => Err(StoreError::Corrupt),
+        Some(_) => Err(StoreError::Corrupt),
     }
 }
 
@@ -198,12 +190,7 @@ fn reserve_with_error(
     assignment: Uuid,
     refusal: impl FnOnce(PlacementBlockReason) -> ErrorCode,
 ) -> Decision<(Ipv4Addr, Version)> {
-    let network_key = RecordKey::ProjectNetwork(project);
-    let mut network = match plan.get(reader, &network_key)? {
-        Some(Record::ProjectNetwork(network)) => Some(network),
-        None => None,
-        _ => return Err(StoreError::Corrupt.into()),
-    };
+    let mut network = network::project_network(&plan.view(reader), project)?;
     let allocation = allocation(reader, network.as_ref(), node, assignment)?.map_err(refusal)?;
     let (host_slot, offset) = match allocation {
         Allocation::Existing { host_slot, offset } => (host_slot, offset),
@@ -211,30 +198,18 @@ fn reserve_with_error(
             project_slot,
             host_slot,
         } => {
-            let generation = match plan.get(reader, &RecordKey::ProjectNetworkSequence)? {
-                Some(Record::ExecutionRevision(generation)) => {
-                    generation.checked_add(1).ok_or(StoreError::Corrupt)?
-                }
+            let generation = match network::network_sequence(&plan.view(reader))? {
+                Some(generation) => generation.checked_add(1).ok_or(StoreError::Corrupt)?,
                 None => 1,
-                _ => return Err(StoreError::Corrupt.into()),
             };
-            plan.put(
-                RecordKey::ProjectNetworkSequence,
-                Record::ExecutionRevision(generation),
-            );
+            plan.stage(network::stage_network_sequence(Some(generation)));
             let mut projects = committed_host_networks(reader, node.node_id)?;
             projects.push(project);
-            plan.put(
-                RecordKey::ProjectNetworkHost(node.node_id),
-                Record::ProjectNetworkHost(projects),
-            );
+            plan.stage(network::stage_host_networks(node.node_id, Some(projects)));
             if network.is_none() {
                 let mut busy = slots(reader)?;
                 busy.push(project_slot);
-                plan.put(
-                    RecordKey::ProjectNetworkSlots,
-                    Record::ProjectNetworkSlots(busy),
-                );
+                plan.stage(network::stage_network_slots(Some(busy)));
             }
             network
                 .get_or_insert_with(|| ProjectNetwork {
@@ -263,7 +238,7 @@ fn reserve_with_error(
         .ok_or(StoreError::Corrupt)?;
     slice.members.insert(assignment, offset);
     let generation = slice.generation;
-    plan.put(network_key, Record::ProjectNetwork(network));
+    plan.stage(network::stage_project_network(project, Some(network)));
     Ok((address, generation))
 }
 
@@ -380,10 +355,7 @@ fn retire_ingress_attachment(
             return Err(StoreError::Corrupt);
         }
     }
-    plan.put(
-        RecordKey::ProjectNetwork(project),
-        Record::ProjectNetwork(network),
-    );
+    plan.stage(network::stage_project_network(project, Some(network)));
     Ok(())
 }
 
@@ -396,9 +368,7 @@ pub(super) fn retire_member(
     node: NodeActor,
     assignment: Uuid,
 ) -> StorageResult<()> {
-    let Some(Record::PermanentReservation(reservation)) =
-        reader.get(&RecordKey::PermanentReservation(assignment))?
-    else {
+    let Some(reservation) = network::member_reservation(reader, assignment)? else {
         return Ok(());
     };
     let project = reservation
@@ -417,18 +387,13 @@ pub(super) fn retire_member(
         return Ok(());
     }
     if let Some(offset) = slice.members.remove(&assignment) {
-        let Some(Record::ExecutionRevision(retirement)) =
-            reader.get(&RecordKey::AssignmentRevision(assignment))?
-        else {
+        let Some(retirement) = network::retirement_revision(reader, assignment)? else {
             return Err(StoreError::Corrupt);
         };
         if slice.retired.insert(offset, retirement).is_some() {
             return Err(StoreError::Corrupt);
         }
-        plan.put(
-            RecordKey::ProjectNetwork(project),
-            Record::ProjectNetwork(network),
-        );
+        plan.stage(network::stage_project_network(project, Some(network)));
     }
     Ok(())
 }
@@ -507,10 +472,7 @@ fn activate(
             .get_mut(&slot)
             .ok_or(StoreError::Corrupt)?
             .routed = true;
-        plan.put(
-            RecordKey::ProjectNetwork(project),
-            Record::ProjectNetwork(network),
-        );
+        plan.stage(network::stage_project_network(project, Some(network)));
     }
     Ok(())
 }
@@ -542,10 +504,7 @@ fn release_address(
         .ok_or(StoreError::Corrupt)?
         .retired
         .remove(&offset);
-    plan.put(
-        RecordKey::ProjectNetwork(project),
-        Record::ProjectNetwork(network),
-    );
+    plan.stage(network::stage_project_network(project, Some(network)));
     Ok(())
 }
 
@@ -570,10 +529,7 @@ fn release(
     if let Some(slot) = remove_slice(plan, project, network, slot) {
         let mut busy = slots(reader)?;
         busy.retain(|entry| *entry != slot);
-        plan.put(
-            RecordKey::ProjectNetworkSlots,
-            Record::ProjectNetworkSlots(busy),
-        );
+        plan.stage(network::stage_network_slots(Some(busy)));
     }
     let mut projects = committed_host_networks(reader, node.node_id)?;
     projects.retain(|entry| *entry != project);
@@ -604,19 +560,13 @@ fn release_fenced_ingress(
         return Ok(());
     }
     if !slice.members.is_empty() {
-        plan.put(
-            RecordKey::ProjectNetwork(project),
-            Record::ProjectNetwork(network),
-        );
+        plan.stage(network::stage_project_network(project, Some(network)));
         return Ok(());
     }
     if let Some(slot) = remove_slice(plan, project, network, slot) {
         let mut busy = slots(reader)?;
         busy.retain(|entry| *entry != slot);
-        plan.put(
-            RecordKey::ProjectNetworkSlots,
-            Record::ProjectNetworkSlots(busy),
-        );
+        plan.stage(network::stage_network_slots(Some(busy)));
     }
     let mut projects = committed_host_networks(reader, node.node_id)?;
     projects.retain(|entry| *entry != project);
@@ -643,10 +593,7 @@ pub(super) fn fence(plan: &mut Plan, reader: &impl Reader, node: NodeActor) -> S
             }
             entry.routed = false;
             entry.retired.clear();
-            plan.put(
-                RecordKey::ProjectNetwork(project),
-                Record::ProjectNetwork(network),
-            );
+            plan.stage(network::stage_project_network(project, Some(network)));
             retained.push(project);
         } else {
             retained.push(project);
@@ -655,10 +602,7 @@ pub(super) fn fence(plan: &mut Plan, reader: &impl Reader, node: NodeActor) -> S
     if !retired.is_empty() {
         let mut busy = slots(reader)?;
         busy.retain(|slot| !retired.contains(slot));
-        plan.put(
-            RecordKey::ProjectNetworkSlots,
-            Record::ProjectNetworkSlots(busy),
-        );
+        plan.stage(network::stage_network_slots(Some(busy)));
     }
     if retained.len() != projects.len() {
         write_host(plan, node.node_id, retained);
@@ -674,22 +618,18 @@ fn remove_slice(
 ) -> Option<u8> {
     network.slices.remove(&slot);
     let retired = network.slices.is_empty().then_some(network.slot);
-    let value = if retired.is_some() {
-        Record::Pruned
-    } else {
-        Record::ProjectNetwork(network)
-    };
-    plan.put(RecordKey::ProjectNetwork(project), value);
+    plan.stage(network::stage_project_network(
+        project,
+        retired.is_none().then_some(network),
+    ));
     retired
 }
 
 fn write_host(plan: &mut Plan, node: Uuid, projects: Vec<ProjectScope>) {
-    let value = if projects.is_empty() {
-        Record::Pruned
-    } else {
-        Record::ProjectNetworkHost(projects)
-    };
-    plan.put(RecordKey::ProjectNetworkHost(node), value);
+    plan.stage(network::stage_host_networks(
+        node,
+        (!projects.is_empty()).then_some(projects),
+    ));
 }
 
 #[cfg(test)]

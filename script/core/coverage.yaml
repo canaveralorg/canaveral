@@ -8450,6 +8450,22 @@ coverage:
           - canaveral_domain::apply::compute::compute_tests::a_vm_exit_restarts_unless_it_names_a_container
 
   - capabilities:
+      - feature:container-service-owner-view
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::container::tests::the_service_view_stages_only_service_records_as_container
+          - canaveral_domain::apply::container::tests::the_service_view_reads_staged_rows_over_committed_ones
+
+  - capabilities:
+      - feature:network-project-owner-view
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::network::records::tests::network_records_stage_their_stored_keys_as_network
+          - canaveral_domain::apply::network::records::tests::network_records_read_through_the_owner_view
+
+  - capabilities:
       - feature:compute-acceptance-repeated-stop
     checks:
       - job: core/foundation

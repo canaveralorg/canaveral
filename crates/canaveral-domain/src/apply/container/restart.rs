@@ -1,5 +1,6 @@
 //! Container restart bookkeeping for services.
 
+use super::{RestartStreak, ServiceView};
 use crate::apply::*;
 
 /// Whether a service replica waits for a restart reserved at its current
@@ -10,9 +11,15 @@ pub(in crate::apply) fn restart_reserved(
     replica: u16,
     value: &PermanentResource,
 ) -> StorageResult<bool> {
-    Ok(value.spec.kind() == PermanentKind::Service
-        && matches!(reader.get(&RecordKey::PermanentRestart(object, replica))?,
-            Some(Record::PermanentRestart(restart)) if restart.generation == value.generation && restart.retry_at.is_some()))
+    let Some(service) =
+        ServiceView::of(object).filter(|_| value.spec.kind() == PermanentKind::Service)
+    else {
+        return Ok(false);
+    };
+    Ok(
+        matches!(service.restart(&OwnerView::reader(reader), replica)?,
+        Some(restart) if restart.generation == value.generation && restart.retry_at.is_some()),
+    )
 }
 
 /// Records one more confirmed exit of a service slot and returns the restart
@@ -25,22 +32,17 @@ pub(in crate::apply) fn service_attempts(
     reader: &impl Reader,
     work: PermanentWork,
 ) -> StorageResult<u32> {
-    let key = RecordKey::ServiceRestartStreak(work.object, work.replica);
-    let count = match reader.get(&key)? {
-        Some(Record::ServiceRestartStreak { generation, count })
-            if generation == work.generation() =>
-        {
-            count.saturating_add(1)
-        }
-        Some(Record::ServiceRestartStreak { .. }) | None => 1,
-        _ => return Err(StoreError::Corrupt),
+    let service = ServiceView::of(work.object).ok_or(StoreError::Corrupt)?;
+    let count = match service.restart_streak(&OwnerView::reader(reader), work.replica)? {
+        Some(streak) if streak.generation == work.generation() => streak.count.saturating_add(1),
+        Some(_) | None => 1,
     };
-    plan.put(
-        key,
-        Record::ServiceRestartStreak {
+    plan.stage(service.stage_restart_streak(
+        work.replica,
+        Some(RestartStreak {
             generation: work.generation(),
             count,
-        },
-    );
+        }),
+    ));
     Ok(count)
 }
