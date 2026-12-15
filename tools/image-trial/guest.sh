@@ -21,9 +21,11 @@ mkdir "$workspace"
 mount -t tmpfs -o "nosuid,nodev,size=16m,mode=0700,uid=$user,gid=$user" tmpfs "$workspace"
 target=$(cat /proc/sys/kernel/random/uuid)
 if [[ -x /root/trial/session-probe ]]; then
-  # /root is closed to the unprivileged user, so the probe runs from /run.
-  install -m 0755 /root/trial/session-probe /run/trial-session-probe
-  as_user /run/trial-session-probe /usr/sbin/canaveral-agent "$workspace" "$user" "$user" "$target"
+  # /root is private and /run can be mounted noexec. Install the probe on
+  # the disposable overlay alongside the executable tools.
+  probe=/usr/local/libexec/canaveral-trial/session-probe
+  install -D -m 0755 /root/trial/session-probe "$probe"
+  as_user "$probe" /usr/sbin/canaveral-agent "$workspace" "$user" "$user" "$target"
 else
   generation=$(sleep 2 | as_user /usr/sbin/canaveral-agent "$workspace" "$user" "$user" "$target" | od -An -tx1 -N8 | tr -d ' \n')
   [[ $generation =~ ^[0-9a-f]{16}$ ]]
