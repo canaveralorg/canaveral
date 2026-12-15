@@ -4030,6 +4030,42 @@ fn service_probe_fixture_with(
     (tx, owner, work)
 }
 
+/// HOST tracks, dispatches and reports `work` running and ready, with
+/// command serials 4 to 6.
+fn start_ready_run(tx: &mut MemoryTransaction, work: PermanentWork) {
+    for (serial, update) in [
+        (4, PermanentRunUpdate::Track { retiring: false }),
+        (
+            5,
+            PermanentRunUpdate::MarkDispatched {
+                operation_id: id(1_001),
+                unstarted: true,
+            },
+        ),
+        (
+            6,
+            PermanentRunUpdate::Observe(PermanentObservation {
+                sequence: 1,
+                exits: 0,
+                restarts: 0,
+                state: PermanentObservationState::Running { ready: true },
+                uncertain_if_live: false,
+            }),
+        ),
+    ] {
+        let result = run(
+            tx,
+            command(
+                Actor::Node(HOST),
+                serial,
+                None,
+                Mutation::UpdatePermanentRun { work, update },
+            ),
+        );
+        assert!(!matches!(result, Applied::Rejected(_)), "{result:?}");
+    }
+}
+
 #[test]
 fn service_endpoints_page_stable_ports_and_require_exact_project_authority() {
     let (mut tx, owner, work) = service_probe_fixture(None);
@@ -4059,37 +4095,7 @@ fn service_endpoints_page_stable_ports_and_require_exact_project_authority() {
         Err(ErrorCode::Unauthenticated)
     );
 
-    for (serial, update) in [
-        (4, PermanentRunUpdate::Track { retiring: false }),
-        (
-            5,
-            PermanentRunUpdate::MarkDispatched {
-                operation_id: id(1_001),
-                unstarted: true,
-            },
-        ),
-        (
-            6,
-            PermanentRunUpdate::Observe(PermanentObservation {
-                sequence: 1,
-                exits: 0,
-                restarts: 0,
-                state: PermanentObservationState::Running { ready: true },
-                uncertain_if_live: false,
-            }),
-        ),
-    ] {
-        let result = run(
-            &mut tx,
-            command(
-                host,
-                serial,
-                None,
-                Mutation::UpdatePermanentRun { work, update },
-            ),
-        );
-        assert!(!matches!(result, Applied::Rejected(_)), "{result:?}");
-    }
+    start_ready_run(&mut tx, work);
 
     let View::ServiceEndpoints(first) =
         read_as(&tx, host, query(object, Some(work), None)).unwrap()
@@ -4190,6 +4196,52 @@ fn service_endpoints_page_stable_ports_and_require_exact_project_authority() {
         read_as(&tx, host, query(object, Some(work), None)),
         Err(ErrorCode::NotFound)
     );
+}
+
+#[test]
+fn a_full_service_endpoint_page_reads_no_later_replica() {
+    let (mut tx, _, work) = service_probe_fixture(None);
+    let object = work.object;
+    start_ready_run(&mut tx, work);
+    // A second replica slot whose permit row is corrupt. Only a read that
+    // reaches replica 1 can see it.
+    let mut value = permanent::row(&tx, object).ok().unwrap();
+    let PermanentConfig::Service(service) = &mut value.spec.workload else {
+        unreachable!()
+    };
+    service.replicas = 2;
+    let row = Record::Resource(Resource::Permanent(Box::new(value)));
+    tx.put(RecordKey::Subject(Subject::Object(object)), row.clone())
+        .unwrap();
+    // A resource where a permit belongs.
+    tx.put(RecordKey::PermanentPermit(object, 1), row).unwrap();
+    // Corrupt storage fails the read itself, below the query's own refusals.
+    let page = |limit| {
+        read_view(
+            &tx,
+            Query {
+                actor: Actor::Node(HOST),
+                at: AT,
+                kind: QueryKind::ServiceEndpoints {
+                    object,
+                    consumer: Some(work),
+                    after: None,
+                    limit,
+                },
+            },
+        )
+    };
+
+    // Replica 0's two ports fill a page of one, so the page stops there and
+    // never reads replica 1.
+    let View::ServiceEndpoints(first) = page(1).unwrap().unwrap().value else {
+        panic!("no endpoint view");
+    };
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].execution, work);
+    assert!(first.next_after.is_some());
+    // A page with room for replica 1 reaches the corrupt row.
+    assert!(page(64).is_err());
 }
 
 #[test]

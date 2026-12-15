@@ -340,13 +340,10 @@ pub(in crate::apply) fn endpoints(
     let mut items = Vec::new();
     let mut next_after = None;
     let mut more = false;
-    'replicas: for ReadyReplica {
-        replica,
-        work,
-        valid_until,
-        ..
-    } in ready_set(reader, object, &value, now)?
-    {
+    // Lazy, so the page stops reading replicas once it is full and never
+    // pays for host eligibility, which endpoints do not carry.
+    'replicas: for ready in ready_replicas(reader, object, &value, service, now) {
+        let (replica, work, valid_until) = ready?;
         for port in &ports {
             let cursor = ServiceEndpointCursor {
                 replica,
@@ -446,6 +443,8 @@ pub(in crate::apply) fn ready(
 
 /// Every ready replica of the service `object`, in replica order. A service
 /// holds at most `MAX_SERVICE_REPLICAS` replicas, which bounds the set.
+// Network switches its readers to this in a later change.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(in crate::apply) fn ready_set(
     reader: &impl Reader,
     object: Object,
@@ -455,13 +454,28 @@ pub(in crate::apply) fn ready_set(
     let PermanentConfig::Service(service) = &value.spec.workload else {
         return Err(StoreError::Corrupt.into());
     };
-    let mut set = Vec::new();
-    for replica in 0..service.replicas {
-        if let Some(ready) = ready_in(reader, object, replica, value, now)? {
-            set.push(ready);
-        }
-    }
-    Ok(set)
+    ready_replicas(reader, object, value, service, now)
+        .map(|ready| {
+            let (replica, work, valid_until) = ready?;
+            with_host(reader, object, replica, work, valid_until)
+        })
+        .collect()
+}
+
+/// The ready replicas of `service`, in replica order and without host
+/// eligibility. Lazy: a reader that stops early reads no further replicas.
+fn ready_replicas<'a, R: Reader>(
+    reader: &'a R,
+    object: Object,
+    value: &'a PermanentResource,
+    service: &'a ServiceSpec,
+    now: Timestamp,
+) -> impl Iterator<Item = Decision<(u16, PermanentWork, Timestamp)>> + 'a {
+    (0..service.replicas).filter_map(move |replica| {
+        ready_replica(reader, object, replica, value, service, now)
+            .map(|ready| ready.map(|(work, valid_until)| (replica, work, valid_until)))
+            .transpose()
+    })
 }
 
 fn ready_in(
@@ -478,14 +492,24 @@ fn ready_in(
     else {
         return Ok(None);
     };
+    with_host(reader, object, replica, work, valid_until).map(Some)
+}
+
+fn with_host(
+    reader: &impl Reader,
+    object: Object,
+    replica: u16,
+    work: PermanentWork,
+    valid_until: Timestamp,
+) -> Decision<ReadyReplica> {
     let project = object.collection.project().ok_or(StoreError::Corrupt)?;
     // ready_replica has already accepted this node as current.
     let host_eligible =
         super::placement::eligible(&mutation::current_node(reader, work.node())?, project);
-    Ok(Some(ReadyReplica {
+    Ok(ReadyReplica {
         replica,
         work,
         valid_until,
         host_eligible,
-    }))
+    })
 }
