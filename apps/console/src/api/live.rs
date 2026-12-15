@@ -11,11 +11,13 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use canaveral_sdk::{
     collect_pages,
     types::{
-        ControlSetReport, GrantCandidate, Id, Installation, InstallationDiagnostics, JoinMaterial,
-        JoinToken, Node, NodeDefaults, NodeUsage, Organisation, OrganisationListItem,
-        OrganisationMember, PlacementExplanation, Project, ProjectKey, ProjectMember, SetupAudit,
+        ControlSetReport, EphemeralPlacement, EphemeralPolicy, EphemeralQueue, EphemeralRequest,
+        GrantCandidate, HostnameStatus, Id, IngressStatus, Installation, InstallationDiagnostics,
+        JoinMaterial, JoinToken, Node, NodeDefaults, NodeUsage, Organisation, OrganisationListItem,
+        OrganisationMember, PlacementExplanation, Project, ProjectKey, ProjectMember,
+        RouteResource, SetupAudit, VmResource,
     },
-    Call, CanaveralClient, Error, ExplainPlacementBucket, ExplainPlacementOptions,
+    Call, CanaveralClient, Error, ErrorCode, ExplainPlacementBucket, ExplainPlacementOptions,
     InvalidResponseError, ListGrantCandidatesOptions, ListOptions,
 };
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, Subscription, Task};
@@ -408,7 +410,14 @@ decode!(
     Project,
     ProjectMember,
     GrantCandidate,
-    ProjectKey
+    ProjectKey,
+    VmResource,
+    RouteResource,
+    EphemeralRequest,
+    EphemeralPlacement,
+    EphemeralPolicy,
+    EphemeralQueue,
+    IngressStatus
 );
 
 /// Every page of a list of `T`, read with `page` for a list option.
@@ -557,6 +566,245 @@ pub fn project_key(
 ) -> Entity<Live<ProjectKey>> {
     one(
         move |client| client.get_project_key(organisation, project, key),
+        cx,
+    )
+}
+
+/// A permanent resource as read, with its spec as the API sent it. The typed
+/// resource drops fields that this version does not know; a change builds on
+/// `spec`, so it never drops them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WithSpec<T> {
+    pub resource: T,
+    /// The resource's `spec`, every field kept.
+    pub spec: Value,
+}
+
+macro_rules! with_spec {
+    ($($type:ty),*) => {$(
+        impl Decode for WithSpec<$type> {
+            fn decode(value: Value) -> Option<Self> {
+                let spec = value.get("spec")?.clone();
+                Some(Self {
+                    resource: serde_json::from_value(value).ok()?,
+                    spec,
+                })
+            }
+        }
+    )*};
+}
+
+with_spec!(VmResource, RouteResource);
+
+/// The list of `T` of the project that a screen shows last, shared by the
+/// list's screen and the screen of one item, so a change reloads it once.
+struct ProjectList<T>(Id, Id, Entity<Live<Vec<T>>>);
+
+impl<T: 'static> Global for ProjectList<T> {}
+
+/// Every page of a list of `T` of a project, shared: the list of the project
+/// asked for last is kept, and another project replaces it.
+fn project_list<T: Decode + Send + 'static, R: 'static>(
+    organisation: Id,
+    project: Id,
+    page: impl Fn(&CanaveralClient, ListOptions) -> Call<R> + Send + Sync + 'static,
+    cx: &mut App,
+) -> Entity<Live<Vec<T>>> {
+    if let Some(ProjectList(kept, kept_project, live)) = cx.try_global::<ProjectList<T>>() {
+        if (*kept, *kept_project) == (organisation, project) {
+            return live.clone();
+        }
+    }
+    let live = list(page, cx);
+    cx.set_global(ProjectList(organisation, project, live.clone()));
+    live
+}
+
+/// Reads the shared list of `T` of a project again, if a screen has read it.
+fn reload_project_list<T: Send + 'static>(organisation: Id, project: Id, cx: &mut App) {
+    if let Some(ProjectList(kept, kept_project, live)) = cx.try_global::<ProjectList<T>>() {
+        if (*kept, *kept_project) == (organisation, project) {
+            live.clone().update(cx, |live, cx| live.reload(cx));
+        }
+    }
+}
+
+/// The virtual machines of a project: `listVms`, every page, shared.
+pub fn vms(organisation: Id, project: Id, cx: &mut App) -> Entity<Live<Vec<VmResource>>> {
+    project_list(
+        organisation,
+        project,
+        move |client, page| client.list_vms(organisation, project, page),
+        cx,
+    )
+}
+
+/// One virtual machine: `getVm`.
+pub fn vm(
+    organisation: Id,
+    project: Id,
+    vm: Id,
+    cx: &mut App,
+) -> Entity<Live<WithSpec<VmResource>>> {
+    one(move |client| client.get_vm(organisation, project, vm), cx)
+}
+
+/// Reads the virtual machines of a project again.
+pub fn reload_vms(organisation: Id, project: Id, cx: &mut App) {
+    reload_project_list::<VmResource>(organisation, project, cx);
+}
+
+/// The routes of a project: `listRoutes`, every page, shared.
+pub fn routes(organisation: Id, project: Id, cx: &mut App) -> Entity<Live<Vec<RouteResource>>> {
+    project_list(
+        organisation,
+        project,
+        move |client, page| client.list_routes(organisation, project, page),
+        cx,
+    )
+}
+
+/// One route: `getRoute`.
+pub fn route(
+    organisation: Id,
+    project: Id,
+    route: Id,
+    cx: &mut App,
+) -> Entity<Live<WithSpec<RouteResource>>> {
+    one(
+        move |client| client.get_route(organisation, project, route),
+        cx,
+    )
+}
+
+/// The hostname claim of an HTTPS route, its proof and its certificate:
+/// `getHostname`. A route without a claim reads as `None`, which is empty.
+pub fn hostname(
+    organisation: Id,
+    project: Id,
+    route: Id,
+    cx: &mut App,
+) -> Entity<Live<Option<HostnameStatus>>> {
+    let read: Read<Option<HostnameStatus>> = Arc::new(move |client| {
+        let call = client.get_hostname(organisation, project, route);
+        Box::pin(async move {
+            match call.await {
+                Ok(response) => {
+                    let status = response.status;
+                    serde_json::from_value(response.data)
+                        .map(Some)
+                        .map_err(|_| invalid(status))
+                }
+                Err(error) if error.code() == Some(&ErrorCode::NotFound) => Ok(None),
+                Err(error) => Err(error),
+            }
+        })
+    });
+    cx.new(|cx| Live::new(read, Option::is_none, cx))
+}
+
+/// The TCP publication of a route: `getIngressPublication`.
+pub fn publication(
+    organisation: Id,
+    project: Id,
+    route: Id,
+    cx: &mut App,
+) -> Entity<Live<IngressStatus>> {
+    one(
+        move |client| client.get_ingress_publication(organisation, project, route),
+        cx,
+    )
+}
+
+/// How many ephemeral requests wait in the installation, for an operator:
+/// `getEphemeralQueue`.
+pub fn ephemeral_queue(cx: &mut App) -> Entity<Live<EphemeralQueue>> {
+    one(|client| client.get_ephemeral_queue(), cx)
+}
+
+/// Reads the routes of a project again.
+pub fn reload_routes(organisation: Id, project: Id, cx: &mut App) {
+    reload_project_list::<RouteResource>(organisation, project, cx);
+}
+
+/// The ephemeral requests of a project: `listEphemeral`, every page, shared.
+pub fn ephemeral_requests(
+    organisation: Id,
+    project: Id,
+    cx: &mut App,
+) -> Entity<Live<Vec<EphemeralRequest>>> {
+    project_list(
+        organisation,
+        project,
+        move |client, page| client.list_ephemeral(organisation, project, page),
+        cx,
+    )
+}
+
+/// Reads the ephemeral requests of a project again.
+pub fn reload_ephemeral_requests(organisation: Id, project: Id, cx: &mut App) {
+    reload_project_list::<EphemeralRequest>(organisation, project, cx);
+}
+
+/// One ephemeral request: `getEphemeral`.
+pub fn ephemeral_request(
+    organisation: Id,
+    project: Id,
+    request: Id,
+    cx: &mut App,
+) -> Entity<Live<EphemeralRequest>> {
+    one(
+        move |client| client.get_ephemeral(organisation, project, request),
+        cx,
+    )
+}
+
+/// What holds an ephemeral request back, if anything: `explainEphemeral`.
+pub fn ephemeral_placement(
+    organisation: Id,
+    project: Id,
+    request: Id,
+    cx: &mut App,
+) -> Entity<Live<EphemeralPlacement>> {
+    one(
+        move |client| client.explain_ephemeral(organisation, project, request),
+        cx,
+    )
+}
+
+/// The ephemeral policy of a project, for its owner:
+/// `getProjectEphemeralPolicy`.
+pub fn project_ephemeral_policy(
+    organisation: Id,
+    project: Id,
+    cx: &mut App,
+) -> Entity<Live<EphemeralPolicy>> {
+    one(
+        move |client| client.get_project_ephemeral_policy(organisation, project),
+        cx,
+    )
+}
+
+/// The ephemeral policy of an organisation, for its owner:
+/// `getOrganisationEphemeralPolicy`.
+pub fn organisation_ephemeral_policy(
+    organisation: Id,
+    cx: &mut App,
+) -> Entity<Live<EphemeralPolicy>> {
+    one(
+        move |client| client.get_organisation_ephemeral_policy(organisation),
+        cx,
+    )
+}
+
+/// The ceiling that an operator sets on an organisation's ephemeral policy:
+/// `getOrganisationEphemeralCeiling`.
+pub fn organisation_ephemeral_ceiling(
+    organisation: Id,
+    cx: &mut App,
+) -> Entity<Live<EphemeralPolicy>> {
+    one(
+        move |client| client.get_organisation_ephemeral_ceiling(organisation),
         cx,
     )
 }

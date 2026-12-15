@@ -50,12 +50,21 @@ pub struct Snapshot {
 
 /// Call this on the main thread, where GPUI expects the code for macOS to run.
 /// A screen of one thing of the fake API, by name: `organisation` is Example
-/// Lab and `project` is Example Website.
+/// Lab, `project` is Example Website, `vm` its builder, `request` its waiting
+/// ephemeral request and `route` its HTTPS route.
 pub fn detail(name: &str) -> Option<Route> {
     let lab = fixture::LAB.parse().ok()?;
+    let project = fixture::PROJECT.parse().ok()?;
     match name {
         "organisation" => Some(Route::Organisation(lab)),
-        "project" => Some(Route::Project(lab, fixture::PROJECT.parse().ok()?)),
+        "project" => Some(Route::Project(lab, project)),
+        "vm" => Some(Route::Vm(lab, project, fixture::BUILDER.parse().ok()?)),
+        "request" => Some(Route::Ephemeral(
+            lab,
+            project,
+            fixture::WAITING.parse().ok()?,
+        )),
+        "route" => Some(Route::RouteDetail(lab, project, fixture::WEB.parse().ok()?)),
         _ => None,
     }
 }
@@ -85,6 +94,30 @@ pub fn render(snapshot: &Snapshot) -> Result<RgbaImage> {
             fixture.answer_owner_reads();
             fixture.answer_projects();
             fixture.answer_project();
+            // The workloads of Example Website, for whichever screen is drawn.
+            fixture.answer_vms();
+            fixture.answer_queue(true);
+            fixture.answer_routes();
+            fixture
+                .api
+                .reply("getVm", FakeResponse::new(200, fixture::builder()));
+            fixture
+                .api
+                .reply("getRoute", FakeResponse::new(200, fixture::web()));
+            fixture
+                .api
+                .reply("getHostname", FakeResponse::new(200, fixture::hostname()));
+            fixture.api.reply(
+                "getEphemeral",
+                FakeResponse::new(200, fixture::waiting_request()),
+            );
+            fixture.api.reply(
+                "explainEphemeral",
+                FakeResponse::new(
+                    200,
+                    serde_json::json!({ "fits": false, "reason": "ephemeral_quota" }),
+                ),
+            );
         }
         FakeSession::Connecting => fixture.api.hang("getMe"),
         FakeSession::Expired => fixture

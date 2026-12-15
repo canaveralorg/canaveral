@@ -4808,13 +4808,6 @@ coverage:
           - canaveral_console::model::palette::tests::neutrals_are_warm_and_never_pure_black_or_white
           - canaveral_console::model::palette::tests::surfaces_step_darker_in_light_and_lighter_in_dark
   - capabilities:
-      - feature:console-states-what-is-not-built
-    checks:
-      - job: core/console
-        tests:
-          - canaveral_console::model::text::tests::a_signed_out_person_learns_how_to_sign_in
-          - canaveral_console::model::text::tests::other_screens_say_they_are_not_built
-  - capabilities:
       - feature:console-account-session
     checks:
       - job: core/console
@@ -4826,6 +4819,7 @@ coverage:
           - session::a_list_refused_for_an_expired_session_ends_it
           - session::an_unreachable_installation_loses_the_connection
           - canaveral_console::model::text::tests::every_session_says_where_it_stands
+          - canaveral_console::model::text::tests::a_signed_out_person_learns_how_to_sign_in
   - capabilities:
       - feature:console-shares-cli-profiles
     checks:
@@ -5094,6 +5088,51 @@ coverage:
           - keys::a_key_is_revoked
           - keys::a_project_without_keys_says_so
           - keys::a_key_shows_its_details
+  - capabilities:
+      - feature:console-virtual-machines
+    checks:
+      - job: core/console
+        tests:
+          - vms::the_virtual_machines_of_a_project_are_listed
+          - vms::a_virtual_machine_shows_its_spec_in_plain_labels
+          - vms::a_virtual_machine_is_created_from_the_form
+          - vms::a_form_that_does_not_check_out_sends_nothing
+          - vms::a_virtual_machine_is_created_from_json
+          - vms::an_edit_keeps_unknown_fields_and_a_conflict_reads_again
+          - vms::management_changes_on_the_version_read
+          - vms::a_refused_deletion_is_worded_and_a_deletion_goes_back
+          - vms::the_project_is_chosen_from_the_keyboard
+          - canaveral_console::model::specs::tests::a_virtual_machine_form_is_checked_before_it_is_sent
+          - canaveral_console::model::specs::tests::the_small_fields_of_workloads_are_checked
+          - canaveral_console::api::permanent::tests::an_edit_keeps_what_the_form_does_not_cover
+          - canaveral_console::api::permanent::tests::a_new_spec_typed_as_json_is_checked_as_the_tool_checks_it
+          - canaveral_console::model::text::permanent::tests::conditions_and_block_reasons_are_worded
+  - capabilities:
+      - feature:console-queue
+    checks:
+      - job: core/console
+        tests:
+          - queue::an_operator_sees_the_installation_queue_and_the_ceiling
+          - queue::a_project_lists_its_requests_and_its_policies
+          - queue::a_member_of_an_organisation_does_not_read_its_policy
+          - queue::a_request_shows_its_lease_and_what_holds_it_back
+          - queue::a_waiting_request_says_why_and_is_cancelled
+          - queue::a_lease_is_renewed_and_released
+          - canaveral_console::model::text::queue::tests::the_queue_and_its_states_read_well
+  - capabilities:
+      - feature:console-routes
+    checks:
+      - job: core/console
+        tests:
+          - routes::the_routes_of_a_project_are_listed
+          - routes::an_https_route_shows_its_claim_and_the_proof_it_needs
+          - routes::a_hostname_is_claimed_verified_and_withdrawn
+          - routes::a_tcp_publication_is_withdrawn_and_published
+          - routes::a_route_is_created_from_the_form_and_from_json
+          - routes::a_route_edited_meanwhile_is_read_again
+          - routes::a_route_is_managed_and_its_deletion_refused_while_published
+          - canaveral_console::model::specs::tests::a_route_form_is_checked_before_it_is_sent
+          - canaveral_console::model::specs::tests::binds_are_grouped_by_node_as_the_tool_groups_them
   - capabilities:
       - feature:release-reproducible-packages
     checks:

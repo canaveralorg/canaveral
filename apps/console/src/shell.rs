@@ -240,10 +240,7 @@ impl Shell {
 impl Shell {
     /// What the current screen shows below its title.
     fn content(&mut self, route: Route, cx: &mut Context<Self>) -> AnyElement {
-        match self.screens.content(route, cx) {
-            Some(screen) => screen,
-            None => kit::paragraphs("not-built", text::not_built(route), cx).into_any_element(),
-        }
+        self.screens.content(route, cx)
     }
 }
 
@@ -280,8 +277,8 @@ fn icon(route: Route) -> Icon {
         Route::Organisations | Route::Organisation(_) => Icon::Building2,
         Route::Nodes | Route::Node(_) | Route::Placement => Icon::HardDrive,
         Route::Projects | Route::Project(..) => Icon::Folder,
-        Route::VirtualMachines => Icon::Cpu,
-        Route::Queue => Icon::Inbox,
-        Route::Routes => Icon::Network,
+        Route::VirtualMachines | Route::Vm(..) => Icon::Cpu,
+        Route::Queue | Route::Ephemeral(..) => Icon::Inbox,
+        Route::Routes | Route::RouteDetail(..) => Icon::Network,
     }
 }

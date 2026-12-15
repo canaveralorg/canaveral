@@ -205,7 +205,7 @@ pub fn create_organisation(
 /// Sends `call`, then calls `reload` once it is done, after a lost answer
 /// that cannot be tried again and, where `on_conflict`, after a version
 /// conflict. An expired session ends everywhere.
-fn send<R>(
+pub(super) fn send<R>(
     call: Call<R>,
     on_conflict: bool,
     reload: impl Fn(&mut App) + 'static,

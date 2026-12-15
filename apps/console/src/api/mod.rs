@@ -3,9 +3,12 @@
 //! module, and gets plain data and [`canaveral_sdk::Error`] back.
 
 mod changes;
+mod ephemeral;
+mod ingress;
 pub mod live;
 mod mutations;
 mod nodes;
+mod permanent;
 mod profiles;
 mod sign_in;
 
@@ -24,11 +27,19 @@ pub use changes::{
     issue_first_owner_setup, issue_setup, remove_access, remove_member, rename_installation,
     rename_project, revoke_key,
 };
-pub use live::Live;
+pub use ephemeral::{cancel_ephemeral, release_ephemeral, renew_ephemeral};
+pub use ingress::{
+    claim_hostname, publish, verify_hostname, withdraw_hostname, withdraw_publication,
+};
+pub use live::{Live, WithSpec};
 pub use mutations::{MutationId, MutationState, Mutations};
 pub use nodes::{
     create_join_token, edit_node, manage_control, remove_node, revoke_join_token, rotate_identity,
     set_node_defaults, Membership,
+};
+pub use permanent::{
+    create_from_json, create_route, create_vm, delete, edit_from_json, edit_route, edit_vm, manage,
+    spec_text, Kind, Place,
 };
 
 use crate::{

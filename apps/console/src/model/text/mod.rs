@@ -10,13 +10,16 @@ pub mod installation;
 pub mod members;
 pub mod nodes;
 pub mod organisations;
+pub mod permanent;
 pub mod projects;
+pub mod queue;
+pub mod routes;
+pub mod vms;
 
 use canaveral_sdk::types::OrganisationRole;
 
 use super::{
     errors::Wording,
-    route::Route,
     session::{ProfileRow, Session, SignedOut},
 };
 
@@ -180,11 +183,6 @@ pub fn unavailable(session: &Session) -> Vec<String> {
         ],
         Session::ConnectionLost(wording) => wording_paragraphs(wording),
     }
-}
-
-/// A screen that is not built yet.
-pub fn not_built(route: Route) -> Vec<String> {
-    vec![format!("The {} screen is not built yet.", route.title())]
 }
 
 pub fn role(role: &OrganisationRole) -> &'static str {
@@ -354,13 +352,5 @@ mod tests {
             let lone = connection(&session, address, None).join(" ");
             assert!(!lone.contains("PROFILE"), "{lone}");
         }
-    }
-
-    #[test]
-    fn other_screens_say_they_are_not_built() {
-        assert_eq!(
-            not_built(Route::Nodes),
-            ["The Nodes screen is not built yet."]
-        );
     }
 }

@@ -255,6 +255,79 @@ pub const LAST_OWNER: Wording = w(
     "Make another member an owner first.",
 );
 
+/// A list of IDs that are not all UUIDs.
+pub const IDS_INVALID: Wording = w(
+    "Every ID in the list must be a UUID.",
+    "Enter the IDs separated by commas, or leave the field empty.",
+);
+
+/// An image ID that is not a UUID.
+pub const IMAGE_ID_INVALID: Wording = w(
+    "The image ID is not a UUID.",
+    "Enter the ID of an image of the installation.",
+);
+
+/// A stack ID that is not a UUID.
+pub const STACK_ID_INVALID: Wording = w(
+    "The stack ID is not a UUID.",
+    "Enter the ID of the stack that is to manage it.",
+);
+
+/// A spec typed as JSON that is not a JSON object.
+pub const SPEC_NOT_JSON: Wording = w(
+    "The spec is not a JSON object.",
+    "Paste the spec as the command line tool takes it in a file.",
+);
+
+/// A new spec typed as JSON that does not match the contract, or that has a
+/// field this version does not know. The command line tool refuses it too.
+pub const SPEC_UNKNOWN: Wording = w(
+    "The spec does not match this kind of resource, or has a field this Console does not know.",
+    "Check the spec against the contract, then try again.",
+);
+
+/// A TCP port that is not between 1 and 65535.
+pub const PORT_INVALID: Wording = w(
+    "The port must be a whole number from 1 to 65535.",
+    "Enter the port to listen on.",
+);
+
+/// An HTTPS route without a hostname.
+pub const HOSTNAME_MISSING: Wording = w(
+    "An HTTPS route needs its exact hostname.",
+    "Enter a hostname, such as app.example.com.",
+);
+
+/// A backend whose service or ephemeral request ID is not a UUID.
+pub const BACKEND_ID_INVALID: Wording = w(
+    "The backend ID is not a UUID.",
+    "Enter the ID of a service, or of an ephemeral request, of this project.",
+);
+
+/// A backend without a port.
+pub const BACKEND_PORT_INVALID: Wording = w(
+    "The backend needs a port: a service's port name, or a port number for an ephemeral request.",
+    "Enter the port.",
+);
+
+/// A hostname claim without serving nodes.
+pub const NODES_MISSING: Wording = w(
+    "At least one serving node is needed, and every node ID must be a UUID.",
+    "Enter the IDs of the ingress nodes, separated by commas.",
+);
+
+/// A publication whose binds do not read as NODE@ADDRESS.
+pub const BINDS_INVALID: Wording = w(
+    "Every bind must be a node ID and an IP address, as NODE@ADDRESS.",
+    "Enter the binds separated by commas, such as a node ID, @ and 192.0.2.10.",
+);
+
+/// A renewal whose lifetime is not a whole number of seconds.
+pub const SECONDS_INVALID: Wording = w(
+    "The lifetime must be a whole number of seconds, more than zero.",
+    "Enter how many seconds the lease should last from now.",
+);
+
 /// The text for a failed change to a member of an organisation, or to the
 /// role of one.
 pub fn describe_member_change(error: &Error) -> Wording {

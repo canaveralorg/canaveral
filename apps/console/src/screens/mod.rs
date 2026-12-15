@@ -1,24 +1,33 @@
 //! Screens that show data from the API. A screen gets it from
 //! [`crate::api`] and renders it with [`crate::kit`].
 //!
-//! [`Screens`] keeps one entity per built route, created on its first visit,
+//! [`Screens`] keeps one entity per route, created on its first visit,
 //! so a screen that is never opened reads nothing. Of the organisations it
 //! keeps only the last one visited, and so of the projects: the list and that
 //! one do not read again as the person goes back and forth, and one left for
-//! another reads nothing more. The same holds for the nodes.
+//! another reads nothing more. The same holds for the nodes, the virtual
+//! machines, the ephemeral requests and the routes.
 
 pub mod account;
 pub mod change_dialog;
 pub mod connection;
+pub mod ephemeral;
 pub mod installation;
 pub mod node;
 pub mod nodes;
 pub mod organisation;
 pub mod organisations;
+pub mod permanent;
 pub mod placement;
 pub mod project;
 pub mod projects;
+pub mod queue;
+pub mod route;
+pub mod routes;
+pub mod scope;
 pub mod secret_dialog;
+pub mod vm;
+pub mod vms;
 
 use std::rc::Rc;
 
@@ -32,10 +41,11 @@ use crate::{
 };
 
 use self::{
-    account::AccountScreen, connection::ConnectionScreen, installation::InstallationScreen,
-    node::NodeScreen, nodes::NodesScreen, organisation::OrganisationScreen,
-    organisations::OrganisationsScreen, placement::PlacementScreen, project::ProjectScreen,
-    projects::ProjectsScreen,
+    account::AccountScreen, connection::ConnectionScreen, ephemeral::EphemeralScreen,
+    installation::InstallationScreen, node::NodeScreen, nodes::NodesScreen,
+    organisation::OrganisationScreen, organisations::OrganisationsScreen,
+    placement::PlacementScreen, project::ProjectScreen, projects::ProjectsScreen,
+    queue::QueueScreen, route::RouteScreen, routes::RoutesScreen, vm::VmScreen, vms::VmsScreen,
 };
 
 /// Goes to a screen, as the navigation does.
@@ -57,6 +67,15 @@ pub struct Screens {
     projects: Option<Entity<ProjectsScreen>>,
     /// The last project visited, with its organisation.
     project: Option<((Id, Id), Entity<ProjectScreen>)>,
+    vms: Option<Entity<VmsScreen>>,
+    /// The last virtual machine visited, with its organisation and project.
+    vm: Option<((Id, Id, Id), Entity<VmScreen>)>,
+    queue: Option<Entity<QueueScreen>>,
+    /// The last ephemeral request visited.
+    ephemeral: Option<((Id, Id, Id), Entity<EphemeralScreen>)>,
+    routes: Option<Entity<RoutesScreen>>,
+    /// The last route visited.
+    route: Option<((Id, Id, Id), Entity<RouteScreen>)>,
 }
 
 impl Screens {
@@ -74,13 +93,18 @@ impl Screens {
             placement: None,
             projects: None,
             project: None,
+            vms: None,
+            vm: None,
+            queue: None,
+            ephemeral: None,
+            routes: None,
+            route: None,
         }
     }
 
-    /// The screen of `route`, made now if this is its first visit. `None` for
-    /// a screen that is not built yet.
-    pub fn content(&mut self, route: Route, cx: &mut App) -> Option<AnyElement> {
-        Some(match route {
+    /// The screen of `route`, made now if this is its first visit.
+    pub fn content(&mut self, route: Route, cx: &mut App) -> AnyElement {
+        match route {
             Route::Connection => self.connection.clone().into_any_element(),
             Route::Account => self
                 .account
@@ -151,8 +175,91 @@ impl Screens {
                 let (_, screen) = self.project.as_ref().expect("just kept");
                 screen.clone().into_any_element()
             }
-            Route::VirtualMachines | Route::Queue | Route::Routes => return None,
-        })
+            Route::VirtualMachines => {
+                let navigate = self.navigate.clone();
+                self.vms
+                    .get_or_insert_with(|| cx.new(|cx| VmsScreen::new(navigate, cx)))
+                    .clone()
+                    .into_any_element()
+            }
+            Route::Vm(organisation, project, id) => {
+                // Another virtual machine replaces the one kept.
+                let key = (organisation, project, id);
+                if self.vm.as_ref().is_none_or(|(kept, _)| *kept != key) {
+                    let navigate = self.navigate.clone();
+                    let screen =
+                        cx.new(|cx| VmScreen::new(organisation, project, id, navigate, cx));
+                    self.vm = Some((key, screen));
+                }
+                let (_, screen) = self.vm.as_ref().expect("just kept");
+                screen.clone().into_any_element()
+            }
+            Route::Queue => {
+                let navigate = self.navigate.clone();
+                self.queue
+                    .get_or_insert_with(|| cx.new(|cx| QueueScreen::new(navigate, cx)))
+                    .clone()
+                    .into_any_element()
+            }
+            Route::Ephemeral(organisation, project, id) => {
+                // Another request replaces the one kept.
+                let key = (organisation, project, id);
+                if self.ephemeral.as_ref().is_none_or(|(kept, _)| *kept != key) {
+                    let screen = cx.new(|cx| EphemeralScreen::new(organisation, project, id, cx));
+                    self.ephemeral = Some((key, screen));
+                }
+                let (_, screen) = self.ephemeral.as_ref().expect("just kept");
+                screen.clone().into_any_element()
+            }
+            Route::Routes => {
+                let navigate = self.navigate.clone();
+                self.routes
+                    .get_or_insert_with(|| cx.new(|cx| RoutesScreen::new(navigate, cx)))
+                    .clone()
+                    .into_any_element()
+            }
+            Route::RouteDetail(organisation, project, id) => {
+                // Another route replaces the one kept.
+                let key = (organisation, project, id);
+                if self.route.as_ref().is_none_or(|(kept, _)| *kept != key) {
+                    let navigate = self.navigate.clone();
+                    let screen =
+                        cx.new(|cx| RouteScreen::new(organisation, project, id, navigate, cx));
+                    self.route = Some((key, screen));
+                }
+                let (_, screen) = self.route.as_ref().expect("just kept");
+                screen.clone().into_any_element()
+            }
+        }
+    }
+
+    pub fn queue(&self) -> Option<&Entity<QueueScreen>> {
+        self.queue.as_ref()
+    }
+
+    /// The screen of an ephemeral request, if it is the one kept.
+    pub fn ephemeral(
+        &self,
+        organisation: Id,
+        project: Id,
+        id: Id,
+    ) -> Option<&Entity<EphemeralScreen>> {
+        self.ephemeral
+            .as_ref()
+            .filter(|(kept, _)| *kept == (organisation, project, id))
+            .map(|(_, screen)| screen)
+    }
+
+    pub fn routes(&self) -> Option<&Entity<RoutesScreen>> {
+        self.routes.as_ref()
+    }
+
+    /// The screen of a route, if it is the one kept.
+    pub fn route(&self, organisation: Id, project: Id, id: Id) -> Option<&Entity<RouteScreen>> {
+        self.route
+            .as_ref()
+            .filter(|(kept, _)| *kept == (organisation, project, id))
+            .map(|(_, screen)| screen)
     }
 
     pub fn connection(&self) -> &Entity<ConnectionScreen> {
@@ -198,6 +305,18 @@ impl Screens {
         self.project
             .as_ref()
             .filter(|(kept, _)| *kept == (organisation, project))
+            .map(|(_, screen)| screen)
+    }
+
+    pub fn vms(&self) -> Option<&Entity<VmsScreen>> {
+        self.vms.as_ref()
+    }
+
+    /// The screen of a virtual machine, if it is the one kept.
+    pub fn vm(&self, organisation: Id, project: Id, id: Id) -> Option<&Entity<VmScreen>> {
+        self.vm
+            .as_ref()
+            .filter(|(kept, _)| *kept == (organisation, project, id))
             .map(|(_, screen)| screen)
     }
 

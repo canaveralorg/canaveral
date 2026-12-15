@@ -529,3 +529,235 @@ impl Fixture {
         );
     }
 }
+
+/// The ID of Example Builder, a virtual machine of Example Website.
+pub const BUILDER: &str = "5c000000-0000-4000-8000-000000000001";
+/// The ID of Example Mac, a virtual machine of Example Website that cannot be
+/// placed.
+pub const MAC: &str = "5c000000-0000-4000-8000-000000000002";
+/// The ID of the image both virtual machines boot.
+pub const IMAGE: &str = "1b000000-0000-4000-8000-000000000001";
+
+/// Where the permanent resources of Example Website live.
+fn scope() -> Value {
+    json!({ "organisationId": LAB, "projectId": PROJECT })
+}
+
+/// Example Builder, as `getVm` answers, with a field this version does not
+/// know in its spec.
+pub fn builder() -> Value {
+    json!({
+        "id": BUILDER, "version": 4, "generation": 2, "state": "desired",
+        "managedBy": { "kind": "direct" }, "drift": null, "conditions": [],
+        "observed": [ { "replica": 0, "state": "ready", "restarts": 1, "exits": 0,
+                        "generation": 2, "permitId": 1, "sequence": 7,
+                        "stopEvidence": null } ],
+        "project": scope(),
+        "spec": {
+            "name": "Example Builder", "schemaVersion": 1, "future": "kept",
+            "workload": { "kind": "vm", "config": {
+                "architecture": "x86_64",
+                "boot": { "platform": "linux", "image": { "id": IMAGE } },
+                "resources": { "cpuMillicores": 2000, "memoryBytes": 4_294_967_296_u64,
+                               "diskBytes": 42_949_672_960_u64, "gpuMemoryBytes": 0 },
+                "secrets": [], "volumes": [],
+            } },
+        },
+    })
+}
+
+/// Example Mac, which no node can take.
+pub fn mac() -> Value {
+    json!({
+        "id": MAC, "version": 1, "generation": 1, "state": "desired",
+        "managedBy": { "kind": "stack", "id": "3c000000-0000-4000-8000-000000000001" },
+        "drift": null,
+        "conditions": [ { "type": "placement_blocked", "reason": "architecture_mismatch" } ],
+        "observed": [],
+        "project": scope(),
+        "spec": {
+            "name": "Example Mac", "schemaVersion": 1,
+            "workload": { "kind": "vm", "config": {
+                "architecture": "aarch64",
+                "boot": { "platform": "macos", "image": { "id": IMAGE } },
+                "resources": { "cpuMillicores": 4000, "memoryBytes": 8_589_934_592_u64,
+                               "diskBytes": 85_899_345_920_u64, "gpuMemoryBytes": 0 },
+                "secrets": [], "volumes": [],
+            } },
+        },
+    })
+}
+
+/// The virtual machines of Example Website, as `listVms` answers.
+pub fn vms() -> Value {
+    json!({ "items": [builder(), mac()], "nextCursor": null, "watchCursor": "v1" })
+}
+
+/// The ID of Example Web, an HTTPS route of Example Website.
+pub const WEB: &str = "6d000000-0000-4000-8000-000000000001";
+/// The ID of Example Database, a TCP route of Example Website.
+pub const DATABASE: &str = "6d000000-0000-4000-8000-000000000002";
+/// The service and the ephemeral request the routes send to.
+pub const SERVICE: &str = "2c000000-0000-4000-8000-000000000001";
+pub const WAITING: &str = "2e000000-0000-4000-8000-000000000001";
+pub const LEASED: &str = "2e000000-0000-4000-8000-000000000002";
+
+/// Example Web, as `getRoute` answers.
+pub fn web() -> Value {
+    json!({
+        "id": WEB, "version": 2, "generation": 3, "state": "desired",
+        "managedBy": { "kind": "direct" }, "drift": null, "conditions": [], "observed": [],
+        "ingressRoutes": null, "project": scope(),
+        "spec": {
+            "name": "Example Web", "schemaVersion": 1,
+            "workload": { "kind": "route", "config": {
+                "listener": { "kind": "https", "hostname": "app.example.com" },
+                "backend": { "kind": "service", "serviceId": SERVICE, "port": "http" },
+                "audience": "public",
+            } },
+        },
+    })
+}
+
+/// Example Database, as `getRoute` answers.
+pub fn database() -> Value {
+    json!({
+        "id": DATABASE, "version": 5, "generation": 2, "state": "desired",
+        "managedBy": { "kind": "direct" }, "drift": null, "conditions": [], "observed": [],
+        "ingressRoutes": [ { "routeId": DATABASE, "state": "serving", "reason": "serving",
+                             "port": 5432, "claimGeneration": 6 } ],
+        "project": scope(),
+        "spec": {
+            "name": "Example Database", "schemaVersion": 1,
+            "workload": { "kind": "route", "config": {
+                "listener": { "kind": "tcp", "port": 5432 },
+                "backend": { "kind": "environment", "requestId": LEASED, "port": 5432 },
+                "audience": "mesh_only",
+            } },
+        },
+    })
+}
+
+/// The routes of Example Website, as `listRoutes` answers.
+pub fn routes() -> Value {
+    json!({ "items": [web(), database()], "nextCursor": null, "watchCursor": "r1" })
+}
+
+/// The claim of app.example.com, waiting for its proof.
+pub fn hostname() -> Value {
+    json!({
+        "routeId": WEB, "hostname": "app.example.com", "generation": 4, "state": "pending",
+        "txtName": "_canaveral.app.example.com", "txtValue": "proof-example-1",
+        "nodes": [NODE_ONE], "readyNodes": [], "verification": null,
+        "certificate": { "state": "not_requested", "expiresAt": null, "failureReason": null,
+                         "lastAttemptAt": null, "wrappingKeyIssue": null },
+    })
+}
+
+/// The publication of Example Database.
+pub fn publication() -> Value {
+    json!({ "routeId": DATABASE, "state": "serving", "reason": "serving", "port": 5432,
+            "claimGeneration": 6 })
+}
+
+fn sizes(cpu: u64, memory: u64) -> Value {
+    amounts(cpu, memory, 0)
+}
+
+fn ephemeral(id: &str, state: &str, image: &str, lease: Value) -> Value {
+    json!({
+        "id": id, "version": 3, "generation": 2, "createdAt": 1_765_756_800, "state": state,
+        "refusal": null, "lease": lease, "project": scope(),
+        "spec": {
+            "kind": "linux_sandbox", "workloadKind": "general", "image": image,
+            "imageSource": "installation", "architecture": "x86_64",
+            "resources": sizes(1000, 2_147_483_648), "durationSeconds": 3600,
+            "priority": 1, "preemptible": false, "access": ["internet"],
+            "queueDeadline": 1_765_760_400,
+        },
+    })
+}
+
+/// A request of Example Website that waits.
+pub fn waiting_request() -> Value {
+    ephemeral(WAITING, "waiting", "example/ci", Value::Null)
+}
+
+/// A request of Example Website that holds a lease.
+pub fn leased_request() -> Value {
+    ephemeral(
+        LEASED,
+        "ready",
+        "example/db",
+        json!({
+            "id": "2f000000-0000-4000-8000-000000000001", "admittedAt": 1_765_757_000,
+            "deadline": 1_765_760_600, "maxDeadline": 1_765_771_400, "noticeDeadline": null,
+            "fenced": false, "endedAs": null,
+        }),
+    )
+}
+
+/// The ephemeral requests of Example Website, as `listEphemeral` answers.
+pub fn ephemeral_requests() -> Value {
+    json!({ "items": [waiting_request(), leased_request()], "nextCursor": null,
+            "watchCursor": null })
+}
+
+/// An ephemeral policy, as each of the policy reads answers.
+pub fn ephemeral_policy(waiting: u64) -> Value {
+    json!({
+        "waiting": { "count": waiting, "resources": sizes(8000, 17_179_869_184) },
+        "held": { "count": 2, "resources": sizes(4000, 8_589_934_592) },
+        "maxSize": sizes(2000, 4_294_967_296), "maxLifetimeSeconds": 7200,
+        "maxQueueSeconds": 1800, "imageSources": ["installation"],
+        "networkAccess": ["internet"],
+    })
+}
+
+impl Fixture {
+    /// The projects of Example Lab and the virtual machines of Example
+    /// Website, once each.
+    pub fn answer_vms(&self) {
+        self.answer_projects();
+        self.api.reply("listVms", FakeResponse::new(200, vms()));
+    }
+
+    /// The projects of Example Lab and the routes of Example Website, once
+    /// each.
+    pub fn answer_routes(&self) {
+        self.answer_projects();
+        self.api
+            .reply("listRoutes", FakeResponse::new(200, routes()));
+    }
+
+    /// What the Queue screen reads for Example Website, once each, for its
+    /// owner Ada Example: the requests, the project's policy and the
+    /// organisation's. An operator also reads the ceiling.
+    pub fn answer_queue(&self, operator: bool) {
+        self.answer_projects();
+        if operator {
+            self.api.reply(
+                "getEphemeralQueue",
+                FakeResponse::new(200, json!({ "waiting": 3 })),
+            );
+        }
+        self.api.reply(
+            "listEphemeral",
+            FakeResponse::new(200, ephemeral_requests()),
+        );
+        self.api.reply(
+            "getProjectEphemeralPolicy",
+            FakeResponse::new(200, ephemeral_policy(4)),
+        );
+        self.api.reply(
+            "getOrganisationEphemeralPolicy",
+            FakeResponse::new(200, ephemeral_policy(6)),
+        );
+        if operator {
+            self.api.reply(
+                "getOrganisationEphemeralCeiling",
+                FakeResponse::new(200, ephemeral_policy(9)),
+            );
+        }
+    }
+}

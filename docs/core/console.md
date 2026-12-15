@@ -4,21 +4,25 @@ Canaveral Console is the native desktop application for Canaveral, written in
 Rust with GPUI ([D73](../architecture.md#decision-log)). It lives in
 `apps/console`, and its package and binary are called `canaveral-console`.
 
-**It reads six screens so far.** Today it is one window with the navigation,
-the history and the theme. The connection screen signs in and out, chooses, adds
-and removes profiles and sets up an account, sharing the session with the
-command line tool. The account screen shows who is signed in, changes the name
-and accepts invitations. The installation screen shows its settings and
-diagnostics and renames it. The organisations screen lists organisations,
+**Every screen of the navigation is built.** It is one window with the
+navigation, the history and the theme. The connection screen signs in and out,
+chooses, adds and removes profiles and sets up an account, sharing the session
+with the command line tool. The account screen shows who is signed in, changes
+the name and accepts invitations. The installation screen shows its settings
+and diagnostics and renames it. The organisations screen lists organisations,
 creates one and opens one, whose owner manages its members, their setup
 credentials and the audit of those. The nodes screen lists the nodes, the
 defaults for joining nodes, the join tokens and the control set, opens one node
 with its capacity, and explains placement. The projects screen lists the
 projects of an organisation, creates, renames and deletes one, and manages who
-has access to it and its keys. Every other screen says only that it is not
-built. There is no release, bundle or installer, and the application has not
-been accepted in a
-real window or against a real installation on any platform.
+has access to it and its keys. The virtual machines screen lists, creates,
+edits, manages and deletes a project's permanent virtual machines. The queue
+screen shows the installation's queue, a project's ephemeral requests and
+their leases, and the policies that bound them. The routes screen lists,
+creates, edits, manages and deletes a project's routes, and claims hostnames
+and publishes TCP ports for them. There is no release, bundle or installer,
+and the application has not been accepted in a real window, against a real
+installation or with a screen reader on any platform.
 
 ## Rules
 
@@ -102,13 +106,17 @@ real window or against a real installation on any platform.
 | `src/shell.rs` | Navigation, history, keys, menu and the current screen |
 | `src/model/` | Routes, history, session, account, form checks, palette, error text and every string |
 | `src/model/live.rs` | The states of data that a screen reads |
-| `src/model/text/` | Every string: shared ones in `mod.rs`, and one file for each screen with many, such as `members.rs` and `projects.rs` |
+| `src/model/specs.rs` | The checks of the virtual machine and route forms, and the specs, binds and lifetimes they make |
+| `src/model/text/` | Every string: shared ones in `mod.rs`, and one file for each screen with many, such as `members.rs` and `projects.rs`; `permanent.rs` holds what virtual machines and routes share |
 | `src/kit/` | The controls, such as buttons, text fields, choices, boxes to tick and dialogs, the states of read data, and the theme, on GPUI Kit |
 | `src/bridge.rs` | The tokio runtime and the step from an SDK future to a GPUI task |
 | `src/api/` | The SDK client, the session and the changes that were sent |
 | `src/api/live.rs` | Data that a screen reads, as an entity that follows the session |
 | `src/api/changes.rs` | The changes that the screens send, and what each reads again |
 | `src/api/nodes.rs` | The changes of the node screens: a node, its identity and removal, the defaults, join tokens and the control membership |
+| `src/api/permanent.rs` | The changes of virtual machines and routes: create, edit with the spec as read, manage and delete |
+| `src/api/ingress.rs` | A route's hostname claim and its TCP publication |
+| `src/api/ephemeral.rs` | Cancelling an ephemeral request, and renewing or releasing its lease |
 | `src/api/sign_in.rs` | Signing in and out, and setting up an account |
 | `src/api/profiles.rs` | Listing, choosing, adding and removing profiles |
 | `src/screens/` | Screens with data of their own. `mod.rs` keeps one entity per built route, made on its first visit, so a screen that is never opened reads nothing |
@@ -120,6 +128,11 @@ real window or against a real installation on any platform.
 | `src/screens/nodes.rs` | The nodes, the defaults for joining nodes, join tokens and the control set, for an operator |
 | `src/screens/node.rs` | One node, its capacity, and its edit, identity and removal |
 | `src/screens/placement.rs` | Where the installation would place a request, and why |
+| `src/screens/scope.rs` | The choice of an organisation and one of its projects |
+| `src/screens/permanent.rs` | The dialogs that virtual machines and routes share |
+| `src/screens/vms.rs` and `vm.rs` | The virtual machines of a project, a new one, and one machine |
+| `src/screens/queue.rs` and `ephemeral.rs` | The queue, a project's requests and policies, and one request with its lease |
+| `src/screens/routes.rs` and `route.rs` | The routes of a project, a new one, and one route with its hostname or publication |
 | `src/screens/change_dialog.rs` and `secret_dialog.rs` | The dialog that sends a change, and the one that shows a secret once |
 | `tests/` | Tests of the whole window, without a display |
 | `examples/snapshot/` | Draws a screen to a PNG file, for development |
@@ -356,6 +369,61 @@ Who sees an action follows the operation's `x-authorization` in the contract.
   lost answer sends the same key with the same operation ID. **Revoke** sends
   `deleteProjectKey` through a dialog that says programs using the key stop
   working.
+- **Virtual machines.** Like the projects screen, it first offers the
+  organisations and then that organisation's projects as choices, the first of
+  each chosen, then lists the project's permanent virtual machines with
+  `listVms`, every page, with each one's state, architecture and placement.
+  **New virtual machine** asks for the name, the architecture, the platform,
+  the image ID, the CPU millicores, memory and disk, and optionally the secret
+  and volume IDs, checks them before sending, and sends `createVm` with a spec
+  as `canaveral vm create` builds it. **New from JSON** takes a whole spec, as
+  the tool takes a spec file, and refuses one that is not JSON or holds a field
+  the tool does not know. **Open** goes to the machine's own screen, a route
+  with the organisation's, the project's and the machine's IDs, which reads
+  `getVm`: the spec under plain labels, the state, who manages it, its drift,
+  its conditions and any reason its placement is blocked. **Edit** and **Edit
+  as JSON** send `editVm` on the version that was read with the spec as read
+  and only the edited fields changed, so a field the Console does not show is
+  kept; an edit that changes nothing is refused before sending, and a version
+  that changed meanwhile reads the machine again. **Change management** sends
+  `manageVm` for direct changes or a stack by its ID, and **Delete** sends
+  `deleteVm` through a dialog, then goes back to the list. The screen says
+  what it does not offer: no operation starts or stops a machine, the
+  installation does not start permanent machines yet, and they have no
+  capability routes, so there is no screen, terminal or logs.
+- **Queue.** An operator first sees how many requests wait in the whole
+  installation, from `getEphemeralQueue`, which gives only that count. Then,
+  for a chosen organisation and project, `listEphemeral` lists the project's
+  ephemeral requests, every page, with each one's kind, image, state, size and
+  lease end. **Open** goes to the request's own screen, which reads
+  `getEphemeral` and `explainEphemeral`: what holds a waiting request back, or
+  that nothing does. **Cancel request**, while it waits, sends
+  `cancelEphemeral`; **Renew lease** takes a lifetime and sends
+  `renewEphemeral`, and **Release lease** sends `releaseEphemeral`, both while
+  the lease lasts. Each names the generation that was read. The project's
+  policy comes from `getProjectEphemeralPolicy`, the organisation's from
+  `getOrganisationEphemeralPolicy` for an owner, and the organisation's ceiling
+  from `getOrganisationEphemeralCeiling` for an operator. A read that the API
+  refuses is worded where the policy would be. The Console shows the policies
+  and does not change them yet.
+- **Routes.** With the same choices, `listRoutes` lists the project's routes,
+  every page, with each one's listener, backend, state and publication. **New
+  route** asks for the name, an HTTPS hostname or a TCP port, a service or an
+  ephemeral request and its port, and the audience, checks them and sends
+  `createRoute`; **New from JSON** works as for virtual machines. A route's own
+  screen reads `getRoute` and shows its spec, state, management, drift and
+  conditions, with **Edit**, **Edit as JSON**, **Change management** and
+  **Delete** as for a virtual machine. An HTTPS route also reads its hostname
+  claim with `getHostname`, and says when it has none. **Claim hostname** asks
+  for the node IDs and sends `claimHostname` on the route's generation; the
+  claim shows the TXT record to publish, and **Verify** sends `verifyHostname`
+  and **Withdraw hostname** `withdrawHostname`, both on the claim's
+  generation. A TCP route reads its publication with `getIngressPublication`.
+  **Publish** asks for binds as `node@address`, separated by commas, groups
+  them by node as the command line tool does, and sends `publishIngress` on
+  the route's generation; **Withdraw publication** sends `withdrawIngress` on
+  the claim's generation. Every refusal, such as `hostname_unavailable` or
+  `ingress_port_taken`, is worded in the dialog.
 
 ## Theme
 
@@ -418,10 +486,11 @@ pixel for each point. `--scale 2` matches a Retina display. `--keys` presses key
 first, which shows the keyboard focus. `--session` picks the session of a fake
 API, with invented data: `signed-out` (the default, with two made-up
 profiles), `signed-in` (an operator, so the installation and nodes screens
-have data too), `connecting`, `expired` or `unreachable`. Look at both
-appearances when you change what a screen looks like, and do not commit the
-images. A dialog opened
-with `--keys` is not drawn yet: the image is taken before its entrance ends.
+have data too, with a project whose virtual machines, requests and routes the
+`vm`, `request` and `route` screens show), `connecting`, `expired` or
+`unreachable`. Look at both appearances when you change what a screen looks
+like, and do not commit the images. A dialog opened with `--keys` is not drawn
+yet: the image is taken before its entrance ends.
 
 The image has the window's content, without the title bar that the system draws.
 It is an example because Cargo builds examples with the development dependencies
@@ -461,8 +530,9 @@ Each step is one change, in this order.
 - [x] Project, grants and keys
 - [x] Nodes, capacity and configuration
 - [x] Node defaults, control set, join tokens and placement
-- [ ] Virtual machines
-- [ ] Queue and routes. This reaches parity with the deleted web client.
+- [x] Virtual machines
+- [x] Queue and routes. This reaches parity with the deleted web client, except
+  for what is listed below.
 - [ ] macOS bundle, signing and notarisation
 - [ ] Linux package and desktop entry
 
@@ -491,6 +561,11 @@ storage supports it.
 - The Apple driver does not advertise the display capability.
 - The daemon does not yet start permanent virtual machines or admit queued
   requests.
+- `getEphemeralQueue` gives only how many requests wait, not which, so the
+  installation queue is a count.
+- The Console cannot learn a person's role in a project, so it offers a
+  project's changes to every member of its organisation and words the API's
+  refusal.
 - An organisation cannot be renamed: `editOrganisation` only disables or
   enables one.
 - The diagnostics describe only the control node that answers. No operation

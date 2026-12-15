@@ -10,4 +10,5 @@ pub mod live;
 pub mod palette;
 pub mod route;
 pub mod session;
+pub mod specs;
 pub mod text;

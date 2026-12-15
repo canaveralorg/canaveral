@@ -20,8 +20,17 @@ pub enum Route {
     /// One project: its organisation and itself, below [`Route::Projects`].
     Project(Id, Id),
     VirtualMachines,
+    /// One virtual machine: its organisation, its project and itself, below
+    /// [`Route::VirtualMachines`].
+    Vm(Id, Id, Id),
     Queue,
+    /// One ephemeral request: its organisation, its project and itself,
+    /// below [`Route::Queue`].
+    Ephemeral(Id, Id, Id),
     Routes,
+    /// One route: its organisation, its project and itself, below
+    /// [`Route::Routes`].
+    RouteDetail(Id, Id, Id),
 }
 
 /// A named group of screens in the navigation.
@@ -73,8 +82,11 @@ impl Route {
             Route::Projects => "Projects",
             Route::Project(..) => "Project",
             Route::VirtualMachines => "Virtual machines",
+            Route::Vm(..) => "Virtual machine",
             Route::Queue => "Queue",
+            Route::Ephemeral(..) => "Ephemeral request",
             Route::Routes => "Routes",
+            Route::RouteDetail(..) => "Route",
         }
     }
 
@@ -84,6 +96,9 @@ impl Route {
             Route::Organisation(_) => Route::Organisations,
             Route::Node(_) | Route::Placement => Route::Nodes,
             Route::Project(..) => Route::Projects,
+            Route::Vm(..) => Route::VirtualMachines,
+            Route::Ephemeral(..) => Route::Queue,
+            Route::RouteDetail(..) => Route::Routes,
             route => route,
         }
     }
@@ -95,6 +110,21 @@ mod tests {
 
     const LAB: &str = "7e000000-0000-4000-8000-000000000001";
     const PROJECT: &str = "9b000000-0000-4000-8000-000000000001";
+    const THING: &str = "5c000000-0000-4000-8000-000000000001";
+
+    /// A virtual machine, an ephemeral request and a route of one project.
+    fn details() -> [Route; 3] {
+        let (lab, project, thing) = (
+            LAB.parse().unwrap(),
+            PROJECT.parse().unwrap(),
+            THING.parse().unwrap(),
+        );
+        [
+            Route::Vm(lab, project, thing),
+            Route::Ephemeral(lab, project, thing),
+            Route::RouteDetail(lab, project, thing),
+        ]
+    }
 
     #[test]
     fn the_navigation_lists_no_screen_twice() {
@@ -114,9 +144,12 @@ mod tests {
         titles.push(Route::Node(LAB.parse().unwrap()).title());
         titles.push(Route::Placement.title());
         titles.push(Route::Project(LAB.parse().unwrap(), PROJECT.parse().unwrap()).title());
+        for detail in details() {
+            titles.push(detail.title());
+        }
         titles.sort_unstable();
         titles.dedup();
-        assert_eq!(titles.len(), Route::all().count() + 4);
+        assert_eq!(titles.len(), Route::all().count() + 7);
     }
 
     #[test]
@@ -138,5 +171,11 @@ mod tests {
         let project = Route::Project(LAB.parse().unwrap(), PROJECT.parse().unwrap());
         assert_eq!(project.parent(), Route::Projects);
         assert!(!Route::all().any(|route| route == project));
+
+        let parents = [Route::VirtualMachines, Route::Queue, Route::Routes];
+        for (detail, parent) in details().into_iter().zip(parents) {
+            assert_eq!(detail.parent(), parent);
+            assert!(!Route::all().any(|route| route == detail));
+        }
     }
 }

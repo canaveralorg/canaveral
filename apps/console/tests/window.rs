@@ -239,10 +239,9 @@ async fn a_screen_reader_gets_every_screen(cx: &mut TestAppContext) {
             let mut expected = match route {
                 Route::Connection => text::connection(state, session.address(), session.profile()),
                 Route::Account => text::account_unavailable(state),
-                Route::Installation | Route::Organisations | Route::Nodes | Route::Projects => {
-                    text::unavailable(state)
-                }
-                _ => text::not_built(route),
+                // Every other screen reads from the API, so it says how to
+                // sign in.
+                _ => text::unavailable(state),
             };
             expected.extend([
                 r#""role": "Navigation""#.into(),
