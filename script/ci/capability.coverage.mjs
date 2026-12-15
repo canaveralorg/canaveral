@@ -45,9 +45,9 @@ export function derive(add, rustMembers, read) {
   add('agent-protocol-limit',
     constants('crates/canaveral-agent/src/server.rs', /^const (FRAME_QUEUE_\w+|MAX_INPUT_BEFORE_DISPATCH):/gm));
 
-  // The daemon's lease capability routes and Access's host-side capability
-  // providers.
-  add('limit', [`${daemon}/api/capabilities.rs`, `${access}/lib.rs`].flatMap(path =>
+  // The daemon's lease capability routes, its lease claim in the Identity
+  // adapter, and Access's host-side capability providers.
+  add('limit', [`${daemon}/api/capabilities.rs`, `${daemon}/api/identity.rs`, `${access}/lib.rs`].flatMap(path =>
     constants(path, /^const (MAX_LEASE_CLAIM_ATTEMPTS|MAX_CAPABILITY_\w+_PER_\w+):/gm)));
   add('limit',
     constants(`${access}/lifecycle.rs`, /^const (MAX_LIFECYCLE_\w+|LIFECYCLE_EFFECT_TIMEOUT):/gm));

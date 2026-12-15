@@ -44,6 +44,7 @@ The web client and the TypeScript SDK were removed on 2026-12-15.
 | `api/` | The API description |
 | `models/` | The lease protocol model |
 | `tools/` | Image builders and Canaveral OS |
+| `docs/` | The [architecture](docs/architecture.md) and the [technical guide](docs/project-guidance.md) |
 | `script/` | [Repository checks, fixtures and the lab](script/README.md) |
 
 ## Install

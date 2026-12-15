@@ -49,7 +49,7 @@ coverage:
           - boundaries::daemon boundary rejects API subcommands
           - boundaries::boundary runner reports when cargo is missing
           - boundaries::a seeded daemon link to a client and an HTTP client fails
-          - boundaries::the API contract is server-only: the daemon and the domain may use it, clients and the SDK may not
+          - "boundaries::the API contract is server-only: the daemon and the domain may use it, clients and the SDK may not"
           - coverage-checker::client and daemon status commands have separate coverage IDs
           - coverage-checker::Windows installer inventory never invokes Unix command discovery
   - capabilities:
@@ -194,7 +194,6 @@ coverage:
           - canaverald::api::container::output::tests::relay_returns_only_scoped_tail_after_rechecking_the_grant
           - canaverald::container_output::tests::relay_binds_work_to_the_exact_host_incarnation
           - canaverald::container_output::tests::concurrent_host_reads_wait_fifo_and_report_busy_at_the_bound
-          - canaverald::container_output::tests::relayed_tail_never_reaches_records_or_snapshots
           - canaverald-bin::node_enrolment::output::tests::output_serve_refuses_foreign_offers_and_invalid_host_answers
           - canaverald-bin::node_enrolment::executor::output::tests::retained_sweep_runs_once_each_thirty_seconds
           - canaverald-bin::node_enrolment::executor::output::tests::exit_tail_is_scoped_and_published_only_after_confirmed_cleanup
@@ -2656,11 +2655,11 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_domain::apply::identity_tests::identity_mutation_matrix_for_every_actor
-          - canaveral_domain::apply::identity_tests::identity_read_matrix_for_every_actor
-          - canaveral_domain::apply::identity_tests::foreign_and_missing_tenants_are_indistinguishable
-          - canaveral_domain::apply::identity_tests::receipts_replay_after_their_target_is_revoked_but_not_after_the_actor_is
-          - canaveral_domain::apply::identity_tests::stale_lease_grants_are_refused
+          - canaveral_domain::apply::identity::tests::identity_mutation_matrix_for_every_actor
+          - canaveral_domain::apply::identity::tests::identity_read_matrix_for_every_actor
+          - canaveral_domain::apply::identity::tests::foreign_and_missing_tenants_are_indistinguishable
+          - canaveral_domain::apply::identity::tests::receipts_replay_after_their_target_is_revoked_but_not_after_the_actor_is
+          - canaveral_domain::apply::identity::tests::stale_lease_grants_are_refused
           - canaveral_domain::apply::identity::tests::a_grant_names_the_actor_action_and_target_it_was_decided_for
           - canaveral_domain::apply::identity::tests::check_answers_exactly_what_authorize_decides
           - canaveral_domain::apply::identity::tests::project_membership_is_only_a_persons_own_grant
@@ -10900,7 +10899,6 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::executor::output::tests::exit_tail_is_scoped_and_published_only_after_confirmed_cleanup
           - canaverald::api::container::output::tests::relay_returns_only_scoped_tail_after_rechecking_the_grant
-          - canaverald::container_output::tests::relayed_tail_never_reaches_records_or_snapshots
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::frozen_clock_probe_failures_can_withdraw_but_cannot_flap

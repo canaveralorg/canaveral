@@ -564,6 +564,6 @@ Scope limits:
 - Mobile and browser leases are future Environment adapters: host-role
   drivers that report ready, failure and destroy evidence to Environment as
   the Linux and macOS drivers do. `crates/canaveral-mobile` holds the ported
-  lease logic and `crates/mobile-native` the native helper. No browser
+  lease logic and `crates/canaveral-mobile-native` the native helper. No browser
   driver exists yet ([lab](lab.md)), and no launch path or device port is
   added for either.

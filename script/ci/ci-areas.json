@@ -383,17 +383,46 @@
     "crates/canaveral-contract-probe/api.yaml",
     "crates/canaveral-container/runtime-pins.json",
     "crates/canaveral-container/tests/support/registry.rs",
+    "crates/canaveral-domain/src/apply.rs",
+    "crates/canaveral-domain/src/apply/identity.rs",
+    "crates/canaveral-domain/src/apply/identity/session.rs",
+    "crates/canaveral-domain/src/apply/network.rs",
+    "crates/canaveral-domain/src/apply/network/hostname.rs",
+    "crates/canaveral-domain/src/apply/network/ingress.rs",
+    "crates/canaveral-domain/src/apply/network/ports.rs",
+    "crates/canaveral-domain/src/apply/scope.rs",
+    "crates/canaveral-domain/src/apply/storage.rs",
+    "crates/canaveral-domain/src/boundary_fixtures.rs",
+    "crates/canaveral-domain/src/lib.rs",
+    "crates/canaveral-domain/src/persistence.rs",
     "crates/canaveral-domain/tests/command_v2.json",
     "crates/canaveral-network/Cargo.toml",
     "crates/canaveral-network/tests/project_network_native.rs",
     "crates/canaveral-store/src/lib.rs",
+    "crates/canaveral-store/src/tests/first-release-records.jsonl",
+    "crates/canaveral-supervisor/src/driver.rs",
     "crates/canaveral-vm/Cargo.toml",
     "crates/canaveral-vm/src/apple.rs",
     "crates/canaveral-vm/src/lib.rs",
     "crates/canaveral-vm/tests/apple-control-transitions.json",
     "crates/canaveral-vm/tests/macos-restore-spec.json",
     "crates/canaverald/src/acme/transport.rs",
+    "crates/canaverald/src/api.rs",
+    "crates/canaverald/src/compute.rs",
+    "crates/canaverald/src/compute/journal.rs",
+    "crates/canaverald/src/config.rs",
+    "crates/canaverald/src/config/compose.rs",
+    "crates/canaverald/src/lib.rs",
     "crates/canaverald/src/local_cli.rs",
+    "crates/canaverald/src/main.rs",
+    "crates/canaverald/src/node_enrolment.rs",
+    "crates/canaverald/src/node_enrolment/executor.rs",
+    "crates/canaverald/src/node_enrolment/executor/worker.rs",
+    "crates/canaverald/src/node_enrolment/executor/worker/driver.rs",
+    "crates/canaverald/src/transport.rs",
+    "crates/canaverald/src/watch.rs",
+    "crates/canaverald/tests/http.rs",
+    "crates/canaverald/tests/http/compute_vm.rs",
     "crates/canaverald/tests/mesh_linux_wire.rs",
     "docs/api-reference.md",
     "models/lease/check.sh",
@@ -423,6 +452,7 @@
     "sdk/rust/src/stream.rs",
     "sdk/rust/src/transport/http.rs",
     "sdk/rust/src/watch.rs",
+    "sdk/rust/tests/support/replay.rs",
     "tools/image-trial/boot.sh",
     "tools/image-trial/guest.sh",
     "tools/linux-agent/build-static.sh",
@@ -501,6 +531,24 @@
         "release"
       ],
       "reason": "Runs script/release/sign-macos.sh by resolved path with bash, with every signing tool replaced by a stub in a temporary directory. It starts no Cargo command."
+    },
+    "script/release/candidate.test.mjs": {
+      "areas": [
+        "release"
+      ],
+      "reason": "Runs script/release/candidate.mjs by resolved path with the Node binary (process.execPath), and git on temporary repositories. It starts no Cargo command; it only reads the Cargo commands of the release workflow as text."
+    },
+    "script/release/install.test.mjs": {
+      "areas": [
+        "release"
+      ],
+      "reason": "Runs script/release/install.sh, resolved through the release asset table, with sh under a PATH whose uname, cosign and sudo are stubs in a temporary directory. It starts no Cargo command."
+    },
+    "script/release/publish.test.mjs": {
+      "areas": [
+        "release"
+      ],
+      "reason": "Runs script/release/cli.mjs publish by resolved path with the Node binary (process.execPath) and an empty token. It starts no Cargo command."
     }
   }
 }

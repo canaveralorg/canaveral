@@ -246,7 +246,7 @@ Canaveral layers three mechanisms:
 3. **Self-stop.** A failover-protected workload runs under a small supervisor
    process, separate from the daemon, that stops the workload when the node's
    lease runs out (D31). Release 0.9 supervised leased devices this way, and
-   `crates/mobile-native` still does. The stop is a forced power-off that
+   `crates/canaveral-mobile-native` still does. The stop is a forced power-off that
    completes within a fixed time, not a graceful shutdown. Before a machine
    sleeps, its supervisors pause the protected workloads, and after waking
    they resume them only once the lease has been checked.

@@ -270,13 +270,13 @@ tag `v0.9.0` keeps them.
 | Clients | `apps/console` (excluded from the workspace, D73) | client | Reuse |
 | Lifecycle | `crates/canaveral-install` | library | Reuse service, layout, state format and rollback |
 | Compute | `crates/canaveral-vm`, `crates/canaveral-supervisor` | library | Reuse drivers and supervisor behind permits |
-| Compute | `crates/apple-native` | library | Refactor ownership helper into the Apple driver; kept until a real-hardware Apple trial |
+| Compute | `crates/canaveral-apple-native` | library | Refactor ownership helper into the Apple driver; kept until a real-hardware Apple trial |
 | Container | `crates/canaveral-container` | library | Reuse containerd, registry transport, unpack, task recovery and output |
 | Storage | `crates/canaveral-volume`, `crates/canaveral-image-cache` | library | Reuse disk and image custody |
-| None (tool) | `crates/boot-bundle` (an image tool for Storage: boot bundle construction and bootstrap inputs, outside the daemon's link closure) | tool | Reuse |
+| None (tool) | `crates/canaveral-boot-bundle` (an image tool for Storage: boot bundle construction and bootstrap inputs, outside the daemon's link closure) | tool | Reuse |
 | Network | `crates/canaveral-mesh`, `crates/canaveral-network` | library | Reuse mesh, attachment and resolver adapters |
 | Access | `crates/canaveral-capability`, `crates/canaveral-agent`, `crates/canaveral-agent-protocol` | library | Reuse capability bounds, guest and wire implementation |
-| Environment | `crates/canaveral-mobile`, `crates/mobile-native` | library | Reuse lease logic and the native lease supervisor for the mobile drivers |
+| Environment | `crates/canaveral-mobile`, `crates/canaveral-mobile-native` | library | Reuse lease logic and the native lease supervisor for the mobile drivers |
 
 ### Daemon modules
 
