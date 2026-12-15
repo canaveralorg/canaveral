@@ -348,7 +348,8 @@
     "core/tools": [
       "tooling",
       "release",
-      "swift"
+      "swift",
+      "foundation"
     ],
     "core/linux-agent": [
       "linux-agent",

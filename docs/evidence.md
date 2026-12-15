@@ -221,41 +221,30 @@ items in full.
 
 | Status | Items |
 | --- | --- |
-| Met locally | 71 |
-| Met by document | 10 |
-| Needs hosted run | 21 |
+| Met locally | 79 |
+| Met by document | 12 |
+| Needs hosted run | 22 |
 | Needs owner or hardware | 1 |
 | Deferred by decision | 7 |
-| Not met | 13 |
+| Not met | 2 |
 | Total | 123 |
 
 "Not met" items, each also reported to the lead:
 
-- The coverage source check, `node script/ci/check-coverage.mjs --sources`,
-  and the `script/ci/ci-integration.test.mjs` scope test "checked-in
-  validation separates draft feedback and cannot skip the required gate"
-  fail: `core/tools` runs `cargo check` on `canaveral-domain` through the
-  compile seed of `script/check-boundaries.mjs`, and no area of that job
-  holds the crate.
-- `capability_routes::rfb::mcp::mcp_protocol_negotiation_and_framing` in
-  `cargo test -p canaverald --test http` fails: the MCP tool list differs
-  from `crates/canaverald/tests/fixtures/mcp-tools.json`. Two CVRL-105 items
-  that cite the whole suite moved to "Not met" in the local verification
-  pass.
-- [Ownership](ownership.md) has no row for `crates/canaveral-contract-probe`.
-- Two owner crates have no tests of their own, and no test substitutes a
-  Compute driver through composition.
+- Two owner crates, `canaveral-domain-environment` and
+  `canaveral-domain-storage`, have no tests of their own, and no test
+  substitutes a Compute driver through composition (CVRL-108).
 
-None of them comes from the commit that adds this record, which changes no
-crate; the coverage and scope failures were also reproduced at `6d1538b5`.
-The [local verification](#local-verification) pass fixed the drift this
-record also named: the moved `MAX_LEASE_CLAIM_ATTEMPTS` source, the
+The MCP fixture, the `core/tools` scope and the missing ownership row that
+the final local pass reported were fixed after it, and the rows above were
+rechecked at that fix. The [local verification](#local-verification) pass
+fixed the drift this record also named: the moved `MAX_LEASE_CLAIM_ATTEMPTS` source, the
 undeclared inputs and release-test declarations of the area map, and the old
 crate paths in ownership.
 
 | Issue | Acceptance item (shortened) | Status | Evidence |
 | --- | --- | --- | --- |
-| CVRL-89 | Cross-check against manifests, records, coverage and D19/D33/D50 | Not met | [ownership](ownership.md) has no row for `crates/canaveral-contract-probe` (its stale `crates/apple-native`, `crates/boot-bundle` and `crates/mobile-native` paths were corrected in the local verification pass) |
+| CVRL-89 | Cross-check against manifests, records, coverage and D19/D33/D50 | Met by document | [ownership](ownership.md) has a row for every crate, `crates/canaveral-contract-probe` included |
 | CVRL-89 | Every entry has one owner; no dual writers, cycles or duplicate paths | Met locally | `node script/check-boundaries.mjs`; `node --test script/check-boundaries.test.mjs` |
 | CVRL-89 | One editable source; a new operation needs one definition, one handler and tests | Met locally | `cargo test -p canaveral-contract-probe`; `npm run check:generated`; [extending the core](extending.md) |
 | CVRL-90 | First-release state reopens after restart with identical results | Met locally | `cargo test -p canaverald --test durable` (`nested_runtime_first_boot_and_restart`, `acknowledged_cli_writes_survive_sigkill`); `cargo test -p canaveral-store` |
@@ -313,12 +302,12 @@ crate paths in ownership.
 | CVRL-102 | Negotiation, file, terminal, display and fallback fixtures | Needs hosted run | `core/capability-agent`, `core/linux-agent` |
 | CVRL-102 | Unsupported operations fail before dispatch; revoked targets fail closed | Met locally | `cargo test -p canaveral-domain-access` (89 passed); `capability_routes::` in `cargo test -p canaverald --test http` |
 | CVRL-102 | Contract coverage kept apart from actual guest support | Met by document | [capabilities](capabilities.md), [evidence matrix](evidence.md#matrix) |
-| CVRL-102 | Slice validated against the contract | Not met | `capability_routes::rfb::mcp::mcp_protocol_negotiation_and_framing` fails: the MCP tool list differs from `crates/canaverald/tests/fixtures/mcp-tools.json` |
+| CVRL-102 | Slice validated against the contract | Met locally | `cargo test -p canaverald --test http` passes, `mcp_protocol_negotiation_and_framing` included; the MCP tool fixture caps pointer `buttons` at 127, the RFB adapter limit |
 | CVRL-103 | Decision: services run in one lane, remote placement | Met by document | D88; [permanent resources](permanent.md) |
 | CVRL-103 | Decision: virtual machines keep local self-placement | Deferred by decision | lead default, D100 |
 | CVRL-103 | Local and remote failures: stale grants, partial reservations, lost replies | Met locally | `remote_service_tests::lane_failures` in `cargo test -p canaveral-domain` |
 | CVRL-103 | Atomic rollback, no second writer, no duplicate execution | Met locally | the same tests; `memory_proposal_rolls_back_after_writes` |
-| CVRL-103 | Tests and coverage map updated; coverage check green | Not met | `node script/ci/check-coverage.mjs --sources` fails: the scope check reports that `core/tools` runs `cargo check` on `canaveral-domain` through `script/check-boundaries.mjs`, outside its areas. The unknown `limit:MAX_LEASE_CLAIM_ATTEMPTS` was fixed in the local verification pass |
+| CVRL-103 | Tests and coverage map updated; coverage check green | Met locally | `node script/ci/check-coverage.mjs` and `--sources` pass; `core/tools` declares the `foundation` area its compile seed reads |
 | CVRL-104 | Decision: ingress permission keeps D46 | Deferred by decision | lead default, D100 |
 | CVRL-104 | Decision: service DNS across several voters deferred | Deferred by decision | lead default, D100 |
 | CVRL-104 | Ready, unready, replaced and partitioned replicas through resolver and listener | Needs hosted run | `core/project-network`, `core/host-executor-native` |
@@ -327,17 +316,17 @@ crate paths in ownership.
 | CVRL-104 | Replaying a committed observation gives identical projection and withdrawal | Met locally | `remote_scale_down_retires_from_the_highest_ordinal_after_replayed_commands` and the endpoint tests in `cargo test -p canaveral-domain` |
 | CVRL-105 | Decision: Identity slice S11 moves into this issue | Deferred by decision | lead default, D101 |
 | CVRL-105 | Decision: capability targets lease-only for 0.10 | Deferred by decision | D102 |
-| CVRL-105 | Startup fixtures plus restart, CLI, watch, SDK, Console and MCP contracts | Not met | startup and restart pass (`cargo test -p canaverald --test durable`); the MCP contract test `mcp_protocol_negotiation_and_framing` fails |
-| CVRL-105 | One node daemon serves the first-release API | Not met | `cargo test -p canaverald --test durable` passes; `cargo test -p canaverald --test http` fails on `mcp_protocol_negotiation_and_framing` in the local verification pass |
+| CVRL-105 | Startup fixtures plus restart, CLI, watch, SDK, Console and MCP contracts | Met locally | `cargo test -p canaverald --test durable`; `cargo test -p canaverald --test http` passes, `mcp_protocol_negotiation_and_framing` included |
+| CVRL-105 | One node daemon serves the first-release API | Met locally | `cargo test -p canaverald --test durable`; `cargo test -p canaverald --test http` passes, `mcp_protocol_negotiation_and_framing` included |
 | CVRL-105 | No embedded client and no policy branches in startup or transport | Met locally | "a seeded daemon link to a client and an HTTP client fails" in `node --test script/check-boundaries.test.mjs` |
 | CVRL-105 | Offline probe and HTTP route return the build bytes, once, as JSON | Met locally | `cargo test -p canaverald --test openapi`; `offline_and_http_discovery_match_on_loopback` in `--test durable` |
-| CVRL-105 | A missing or duplicate handler fails; independent HTTP fixtures | Not met | `owner_groups_match_fragments` passes; `cargo test -p canaverald --test http` fails on `mcp_protocol_negotiation_and_framing` in the local verification pass |
+| CVRL-105 | A missing or duplicate handler fails; independent HTTP fixtures | Met locally | `owner_groups_match_fragments`; `cargo test -p canaverald --test http` passes, `mcp_protocol_negotiation_and_framing` included |
 | CVRL-106 | Decision: SDK routes and methods generated from the contract | Met locally | `cargo run --locked -p canaveral-sdk-codegen -- --check`; D98 |
 | CVRL-106 | Decision: the SDK owns its types; `canaveral-api` is server-only | Met by document | D98; [API contract](api-contract.md#one-rust-sdk) |
 | CVRL-106 | Decision: no Windows client in the first release | Deferred by decision | lead default, D103 |
 | CVRL-106 | Every operation has a typed entry point; CI compares surfaces | Met locally | `an_operation_without_an_sdk_method_is_reported` in `cargo test -p canaveral-sdk --test contract` (one SDK, D72) |
 | CVRL-106 | SDK method gaps covered; missing operations fail; reference has the same IDs | Met locally | `cargo test -p canaveral-sdk --test contract` (`the_reference_lists_the_operations_of_the_routes`) |
-| CVRL-106 | Shared fixtures across clients; real CLI and MCP against the daemon | Not met | the CLI exchanges pass (`cargo test -p canaveral-cli`); `mcp_protocol_negotiation_and_framing` fails. Browser and Node consumers went with D72 and D73 |
+| CVRL-106 | Shared fixtures across clients; real CLI and MCP against the daemon | Met locally | the CLI exchanges (`cargo test -p canaveral-cli`) and `cargo test -p canaverald --test http` passes, `mcp_protocol_negotiation_and_framing` included. Browser and Node consumers went with D72 and D73 |
 | CVRL-106 | CLI and MCP have no store, driver or apply dependency; no client in the daemon | Met locally | `node script/check-boundaries.mjs` |
 | CVRL-108 | Decision: owners are modules first, crates last | Met by document | D83 |
 | CVRL-108 | Decision: owner order enforced in CI | Met locally | `node script/check-boundaries.mjs` ("a seeded crate edge against the owner order fails") |
@@ -345,15 +334,15 @@ crate paths in ownership.
 | CVRL-108 | All eight owner suites pass independently | Not met | `canaveral-domain-environment` and `canaveral-domain-storage` hold no tests of their own; Compute and Container are still modules of `canaveral-domain` |
 | CVRL-108 | Both substitutions need only owner code and composition registration | Not met | no composition-substitution test for Compute is in the tree; the Storage half is deferred to phase 4 (D100) |
 | CVRL-108 | Forbidden import, cycle, client embed and removed capability mapping fail CI | Met locally | `node --test script/check-boundaries.test.mjs`; `node --test script/ci/check-coverage.test.mjs` |
-| CVRL-108 | Coverage and affected platform jobs remain required | Not met | `node script/ci/check-coverage.mjs --sources` fails (see CVRL-103) |
+| CVRL-108 | Coverage and affected platform jobs remain required | Met locally | `node script/ci/check-coverage.mjs --sources` passes |
 | CVRL-108 | The test operation needs no registry edit; stale or manual edits fail | Met locally | `cargo test -p canaveral-contract-probe`; `npm run check:generated` |
 | CVRL-108 | No unused duplicate paths; installer and test-only consumers build | Needs hosted run | `core/installer`; the full workspace pass of final-local-pass |
 | CVRL-109 | Decision: the quarantine list is empty | Met locally | `quarantine: []` in `script/ci/quarantine.yaml`, read by `node script/ci/check-coverage.mjs` |
 | CVRL-109 | Decision: mandatory evidence is the single-node install | Met by document | [mandatory proof](evidence.md#mandatory-proof); D91 |
 | CVRL-109 | Decision: the validation timing medians move here | Needs hosted run | the median targets in [core testing](testing.md) |
-| CVRL-109 | Required CI and coverage pass | Not met | coverage `--sources` fails on the `core/tools` scope; `mcp_protocol_negotiation_and_framing` fails; one `ci-integration.test.mjs` scope test fails. All three fail at `6d1538b5` too |
+| CVRL-109 | Required CI and coverage pass | Needs hosted run | coverage, `ci-integration.test.mjs` and `cargo test --workspace` (2476 passed, 0 failed) pass locally; the required gate runs on the hosted queue |
 | CVRL-109 | Restart, loss, fencing and isolation regressions pass | Met locally | `cargo test -p canaverald --test durable` (26 passed); `cargo test -p canaveral-store` (226 passed) |
-| CVRL-109 | Every responsibility, trial, unsupported capability and retired path accounted for | Not met | [disposition](disposition.md) has no unmatched row; [ownership](ownership.md) has no row for `crates/canaveral-contract-probe` (CVRL-89) |
+| CVRL-109 | Every responsibility, trial, unsupported capability and retired path accounted for | Met by document | [disposition](disposition.md) has no unmatched row; [ownership](ownership.md) has a row for every crate |
 | CVRL-109 | Missing mandatory proof blocks acceptance | Met locally | `node script/ci/check-evidence.mjs --release 0.10.0` exits 1 with three blockers; `node --test script/ci/check-evidence.test.mjs` |
 | CVRL-109 | Clean builds, matching offline and HTTP discovery, SDK operations versus contract | Met locally | `offline_and_http_discovery_match_on_loopback`; `cargo test -p canaveral-sdk --test contract`; [extending the core](extending.md) demonstrates one operation |
 | CVRL-117 | Each builder runs without `coordination/` | Met locally | `git grep coordination/ -- tools` finds nothing |
@@ -361,7 +350,7 @@ crate paths in ownership.
 | CVRL-117 | `docs/canaveral-os.md` and `docs/images.md` describe the new inputs | Met by document | [Canaveral OS](canaveral-os.md), [images](images.md) |
 | CVRL-122 | Median targets over five real runs | Needs hosted run | the median targets in [core testing](testing.md) |
 | CVRL-122 | No `schedule` trigger and no deleted path | Met locally | `git grep schedule: -- .github/workflows` finds nothing; `node --test script/ci/workflow-startup.test.mjs` |
-| CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Not met | `check-coverage.mjs --sources` and the `ci-integration.test.mjs` scope test "checked-in validation separates draft feedback and cannot skip the required gate" fail; actionlint passes |
+| CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Met locally | `node --test script/ci/ci-plan.test.mjs script/ci/ci-gate.test.mjs script/ci/ci-integration.test.mjs` (168 passed), `check-coverage.mjs --sources` and actionlint pass |
 | CVRL-122 | Docs-only, single-crate and shared-input pull requests select the right jobs | Needs hosted run | three real pull requests (the planner tests pass locally) |
 | CVRL-123 | Decision: forward migration from 0.10.0; goldens frozen at `0.10.0-rc.1` | Met locally | `node script/release/goldens.mjs check` (frozen at `v0.10.0-rc.1`, not yet tagged) |
 | CVRL-123 | Decision: single-node support bar | Met by document | [releasing](releasing.md#what-a-release-contains); `script/release/support.json`; D91 |

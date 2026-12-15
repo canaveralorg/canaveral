@@ -840,7 +840,7 @@
       "additionalProperties": false,
       "properties": {
         "buttons": {
-          "maximum": 255,
+          "maximum": 127,
           "minimum": 0,
           "type": "integer"
         },

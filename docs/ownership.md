@@ -274,6 +274,7 @@ tag `v0.9.0` keeps them.
 | Container | `crates/canaveral-container` | library | Reuse containerd, registry transport, unpack, task recovery and output |
 | Storage | `crates/canaveral-volume`, `crates/canaveral-image-cache` | library | Reuse disk and image custody |
 | None (tool) | `crates/canaveral-boot-bundle` (an image tool for Storage: boot bundle construction and bootstrap inputs, outside the daemon's link closure) | tool | Reuse |
+| None (test) | `crates/canaveral-contract-probe` (a test-only operation that proves the contract, bindings and routes come from one source; nothing may depend on it) | test | New |
 | Network | `crates/canaveral-mesh`, `crates/canaveral-network` | library | Reuse mesh, attachment and resolver adapters |
 | Access | `crates/canaveral-capability`, `crates/canaveral-agent`, `crates/canaveral-agent-protocol` | library | Reuse capability bounds, guest and wire implementation |
 | Environment | `crates/canaveral-mobile`, `crates/canaveral-mobile-native` | library | Reuse lease logic and the native lease supervisor for the mobile drivers |
