@@ -359,6 +359,7 @@ mod tests {
                         restart_reserved: true,
                         refresh_service_readiness: false,
                         retiring_replica: None,
+                        restart_due: false,
                         volumes: VolumeRequirements {
                             node: None,
                             access: VolumeAccess::Ready,

@@ -1,6 +1,6 @@
 //! Container-owned pieces of a local run: member indices and health probes.
 
-use super::{ReconcileError, Reconciler, Result};
+use super::{AttachmentPort, ReconcileError, Reconciler, Result};
 use crate::workload_host::{Execution, WorkloadDriver};
 use canaveral_domain::{
     Applied, ErrorCode, Mutation, PermanentConfig, PermanentResource, Store, Version,
@@ -19,7 +19,7 @@ pub(super) fn container_index(resource: Option<&PermanentResource>, name: &str) 
     }
 }
 
-impl<D: WorkloadDriver> Reconciler<D> {
+impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
     /// Probe a ready service's health checks and report each result.
     /// Returns whether a report changed the resource.
     pub(super) async fn report_probes(

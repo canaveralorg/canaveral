@@ -5070,5 +5070,256 @@ fn a_healthy_replica_stays_resolvable_at_every_host_report_cadence() {
     }
 }
 
+/// A virtual machine with a live, dispatched run on HOST, at command serials
+/// 1 to 5. Returns the owner and the run.
+fn dispatched_vm(tx: &mut MemoryTransaction, number: u128) -> (Actor, PermanentWork) {
+    let (fixture, _, owner, project) = fixture_with_project();
+    *tx = fixture;
+    let vm = object(project, PermanentKind::Vm, number);
+    let intent = spec(PermanentKind::Vm, 10);
+    resource_reply(run(
+        tx,
+        command(
+            owner,
+            1,
+            None,
+            create(vm, intent.clone(), PermanentManager::Direct),
+        ),
+    ));
+    assign(tx, vm, &intent, project, 2);
+    let permit = permit(tx, vm, HOST, 0, 1, 3);
+    let work = track_run(tx, vm, permit, 4);
+    update_run(
+        tx,
+        work,
+        5,
+        PermanentRunUpdate::MarkDispatched {
+            operation_id: id(9_001),
+            unstarted: true,
+        },
+    )
+    .unwrap();
+    (owner, work)
+}
+
+fn update_run(
+    tx: &mut MemoryTransaction,
+    work: PermanentWork,
+    serial: u64,
+    update: PermanentRunUpdate,
+) -> Result<Applied, ErrorCode> {
+    match run(
+        tx,
+        command(
+            Actor::Node(work.node()),
+            serial,
+            None,
+            Mutation::UpdatePermanentRun { work, update },
+        ),
+    ) {
+        Applied::Rejected(code) => Err(code),
+        other => Ok(other),
+    }
+}
+
+fn exited(sequence: u64, exits: u32) -> PermanentRunUpdate {
+    PermanentRunUpdate::Observe(PermanentObservation {
+        sequence,
+        exits,
+        restarts: 0,
+        state: PermanentObservationState::Exited {
+            container: None,
+            failed: true,
+            pending_hold: None,
+        },
+        uncertain_if_live: false,
+    })
+}
+
+fn host_execution(tx: &MemoryTransaction, work: PermanentWork) -> PermanentExecution {
+    let View::PermanentExecution(view) = read_as(
+        tx,
+        Actor::Node(work.node()),
+        QueryKind::PermanentExecution {
+            object: work.object,
+            replica: work.replica,
+        },
+    )
+    .unwrap() else {
+        panic!("missing execution");
+    };
+    *view
+}
+
+/// The committed exit of `work`'s run, as the domain recorded it.
+fn committed_exit(tx: &MemoryTransaction, work: PermanentWork) -> PermanentExit {
+    host_execution(tx, work)
+        .runs
+        .iter()
+        .find(|run| run.work == work)
+        .and_then(|run| run.exit)
+        .expect("committed exit")
+}
+
+/// The domain alone decides when an exited virtual machine may restart in
+/// place: the back-off doubles from two ticks after the first exit, caps at
+/// 64 and is measured on the committed clock.
+#[test]
+fn vm_in_place_restart_is_due_only_after_the_committed_backoff() {
+    let mut tx = MemoryTransaction::default();
+    let (owner, work) = dispatched_vm(&mut tx, 1_050);
+    assert!(!host_execution(&tx, work).restart_due);
+    update_run(&mut tx, work, 6, exited(1, 1)).unwrap();
+    let exit = committed_exit(&tx, work);
+    assert_eq!((exit.count, exit.restart), (1, true));
+    assert!(!host_execution(&tx, work).restart_due);
+    maintenance::advance(&mut tx, exit.observed_at + 1).unwrap();
+    assert!(!host_execution(&tx, work).restart_due);
+    maintenance::advance(&mut tx, exit.observed_at + 2).unwrap();
+    assert!(host_execution(&tx, work).restart_due);
+
+    // A seventh exit is capped at 64 ticks, not 128.
+    update_run(&mut tx, work, 200, exited(2, 7)).unwrap();
+    let exit = committed_exit(&tx, work);
+    assert_eq!(exit.count, 7);
+    assert!(!host_execution(&tx, work).restart_due);
+    maintenance::advance(&mut tx, exit.observed_at + 63).unwrap();
+    assert!(!host_execution(&tx, work).restart_due);
+    maintenance::advance(&mut tx, exit.observed_at + 64).unwrap();
+    assert!(host_execution(&tx, work).restart_due);
+
+    // An exit that does not ask for a restart is never due, and the delay
+    // table is the one retirement uses.
+    let quiet = PermanentExit {
+        restart: false,
+        ..exit
+    };
+    assert!(!permanent::in_place_restart_due(quiet, u64::MAX));
+    assert_eq!(
+        [0, 1, 2, 6, 7, 40].map(permanent::restart_delay),
+        [1, 2, 4, 64, 64, 64]
+    );
+
+    // An edit leaves the permit behind the resource: it is no longer
+    // runnable, so its exit no longer restarts anything.
+    let version = stored(&tx, work.object).version;
+    resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            300,
+            Some(version),
+            patch_spec(work.object, serde_json::json!({"name":"renamed"})),
+        ),
+    ));
+    let view = host_execution(&tx, work);
+    assert!(!view.runnable);
+    assert!(!view.restart_due);
+}
+
+#[test]
+fn a_service_exit_is_never_due_for_an_in_place_restart() {
+    let (mut tx, _, work) = service_probe_fixture(None);
+    start_ready_run(&mut tx, work);
+    let _ = update_run(
+        &mut tx,
+        work,
+        7,
+        PermanentRunUpdate::Observe(PermanentObservation {
+            sequence: 2,
+            exits: 1,
+            restarts: 0,
+            state: PermanentObservationState::Exited {
+                container: Some(0),
+                failed: true,
+                pending_hold: None,
+            },
+            uncertain_if_live: false,
+        }),
+    );
+    let at = maintenance::clock(&tx).unwrap().at;
+    maintenance::advance(&mut tx, at + 1_000).unwrap();
+    assert!(!host_execution(&tx, work).restart_due);
+}
+
+/// Every Create and Start of a live run is committed before the driver
+/// call, so the domain refuses one for a permit that is no longer runnable.
+#[test]
+fn mark_dispatched_refuses_a_non_runnable_live_run() {
+    let mut tx = MemoryTransaction::default();
+    let (owner, work) = dispatched_vm(&mut tx, 1_051);
+    let restart = PermanentRunUpdate::MarkDispatched {
+        operation_id: id(9_002),
+        unstarted: false,
+    };
+    let version = stored(&tx, work.object).version;
+    resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            6,
+            Some(version),
+            patch_spec(work.object, serde_json::json!({"name":"renamed"})),
+        ),
+    ));
+    assert!(!host_execution(&tx, work).runnable);
+    assert_eq!(
+        update_run(&mut tx, work, 7, restart),
+        Err(ErrorCode::PermanentReportStale)
+    );
+    let run = host_execution(&tx, work)
+        .runs
+        .into_iter()
+        .find(|run| run.work == work)
+        .expect("tracked run");
+    assert_eq!(run.first_dispatch, Some(id(9_001)));
+    // Once retiring, the run may still commit its cleanup.
+    update_run(
+        &mut tx,
+        work,
+        8,
+        PermanentRunUpdate::Track { retiring: true },
+    )
+    .unwrap();
+    update_run(&mut tx, work, 9, restart).unwrap();
+}
+
+#[test]
+fn repeated_mark_dispatched_keeps_the_first_dispatch_id() {
+    let mut tx = MemoryTransaction::default();
+    let (_, work) = dispatched_vm(&mut tx, 1_052);
+    for (serial, operation) in [(6, 9_002), (7, 9_003)] {
+        update_run(
+            &mut tx,
+            work,
+            serial,
+            PermanentRunUpdate::MarkDispatched {
+                operation_id: id(operation),
+                unstarted: false,
+            },
+        )
+        .unwrap();
+    }
+    let run = host_execution(&tx, work)
+        .runs
+        .into_iter()
+        .find(|run| run.work == work)
+        .expect("tracked run");
+    assert_eq!(run.first_dispatch, Some(id(9_001)));
+    // A fresh first dispatch is refused once the run has one.
+    assert_eq!(
+        update_run(
+            &mut tx,
+            work,
+            8,
+            PermanentRunUpdate::MarkDispatched {
+                operation_id: id(9_004),
+                unstarted: true,
+            },
+        ),
+        Err(ErrorCode::PermanentReportStale)
+    );
+}
+
 #[path = "remote_service_tests.rs"]
 mod remote_service_tests;

@@ -5849,6 +5849,8 @@ async fn service_command_and_arguments_are_bounded_and_merge_patched() {
 
 #[path = "http/reconcile.rs"]
 mod reconcile_cases;
+#[path = "http/reconcile_dispatch.rs"]
+mod reconcile_dispatch;
 
 #[tokio::test]
 async fn volume_http_replay_watch_and_missing_foreign_match() {

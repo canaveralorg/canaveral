@@ -109,6 +109,7 @@
     "canaverald::limits": "foundation converted",
     "canaverald::openapi": "foundation converted",
     "canaverald::reconcile": "host converted",
+    "canaverald::reconcile::attachments": "host converted",
     "canaverald::reconcile::compute": "compute converted",
     "canaverald::reconcile::container": "container converted",
     "canaverald::reconcile::journal": "host converted",

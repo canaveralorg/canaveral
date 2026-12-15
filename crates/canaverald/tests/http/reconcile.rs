@@ -1,6 +1,9 @@
 use super::*;
 use canaverald::{
-    reconcile::{ExecutionPath, ReconcileError, ReconcileStep, Reconciler},
+    reconcile::{
+        AttachmentCall, AttachmentState, ExecutionPath, FakeAttachments, ReconcileError,
+        ReconcileStep, Reconciler,
+    },
     workload_host::{
         DriverFault, DriverObservation, DriverOperation, DriverState, DriverStep, Execution,
         OperationStatus, WorkloadDriver,
@@ -8,7 +11,7 @@ use canaverald::{
 };
 
 #[derive(Clone, Copy, serde::Deserialize, serde::Serialize)]
-enum Fault {
+pub(super) enum Fault {
     LostReply,
     RefuseBeforeEffect,
     Timeout,
@@ -16,23 +19,23 @@ enum Fault {
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
-struct Engine {
-    state: DriverState,
-    work: Option<Execution>,
-    sequence: Version,
-    delayed_sequence: Option<Version>,
-    exits: u32,
-    restarts: u32,
-    calls: Vec<DriverOperation>,
-    observations: Vec<Option<DriverOperation>>,
-    probe_reports: Vec<ServiceProbeReport>,
-    fault: Option<(DriverStep, Fault)>,
-    unknown: Option<DriverOperation>,
-    observe_failures: u8,
-    observe_timeouts: u8,
-    sealed: BTreeSet<Uuid>,
-    refused_sealed: Vec<Uuid>,
-    wrong_observation: Option<Execution>,
+pub(super) struct Engine {
+    pub(super) state: DriverState,
+    pub(super) work: Option<Execution>,
+    pub(super) sequence: Version,
+    pub(super) delayed_sequence: Option<Version>,
+    pub(super) exits: u32,
+    pub(super) restarts: u32,
+    pub(super) calls: Vec<DriverOperation>,
+    pub(super) observations: Vec<Option<DriverOperation>>,
+    pub(super) probe_reports: Vec<ServiceProbeReport>,
+    pub(super) fault: Option<(DriverStep, Fault)>,
+    pub(super) unknown: Option<DriverOperation>,
+    pub(super) observe_failures: u8,
+    pub(super) observe_timeouts: u8,
+    pub(super) sealed: BTreeSet<Uuid>,
+    pub(super) refused_sealed: Vec<Uuid>,
+    pub(super) wrong_observation: Option<Execution>,
 }
 
 impl Default for Engine {
@@ -60,10 +63,10 @@ impl Default for Engine {
 }
 
 #[derive(Clone, Default)]
-struct Fake(Arc<Mutex<std::collections::BTreeMap<Version, Engine>>>);
+pub(super) struct Fake(pub(super) Arc<Mutex<std::collections::BTreeMap<Version, Engine>>>);
 
 impl Fake {
-    fn change(&self, execution: Execution, action: impl FnOnce(&mut Engine)) {
+    pub(super) fn change(&self, execution: Execution, action: impl FnOnce(&mut Engine)) {
         let mut engines = self.0.lock().unwrap();
         let engine = engines
             .entry(execution.permit.id)
@@ -298,7 +301,7 @@ impl WorkloadDriver for Fake {
     }
 }
 
-async fn commit(
+pub(super) async fn commit(
     store: &impl Store,
     actor: Actor,
     mutation: Mutation,
@@ -458,17 +461,17 @@ async fn seed_local(
     (node, owner, object)
 }
 
-struct ReconcileFixture {
-    store: MemoryStore,
-    owner: Actor,
-    node: NodeActor,
-    object: Object,
-    directory: tempfile::TempDir,
-    fake: Fake,
+pub(super) struct ReconcileFixture {
+    pub(super) store: MemoryStore,
+    pub(super) owner: Actor,
+    pub(super) node: NodeActor,
+    pub(super) object: Object,
+    pub(super) directory: tempfile::TempDir,
+    pub(super) fake: Fake,
 }
 
 impl ReconcileFixture {
-    async fn build(vm: bool, cpu: u64) -> Self {
+    pub(super) async fn build(vm: bool, cpu: u64) -> Self {
         let store = MemoryStore::default();
         let (node, owner, object) = seed_local(&store, id(100), id(101), vm, cpu).await;
         Self {
@@ -481,7 +484,7 @@ impl ReconcileFixture {
         }
     }
 
-    fn reconciler(&self) -> Reconciler<Fake> {
+    pub(super) fn reconciler(&self) -> Reconciler<Fake> {
         Reconciler::new(
             self.node,
             self.directory.path().join("journal"),
@@ -489,7 +492,18 @@ impl ReconcileFixture {
         )
     }
 
-    async fn create(&self, spec: PermanentSpec) {
+    /// A reconciler over this fixture that asks `attachments` before every
+    /// Create or Start and releases through it before every Cleaned.
+    pub(super) fn with_attachments(&self, attachments: &FakeAttachments) -> Reconciler<Fake> {
+        self.reconciler().with_attachments(attachments.clone())
+    }
+
+    /// The journal files of the fixture's reconciler.
+    pub(super) fn journal_files(&self) -> usize {
+        std::fs::read_dir(self.directory.path().join("journal")).map_or(0, Iterator::count)
+    }
+
+    pub(super) async fn create(&self, spec: PermanentSpec) {
         proposal(
             &self.store,
             self.owner,
@@ -504,7 +518,7 @@ impl ReconcileFixture {
         .await;
     }
 
-    async fn read(&self, kind: QueryKind) -> Result<View, ErrorCode> {
+    pub(super) async fn read(&self, kind: QueryKind) -> Result<View, ErrorCode> {
         let actor = if matches!(kind, QueryKind::Clock) {
             Actor::Internal
         } else {
@@ -517,7 +531,7 @@ impl ReconcileFixture {
             .map(|view| view.value)
     }
 
-    async fn view(&self) -> Option<PermanentExecution> {
+    pub(super) async fn view(&self) -> Option<PermanentExecution> {
         match self
             .read(QueryKind::PermanentExecution {
                 object: self.object,
@@ -531,7 +545,7 @@ impl ReconcileFixture {
         }
     }
 
-    async fn grant(&self, controller: &mut Reconciler<Fake>) -> Execution {
+    pub(super) async fn grant(&self, controller: &mut Reconciler<Fake>) -> Execution {
         for _ in 0..15 {
             if let Some(permit) = self.view().await.unwrap().permit {
                 let work = Execution {
@@ -550,13 +564,13 @@ impl ReconcileFixture {
         panic!("no grant");
     }
 
-    async fn passes(&self, controller: &mut Reconciler<Fake>, count: usize) {
+    pub(super) async fn passes(&self, controller: &mut Reconciler<Fake>, count: usize) {
         for _ in 0..count {
             controller.step(&self.store).await.unwrap();
         }
     }
 
-    async fn delete(&self) {
+    pub(super) async fn delete(&self) {
         proposal(
             &self.store,
             self.owner,
@@ -1172,7 +1186,7 @@ fn durable_identity() -> canaveral_store::OpenOptions {
     }
 }
 
-async fn inspect_execution(
+pub(super) async fn inspect_execution(
     store: &impl Store,
     node: NodeActor,
     object: Object,
@@ -1258,6 +1272,16 @@ impl Store for ChildStore<'_> {
                 ..
             }
         );
+        let restart_marked = matches!(
+            body.mutation,
+            Mutation::UpdatePermanentRun {
+                update: PermanentRunUpdate::MarkDispatched {
+                    unstarted: false,
+                    ..
+                },
+                ..
+            }
+        );
         let service_commit = matches!(
             (self.checkpoint, &body.mutation),
             (
@@ -1292,6 +1316,12 @@ impl Store for ChildStore<'_> {
             "dispatch_marked" | "dispatch_marked_after_error"
         ) && dispatch_marked
             || self.checkpoint == "hold_committed" && hold_committed)
+            && !matches!(result, Outcome::V1(Applied::Rejected(_)))
+        {
+            child_checkpoint().await;
+        }
+        if self.checkpoint == "restart_marked"
+            && restart_marked
             && !matches!(result, Outcome::V1(Applied::Rejected(_)))
         {
             child_checkpoint().await;
@@ -2832,12 +2862,22 @@ struct WideEngine {
 impl Store for WideStore {
     async fn propose(&self, command: Command) -> StorageResult<Outcome> {
         let Command::V2(command) = command;
-        let Mutation::UpdatePermanentRun {
-            update: PermanentRunUpdate::Observe(sample),
-            ..
-        } = command.mutation
-        else {
-            panic!("unexpected wide-scan command");
+        let sample = match command.mutation {
+            Mutation::UpdatePermanentRun {
+                update: PermanentRunUpdate::Observe(sample),
+                ..
+            } => sample,
+            // The in-place restart is committed before the driver call.
+            Mutation::UpdatePermanentRun {
+                work,
+                update:
+                    PermanentRunUpdate::MarkDispatched {
+                        unstarted: false, ..
+                    },
+            } if work.permit.id == u64::from(WIDE_REPLICAS) => {
+                return Ok(Applied::Empty.into());
+            }
+            _ => panic!("unexpected wide-scan command"),
         };
         if matches!(sample.state, PermanentObservationState::Exited { .. }) {
             self.engine
@@ -2904,6 +2944,8 @@ impl Store for WideStore {
                         restart: true,
                     }),
                 }];
+                // The committed clock (102) is past the two-tick back-off.
+                view.restart_due = view.runs[0].exit.is_some();
                 View::PermanentExecution(Box::new(view))
             }
             QueryKind::Clock => View::Clock(102),
@@ -5421,4 +5463,398 @@ async fn service_restart_backoff_caps_across_new_permits_on_the_same_allocation(
             )
         });
     }
+}
+
+/// Forwards every call to the fixture's store and counts the clock reads.
+struct CountClockReads<'a> {
+    fixture: &'a ReconcileFixture,
+    clock_reads: std::sync::atomic::AtomicUsize,
+}
+
+impl Store for CountClockReads<'_> {
+    async fn propose(&self, command: Command) -> StorageResult<Outcome> {
+        self.fixture.store.propose(command).await
+    }
+
+    async fn read(&self, query: Query) -> ReadResult<Versioned<View>> {
+        if matches!(query.kind, QueryKind::Clock) {
+            self.clock_reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.fixture.store.read(query).await
+    }
+
+    async fn changes(&self, scope: Scope, cursor: Cursor) -> ReadResult<Batch> {
+        self.fixture.store.changes(scope, cursor).await
+    }
+}
+
+/// Run a virtual machine to ready, let it exit once and return its permit
+/// and the committed exit.
+async fn exited_vm(
+    f: &ReconcileFixture,
+    controller: &mut Reconciler<Fake>,
+    store: &impl Store,
+) -> (Execution, PermanentExit) {
+    let grant = f.grant(controller).await;
+    for _ in 0..16 {
+        controller.step(store).await.unwrap();
+    }
+    assert_eq!(
+        f.view().await.unwrap().resource.observed[0].state,
+        ReplicaState::Ready
+    );
+    f.fake.change(grant, |engine| {
+        engine.state = DriverState::Exited {
+            container: None,
+            failed: true,
+        };
+        engine.exits = 1;
+    });
+    for _ in 0..4 {
+        controller.step(store).await.unwrap();
+    }
+    let exit = f.view().await.unwrap().runs[0]
+        .exit
+        .expect("committed exit");
+    assert_eq!((exit.count, exit.restart), (1, true));
+    (grant, exit)
+}
+
+fn start_calls(f: &ReconcileFixture, grant: Execution) -> usize {
+    let mut starts = 0;
+    f.fake.change(grant, |engine| {
+        starts = engine
+            .calls
+            .iter()
+            .filter(|call| call.step == DriverStep::Start)
+            .count();
+    });
+    starts
+}
+
+#[tokio::test]
+async fn vm_restart_waits_for_the_domain_backoff_without_a_clock_read() {
+    let f = ReconcileFixture::build(true, 100).await;
+    f.create(permanent_spec(PermanentKind::Vm)).await;
+    let store = CountClockReads {
+        fixture: &f,
+        clock_reads: 0.into(),
+    };
+    let mut controller = f.reconciler();
+    let (grant, exit) = exited_vm(&f, &mut controller, &store).await;
+    testing::tick_to(&f.store, exit.observed_at + 1).await;
+    assert!(!f.view().await.unwrap().restart_due);
+    for _ in 0..8 {
+        controller.step(&store).await.unwrap();
+    }
+    assert_eq!(start_calls(&f, grant), 1, "restarted before the back-off");
+    testing::tick_to(&f.store, exit.observed_at + 2).await;
+    assert!(f.view().await.unwrap().restart_due);
+    for _ in 0..8 {
+        controller.step(&store).await.unwrap();
+    }
+    assert_eq!(start_calls(&f, grant), 2);
+    f.fake
+        .change(grant, |engine| assert_eq!(engine.restarts, 1));
+    assert_eq!(
+        store.clock_reads.load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+/// Commits an edit right after the reconciler commits a restart's
+/// MarkDispatched, before its driver call.
+struct EditAfterRestartMark<'a> {
+    fixture: &'a ReconcileFixture,
+    edited: std::sync::atomic::AtomicBool,
+}
+
+impl Store for EditAfterRestartMark<'_> {
+    async fn propose(&self, command: Command) -> StorageResult<Outcome> {
+        let Command::V2(ref body) = command;
+        let restart_mark = matches!(
+            body.mutation,
+            Mutation::UpdatePermanentRun {
+                update: PermanentRunUpdate::MarkDispatched {
+                    unstarted: false,
+                    ..
+                },
+                ..
+            }
+        );
+        let result = self.fixture.store.propose(command).await?;
+        if restart_mark
+            && !matches!(result, Outcome::V1(Applied::Rejected(_)))
+            && !self.edited.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            let resource = self.fixture.view().await.unwrap().resource;
+            commit(
+                &self.fixture.store,
+                self.fixture.owner,
+                Mutation::EditPermanent {
+                    object: self.fixture.object,
+                    patch: json!({"name":"retired"}),
+                    manager: PermanentManager::Direct,
+                },
+                Some(resource.version),
+            )
+            .await;
+        }
+        Ok(result)
+    }
+
+    async fn read(&self, query: Query) -> ReadResult<Versioned<View>> {
+        self.fixture.store.read(query).await
+    }
+
+    async fn changes(&self, scope: Scope, cursor: Cursor) -> ReadResult<Batch> {
+        self.fixture.store.changes(scope, cursor).await
+    }
+}
+
+#[tokio::test]
+async fn vm_restart_start_is_refused_after_supersession_between_mark_and_effect() {
+    let f = ReconcileFixture::build(true, 100).await;
+    f.create(permanent_spec(PermanentKind::Vm)).await;
+    let mut controller = f.reconciler();
+    let (grant, exit) = exited_vm(&f, &mut controller, &f.store).await;
+    testing::tick_to(&f.store, exit.observed_at + 2).await;
+    let store = EditAfterRestartMark {
+        fixture: &f,
+        edited: false.into(),
+    };
+    assert!(matches!(
+        controller
+            .dispatch(&store, grant, ExecutionPath::Local)
+            .await,
+        Err(ReconcileError::Rejected(ErrorCode::PermanentReportStale))
+    ));
+    assert!(store.edited.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(start_calls(&f, grant), 1, "the driver saw the restart");
+    assert_eq!(
+        f.view().await.unwrap().resource.generation,
+        grant.generation() + 1
+    );
+    // The old run retires without another Start.
+    f.passes(&mut controller, 32).await;
+    f.fake.change(grant, |engine| {
+        assert_eq!(engine.restarts, 0);
+        assert_eq!(engine.state, DriverState::Absent);
+        assert_eq!(
+            engine
+                .calls
+                .iter()
+                .filter(|call| call.step == DriverStep::Start)
+                .count(),
+            1
+        );
+    });
+}
+
+#[tokio::test]
+async fn kill_after_restart_mark_holds_and_replays_only_by_observation() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let store = canaveral_store::SqliteStore::create(root.join("store.db"), durable_identity())
+        .await
+        .unwrap();
+    std::fs::write(
+        root.join("engine.json"),
+        serde_json::to_vec(&ProcessEngines::default()).unwrap(),
+    )
+    .unwrap();
+    let (node, owner, object) = seed_local(&store, id(100), id(101), true, 100).await;
+    commit(
+        &store,
+        owner,
+        Mutation::CreatePermanent {
+            object,
+            spec: Box::new(permanent_spec(PermanentKind::Vm)),
+            manager: PermanentManager::Direct,
+        },
+        None,
+    )
+    .await;
+    store.shutdown().await.unwrap();
+    kill_at(root, "ready").await;
+
+    let engine_file = root.join("engine.json");
+    change_process_engine(&engine_file, 1, |engine| {
+        engine.state = DriverState::Exited {
+            container: None,
+            failed: true,
+        };
+        engine.exits = 1;
+    });
+    kill_at(root, "exit_timestamp").await;
+    let store = canaveral_store::SqliteStore::open(root.join("store.db"), durable_identity())
+        .await
+        .unwrap();
+    let exit = inspect_execution(&store, node, object).await.unwrap().runs[0]
+        .exit
+        .expect("committed exit");
+    testing::tick_to(&store, exit.observed_at + 2).await;
+    store.shutdown().await.unwrap();
+
+    // Killed after the restart's MarkDispatched commits and before the
+    // driver call: the receipt names an operation the engine never saw.
+    kill_at(root, "restart_marked").await;
+    let engines: ProcessEngines =
+        serde_json::from_slice(&std::fs::read(&engine_file).unwrap()).unwrap();
+    let starts = |engine: &Engine| {
+        engine
+            .calls
+            .iter()
+            .filter(|call| call.step == DriverStep::Start)
+            .count()
+    };
+    assert_eq!(starts(&engines[&1]), 1);
+    assert_eq!(engines[&1].restarts, 0);
+
+    kill_at(root, "restart_ready").await;
+    let engines: ProcessEngines =
+        serde_json::from_slice(&std::fs::read(&engine_file).unwrap()).unwrap();
+    let engine = &engines[&1];
+    // The restarted reconciler first observed with the marked Start pending;
+    // the engine reported it not applied and sealed it, so it never ran.
+    let marked = engine
+        .observations
+        .iter()
+        .flatten()
+        .find(|pending| pending.step == DriverStep::Start && !engine.calls.contains(pending))
+        .copied()
+        .expect("the marked Start was resolved by observation");
+    assert!(engine.sealed.contains(&marked.id));
+    assert_eq!(starts(engine), 2);
+    assert_eq!(engine.restarts, 1);
+    let restart = engine.calls.last().unwrap();
+    assert_eq!(restart.step, DriverStep::Start);
+    assert_ne!(restart.id, marked.id);
+}
+
+pub(super) fn engine_steps(f: &ReconcileFixture, grant: Execution) -> Vec<DriverStep> {
+    let mut steps = Vec::new();
+    f.fake.change(grant, |engine| {
+        steps = engine.calls.iter().map(|call| call.step).collect();
+    });
+    steps
+}
+
+#[tokio::test]
+async fn pending_attachment_blocks_create_without_a_driver_call() {
+    let f = ReconcileFixture::build(true, 100).await;
+    f.create(permanent_spec(PermanentKind::Vm)).await;
+    let attachments = FakeAttachments::default();
+    let mut controller = f.with_attachments(&attachments);
+    let grant = f.grant(&mut controller).await;
+    attachments.set_ensure(grant, AttachmentState::Pending);
+    for _ in 0..3 {
+        assert_eq!(
+            controller
+                .dispatch(&f.store, grant, ExecutionPath::Local)
+                .await
+                .unwrap(),
+            ReconcileStep::Idle
+        );
+    }
+    assert!(engine_steps(&f, grant).is_empty());
+    assert_eq!(f.journal_files(), 0);
+    let view = f.view().await.unwrap();
+    assert!(view.runs.iter().all(|run| run.first_dispatch.is_none()));
+    assert_eq!(attachments.calls(), [AttachmentCall::Ensure(grant); 3]);
+
+    attachments.set_ensure(grant, AttachmentState::Ready);
+    f.passes(&mut controller, 16).await;
+    assert_eq!(
+        engine_steps(&f, grant),
+        [DriverStep::Create, DriverStep::Start]
+    );
+    // One ensure before each of the Create and the Start.
+    assert_eq!(attachments.calls()[3..], [AttachmentCall::Ensure(grant); 2]);
+}
+
+#[tokio::test]
+async fn refused_attachment_reports_the_code_and_leaves_no_pending_operation() {
+    let f = ReconcileFixture::build(true, 100).await;
+    f.create(permanent_spec(PermanentKind::Vm)).await;
+    let attachments = FakeAttachments::default();
+    let mut controller = f.with_attachments(&attachments);
+    let grant = f.grant(&mut controller).await;
+    attachments.set_ensure(
+        grant,
+        AttachmentState::Refused(ErrorCode::HostProjectNetworkLimit),
+    );
+    let before = f.view().await.unwrap();
+    assert_eq!(
+        controller
+            .dispatch(&f.store, grant, ExecutionPath::Local)
+            .await
+            .unwrap(),
+        ReconcileStep::PlacementBlocked(ErrorCode::HostProjectNetworkLimit)
+    );
+    assert!(engine_steps(&f, grant).is_empty());
+    assert_eq!(f.journal_files(), 0);
+    let after = f.view().await.unwrap();
+    assert!(after.runs.iter().all(|run| run.first_dispatch.is_none()));
+    assert_eq!(after.permit, before.permit);
+    assert_eq!(attachments.calls(), [AttachmentCall::Ensure(grant)]);
+}
+
+#[tokio::test]
+async fn release_fault_delays_cleaned_without_double_cleanup() {
+    let f = ReconcileFixture::build(true, 100).await;
+    f.create(permanent_spec(PermanentKind::Vm)).await;
+    let attachments = FakeAttachments::default();
+    let mut controller = f.with_attachments(&attachments);
+    let grant = f.grant(&mut controller).await;
+    f.passes(&mut controller, 16).await;
+    assert_eq!(
+        f.view().await.unwrap().resource.observed[0].state,
+        ReplicaState::Ready
+    );
+    attachments.fail_release(grant, 1);
+    f.delete().await;
+    let releases = |attachments: &FakeAttachments| {
+        attachments
+            .calls()
+            .into_iter()
+            .filter(|call| *call == AttachmentCall::Release(grant))
+            .count()
+    };
+    for _ in 0..32 {
+        if releases(&attachments) == 1 {
+            break;
+        }
+        controller.step(&f.store).await.unwrap();
+    }
+    assert_eq!(releases(&attachments), 1);
+    // The fault keeps the run tracked and its journal in place.
+    let view = f.view().await.expect("resource still charged");
+    assert!(view.runs.iter().any(|run| run.work == grant));
+    assert_eq!(f.journal_files(), 1);
+    assert_eq!(
+        engine_steps(&f, grant),
+        [
+            DriverStep::Create,
+            DriverStep::Start,
+            DriverStep::Stop,
+            DriverStep::Destroy
+        ]
+    );
+
+    f.passes(&mut controller, 32).await;
+    assert_eq!(f.view().await, None);
+    assert_eq!(releases(&attachments), 2);
+    assert_eq!(f.journal_files(), 0);
+    // Absence was confirmed once and cleanup sent no second Destroy.
+    assert_eq!(
+        engine_steps(&f, grant),
+        [
+            DriverStep::Create,
+            DriverStep::Start,
+            DriverStep::Stop,
+            DriverStep::Destroy
+        ]
+    );
 }

@@ -353,8 +353,12 @@ its reservation. Retained replicas keep running. The service reports
 `replica_retirement_pending` and refuses scale-up until the trailing slots
 finish retiring.
 
-The host journals its pending operation and commits the first dispatch ID
-before calling the driver. A fresh permit can create when the engine reports
+The host journals its pending operation and commits every Create and Start
+with its operation ID before calling the driver. The domain refuses that
+commit unless the permit is current and runnable, so a grant superseded
+between the commit and the driver call never reaches the engine. The run
+keeps its first dispatch ID across later commits. Stop and Destroy of a
+retiring run are committed through retirement. A fresh permit can create when the engine reports
 unknown and committed state shows no effect could have been dispatched.
 That recovery also covers a crash after the journal write and before the
 dispatch marker. If the first Create ID is already committed and the driver
@@ -374,6 +378,18 @@ remains charged until the driver proves its owned objects are absent, the
 host reports stop evidence, and control removes the reservation and confirms
 the resource removal.
 
+Before every Create or Start the host asks its attachment port to ensure the
+execution's attachments, before it journals the operation or commits it. A
+pending answer leaves the slot idle for a later turn; a refusal reports a
+placement block with an existing error code. Neither leaves a pending
+operation or a receipt. Once absence is confirmed, the host releases the
+attachments before it commits the run as cleaned. A release fault keeps the
+run tracked and its journal in place for the next turn, and a successful
+release is not repeated when the cleaned commit has to be retried. The port
+is only a lifecycle gate: a Compute adapter may implement both it and the
+workload driver. Until composition binds the Network adapter (CVRL-105), the
+daemon uses a fake port that is always ready.
+
 Ready and unready are separate running observations. Ingress can consider a
 replica ready only with an observation for its current permit and desired
 generation. A health failure does not start, replace or reschedule the
@@ -386,7 +402,10 @@ of indeterminate samples that the engine attributes to the execution. A
 sample without an established identity carries no sequence authority. The
 container's restart policy applies after an observed exit. VM exits use
 the always policy. The domain records the logical time of the first accepted
-exit observation and waits an exponential backoff of up to 64 seconds.
+exit observation and waits an exponential backoff of up to 64 seconds. For
+a VM exit, the execution view publishes whether the in-place restart is due
+at the committed clock; the host never reads the clock or computes the
+backoff itself.
 
 `serve_with_workloads` runs the injected driver and control API in one
 process. It refuses to start when the store cannot advance the committed

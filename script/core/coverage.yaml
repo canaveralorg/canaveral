@@ -7807,7 +7807,7 @@ coverage:
           - canaverald::reconcile::slot::tests::an_untracked_start_waits_for_its_volumes
           - canaverald::reconcile::slot::tests::a_stopped_untracked_permit_is_forgotten_before_the_local_node_is_read
           - canaverald::reconcile::owner::tests::each_permanent_kind_maps_to_its_execution_owner
-          - canaverald::reconcile::compute::tests::restart_back_off_doubles_per_exit_up_to_sixty_four_ticks
+          - canaverald::reconcile::compute::tests::an_exit_restarts_in_place_only_when_the_domain_reports_it_due
 
   - capabilities:
       - trait:WorkloadDriver.observe
@@ -7899,6 +7899,8 @@ coverage:
       - feature:local-reconcile-operator-clear-after-crash
       - limit:MAX_RECONCILE_STEPS_PER_WAKE
       - feature:local-reconcile-committed-stop
+      - feature:local-reconcile-domain-backoff
+      - feature:local-reconcile-committed-start
     checks:
       - job: core/foundation
         tests:
@@ -7931,6 +7933,9 @@ coverage:
           - http::reconcile_cases::seeded_workloads_check_every_effect_and_quota_against_an_independent_oracle
           - http::reconcile_cases::automatic_hold_resolution_requires_a_definite_replica_state
           - http::reconcile_cases::stale_observation_and_exit_proof_cannot_discharge_owned_cleanup
+          - http::reconcile_cases::vm_restart_waits_for_the_domain_backoff_without_a_clock_read
+          - http::reconcile_cases::vm_restart_start_is_refused_after_supersession_between_mark_and_effect
+          - http::reconcile_cases::kill_after_restart_mark_holds_and_replays_only_by_observation
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::node_removal_and_incarnation_changes_are_not_fence_evidence
@@ -7938,6 +7943,43 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::permanent_slot_can_claim_failover_reserve_after_fencing
           - canaveral_domain::apply::cluster_tests::permanent_tests::runnable_grant_requires_the_exact_declarative_reservation_revision
           - canaveral_domain::apply::cluster_tests::permanent_tests::granting_refuses_wrong_reservation_generation_or_incarnation
+          - canaveral_domain::apply::cluster_tests::permanent_tests::vm_in_place_restart_is_due_only_after_the_committed_backoff
+          - canaveral_domain::apply::cluster_tests::permanent_tests::a_service_exit_is_never_due_for_an_in_place_restart
+          - canaveral_domain::apply::cluster_tests::permanent_tests::mark_dispatched_refuses_a_non_runnable_live_run
+          - canaveral_domain::apply::cluster_tests::permanent_tests::repeated_mark_dispatched_keeps_the_first_dispatch_id
+
+  - capabilities:
+      - feature:local-reconcile-attachment-gate
+      - feature:local-reconcile-attachment-release
+    checks:
+      - job: core/foundation
+        tests:
+          - http::reconcile_cases::pending_attachment_blocks_create_without_a_driver_call
+          - http::reconcile_cases::refused_attachment_reports_the_code_and_leaves_no_pending_operation
+          - http::reconcile_cases::release_fault_delays_cleaned_without_double_cleanup
+
+  - capabilities:
+      - feature:permanent-dispatch-receipts
+      - feature:permanent-dispatch-watch-order
+      - feature:permanent-dispatch-conditional-writes
+      - feature:permanent-dispatch-lost-reply-replay
+      - feature:local-lane-stale-grant
+      - feature:local-lane-partial-reservation
+      - feature:local-lane-uncertain-stop
+      - feature:local-lane-late-cleanup
+      - feature:local-lane-single-writer
+    checks:
+      - job: core/foundation
+        tests:
+          - http::reconcile_dispatch::observation_commits_return_receipts_that_the_next_proposal_matches
+          - http::reconcile_dispatch::concurrent_write_between_read_and_update_is_refused_without_effect
+          - http::reconcile_dispatch::project_watch_sees_dispatcher_changes_in_commit_order
+          - http::reconcile_dispatch::lost_replies_replay_the_recorded_outcome
+          - http::reconcile_dispatch::stale_grant_after_mark_never_reaches_the_driver
+          - http::reconcile_dispatch::partial_reservation_with_lost_replies_recovers_after_restart
+          - http::reconcile_dispatch::uncertain_stop_holds_until_definite_evidence
+          - http::reconcile_dispatch::late_absence_for_an_old_permit_cannot_clean_the_replacement
+          - http::reconcile_dispatch::no_second_writer_while_the_old_volume_run_is_held
 
   - capabilities:
       - api:listVolumes

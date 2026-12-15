@@ -519,6 +519,10 @@ pub struct PermanentExecution {
     pub refresh_service_readiness: bool,
     pub retiring_replica: Option<u16>,
     pub volumes: crate::VolumeRequirements,
+    /// The current permit's virtual machine run has a restart-eligible exit
+    /// whose back-off has passed at the committed clock. An in-process view
+    /// only: it is never serialized. Always false for services and routes.
+    pub restart_due: bool,
 }
 
 impl PermanentSpec {

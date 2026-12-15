@@ -1,3 +1,4 @@
+mod attachments;
 mod compute;
 mod container;
 mod journal;
@@ -5,6 +6,7 @@ mod owner;
 mod slot;
 
 use crate::workload_host::*;
+pub use attachments::{AttachmentCall, AttachmentPort, AttachmentState, FakeAttachments};
 use canaveral_domain::{
     permanent_assignment, Actor, Applied, Command, CommandV2, ErrorCode, Mutation, Node, NodeActor,
     Object, Outcome, PermanentExecution, PermanentHold, PermanentObservation,
@@ -70,6 +72,8 @@ struct RunView {
     runnable: bool,
     reported: bool,
     volume_access: VolumeAccess,
+    /// The domain's verdict that the in-place restart of this run is due.
+    restart_due: bool,
 }
 
 impl RunView {
@@ -77,6 +81,7 @@ impl RunView {
         let current = view.permit == Some(work.permit);
         Self {
             current,
+            restart_due: current && view.restart_due,
             volume_access: view.volumes.access,
             runnable: current && can_start(&view, work),
             tracked: view.runs.into_iter().find(|run| run.work == work),
@@ -162,8 +167,12 @@ type RetryPage = (bool, Option<Uuid>);
 
 /// One serial local dispatch loop. The exclusive store owner must only run
 /// one reconciler with this journal directory and driver.
-pub struct Reconciler<D> {
+pub struct Reconciler<D, A = FakeAttachments> {
     driver: D,
+    attachments: A,
+    /// Permits whose attachments were released and whose run is not yet
+    /// committed as cleaned, so a failed Cleaned never releases twice.
+    released: std::collections::BTreeSet<Version>,
     driver_timeout: Duration,
     node: NodeActor,
     journal: PathBuf,
@@ -187,6 +196,8 @@ impl<D: WorkloadDriver> Reconciler<D> {
         let (requests, hold_requests) = mpsc::channel(8);
         Self {
             driver,
+            attachments: FakeAttachments::default(),
+            released: Default::default(),
             driver_timeout: DRIVER_TIMEOUT,
             node,
             journal,
@@ -203,6 +214,34 @@ impl<D: WorkloadDriver> Reconciler<D> {
             current: None,
             holds: WorkloadHolds(requests),
             hold_requests,
+        }
+    }
+}
+
+impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
+    /// Use `port` to ensure and release attachments instead of the default
+    /// fake. Composition binds the Network adapter here.
+    pub fn with_attachments<B: AttachmentPort>(self, port: B) -> Reconciler<D, B> {
+        Reconciler {
+            driver: self.driver,
+            attachments: port,
+            released: self.released,
+            driver_timeout: self.driver_timeout,
+            node: self.node,
+            journal: self.journal,
+            after: self.after,
+            runs_after: self.runs_after,
+            scanning_runs: self.scanning_runs,
+            completed_scan: self.completed_scan,
+            active_slot: self.active_slot,
+            issue: self.issue,
+            next_issue_log: self.next_issue_log,
+            issue_retries: self.issue_retries,
+            page_retries: self.page_retries,
+            observe_skips: self.observe_skips,
+            current: self.current,
+            holds: self.holds,
+            hold_requests: self.hold_requests,
         }
     }
 
@@ -657,6 +696,7 @@ impl<D: WorkloadDriver> Reconciler<D> {
                 runnable: false,
                 volume_access: VolumeAccess::Ready,
                 reported,
+                restart_due: false,
             }),
             Ok(_) => Err(StoreError::Corrupt.into()),
             Err(ReconcileError::Rejected(ErrorCode::NotFound)) => {
@@ -1007,8 +1047,12 @@ impl<D: WorkloadDriver> Reconciler<D> {
                         .dispatch_effect(store, initial_create, &mut journal, version, Some(true))
                         .await;
                 }
+                if !self.release_attachments(execution).await {
+                    return Ok(ReconcileStep::Idle);
+                }
                 self.update_run(store, execution, PermanentRunUpdate::Cleaned, version)
                     .await?;
+                self.released.remove(&execution.permit.id);
                 self.remove_journal(execution)?;
                 return Ok(ReconcileStep::Progress);
             }
@@ -1027,7 +1071,9 @@ impl<D: WorkloadDriver> Reconciler<D> {
                     .indeterminate(store, execution, &view, &mut journal, held, 0)
                     .await?;
                 if runnable {
-                    if view.volume_access == VolumeAccess::Ready {
+                    if view.volume_access == VolumeAccess::Ready
+                        && self.ensure_attachments(execution).await.is_none()
+                    {
                         self.effect(store, initial_create, true).await?;
                     }
                 } else {
@@ -1174,22 +1220,32 @@ impl<D: WorkloadDriver> Reconciler<D> {
             save_journal(&path, &journal)?;
         }
         if state == PermanentObservationState::Absent && (!runnable || stopped) {
+            // Absence is confirmed: release the attachments before the run
+            // is committed as cleaned. A fault keeps the run and its journal
+            // for a later turn.
+            if !self.release_attachments(execution).await {
+                return Ok(if changed {
+                    ReconcileStep::Progress
+                } else {
+                    ReconcileStep::Idle
+                });
+            }
             self.remove_journal(execution)?;
             self.update_run(store, execution, PermanentRunUpdate::Cleaned, version)
                 .await?;
+            self.released.remove(&execution.permit.id);
             return Ok(ReconcileStep::Progress);
         }
         let effect = if runnable {
             if view.volume_access == VolumeAccess::Ready {
-                self.next_running_effect(
-                    store,
+                compute::next_running_effect(
                     tracked,
+                    view.restart_due,
                     owner,
                     state,
                     observed.exits,
                     uncertain_if_live,
                 )
-                .await?
             } else {
                 None
             }
@@ -1216,16 +1272,46 @@ impl<D: WorkloadDriver> Reconciler<D> {
             observed.exits,
             journal.attempt,
         );
+        // Every Create and Start is committed with its operation ID before the
+        // driver call. Stop and Destroy of a retiring run are committed
+        // through retirement and only mark a run that was never dispatched.
+        let mark = matches!(step, DriverStep::Create | DriverStep::Start)
+            || tracked.is_none_or(|run| run.first_dispatch.is_none());
         self.dispatch_effect(
             store,
             operation,
             &mut journal,
             version,
-            tracked
-                .is_none_or(|run| run.first_dispatch.is_none())
-                .then_some(false),
+            mark.then_some(false),
         )
         .await
+    }
+
+    /// Ask the attachment port before a Create or Start. `None` means the
+    /// attachments are ready; otherwise the step to report. A port that does
+    /// not answer in time counts as pending.
+    async fn ensure_attachments(&mut self, work: Execution) -> Option<ReconcileStep> {
+        match tokio::time::timeout(self.driver_timeout, self.attachments.ensure(work)).await {
+            Ok(AttachmentState::Ready) => None,
+            Ok(AttachmentState::Refused(code)) => Some(ReconcileStep::PlacementBlocked(code)),
+            Ok(AttachmentState::Pending) | Err(_) => Some(ReconcileStep::Idle),
+        }
+    }
+
+    /// Release the attachments of a run whose absence is confirmed, once per
+    /// Cleaned commit. Returns whether they are released.
+    async fn release_attachments(&mut self, work: Execution) -> bool {
+        if self.released.contains(&work.permit.id) {
+            return true;
+        }
+        let released = matches!(
+            tokio::time::timeout(self.driver_timeout, self.attachments.release(work)).await,
+            Ok(Ok(()))
+        );
+        if released {
+            self.released.insert(work.permit.id);
+        }
+        released
     }
 
     async fn dispatch_effect(
@@ -1236,6 +1322,13 @@ impl<D: WorkloadDriver> Reconciler<D> {
         version: Version,
         mark: Option<bool>,
     ) -> Result<ReconcileStep> {
+        // Ask the attachment port before the journal write and the commit,
+        // so a refused or pending attachment leaves no pending operation.
+        if matches!(operation.step, DriverStep::Create | DriverStep::Start) {
+            if let Some(step) = self.ensure_attachments(operation.execution).await {
+                return Ok(step);
+            }
+        }
         journal.pending = Some(operation);
         save_journal(&self.path(operation.execution), journal)?;
         if let Some(unstarted) = mark {
@@ -1251,29 +1344,6 @@ impl<D: WorkloadDriver> Reconciler<D> {
             .await?;
         }
         self.effect(store, operation, false).await
-    }
-
-    async fn next_running_effect(
-        &self,
-        store: &impl Store,
-        run: Option<PermanentRun>,
-        owner: Option<ExecutionOwner>,
-        state: PermanentObservationState,
-        exits: u32,
-        uncertain: bool,
-    ) -> Result<Option<(DriverStep, Option<u16>)>> {
-        Ok(match state {
-            PermanentObservationState::Absent if !uncertain => Some((DriverStep::Create, None)),
-            PermanentObservationState::Stopped if !uncertain => Some((DriverStep::Start, None)),
-            PermanentObservationState::Exited { container, .. } => {
-                // A service restarts through a fresh permit after its run retires.
-                if owner == Some(ExecutionOwner::Container) {
-                    return Ok(None);
-                }
-                self.restart_effect(store, run, exits, container).await?
-            }
-            _ => None,
-        })
     }
 
     async fn effect(

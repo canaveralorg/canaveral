@@ -788,6 +788,18 @@ pub(super) fn restart_suppressed(
     }
 }
 
+/// The restart back-off after `attempts` counted exits: it doubles per exit
+/// from one tick and is capped at 64 ticks.
+pub(super) fn restart_delay(attempts: u32) -> u64 {
+    1u64 << attempts.min(6)
+}
+
+/// Whether a committed exit asks for an in-place restart whose back-off has
+/// passed at `now`.
+pub(super) fn in_place_restart_due(exit: PermanentExit, now: Timestamp) -> bool {
+    exit.restart && now.saturating_sub(exit.observed_at) >= restart_delay(exit.count)
+}
+
 fn record_exit_restart(
     plan: &mut Plan,
     reader: &impl Reader,
@@ -802,7 +814,7 @@ fn record_exit_restart(
     if service {
         attempts = super::container::restart::service_attempts(plan, reader, work)?;
     }
-    let delay = 1 << attempts.min(6);
+    let delay = restart_delay(attempts);
     let retry_at = if !exit.restart {
         None
     } else if observation == ExitObservation::Member {
@@ -1283,18 +1295,21 @@ fn apply_run_update(
             {
                 return Err(ErrorCode::PermanentReportStale.into());
             }
-            if !run.retiring
-                && execution(
+            // Every Create and Start of a live run is committed here before the
+            // driver call, so each one needs a runnable current permit.
+            if !run.retiring {
+                let view = execution(
                     reader,
                     Identity::Node(work.node()),
                     work.object,
                     work.replica,
-                )?
-                .volumes
-                .access
-                    != VolumeAccess::Ready
-            {
-                return Err(ErrorCode::PermanentReportStale.into());
+                )?;
+                if view.permit != Some(work.permit)
+                    || !view.runnable
+                    || view.volumes.access != VolumeAccess::Ready
+                {
+                    return Err(ErrorCode::PermanentReportStale.into());
+                }
             }
             run.first_dispatch.get_or_insert(operation_id);
             Some(run)
@@ -1586,7 +1601,19 @@ pub(super) fn execution(
         None => None,
         _ => return Err(StoreError::Corrupt.into()),
     };
+    // Compute owns the in-place restart of a virtual machine; a service
+    // restarts through a fresh permit. Only a runnable permit restarts.
+    let exit = permit
+        .filter(|_| runnable)
+        .and_then(|permit| visible_runs.iter().find(|run| run.work.permit == permit))
+        .and_then(|run| run.exit)
+        .filter(|exit| exit.restart && resource.spec.kind() == PermanentKind::Vm);
+    let restart_due = match exit {
+        Some(exit) => in_place_restart_due(exit, maintenance::clock(reader)?.at),
+        None => false,
+    };
     Ok(PermanentExecution {
+        restart_due,
         volumes: storage::requirements(
             reader,
             resource_object(&resource),
