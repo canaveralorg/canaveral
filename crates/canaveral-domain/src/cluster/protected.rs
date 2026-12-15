@@ -8,9 +8,9 @@
 use crate::apply::{OwnerView, Staged};
 use crate::{
     permanent_assignment, Collection, Command, ErrorCode, Fingerprint, HostContact, HostRole,
-    Mutation, NodeActor, NodeState, Object, PermanentKind, PermanentProtection, PermanentState,
-    PermanentWork, Reader, Record, RecordKey, RemotePlacement, RemoteResult, Resource,
-    StorageResult, StoreError, Subject, Version,
+    Mutation, Node, NodeActor, NodeState, Object, PermanentKind, PermanentProtection,
+    PermanentState, PermanentWork, ProjectScope, Reader, Record, RecordKey, RemotePlacement,
+    RemoteResult, Resource, StorageResult, StoreError, Subject, Version,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -192,8 +192,9 @@ pub(crate) fn ledger(
 pub(crate) fn admit(
     view: &OwnerView<'_>,
     admission: &LeaseAdmission,
+    bindings: &dyn ExecutionBindings,
 ) -> StorageResult<Result<Vec<Staged>, AdmitRefusal>> {
-    if let Err(refusal) = check_admission(view.committed(), admission)? {
+    if let Err(refusal) = check_admission(view.committed(), admission, bindings)? {
         return Ok(Err(AdmitRefusal::Lease(refusal)));
     }
     let id = admission.execution.execution_generation;
@@ -222,8 +223,9 @@ pub(crate) fn renew(
     view: &OwnerView<'_>,
     renewal: &LeaseRenewal,
     committing_term: u64,
+    bindings: &dyn ExecutionBindings,
 ) -> StorageResult<Result<Vec<Staged>, RenewRefusal>> {
-    if let Err(refusal) = check_lease_renewal(view.committed(), renewal)? {
+    if let Err(refusal) = check_renewal(view.committed(), renewal, bindings)? {
         return Ok(Err(RenewRefusal::Lease(refusal)));
     }
     let id = renewal.execution.execution_generation;
@@ -378,9 +380,36 @@ pub(crate) fn container_fence_floor(
     Ok(fenced)
 }
 
+/// Whether the owner of the bound work has committed it. Cluster checks the
+/// node, epoch, roster and permit fields itself and then asks this question
+/// exactly once; composition answers it from Compute for VM work and from
+/// Container for service work, so Cluster names neither.
+pub(crate) trait ExecutionBindings {
+    /// Whether `work` is the committed, placed VM replica on `node`.
+    fn committed_vm(
+        &self,
+        reader: &dyn Reader,
+        node: &Node,
+        project: ProjectScope,
+        work: PermanentWork,
+    ) -> StorageResult<bool>;
+
+    /// Whether `work` is the committed container replica for `launch` on
+    /// `node`.
+    fn committed_container(
+        &self,
+        reader: &dyn Reader,
+        node: &Node,
+        project: ProjectScope,
+        work: PermanentWork,
+        launch: Fingerprint,
+    ) -> StorageResult<bool>;
+}
+
 pub(crate) fn check_admission(
     reader: &dyn Reader,
     admission: &LeaseAdmission,
+    bindings: &dyn ExecutionBindings,
 ) -> StorageResult<Result<(), LeaseRefusal>> {
     let execution = admission.execution;
     if execution.epoch != LEASE_EPOCH {
@@ -468,7 +497,7 @@ pub(crate) fn check_admission(
                 replica: reservation.replica,
                 permit,
             };
-            if crate::apply::compute::committed_vm_work(&reader, &node, project, work)? {
+            if bindings.committed_vm(reader, &node, project, work)? {
                 Ok(Ok(()))
             } else {
                 Ok(Err(LeaseRefusal::NotAdmitted))
@@ -494,7 +523,7 @@ pub(crate) fn check_admission(
             if node.cluster.tenancy == crate::NodeTenancy::Shared {
                 return Ok(Err(LeaseRefusal::SharedContainerHost));
             }
-            if crate::apply::committed_container_work(&reader, &node, project, work, launch)? {
+            if bindings.committed_container(reader, &node, project, work, launch)? {
                 Ok(Ok(()))
             } else {
                 Ok(Err(LeaseRefusal::NotAdmitted))
@@ -505,9 +534,19 @@ pub(crate) fn check_admission(
 
 /// Validate solely against rows from one applied transaction or snapshot.
 /// The caller checks the authenticated peer, applied position and Raft term.
+/// The owners of the bound work answer through the composed binding facts.
 pub fn check_lease_renewal(
     reader: &dyn Reader,
     renewal: &LeaseRenewal,
+) -> StorageResult<Result<(), LeaseRefusal>> {
+    check_renewal(reader, renewal, &crate::apply::execution::Bindings)
+}
+
+/// [`check_lease_renewal`] with the binding facts passed in.
+pub(crate) fn check_renewal(
+    reader: &dyn Reader,
+    renewal: &LeaseRenewal,
+    bindings: &dyn ExecutionBindings,
 ) -> StorageResult<Result<(), LeaseRefusal>> {
     if renewal.execution.epoch != LEASE_EPOCH {
         return Ok(Err(LeaseRefusal::UnsupportedEpoch));
@@ -535,5 +574,176 @@ pub fn check_lease_renewal(
     {
         return Ok(Err(LeaseRefusal::RosterMismatch));
     }
-    check_admission(reader, &admission)
+    check_admission(reader, &admission, bindings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::MemoryTransaction;
+    use crate::{HostPlatform, Installation, NodeInventory, ReportPermit, Transaction};
+    use std::cell::Cell;
+
+    const INSTALLATION: Uuid = Uuid::from_u128(1);
+    const ACTOR: NodeActor = NodeActor {
+        node_id: Uuid::from_u128(2),
+        incarnation: 3,
+    };
+
+    /// Answers the binding question from a script and counts how often it
+    /// is asked.
+    struct Scripted {
+        answer: bool,
+        asked: Cell<u32>,
+    }
+
+    impl ExecutionBindings for Scripted {
+        fn committed_vm(
+            &self,
+            _: &dyn Reader,
+            _: &Node,
+            _: ProjectScope,
+            _: PermanentWork,
+        ) -> StorageResult<bool> {
+            unreachable!("a container binding never asks Compute")
+        }
+
+        fn committed_container(
+            &self,
+            _: &dyn Reader,
+            node: &Node,
+            _: ProjectScope,
+            _: PermanentWork,
+            _: Fingerprint,
+        ) -> StorageResult<bool> {
+            assert_eq!(node.id, ACTOR.node_id);
+            self.asked.set(self.asked.get() + 1);
+            Ok(self.answer)
+        }
+    }
+
+    /// Only Cluster's own rows: the installation and an active node. No
+    /// Container or Compute record exists.
+    fn rows() -> MemoryTransaction {
+        let mut tx = MemoryTransaction::default();
+        tx.put(
+            RecordKey::Subject(Subject::Installation),
+            Record::Resource(Resource::Installation(Installation {
+                id: INSTALLATION,
+                name: "installation".into(),
+                created_at: 1,
+                version: 1,
+            })),
+        )
+        .unwrap();
+        let mut node = Node {
+            id: ACTOR.node_id,
+            name: "host".into(),
+            created_at: 1,
+            version: 1,
+            inventory: NodeInventory {
+                platform: HostPlatform::Linux,
+                architecture: "aarch64".into(),
+                logical_cpus: 1,
+                memory_bytes: 4096,
+                gpu_memory_bytes: None,
+                disk: None,
+                os_name: None,
+                os_version: None,
+                virtualisation: None,
+                health: None,
+                reported_at: 1,
+            },
+            cluster: Box::default(),
+        };
+        node.cluster.incarnation = ACTOR.incarnation;
+        node.cluster.state = NodeState::Active;
+        node.cluster.tenancy = crate::NodeTenancy::Dedicated {
+            organisation_id: Uuid::from_u128(4),
+        };
+        tx.put(
+            RecordKey::Subject(Subject::Object(Object {
+                collection: Collection::Nodes,
+                id: ACTOR.node_id,
+            })),
+            Record::Resource(Resource::Node(node)),
+        )
+        .unwrap();
+        tx
+    }
+
+    fn admission() -> LeaseAdmission {
+        let object = Object {
+            collection: Collection::Permanent {
+                project: ProjectScope {
+                    organisation_id: Uuid::from_u128(4),
+                    project_id: Uuid::from_u128(5),
+                },
+                resource_kind: PermanentKind::Service,
+            },
+            id: Uuid::from_u128(6),
+        };
+        let work = PermanentWork {
+            object,
+            replica: 0,
+            permit: ReportPermit {
+                id: 7,
+                reservation_revision: Some(8),
+                protection: PermanentProtection::Local,
+                node: ACTOR,
+                generation: 9,
+            },
+        };
+        let position = LeasePosition {
+            term: 1,
+            index: 10,
+            leader: Uuid::from_u128(11),
+        };
+        LeaseAdmission {
+            execution: ProtectedExecution {
+                installation_id: INSTALLATION,
+                workload_id: permanent_assignment(object, 0),
+                node: ACTOR,
+                generation: 9,
+                execution_generation: Uuid::from_u128(12),
+                epoch: LEASE_EPOCH,
+                boot_origin: Uuid::from_u128(13),
+                supervisor_origin: 14,
+            },
+            binding: LeaseBinding::Container {
+                work,
+                launch: Fingerprint::of(b"launch"),
+            },
+            permit_id: 7,
+            admission: position,
+            required_revocation: 0,
+            roster: position,
+            voter_keys_digest: [15; 32],
+        }
+    }
+
+    #[test]
+    fn admission_asks_the_binding_fact_once() {
+        let tx = rows();
+        for (answer, expected) in [(true, Ok(())), (false, Err(LeaseRefusal::NotAdmitted))] {
+            let fact = Scripted {
+                answer,
+                asked: Cell::new(0),
+            };
+            assert_eq!(check_admission(&tx, &admission(), &fact).unwrap(), expected);
+            assert_eq!(fact.asked.get(), 1);
+        }
+        // A refusal Cluster decides itself never reaches the fact.
+        let fact = Scripted {
+            answer: true,
+            asked: Cell::new(0),
+        };
+        let mut stale = admission();
+        stale.permit_id = 70;
+        assert_eq!(
+            check_admission(&tx, &stale, &fact).unwrap(),
+            Err(LeaseRefusal::ExecutionMismatch)
+        );
+        assert_eq!(fact.asked.get(), 0);
+    }
 }

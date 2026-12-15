@@ -298,7 +298,7 @@ fn ensure_unbound(
         }
         plan.put(RecordKey::PermanentPermit(object, replica), Record::Pruned);
         plan.put(RecordKey::RemoteProgress(object, replica), Record::Pruned);
-        plan.put(RecordKey::PermanentRestart(object, replica), Record::Pruned);
+        put_restart(plan, object, replica, None);
         plan.put(
             RecordKey::ServiceRestartStreak(object, replica),
             Record::Pruned,
@@ -496,10 +496,7 @@ pub(super) fn track_offer(
         },
     );
     plan.put(run_key(work), Record::PermanentWork(work));
-    plan.put(
-        RecordKey::PermanentRuns(work.object),
-        Record::PermanentRuns(tracked.into_values().collect()),
-    );
+    put_runs(plan, work.object, Some(tracked.into_values().collect()));
     Ok(())
 }
 
@@ -526,10 +523,7 @@ pub(super) fn retire_refused_remote_run(
         !PermanentHold::is_start_reason(&condition.reason)
             || condition.message.as_deref() != Some(message.as_str())
     });
-    plan.put(
-        RecordKey::PermanentRuns(work.object),
-        Record::PermanentRuns(tracked.into_values().collect()),
-    );
+    put_runs(plan, work.object, Some(tracked.into_values().collect()));
     Ok(())
 }
 
@@ -849,9 +843,11 @@ fn record_exit_restart(
         // A remote exit can arrive with up to two clock ticks outstanding.
         issuer_deadline(exit.observed_at, delay)
     };
-    plan.put(
-        RecordKey::PermanentRestart(work.object, work.replica),
-        Record::PermanentRestart(PermanentRestart {
+    put_restart(
+        plan,
+        work.object,
+        work.replica,
+        Some(PermanentRestart {
             generation: work.generation(),
             attempts,
             retry_at,
@@ -969,7 +965,7 @@ fn accept_observation(
                 policy == RestartPolicy::Always || (policy == RestartPolicy::OnFailure && failed)
             };
             let restart = match (&value.spec.workload, container) {
-                (PermanentConfig::Vm(_), None) => true,
+                (PermanentConfig::Vm(_), container) => compute::vm_exit_restarts(container)?,
                 (PermanentConfig::Service(service), Some(index)) => {
                     let member = service
                         .containers
@@ -1423,14 +1419,47 @@ fn project_run_conditions(value: &mut PermanentResource, runs: &BTreeMap<Version
 }
 
 fn write_runs(plan: &mut Plan, object: Object, runs: &BTreeMap<Version, PermanentRun>) {
-    plan.put(
-        RecordKey::PermanentRuns(object),
-        if runs.is_empty() {
-            Record::Pruned
-        } else {
-            Record::PermanentRuns(runs.values().copied().collect())
-        },
+    put_runs(
+        plan,
+        object,
+        (!runs.is_empty()).then(|| runs.values().copied().collect()),
     );
+}
+
+/// Writes an object's tracked runs; `None` prunes them. A virtual machine's
+/// go through Compute's port.
+fn put_runs(plan: &mut Plan, object: Object, runs: Option<Vec<PermanentRun>>) {
+    match compute::VmView::of(object) {
+        Some(vm) => plan.stage(vm.runs(runs)),
+        None => plan.put(
+            RecordKey::PermanentRuns(object),
+            runs.map_or(Record::Pruned, Record::PermanentRuns),
+        ),
+    }
+}
+
+/// Writes one replica's restart state; `None` prunes it. A virtual
+/// machine's goes through Compute's port.
+fn put_restart(plan: &mut Plan, object: Object, replica: u16, restart: Option<PermanentRestart>) {
+    match compute::VmView::of(object) {
+        Some(vm) => plan.stage(vm.restart(replica, restart)),
+        None => plan.put(
+            RecordKey::PermanentRestart(object, replica),
+            restart.map_or(Record::Pruned, Record::PermanentRestart),
+        ),
+    }
+}
+
+/// Writes an object's protection class; `None` prunes it. A virtual
+/// machine's goes through Compute's port.
+fn put_protection(plan: &mut Plan, object: Object, protection: Option<PermanentProtection>) {
+    match compute::VmView::of(object) {
+        Some(vm) => plan.stage(vm.protection(protection)),
+        None => plan.put(
+            RecordKey::PermanentProtection(object),
+            protection.map_or(Record::Pruned, Record::PermanentProtection),
+        ),
+    }
 }
 
 pub(super) fn observe_remote_exit(
@@ -2122,10 +2151,7 @@ pub(super) fn prepare(
             if protection(reader, object)? == *class {
                 return Ok(plan);
             }
-            plan.put(
-                RecordKey::PermanentProtection(object),
-                Record::PermanentProtection(*class),
-            );
+            put_protection(&mut plan, object, Some(*class));
             value.generation = value.generation.checked_add(1).ok_or(StoreError::Corrupt)?;
         }
         EditPermanent { patch, manager, .. } => {
@@ -2298,10 +2324,7 @@ pub(super) fn prepare(
             );
             // Same-generation replacements inherit the prior exit attempts.
             if restart_state(reader, object, *replica, *generation)?.is_none() {
-                plan.put(
-                    RecordKey::PermanentRestart(object, *replica),
-                    Record::Pruned,
-                );
+                put_restart(&mut plan, object, *replica, None);
             }
             let mut runs = runs(reader, object)?;
             let pruned = prune_runs(&mut plan, reader, object, &value, &mut runs, |run| {
@@ -2390,10 +2413,7 @@ pub(super) fn prepare(
                 );
             }
             plan.put(RecordKey::PermanentPermit(object, *replica), Record::Pruned);
-            plan.put(
-                RecordKey::PermanentRestart(object, *replica),
-                Record::Pruned,
-            );
+            put_restart(&mut plan, object, *replica, None);
             plan.put(
                 RecordKey::ServiceRestartStreak(object, *replica),
                 Record::Pruned,
@@ -2450,7 +2470,7 @@ pub(super) fn prepare(
                 Record::Pruned,
             );
             plan.put(reconcile_key(object), Record::Pruned);
-            plan.put(RecordKey::PermanentProtection(object), Record::Pruned);
+            put_protection(&mut plan, object, None);
             storage::forget_images(&mut plan, object);
             plan.delete(object, value.version)?;
             return Ok(plan);

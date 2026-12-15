@@ -770,7 +770,7 @@ fn container_lease_binds_accepted_work_without_vm_fallback() {
         voter_keys_digest: [8; 32],
     };
     let check = |tx: &MemoryTransaction, admission: &LeaseAdmission| {
-        crate::lease::check_admission(tx, admission).unwrap()
+        crate::lease::check_admission(tx, admission, &crate::apply::execution::Bindings).unwrap()
     };
     assert_eq!(check(&tx, &admission), Err(LeaseRefusal::NotAdmitted));
     assert_eq!(

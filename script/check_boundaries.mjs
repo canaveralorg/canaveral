@@ -1178,6 +1178,44 @@ export function conversionReport(files, registry) {
   return lines.length ? ['To convert or to clear:', ...lines].join('\n') : 'Every module passes the owner rules.';
 }
 
+// CVRL-97: Compute owns the VM driver crate. Outside canaveral-vm itself,
+// only canaverald::compute and canaveral-supervisor name canaveral_vm;
+// `vmDriverExceptions` lists the other modules that still do, each with the
+// issues that remove it. An exception covers its module's own file only.
+const vmDriverOwners = ['crates/canaveral-vm/', 'crates/canaveral-supervisor/'];
+const vmDriverModule = 'canaverald::compute';
+const vmDriverIssue = /^CVRL-\d+(?: CVRL-\d+)*$/;
+
+/**
+ * Non-test sources that name canaveral_vm outside its owners. A listed
+ * exception holds only while its module's file still names the crate; a
+ * stale or unnumbered one is a violation, so the list only shrinks. `files`
+ * maps repository paths to sources.
+ */
+export function vmDriverViolations(files, registry) {
+  const exceptions = registry.vmDriverExceptions ?? {};
+  const own = moduleLocation(files, vmDriverModule);
+  const allowed = [...vmDriverOwners, ...(own ? [own.file, `${own.directory}/`].filter(Boolean) : [])];
+  const excepted = new Map();
+  for (const key of Object.keys(exceptions)) {
+    const file = moduleLocation(files, key)?.file;
+    if (file) excepted.set(file, key);
+  }
+  const violations = [];
+  const offenders = new Set();
+  for (const [path, source] of [...files].sort(([a], [b]) => a.localeCompare(b))) {
+    if (isTestSource(path) || allowed.some(prefix => path === prefix || path.startsWith(prefix))) continue;
+    if (!rustPaths(withoutTests(source), 'canaveral_vm').length) continue;
+    if (excepted.has(path)) offenders.add(excepted.get(path));
+    else violations.push(`${path} names canaveral_vm outside ${vmDriverModule} and canaveral-supervisor`);
+  }
+  for (const [key, issue] of Object.entries(exceptions).sort()) {
+    if (!offenders.has(key)) violations.push(`${key} is a stale VM driver exception (${issue})`);
+    if (!vmDriverIssue.test(issue)) violations.push(`${key} has a VM driver exception without its issue IDs`);
+  }
+  return violations.sort();
+}
+
 /** The module map as a table, one module per line, for `--report`. */
 export function moduleReport(modules) {
   const rows = Object.entries(modules ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => {
@@ -1311,6 +1349,7 @@ export function checkRepository({ root = ROOT, metadata, consoleMetadata, overla
     ...owners.violations,
     ...recordAccessViolations(componentSources, registry),
     ...persistenceAccessViolations(componentSources, registry),
+    ...vmDriverViolations(new Map(componentSources), registry),
     ...modules.violations,
     ...(complete ? completeViolations(registry) : []),
   );

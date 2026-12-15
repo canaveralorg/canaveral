@@ -8,7 +8,7 @@ import {
   daemonCommandViolations, declaredModules, formatRegistry, kinds, moduleMapViolations, moduleReport,
   networkPeerViolations, parseModuleEntry, persistenceAccessViolations, recordAccessViolations, recordFamilyNames,
   recordFamilyViolations, registryViolations, rustPaths,
-  sdkViolations, parseComponent, ownerGraph, ownerGraphViolations, ownerDocDrift, documentedOwnerGraph, cyclesOf,
+  sdkViolations, vmDriverViolations, parseComponent, ownerGraph, ownerGraphViolations, ownerDocDrift, documentedOwnerGraph, cyclesOf,
   moduleRuleFindings, moduleRuleViolations, completeViolations, conversionReport, checkRepository, cargoMetadata, owners,
 } from './check_boundaries.mjs';
 
@@ -1111,9 +1111,64 @@ describe('seeded violations against the repository', () => {
     assert.deepEqual(checkRepository({ metadata, overlay }), [`${path} in converted ${key} imports the glob crate::*`]);
   });
 
+  test('a seeded canaveral_vm import outside Compute fails', () => {
+    const path = 'crates/canaverald/src/watch.rs';
+    const overlay = new Map([[path, `${read(path)}\nuse canaveral_vm::VmState;\n`]]);
+    assert.deepEqual(checkRepository({ metadata, overlay }), [
+      `${path} names canaveral_vm outside canaverald::compute and canaveral-supervisor`,
+    ]);
+  });
+
+  test('a seeded Network import of Compute internals fails', () => {
+    const path = `${domain}/apply/network.rs`;
+    const overlay = new Map([[path, `${read(path)}\nuse crate::apply::compute::VmView;\n`]]);
+    assert.deepEqual(checkRepository({ metadata, overlay }), [
+      `${path} in converted canaveral-domain::apply::network reaches canaveral-domain::apply::compute (compute), which network may not use`,
+    ]);
+  });
+
   test('--complete reports what CVRL-108 must still finish', () => {
     const found = checkRepository({ metadata, complete: true });
     assert.ok(found.length > 0);
     assert.ok(found.includes('canaveral-domain::apply is unsplit (CVRL-95)'), found.join('\n'));
   });
+});
+
+const vmFiles = extra => new Map([
+  ['crates/canaverald/src/lib.rs', 'pub mod compute;\nmod watch;\n'],
+  ['crates/canaverald/src/main.rs', 'mod node_enrolment;\n'],
+  ['crates/canaverald/src/compute.rs', 'use canaveral_vm::Driver;\nmod journal;\n'],
+  ['crates/canaverald/src/compute/journal.rs', 'use canaveral_vm::VmState;\n'],
+  ['crates/canaverald/src/node_enrolment.rs', 'mod executor;\n'],
+  ['crates/canaverald/src/node_enrolment/executor.rs', 'mod worker;\n'],
+  ['crates/canaverald/src/node_enrolment/executor/worker.rs', 'mod driver;\n'],
+  ['crates/canaverald/src/node_enrolment/executor/worker/driver.rs', 'use canaveral_vm::{Driver, VmState};\n'],
+  ['crates/canaveral-supervisor/src/driver.rs', 'use canaveral_vm::Driver;\n'],
+  ['crates/canaverald/tests/http/compute_vm.rs', 'use canaveral_vm::Driver;\n'],
+  ...extra,
+]);
+const carveOut = { 'canaverald-bin::node_enrolment::executor::worker::driver': 'CVRL-98 CVRL-103' };
+
+test('only Compute, the supervisor and the listed driver carve-out name canaveral_vm', () => {
+  assert.deepEqual(vmDriverViolations(vmFiles([]), { vmDriverExceptions: carveOut }), []);
+  assert.deepEqual(vmDriverViolations(vmFiles([
+    ['crates/canaverald/src/watch.rs', 'fn boot() { canaveral_vm::Driver::start(); }\n'],
+    ['crates/canaverald/src/watch/inner.rs', '// canaveral_vm::Driver in a comment\n'],
+  ]), { vmDriverExceptions: carveOut }), [
+    'crates/canaverald/src/watch.rs names canaveral_vm outside canaverald::compute and canaveral-supervisor',
+  ]);
+});
+
+test('a stale or unnumbered VM driver carve-out fails', () => {
+  const files = vmFiles([
+    ['crates/canaverald/src/node_enrolment/executor/worker/driver.rs', 'use canaveral_supervisor::Driver;\n'],
+  ]);
+  assert.deepEqual(vmDriverViolations(files, { vmDriverExceptions: carveOut }), [
+    'canaverald-bin::node_enrolment::executor::worker::driver is a stale VM driver exception (CVRL-98 CVRL-103)',
+  ]);
+  assert.deepEqual(vmDriverViolations(vmFiles([]), {
+    vmDriverExceptions: { 'canaverald-bin::node_enrolment::executor::worker::driver': 'later' },
+  }), [
+    'canaverald-bin::node_enrolment::executor::worker::driver has a VM driver exception without its issue IDs',
+  ]);
 });

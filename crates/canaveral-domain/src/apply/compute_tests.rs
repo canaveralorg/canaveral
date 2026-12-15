@@ -244,7 +244,7 @@ fn admission_for(vm: &VmExecutionFixture) -> LeaseAdmission {
 }
 
 fn check(tx: &MemoryTransaction, admission: &LeaseAdmission) -> Result<(), LeaseRefusal> {
-    check_admission(tx, admission).unwrap()
+    check_admission(tx, admission, &crate::apply::execution::Bindings).unwrap()
 }
 
 #[test]
@@ -474,4 +474,65 @@ fn renewal_after_a_vm_edit_is_refused() {
         ),
         Applied::Rejected(ErrorCode::InvalidRequest)
     );
+}
+
+#[test]
+fn the_vm_view_stages_only_vm_records_as_compute() {
+    let object = |resource_kind| Object {
+        collection: Collection::Permanent {
+            project: PROJECT,
+            resource_kind,
+        },
+        id: Uuid::from_u128(0xc0_0010),
+    };
+    for kind in [PermanentKind::Service, PermanentKind::Route] {
+        assert!(super::VmView::of(object(kind)).is_none(), "{kind:?}");
+    }
+    assert!(super::VmView::of(Object {
+        collection: Collection::PermanentReconcile,
+        id: Uuid::from_u128(0xc0_0010),
+    })
+    .is_none());
+
+    let vm = object(PermanentKind::Vm);
+    let view = super::VmView::of(vm).unwrap();
+    let restart = PermanentRestart {
+        generation: 2,
+        attempts: 1,
+        retry_at: Some(3),
+    };
+    let writes = [
+        view.runs(None),
+        view.restart(1, Some(restart)),
+        view.restart(1, None),
+        view.protection(Some(PermanentProtection::Local)),
+    ]
+    .map(super::scope::Staged::into_write);
+    assert_eq!(
+        writes,
+        [
+            (RecordKey::PermanentRuns(vm), Record::Pruned),
+            (
+                RecordKey::PermanentRestart(vm, 1),
+                Record::PermanentRestart(restart)
+            ),
+            (RecordKey::PermanentRestart(vm, 1), Record::Pruned),
+            (
+                RecordKey::PermanentProtection(vm),
+                Record::PermanentProtection(PermanentProtection::Local)
+            ),
+        ]
+    );
+    for (key, _) in &writes {
+        assert_eq!(super::scope::key_owner(key), super::scope::Owner::Compute);
+    }
+}
+
+#[test]
+fn a_vm_exit_restarts_unless_it_names_a_container() {
+    assert!(matches!(super::vm_exit_restarts(None), Ok(true)));
+    assert!(matches!(
+        super::vm_exit_restarts(Some(0)),
+        Err(Failure::Rejected(ErrorCode::InvalidRequest))
+    ));
 }

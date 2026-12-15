@@ -13,7 +13,7 @@ private. It has no dependencies and publishes nothing.
 | `node --test tools/linux-guest-builder/*.test.mjs` | Runs the Linux guest builder tests |
 | `node script/release/cli.mjs` | Packages, verifies and writes notes for a release, see [releasing](../docs/core/releasing.md) |
 | `npm run check:no-python` | Scans tracked and new files for Python sources, interpreter calls and embedded source |
-| `npm run check:boundaries` | Checks that the daemon and the CLI stay separate programs: their workspace dependencies, HTTP clients, daemon subcommands and static assets, plus the component registry, the owner order, record and persistence access and the module map below. `-- --report` prints the module map and what each module still breaks; `-- --complete` adds the end state. Needs cargo. |
+| `npm run check:boundaries` | Checks that the daemon and the CLI stay separate programs: their workspace dependencies, HTTP clients, daemon subcommands and static assets, plus the component registry, the owner order, record and persistence access, the module map and the VM driver crate rule below. `-- --report` prints the module map and what each module still breaks; `-- --complete` adds the end state. Needs cargo. |
 | `node script/check_boundaries.mjs --seed-compile` | Local only, not in CI: compiles a scratch copy of the domain crate with a module that builds a sealed Cluster key, and expects a privacy error |
 | `node script/verify_linux_boot_inputs.mjs` | Read-only check of Linux boot bundle inputs, see [Linux boot bundle](../docs/linux-boot-bundle.md) |
 
@@ -147,6 +147,24 @@ From now on, a change that adds, removes or renames a mapped module edits its
 own `modules` line in the same pull request, and a change that moves a module behind
 its peers' roots and passes the owner rules marks it `converted`, in the same
 commit.
+
+## Compute
+
+Compute owns the VM driver crate (CVRL-97). Outside `crates/canaveral-vm`,
+non-test sources name `canaveral_vm` only in `canaverald::compute` and
+`crates/canaveral-supervisor`. `vmDriverExceptions` lists the daemon modules
+that still do, each with the issues that remove it: the remote executor's
+worker, `canaverald-bin::node_enrolment::executor::worker`, and its driver
+adapter `…::worker::driver`, which CVRL-98 and CVRL-103 retire. An exception
+covers its module's own file only, and the list only shrinks: an exception
+whose file no longer names the crate fails the check.
+
+In the domain, the owner order above already holds Compute in place (decision
+8): Compute reaches only Cluster, Storage, Network, Identity and Foundation,
+and only Environment, Access, Host and composition reach Compute. A seeded
+Network import of `crate::apply::compute::VmView` fails that rule, so Compute
+adds no domain rule of its own. The `compute-vm-view` fixture in
+`boundary_fixtures.rs` shows that no other crate reaches its staging port.
 
 ## Record families
 

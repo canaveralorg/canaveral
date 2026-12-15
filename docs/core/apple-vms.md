@@ -92,6 +92,11 @@ sends SIGTERM to a 0.9 runner, recognised by its arguments. The new driver
 never signals a helper that may hold a guest, and a process exit is not stop
 proof.
 
+`crates/apple-native` is kept until
+[Apple driver qualification](../../crates/canaveral-vm/TRIAL-apple.md) records
+a real-hardware run of `AppleDriver` and `CanaveralVMHelper`. Retiring it,
+CVRL-97 slice J, waits for that trial; no agent run counts as one.
+
 [native]: https://github.com/seventwo-studio/canaveral/blob/v0.9.0/coordination/native-acceptance/README.md
 [desktop]: https://github.com/seventwo-studio/canaveral/blob/v0.9.0/coordination/native-acceptance/dashboard-desktop.md
 [macos]: https://github.com/seventwo-studio/canaveral/blob/v0.9.0/coordination/native-acceptance/dashboard-desktop-macos.md

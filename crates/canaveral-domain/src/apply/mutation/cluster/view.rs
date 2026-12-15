@@ -313,12 +313,16 @@ impl ExecutionPermits for ClusterPermits {
         reader: &dyn Reader,
         admission: &LeaseAdmission,
     ) -> Decision<()> {
-        let staged =
-            protected::admit(&plan.view(reader), admission)?.map_err(|refusal| match refusal {
-                AdmitRefusal::Lease(LeaseRefusal::SharedContainerHost) => ErrorCode::NoEligibleNode,
-                AdmitRefusal::Lease(_) => ErrorCode::InvalidRequest,
-                AdmitRefusal::Taken => ErrorCode::AlreadyExists,
-            })?;
+        let staged = protected::admit(
+            &plan.view(reader),
+            admission,
+            &crate::apply::execution::Bindings,
+        )?
+        .map_err(|refusal| match refusal {
+            AdmitRefusal::Lease(LeaseRefusal::SharedContainerHost) => ErrorCode::NoEligibleNode,
+            AdmitRefusal::Lease(_) => ErrorCode::InvalidRequest,
+            AdmitRefusal::Taken => ErrorCode::AlreadyExists,
+        })?;
         staged.into_iter().for_each(|write| plan.stage(write));
         Ok(())
     }
@@ -330,13 +334,16 @@ impl ExecutionPermits for ClusterPermits {
         renewal: &LeaseRenewal,
         committing_term: u64,
     ) -> Decision<()> {
-        let staged =
-            protected::renew(&plan.view(reader), renewal, committing_term)?.map_err(|refusal| {
-                match refusal {
-                    RenewRefusal::Lease(_) => ErrorCode::InvalidRequest,
-                    RenewRefusal::Code(code) => code,
-                }
-            })?;
+        let staged = protected::renew(
+            &plan.view(reader),
+            renewal,
+            committing_term,
+            &crate::apply::execution::Bindings,
+        )?
+        .map_err(|refusal| match refusal {
+            RenewRefusal::Lease(_) => ErrorCode::InvalidRequest,
+            RenewRefusal::Code(code) => code,
+        })?;
         staged.into_iter().for_each(|write| plan.stage(write));
         Ok(())
     }

@@ -7,6 +7,7 @@ pub(crate) mod compute;
 mod container;
 mod endpoint_projection;
 mod environment;
+pub(crate) mod execution;
 use identity::lease_key;
 pub use identity::lease_key::LeaseCredential;
 mod identity;

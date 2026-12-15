@@ -4649,6 +4649,8 @@ coverage:
           - boundaries::a record family is named only in its owner's files
           - boundaries::record family imports through use groups and aliases are caught
           - boundaries::a stale or unnumbered record family exception fails
+          - boundaries::only Compute, the supervisor and the listed driver carve-out name canaveral_vm
+          - boundaries::a stale or unnumbered VM driver carve-out fails
   - capabilities:
       - feature:domain-boundary
     checks:
@@ -4677,6 +4679,8 @@ coverage:
           - boundaries::a seeded unregistered component fails
           - boundaries::a seeded unregistered module fails
           - boundaries::a seeded glob import in a converted module fails
+          - boundaries::a seeded canaveral_vm import outside Compute fails
+          - boundaries::a seeded Network import of Compute internals fails
           - boundaries::--complete reports what CVRL-108 must still finish
   - capabilities:
       - feature:boot-bundle-crate
@@ -8400,6 +8404,103 @@ coverage:
           - canaverald::compute::protected::tests::a_refused_record_may_only_stop_a_surviving_run
           - canaverald::compute::protected::tests::an_admission_for_another_execution_is_refused
 
+  # CVRL-97 acceptance, one group per item. Real-hardware driver suites stay
+  # with their own jobs and are not claimed here.
+  - capabilities:
+      - feature:compute-acceptance-uncertain-start
+    checks:
+      - job: core/foundation
+        tests:
+          - http::compute_vm_cases::an_uncertain_start_holds_until_a_fresh_observation_resolves_it
+          - http::compute_vm_cases::an_interrupted_launch_holds_until_recovery_reports_its_exit
+
+  - capabilities:
+      - feature:compute-acceptance-stale-permit
+    checks:
+      - job: core/foundation
+        tests:
+          - http::compute_vm_cases::a_stale_permit_never_boots_a_second_instance
+          - canaverald::compute::protected::tests::a_stale_deadline_epoch_is_refused
+          - canaverald::compute::protected::tests::an_admission_for_another_execution_is_refused
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::compute::compute_tests::a_stale_vm_permit_is_refused
+          - canaveral_domain::apply::compute::compute_tests::renewal_after_a_vm_edit_is_refused
+
+  - capabilities:
+      - feature:compute-acceptance-watchdog-expiry
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::compute::protected::tests::an_expired_watchdog_deadline_stops_the_run_and_nothing_resumes_it
+          - canaverald::compute::protected::tests::a_reloaded_supervisor_record_relaunches_only_with_fresh_authority
+
+  - capabilities:
+      - feature:compute-acceptance-restart
+    checks:
+      - job: core/foundation
+        tests:
+          - http::compute_vm_cases::a_confirmed_exit_restarts_the_same_instance_with_a_new_run
+          - canaverald::reconcile::compute::tests::an_exit_restarts_in_place_only_when_the_domain_reports_it_due
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::compute::compute_tests::a_vm_exit_restarts_unless_it_names_a_container
+
+  - capabilities:
+      - feature:compute-acceptance-repeated-stop
+    checks:
+      - job: core/foundation
+        tests:
+          - http::compute_vm_cases::a_repeated_stop_succeeds_only_on_a_confirmed_stop
+          - canaverald::compute::protected::tests::a_repeated_stop_of_an_expired_run_stays_stopped
+
+  - capabilities:
+      - feature:compute-acceptance-no-unowned-kill
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::compute::protected::tests::a_launch_runs_under_the_supervisor_and_refuses_unowned_kills
+          - canaverald::compute::protected::tests::a_refused_record_may_only_stop_a_surviving_run
+
+  - capabilities:
+      - feature:compute-acceptance-no-duplicate-boot
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::compute::protected::tests::a_placed_execution_never_boots_twice
+          - http::compute_vm_cases::a_daemon_restart_reloads_the_journal_without_a_second_prepare
+          - canaverald::compute::vm_driver::tests::a_changed_spec_under_a_replayed_create_is_refused
+
+  - capabilities:
+      - feature:compute-acceptance-cluster-authority-enforced-locally
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::compute::vm_driver::tests::protected_work_is_refused_before_the_driver_starts_it
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::cluster::protected::tests::admission_asks_the_binding_fact_once
+          - canaveral_domain::apply::compute::compute_tests::current_vm_work_is_admitted
+
+  - capabilities:
+      - feature:compute-acceptance-vm-owner-view
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::compute::compute_tests::the_vm_view_stages_only_vm_records_as_compute
+          - canaveral_domain::apply::compute::compute_tests::a_vm_exit_restarts_unless_it_names_a_container
+
+  - capabilities:
+      - feature:compute-acceptance-boundary
+    checks:
+      - job: validate
+        tests:
+          - boundaries::only Compute, the supervisor and the listed driver carve-out name canaveral_vm
+          - boundaries::a stale or unnumbered VM driver carve-out fails
+          - boundaries::a seeded canaveral_vm import outside Compute fails
+          - boundaries::a seeded Network import of Compute internals fails
+
+
   - capabilities:
       - trait:WorkloadDriver.observe
       - trait:WorkloadDriver.create
@@ -10275,6 +10376,7 @@ coverage:
           - canaveral_domain::apply::compute::compute_tests::a_permit_for_another_replica_or_vm_is_refused
           - canaveral_domain::apply::compute::compute_tests::a_service_behind_the_workload_is_refused
           - canaveral_domain::apply::compute::compute_tests::renewal_after_a_vm_edit_is_refused
+          - canaveral_domain::cluster::protected::tests::admission_asks_the_binding_fact_once
           - command_roundtrip::command_roundtrip
           - canaveral_store::tests::snapshot_install_preserves_renewal_identity_and_retirement
           - canaveral_domain::apply::scope::tests::protected_execution::rejection_after_early_stage_commits_nothing

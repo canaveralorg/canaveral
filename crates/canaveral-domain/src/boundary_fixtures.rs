@@ -132,3 +132,21 @@
 //!     })
 //! }
 //! ```
+//!
+//! # compute-vm-view
+//!
+//! Only Compute stages a virtual machine's by-kind records, through its
+//! `VmView` port in `apply::compute`; another crate reaches Compute through
+//! its published spec types only. Inside this crate the seal is the port's
+//! `pub(in crate::apply)` visibility and the private fields of its keys,
+//! which `compile_fail` cannot reach; the unit test
+//! `apply::compute::compute_tests::the_vm_view_stages_only_vm_records_as_compute`
+//! pins that it stages VM rows only, under Compute.
+//!
+//! ```compile_fail
+//! use canaveral_domain::apply::compute::VmView;
+//! ```
+//!
+//! ```
+//! use canaveral_domain::{VmBoot, VmSpec};
+//! ```

@@ -164,8 +164,6 @@ pub(crate) const LEGACY_FOREIGN_WRITES: &[ForeignWrite] = &[
     row(C, E, "ephemeral_hold", Legacy("CVRL-95")),
     row(C, E, "ephemeral_usage", Legacy("CVRL-95")),
     row(C, E, "subject", Legacy("CVRL-95")),
-    row(C, Cm, "permanent_restart", Legacy("CVRL-95")),
-    row(C, Cm, "permanent_runs", Legacy("CVRL-95")),
     row(C, Cm, "subject", Legacy("CVRL-95")),
     row(C, Ct, "permanent_restart", Legacy("CVRL-95")),
     row(C, Ct, "service_health", Legacy("CVRL-95")),

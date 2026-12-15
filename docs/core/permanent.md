@@ -532,6 +532,24 @@ paused guests have separate readiness observations. Require positive
 generation-matched stop and scoped cleanup evidence. `NotOwned`, a missing
 PID and an uncertain Apple helper exit require further evidence.
 
+Compute builds this in four places:
+
+| Part | Code |
+| --- | --- |
+| Workload driver | `canaverald::compute::VmWorkloadDriver` turns a committed VM spec into a host spec through its media and attachment ports and drives a local VM driver ([`compute/vm_driver.rs`](../../crates/canaverald/src/compute/vm_driver.rs)) |
+| Execution journal | [`compute/journal.rs`](../../crates/canaverald/src/compute/journal.rs) maps each driver operation ID to its effect and keeps the instance handle, run, exit and restart counters |
+| Protected launch | [`compute/protected.rs`](../../crates/canaverald/src/compute/protected.rs) hands an admitted protected VM to the host-side self-stop supervisor |
+| Domain | `canaveral_domain::compute` holds the VM spec and its validation; `apply::compute` answers whether a protected lease binds to committed VM work and stages a VM's run, restart and protection records through its `VmView` port, which accepts VM objects only. `apply::permanent` keeps the shared flow and calls it for VMs |
+
+The local reconciler handles virtual machines only (D88), and a VM keeps
+local self-placement on the node that runs the reconciler (see
+[Local reconciliation](#local-reconciliation)). A protected VM admission is
+bound to the committed permit through the committed reservation, permit and
+resource records; Cluster asks Compute whether the work is committed and
+checks the lease itself, and no record format changed (D60). Nothing in
+`serve` calls `canaverald::compute` yet: wiring it into `serve` belongs to
+CVRL-103 and CVRL-105.
+
 ### Service readiness and endpoints
 
 D36 makes a service replica the unit of placement and lifecycle. D37

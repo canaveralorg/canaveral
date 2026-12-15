@@ -152,8 +152,13 @@ Known limits:
 
 ## What the driver contract needs
 
+Binding this library to a driver contract left CVRL-97. It is a future
+Environment adapter: CVRL-101 keeps the mobile logic mapped as a future
+adapter and adds no device port, and the work itself is phase 2 ephemeral work
+with no issue yet. `canaveral_vm::Driver` stays VM-only.
+
 Today's `canaveral_vm::Driver` cannot carry a mobile lease without changes, so
-there is no adapter. The contract needs:
+there is no adapter. Whichever contract Environment binds it to needs:
 
 - A device spec with the exact SDK identifiers, beside the machine spec.
 - A readiness state with a reason. "Process started" is not "ready".

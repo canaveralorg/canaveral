@@ -5164,25 +5164,39 @@ fn protected_execution_port_keeps_the_write_order() {
             .filter(|(key, _)| **key != permit && **key != ledger)
             .map(|(key, row)| (key.clone(), row.clone())),
     );
-    let staged: Vec<_> = protected::admit(&OwnerView::reader(&fresh), &admission)
-        .unwrap()
-        .unwrap()
-        .into_iter()
-        .map(super::scope::Staged::into_write)
-        .collect();
+    let staged: Vec<_> = protected::admit(
+        &OwnerView::reader(&fresh),
+        &admission,
+        &super::execution::Bindings,
+    )
+    .unwrap()
+    .unwrap()
+    .into_iter()
+    .map(super::scope::Staged::into_write)
+    .collect();
     assert_eq!(staged, admitted);
     // A repeated identical admission stages nothing.
     assert_eq!(
-        protected::admit(&OwnerView::reader(&tx), &admission).unwrap(),
+        protected::admit(
+            &OwnerView::reader(&tx),
+            &admission,
+            &super::execution::Bindings
+        )
+        .unwrap(),
         Ok(Vec::new())
     );
 
-    let staged: Vec<_> = protected::renew(&OwnerView::reader(&tx), &renewal, 1)
-        .unwrap()
-        .unwrap()
-        .into_iter()
-        .map(super::scope::Staged::into_write)
-        .collect();
+    let staged: Vec<_> = protected::renew(
+        &OwnerView::reader(&tx),
+        &renewal,
+        1,
+        &super::execution::Bindings,
+    )
+    .unwrap()
+    .unwrap()
+    .into_iter()
+    .map(super::scope::Staged::into_write)
+    .collect();
     assert_eq!(renew(&mut tx, renewal, 1), Applied::Empty);
     let contact = sealed::contact_key(HOST.node_id);
     assert_eq!(

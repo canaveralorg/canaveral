@@ -26,6 +26,7 @@
     "sdk/rust": "sdk"
   },
   "fixtures": {
+    "canaveral-domain::apply::compute": ["compute-vm-view"],
     "canaveral-domain::cluster": ["sealed-protected-execution-keys"],
     "canaveral-domain::persistence": ["Persistence facade", "Record layout at the crate root"]
   },
@@ -84,6 +85,7 @@
     "canaveral-domain::apply::container": "container converted",
     "canaveral-domain::apply::endpoint_projection": "foundation",
     "canaveral-domain::apply::environment": "environment converted",
+    "canaveral-domain::apply::execution": "composition",
     "canaveral-domain::apply::identity": "identity converted",
     "canaveral-domain::apply::maintenance": "foundation converted",
     "canaveral-domain::apply::mutation": "unsplit composition identity cluster CVRL-94",
@@ -250,5 +252,9 @@
     "crates/canaveral-domain/src/apply/scope.rs Session": "CVRL-92",
     "crates/canaveral-domain/src/apply/scope.rs SessionId": "CVRL-92",
     "crates/canaveral-domain/src/apply/scope.rs Setup": "CVRL-92"
+  },
+  "vmDriverExceptions": {
+    "canaverald-bin::node_enrolment::executor::worker": "CVRL-98 CVRL-103",
+    "canaverald-bin::node_enrolment::executor::worker::driver": "CVRL-98 CVRL-103"
   }
 }
