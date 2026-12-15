@@ -674,6 +674,25 @@ The longest jobs set the time to merge. In the measured run they were the
 Linux mesh wire fixture (791 s), the macOS daemon job (661 s) and the macOS
 feature-disabled installer (639 s).
 
+### Hosted planner results
+
+On 15 December 2026 the following ready pull requests ran exactly
+`detect`, `validate`, `workflow-lint`, `smoke (rust)` and `ci-required`.
+The links point to the planner logs. Each `impact.core` list matched
+`node script/ci/ci-plan.mjs <base> <head>` with full commit IDs. These
+lists describe affected jobs. The ready stage deferred all core jobs
+to the queue.
+
+All three lists include `foundation`, `foundation-store`, `host-executor-native`,
+`linux-mesh-wire`, `lab-linux`, `lab-macos`, `installer`, `installer-no-default`,
+`installer-windows`, `mcp` and `tools`.
+
+| Input | Why Rust smoke ran | Additional affected jobs |
+| --- | --- | --- |
+| [Docs only, #288](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733/job/152661387276) | The domain contract test embeds `docs/architecture.md`. | `container`, `container-native`, `sdk`, `console` |
+| [One crate, #287](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886/job/152660858473) | The Swift helper lives under `canaveral-vm`. | `vm-driver`, `vm-linux`, `apple-helper`, `host-supervisor`, `vm-firecracker`, `swift-package` |
+| [Shared input, #286](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036/job/152660069328) | The root `Cargo.lock` change accompanied the `canaveral-apple-native` manifest and source change. | `apple-native` |
+
 ### Hosted checklist
 
 - [ ] Push to a draft and time the selected fast jobs against the one-minute target.
@@ -692,7 +711,7 @@ feature-disabled installer (639 s).
   and `--event merge_group`, then
   `jq '[.[] | select(.conclusion=="success") | ((.updatedAt|fromdate)-(.createdAt|fromdate))] | sort | .[length/2|floor]'`.
   For `main`, use `--workflow main.yaml --branch main`.
-- [ ] A change confined to one crate selects only that crate's jobs. A change
+- [x] [One crate and a shared input](#hosted-planner-results) select the affected jobs. A change
   to a shared input (`api/openapi.yaml` or `sdk/rust/src/client.rs`) selects
   its declared readers. Locally, `node script/ci/ci-plan.mjs <base> <head>`
   shows the plan.
