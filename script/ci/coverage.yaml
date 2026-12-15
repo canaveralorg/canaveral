@@ -5320,6 +5320,7 @@ coverage:
           - release::reads the wire section up to its end
           - release::reads first-parent commits between two revisions
           - release::the compatibility gate wants every format change explained
+          - release::only the published image manifest precedes the first core state format
   - capabilities:
       - feature:ci-current-base-gate
       - feature:ci-merge-queue-base-freshness

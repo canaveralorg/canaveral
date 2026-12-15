@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "version": "0.9.0",
+  "source": "https://github.com/seventwo-studio/canaveral",
+  "revision": "567ee38bed84c21d8d32e23ed8eba294a2a53ecf",
+  "images": {
+    "orchestrator": "ghcr.io/seventwo-studio/canaveral/orchestrator:0.9.0@sha256:4453527011296728321211a80153e7ca61ebb91c98e8dd4dc9055cc660311254",
+    "dashboard": "ghcr.io/seventwo-studio/canaveral/dashboard:0.9.0@sha256:a51e5316ca8c7d52730b8f30dd193e356a3303f02315aef1539edfd09a2d8f0a",
+    "canaverald": "ghcr.io/seventwo-studio/canaveral/canaverald:0.9.0@sha256:b75021aa4265eedf9f1711b6b9bd568d741c62c621b9c5731a4d2741b82d2094"
+  },
+  "libvirtLeaseHelper": {
+    "path": "/usr/local/lib/canaveral/canaveral-libvirt-native",
+    "sha256": {
+      "amd64": "d210958fdb05212b475ba7434e20a6a799a6ca579d6af6a60622a6ef78361d21",
+      "arm64": "7f07829b7ea2dfd52f6d6855eb9a9b43329bb3d2a85fc1c9334c4b9332587d85"
+    }
+  },
+  "deployment": {
+    "url": "oci://ghcr.io/seventwo-studio/canaveral/deploy",
+    "tag": "0.9.0",
+    "digest": "sha256:86985ec9ac76331f42f69e11eef0c08df250d45f93aae21a4b860b2fed491159"
+  }
+}
