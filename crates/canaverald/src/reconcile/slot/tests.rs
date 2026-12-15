@@ -172,16 +172,6 @@ fn an_older_permit_still_running_keeps_the_slot_idle() {
 }
 
 #[test]
-fn a_permitted_slot_refreshes_readiness_before_it_drives() {
-    let mut view = permitted();
-    let work = execution(&view);
-    view.refresh_service_readiness = true;
-    assert_eq!(plan(&view, Some(LOCAL)), SlotAction::RefreshReadiness(work));
-    view.refresh_service_readiness = false;
-    assert_eq!(plan(&view, Some(LOCAL)), SlotAction::Drive(work));
-}
-
-#[test]
 fn an_untracked_start_waits_for_its_volumes() {
     let mut view = permitted();
     view.volumes.access = VolumeAccess::Blocked(ErrorCode::VolumeWriterBusy);

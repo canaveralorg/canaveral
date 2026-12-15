@@ -1,8 +1,6 @@
 mod attachments;
 mod compute;
-mod container;
 mod journal;
-mod owner;
 mod slot;
 
 use crate::workload_host::*;
@@ -18,7 +16,6 @@ use canaveral_domain::{
 use journal::{
     held_step, journal_operation, operation_id, pending_reason, read_journal, save_journal, Journal,
 };
-use owner::ExecutionOwner;
 use slot::{plan_slot, SlotAction, SlotInput};
 use std::{io, path::PathBuf, time::Duration};
 use tokio::sync::{mpsc, oneshot};
@@ -368,9 +365,13 @@ impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
             match self.scan_page(store, (false, self.after)).await {
                 Ok(View::PermanentReconcile { items, next_after }) => {
                     self.after = next_after;
-                    self.current = items
-                        .first()
-                        .map(|item| (item.object, 0, item.replicas, item.retiring));
+                    let first = items.first();
+                    // Services run only through remote placement and ingress
+                    // owns routes: this lane plans virtual machines only.
+                    if first.is_some_and(|item| !local_kind(item.object)) {
+                        return Ok(ReconcileStep::Idle);
+                    }
+                    self.current = first.map(|item| (item.object, 0, item.replicas, item.retiring));
                 }
                 Err(next) => {
                     self.after = next;
@@ -431,6 +432,11 @@ impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
             self.completed_scan = true;
             return Ok(ReconcileStep::Idle);
         };
+        // A cleanup view may carry no resource, so the kind comes from the
+        // object. Runs of services belong to the remote executor.
+        if !local_kind(work.object) {
+            return Ok(ReconcileStep::Idle);
+        }
         let slot = (work.object, work.replica, Some(work.permit.id));
         self.active_slot = Some(slot);
         if self.defer_issue_retry(slot) {
@@ -778,11 +784,6 @@ impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
                         revision,
                     )
                     .await?;
-                    return Ok(ReconcileStep::Progress);
-                }
-                SlotAction::RefreshReadiness(work) => {
-                    self.propose(store, Mutation::RefreshServiceReadiness { work }, revision)
-                        .await?;
                     return Ok(ReconcileStep::Progress);
                 }
                 SlotAction::GrantAttachments(work) => {
@@ -1139,10 +1140,10 @@ impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
             DriverState::Stopped => PermanentObservationState::Stopped,
             DriverState::Exited { container, failed } => PermanentObservationState::Exited {
                 container: match (container, runnable) {
-                    (Some(name), true) => Some(
-                        container::container_index(view.resource.as_ref(), name)
-                            .ok_or(ReconcileError::Rejected(ErrorCode::InvalidRequest))?,
-                    ),
+                    // A runnable virtual machine has no named components.
+                    (Some(_), true) => {
+                        return Err(ReconcileError::Rejected(ErrorCode::InvalidRequest))
+                    }
                     // For a retiring permit, only distinguish a component
                     // exit from an exit of the whole VM.
                     (Some(_), false) => Some(0),
@@ -1187,19 +1188,7 @@ impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
             Applied::PermanentReceipt { version } => version,
             _ => version,
         };
-        let mut changed = projected.is_some();
-        let owner = view
-            .resource
-            .as_ref()
-            .and_then(|resource| ExecutionOwner::of(resource.spec.kind()));
-        if runnable
-            && state == (PermanentObservationState::Running { ready: true })
-            && owner == Some(ExecutionOwner::Container)
-        {
-            changed |= self
-                .report_probes(store, execution, view.resource.as_ref(), version)
-                .await?;
-        }
+        let changed = projected.is_some();
         let stopped = state == PermanentObservationState::Absent
             && projected.is_some_and(|resource| {
                 resource.observed.iter().any(|report| {
@@ -1249,7 +1238,6 @@ impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
                 compute::next_running_effect(
                     tracked,
                     view.restart_due,
-                    owner,
                     state,
                     observed.exits,
                     uncertain_if_live,
@@ -1514,6 +1502,17 @@ impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
         .await?;
         Ok(true)
     }
+}
+
+/// Whether the local lane drives this object: virtual machines only.
+fn local_kind(object: Object) -> bool {
+    matches!(
+        object.collection,
+        canaveral_domain::Collection::Permanent {
+            resource_kind: canaveral_domain::PermanentKind::Vm,
+            ..
+        }
+    )
 }
 
 fn can_start(view: &PermanentExecution, execution: Execution) -> bool {

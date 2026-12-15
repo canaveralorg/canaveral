@@ -10,6 +10,7 @@ mod node;
 pub(crate) mod placement;
 pub(crate) mod protected;
 mod relay;
+mod standing;
 
 pub use capacity::*;
 pub use consensus::*;
@@ -19,3 +20,4 @@ pub use node::*;
 pub use placement::*;
 pub use protected::*;
 pub use relay::*;
+pub(crate) use standing::{container_admission_retirement, execution_standing, slot_reservation};

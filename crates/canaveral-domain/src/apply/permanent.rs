@@ -1282,28 +1282,28 @@ fn apply_run_update(
             if run.hold.is_some() || operation_id.is_nil() {
                 return Err(ErrorCode::PermanentReportStale.into());
             }
-            if unstarted
-                && (value.is_none()
-                    || !unobserved
-                    || !execution(
-                        reader,
-                        Identity::Node(work.node()),
-                        work.object,
-                        work.replica,
-                    )?
-                    .runnable)
-            {
+            if unstarted && (value.is_none() || !unobserved) {
                 return Err(ErrorCode::PermanentReportStale.into());
             }
-            // Every Create and Start of a live run is committed here before the
-            // driver call, so each one needs a runnable current permit.
-            if !run.retiring {
-                let view = execution(
+            // One read of the typed execution facts serves both checks; the
+            // standing, budget and volume facts cannot change within this
+            // transaction.
+            let view = if unstarted || !run.retiring {
+                Some(execution(
                     reader,
                     Identity::Node(work.node()),
                     work.object,
                     work.replica,
-                )?;
+                )?)
+            } else {
+                None
+            };
+            if unstarted && !view.as_ref().is_some_and(|view| view.runnable) {
+                return Err(ErrorCode::PermanentReportStale.into());
+            }
+            // Every Create and Start of a live run is committed here before the
+            // driver call, so each one needs a runnable current permit.
+            if let Some(view) = view.filter(|_| !run.retiring) {
                 if view.permit != Some(work.permit)
                     || !view.runnable
                     || view.volumes.access != VolumeAccess::Ready
@@ -1523,31 +1523,27 @@ fn authorise(
                 })
                 && !resource.observed.iter().any(|report| {
                     report.permit_id == grant.id && report.state == ReplicaState::Stopped
-                })
-                && execution_revision(reader, RecordKey::PermanentDrain(actor))? < grant.id
-                && grant.generation == resource.generation
-                && resource.state == PermanentState::Desired
-                && replica < resource.spec.replica_count()
-                && caller.cluster.state == NodeState::Active
-                && !caller.cluster.placement.fenced
-                && !caller.cluster.placement.draining
-                && execution_revision(reader, RecordKey::PermanentFence(actor))? < grant.id
-                && reader
-                    .get(&RecordKey::PermanentExecutionFence(grant.id))?
-                    .is_none() =>
+                }) =>
         {
-            if let Some(request) = resource.spec.placement_for(resource.project, &caller) {
-                if caller.cluster.roles.host.contains(&request.role) {
+            // Cluster decides whether this node still stands to run the
+            // grant; Compute and Container decide the rest.
+            let standing = crate::cluster::execution_standing(reader, &caller, actor, grant.id)?;
+            let request = resource.spec.placement_for(resource.project, &caller);
+            match request {
+                Some(request)
+                    if standing.admits(grant)
+                        && grant.generation == resource.generation
+                        && resource.state == PermanentState::Desired
+                        && replica < resource.spec.replica_count()
+                        && standing.host_roles.contains(&request.role) =>
+                {
                     match reservation_for_permit(reader, object, &resource, replica, &caller) {
                         Ok(revision) => revision == grant.reservation_revision,
                         Err(Failure::Rejected(_)) => false,
                         Err(error) => return Err(error),
                     }
-                } else {
-                    false
                 }
-            } else {
-                false
+                _ => false,
             }
         }
         _ => false,
@@ -1594,13 +1590,7 @@ pub(super) fn execution(
         permit,
         runnable,
     } = authorise(reader, identity, object, replica)?;
-    let reservation = match reader.get(&RecordKey::PermanentReservation(permanent_assignment(
-        object, replica,
-    )))? {
-        Some(Record::PermanentReservation(reservation)) => Some(reservation),
-        None => None,
-        _ => return Err(StoreError::Corrupt.into()),
-    };
+    let slot = crate::cluster::slot_reservation(reader, object, replica)?;
     // Compute owns the in-place restart of a virtual machine; a service
     // restarts through a fresh permit. Only a runnable permit restarts.
     let exit = permit
@@ -1634,14 +1624,8 @@ pub(super) fn execution(
         resource,
         permit,
         runnable,
-        reservation,
-        reservation_revision: match execution_revision(
-            reader,
-            RecordKey::AssignmentRevision(permanent_assignment(object, replica)),
-        )? {
-            0 => None,
-            value => Some(value),
-        },
+        reservation: slot.reservation,
+        reservation_revision: slot.revision,
         protection,
         runs: visible_runs
             .into_iter()

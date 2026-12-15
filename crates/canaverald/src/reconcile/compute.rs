@@ -2,7 +2,6 @@
 //! committed exit. The domain owns the restart back-off and publishes whether
 //! the restart is due; this host never reads the clock to decide it.
 
-use super::owner::ExecutionOwner;
 use crate::workload_host::DriverStep;
 use canaveral_domain::{PermanentObservationState, PermanentRun};
 
@@ -11,7 +10,6 @@ use canaveral_domain::{PermanentObservationState, PermanentRun};
 pub(super) fn next_running_effect(
     run: Option<PermanentRun>,
     restart_due: bool,
-    owner: Option<ExecutionOwner>,
     state: PermanentObservationState,
     exits: u32,
     uncertain: bool,
@@ -20,10 +18,6 @@ pub(super) fn next_running_effect(
         PermanentObservationState::Absent if !uncertain => Some((DriverStep::Create, None)),
         PermanentObservationState::Stopped if !uncertain => Some((DriverStep::Start, None)),
         PermanentObservationState::Exited { container, .. } => {
-            // A service restarts through a fresh permit after its run retires.
-            if owner == Some(ExecutionOwner::Container) {
-                return None;
-            }
             restart_effect(run, restart_due, exits, container)
         }
         _ => None,

@@ -166,7 +166,7 @@ const workloadEvidence = Object.fromEntries(Object.entries({
   'local-reconcile-driver-evidence': 'driver_fixtures_refuse_unseen_permits_and_sealed_ids',
   'local-reconcile-error-isolation': 'bad_replica_does_not_hide_healthy_siblings',
   'local-reconcile-first-dispatch': 'kill_after_dispatch_marker_holds_the_original_create',
-  'local-reconcile-held-exit': 'confirmed_service_absence_honours_the_exited_containers_policy',
+  'local-reconcile-held-exit': 'held_vm_exit_records_evidence_while_start_is_indeterminate',
   'local-reconcile-operator-clear-after-crash': 'durable_reconciliation_survives_sigkill_across_commit_dispatch_and_report',
   'local-reconcile-bounded-error-scan': 'all_error_scan_waits_for_ticks_and_recovers',
   'local-reconcile-committed-stop': 'committed_stop_without_drain_refuses_dispatch',

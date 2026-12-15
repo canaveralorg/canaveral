@@ -915,19 +915,15 @@ pub(in crate::apply) fn prepare(
     Ok(plan)
 }
 
+/// Retire the work's live protected admission in this transaction. Cluster
+/// owns the admission and names the record; Container only applies it.
 fn retire_admission(
     plan: &mut Plan,
     reader: &impl Reader,
     work: PermanentWork,
 ) -> StorageResult<()> {
-    if let Some(mut admission) =
-        crate::lease::container_admission(reader, work)?.filter(|entry| !entry.retired)
-    {
-        admission.retired = true;
-        plan.put(
-            RecordKey::LeaseAdmission(admission.admission.execution.execution_generation),
-            Record::LeaseLedger(Box::new(admission)),
-        );
+    if let Some((key, record)) = crate::cluster::container_admission_retirement(reader, work)? {
+        plan.put(key, record);
     }
     Ok(())
 }
@@ -951,7 +947,7 @@ fn report(
     // after committed retirement cannot decide this replica's restart policy.
     let next = if previous != Some(next)
         && matches!(next.result, RemoteResult::Exited { .. })
-        && crate::lease::retired_container_execution(reader, work)?.is_some()
+        && crate::cluster::retired_container_execution(reader, work)?.is_some()
     {
         RemoteProgress {
             result: RemoteResult::Absent,
@@ -975,9 +971,8 @@ fn report(
     let superseded = work.generation() < view.resource.generation;
     if view.permit != Some(work.permit)
         || work.generation() > view.resource.generation
-        || reader
-            .get(&RecordKey::PermanentExecutionFence(work.permit.id))?
-            .is_some()
+        || crate::cluster::execution_standing(reader, &node, work.node(), work.permit.id)?
+            .execution_fenced
         || (!superseded
             && storage::pinned_images(reader, work.object, work.generation())?.is_none())
         || !eligible(&node, view.resource.project)

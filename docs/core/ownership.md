@@ -240,9 +240,9 @@ assets stay outside the daemon.
 | Lifecycle | local_cli, local_status, install_cli, version and format probes |
 | Identity | auth, request actor and scope validation |
 | Cluster | control_features, control_membership, control_proof, control_renewal, host bootstrap and inventory, node_enrolment root, control, member, replica, renewal, first_placement and placement authority (`node_enrolment` is `unsplit`, CVRL-95) |
-| Host | workload_host driver port (`unsplit` with Compute, CVRL-97), reconcile with reconcile/journal, reconcile/owner and reconcile/slot, remote_placement scan and retry, node_enrolment/host_executor_native and executor queue, liveness, threads, recovery, fence_floor, worker and worker/driver |
-| Compute | reconcile/compute (the VM restart after a committed exit), VM decisions in workload_host |
-| Container | reconcile/container (member indices and health probes), the domain's container/visit planner (formerly remote_placement/plan) and remote_placement/images, node_enrolment/placement, api/output, container_output, node_enrolment/output, executor/output and executor/probes, and the test-only registry_fixture |
+| Host | workload_host driver port (`unsplit` with Compute, CVRL-97), the virtual-machine-only local reconcile loop with reconcile/journal and reconcile/slot, remote_placement scan and retry (the only service lane), node_enrolment/host_executor_native and executor queue, liveness, threads, recovery, fence_floor, worker and worker/driver |
+| Compute | every kind decision of the local reconcile lane, which runs virtual machines only: reconcile/compute (the VM restart after a committed exit) and the VM driver contract in workload_host |
+| Container | every service decision, made only in the remote lane: the domain's container/visit planner (formerly remote_placement/plan) and remote_placement/images, node_enrolment/placement, api/output, container_output, node_enrolment/output, executor/output and executor/probes, and the test-only registry_fixture |
 | Network | ingress, acme, api/hostname, remote_placement/routes (deleted-route removal on the control scan), node_enrolment/{mesh,ingress,control/ingress_control}, executor/{endpoints,project_endpoints,worker/ingress,worker/routed} |
 | Access | api/{capabilities,capability_display,capability_network}, capability_host and its children authority, dispatch, grant, session, lifecycle delegation, network channels, providers, remote relay, RFB and SSH |
 
@@ -256,7 +256,7 @@ consumer opens another adapter's journal to infer authority.
 | --- | --- | --- |
 | Foundation store | database, records, schema versions, raft log, snapshot, replication persistence, archive, loss history and leader-command replay | Coordinator, Cluster recovery |
 | Cluster node adapter | Enrolment identity, membership proof and renewal state | Local recovery, Host |
-| Host reconciler | reconcile pending operation and dispatch identity | Compute or Container by kind |
+| Host reconciler | reconcile pending operation and dispatch identity | Compute |
 | Host executor | executor intents, receipts, terminal acknowledgements, renewals, natural exits and fence floor | Cluster and execution owner |
 | Compute supervisor | supervisor record and renewal journal, VM engine store, QEMU ownership and Apple helper state | Host recovery |
 | Container runtime | container journal, task lifecycle, namespace, stop proof and retained output | Host, authorized output adapter |

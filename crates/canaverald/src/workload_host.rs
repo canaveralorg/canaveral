@@ -1,4 +1,4 @@
-use canaveral_domain::{PermanentSpec, ServiceProbeReport, ServiceSpec};
+use canaveral_domain::PermanentSpec;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use uuid::Uuid;
@@ -19,8 +19,9 @@ pub struct DriverOperation {
     pub execution: Execution,
     pub step: DriverStep,
     pub id: Uuid,
-    /// An observed service exit restarts just this container in the immutable
-    /// spec. Initial starts and VM restarts have no component index.
+    /// A component index for a restart. The local lane drives virtual
+    /// machines only, which restart as a whole, so it is always `None`. The
+    /// field stays because it is serialised in on-disk journals.
     pub restart_container: Option<u16>,
 }
 
@@ -33,7 +34,8 @@ pub enum DriverState {
     Running {
         ready: bool,
     },
-    /// The named component has exited. Other service containers can still run.
+    /// The workload has exited. A runnable virtual machine never names a
+    /// component; a name is refused.
     Exited {
         container: Option<String>,
         failed: bool,
@@ -80,26 +82,18 @@ pub struct DriverFault;
 /// Assign the sequence at sampling time and retain it across adapter restarts.
 /// Unknown ownership, a missing PID, a timeout and a lost reply provide no
 /// stop or cleanup proof. The engine never restarts workloads on its own.
-/// `start` returns after dispatch, before boot or readiness. A service adapter
-/// owns the whole replica and names the exited container in its observation.
+/// `start` returns after dispatch, before boot or readiness.
+///
+/// This is the virtual machine driver contract of the local lane. Services
+/// run only through remote placement, and routes have no local run, so the
+/// reconciler never hands this driver anything but a virtual machine. The
+/// shape stays kind-agnostic: it names an execution, not a machine.
 pub trait WorkloadDriver: Send + Sync {
     fn observe(
         &mut self,
         execution: Execution,
         pending: Option<DriverOperation>,
     ) -> impl Future<Output = Result<DriverObservation, DriverFault>> + Send;
-
-    /// Return completed probes for this execution (at most eight, one per
-    /// configured container). The adapter schedules the declared intervals and
-    /// timeouts and preserves the per-container sample sequence across restarts.
-    /// Probing never performs an engine lifecycle effect.
-    fn probe_service(
-        &mut self,
-        _execution: Execution,
-        _spec: &ServiceSpec,
-    ) -> impl Future<Output = Result<Vec<ServiceProbeReport>, DriverFault>> + Send {
-        std::future::ready(Ok(Vec::new()))
-    }
 
     fn create(
         &mut self,

@@ -7986,18 +7986,23 @@ coverage:
           - http::reconcile_cases::assignment_commit_with_lost_reply_is_replayed_with_original_operation
           - http::reconcile_cases::local_placement_propagates_architecture_role_and_capacity_denials
           - http::reconcile_cases::reconciled_workload_occupies_capacity_and_quota_until_cleanup
-          - http::reconcile_cases::scale_keeps_slot_identity_and_retires_old_generations
+          - http::reconcile_cases::generation_change_keeps_slot_identity_and_retires_the_old_run
           - http::reconcile_cases::protected_and_superseded_grants_cannot_dispatch
           - http::reconcile_cases::committed_protection_is_refused_before_any_host_call
           - http::reconcile_cases::supersession_between_observation_and_effect_blocks_the_driver
+          - http::reconcile_cases::service_objects_are_never_planned_permitted_or_driven_locally
+          - http::reconcile_cases::route_objects_are_ignored_by_the_local_reconciler
           - canaverald::reconcile::slot::tests::a_slot_held_by_another_node_is_remote_dispatch
           - canaverald::reconcile::slot::tests::a_volume_condition_that_no_longer_matches_is_refreshed_first
           - canaverald::reconcile::slot::tests::an_older_permit_still_running_keeps_the_slot_idle
-          - canaverald::reconcile::slot::tests::a_permitted_slot_refreshes_readiness_before_it_drives
           - canaverald::reconcile::slot::tests::an_untracked_start_waits_for_its_volumes
           - canaverald::reconcile::slot::tests::a_stopped_untracked_permit_is_forgotten_before_the_local_node_is_read
-          - canaverald::reconcile::owner::tests::each_permanent_kind_maps_to_its_execution_owner
           - canaverald::reconcile::compute::tests::an_exit_restarts_in_place_only_when_the_domain_reports_it_due
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::cluster::standing::tests::execution_standing_reads_each_watermark_and_the_node_standing
+          - canaveral_domain::cluster::standing::tests::slot_reservation_reads_the_reservation_and_its_revision
+          - canaveral_domain::cluster::standing::tests::container_admission_retirement_needs_a_live_admission
 
   - capabilities:
       - feature:compute-vm-spec-translation
@@ -8070,7 +8075,6 @@ coverage:
       - state:ReconcileStep.Held
       - feature:local-reconcile-observe-before-retry
       - feature:local-reconcile-durable-hold
-      - feature:local-reconcile-health-and-restart
       - feature:local-reconcile-crash-recovery
       - feature:local-reconcile-injected-daemon
     checks:
@@ -8079,7 +8083,6 @@ coverage:
           - http::reconcile_cases::local_reconciliation_replays_and_cleans_up_with_a_restarted_controller
           - http::reconcile_cases::local_reconciliation_holds_each_uncertain_effect_until_cleared
           - http::reconcile_cases::observe_before_retry_and_seeded_restarts_keep_effects_and_capacity_consistent
-          - http::reconcile_cases::observed_container_exit_applies_restart_policy_and_backoff
           - http::reconcile_cases::durable_reconciliation_survives_sigkill_across_commit_dispatch_and_report
           - http::reconcile_cases::control_api_and_local_host_share_committed_notifications
 
@@ -8157,7 +8160,6 @@ coverage:
           - http::reconcile_cases::rejected_engine_counters_are_operator_readable
           - http::reconcile_cases::rejected_absence_cannot_clear_a_retiring_hold
           - http::reconcile_cases::confirmed_exit_then_absence_restarts_with_a_new_permit
-          - http::reconcile_cases::confirmed_service_absence_honours_the_exited_containers_policy
           - http::reconcile_cases::absent_restart_survives_kills_before_and_after_each_effect
           - http::reconcile_cases::driver_fixtures_refuse_unseen_permits_and_sealed_ids
           - http::reconcile_cases::bad_replica_does_not_hide_healthy_siblings
@@ -9495,8 +9497,6 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - http::reconcile_cases::scale_keeps_slot_identity_and_retires_old_generations
-          - http::reconcile_cases::service_scales_in_order_across_committed_process_crashes
           - http::permanent_cli_and_project_watch_use_the_same_resource_versions
       - job: core/foundation-store
         tests:
@@ -9508,7 +9508,6 @@ coverage:
   - capabilities:
       - command:ReportServiceProbe
       - command:RefreshServiceReadiness
-      - trait:WorkloadDriver.probe_service
       - limit:SERVICE_OBSERVATION_STALE_SECONDS
       - feature:service-probe-hysteresis-and-expiry
       - feature:service-probe-pacing
@@ -9516,9 +9515,6 @@ coverage:
       - feature:service-frozen-clock-probe-withdrawal
       - feature:service-running-evidence-before-ready
     checks:
-      - job: core/foundation
-        tests:
-          - http::reconcile_cases::service_probes_withdraw_endpoints_without_lifecycle_effects
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::frozen_clock_repeated_run_observations_do_not_write_state
@@ -9535,11 +9531,6 @@ coverage:
       - feature:service-endpoint-revision-and-expiry
       - feature:service-endpoint-volume-access
     checks:
-      - job: core/foundation
-        tests:
-          - http::reconcile_cases::service_endpoint_projection_never_publishes_an_ineligible_permit
-          - http::reconcile_cases::resumed_service_evidence_advances_endpoint_revision_at_the_same_clock
-          - http::reconcile_cases::volume_first_create_waits_for_the_whole_replica_attachment
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_endpoints_page_stable_ports_and_require_exact_project_authority
@@ -9579,11 +9570,6 @@ coverage:
   - capabilities:
       - feature:service-replica-exit-and-allocation-reuse
     checks:
-      - job: core/foundation
-        tests:
-          - http::reconcile_cases::service_restart_backoff_caps_across_new_permits_on_the_same_allocation
-          - http::reconcile_cases::observed_container_exit_applies_restart_policy_and_backoff
-          - http::reconcile_cases::confirmed_service_absence_honours_the_exited_containers_policy
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::lane_failures::remote_restart_backoff_caps_at_64_seconds_across_permits
@@ -10301,10 +10287,6 @@ coverage:
   - capabilities:
       - feature:service-endpoint-issuer-margin
     checks:
-      - job: core/foundation
-        tests:
-          - http::reconcile_cases::resumed_service_evidence_advances_endpoint_revision_at_the_same_clock
-          - http::reconcile_cases::service_probes_withdraw_endpoints_without_lifecycle_effects
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::permanent_tests::service_freshness_keeps_the_issuer_margin_and_expires_at_the_boundary

@@ -1,8 +1,11 @@
 # Permanent resources
 
 Projects own VMs, services and routes. The API records desired state and
-host observations. A successful write commits intent. The local reconciliation interface can drive an injected engine. Media and
-secret resolution, actual engines and ingress are separate packages.
+host observations. A successful write commits intent. Virtual machines run
+through the local reconciler and its injected driver; services run only
+through [remote service dispatch](#remote-service-dispatch); ingress owns
+routes. Media and secret resolution, actual engines and ingress are separate
+packages.
 
 D36 (a replica is the whole service, so a container that scales on its own is
 a separate service) and D37 (a failing health check only stops traffic) are in
@@ -331,6 +334,22 @@ stack ID today. Project keys default to direct management.
 
 ## Local reconciliation
 
+The local reconciler drives virtual machines only (D88). Services
+run in one lane, [remote service dispatch](#remote-service-dispatch), also on
+a single node, where the control node's own bootstrap host member is the
+remote host. Routes have no run: ingress owns them. The intent scan skips
+every service and route before it reads an execution, and the cleanup scan
+skips their runs by object kind, because a cleanup view may have no
+resource. The local lane therefore never assigns, permits, drives, refreshes
+or confirms the removal of a service or a route, and never proposes
+`RefreshServiceReadiness` or `ReportServiceProbe`.
+
+A virtual machine places itself on the control-role node whose daemon runs
+the reconciler. A slot assigned or permitted to another node stops with
+`RemoteDispatchUnavailable`, so a host-only node never runs a VM through
+this lane. Placing VMs across several nodes is later Compute and Cluster
+work.
+
 Control scans a bounded page of committed intent and handles one replica per
 turn. It advances across every replica even when a read or a report fails.
 Failed slots, superseded executions and unreadable index pages get a retry
@@ -343,15 +362,9 @@ the reservation transaction and records the target incarnation. The
 reservation slot is stable across process restarts and desired revisions.
 The permit ID identifies one execution of that slot. A new desired
 generation retires the old local execution before placing its successor.
-A service count edit preserves the generation and the permits of retained
-ordinals. Scale-up admits each new slot against the ledger. Scale-down
-withdraws and visits every removed ordinal. A hold in one slot leaves the
-others free to stop, detach their volumes and release their node
-reservations. The committed replica span and project quota contract from
-highest ordinal to lowest, after each slot has proved cleanup and released
-its reservation. Retained replicas keep running. The service reports
-`replica_retirement_pending` and refuses scale-up until the trailing slots
-finish retiring.
+A virtual machine has one replica, so service scaling has no local part; the
+remote lane applies the replica-count rules in
+[service readiness and endpoints](#service-readiness-and-endpoints).
 
 The host journals its pending operation and commits every Create and Start
 with its operation ID before calling the driver. The domain refuses that
@@ -393,15 +406,15 @@ daemon uses a fake port that is always ready.
 Ready and unready are separate running observations. Ingress can consider a
 replica ready only with an observation for its current permit and desired
 generation. A health failure does not start, replace or reschedule the
-replica. A service adapter identifies the exited container and supplies
-monotonic exit and restart counts for the whole replica. Each engine assigns
+replica. The VM driver supplies monotonic exit and restart counts for the
+whole machine and never names a component: a runnable VM's exit that names
+one is refused as `invalid_request`. Each engine assigns
 a strictly increasing observation sequence at sampling time for the exact
 execution. It retains that sequence across restarts. The domain refuses
 older samples even when their counters match. It also tracks the sequence
 of indeterminate samples that the engine attributes to the execution. A
-sample without an established identity carries no sequence authority. The
-container's restart policy applies after an observed exit. VM exits use
-the always policy. The domain records the logical time of the first accepted
+sample without an established identity carries no sequence authority. VM
+exits use the always policy. The domain records the logical time of the first accepted
 exit observation and waits an exponential backoff of up to 64 seconds. For
 a VM exit, the execution view publishes whether the in-place restart is due
 at the committed clock; the host never reads the clock or computes the
@@ -413,10 +426,8 @@ logical clock, including stores with multiple voters. The embedding daemon
 drives that clock for a standalone control voter.
 The standard binary has no registered engine in this package. VM
 adapters need generation-scoped engine ownership, idempotent operations and
-authoritative stop and cleanup evidence. Container adapters need the same
-for the whole service, plus per-container exit and readiness evidence.
-Reference resolution remains an adapter dependency. Routes never dispatch
-to a driver here.
+authoritative stop and cleanup evidence. Reference resolution remains an
+adapter dependency. Services and routes never reach the driver here.
 
 Remote delivery has no transport in this package. An authenticated control
 actor would deliver the resource and slot, target node incarnation, permit
@@ -525,14 +536,24 @@ seconds across confirmed exits at the same slot and generation. A lifecycle
 generation change or retirement resets this count. Restart deadlines use
 committed logical time.
 An absence without matching exit evidence keeps `exit_evidence_missing`.
+A service count edit preserves the generation and the permits of retained
+ordinals. Scale-up admits each new slot against the ledger. Scale-down
+withdraws and visits every removed ordinal. A hold in one slot leaves the
+others free to stop and release their node reservations. The committed
+replica span and project quota contract from highest ordinal to lowest,
+after each slot has proved cleanup and released its reservation. Retained
+replicas keep running. The service reports `replica_retirement_pending` and
+refuses scale-up until the trailing slots finish retiring.
 The project's placement reading keeps deterministic placement with explicit
 exclusions. Automatic spread, rollouts and autoscaling remain separate.
 
-The adapter observes all members of the replica. It reports a whole-replica
-running sample only when that state is established. It schedules configured
-checks independently, with the declared interval and timeout, and returns
-at most one new result per configured container in a `probe_service` call,
-up to eight results. The control report is
+Services run only through remote placement, so the remote executor on the
+selected host owns observation and probes. It observes all members of the
+replica and reports a whole-replica running sample only when that state is
+established. It schedules configured checks independently, with the declared
+interval and timeout, and reports each completed result with its run
+progress ([remote service dispatch](#remote-service-dispatch)). Control
+commits it as
 `ReportServiceProbe { work, report: { version: 1, container, sequence, passed } }`.
 Container ordinals refer to the granted spec. Each container sequence
 increases within the exact execution and survives adapter restart. A failed
@@ -620,7 +641,9 @@ The engine must never restart an individual component on its own.
 
 A service with any writable volume reference accepts a single desired
 replica. The stable refusal is `volume_writer_busy`. Actual volume
-attachment remains a prerequisite to replica dispatch.
+attachment remains a prerequisite to replica dispatch. Until the Storage
+host adapters land (phase 4), the remote executor refuses to launch a
+service that declares a volume, so such a service has no running lane.
 
 ## Remote service dispatch
 

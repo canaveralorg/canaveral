@@ -29,7 +29,6 @@ pub(super) enum SlotAction {
     RemoteDispatch,
     /// The slot's volume condition no longer matches its volume access.
     RefreshVolumes,
-    RefreshReadiness(Execution),
     GrantAttachments(Execution),
     /// Observe and drive the permitted execution.
     Drive(Execution),
@@ -109,9 +108,6 @@ pub(super) fn plan_slot(input: &SlotInput) -> SlotAction {
             replica,
             permit,
         };
-        if view.refresh_service_readiness {
-            return SlotAction::RefreshReadiness(execution);
-        }
         let tracked = view.runs.iter().any(|run| run.work == execution);
         let stopped = resource.observed.iter().any(|report| {
             report.replica == replica

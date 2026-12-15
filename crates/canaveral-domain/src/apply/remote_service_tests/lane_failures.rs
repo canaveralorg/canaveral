@@ -1,7 +1,8 @@
 //! Failure behaviour of the remote service lane. Decision 12 makes remote
 //! placement the only service lane, so each service behaviour that the local
-//! lane's failure tests prove has an equivalent here, or is proved by a
-//! named test elsewhere in `remote_service_tests`:
+//! lane's failure tests proved, before that lane became virtual machine only,
+//! has an equivalent here, or is proved by a named test elsewhere in
+//! `remote_service_tests`:
 //!
 //! | local test | remote equivalent |
 //! | --- | --- |

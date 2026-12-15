@@ -15,7 +15,7 @@ import {
 
 test('workload driver methods, reconciliation states and limits are derived from Rust', () => {
   const { trait, state, limit } = workloadCapabilities();
-  assert.deepEqual(trait, ['observe', 'probe_service', 'create', 'seal_create', 'start', 'stop', 'destroy'].map(method => `WorkloadDriver.${method}`));
+  assert.deepEqual(trait, ['observe', 'create', 'seal_create', 'start', 'stop', 'destroy'].map(method => `WorkloadDriver.${method}`));
   assert.ok(state.includes('OperationStatus.Indeterminate'));
   assert.ok(state.includes('ReconcileStep.Held'));
   assert.ok(state.includes('VolumeOperation.ResolveDetach'));
