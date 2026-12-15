@@ -21,16 +21,20 @@ enum MacKeychainInteraction {
 /// Narrow compatibility bridge for existing login-Keychain items.
 enum MacKeychainPolicy {
     struct Policy { let access: SecAccess; let stamp: Data }
+    /// Bundle ids of the two apps that share desktop credentials. They must match script/build_and_run.sh.
+    static let machinesID = "app.canaveral.machines"
+    static let machineHostID = "app.canaveral.machine-host"
+    static let identifiers = [machinesID, machineHostID]
     private static let identity: (team: String, identifier: String, url: URL)? = {
         let bundle = Bundle.main
         guard let identifier = bundle.bundleIdentifier,
-              ["app.canaveral.machines", "app.canaveral.machineshine-host"].contains(identifier),
+              identifiers.contains(identifier),
               let team = signingTeam(bundle.bundleURL, identifier: identifier) else { return nil }
         return (team, identifier, bundle.bundleURL)
     }()
     static func make(service: String, key: String) throws -> Policy? {
         let shared = service == "app.canaveral.private" && (key.hasPrefix("desktop-") || key == "desktop-credential")
-        if Bundle.main.bundleIdentifier == "app.canaveral.machineshine-host", service == "app.canaveral.private", !shared {
+        if Bundle.main.bundleIdentifier == machineHostID, service == "app.canaveral.private", !shared {
             throw CanaveralError.invalid("Only Canaveral's main app may access account credentials.")
         }
         guard let identity else { return nil }
@@ -40,10 +44,10 @@ enum MacKeychainPolicy {
         }
         var trusted = [current]
         if shared {
-            let other = identity.identifier == "app.canaveral.machines"
+            let other = identity.identifier == machinesID
                 ? identity.url.appendingPathComponent("Contents/Helpers/CanaveralMachineHost.app")
                 : identity.url.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            let otherID = identity.identifier == "app.canaveral.machines" ? "app.canaveral.machineshine-host" : "app.canaveral.machines"
+            let otherID = identity.identifier == machinesID ? machineHostID : machinesID
             if signingTeam(other, identifier: otherID) == identity.team {
                 var application: SecTrustedApplication?
                 let status = other.path.withCString { SecTrustedApplicationCreateFromPath($0, &application) }
@@ -56,7 +60,7 @@ enum MacKeychainPolicy {
         guard SecAccessCreate("Canaveral — \(key)" as CFString, trusted as CFArray, &access) == errSecSuccess, let access else {
             throw CanaveralError.unavailable("Cannot prepare Canaveral's Keychain access policy.")
         }
-        let stamp = Data("seven-keychain-v1:\(identity.team):\(shared ? "chat" : identity.identifier):\(trusted.count)".utf8)
+        let stamp = Data("canaveral-keychain-v1:\(identity.team):\(shared ? "shared" : identity.identifier):\(trusted.count)".utf8)
         return Policy(access: access, stamp: stamp)
     }
     private static func signingTeam(_ url: URL, identifier: String) -> String? {

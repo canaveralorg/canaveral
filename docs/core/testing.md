@@ -105,7 +105,7 @@ runners:
 | --- | --- |
 | `ProtocolTests`, `SupervisorTests`, `WatchdogProcessTests` | `apple-helper` |
 | `DirectBootTests`, `DirectBootPumpTests`, `SerialConsoleTests`, `GuestAssignmentTests`, `GuestBootstrapTests`, `GuestTLSTests` | `swift-package` |
-| `CloudDiskTests`, `CommandTests`, `GuestAccessibilityTests`, `GuestDisplayInputTests`, `GuestDisplayStreamTests`, `GuestFilesTests`, `GuestInputStateJournalTests`, `GuestServiceLockTests`, `GuestShellsTests`, `LeaseExecutionTests`, `MachinesAndDesktopTests`, `MacOSRestoreTests`, `RestoreStreamingTests`, `ServerMachineTests`, `StorageLocationTests` | Not run in CI. Run `swift test --package-path VirtualMachines` on a Mac and say so in the pull request. |
+| `CloudDiskTests`, `GuestAccessibilityTests`, `GuestDisplayInputTests`, `GuestDisplayStreamTests`, `GuestFilesTests`, `GuestInputStateJournalTests`, `GuestServiceLockTests`, `GuestShellsTests`, `LeaseExecutionTests`, `MacKeychainPolicyTests`, `MachinesAndDesktopTests`, `MacOSRestoreTests`, `RestoreStreamingTests`, `ServerMachineTests`, `StorageLocationTests` | Not run in CI. Run `swift test --package-path VirtualMachines` on a Mac and say so in the pull request. |
 
 `tools` runs `npm run test:tools`, which includes the
 [release tooling](releasing.md) tests, then the guest builder tests.

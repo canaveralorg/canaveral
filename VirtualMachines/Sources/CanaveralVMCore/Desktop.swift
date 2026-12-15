@@ -27,7 +27,6 @@ public struct DesktopFrame: Codable, Sendable {
               bytes[16..<20].reduce(0, { ($0 << 8) | Int($1) }) == width,
               bytes[20..<24].reduce(0, { ($0 << 8) | Int($1) }) == height else { throw CanaveralError.invalid("Invalid guest desktop image.") }
     }
-    public var summary: String { "Guest desktop frame \(id), \(width) × \(height), captured \(capturedAt). Coordinates are normalized from 0 to 1 with origin at the top left." }
 }
 public struct DesktopAction: Codable, Sendable {
     public enum Kind: String, Codable, Sendable { case click, typeText, key, scroll }
@@ -71,11 +70,6 @@ public struct DesktopControlRequest: Codable, Sendable {
     public var targetID: UUID
     public var userControl: Bool
     public init(targetID: UUID, userControl: Bool) { self.targetID = targetID; self.userControl = userControl }
-}
-public struct ManualDesktopRequest: Codable, Sendable {
-    public var targetID: UUID
-    public var action: DesktopAction
-    public init(targetID: UUID, action: DesktopAction) { self.targetID = targetID; self.action = action }
 }
 public struct DesktopControlState: Codable, Sendable {
     public var userControl: Bool

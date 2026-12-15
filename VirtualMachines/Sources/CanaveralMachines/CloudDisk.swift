@@ -1,6 +1,5 @@
 #if os(macOS)
 import Foundation
-import CryptoKit
 import zlib
 import CanaveralVMCore
 
@@ -28,7 +27,7 @@ public enum CloudDisk {
         let needed = (virtualSize + UInt64(cluster * entries) - 1) / UInt64(cluster * entries)
         guard l1Count >= needed, l1Count <= 4_194_304, l1Offset % UInt64(cluster) == 0 else { throw CanaveralError.invalid("Invalid cloud disk mapping table.") }
         let l1 = try read(l1Offset, Int(l1Count) * 8), mask: UInt64 = 0x00ff_ffff_ffff_fe00
-        guard FileManager.default.createFile(atPath: target.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw CanaveralError.unavailable("Cannot create the agent disk.") }
+        guard FileManager.default.createFile(atPath: target.path, contents: nil, attributes: [.posixPermissions: 0o600]) else { throw CanaveralError.unavailable("Cannot create the converted disk.") }
         let output = try FileHandle(forWritingTo: target); defer { try? output.close() }
         do {
             try output.truncate(atOffset: virtualSize)
@@ -75,33 +74,6 @@ public enum CloudDisk {
         } }
         guard status == Z_STREAM_END, stream.total_out == size else { throw CanaveralError.invalid("Invalid compressed cloud disk cluster.") }
         return Data(bytes)
-    }
-    public static func ubuntuMinimal() async throws -> URL {
-        #if arch(arm64)
-        let arch = "arm64"
-        #else
-        let arch = "amd64"
-        #endif
-        let name = "ubuntu-26.04-minimal-cloudimg-\(arch).img"
-        let base = URL(string: "https://cloud-images.ubuntu.com/minimal/releases/resolute/release/")!
-        let config = URLSessionConfiguration.ephemeral; config.timeoutIntervalForRequest = 60; config.timeoutIntervalForResource = 600
-        let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
-        let (sums, sumsResponse) = try await session.data(from: base.appendingPathComponent("SHA256SUMS"))
-        guard (sumsResponse as? HTTPURLResponse)?.statusCode == 200, sums.count < 100000,
-              let row = String(decoding: sums, as: UTF8.self).split(separator: "\n").first(where: { $0.hasSuffix("*" + name) || $0.hasSuffix(" " + name) }),
-              let expected = row.split(whereSeparator: \.isWhitespace).first, expected.count == 64 else { throw CanaveralError.unavailable("Ubuntu did not supply this image's checksum.") }
-        let (file, response) = try await session.download(from: base.appendingPathComponent(name))
-        defer { try? FileManager.default.removeItem(at: file) }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw CanaveralError.unavailable("Ubuntu's cloud image download failed.") }
-        let expectedHash = String(expected)
-        return try await Task.detached {
-            let input = try FileHandle(forReadingFrom: file); defer { try? input.close() }
-            var hash = SHA256()
-            while let bytes = try input.read(upToCount: 1048576), !bytes.isEmpty { try Task.checkCancellation(); hash.update(data: bytes) }
-            guard hash.finalize().map({ String(format: "%02x", $0) }).joined() == expectedHash else { throw CanaveralError.invalid("Ubuntu image checksum did not match. Try the download again.") }
-            let copy = FileManager.default.temporaryDirectory.appendingPathComponent("canaveral-cloud-\(UUID()).img")
-            try FileManager.default.moveItem(at: file, to: copy); return copy
-        }.value
     }
 }
 #endif

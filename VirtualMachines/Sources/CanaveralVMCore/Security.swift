@@ -102,25 +102,6 @@ public struct KeychainVault: CredentialVault {
         #endif
         return query
     }
-    #if os(macOS)
-    /// User initiated only. Enumerate this app's service, never other apps' items.
-    public func authorizeSavedCredentials() throws {
-        try withInteraction { try authorizeItems() }
-    }
-    private func authorizeItems() throws {
-        guard service == "app.canaveral.private", allowAuthenticationUI else { throw CanaveralError.invalid("Use Canaveral's explicit Keychain access action.") }
-        var query = operationQuery(""); query.removeValue(forKey: kSecAttrAccount as String)
-        query[kSecReturnAttributes as String] = true; query[kSecMatchLimit as String] = kSecMatchLimitAll
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound { return }
-        guard status == errSecSuccess else { throw KeychainAccessError(status: status) }
-        let known = Set(["desktop-credential"])
-        let keys = (result as? [[String: Any]] ?? []).compactMap { $0[kSecAttrAccount as String] as? String }
-            .filter { known.contains($0) || ($0.hasPrefix("desktop-") && UUID(uuidString: String($0.dropFirst(8))) != nil) }.sorted()
-        for key in keys { _ = try read(key) }
-    }
-    #endif
 }
 public struct ConnectionConfiguration: Codable, Sendable {
     public var url: URL; public var token: String

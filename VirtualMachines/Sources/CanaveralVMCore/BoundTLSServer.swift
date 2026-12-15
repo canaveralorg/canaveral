@@ -18,10 +18,6 @@ public final class BoundTLSServer: @unchecked Sendable {
     private let handler: @Sendable (HTTPRequest) async -> HTTPResponse
     private var peers: [UUID: BoundPeer] = [:]
     private var stopped = false
-    private var peakTotal = 0, peakUnauthenticated = 0, peakPreauthBytes = 0
-    func statistics() async -> (active: Int, total: Int, unauthenticated: Int, preauthBytes: Int) {
-        await withCheckedContinuation { continuation in queue.async { continuation.resume(returning: (self.peers.count, self.peakTotal, self.peakUnauthenticated, self.peakPreauthBytes)) } }
-    }
     public init(address: String, port: UInt16, identity: GuestTLSIdentity, limits: Limits = .init(), authenticate: @escaping @Sendable (HTTPRequest) async -> Bool, handler: @escaping @Sendable (HTTPRequest) async -> HTTPResponse) throws {
         var literal = in_addr()
         guard inet_pton(AF_INET, address, &literal) == 1, address != "0.0.0.0" else { throw CanaveralError.invalid("TLS listener requires a literal interface address.") }
@@ -52,10 +48,8 @@ public final class BoundTLSServer: @unchecked Sendable {
                         guard !self.stopped, self.peers.count < self.limits.total,
                               self.peers.values.filter({ !$0.authenticated }).count < self.limits.unauthenticated else { connection.cancel(); return }
                         let id = UUID()
-                        let peer = BoundPeer(connection, queue: self.queue, limits: self.limits, authenticate: self.authenticate, handler: self.handler, observed: { self.peakPreauthBytes = max(self.peakPreauthBytes, $0) }) { self.peers.removeValue(forKey: id) }
+                        let peer = BoundPeer(connection, queue: self.queue, limits: self.limits, authenticate: self.authenticate, handler: self.handler) { self.peers.removeValue(forKey: id) }
                         self.peers[id] = peer
-                        self.peakTotal = max(self.peakTotal, self.peers.count)
-                        self.peakUnauthenticated = max(self.peakUnauthenticated, self.peers.values.filter { !$0.authenticated }.count)
                         peer.start()
                     }
                     self.listener.start(queue: self.queue)
@@ -69,11 +63,10 @@ public final class BoundTLSServer: @unchecked Sendable {
 private final class BoundPeer: @unchecked Sendable {
     let connection: NWConnection, queue: DispatchQueue, limits: BoundTLSServer.Limits
     let authenticate: @Sendable (HTTPRequest) async -> Bool, handler: @Sendable (HTTPRequest) async -> HTTPResponse, removed: @Sendable () -> Void
-    let observed: @Sendable (Int) -> Void
     var authenticated = false, closed = false, buffer = Data(), epoch = 0
     var task: Task<Void, Never>?
-    init(_ connection: NWConnection, queue: DispatchQueue, limits: BoundTLSServer.Limits, authenticate: @escaping @Sendable (HTTPRequest) async -> Bool, handler: @escaping @Sendable (HTTPRequest) async -> HTTPResponse, observed: @escaping @Sendable (Int) -> Void, removed: @escaping @Sendable () -> Void) {
-        self.connection = connection; self.queue = queue; self.limits = limits; self.authenticate = authenticate; self.handler = handler; self.removed = removed; self.observed = observed
+    init(_ connection: NWConnection, queue: DispatchQueue, limits: BoundTLSServer.Limits, authenticate: @escaping @Sendable (HTTPRequest) async -> Bool, handler: @escaping @Sendable (HTTPRequest) async -> HTTPResponse, removed: @escaping @Sendable () -> Void) {
+        self.connection = connection; self.queue = queue; self.limits = limits; self.authenticate = authenticate; self.handler = handler; self.removed = removed
     }
     func deadline(_ seconds: Double) { epoch += 1; let current = epoch; queue.asyncAfter(deadline: .now() + seconds) { if self.epoch == current { self.close() } } }
     func start() {
@@ -90,7 +83,7 @@ private final class BoundPeer: @unchecked Sendable {
         guard !closed else { return }
         connection.receive(minimumIncompleteLength: 1, maximumLength: authenticated ? 65536 : max(1, 4096 - buffer.count)) { bytes, _, end, error in
             guard !self.closed else { return }
-            if let bytes { self.buffer.append(bytes) }; if !self.authenticated { self.observed(self.buffer.count) }
+            if let bytes { self.buffer.append(bytes) }
             if !self.authenticated {
                 guard let split = self.buffer.range(of: Data("\r\n\r\n".utf8)) else {
                     if self.buffer.count >= 4096 || end || error != nil { self.close() } else { self.receive() }; return

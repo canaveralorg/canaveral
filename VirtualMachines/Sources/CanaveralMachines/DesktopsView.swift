@@ -45,7 +45,7 @@ public struct RemoteDesktopView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Label(ownsControl ? "You control this desktop" : "Assistant control", systemImage: ownsControl ? "hand.raised.fill" : "sparkle")
+                    Label(ownsControl ? "You control this desktop" : "Agent control", systemImage: ownsControl ? "hand.raised.fill" : "sparkle")
                     Spacer()
                     if loading { ProgressView().controlSize(.small) }
                 }.font(.subheadline)
@@ -68,11 +68,11 @@ public struct RemoteDesktopView: View {
                 }
                 if let issue { Text(issue).font(.callout).foregroundStyle(.red).accessibilityAddTraits(.updatesFrequently) }
                 HStack {
-                    Button(ownsControl ? "Return control to AI" : "Take over", systemImage: ownsControl ? "sparkle" : "hand.raised") { changeControl() }
+                    Button(ownsControl ? "Return control to the agent" : "Take over", systemImage: ownsControl ? "sparkle" : "hand.raised") { changeControl() }
                         .buttonStyle(.glassProminent).disabled(busy || !model.connected)
                     Button("Refresh", systemImage: "arrow.clockwise") { Task { await refresh() } }.disabled(busy || loading || !model.connected)
                 }
-                Text("Takeover blocks assistant desktop input until you return control, including after disconnection. Returning control leaves interrupted tasks stopped for review.").font(.caption).foregroundStyle(.secondary)
+                Text("Takeover blocks agent desktop input until you return control, including after disconnection. Returning control leaves interrupted tasks stopped for review.").font(.caption).foregroundStyle(.secondary)
                 if ownsControl {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Click the image or use the controls below.").font(.callout)

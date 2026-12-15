@@ -87,7 +87,7 @@ import Virtualization
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("AI guest helper", selection: $selected) {
+                Picker("Agent guest helper", selection: $selected) {
                     if selected.isEmpty { Text("No helper linked").tag("") }
                     else if target == nil { Text("Linked helper unavailable").tag(selected) }
                     ForEach(model.state.desktopTargets ?? []) { Text($0.name).tag($0.id.uuidString) }
@@ -122,7 +122,7 @@ import Virtualization
                 }
             } else {
                 if selected.isEmpty {
-                    Toggle("Enable manual console — no AI is controlling this guest", isOn: $manual).padding()
+                    Toggle("Enable manual console — no agent is controlling this guest", isOn: $manual).padding()
                 } else {
                     Text("The linked helper is unavailable. Reconnect helpers to use takeover controls.").padding()
                 }

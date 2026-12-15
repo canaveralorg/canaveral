@@ -29,31 +29,16 @@ final class StorageLocationTests: XCTestCase, @unchecked Sendable {
         try Data(UUID().uuidString.utf8).write(to: selected.marker)
         XCTAssertThrowsError(try selected.checkAvailable())
     }
-    func testLegacyLayoutIsRetainedUntilAnExplicitMove() throws {
-        let root = try directory(), profile = root.appendingPathComponent("bootstrap/location.json")
-        let legacy = root.appendingPathComponent("Canaveral Machines"), data = root.appendingPathComponent("Canaveral")
-        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: false)
-        try Data("existing machine".utf8).write(to: legacy.appendingPathComponent("untouched"))
-        let selected = try CanaveralStorage.resolve(profileURL: profile, defaultRoot: data, legacyMachinesRoot: legacy)
-        XCTAssertEqual(selected.machines, legacy)
-        let reopened = try CanaveralStorage.resolve(profileURL: profile, defaultRoot: data)
-        XCTAssertEqual(reopened.machines.path, legacy.path)
-        XCTAssertEqual(try String(contentsOf: legacy.appendingPathComponent("untouched"), encoding: .utf8), "existing machine")
-    }
-
-
 
     #if os(macOS)
-    func testMigrationCopiesLegacyMachinesRebasesMediaAndPreservesSource() throws {
-        let root = try directory(), legacy = root.appendingPathComponent("old-machines")
-        let selected = try CanaveralStorage.initialize(root: root.appendingPathComponent("old-data"), legacyMachinesRoot: legacy)
-        let agent = selected.agent; try FileManager.default.createDirectory(at: agent, withIntermediateDirectories: true)
-        try Data("agent projects and memory".utf8).write(to: agent.appendingPathComponent("disk.img"))
+    func testMigrationCopiesMachinesRebasesMediaAndPreservesSource() throws {
+        let root = try directory()
+        let selected = try CanaveralStorage.initialize(root: root.appendingPathComponent("old-data"))
         let sourceImage = selected.restores.appendingPathComponent("mac.ipsw")
         try FileManager.default.createDirectory(at: selected.restores, withIntermediateDirectories: true)
         try Data("restore bytes".utf8).write(to: sourceImage)
         let machine = Machine(name: "Mac desktop", os: .macOS, installerPath: sourceImage.path)
-        let folder = legacy.appendingPathComponent(machine.id.uuidString)
+        let folder = selected.machines.appendingPathComponent(machine.id.uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try MachineStore.save(machine, directory: folder)
         try Data("hardware identity".utf8).write(to: folder.appendingPathComponent("hardware.bin"))
@@ -62,16 +47,14 @@ final class StorageLocationTests: XCTestCase, @unchecked Sendable {
         let file = try FileHandle(forWritingTo: sparse); try file.truncate(atOffset: 32 * 1048576); try file.close()
         let destination = root.appendingPathComponent("new-drive"); try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
         let moved = try StorageMigration.copy(from: selected, to: destination)
-        XCTAssertNil(moved.legacyMachinesRoot); try moved.checkAvailable()
+        try moved.checkAvailable()
         let migrated = try MachineStore(root: moved.machines).list()
         XCTAssertEqual(migrated.first?.id, machine.id)
         XCTAssertEqual(migrated.first?.installerPath, moved.restores.appendingPathComponent("mac.ipsw").path)
-        XCTAssertEqual(try Data(contentsOf: moved.agent.appendingPathComponent("disk.img")), Data("agent projects and memory".utf8))
         XCTAssertEqual(try Data(contentsOf: moved.machines.appendingPathComponent("\(machine.id)/hardware.bin")), Data("hardware identity".utf8))
         let size = try FileManager.default.attributesOfItem(atPath: moved.machines.appendingPathComponent("\(machine.id)/disk.img").path)[.size] as? NSNumber
         XCTAssertEqual(size?.intValue, 32 * 1048576)
         XCTAssertEqual(try MachineStore.load(directory: folder).installerPath, sourceImage.path)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: agent.appendingPathComponent("disk.img").path))
     }
     func testMigrationRejectsRunningDiskAndNeverOverwritesDestination() throws {
         let root = try directory(), selected = try CanaveralStorage.initialize(root: root.appendingPathComponent("source"))
@@ -83,8 +66,9 @@ final class StorageLocationTests: XCTestCase, @unchecked Sendable {
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: destination.appendingPathComponent("Canaveral").path))
         // A runtime lock catches legacy helpers that do not hold the root lock.
-        try FileManager.default.createDirectory(at: selected.agent, withIntermediateDirectories: false)
-        let fd = open(selected.agent.appendingPathComponent("runtime.lock").path, O_CREAT | O_RDWR, 0o600)
+        let running = selected.machines.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: running, withIntermediateDirectories: true)
+        let fd = open(running.appendingPathComponent("runtime.lock").path, O_CREAT | O_RDWR, 0o600)
         XCTAssertGreaterThanOrEqual(fd, 0); XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
         defer { close(fd) }
         XCTAssertThrowsError(try StorageMigration.copy(from: selected, to: destination)) { error in

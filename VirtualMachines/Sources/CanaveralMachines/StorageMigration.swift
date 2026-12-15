@@ -4,7 +4,7 @@ import Darwin
 import CanaveralVMCore
 
 public enum StorageMigration {
-    /// Caller stops the gateway/agent first. Old data is retained until the user removes it.
+    /// Caller stops the machine processes first. Old data is retained until the user removes it.
     public static func copy(from source: StorageLocation, to parent: URL,
                             progress: @Sendable (String) -> Void = { _ in }) throws -> StorageLocation {
         try source.checkAvailable()
@@ -19,45 +19,30 @@ public enum StorageMigration {
         }
         guard parent.isFileURL, fm.isWritableFile(atPath: parent.path),
               !CanaveralStorage.contains(target, in: source.root), !CanaveralStorage.contains(source.root, in: target),
-              !CanaveralStorage.contains(target, in: source.machines), !CanaveralStorage.contains(source.machines, in: target),
               !fm.fileExists(atPath: target.path) else {
             throw CanaveralError.invalid("Choose a writable folder outside the current storage, without an existing Canaveral folder. Existing data is never overwritten.")
         }
         let rootLease = try StorageLease(root: source.root, exclusive: true)
         let ownerLease = try StorageLease(root: source.root, owner: true)
-        let machineLease = source.legacyMachinesRoot.flatMap { fm.fileExists(atPath: $0.path) ? $0 : nil }
-        let legacyLease = try machineLease.map { try StorageLease(root: $0, exclusive: true) }
         // Older machine helpers do not know about the root lease. Hold their own locks too.
         let folders = (try? fm.contentsOfDirectory(at: source.machines, includingPropertiesForKeys: nil)) ?? []
-        let agentFolders = [source.agent] + folders.filter { UUID(uuidString: $0.lastPathComponent) != nil }
-        let diskLocks = try agentFolders.filter { fm.fileExists(atPath: $0.path) }.map { try RuntimeDiskLease(directory: $0) }
-        defer { withExtendedLifetime((rootLease, ownerLease, legacyLease, diskLocks)) {} }
+        let machineFolders = folders.filter { UUID(uuidString: $0.lastPathComponent) != nil }
+        let diskLocks = try machineFolders.filter { fm.fileExists(atPath: $0.path) }.map { try RuntimeDiskLease(directory: $0) }
+        defer { withExtendedLifetime((rootLease, ownerLease, diskLocks)) {} }
         let staged = parent.appendingPathComponent(".Canaveral-moving-\(UUID())", isDirectory: true)
         try fm.createDirectory(at: staged, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         var published = false
         defer { if !published { try? fm.removeItem(at: staged) } }
-        progress("Copying assistant data and machine disks…")
+        progress("Copying machine disks…")
         try copyContents(source.root, staged, progress: progress, checkDestination: checkDestination)
-        if let old = source.legacyMachinesRoot, fm.fileExists(atPath: old.path) {
-            let destination = staged.appendingPathComponent("Machines")
-            guard !fm.fileExists(atPath: destination.path) else { throw CanaveralError.invalid("Both legacy and current machine folders exist. Review them before moving storage.") }
-            try fm.createDirectory(at: destination, withIntermediateDirectories: false)
-            try copyContents(old, destination, progress: progress, checkDestination: checkDestination)
-        }
         // Rebase owned installer references; import old externally selected installers as well.
         let newMachines = staged.appendingPathComponent("Machines")
         for folder in (try? fm.contentsOfDirectory(at: newMachines, includingPropertiesForKeys: nil)) ?? [] where UUID(uuidString: folder.lastPathComponent) != nil {
             var machine = try MachineStore.load(directory: folder)
-            let link = folder.appendingPathComponent("desktop-helper.txt")
-            if !fm.fileExists(atPath: link.path), let legacy = UserDefaults(suiteName: "app.canaveral.machine-host")?.string(forKey: "guest-link-\(machine.id)"), UUID(uuidString: legacy) != nil {
-                try Data(legacy.utf8).write(to: link, options: .atomic)
-            }
             if let path = machine.installerPath {
                 let old = URL(fileURLWithPath: path)
                 if CanaveralStorage.contains(old, in: source.root) {
                     machine.installerPath = target.path + String(old.resolvingSymlinksInPath().path.dropFirst(source.root.resolvingSymlinksInPath().path.count))
-                } else if CanaveralStorage.contains(old, in: source.machines) {
-                    machine.installerPath = target.appendingPathComponent("Machines").path + String(old.resolvingSymlinksInPath().path.dropFirst(source.machines.resolvingSymlinksInPath().path.count))
                 } else {
                     let imported = folder.appendingPathComponent("installer").appendingPathExtension(old.pathExtension)
                     try copyFile(old, imported, progress: progress, checkDestination: checkDestination)

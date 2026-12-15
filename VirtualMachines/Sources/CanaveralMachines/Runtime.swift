@@ -131,11 +131,8 @@ import CanaveralVMCore
     public func linkedDesktopID() throws -> String? {
         try storage?.checkAvailable()
         let file = directory.appendingPathComponent("desktop-helper.txt")
-        if FileManager.default.fileExists(atPath: file.path) { return try String(contentsOf: file, encoding: .utf8) }
-        if let id = machine?.id, let legacy = UserDefaults.standard.string(forKey: "guest-link-\(id)") {
-            try setLinkedDesktopID(legacy); return legacy
-        }
-        return nil
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return try String(contentsOf: file, encoding: .utf8)
     }
     public func setLinkedDesktopID(_ value: String?) throws {
         try storage?.checkAvailable()
@@ -144,7 +141,6 @@ import CanaveralVMCore
             guard UUID(uuidString: value) != nil else { throw CanaveralError.invalid("Invalid guest helper identity.") }
             try Data(value.utf8).write(to: file, options: .atomic)
         } else if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
-        if let id = machine?.id { UserDefaults.standard.removeObject(forKey: "guest-link-\(id)") }
     }
     public func releaseWhenStopped() -> Bool {
         guard !busy else { detail = "Wait for the current machine operation to finish."; return false }

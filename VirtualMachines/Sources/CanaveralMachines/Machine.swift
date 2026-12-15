@@ -4,17 +4,6 @@ import CanaveralVMCore
 import Darwin
 #endif
 
-public enum MachineEnvironment {
-    public static var isVirtualGuest: Bool {
-        #if os(macOS)
-        var value: Int32 = 0; var length = MemoryLayout<Int32>.size
-        return sysctlbyname("kern.hv_vmm_present", &value, &length, nil, 0) == 0 && value == 1
-        #else
-        return false
-        #endif
-    }
-}
-
 public enum GuestOS: String, Codable, CaseIterable, Sendable { case macOS, linux }
 public enum MachineMode: String, Codable, CaseIterable, Sendable { case desktop, server }
 public enum InstallationState: String, Codable, Sendable { case pending, installing, ready, needsReview }
