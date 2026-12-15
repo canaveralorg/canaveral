@@ -1,0 +1,41 @@
+# The contract probe's fragment: one test-only operation. The build script
+# assembles it with root.yaml into the probe's own bundle and bindings, never
+# into src/core/api/openapi.yaml. See docs/api-contract.md.
+paths:
+  /contract-probe:
+    get:
+      operationId: getContractProbe
+      summary: Answer the contract probe
+      description: A test-only operation. No daemon serves it.
+      x-authorization:
+        - action: read_contract_probe
+          actors:
+            - operator
+          scope: installation
+      security:
+        - {}
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10
+      responses:
+        "200":
+          description: Success
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ContractProbe'}
+        "400": {$ref: '#/components/responses/Problem400'}
+components:
+  schemas:
+    ContractProbe:
+      type: object
+      additionalProperties: false
+      required:
+        - limit
+      properties:
+        limit:
+          type: integer
+          minimum: 1

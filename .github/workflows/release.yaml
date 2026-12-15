@@ -89,7 +89,7 @@ jobs:
             args=(resolve --tag "$TAG")
             if [ -n "$CANDIDATE_RUN" ]; then args+=(--candidate-run "$CANDIDATE_RUN"); fi
           fi
-          node script/release/candidate.mjs "${args[@]}" --repository "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT"
+          node tools/release/candidate.mjs "${args[@]}" --repository "$GITHUB_REPOSITORY" --github-output "$GITHUB_OUTPUT"
 
   verify:
     needs: resolve
@@ -126,22 +126,22 @@ jobs:
           github-token: ${{ github.token }}
       - name: Refuse a final release that lacks mandatory proof
         run: |
-          npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
-          node script/ci/check-evidence.mjs --release "$VERSION"
+          npm --prefix tools/ci ci --ignore-scripts --no-audit --no-fund
+          node tools/ci/check-evidence.mjs --release "$VERSION"
       - name: Verify the candidate and its record
         env:
           RESOLVED_RUN: ${{ needs.resolve.outputs.candidate_run }}
         run: |
           if [ "$PRE_TAG" = "true" ]; then
             test "$(git rev-parse HEAD)" = "$COMMIT"
-            node script/release/cli.mjs version "$VERSION" --matches-workspace
+            node tools/release/cli.mjs version "$VERSION" --matches-workspace
             if [ "$(jq -er .candidate_run record/candidate.json)" != "$RESOLVED_RUN" ]; then
               echo "candidate.json names a different candidate run than $RESOLVED_RUN." >&2
               exit 1
             fi
           fi
-          node script/release/cli.mjs verify --assets candidate --version "$VERSION" --commit "$COMMIT"
-          node script/release/candidate.mjs check-record --assets candidate --record record/candidate.json \
+          node tools/release/cli.mjs verify --assets candidate --version "$VERSION" --commit "$COMMIT"
+          node tools/release/candidate.mjs check-record --assets candidate --record record/candidate.json \
             --digest "$DIGEST" --version "$VERSION" --commit "$COMMIT"
       - name: Check the build provenance of every file
         env:
@@ -162,7 +162,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           previous=$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$COMMIT^")
-          node script/release/cli.mjs notes --from "$previous" --to "$COMMIT" \
+          node tools/release/cli.mjs notes --from "$previous" --to "$COMMIT" \
             --version "$VERSION" --candidate record/candidate.json --output notes.md
           if ! assets=$(gh release view "$previous" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2> view.err); then
             grep -q 'release not found' view.err || { cat view.err >&2; exit 1; }
@@ -170,7 +170,7 @@ jobs:
           fi
           if grep -qx release.json <<< "$assets"; then
             gh release download "$previous" --repo "$GITHUB_REPOSITORY" --pattern release.json --dir previous
-            node script/release/cli.mjs gate --previous previous/release.json --next candidate/release.json --notes notes.md --previous-tag "$previous"
+            node tools/release/cli.mjs gate --previous previous/release.json --next candidate/release.json --notes notes.md --previous-tag "$previous"
           else
             echo "Release $previous has no release.json, so there is no state format to compare with."
           fi
@@ -263,10 +263,10 @@ jobs:
           path: inputs
       - name: Publish to a directory
         run: |
-          node script/release/candidate.mjs check-record --assets candidate --record record/candidate.json \
+          node tools/release/candidate.mjs check-record --assets candidate --record record/candidate.json \
             --digest "$DIGEST" --version "$VERSION" --commit "$COMMIT"
           cp signature/SHA256SUMS.sigstore.json candidate/
-          node script/release/cli.mjs publish --assets candidate --destination dir --root "$RUNNER_TEMP/release" \
+          node tools/release/cli.mjs publish --assets candidate --destination dir --root "$RUNNER_TEMP/release" \
             --notes inputs/notes.md
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -309,10 +309,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          node script/release/candidate.mjs check-record --assets inputs/candidate --record inputs/record/candidate.json \
+          node tools/release/candidate.mjs check-record --assets inputs/candidate --record inputs/record/candidate.json \
             --digest "$DIGEST" --version "$VERSION" --commit "$COMMIT"
           cp signature/SHA256SUMS.sigstore.json inputs/candidate/
-          node script/release/cli.mjs publish --assets inputs/candidate --destination github \
+          node tools/release/cli.mjs publish --assets inputs/candidate --destination github \
             --repository "$GITHUB_REPOSITORY" --notes inputs/notes.md
 
   # Installs the published release as a user would, without a token, on each

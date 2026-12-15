@@ -1,0 +1,35 @@
+[package]
+name = "canaveral-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Canaveral domain coordinator: the transaction state machine and the record encoding"
+
+[features]
+testing = ["canaveral-domain-cluster/testing"]
+
+[dependencies]
+base64 = "0.22.1"
+canaveral-api = { path = "../api" }
+canaveral-domain-cluster = { path = "../cluster/placement" }
+canaveral-domain-compute = { path = "../compute/domain" }
+canaveral-domain-container = { path = "../compute/backends/container/domain" }
+canaveral-domain-environment = { path = "../compute/environments" }
+canaveral-domain-foundation = { path = "../foundation" }
+canaveral-domain-identity = { path = "../access/identity" }
+canaveral-domain-network = { path = "../networking/domain" }
+canaveral-domain-storage = { path = "../storage/domain" }
+getrandom = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10.9"
+uuid.workspace = true
+x509-parser = "0.18.1"
+
+[dev-dependencies]
+# The domain's own tests use Cluster's test-only helpers.
+canaveral-domain-cluster = { path = "../cluster/placement", features = ["testing"] }
+serde_yaml_ng = "0.10"

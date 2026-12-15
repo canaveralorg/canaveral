@@ -2,8 +2,8 @@
 
 This document assigns every public path, operation and API component to one
 owner and names the fragment each owner edits. It describes the contract as
-[`canaveral-api-gen`](../crates/canaveral-api-gen) assembles it at commit
-`54e9df33`, from `api/root.yaml` and one fragment per owner (see the
+[`canaveral-api-gen`](../tools/build/api-gen) assembles it at commit
+`54e9df33`, from `src/core/api/root.yaml` and one fragment per owner (see the
 [API contract](api-contract.md)), and the refactor still to come. It settles
 none of the [open decisions](architecture.md#open-decisions).
 
@@ -29,16 +29,16 @@ it. Three decisions bound the inventory:
 2. **The owner is decided by the record family or behavior the operation
    serves, not by the URL prefix.** `PUT .../leases/{leaseId}/key` sits under
    an ephemeral request but issues a credential, so Identity owns it.
-3. **Each owner's contract is one fragment under `api/`**, at
+3. **Each owner's contract is one fragment in its local `api/` directory**, at
    `api/<owner>.yaml` with the owner name in lowercase. The generator finds
    the fragments by that pattern. The HTTP adapters still sit in
-   `crates/canaverald/src/api.rs` and `api/`; moving each owner's arms beside
+   `src/apps/daemon/src/api.rs` and `api/`; moving each owner's arms beside
    its domain code, including the specialized capability, hostname, output
    and watch handlers under Access, Network, Container and Foundation, is
    CVRL-105. Domain policy stays behind typed ports.
 4. **Foundation owns the API root.** Keep version, base URL, discovery
-   and genuinely shared definitions in `api/root.yaml`. The Foundation
-   fragment `api/foundation.yaml` owns just the watch operation and its six
+   and genuinely shared definitions in `src/core/api/root.yaml`. The Foundation
+   fragment `src/core/foundation/api/foundation.yaml` owns just the watch operation and its six
    Watch schemas. No domain routes belong in the root.
 5. The assembler resolves stable local component references. A wire
    reference never authorizes a Rust import. Follow the
@@ -50,23 +50,23 @@ it. Three decisions bound the inventory:
 
 | Owner | Covers | Fragment | Paths | Operations | Components |
 | --- | --- | --- | ---: | ---: | ---: |
-| Identity | Accounts, sessions, setup credentials, organisations, projects, members, project keys, grant candidates, and the lease key credential | [`api/identity.yaml`](../api/identity.yaml) | 19 | 34 | 59 |
-| Cluster | Installation, nodes, join tokens and material, control membership, defaults, placement and node usage | [`api/cluster.yaml`](../api/cluster.yaml) | 13 | 18 | 44 |
-| Environment | Ephemeral requests, leases, policy, ceiling and queue | [`api/environment.yaml`](../api/environment.yaml) | 10 | 14 | 17 |
-| Compute | VMs | [`api/compute.yaml`](../api/compute.yaml) | 3 | 6 | 6 |
-| Container | Services, their readiness and output | [`api/container.yaml`](../api/container.yaml) | 3 | 6 | 13 |
-| Network | All routes, hostnames, publication and ingress | [`api/network.yaml`](../api/network.yaml) | 12 | 25 | 19 |
-| Storage | Volumes and volume recovery | [`api/storage.yaml`](../api/storage.yaml) | 5 | 8 | 12 |
-| Access | Target capabilities, their streams and the capability operation schemas | [`api/access.yaml`](../api/access.yaml) | 3 | 3 | 75 |
-| Foundation | Watch (6), contract discovery, shared definitions (46) | [`api/foundation.yaml`](../api/foundation.yaml) and [`api/root.yaml`](../api/root.yaml) | 2 | 2 | 52 |
+| Identity | Accounts, sessions, setup credentials, organisations, projects, members, project keys, grant candidates, and the lease key credential | [`src/core/access/identity/api/identity.yaml`](../src/core/access/identity/api/identity.yaml) | 19 | 34 | 59 |
+| Cluster | Installation, nodes, join tokens and material, control membership, defaults, placement and node usage | [`src/core/cluster/placement/api/cluster.yaml`](../src/core/cluster/placement/api/cluster.yaml) | 13 | 18 | 44 |
+| Environment | Ephemeral requests, leases, policy, ceiling and queue | [`src/core/compute/environments/api/environment.yaml`](../src/core/compute/environments/api/environment.yaml) | 10 | 14 | 17 |
+| Compute | VMs | [`src/core/compute/domain/api/compute.yaml`](../src/core/compute/domain/api/compute.yaml) | 3 | 6 | 6 |
+| Container | Services, their readiness and output | [`src/core/compute/backends/container/domain/api/container.yaml`](../src/core/compute/backends/container/domain/api/container.yaml) | 3 | 6 | 13 |
+| Network | All routes, hostnames, publication and ingress | [`src/core/networking/domain/api/network.yaml`](../src/core/networking/domain/api/network.yaml) | 12 | 25 | 19 |
+| Storage | Volumes and volume recovery | [`src/core/storage/domain/api/storage.yaml`](../src/core/storage/domain/api/storage.yaml) | 5 | 8 | 12 |
+| Access | Target capabilities, their streams and the capability operation schemas | [`src/core/access/api/access.yaml`](../src/core/access/api/access.yaml) | 3 | 3 | 75 |
+| Foundation | Watch (6), contract discovery, shared definitions (46) | [`src/core/foundation/api/foundation.yaml`](../src/core/foundation/api/foundation.yaml) and [`src/core/api/root.yaml`](../src/core/api/root.yaml) | 2 | 2 | 52 |
 | **Total** | | | **70** | **116** | **297** |
 
-Each owner edits only its fragment. `api/openapi.yaml` and
-`api/openapi.json` are generated and never edited by hand.
+Each owner edits only its fragment. `src/core/api/openapi.yaml` and
+`src/core/api/openapi.json` are generated and never edited by hand.
 
 ## Current state
 
-The generated `api/openapi.yaml` is one 13,072-line document. It holds 70
+The generated `src/core/api/openapi.yaml` is one 13,072-line document. It holds 70
 paths and 116 operations (each with an `operationId`), and 297 components:
 258 schemas, 20 responses, 12 parameters, 3 headers and 4 security schemes.
 It has no tags and no owner marking; the fragment a definition comes from is
@@ -346,7 +346,7 @@ Every component sits in its owner's fragment. The table names its sole editor.
 75 components. The 61 schemas of the capability operations (files,
 transfers, commands, terminals, display, input, accessibility, apps, network
 and lifecycle) joined the 11 stream and frame schemas with the
-[capability contracts](capability-contracts.md).
+[capability contracts](../src/core/access/capabilities/contracts.md).
 
 | Kind | Components |
 | --- | --- |
@@ -366,23 +366,23 @@ and lifecycle) joined the 11 stream and frame schemas with the
 
 ## Generators
 
-[`canaveral-api-gen`](../crates/canaveral-api-gen) assembles the root and
+[`canaveral-api-gen`](../tools/build/api-gen) assembles the root and
 the fragments into the contract. Every other tool below, the SDK generator
-[`sdk/codegen`](../sdk/codegen) included, reads the assembled
-`api/openapi.yaml` or `api/openapi.json`.
+[`tools/build/sdk-codegen`](../tools/build/sdk-codegen) included, reads the assembled
+`src/core/api/openapi.yaml` or `src/core/api/openapi.json`.
 
 | Generator or reader | Reads | Writes | Disposition |
 | --- | --- | --- | --- |
-| `crates/canaveral-api-gen` (`cargo run --locked -p canaveral-api-gen -- write`, `check`) | `api/root.yaml` and `api/*.yaml` fragments | `api/openapi.yaml`, `api/openapi.json` and `crates/canaveral-api/src/generated/types.rs` | Reuse. Extend it to generate operation IDs, handler interfaces and route metadata for the daemon. |
-| `sdk/codegen` (`cargo run --locked -p canaveral-sdk-codegen`, `-- --check`) | `api/openapi.yaml` | `sdk/rust/src/generated/`: the route of every operation, the `ErrorCode` list and one wire type per component schema and inline body; and the reference `docs/api-reference.md` | Reuse. |
-| `sdk/rust/tests/contract.rs` | `api/openapi.yaml` | Nothing; it compares every SDK route with the contract | Reuse. |
-| `canaverald --openapi` ([`openapi.rs`](../crates/canaverald/src/openapi.rs)) | `api/openapi.json`, embedded at build time | The contract on standard output | Reuse. |
-| `script/ci/check-coverage.mjs` (`deriveCapabilities`) | `api/openapi.yaml` | Derives the `api:`, `error:` and `state:` capabilities for `script/ci/coverage.yaml` | Reuse; it reads the assembled contract. |
-| `script/ci/ci-areas.json` | Names `api/openapi.json` and `api/openapi.yaml` as CI inputs | Selects the jobs a change runs | Reuse. |
+| `tools/build/api-gen` (`cargo run --locked -p canaveral-api-gen -- write`, `check`) | `src/core/api/root.yaml` and `src/core/**/api/*.yaml` fragments | `src/core/api/openapi.yaml`, `src/core/api/openapi.json` and `src/core/api/src/generated/types.rs` | Reuse. Extend it to generate operation IDs, handler interfaces and route metadata for the daemon. |
+| `tools/build/sdk-codegen` (`cargo run --locked -p canaveral-sdk-codegen`, `-- --check`) | `src/core/api/openapi.yaml` | `src/sdk/rust/src/generated/`: the route of every operation, the `ErrorCode` list and one wire type per component schema and inline body; and the reference `docs/api-reference.md` | Reuse. |
+| `src/sdk/rust/tests/contract.rs` | `src/core/api/openapi.yaml` | Nothing; it compares every SDK route with the contract | Reuse. |
+| `canaverald --openapi` ([`openapi.rs`](../src/apps/daemon/src/openapi.rs)) | `src/core/api/openapi.json`, embedded at build time | The contract on standard output | Reuse. |
+| `tools/ci/check-coverage.mjs` (`deriveCapabilities`) | `src/core/api/openapi.yaml` | Derives the `api:`, `error:` and `state:` capabilities for `tools/ci/coverage.yaml` | Reuse; it reads the assembled contract. |
+| `tools/ci/ci-areas.json` | Names `src/core/api/openapi.json` and `src/core/api/openapi.yaml` as CI inputs | Selects the jobs a change runs | Reuse. |
 | Rust tests: `canaveral-domain/tests/contract_lint.rs`, `canaverald/tests/http.rs`, `canaveral-domain/src/apply/cluster_tests.rs`, `canaveral-capability/tests/api/mod.rs` | `include_str!("…/api/openapi.yaml")` | Nothing | Reuse; they read the assembled contract. |
 
 Foundation owns offline assembly, the server wire types and CI input
-selection. Clients own SDK generation (`sdk/codegen`). Foundation maintains
+selection. Clients own SDK generation (`tools/build/sdk-codegen`). Foundation maintains
 the coverage and Rust conformance readers. The TypeScript SDK and its
 generators left `main` under D73.
 
@@ -393,17 +393,17 @@ method, path or operation ID by hand.
 
 | Duplicate declaration | What it repeats | Disposition |
 | --- | --- | --- |
-| `crates/canaveral-domain/src/routes.rs`: 116 `route!` entries behind `HTTP_ROUTES` | Method, path template, operation ID, domain binding and actions for each operation | Remove. The contract keeps `x-domain-binding` and `x-authorization` beside each operation, and the owner's handler binds to the operation ID. `contract_lint.rs` today checks the table against the contract only because both exist. |
-| `crates/canaverald/src/api.rs`: the `routes!` macro (116 entries, `API_ROUTES`), the `Endpoint` enum and the central `dispatch` | Method and path of each operation | Remove the path literals and the central list. Each owner registers its own handlers by operation ID. |
-| `sdk/rust/src/operations.rs`: one hand-written method signature per operation | Which operations the SDK exposes and what each takes; the routes come from the generated table and the compiler checks each signature against it | Generate the methods too (CVRL-106) and keep the hand-written helpers. |
+| `src/core/domain/src/routes.rs`: 116 `route!` entries behind `HTTP_ROUTES` | Method, path template, operation ID, domain binding and actions for each operation | Remove. The contract keeps `x-domain-binding` and `x-authorization` beside each operation, and the owner's handler binds to the operation ID. `contract_lint.rs` today checks the table against the contract only because both exist. |
+| `src/apps/daemon/src/api.rs`: the `routes!` macro (116 entries, `API_ROUTES`), the `Endpoint` enum and the central `dispatch` | Method and path of each operation | Remove the path literals and the central list. Each owner registers its own handlers by operation ID. |
+| `src/sdk/rust/src/operations.rs`: one hand-written method signature per operation | Which operations the SDK exposes and what each takes; the routes come from the generated table and the compiler checks each signature against it | Generate the methods too (CVRL-106) and keep the hand-written helpers. |
 | `x-domain-binding` and `x-authorization` in the fragments against `routes.rs` | Binding and authorization of each operation | Keep the contract copy, remove the `routes.rs` copy (first row). |
 | Rust wire shapes in `canaveral-domain/src/model.rs`, resource modules and `canaverald/src/api/input.rs` | Public fields, enum spellings, errors and request constraints | Generate public types and expressible validation into `canaveral-api`. Keep explicit conversions to private records, domain checks and persisted codecs. |
 | Operation paths in `apply/mutation.rs` and action mappings in `policy.rs` of `canaveral-domain-identity` | Route binding and policy inputs | Consume generated operation metadata. Keep Identity policy decisions. |
-| Path literals left in `apps/cli/src/cli/*.rs` | Paths of operations the CLI calls | Replace with SDK calls. |
+| Path literals left in `src/apps/cli/src/cli/*.rs` | Paths of operations the CLI calls | Replace with SDK calls. |
 
-Derived copies are not duplicates and stay: `api/openapi.yaml`,
-`api/openapi.json`, the `canaveral-api` wire types and
-`sdk/rust/src/generated/` are generated and checked for drift, and `script/ci/coverage.yaml` maps each operation to the
+Derived copies are not duplicates and stay: `src/core/api/openapi.yaml`,
+`src/core/api/openapi.json`, the `canaveral-api` wire types and
+`src/sdk/rust/src/generated/` are generated and checked for drift, and `tools/ci/coverage.yaml` maps each operation to the
 tests that cover it. The coverage map still needs one entry per operation,
 because each operation needs tests, but the operation IDs come from the
 contract and not from a list.
@@ -412,19 +412,19 @@ contract and not from a list.
 
 Today a new operation touches the owner's fragment and the regenerated
 contract, a `route!` entry in `routes.rs`, a `routes!` line and an `Endpoint`
-arm in `api.rs`, a method in `sdk/rust/src/operations.rs` after
-regenerating `sdk/rust/src/generated/`, and the coverage map.
+arm in `api.rs`, a method in `src/sdk/rust/src/operations.rs` after
+regenerating `src/sdk/rust/src/generated/`, and the coverage map.
 
 After the refactor it takes one contract definition, one handler and its tests.
 
 1. **Define it once.** Add the path and operation, with its `operationId`,
    authorization and any new schemas, to the owner's `api/<owner>.yaml`. Use
-   Foundation components from `api/root.yaml` for shared parts. If no owner
+   Foundation components from `src/core/api/root.yaml` for shared parts. If no owner
    fits, do not add the operation: the owner is wrong or missing, and the
    ownership matrix needs the change first.
 2. **Write the handler** in the same owner, bound to the operation ID.
 3. **Add tests and coverage.** Extend the tests and the
-   [coverage map](../script/ci/coverage.yaml) as the
+   [coverage map](../tools/ci/coverage.yaml) as the
    [core testing guide](testing.md) requires. The `api:` capability is derived
    from the contract. Exercise success, denial, response validation and
    SDK calls. Test replay for mutations.
@@ -440,9 +440,9 @@ part. The generator already fails if two sources define a path or component.
 The counts must match the contract:
 
 ```sh
-yq '.paths | length' api/openapi.yaml                       # 70 paths
-yq '[.paths[] | to_entries[] | select(.value | has("operationId"))] | length' api/openapi.yaml   # 116 operations
-yq '[.components[][]] | length' api/openapi.yaml        # 297 components
+yq '.paths | length' src/core/api/openapi.yaml                       # 70 paths
+yq '[.paths[] | to_entries[] | select(.value | has("operationId"))] | length' src/core/api/openapi.yaml   # 116 operations
+yq '[.components[][]] | length' src/core/api/openapi.yaml        # 297 components
 ```
 
 Every `operationId` and every component name appears in exactly one table

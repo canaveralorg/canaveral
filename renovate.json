@@ -12,7 +12,7 @@
     { "matchPackageNames": ["seventwo-studio/.github"], "enabled": false },
     { "matchDepTypes": ["github-runner"], "enabled": false },
     { "matchManagers": ["github-actions"], "matchDepNames": ["node"], "enabled": false },
-    { "matchFileNames": ["tools/browser-image/**"], "enabled": false },
+    { "matchFileNames": ["tools/build/browser-image/**"], "enabled": false },
     { "matchPackageNames": ["*"], "automerge": false }
   ]
 }

@@ -8,14 +8,14 @@ hardware.
 
 ## Harness invariants
 
-`script/lab/lab` holds these invariants. The `core/lab-linux` and
+`tools/lab/lab` holds these invariants. The `core/lab-linux` and
 `core/lab-macos` jobs test each one with a stubbed `limactl` that records
 its arguments and reports a configurable effective configuration. They
 prove the harness's checks and the commands it sends, not Lima's or a
 guest's behaviour.
 
 1. **Host isolation.** A guest never gets a writable host mount. It gets
-   only what [`ubuntu.yaml`](../script/lab/ubuntu.yaml) defines: no
+   only what [`ubuntu.yaml`](../tools/lab/ubuntu.yaml) defines: no
    mounts, one port forward rule that ignores every guest port, and the
    Lima `user-v2` network. See [what is enforced](#what-is-enforced).
 2. **Ownership.** The harness stops, deletes or changes only instances it
@@ -69,7 +69,7 @@ Lima chooses what backs an instance's `lima: user-v2` network from
 is `user-v2` runs gvisor-tap-vsock as you, without sudo; any other mode
 starts the privileged `socket_vmnet` helper and can attach the guest to a
 host network. Before Lima runs, the harness writes
-[`networks.yaml`](../script/lab/networks.yaml), which defines only
+[`networks.yaml`](../tools/lab/networks.yaml), which defines only
 `user-v2` in that mode on 192.168.104.0/24, and refuses a home whose copy
 differs by any byte or is not a private, caller-owned regular file with a
 single link. To adopt a home with Lima's generated copy, remove
@@ -113,17 +113,17 @@ open `/dev/kvm` before running a KVM test.
 
 | Command | Effect |
 | --- | --- |
-| `script/lab/lab create cnv-lab-a` | Create, boot and provision a new guest. |
-| `script/lab/lab sync cnv-lab-a /path/to/worktree` | Copy tracked files and unignored edits from the worktree. |
-| `script/lab/lab sync cnv-lab-a /path/to/worktree COMMIT` | Copy the committed tree at a ref or SHA. |
-| `script/lab/lab run cnv-lab-a -- cargo test --locked -p canaverald` | Run in the guest source directory as the Lima user. |
-| `script/lab/lab run cnv-lab-a --root -- sh -ec 'test -c /dev/kvm; exec 3<>/dev/kvm'` | Verify root can open nested KVM inside the guest. |
-| `script/lab/lab stop cnv-lab-a` | Shut down the guest and retain its disk. |
-| `script/lab/lab start cnv-lab-a` | Boot the retained guest and retry provisioning if it did not finish. |
-| `script/lab/lab destroy cnv-lab-a` | Delete a stopped guest and its disk. |
-| `script/lab/lab list` | Show lab guests, their recovery states and unfinished creates. |
-| `script/lab/lab clean cnv-lab-a` | Remove an unfinished create, or a stopped guest that never became ready. |
-| `script/lab/lab --help` | Show syntax and valid names. |
+| `tools/lab/lab create cnv-lab-a` | Create, boot and provision a new guest. |
+| `tools/lab/lab sync cnv-lab-a /path/to/worktree` | Copy tracked files and unignored edits from the worktree. |
+| `tools/lab/lab sync cnv-lab-a /path/to/worktree COMMIT` | Copy the committed tree at a ref or SHA. |
+| `tools/lab/lab run cnv-lab-a -- cargo test --locked -p canaverald` | Run in the guest source directory as the Lima user. |
+| `tools/lab/lab run cnv-lab-a --root -- sh -ec 'test -c /dev/kvm; exec 3<>/dev/kvm'` | Verify root can open nested KVM inside the guest. |
+| `tools/lab/lab stop cnv-lab-a` | Shut down the guest and retain its disk. |
+| `tools/lab/lab start cnv-lab-a` | Boot the retained guest and retry provisioning if it did not finish. |
+| `tools/lab/lab destroy cnv-lab-a` | Delete a stopped guest and its disk. |
+| `tools/lab/lab list` | Show lab guests, their recovery states and unfinished creates. |
+| `tools/lab/lab clean cnv-lab-a` | Remove an unfinished create, or a stopped guest that never became ready. |
+| `tools/lab/lab --help` | Show syntax and valid names. |
 
 The template pins Ubuntu 24.04 Server ARM64 release `20261017` at
 `sha256:50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e`.
@@ -180,12 +180,12 @@ command exits.
 `.canaveral-lab-lock` left by a killed harness must be removed by hand
 after checking that no lab command is running.
 
-Use the [three-guest cluster recipe](../script/lab/cluster.md) for the
+Use the [three-guest cluster recipe](../tools/lab/cluster.md) for the
 smaller, opt-in cluster profile and direct containerd setup. Earlier runs
-are in its [results log](../script/lab/cluster-results.md).
-Its project checks use `script/lab/project-probe.sh` for DNS and HTTP
+are in its [results log](../tools/lab/cluster-results.md).
+Its project checks use `tools/lab/project-probe.sh` for DNS and HTTP
 from inside a task's network namespace. They use
-`script/lab/capture-http.sh` for a DNS and HTTP capture on the project
+`tools/lab/capture-http.sh` for a DNS and HTTP capture on the project
 bridge. Both accept `--help`.
 
 Guests share Lima's unprivileged `user-v2` network. Use
@@ -214,12 +214,12 @@ and exit status. Keep setup credentials, passwords, session files and key
 material inside the guest and out of logs. Stop all guests when finished and
 retain them if another author will reuse them. Local host tests exercise
 the harness against a stubbed `limactl` with
-`node --test script/lab/lab.test.mjs`, which the required `core/lab-linux`
+`node --test tools/lab/lab.test.mjs`, which the required `core/lab-linux`
 and `core/lab-macos` jobs also run.
 
 ## Reproduce the Linux suites
 
-These suites use `script/ci/host-executor-fixture.sh`, the
+These suites use `tools/ci/host-executor-fixture.sh`, the
 `canaveral-network` crate and the daemon `mesh_linux_wire` test. Each
 command resolves REF and checks the files its suite needs before syncing,
 and names any that are missing. The coverage IDs for these commands record
@@ -235,7 +235,7 @@ including `BPF_PROG_RUN`. They obtain `CAP_NET_ADMIN` and `CAP_BPF` inside
 the guest, mount private bpffs and use private lock directories.
 
 ```sh
-script/lab/lab mesh-native cnv-lab-c1 /path/to/mesh-worktree REF
+tools/lab/lab mesh-native cnv-lab-c1 /path/to/mesh-worktree REF
 ```
 
 For the hosted **Project network packets (Ubuntu)** fixture, use a running
@@ -246,7 +246,7 @@ with a Git archive, reuses the guest-only Cargo cache and lets the fixture
 enter its privileged namespaces inside the guest.
 
 ```sh
-script/lab/lab networks-native cnv-lab-c1 /path/to/networks-worktree REF
+tools/lab/lab networks-native cnv-lab-c1 /path/to/networks-worktree REF
 ```
 
 For the hosted **Enrolled Linux container executor (Ubuntu)** fixture,
@@ -256,16 +256,16 @@ test daemons, and a disposable network namespace. The harness archives the
 trusted ref and supplies guest scratch space for the fixture.
 
 ```sh
-script/lab/lab executor-native cnv-lab-c1 /path/to/executor-worktree REF
+tools/lab/lab executor-native cnv-lab-c1 /path/to/executor-worktree REF
 ```
 
 The harness does not check refs for the QEMU and installer trials. For
-QEMU, follow the verification section in `crates/canaveral-vm/README.md`
+QEMU, follow the verification section in `src/core/compute/backends/vm/README.md`
 on the driver ref. Build the helper and native test as the Lima user. Run
 the native test with a KVM-capable identity, a checksummed raw base, an
 ARM64 kernel and initramfs with a serial readiness marker. A delegated cgroup v2 subtree adds a check on
 the placement of QEMU and its watchdog. The installer uses a fresh
-systemd guest and the commands in `crates/canaveral-install/TRIAL.md`
+systemd guest and the commands in `src/apps/daemon/install/TRIAL.md`
 on the installer ref.
 
 ## Rehearse Apple virtualisation
@@ -275,7 +275,7 @@ The macOS examples also build against main's `MacOs*` restore and
 installation types. The command still checks REF for these types before
 building, signing or writing evidence, and stops on a ref that lacks them.
 
-Run `script/lab/apple /path/to/worktree REF /path/to/private-evidence [MODE]`
+Run `tools/lab/apple /path/to/worktree REF /path/to/private-evidence [MODE]`
 as a non-root user in an operator-approved macOS login session. Supply
 the development identity through `CNV_APPLE_SIGN_IDENTITY` in that session.
 Use `CNV_APPLE_SIGN_KEYCHAIN` if a specific keychain is required. The command
@@ -332,10 +332,10 @@ volumes and publishes the image after size, framework metadata and digest
 verification.
 
 ```sh
-script/lab/apple macos-plan FREE_KIB IPSW_BYTES
-script/lab/apple macos-split-plan INTERNAL_FREE_KIB EXTERNAL_FREE_KIB IPSW_BYTES
-script/lab/apple macos-fetch /path/to/private-fetch-evidence
-script/lab/apple /path/to/worktree REF /path/to/private-run-evidence macos RESTORE_IPSW SHA256
+tools/lab/apple macos-plan FREE_KIB IPSW_BYTES
+tools/lab/apple macos-split-plan INTERNAL_FREE_KIB EXTERNAL_FREE_KIB IPSW_BYTES
+tools/lab/apple macos-fetch /path/to/private-fetch-evidence
+tools/lab/apple /path/to/worktree REF /path/to/private-run-evidence macos RESTORE_IPSW SHA256
 ```
 
 The download plan reserves a 40 GiB sparse guest disk at its full size,
@@ -445,12 +445,12 @@ the exact workload and timing requirements.
 | 1.2 Live partition, then paused and killed daemon | Partly | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon stopped by SIGSTOP and SIGKILL. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
 | 1.3 Sleep past deadline and wake | Partly | `canaveral-supervisor`, `canaveral-vm`, `canaveral-mesh` | Guest A holds control, B the VM. Exercise overdue resume with B's workload frozen and authority withdrawn. Real sleep, pre-sleep pause hooks, elapsed-time semantics and mesh re-admission need native suspend and integrated wiring. | [`lease`](evidence.md#matrix) |
 | 1.4 Deposed leader still receives heartbeats | Partly | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | Put the old voter and host in B, two voters in A. Cut old leader quorum traffic while leaving host-to-old-leader traffic. The pieces can be exercised independently. Show both refusal and a real VM stop once the transport, grants and supervisor are wired together. | [`cluster`](evidence.md#matrix), [`lease`](evidence.md#matrix) |
-| 1.5 Sequential leader losses and one-way split | Partly | `canaveral-store`, `models/lease`, `canaveral-mesh` | Run at least three voter processes across A and B. Drop selected directions at guest namespace boundaries and rotate the isolated voter. The model explores safety, but this arrangement shares failure domains and needs end-to-end VM replacement wiring. | [`cluster`](evidence.md#matrix) |
+| 1.5 Sequential leader losses and one-way split | Partly | `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | Run at least three voter processes across A and B. Drop selected directions at guest namespace boundaries and rotate the isolated voter. The model explores safety, but this arrangement shares failure domains and needs end-to-end VM replacement wiring. | [`cluster`](evidence.md#matrix) |
 | 1.6 Leader and membership change within one lease | Partly | `canaveral-store` replication and membership, `canaverald` heartbeats | Use isolated voter processes across A and B. Replace a voter and transfer leadership while a host in B holds a lease. Can exercise membership and lease decisions, with a timed live lost-node proof still requiring their integration. | [`cluster`](evidence.md#matrix) |
-| 1.7 Two-node recovery with approval | Partly | `models/lease`, `canaveral-store`, `canaveral-supervisor` | One voter and host per guest. Block both directions, power off B, approve recovery in A and boot B. The exact two-node guest layout fits, but operator recovery, return cleanup and duplicate-free workload restart need a complete end-to-end path. | [`cluster`](evidence.md#matrix) |
-| 1.8 Two of four voters lost; concurrent recovery | Partly | `models/lease`, `canaveral-store` replication and membership | Two voter processes per guest. Kill one per guest, exercise concurrent recovery in the survivors and crash an acknowledger. Old epoch, cleanup acknowledgement and incarnation checks can be rehearsed in the model. The lab cannot independently power off four machines, and the full recovery path needs integration. | [`cluster`](evidence.md#matrix) |
+| 1.7 Two-node recovery with approval | Partly | `src/core/cluster/models/lease`, `canaveral-store`, `canaveral-supervisor` | One voter and host per guest. Block both directions, power off B, approve recovery in A and boot B. The exact two-node guest layout fits, but operator recovery, return cleanup and duplicate-free workload restart need a complete end-to-end path. | [`cluster`](evidence.md#matrix) |
+| 1.8 Two of four voters lost; concurrent recovery | Partly | `src/core/cluster/models/lease`, `canaveral-store` replication and membership | Two voter processes per guest. Kill one per guest, exercise concurrent recovery in the survivors and crash an acknowledger. Old epoch, cleanup acknowledgement and incarnation checks can be rehearsed in the model. The lab cannot independently power off four machines, and the full recovery path needs integration. | [`cluster`](evidence.md#matrix) |
 | 1.9 Relay misses a revocation | Partly | `canaveral-mesh`, `canaverald` mesh control, `canaverald` heartbeats | Run relay in a guest namespace in B and peers across A and B. Block the control link delivering revocations to B, leave the data path up and test expiry then re-admission. The wire suite checks the closed relay boundary. A real control-plane revocation replay before forwarding needs integrated roles. | [`mesh`](evidence.md#matrix) |
-| 1.10 Planned and unplanned single-control maintenance | Partly | `models/lease`, `canaverald` heartbeats, `canaveral-supervisor` | Control in A, protected VM and supervisor in B. Stop A after acknowledged maintenance, at each pre-acknowledgement point and without warning beyond the lease. The model and supervisor cover slices. Full control maintenance issuance, propagation and restart need integration. | [`lease`](evidence.md#matrix) |
+| 1.10 Planned and unplanned single-control maintenance | Partly | `src/core/cluster/models/lease`, `canaverald` heartbeats, `canaveral-supervisor` | Control in A, protected VM and supervisor in B. Stop A after acknowledged maintenance, at each pre-acknowledgement point and without warning beyond the lease. The model and supervisor cover slices. Full control maintenance issuance, propagation and restart need integration. | [`lease`](evidence.md#matrix) |
 | 1.11 Default timing home-network soak | No | The integrated core | Two guests can soak traffic and leases over user-mode networking. Shared CPU, clocks, uplink and power cannot exercise an ordinary home network across independent machines. | [`cluster`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
 | 2. Linux sandboxes | Partly | `canaveral-domain` ephemeral apply, `canaveral-capability`, `canaveral-vm` Firecracker driver | Linux guest can host a nested KVM microVM if the device and Firecracker kernel work. Agent lease, isolated guest access and cleanup need the Firecracker driver and end-to-end queue integration. | [`firecracker`](evidence.md#matrix) |
 | 2. Mobile devices | No | `canaveral-domain` ephemeral apply, `canaveral-capability`, `canaveral-mobile` | iOS needs Xcode and a bootable macOS guest with compatible Simulator. Android needs a compatible emulator and acceleration. Neither is provisioned or integrated by this Linux lab. | [`mobile`](evidence.md#matrix) |
@@ -478,20 +478,20 @@ and macOS restore rehearsals above have no recorded result here; their row is
 
 | Record | Revision | Evidence rows |
 | --- | --- | --- |
-| [Result at 021928ad](../script/lab/cluster-results.md#result-at-021928ad-single-machine-rehearsal) | `021928ad` | `cluster`, `container`, `project-network` |
-| [Result at e9c6a447](../script/lab/cluster-results.md#result-at-e9c6a447-single-machine-rehearsal), **cited** | `e9c6a447` | `cluster`, `container`, `project-network` |
-| [Result at f66dacc4](../script/lab/cluster-results.md#result-at-f66dacc4-single-machine-rehearsal) | `f66dacc4` | `cluster`, `container`, `project-network` |
-| [Result at f38e30e4](../script/lab/cluster-results.md#result-at-f38e30e4-single-machine-rehearsal) | `f38e30e4` | `mesh`, `container` |
-| [Result at 1b42a89b](../script/lab/cluster-results.md#result-at-1b42a89b-single-machine-rehearsal) | `1b42a89b` | `container`, `project-network`, `mesh` |
-| [Result at e48b202e](../script/lab/cluster-results.md#result-at-e48b202e-single-machine-rehearsal), **cited** | `e48b202e` | `container`, `mesh`, `linux-mesh` |
-| [Result at 8d4053b0](../script/lab/cluster-results.md#result-at-8d4053b0-single-machine-rehearsal), **cited** | `8d4053b0` | `daemon`, `cluster`, `project-network` |
-| [Mesh and container rehearsal at 28c086b9](../script/lab/cluster-results.md#historical-mesh-and-container-rehearsal-at-28c086b9), **cited** | `28c086b9` | `mesh`, `linux-mesh`, `project-network` |
-| [Mesh and executor follow-up](../script/lab/cluster-results.md#historical-mesh-and-executor-follow-up) | `9e87f027`, with checks at the heads they name | `container` |
-| [Local names at 7fed6382](../script/lab/cluster-results.md#local-names-at-7fed6382-single-machine-rehearsal), **cited** | `7fed6382` | `project-network`, `mesh` |
-| [Ingress native fixture at e646bcf2](../script/lab/cluster-results.md#ingress-native-fixture-at-e646bcf2-single-machine-rehearsal) | `e646bcf2` | `ingress` |
-| [Ingress native fixture at 4d90c57c](../script/lab/cluster-results.md#ingress-native-fixture-at-4d90c57c-single-machine-rehearsal) | `4d90c57c` | `ingress` |
-| [Ingress native case at f4c48ed0](../script/lab/cluster-results.md#ingress-native-case-at-f4c48ed0-single-machine-rehearsal) | `f4c48ed0` | `ingress` |
-| [Ingress native case at 993d5a48](../script/lab/cluster-results.md#ingress-native-case-at-993d5a48-single-machine-rehearsal), **cited** | `993d5a48` | `ingress` |
-| [Control cut at ce1c50a2](../script/lab/cluster-results.md#control-cut-and-journal-volume-at-ce1c50a2-single-machine-rehearsal), **cited** | `ce1c50a2` | `lease`, `project-network` |
-| [Control cut, executor stop and a crash at 5cef7ae0](../script/lab/cluster-results.md#control-cut-executor-stop-and-a-crash-at-5cef7ae0-single-machine-rehearsal) | `5cef7ae0` | `lease`, `container` |
-| [Control cuts at 27215d3d](../script/lab/cluster-results.md#control-cuts-at-27215d3d-and-regressions-at-2a53105c-and-6f726bf9-single-machine-rehearsal) | `27215d3d` | `lease`, `project-network`, `ingress`, `container` |
+| [Result at 021928ad](../tools/lab/cluster-results.md#result-at-021928ad-single-machine-rehearsal) | `021928ad` | `cluster`, `container`, `project-network` |
+| [Result at e9c6a447](../tools/lab/cluster-results.md#result-at-e9c6a447-single-machine-rehearsal), **cited** | `e9c6a447` | `cluster`, `container`, `project-network` |
+| [Result at f66dacc4](../tools/lab/cluster-results.md#result-at-f66dacc4-single-machine-rehearsal) | `f66dacc4` | `cluster`, `container`, `project-network` |
+| [Result at f38e30e4](../tools/lab/cluster-results.md#result-at-f38e30e4-single-machine-rehearsal) | `f38e30e4` | `mesh`, `container` |
+| [Result at 1b42a89b](../tools/lab/cluster-results.md#result-at-1b42a89b-single-machine-rehearsal) | `1b42a89b` | `container`, `project-network`, `mesh` |
+| [Result at e48b202e](../tools/lab/cluster-results.md#result-at-e48b202e-single-machine-rehearsal), **cited** | `e48b202e` | `container`, `mesh`, `linux-mesh` |
+| [Result at 8d4053b0](../tools/lab/cluster-results.md#result-at-8d4053b0-single-machine-rehearsal), **cited** | `8d4053b0` | `daemon`, `cluster`, `project-network` |
+| [Mesh and container rehearsal at 28c086b9](../tools/lab/cluster-results.md#historical-mesh-and-container-rehearsal-at-28c086b9), **cited** | `28c086b9` | `mesh`, `linux-mesh`, `project-network` |
+| [Mesh and executor follow-up](../tools/lab/cluster-results.md#historical-mesh-and-executor-follow-up) | `9e87f027`, with checks at the heads they name | `container` |
+| [Local names at 7fed6382](../tools/lab/cluster-results.md#local-names-at-7fed6382-single-machine-rehearsal), **cited** | `7fed6382` | `project-network`, `mesh` |
+| [Ingress native fixture at e646bcf2](../tools/lab/cluster-results.md#ingress-native-fixture-at-e646bcf2-single-machine-rehearsal) | `e646bcf2` | `ingress` |
+| [Ingress native fixture at 4d90c57c](../tools/lab/cluster-results.md#ingress-native-fixture-at-4d90c57c-single-machine-rehearsal) | `4d90c57c` | `ingress` |
+| [Ingress native case at f4c48ed0](../tools/lab/cluster-results.md#ingress-native-case-at-f4c48ed0-single-machine-rehearsal) | `f4c48ed0` | `ingress` |
+| [Ingress native case at 993d5a48](../tools/lab/cluster-results.md#ingress-native-case-at-993d5a48-single-machine-rehearsal), **cited** | `993d5a48` | `ingress` |
+| [Control cut at ce1c50a2](../tools/lab/cluster-results.md#control-cut-and-journal-volume-at-ce1c50a2-single-machine-rehearsal), **cited** | `ce1c50a2` | `lease`, `project-network` |
+| [Control cut, executor stop and a crash at 5cef7ae0](../tools/lab/cluster-results.md#control-cut-executor-stop-and-a-crash-at-5cef7ae0-single-machine-rehearsal) | `5cef7ae0` | `lease`, `container` |
+| [Control cuts at 27215d3d](../tools/lab/cluster-results.md#control-cuts-at-27215d3d-and-regressions-at-2a53105c-and-6f726bf9-single-machine-rehearsal) | `27215d3d` | `lease`, `project-network`, `ingress`, `container` |

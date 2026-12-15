@@ -7,11 +7,11 @@
 /.github/CODEOWNERS @lucasilverentand
 /.github/workflows/ @lucasilverentand
 /.github/actions/ @lucasilverentand
-/script/ci/ @lucasilverentand
-/script/check-no-python.mjs @lucasilverentand
-/script/check-boundaries.mjs @lucasilverentand
-/script/githooks.mjs @lucasilverentand
-/models/lease/check.sh @lucasilverentand
+/tools/ci/ @lucasilverentand
+/tools/ci/check-no-python.mjs @lucasilverentand
+/tools/ci/check-boundaries.mjs @lucasilverentand
+/tools/ci/githooks.mjs @lucasilverentand
+/src/core/cluster/models/lease/check.sh @lucasilverentand
 
 # Root manifests, lockfiles, toolchain pin and license policy.
 /Cargo.toml @lucasilverentand
@@ -25,15 +25,15 @@
 /renovate.json @lucasilverentand
 
 # Canaveral Console.
-/apps/console/ @lucasilverentand
+/src/apps/console/ @lucasilverentand
 
 # Container runtime release assets the fixtures download and verify.
-/crates/canaveral-container/runtime-pins.json @lucasilverentand
+/src/core/compute/backends/container/runtime-pins.json @lucasilverentand
 
 # Guest image signature policy, formatter pins, browser pins and image builds.
-/tools/linux-guest-builder/signature-policy.sh @lucasilverentand
-/tools/linux-guest-builder/formatter-pins.json @lucasilverentand
-/tools/browser-image/browsers.lock @lucasilverentand
-/tools/browser-image/package-lock.json @lucasilverentand
-/tools/browser-image/build.sh @lucasilverentand
-/tools/desktop-image/build.sh @lucasilverentand
+/tools/build/linux-guest-builder/signature-policy.sh @lucasilverentand
+/tools/build/linux-guest-builder/formatter-pins.json @lucasilverentand
+/tools/build/browser-image/browsers.lock @lucasilverentand
+/tools/build/browser-image/package-lock.json @lucasilverentand
+/tools/build/browser-image/build.sh @lucasilverentand
+/tools/build/desktop-image/build.sh @lucasilverentand

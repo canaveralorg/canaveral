@@ -1,0 +1,32 @@
+[package]
+name = "canaveral-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Installs the running Canaveral binary as a single-node system service"
+
+[features]
+testing = ["dep:canaveral-store", "dep:tempfile"]
+
+[dependencies]
+canaveral-store = { path = "../../../core/cluster/store", optional = true }
+tempfile = { version = "3", optional = true }
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+uuid = { workspace = true, features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+canaveral-store = { path = "../../../core/cluster/store" }
+tempfile = "3"

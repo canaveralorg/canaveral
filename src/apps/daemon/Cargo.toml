@@ -1,0 +1,88 @@
+[package]
+name = "canaverald"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The Canaveral daemon: the HTTP control plane and local host supervision"
+
+[features]
+default = ["installer"]
+installer = ["dep:canaveral-install"]
+# Opens the local reconciler and the workload driver to the integration tests.
+# The self development dependency below turns it on for every test build.
+testing = []
+native-host-fixture = ["canaveral-container/native-fixture", "canaveral-network/native-fixture"]
+
+[dependencies]
+canaveral-install = { path = "install", optional = true }
+clap = { version = "4", features = ["derive", "env"] }
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+axum = { version = "0.8", features = ["ws"] }
+base64 = "0.22"
+canaveral-agent-protocol = { path = "../../core/compute/backends/vm/guest-agent/protocol" }
+canaveral-api = { path = "../../core/api" }
+canaveral-capability = { path = "../../core/access/capabilities" }
+canaveral-container = { path = "../../core/compute/backends/container" }
+canaveral-domain = { path = "../../core/domain" }
+canaveral-domain-access = { path = "../../core/access" }
+canaveral-mesh = { path = "../../core/cluster/mesh" }
+canaveral-store = { path = "../../core/cluster/store" }
+curve25519-dalek = { version = "5.1.0", default-features = false }
+futures-util = "0.3"
+canaveral-supervisor = { path = "../../core/compute/supervisor" }
+canaveral-vm = { path = "../../core/compute/backends/vm" }
+getrandom = "0.4"
+libc = "0.2"
+instant-acme = { version = "0.8.6", default-features = false, features = ["ring"] }
+http-body-util = "0.1"
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "native-tokio"] }
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["system-config", "tokio"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "service", "tokio"] }
+ring = "0.17"
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring", "pem", "x509-parser"] }
+time = "0.3"
+x509-parser = "0.18"
+rustix = { version = "1", features = ["fs", "process"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde.workspace = true
+serde_urlencoded = "0.7"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json"] }
+url = "2"
+uuid = { workspace = true, features = ["v4"] }
+zeroize = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+canaveral-network = { path = "../../core/networking/workloads" }
+rustix = { version = "1", features = ["mount", "thread"] }
+socket2 = { version = "0.6", features = ["all"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+canaverald = { path = ".", default-features = false, features = ["testing"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-manual-roots"] }
+# The handler traits of the generated contract, for tests/generated_handler.rs.
+canaveral-api = { path = "../../core/api", features = ["server"] }
+canaveral-domain = { path = "../../core/domain", features = ["testing"] }
+# The remote relay lab, for the control API tests in front of it.
+canaveral-domain-access = { path = "../../core/access", features = ["testing"] }
+canaveral-install = { path = "install", features = ["testing"] }
+# The executor's portable fence-floor tests use the real resolver snapshot.
+canaveral-network = { path = "../../core/networking/workloads" }
+canaveral-store = { path = "../../core/cluster/store", features = ["test-bootstrap-crash"] }
+canaveral-vm = { path = "../../core/compute/backends/vm", features = ["testing"] }
+jsonschema = { version = "0.46", default-features = false }
+serde_yaml_ng = "0.10"
+tokio = { version = "1", features = ["io-util", "process", "test-util"] }
+tokio-tungstenite = "0.29"
+# The SSH fixture of the capability route tests.
+russh = { version = "=0.66.1", default-features = false, features = ["ring", "cipher-aes-gcm"] }
+russh-sftp = { version = "=4.0.0", features = ["raw-string"] }

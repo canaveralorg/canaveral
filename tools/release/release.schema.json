@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/seventwo-studio/canaveral/blob/main/tools/release/release.schema.json",
+  "title": "Canaveral release record",
+  "description": "What a release contains and which state formats its binaries read and write.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "version", "commit", "candidate_run", "targets"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "version": {
+      "description": "Release version. The tag is this value with a leading v.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-rc\\.[1-9][0-9]*)?$"
+    },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "candidate_run": {
+      "description": "Identifier of the run that built and tested these bytes.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    },
+    "test_data": {
+      "description": "Present when a target holds placeholder binaries. Such a set is never a release.",
+      "const": true
+    },
+    "targets": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/target" } }
+  },
+  "$defs": {
+    "file": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "sha256", "size"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "size": { "description": "Bytes.", "type": "integer", "minimum": 1 }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "arch", "archive", "sbom", "binaries", "state_format"],
+      "properties": {
+        "os": { "enum": ["linux", "macos"] },
+        "arch": { "enum": ["x86_64", "arm64"] },
+        "archive": { "$ref": "#/$defs/file" },
+        "sbom": { "$ref": "#/$defs/file" },
+        "binaries": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/file" } },
+        "state_format": { "$ref": "#/$defs/state_format" },
+        "signature": {
+          "description": "Code signature of the macOS binaries: the linker's ad-hoc signature or Developer ID. Present for macOS targets only. A final release needs developer-id.",
+          "enum": ["adhoc", "developer-id"]
+        }
+      }
+    },
+    "state_format": {
+      "description": "Printed by canaverald --state-format-version. A release opens existing state only when all three match.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema", "raft", "snapshot"],
+      "properties": {
+        "schema": { "description": "SQLite schema and state format.", "type": "integer", "minimum": 1 },
+        "raft": { "description": "Raft log entry format.", "type": "integer", "minimum": 1 },
+        "snapshot": { "description": "Snapshot stream marker.", "type": "string", "pattern": "^[A-Z0-9]{1,16}$" }
+      }
+    }
+  }
+}

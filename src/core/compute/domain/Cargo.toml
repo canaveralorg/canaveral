@@ -1,0 +1,20 @@
+[package]
+name = "canaveral-domain-compute"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Canaveral Compute owner"
+
+[package.metadata.canaveral]
+component = "owner"
+
+
+[dependencies]
+canaveral-domain-cluster = { path = "../../cluster/placement" }
+canaveral-domain-foundation = { path = "../../foundation" }
+serde.workspace = true
+
+uuid.workspace = true

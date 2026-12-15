@@ -1,0 +1,614 @@
+{
+  "paths": {
+    "soak": [
+      "tools/ci/repeat-tests.sh"
+    ],
+    "swift": [
+      "src/core/compute/backends/vm/providers/apple/helper/",
+      "tools/build/macos-image/"
+    ],
+    "mesh": [],
+    "linux-mesh-wire": [
+      "tools/ci/linux-mesh-fixture.test.mjs",
+      "tools/lab/mesh/test-linux.sh",
+      "tools/lab/mesh/provision-linux.sh",
+      "tools/lab/mesh/linux-links.sh"
+    ],
+    "macos-mesh-wire": [
+      "tools/lab/mesh/test-macos.sh"
+    ],
+    "vm": [],
+    "vm-firecracker": [
+      "tools/ci/build-firecracker-fixture.sh",
+      "tools/ci/run-firecracker-fixture.sh"
+    ],
+    "supervisor": [],
+    "capability": [],
+    "installer": [],
+    "foundation": [
+      "src/core/api/root.yaml",
+      "src/core/api/openapi.yaml",
+      "src/core/api/openapi.json",
+      "src/core/api/fixtures/",
+      "src/core/access/api/",
+      "src/core/access/identity/api/",
+      "src/core/cluster/placement/api/",
+      "src/core/compute/domain/api/",
+      "src/core/compute/backends/container/domain/api/",
+      "src/core/compute/environments/api/",
+      "src/core/foundation/api/",
+      "src/core/networking/domain/api/",
+      "src/core/storage/domain/api/",
+      "tools/ci/coverage.yaml",
+      "tools/ci/quarantine.yaml",
+      "deny.toml"
+    ],
+    "contract-probe": [],
+    "generated": [
+      "src/core/api/root.yaml",
+      "src/core/api/openapi.yaml",
+      "src/core/api/openapi.json",
+      "src/core/api/fixtures/",
+      "src/core/access/api/",
+      "src/core/access/identity/api/",
+      "src/core/cluster/placement/api/",
+      "src/core/compute/domain/api/",
+      "src/core/compute/backends/container/domain/api/",
+      "src/core/compute/environments/api/",
+      "src/core/foundation/api/",
+      "src/core/networking/domain/api/",
+      "src/core/storage/domain/api/",
+      "tools/build/api-gen/",
+      "src/core/api/src/generated/",
+      "docs/api-reference.md",
+      "tools/build/generate.mjs",
+      "tools/build/sdk-codegen/",
+      "src/sdk/rust/src/generated/",
+      "src/sdk/rust/src/access/operations.rs",
+      "src/sdk/rust/src/cluster/operations.rs",
+      "src/sdk/rust/src/compute/operations.rs",
+      "src/sdk/rust/src/foundation/operations.rs",
+      "src/sdk/rust/src/networking/operations.rs",
+      "src/sdk/rust/src/storage/operations.rs"
+    ],
+    "coverage-checker": [
+      "tools/ci/quarantine.yaml"
+    ],
+    "lease-model": [
+      "src/core/cluster/models/lease/"
+    ],
+    "lab": [
+      "tools/lab/*"
+    ],
+    "tooling": [
+      "renovate.json",
+      "tools/ci/boundaries.json",
+      "tools/ci/check-boundaries.mjs",
+      "tools/ci/check-boundaries.test.mjs",
+      "tools/ci/check-no-python.mjs",
+      "tools/ci/check-no-python.test.mjs",
+      "tools/ci/check-evidence.mjs",
+      "tools/ci/check-evidence.test.mjs",
+      "tools/ci/dependency-graph.mjs",
+      "tools/ci/dependency-graph.test.mjs",
+      "tools/ci/githooks.mjs",
+      "tools/ci/githooks.test.mjs",
+      "tools/build/verify-linux-boot-inputs.mjs",
+      "tools/build/verify-linux-boot-inputs.test.mjs",
+      "tools/build/",
+      "tools/lab/image-trial/",
+      "tools/lab/os/",
+      "src/os/"
+    ],
+    "release": [
+      "src/core/api/fixtures/exchanges/first-release.json",
+      "src/core/compute/backends/container/src/journal.rs",
+      "src/core/compute/backends/container/tests/fixtures/oci.json",
+      "src/core/domain/tests/fixtures/first-release-journal.json",
+      "src/core/domain/tests/fixtures/first-release-transcript.json",
+      "src/core/compute/images/tests/fixtures/image-journal-cnvimg02.json",
+      "src/core/cluster/mesh/src/journal.rs",
+      "src/core/cluster/mesh/tests/fixtures/mesh-revision-cmr2.json",
+      "src/core/storage/volumes/src/local.rs",
+      "src/core/storage/volumes/tests/fixtures/volume-journal-cnvol03.json",
+      "src/core/cluster/store/src/replication/wire.rs",
+      "src/core/cluster/store/src/tests/first-release-log.json",
+      "src/core/cluster/store/src/tests/first-release-records.jsonl",
+      "src/core/cluster/store/src/tests/first-release.snapshot",
+      "src/core/compute/supervisor/src/record.rs",
+      "src/core/compute/supervisor/tests/fixtures/record-cnvs-v6.json",
+      "src/core/compute/supervisor/tests/fixtures/transition-cnvt.json",
+      "tools/release/"
+    ],
+    "linux-agent": [
+      "tools/build/linux-agent/",
+      "tools/lab/image-trial/",
+      "tools/build/linux-guest-builder/build-rust.sh"
+    ],
+    "console": [
+      "src/apps/console/"
+    ],
+    "sdk": [
+      "tools/build/sdk-codegen/",
+      "src/sdk/rust/",
+      "src/core/api/root.yaml",
+      "src/core/api/openapi.yaml",
+      "src/core/api/openapi.json",
+      "src/core/api/fixtures/",
+      "src/core/access/api/",
+      "src/core/access/identity/api/",
+      "src/core/cluster/placement/api/",
+      "src/core/compute/domain/api/",
+      "src/core/compute/backends/container/domain/api/",
+      "src/core/compute/environments/api/",
+      "src/core/foundation/api/",
+      "src/core/networking/domain/api/",
+      "src/core/storage/domain/api/",
+      "src/core/api/fixtures/conformance/"
+    ],
+    "storage": [],
+    "container": [],
+    "container-native": [
+      "tools/ci/container-fixture.sh",
+      "src/core/compute/backends/container/runtime-pins.json"
+    ],
+    "image-cache": [],
+    "project-network": [],
+    "host-executor": [
+      "tools/ci/host-executor-fixture.sh"
+    ],
+    "boot-bundle": [],
+    "apple-native": [],
+    "mobile-native": []
+  },
+  "cargo": {
+    "mesh": {
+      "packages": [
+        "canaveral-mesh"
+      ],
+      "prefixes": [
+        "canaveral-mesh-"
+      ]
+    },
+    "vm": {
+      "packages": [
+        "canaveral-vm"
+      ],
+      "prefixes": [
+        "canaveral-vm-"
+      ]
+    },
+    "supervisor": {
+      "packages": [
+        "canaveral-supervisor"
+      ]
+    },
+    "capability": {
+      "packages": [
+        "canaveral-capability",
+        "canaveral-agent-protocol",
+        "canaveral-agent"
+      ]
+    },
+    "installer": {
+      "packages": [
+        "canaveral-install"
+      ]
+    },
+    "foundation": {
+      "packages": [
+        "canaveral-api",
+        "canaveral-api-gen",
+        "canaveral-domain",
+        "canaveral-domain-access",
+        "canaveral-domain-cluster",
+        "canaveral-domain-compute",
+        "canaveral-domain-container",
+        "canaveral-domain-environment",
+        "canaveral-domain-foundation",
+        "canaveral-domain-identity",
+        "canaveral-domain-network",
+        "canaveral-domain-storage",
+        "canaveral-store",
+        "canaveral-cli",
+        "canaverald"
+      ]
+    },
+    "contract-probe": {
+      "packages": [
+        "canaveral-contract-probe"
+      ]
+    },
+    "storage": {
+      "packages": [
+        "canaveral-volume"
+      ]
+    },
+    "container": {
+      "packages": [
+        "canaveral-container"
+      ]
+    },
+    "image-cache": {
+      "packages": [
+        "canaveral-image-cache"
+      ]
+    },
+    "project-network": {
+      "packages": [
+        "canaveral-network"
+      ]
+    },
+    "boot-bundle": {
+      "packages": [
+        "canaveral-boot-bundle"
+      ]
+    },
+    "apple-native": {
+      "packages": [
+        "canaveral-apple-native"
+      ]
+    },
+    "sdk": {
+      "packages": [
+        "canaveral-sdk",
+        "canaveral-sdk-codegen"
+      ]
+    },
+    "mobile-native": {
+      "packages": [
+        "canaveral-mobile-native"
+      ],
+      "prefixes": [
+        "canaveral-mobile"
+      ]
+    }
+  },
+  "workspaceGraph": [
+    "foundation",
+    "tooling"
+  ],
+  "generatedOutputs": {
+    "src/core/api/openapi.json": "tools/build/api-gen"
+  },
+  "jobs": {
+    "core/foundation": [
+      "foundation",
+      "capability",
+      "generated",
+      "contract-probe"
+    ],
+    "core/foundation-store": [
+      "foundation",
+      "capability"
+    ],
+    "core/vm-driver": [
+      "vm"
+    ],
+    "core/vm-linux": [
+      "vm"
+    ],
+    "core/mesh-control": [
+      "mesh"
+    ],
+    "core/linux-mesh-wire": [
+      "mesh",
+      "linux-mesh-wire",
+      "foundation"
+    ],
+    "core/apple-helper": [
+      "vm",
+      "swift"
+    ],
+    "core/host-supervisor": [
+      "supervisor"
+    ],
+    "core/macos-mesh-wire": [
+      "mesh",
+      "macos-mesh-wire"
+    ],
+    "core/vm-firecracker": [
+      "vm",
+      "vm-firecracker"
+    ],
+    "core/lab-linux": [
+      "lab",
+      "foundation"
+    ],
+    "core/lab-macos": [
+      "lab",
+      "foundation"
+    ],
+    "core/lease-proofs": [
+      "lease-model"
+    ],
+    "core/lease-projection": [
+      "lease-model"
+    ],
+    "core/lease-mutations": [
+      "lease-model"
+    ],
+    "core/lease-witnesses": [
+      "lease-model"
+    ],
+    "core/mcp": [
+      "foundation",
+      "capability"
+    ],
+    "core/capability-agent": [
+      "capability"
+    ],
+    "core/capability-windows": [
+      "capability"
+    ],
+    "core/installer": [
+      "installer",
+      "foundation",
+      "capability"
+    ],
+    "core/installer-no-default": [
+      "installer",
+      "foundation",
+      "capability"
+    ],
+    "core/installer-windows": [
+      "installer",
+      "foundation"
+    ],
+    "core/storage-local": [
+      "storage"
+    ],
+    "core/container": [
+      "container"
+    ],
+    "core/container-native": [
+      "container",
+      "container-native"
+    ],
+    "core/storage-image": [
+      "image-cache"
+    ],
+    "core/project-network": [
+      "project-network"
+    ],
+    "core/project-network-native": [
+      "project-network"
+    ],
+    "core/host-executor-native": [
+      "host-executor",
+      "container",
+      "container-native",
+      "foundation"
+    ],
+    "core/boot-bundle": [
+      "boot-bundle"
+    ],
+    "core/apple-native": [
+      "apple-native"
+    ],
+    "core/mobile-native": [
+      "mobile-native"
+    ],
+    "core/swift-package": [
+      "swift"
+    ],
+    "core/tools": [
+      "tooling",
+      "release",
+      "swift",
+      "foundation"
+    ],
+    "core/linux-agent": [
+      "linux-agent",
+      "capability",
+      "boot-bundle"
+    ],
+    "core/console": [
+      "console",
+      "sdk"
+    ],
+    "core/sdk": [
+      "sdk"
+    ]
+  },
+  "sharedInputs": [
+    "src/core/access/api/access.yaml",
+    "src/core/access/identity/api/identity.yaml",
+    "src/core/cluster/placement/api/cluster.yaml",
+    "src/core/compute/backends/container/domain/api/container.yaml",
+    "src/core/compute/domain/api/compute.yaml",
+    "src/core/compute/environments/api/environment.yaml",
+    "src/core/foundation/api/foundation.yaml",
+    "src/core/networking/domain/api/network.yaml",
+    "src/core/storage/domain/api/storage.yaml",
+    "src/core/api/tests/support/fragments.rs",
+    "src/core/compute/backends/container/guide.md",
+    ".github/workflows/core.yaml",
+    ".github/workflows/release-candidate.yaml",
+    ".github/workflows/release.yaml",
+    ".github/workflows/validate.yaml",
+    "src/core/api/fixtures/exchanges/first-release.json",
+    "src/core/api/fixtures/join-string-v1.json",
+    "src/core/api/openapi.json",
+    "src/core/api/openapi.yaml",
+    "src/apps/cli/Cargo.toml",
+    "src/apps/cli/src/cli.rs",
+    "src/apps/console/Cargo.lock",
+    "src/apps/console/Cargo.toml",
+    "src/apps/console/rust-toolchain.toml",
+    "src/apps/console/src/shell.rs",
+    "src/core/api/src/operation.rs",
+    "src/core/api/src/server.rs",
+    "src/core/api/tests/contract-probe/api.yaml",
+    "src/core/compute/backends/container/runtime-pins.json",
+    "src/core/compute/backends/container/tests/support/registry.rs",
+    "src/core/domain/src/apply.rs",
+    "src/core/domain/src/apply/identity.rs",
+    "src/core/domain/src/apply/identity/session.rs",
+    "src/core/domain/src/apply/network.rs",
+    "src/core/domain/src/apply/network/hostname.rs",
+    "src/core/domain/src/apply/network/ingress.rs",
+    "src/core/domain/src/apply/network/ports.rs",
+    "src/core/domain/src/apply/scope.rs",
+    "src/core/domain/src/apply/storage.rs",
+    "src/core/domain/src/boundary_fixtures.rs",
+    "src/core/domain/src/lib.rs",
+    "src/core/domain/src/persistence.rs",
+    "src/core/domain/tests/command_v2.json",
+    "src/core/networking/workloads/Cargo.toml",
+    "src/core/networking/workloads/tests/project_network_native.rs",
+    "src/core/cluster/store/src/lib.rs",
+    "src/core/cluster/store/src/tests/first-release-records.jsonl",
+    "src/core/compute/supervisor/src/driver.rs",
+    "src/core/compute/backends/vm/Cargo.toml",
+    "src/core/compute/backends/vm/providers/apple/mod.rs",
+    "src/core/compute/backends/vm/src/lib.rs",
+    "src/core/compute/backends/vm/tests/apple-control-transitions.json",
+    "src/core/compute/backends/vm/tests/macos-restore-spec.json",
+    "src/apps/daemon/src/acme/transport.rs",
+    "src/apps/daemon/src/api.rs",
+    "src/apps/daemon/src/compute.rs",
+    "src/apps/daemon/src/compute/journal.rs",
+    "src/apps/daemon/src/config.rs",
+    "src/apps/daemon/src/config/compose.rs",
+    "src/apps/daemon/src/config/compose/serve.rs",
+    "src/apps/daemon/src/lib.rs",
+    "src/apps/daemon/src/local_cli.rs",
+    "src/apps/daemon/src/main.rs",
+    "src/apps/daemon/src/node_enrolment.rs",
+    "src/apps/daemon/src/node_enrolment/executor.rs",
+    "src/apps/daemon/src/node_enrolment/executor/worker.rs",
+    "src/apps/daemon/src/node_enrolment/executor/worker/driver.rs",
+    "src/apps/daemon/src/transport.rs",
+    "src/apps/daemon/src/watch.rs",
+    "src/apps/daemon/tests/http.rs",
+    "src/apps/daemon/tests/http/compute_vm.rs",
+    "src/apps/daemon/tests/mesh_linux_wire.rs",
+    "docs/api-reference.md",
+    "src/core/cluster/models/lease/check.sh",
+    "tools/ci/check-boundaries.test.mjs",
+    "tools/ci/check-no-python.test.mjs",
+    "tools/ci/build-firecracker-fixture.sh",
+    "tools/ci/check-evidence.mjs",
+    "tools/ci/check-evidence.test.mjs",
+    "tools/ci/container-fixture.sh",
+    "tools/ci/coverage.yaml",
+    "tools/ci/dependency-graph.mjs",
+    "tools/ci/dependency-graph.test.mjs",
+    "tools/ci/host-executor-fixture.sh",
+    "tools/ci/linux-mesh-fixture.test.mjs",
+    "tools/ci/repeat-tests.sh",
+    "tools/ci/githooks.mjs",
+    "tools/lab/lab.test.mjs",
+    "tools/release/candidate.mjs",
+    "tools/release/cli.mjs",
+    "tools/release/goldens.mjs",
+    "tools/release/sign-macos.sh",
+    "tools/release/trial.mjs",
+    "tools/lab/mesh/test-linux.sh",
+    "tools/lab/mesh/test-macos.sh",
+    "src/sdk/rust/src/client.rs",
+    "src/sdk/rust/src/lib.rs",
+    "src/sdk/rust/src/stream.rs",
+    "src/sdk/rust/src/transport/http.rs",
+    "src/sdk/rust/src/watch.rs",
+    "src/sdk/rust/tests/support/replay.rs",
+    "tools/lab/image-trial/boot.sh",
+    "tools/lab/image-trial/guest.sh",
+    "tools/build/linux-agent/build-static.sh",
+    "tools/build/linux-agent/build.sh",
+    "tools/build/macos-image/build-guest-app.sh"
+  ],
+  "opaqueScripts": {
+    "tools/build/linux-guest-builder/signature-gates.test.mjs": {
+      "areas": [
+        "tooling"
+      ],
+      "reason": "Runs scripts of tools/build/linux-guest-builder by resolved path under a stub PATH, plus git archive. build-rust.sh stops at the stubbed signature check before its Cargo commands, as the tests assert."
+    },
+    "tools/build/linux-guest-builder/verified-mirror.test.mjs": {
+      "areas": [
+        "tooling"
+      ],
+      "reason": "Runs tools/build/linux-guest-builder/verified-mirror.mjs by resolved path. That script starts only curl."
+    },
+    "tools/build/macos-image/build-guest-app.sh": {
+      "areas": [
+        "swift"
+      ],
+      "reason": "`if $adhoc` runs the shell builtin true or false. The script otherwise runs swift build on src/core/compute/backends/vm/providers/apple/helper/ and codesign."
+    },
+    "tools/lab/mesh/test-linux.sh": {
+      "areas": [
+        "mesh"
+      ],
+      "reason": "Runs the local arrays probe (ip netns exec ... ping) and command (ip netns exec ... timeout ... tcpdump). Its one Cargo command is read and is on canaveral-mesh."
+    },
+    "tools/lab/lab.test.mjs": {
+      "areas": [
+        "lab"
+      ],
+      "reason": "Runs tools/lab/lab and its helpers (apple, apple-host, apple-disk, provision.sh, container-runtime.sh) by computed paths, with a stubbed limactl and fixture tools built in temporary directories. Its literal Cargo commands are guest recipes it expects the lab to send to stubbed Lima guests; it starts no Cargo command on the runner."
+    },
+    "tools/ci/container-fixture.sh": {
+      "areas": [
+        "container-native"
+      ],
+      "reason": "Sourced by core/container-native. Runs the containerd, ctr and runc release binaries it downloads and checks against the digests pinned in src/core/compute/backends/container/runtime-pins.json, and an isolation probe it compiles from src/core/compute/backends/container/tests/fixtures/isolation.c. It starts no Cargo command; the job step runs cargo test itself."
+    },
+    "tools/lab/mesh/provision-linux.sh": {
+      "areas": [
+        "linux-mesh-wire"
+      ],
+      "reason": "Sources tools/lab/mesh/linux-links.sh beside it through \"$(dirname \"$0\")\". It runs ip, jq, nft and sysctl, and starts no Cargo command."
+    },
+    "tools/lab/mesh/linux-links.sh": {
+      "areas": [
+        "linux-mesh-wire"
+      ],
+      "reason": "mesh_run runs the command it is given; every caller passes ip. It starts no Cargo command."
+    },
+    "tools/ci/host-executor-fixture.sh": {
+      "areas": [
+        "foundation"
+      ],
+      "reason": "Runs, through sudo env and unshare --net sh -ec, the canaverald test binary that its literal Cargo command builds, with the fixture path in the environment. It starts no other Cargo command."
+    },
+    "tools/ci/githooks.test.mjs": {
+      "areas": [
+        "tooling"
+      ],
+      "reason": "Runs the hook against a disposable Git repository with its own index, using a dynamically chosen working directory. No Cargo builds run."
+    },
+    "tools/ci/githooks.mjs": {
+      "areas": [
+        "tooling"
+      ],
+      "reason": "Runs git, rustfmt, yq and actionlint from the paths it finds them at, on a temporary snapshot of the proposed tree. It starts no Cargo command."
+    },
+    "tools/release/sign-macos.test.mjs": {
+      "areas": [
+        "release"
+      ],
+      "reason": "Runs tools/release/sign-macos.sh by resolved path with bash, with every signing tool replaced by a stub in a temporary directory. It starts no Cargo command."
+    },
+    "tools/release/candidate.test.mjs": {
+      "areas": [
+        "release"
+      ],
+      "reason": "Runs tools/release/candidate.mjs by resolved path with the Node binary (process.execPath), and git on temporary repositories. It starts no Cargo command; it only reads the Cargo commands of the release workflow as text."
+    },
+    "tools/release/install.test.mjs": {
+      "areas": [
+        "release"
+      ],
+      "reason": "Runs tools/release/install.sh, resolved through the release asset table, with sh under a PATH whose uname, cosign and sudo are stubs in a temporary directory. It starts no Cargo command."
+    },
+    "tools/release/publish.test.mjs": {
+      "areas": [
+        "release"
+      ],
+      "reason": "Runs tools/release/cli.mjs publish by resolved path with the Node binary (process.execPath) and an empty token. It starts no Cargo command."
+    }
+  }
+}

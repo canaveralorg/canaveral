@@ -43,8 +43,8 @@ jobs:
           # 'enabled' once Developer ID signing is set up; a final version is refused until then.
           MACOS_SIGNING: ${{ vars.CANAVERAL_MACOS_SIGNING }}
         run: |
-          node script/release/cli.mjs version "$VERSION" --matches-workspace
-          node script/release/candidate.mjs plan --version "$VERSION" --ref "$GITHUB_REF" --commit "$GITHUB_SHA" \
+          node tools/release/cli.mjs version "$VERSION" --matches-workspace
+          node tools/release/candidate.mjs plan --version "$VERSION" --ref "$GITHUB_REF" --commit "$GITHUB_SHA" \
             --repository "$GITHUB_REPOSITORY" --macos-signing "$MACOS_SIGNING" --github-output "$GITHUB_OUTPUT"
 
   build:
@@ -105,7 +105,7 @@ jobs:
           cp target/release/canaverald target/release/canaveral "target/builds/$TARGET/"
       - name: Describe the build on its own system
         if: ${{ !(vars.CANAVERAL_MACOS_SIGNING == 'enabled' && matrix.target == 'macos-arm64') }}
-        run: node script/release/cli.mjs describe --build "target/builds/$TARGET" --target "$TARGET"
+        run: node tools/release/cli.mjs describe --build "target/builds/$TARGET" --target "$TARGET"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !(vars.CANAVERAL_MACOS_SIGNING == 'enabled' && matrix.target == 'macos-arm64') }}
         with:
@@ -160,9 +160,9 @@ jobs:
         run: |
           # Artifacts do not keep the executable bit.
           chmod 755 target/builds/macos-arm64/canaverald target/builds/macos-arm64/canaveral
-          script/release/sign-macos.sh target/builds/macos-arm64/canaverald target/builds/macos-arm64/canaveral
+          tools/release/sign-macos.sh target/builds/macos-arm64/canaverald target/builds/macos-arm64/canaveral
       - name: Describe the signed build
-        run: node script/release/cli.mjs describe --build target/builds/macos-arm64 --target macos-arm64
+        run: node tools/release/cli.mjs describe --build target/builds/macos-arm64 --target macos-arm64
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: build-macos-arm64
@@ -198,9 +198,9 @@ jobs:
           for directory in target/downloads/build-*; do
             mv "$directory" "target/builds/${directory#target/downloads/build-}"
           done
-          node script/release/cli.mjs package --builds target/builds --output target/assets \
+          node tools/release/cli.mjs package --builds target/builds --output target/assets \
             --version "$VERSION" --commit "$GITHUB_SHA" --run "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          node script/release/cli.mjs verify --assets target/assets --version "$VERSION" --commit "$GITHUB_SHA"
+          node tools/release/cli.mjs verify --assets target/assets --version "$VERSION" --commit "$GITHUB_SHA"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: candidate-assets
@@ -236,7 +236,7 @@ jobs:
           name: candidate-assets
           path: target/assets
       - name: Install, sign in and uninstall with sudo
-        run: node script/release/trial.mjs --assets target/assets --target "$TARGET" --evidence "target/trial-$TARGET.json"
+        run: node tools/release/trial.mjs --assets target/assets --target "$TARGET" --evidence "target/trial-$TARGET.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -267,7 +267,7 @@ jobs:
           name: candidate-assets
           path: candidate
       - name: Verify the tested bytes again
-        run: node script/release/cli.mjs verify --assets candidate --version "$VERSION" --commit "$GITHUB_SHA"
+        run: node tools/release/cli.mjs verify --assets candidate --version "$VERSION" --commit "$GITHUB_SHA"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: candidate/*
@@ -306,7 +306,7 @@ jobs:
       - name: Record the candidate and print the tag command
         run: |
           mkdir -p target/record
-          node script/release/candidate.mjs record --assets target/assets --trials target/trials \
+          node tools/release/candidate.mjs record --assets target/assets --trials target/trials \
             --candidate-run "$GITHUB_RUN_ID" --validation-run "$VALIDATION_RUN" \
             --output target/record/candidate.json --summary "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

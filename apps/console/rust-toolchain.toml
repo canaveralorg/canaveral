@@ -1,5 +1,0 @@
-# GPUI 0.3 does not compile on the repository's 1.99.1 pin. See docs/console.md.
-[toolchain]
-channel = "1.100.1"
-profile = "minimal"
-components = ["rustfmt", "clippy"]

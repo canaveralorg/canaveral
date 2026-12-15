@@ -1,18 +1,18 @@
 # Core ownership
 
 Use this map to find the one place allowed to change a fact. It describes
-the owner crates and their transaction adapters. [The coordinator](../crates/canaveral-domain/src/lib.rs)
+the owner crates and their transaction adapters. [The coordinator](../src/core/domain/src/lib.rs)
 re-exports owner contracts. The record layout is public through
 `canaveral_domain::persistence`. Outside the domain and the store,
 `persistenceAccessExceptions` lists the daemon files that still name it.
 [Architecture](architecture.md) takes precedence. Its open decisions stay open.
 
-[`script/boundaries.json`](../script/boundaries.json) is the machine copy
+[`tools/ci/boundaries.json`](../tools/ci/boundaries.json) is the machine copy
 of the workspace and module rows below: `components` gives every manifest
 directory a kind and, inside the owner graph, an owner, and `modules` gives
 every domain and daemon module one owner. `npm run check:boundaries` fails on an unmapped or stale module, and
 `npm run check:boundaries -- --report` prints the map. See
-[the module map](../script/README.md#the-module-map).
+[the module map](../tools/README.md#the-module-map).
 
 * **Refactor** (default for every table) means keep behaviour and move the
   decision behind the named owner's interface.
@@ -44,7 +44,7 @@ the [public contract](api-ownership.md).
 Each owner with a crate links only the crates of the owners it may use, of
 strictly lower rank in the order below, and the workspace crates its row in
 `ownerAllowances` names; `ownerCrates` in
-[`script/boundaries.json`](../script/boundaries.json) gives each owner
+[`tools/ci/boundaries.json`](../tools/ci/boundaries.json) gives each owner
 crate its rank, and `npm run check:boundaries` fails on an upward or sibling
 edge, of any kind, and on an unlisted owner crate. `canaveral-domain` is the
 transaction coordinator and the record encoding, at composition level above
@@ -55,11 +55,11 @@ crates and the coordinator.
 The order below runs from consumers to providers. Only the table grants
 imports. Foundation primitives are a leaf. The Foundation coordinator is
 part of composition and cannot be imported by any domain.
-`owners` in [`script/boundaries.json`](../script/boundaries.json) is the
+`owners` in [`tools/ci/boundaries.json`](../tools/ci/boundaries.json) is the
 machine-readable copy of the consumer table, and `npm run check:boundaries`
 enforces it, between crates and between converted modules, locally and in
 the validate job; a test fails when the two differ. See
-[the owner order](../script/README.md#the-owner-order).
+[the owner order](../tools/README.md#the-owner-order).
 
 ```text
 daemon composition and transaction coordinator
@@ -100,18 +100,18 @@ consumers. SDK generation reads assembled wire artifacts offline.
 
 ## Replicated records
 
-Cross-check [apply.rs](../crates/canaveral-domain/src/apply.rs),
-[model.rs](../crates/canaveral-domain/src/model.rs) and
-[store.rs](../crates/canaveral-domain/src/store.rs). Names below are
+Cross-check [apply.rs](../src/core/domain/src/apply.rs),
+[model.rs](../src/core/domain/src/model.rs) and
+[store.rs](../src/core/domain/src/store.rs). Names below are
 `RecordKey` families. A trailing `*` includes every matching variant.
 The writer above is also the only source of projections to its listed readers.
 `key_owner` and `handler_owner` in
-[apply/scope.rs](../crates/canaveral-domain/src/apply/scope.rs) encode
+[apply/scope.rs](../src/core/domain/src/apply/scope.rs) encode
 these tables and the dispatch index below, and change together with them;
 the `recordAccess` entries in
-[`script/boundaries.json`](../script/boundaries.json) list the modules
+[`tools/ci/boundaries.json`](../tools/ci/boundaries.json) list the modules
 that still name the record layout, and
-[Foundation](foundation.md#owner-scoped-record-access) describes the path.
+[Foundation](../src/core/foundation/guide.md#owner-scoped-record-access) describes the path.
 In test builds every prepared plan is checked against them: a handler that
 stages another owner's key fails unless `LEGACY_FOREIGN_WRITES` lists the
 write with the issue that removes it, or marks a composition arm.
@@ -192,10 +192,10 @@ restores snapshots. It cannot originate policy changes.
 
 ## Handlers
 
-Paths are relative to `crates/canaveral-domain/src`. A directory includes
+Paths are relative to `src/core/domain/src`. A directory includes
 its children and tests unless split below. The handler owner also publishes
 the command result and corresponding query view. The `modules` key of
-[`script/boundaries.json`](../script/boundaries.json) holds the same
+[`tools/ci/boundaries.json`](../tools/ci/boundaries.json) holds the same
 assignment per module; a module still marked `unsplit` there names the
 issue that splits it.
 
@@ -215,7 +215,7 @@ issue that splits it.
 ### Dispatch index
 
 Each name is a `command:` or `query:` suffix from the
-[coverage map](../script/ci/coverage.yaml). “By kind” uses the
+[coverage map](../tools/ci/coverage.yaml). “By kind” uses the
 execution-owner rule above. Foundation routes generic reads to owner views.
 Identity deletes only tenant records. For project deletion, composition
 supplies same-revision usage facts from Environment, Storage and Cluster.
@@ -237,7 +237,7 @@ coordinate cleanup intents and each affected owner deletes its own rows.
 
 The [workspace](../Cargo.toml) has 31 members, and the Console is a
 workspace of its own that the core excludes. Every one is a component in
-[`script/boundaries.json`](../script/boundaries.json); the kind column is
+[`tools/ci/boundaries.json`](../tools/ci/boundaries.json); the kind column is
 its `components` entry, and the owner column its owner. `Mixed` crates name
 `mixed` there and divide by module; contracts, tools, the SDK and clients
 stay outside the owner graph. The owner publishes the adapter interface to
@@ -249,38 +249,38 @@ tag `v0.9.0` keeps them.
 
 | Owner | Member directory | Kind | Disposition |
 | --- | --- | --- | --- |
-| Mixed | `crates/canaveral-domain` (split above) | library | Refactor |
-| Foundation | `crates/canaveral-domain-foundation` (IDs, versions, time values and errors, permanent workload state, attachment references and spec validation helpers, lifted out of the domain and re-exported by it; links no workspace crate) | library | Reuse; the first owner crate |
-| Identity | `crates/canaveral-domain-identity` (Identity resources, credentials and role policy, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
-| Cluster | `crates/canaveral-domain-cluster` (node identity and roles, capacity ledgers, placement, protected-execution lease types, execution permits, reservation identity, run observations, restart values and host contact, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
-| Network | `crates/canaveral-domain-network` (ingress, hostnames and the project network values, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
-| Storage | `crates/canaveral-domain-storage` (the volume contract, lifted out of the domain and re-exported by it; links only the Foundation and Cluster crates) | library | Reuse |
-| Compute | `crates/canaveral-domain-compute` (VM spec, boot and attachment validation, protected lease bindings and exit restart policy) | library | Reuse; links Cluster and Foundation |
-| Container | `crates/canaveral-domain-container` (service spec, validation, launch identity, slot planner, remote progress, readiness and exits) | library | Reuse; links Cluster and Foundation |
-| Environment | `crates/canaveral-domain-environment` (the ephemeral contract and the lease scope, lifted out of the domain and re-exported by it; links only the Foundation and Cluster crates) | library | Reuse |
-| Access | `crates/canaveral-domain-access` (capability dispatch, lifecycle delegation, network channels, providers, the remote relay, RFB and SSH, lifted out of the daemon; links the Environment, Cluster, Identity and Foundation crates and Access's contract and wire crates, never the coordinator, the store or the daemon) | library | Reuse; the daemon implements its `CommittedState` port in `capability_store` |
-| Foundation | `crates/canaveral-store` (SQLite with Raft and snapshots) | persistence | Refactor |
-| Mixed | `crates/canaverald` (composition below) | daemon | Refactor |
-| None (contract) | `crates/canaveral-api` (the server's generated wire types) | contract | Reuse; generated, never edited |
-| None (tool) | `crates/canaveral-api-gen` (assembles `api/openapi.yaml` and `api/openapi.json` and generates `canaveral-api`) | tool | Reuse |
-| None (tool) | `sdk/codegen` (`canaveral-sdk-codegen`: writes the SDK route table, error codes and wire types from `api/openapi.yaml`) | tool | Reuse |
-| Clients | `sdk/rust` (the one SDK, D72) | sdk | Refactor onto the generated contract |
-| Clients | `apps/cli` (CLI and MCP) | client | Refactor onto the SDK |
-| Clients | `apps/console` (excluded from the workspace, D73) | client | Reuse |
-| Lifecycle | `crates/canaveral-install` | library | Reuse service, layout, state format and rollback |
-| Compute | `crates/canaveral-vm`, `crates/canaveral-supervisor` | library | Reuse drivers and supervisor behind permits |
-| Compute | `crates/canaveral-apple-native` | library | Refactor ownership helper into the Apple driver; kept until a real-hardware Apple trial |
-| Container | `crates/canaveral-container` | library | Reuse containerd, registry transport, unpack, task recovery and output |
-| Storage | `crates/canaveral-volume`, `crates/canaveral-image-cache` | library | Reuse disk and image custody |
-| None (tool) | `crates/canaveral-boot-bundle` (an image tool for Storage: boot bundle construction and bootstrap inputs, outside the daemon's link closure) | tool | Reuse |
-| None (test) | `crates/canaveral-contract-probe` (a test-only operation that proves the contract, bindings and routes come from one source; nothing may depend on it) | test | New |
-| Network | `crates/canaveral-mesh`, `crates/canaveral-network` | library | Reuse mesh, attachment and resolver adapters |
-| Access | `crates/canaveral-capability`, `crates/canaveral-agent`, `crates/canaveral-agent-protocol` | library | Reuse capability bounds, guest and wire implementation |
-| Environment | `crates/canaveral-mobile`, `crates/canaveral-mobile-native` | library | Reuse lease logic and the native lease supervisor for the mobile drivers |
+| Mixed | `src/core/domain` (split above) | library | Refactor |
+| Foundation | `src/core/foundation` (IDs, versions, time values and errors, permanent workload state, attachment references and spec validation helpers, lifted out of the domain and re-exported by it; links no workspace crate) | library | Reuse; the first owner crate |
+| Identity | `src/core/access/identity` (Identity resources, credentials and role policy, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
+| Cluster | `src/core/cluster/placement` (node identity and roles, capacity ledgers, placement, protected-execution lease types, execution permits, reservation identity, run observations, restart values and host contact, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
+| Network | `src/core/networking/domain` (ingress, hostnames and the project network values, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
+| Storage | `src/core/storage/domain` (the volume contract, lifted out of the domain and re-exported by it; links only the Foundation and Cluster crates) | library | Reuse |
+| Compute | `src/core/compute/domain` (VM spec, boot and attachment validation, protected lease bindings and exit restart policy) | library | Reuse; links Cluster and Foundation |
+| Container | `src/core/compute/backends/container/domain` (service spec, validation, launch identity, slot planner, remote progress, readiness and exits) | library | Reuse; links Cluster and Foundation |
+| Environment | `src/core/compute/environments` (the ephemeral contract and the lease scope, lifted out of the domain and re-exported by it; links only the Foundation and Cluster crates) | library | Reuse |
+| Access | `src/core/access` (capability dispatch, lifecycle delegation, network channels, providers, the remote relay, RFB and SSH, lifted out of the daemon; links the Environment, Cluster, Identity and Foundation crates and Access's contract and wire crates, never the coordinator, the store or the daemon) | library | Reuse; the daemon implements its `CommittedState` port in `capability_store` |
+| Foundation | `src/core/cluster/store` (SQLite with Raft and snapshots) | persistence | Refactor |
+| Mixed | `src/apps/daemon` (composition below) | daemon | Refactor |
+| None (contract) | `src/core/api` (the server's generated wire types) | contract | Reuse; generated, never edited |
+| None (tool) | `tools/build/api-gen` (assembles `src/core/api/openapi.yaml` and `src/core/api/openapi.json` and generates `canaveral-api`) | tool | Reuse |
+| None (tool) | `tools/build/sdk-codegen` (`canaveral-sdk-codegen`: writes the SDK route table, error codes and wire types from `src/core/api/openapi.yaml`) | tool | Reuse |
+| Clients | `src/sdk/rust` (the one SDK, D72) | sdk | Refactor onto the generated contract |
+| Clients | `src/apps/cli` (CLI and MCP) | client | Refactor onto the SDK |
+| Clients | `src/apps/console` (excluded from the workspace, D73) | client | Reuse |
+| Lifecycle | `src/apps/daemon/install` | library | Reuse service, layout, state format and rollback |
+| Compute | `src/core/compute/backends/vm`, `src/core/compute/supervisor` | library | Reuse drivers and supervisor behind permits |
+| Compute | `src/core/compute/backends/vm/providers/apple/ownership` | library | Refactor ownership helper into the Apple driver; kept until a real-hardware Apple trial |
+| Container | `src/core/compute/backends/container` | library | Reuse containerd, registry transport, unpack, task recovery and output |
+| Storage | `src/core/storage/volumes`, `src/core/compute/images` | library | Reuse disk and image custody |
+| None (tool) | `src/core/compute/backends/vm/boot` (an image tool for Storage: boot bundle construction and bootstrap inputs, outside the daemon's link closure) | tool | Reuse |
+| None (test) | `src/core/api/tests/contract-probe` (a test-only operation that proves the contract, bindings and routes come from one source; nothing may depend on it) | test | New |
+| Network | `src/core/cluster/mesh`, `src/core/networking/workloads` | library | Reuse mesh, attachment and resolver adapters |
+| Access | `src/core/access/capabilities`, `src/core/compute/backends/vm/guest-agent`, `src/core/compute/backends/vm/guest-agent/protocol` | library | Reuse capability bounds, guest and wire implementation |
+| Environment | `src/core/compute/backends/mobile`, `src/core/compute/backends/mobile/native` | library | Reuse lease logic and the native lease supervisor for the mobile drivers |
 
 ### Daemon modules
 
-Under [canaverald/src](../crates/canaverald/src) names omit `.rs`.
+Under [canaverald/src](../src/apps/daemon/src) names omit `.rs`.
 `main.rs` is the binary root: its modules are `canaverald-bin::…` in the
 module map, and the library's are `canaverald::…`. A module owns its subtree
 except the explicit carve-outs. Local commands serve, provision, inspect or
@@ -327,22 +327,22 @@ consumer opens another adapter's journal to infer authority.
 Specific rows override the general retirement of the old controller.
 See [existing code](architecture.md#existing-code) for D19, D33 and D67.
 Under D67 every 0.9 path below except `VirtualMachines/` (now
-`crates/canaveral-vm/apple-helper/`), `tools/` and
-`script/verify-linux-boot-inputs.mjs` has left `main`; tag `v0.9.0` keeps
+`src/core/compute/backends/vm/providers/apple/helper/`), `tools/` and
+`tools/build/verify-linux-boot-inputs.mjs` has left `main`; tag `v0.9.0` keeps
 them, and a Refactor or Roadmap row ports behaviour from that copy.
 
 | Owner | Sources and responsibilities | Disposition |
 | --- | --- | --- |
 | Compute | VirtualMachines/ and coordination/src/providers/apple-native.rs | Reuse Swift helper and ownership checks |
-| Storage | tools/{linux-guest-builder,browser-image,desktop-image,macos-image}, script/build_guest_bundle.mjs (0.9 only), script/verify-linux-boot-inputs.mjs | Refactor builders behind verified image inputs |
-| Lifecycle | tools/canaveral-os, dual-slot image and rollback | Roadmap |
+| Storage | tools/{linux-guest-builder,browser-image,desktop-image,macos-image}, script/build_guest_bundle.mjs (0.9 only), tools/build/verify-linux-boot-inputs.mjs | Refactor builders behind verified image inputs |
+| Lifecycle | src/os, dual-slot image and rollback | Roadmap |
 | Lifecycle | coordination/src/updates, control/updates, protocol update definitions, script/build_runtime_release.mjs and script/publish_release.mjs | Retire old delivery path after extracting signed verification, drain, health and rollback behaviour for node and engine updates |
 | Access | coordination/src/protocol/capabilities and guest/windows | Refactor contracts, use Windows behaviour as reference only |
 | Access | Node guest worker and seven-agent service | Retire |
 | Environment | Android and iOS providers | Refactor proven lease logic into future mobile adapters |
 | Environment | Browser automation | Roadmap adapter for the browser workload kind |
 | Environment | Legacy warm pools | Roadmap under D33 |
-| Clients | dashboard/, sdk/typescript/ | Retired by D73. The Console (`apps/console`) and the Rust SDK replace them |
+| Clients | dashboard/, sdk/typescript/ | Retired by D73. The Console (`src/apps/console`) and the Rust SDK replace them |
 | Clients | coordination/src/dashboard.ts, canaveral/web, legacy SDK and consumer schema | Retire gateway, embedded copy and 0.x client path |
 | Foundation | Remaining coordination/ controller, host, CLI, tests, runner enrolment, two-ledger mapping, migration fixtures, Kubernetes node deployment | Retire after consulting behaviour and failure cases |
 | Compute | Hyper-V provider | Retire |
@@ -355,7 +355,7 @@ them, and a Refactor or Roadmap row ports behaviour from that copy.
 
 ## Coverage ownership
 
-Use [core testing](testing.md) and [coverage.yaml](../script/ci/coverage.yaml).
+Use [core testing](testing.md) and [coverage.yaml](../tools/ci/coverage.yaml).
 Each family has one inventory maintainer below. That maintainer checks
 completeness, including job-to-test mappings. The owner of a behaviour
 supplies the tests. For feature and trait IDs, use the implementing module
@@ -363,7 +363,7 @@ above. For cross-boundary traits use the publisher. Foundation owns the
 inventory mechanism and integration checks. Prefixes include
 all suffixes. Keep existing uncovered and unhosted cases visible.
 
-| Maintainer | Coverage families | Inventory under script/ci (omit .coverage.mjs) |
+| Maintainer | Coverage families | Inventory under tools/ci (omit .coverage.mjs) |
 | --- | --- | --- |
 | Foundation | api, command, query, state, trait, error, feature, config-limit, limit, watch-refusal | check-coverage.mjs, lab, native |
 | Clients | cli, mcp-tool | mcp, sdk, console |
@@ -385,6 +385,6 @@ For review, compare Cargo workspace members, domain and daemon modules
 (`npm run check:boundaries -- --report` prints them with their owners),
 `RecordKey`, `Record`, `Subject`, `Collection`, `Resource`, `Mutation` and
 `QueryKind` with these tables. Check the API inventory in both directions
-and run `node script/ci/check-coverage.mjs` with the testing guide's
+and run `node tools/ci/check-coverage.mjs` with the testing guide's
 dependencies. A new family needs a writer, disposition and consumers before
 extraction. Fixture and coverage checks cannot establish hardware support.

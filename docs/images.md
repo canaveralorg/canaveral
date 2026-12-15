@@ -1,26 +1,26 @@
 # Linux desktop and browser images
 
 Two ARM64 disk images carry the guest agent for Linux guests: the
-[desktop image](../tools/desktop-image/README.md) and the
-[browser image](../tools/browser-image/README.md). Both are install-only. The
+[desktop image](../tools/build/desktop-image/README.md) and the
+[browser image](../tools/build/browser-image/README.md). Both are install-only. The
 image holds the agent at `/usr/sbin/canaveral-agent` and nothing starts it, or a
 desktop session or a browser, until the core defines how a target identity, an
 unprivileged user, a workspace mount and a channel reach a guest that boots its
-own disk. The [Linux guest builder](../tools/linux-guest-builder/README.md)
+own disk. The [Linux guest builder](../tools/build/linux-guest-builder/README.md)
 makes the direct-boot inputs for Apple Virtualization and is a separate recipe.
-[Canaveral OS](canaveral-os.md) is the node image.
+[Canaveral OS](../src/os/README.md) is the node image.
 
 ## Inputs
 
 | Input | Where it comes from |
 | --- | --- |
 | Debian 13 genericcloud ARM64 disk and the dated Debian package snapshot | Pinned by SHA-512 in each `build.sh`, which verifies them before customisation |
-| The guest agent | `bash tools/linux-agent/build.sh OUTPUT [PROBE]`, a glibc build for systems no newer than Debian 13 (glibc 2.41) |
-| Node 24.11.0 and `playwright-core` | The browser image only: pinned archive digest and `tools/browser-image/package-lock.json` |
-| Chromium, Firefox, WebKit, the Chromium headless shell and FFmpeg | The browser image only: archives pinned by SHA-256 in `tools/browser-image/browsers.lock` |
+| The guest agent | `bash tools/build/linux-agent/build.sh OUTPUT [PROBE]`, a glibc build for systems no newer than Debian 13 (glibc 2.41) |
+| Node 24.11.0 and `playwright-core` | The browser image only: pinned archive digest and `tools/build/browser-image/package-lock.json` |
+| Chromium, Firefox, WebKit, the Chromium headless shell and FFmpeg | The browser image only: archives pinned by SHA-256 in `tools/build/browser-image/browsers.lock` |
 
 The optional `PROBE` is the session probe, a trial tool built from
-`crates/canaveral-agent/examples/session_probe.rs`. It is uploaded to the
+`src/core/compute/backends/vm/guest-agent/examples/session_probe.rs`. It is uploaded to the
 trial's guest and never installed in an image.
 
 ## Outputs
@@ -39,12 +39,12 @@ ARM64 firmware (`qemu-system-arm`, `qemu-efi-aarch64`), libguestfs
 ImageMagick, run from the checkout:
 
 ```sh
-bash tools/linux-agent/build.sh canaveral-agent session-probe
-sudo bash tools/desktop-image/build.sh desktop-arm64.qcow2 canaveral-agent
-sudo bash tools/image-trial/boot.sh desktop-arm64.qcow2 desktop session-probe
+bash tools/build/linux-agent/build.sh canaveral-agent session-probe
+sudo bash tools/build/desktop-image/build.sh desktop-arm64.qcow2 canaveral-agent
+sudo bash tools/lab/image-trial/boot.sh desktop-arm64.qcow2 desktop session-probe
 ```
 
-Use `tools/browser-image/build.sh` and `browser` for the browser image. The
+Use `tools/build/browser-image/build.sh` and `browser` for the browser image. The
 trial boots a throwaway overlay without a network. It passes when the agent
 starts as an unprivileged user and answers one protocol session, and for the
 browser image when each engine renders a known page. With no KVM, QEMU runs

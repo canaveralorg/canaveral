@@ -1,6 +1,6 @@
 # Third-party notices
 
-Canaveral Console has [its own notices](apps/console/THIRD_PARTY_NOTICES.md).
+Canaveral Console has [its own notices](src/apps/console/THIRD_PARTY_NOTICES.md).
 
 ## Container runtime fixtures
 

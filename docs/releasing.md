@@ -27,12 +27,12 @@ it.
 | `canaveral-<version>-<os>-<arch>.tar.gz` | `canaverald`, `canaveral`, `LICENSE`, `RUST_STD_NOTICES.html`, `THIRD_PARTY_LICENSES.txt` and `THIRD_PARTY_NOTICES.md`, in a directory named like the archive. One archive each for `linux-x86_64`, `linux-arm64` and `macos-arm64`. |
 | `<archive>.cdx.json` | CycloneDX 1.6 bill of materials for that archive |
 | `release.json` | The release record described below |
-| `install.sh` | The [install script](#the-install-script), copied byte for byte from [`script/release/install.sh`](../script/release/install.sh) |
+| `install.sh` | The [install script](#the-install-script), copied byte for byte from [`tools/release/install.sh`](../tools/release/install.sh) |
 | `SHA256SUMS` | SHA-256 of every other file except the signature |
-| `SHA256SUMS.sigstore.json` | Keyless Sigstore bundle that signs `SHA256SUMS` as the [release workflow](#promote-and-publish-a-candidate) at the release tag. It is made from `SHA256SUMS`, so `SHA256SUMS` does not list it (`DETACHED_ASSETS` in [`assets.mjs`](../script/release/assets.mjs)). |
+| `SHA256SUMS.sigstore.json` | Keyless Sigstore bundle that signs `SHA256SUMS` as the [release workflow](#promote-and-publish-a-candidate) at the release tag. It is made from `SHA256SUMS`, so `SHA256SUMS` does not list it (`DETACHED_ASSETS` in [`assets.mjs`](../tools/release/assets.mjs)). |
 
 `release.json` follows
-[`release.schema.json`](../script/release/release.schema.json). It records
+[`release.schema.json`](../tools/release/release.schema.json). It records
 the version, the commit, the run that built the binaries and, per target, the
 digest and size of the archive, the SBOM and each binary. `state_format` holds
 the three formats the installer compares before an upgrade: the SQLite schema,
@@ -47,7 +47,7 @@ builds that differ only there would look like one version with conflicting
 binaries. Check a version or tag with:
 
 ```sh
-node script/release/cli.mjs version v0.10.0-rc.1
+node tools/release/cli.mjs version v0.10.0-rc.1
 ```
 
 The root workspace carries one release version, `[workspace.package].version`
@@ -59,8 +59,8 @@ tag then names the version the tree already carries. A test of the release
 tooling fails when a member declares a version of its own.
 
 ```sh
-node script/release/cli.mjs version --workspace
-node script/release/cli.mjs version v0.10.0-rc.1 --matches-workspace
+node tools/release/cli.mjs version --workspace
+node tools/release/cli.mjs version v0.10.0-rc.1 --matches-workspace
 ```
 
 The second command fails unless the tag names the workspace version.
@@ -91,7 +91,7 @@ placeholders for the Linux targets.
    [signature](#macos-signing-and-final-releases), `adhoc` or `developer-id`.
 
    ```sh
-   node script/release/cli.mjs describe --build target/builds/macos-arm64 --target macos-arm64
+   node tools/release/cli.mjs describe --build target/builds/macos-arm64 --target macos-arm64
    ```
 
 3. Write placeholders for the other targets. They are marked as test data, and
@@ -101,7 +101,7 @@ placeholders for the Linux targets.
    ```sh
    VERSION=$(target/builds/macos-arm64/canaverald --version | cut -d ' ' -f 2)
    for target in linux-x86_64 linux-arm64; do
-     node script/release/test-data.mjs --builds target/builds --target "$target" \
+     node tools/release/test-data.mjs --builds target/builds --target "$target" \
        --version "$VERSION" \
        --state-format "$(target/builds/macos-arm64/canaverald --state-format-version)"
    done
@@ -110,9 +110,9 @@ placeholders for the Linux targets.
 4. Package into a new directory and verify it.
 
    ```sh
-   node script/release/cli.mjs package --builds target/builds --output target/assets \
+   node tools/release/cli.mjs package --builds target/builds --output target/assets \
      --version "$VERSION" --commit "$(git rev-parse HEAD)" --run local --allow-test-data
-   node script/release/cli.mjs verify --assets target/assets --allow-test-data
+   node tools/release/cli.mjs verify --assets target/assets --allow-test-data
    ```
 
 `package` refuses a build when:
@@ -154,7 +154,7 @@ that exact version.
 
 ### Platform floors
 
-Each target in [`assets.mjs`](../script/release/assets.mjs) names the
+Each target in [`assets.mjs`](../tools/release/assets.mjs) names the
 oldest system its binaries must run on: glibc 2.36, that of Debian 12, for
 both Linux targets, and macOS 15.0 for `macos-arm64`. `describe` and
 `package` read each binary and refuse one that needs more:
@@ -188,7 +188,7 @@ gh workflow run release-candidate.yaml --ref main -f version=0.10.0-rc.1
 
 | Job | Does |
 | --- | --- |
-| `plan` | `cli.mjs version <version> --matches-workspace`, then [`candidate.mjs plan`](../script/release/candidate.mjs). It refuses a version other than the workspace version, a final version (without `-rc.N`) unless `CANAVERAL_MACOS_SIGNING` is `enabled`, a version at or above `0.10.0-rc.1` unless the [state goldens](#state-compatibility-from-0100) are frozen and match, a ref other than `refs/heads/main`, a version whose tag exists or that is not above every `v*` tag on `origin`, and a commit whose latest `Verify main validation` run for a push to `main` did not conclude `success`. It names the runner of each build and trial and the validation run. |
+| `plan` | `cli.mjs version <version> --matches-workspace`, then [`candidate.mjs plan`](../tools/release/candidate.mjs). It refuses a version other than the workspace version, a final version (without `-rc.N`) unless `CANAVERAL_MACOS_SIGNING` is `enabled`, a version at or above `0.10.0-rc.1` unless the [state goldens](#state-compatibility-from-0100) are frozen and match, a ref other than `refs/heads/main`, a version whose tag exists or that is not above every `v*` tag on `origin`, and a commit whose latest `Verify main validation` run for a push to `main` did not conclude `success`. It names the runner of each build and trial and the validation run. |
 | `build` | One job per target on GitHub-hosted runners: `cargo build --release --locked` with the path remapping above, then `describe` on the same machine. Linux builds run in a `debian:12` container so the binaries need glibc 2.36 at most; `macos-arm64` builds on `macos-15` with `MACOSX_DEPLOYMENT_TARGET=15.0`. With signing enabled, the macOS build skips `describe` and uploads `unsigned-macos-arm64` instead. |
 | `sign-macos` | Only when `CANAVERAL_MACOS_SIGNING` is `enabled`: [Developer ID signing](#macos-signing-and-final-releases) and notarisation of the macOS binaries, then `describe` on `macos-15`, uploading `build-macos-arm64` |
 | `package` | `package` and `verify` over the three builds, at the dispatched commit. It runs when every build passed and `sign-macos` passed or was skipped. |
@@ -216,12 +216,12 @@ macOS binaries ([decision log](architecture.md#decision-log)).
 
 `describe` reads the code signature of each macOS binary from its
 `LC_CODE_SIGNATURE` load command
-([`signing.mjs`](../script/release/signing.mjs)). It records `adhoc` for the
+([`signing.mjs`](../tools/release/signing.mjs)). It records `adhoc` for the
 linker's signature and `developer-id` when `codesign -dv` names a
 `Developer ID Application` authority. It refuses an unsigned binary, binaries
 signed differently and a signature by any other certificate. `release.json`
 carries that `signature` for each macOS target and never for a Linux one; the
-[schema](../script/release/release.schema.json) allows `adhoc` and
+[schema](../tools/release/release.schema.json) allows `adhoc` and
 `developer-id`. The rule is enforced in three places:
 
 | Where | Refuses |
@@ -235,14 +235,14 @@ A final version is also refused while a
 0.10.0, a single-node install on Linux x86-64 and macOS on Apple silicon, and
 on Linux arm64 a trial or a build that is listed as not trialled. The `verify`
 job of the release workflow runs
-`node script/ci/check-evidence.mjs --release "$VERSION"` before anything is
+`node tools/ci/check-evidence.mjs --release "$VERSION"` before anything is
 signed or published. For a candidate the command only lists the blockers.
 
 The `sign-macos` job of the candidate workflow signs and notarises. It runs on
 `macos-15` in the `release-signing` environment, only when the variable is
 `enabled`. The macOS build then uploads its binaries undescribed as
 `unsigned-macos-arm64`, and
-[`sign-macos.sh`](../script/release/sign-macos.sh):
+[`sign-macos.sh`](../tools/release/sign-macos.sh):
 
 1. checks every credential first and stops, naming the missing ones, before
    it calls any tool;
@@ -311,12 +311,12 @@ git push origin v0.10.0-rc.1
 
 ### The install trial
 
-[`trial.mjs`](../script/release/trial.mjs) installs a candidate on the
+[`trial.mjs`](../tools/release/trial.mjs) installs a candidate on the
 machine it runs on and removes it again. It needs `sudo -n` and changes the
 machine, so run it on a disposable runner or virtual machine only.
 
 ```sh
-node script/release/trial.mjs --assets target/assets --target linux-x86_64 \
+node tools/release/trial.mjs --assets target/assets --target linux-x86_64 \
   [--previous-assets <directory of an earlier release>] --evidence trial.json
 ```
 
@@ -406,9 +406,9 @@ token (`id-token: write`) that the keyless signature needs; every other job
 holds read permissions, and `postcheck` none. The publish job reads the
 candidate from its own run, so it needs no access to the candidate run. Every
 action is pinned to a full commit SHA. A test in
-[`workflow-startup.test.mjs`](../script/ci/workflow-startup.test.mjs) keeps
+[`workflow-startup.test.mjs`](../tools/ci/workflow-startup.test.mjs) keeps
 these permissions, and one in
-[`candidate.test.mjs`](../script/release/candidate.test.mjs) the shape of the
+[`candidate.test.mjs`](../tools/release/candidate.test.mjs) the shape of the
 workflow.
 
 ### Runbook: publish a candidate
@@ -458,14 +458,14 @@ version. The final `0.10.0` needs Developer ID signing first
 
 ## Publish a release
 
-[`publish.mjs`](../script/release/publish.mjs) uploads a verified release
+[`publish.mjs`](../tools/release/publish.mjs) uploads a verified release
 directory as it is; it never rebuilds. `cli.mjs publish` runs it:
 
 ```sh
 # A local directory, for a dry run
-node script/release/cli.mjs publish --assets target/assets --destination dir --root target/published
+node tools/release/cli.mjs publish --assets target/assets --destination dir --root target/published
 # GitHub, with a token that may write releases in GITHUB_TOKEN
-node script/release/cli.mjs publish --assets target/assets --destination github \
+node tools/release/cli.mjs publish --assets target/assets --destination github \
   --repository seventwo-studio/canaveral --notes notes.md
 ```
 
@@ -495,7 +495,7 @@ only. An administrator's release tag is enough to publish: the
 
 ## The install script
 
-[`install.sh`](../script/release/install.sh) is published with every
+[`install.sh`](../tools/release/install.sh) is published with every
 release and covered by `SHA256SUMS`. It is POSIX `sh` and passes
 ShellCheck. It embeds no version, so the same bytes serve every release.
 
@@ -525,7 +525,7 @@ it. The identity is always that of `seventwo-studio/canaveral`, also when
 ## Write the release notes
 
 ```sh
-node script/release/cli.mjs notes --from <previous tag> --to <commit> --output notes.md
+node tools/release/cli.mjs notes --from <previous tag> --to <commit> --output notes.md
 ```
 
 The notes list first-parent commits by their Conventional Commit subject under
@@ -538,14 +538,14 @@ With `--version`, the command writes the full notes of that release, and
 `--candidate` names its `candidate.json`:
 
 ```sh
-node script/release/cli.mjs notes --from <previous tag> --to <commit> \
+node tools/release/cli.mjs notes --from <previous tag> --to <commit> \
   --version 0.10.0-rc.1 --candidate record/candidate.json --output notes.md
 ```
 
 Two sections follow the commit sections:
 
 - **Support** lists each target of
-  [`support.json`](../script/release/support.json). A target in
+  [`support.json`](../tools/release/support.json). A target in
   `supported` is supported for a single-node install. A target in
   `trial_once`, Linux arm64, is "supported (one trial run)" when the
   candidate record holds a passed trial of it, and otherwise "builds, not
@@ -557,11 +557,11 @@ Two sections follow the commit sections:
 
 `support.json` is the one list of supported targets: the candidate record
 requires a passed trial of every `supported` target (`REQUIRED_TRIALS` in
-[`candidate.mjs`](../script/release/candidate.mjs)). To change what a
+[`candidate.mjs`](../tools/release/candidate.mjs)). To change what a
 release supports, edit `support.json` in the change that prepares the
-release, together with [SUPPORT.md](../SUPPORT.md). It may name only the
+release, together with [SUPPORT.md](../.github/SUPPORT.md). It may name only the
 targets in `assets.mjs`, each once, and must support at least one;
-`readSupport` in [`notes.mjs`](../script/release/notes.mjs) refuses
+`readSupport` in [`notes.mjs`](../tools/release/notes.mjs) refuses
 anything else.
 
 When a pull request changes a state format, put one line per format in that
@@ -576,7 +576,7 @@ fails when a format changed and the compatibility changes do not say so, and
 prints the line to add. Several pull requests may each describe one step.
 
 ```sh
-node script/release/cli.mjs gate --previous previous/release.json --next target/assets/release.json --notes notes.md --previous-tag "$previous"
+node tools/release/cli.mjs gate --previous previous/release.json --next target/assets/release.json --notes notes.md --previous-tag "$previous"
 ```
 
 Set `previous` to the tag that supplied the downloaded manifest. The
@@ -599,7 +599,7 @@ From 0.10.0 every release migrates the state an earlier release wrote
 must keep reading are pinned by the state goldens, which freeze at the
 `v0.10.0-rc.1` tag.
 
-[`goldens.json`](../script/release/goldens.json) lists each golden by a
+[`goldens.json`](../tools/release/goldens.json) lists each golden by a
 stable name, its path and a SHA-256: the first-release journal, transcript,
 snapshot, records, Raft log and exchange corpus, the files the node-journal
 golden tests read, and the golden constants kept inline in Rust. An inline
@@ -607,10 +607,10 @@ constant sits between `// golden:begin <name>` and `// golden:end <name>`
 comments, and the manifest hashes the lines between them.
 
 ```sh
-node script/release/goldens.mjs check                              # every golden matches, and its bytes at frozen_at
-node script/release/goldens.mjs check --against-tag v0.10.0-rc.1   # and matches its bytes at this tag too
-node script/release/goldens.mjs update                             # rewrite the hashes, before the freeze only
-node script/release/goldens.mjs freeze v0.10.0-rc.1                # after a clean check
+node tools/release/goldens.mjs check                              # every golden matches, and its bytes at frozen_at
+node tools/release/goldens.mjs check --against-tag v0.10.0-rc.1   # and matches its bytes at this tag too
+node tools/release/goldens.mjs update                             # rewrite the hashes, before the freeze only
+node tools/release/goldens.mjs freeze v0.10.0-rc.1                # after a clean check
 ```
 
 - `check --against-tag v0.10.0-rc.1` runs in `core/tools` on every change
