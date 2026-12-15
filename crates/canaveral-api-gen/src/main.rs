@@ -9,7 +9,7 @@ use canaveral_api_gen::{check, write, Layout};
 
 const USAGE: &str = "\
 usage: canaveral-api-gen <write|check> [--repo DIR] [--root FILE] [--fragments PATTERN]
-                                       [--reader SECTION/NAME]...
+                                       [--out DIR] [--reader SECTION/NAME]...
 
   write   assemble the contract and write api/openapi.yaml and api/openapi.json
   check   assemble the contract and fail if either generated file differs
@@ -19,6 +19,9 @@ usage: canaveral-api-gen <write|check> [--repo DIR] [--root FILE] [--fragments P
   --root FILE          root document, relative to the repository
   --fragments PATTERN  owner fragments, relative to the repository; * and ?
                        match within one path segment
+  --out DIR            write the bundle and the Rust bindings into DIR, relative
+                       to the repository or absolute, instead of api/ and
+                       crates/canaveral-api/src/generated/
   --reader SECTION/NAME
                        a component that only readers of the contract name, so
                        no path needs to reach it; repeat for each, and the
@@ -39,6 +42,7 @@ fn main() -> ExitCode {
     let mut repo = None;
     let mut layout = Layout::default();
     let mut readers: Option<Vec<String>> = None;
+    let mut out: Option<String> = None;
     while let Some(arg) = args.next() {
         let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
         let parsed = match arg.as_str() {
@@ -49,6 +53,7 @@ fn main() -> ExitCode {
             "--repo" => value("--repo").map(|v| repo = Some(PathBuf::from(v))),
             "--root" => value("--root").map(|v| layout.root = v),
             "--fragments" => value("--fragments").map(|v| layout.fragments = v),
+            "--out" => value("--out").map(|v| out = Some(v)),
             "--reader" => value("--reader").map(|v| readers.get_or_insert_with(Vec::new).push(v)),
             "write" | "check" if command.is_none() => {
                 command = Some(arg.clone());
@@ -63,6 +68,9 @@ fn main() -> ExitCode {
     }
     if let Some(readers) = readers {
         layout.readers = readers;
+    }
+    if let Some(out) = out {
+        layout = layout.in_dir(&out);
     }
     let Some(command) = command else {
         eprintln!("{USAGE}");

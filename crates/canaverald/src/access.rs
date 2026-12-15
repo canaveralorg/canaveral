@@ -101,9 +101,6 @@ impl TargetConnector for RefusingConnector {
     }
 }
 
-/// The former name of [`TargetGrant`], kept for one release.
-pub type CapabilityCaller = TargetGrant;
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapabilityCall {
@@ -351,15 +348,15 @@ pub(crate) fn contract_error(error: contract::Error) -> ErrorCode {
 }
 
 #[cfg(test)]
-#[path = "capability_host/heartbeat_tests.rs"]
+#[path = "access/heartbeat_tests.rs"]
 mod heartbeat_tests;
 
 #[cfg(test)]
-#[path = "capability_host/lane_tests.rs"]
+#[path = "access/lane_tests.rs"]
 mod lane_tests;
 
 #[cfg(test)]
-#[path = "capability_host/target_tests.rs"]
+#[path = "access/target_tests.rs"]
 mod target_tests;
 
 #[cfg(test)]

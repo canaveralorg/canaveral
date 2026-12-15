@@ -1,6 +1,6 @@
 use super::capabilities::{decode_call, receive_text, send, SOCKET_SEND_TIMEOUT};
 use super::State;
-use crate::{capability_host, capability_host::TargetGrant, DisplayImage};
+use crate::{access, access::TargetGrant, DisplayImage};
 use axum::extract::ws::{Message, WebSocket};
 use canaveral_capability::{DisplayFrame, DisplayFrames, Operation, CHUNK_BYTES};
 use canaveral_domain::{ErrorCode, Store};
@@ -9,7 +9,7 @@ use std::future::Future;
 use tokio::time::{timeout, Duration, Instant};
 
 pub(super) const SUBPROTOCOL: &str = "canaveral.display.v1";
-const FRAME_WINDOW: u32 = capability_host::DISPLAY_FRAME_BYTES as u32;
+const FRAME_WINDOW: u32 = access::DISPLAY_FRAME_BYTES as u32;
 const IDLE: Duration = Duration::from_secs(300);
 
 #[derive(Deserialize)]
@@ -68,16 +68,13 @@ async fn inner<S: Store>(
     let call = decode_call(open.as_bytes())?;
     call.request
         .validate_arguments()
-        .map_err(capability_host::contract_error)?;
+        .map_err(access::contract_error)?;
     // A subscription is never a mutation: the schema has no mutation field
     // here, so the key is refused even when it is null.
     if call.request.operation != Operation::DisplayFrames || names_mutation(&open) {
         return Err(ErrorCode::InvalidRequest);
     }
-    let args: DisplayFrames = call
-        .request
-        .args()
-        .map_err(capability_host::contract_error)?;
+    let args: DisplayFrames = call.request.args().map_err(access::contract_error)?;
     let mut stream = state
         .capabilities
         .open_display(caller, call.channel, args)

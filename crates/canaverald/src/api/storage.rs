@@ -9,18 +9,19 @@
 use super::{body, input::Decoded, Binding, Endpoint, Ids, Read};
 use crate::ApiResult;
 use axum::{extract::Request, http::Method};
+use canaveral_api::OperationId;
 use canaveral_domain::*;
 use uuid::Uuid;
 
 pub(super) const BINDINGS: &[Binding] = &[
-    ("listVolumes", Endpoint::Volumes),
-    ("getVolume", Endpoint::Volume),
-    ("createVolume", Endpoint::Volume),
-    ("growVolume", Endpoint::Volume),
-    ("deleteVolume", Endpoint::Volume),
-    ("getVolumeRecovery", Endpoint::VolumeRecovery),
-    ("clearVolumeHold", Endpoint::ClearVolumeHold),
-    ("discardVolumeCopy", Endpoint::DiscardVolumeCopy),
+    (OperationId::ListVolumes, Endpoint::Volumes),
+    (OperationId::GetVolume, Endpoint::Volume),
+    (OperationId::CreateVolume, Endpoint::Volume),
+    (OperationId::GrowVolume, Endpoint::Volume),
+    (OperationId::DeleteVolume, Endpoint::Volume),
+    (OperationId::GetVolumeRecovery, Endpoint::VolumeRecovery),
+    (OperationId::ClearVolumeHold, Endpoint::ClearVolumeHold),
+    (OperationId::DiscardVolumeCopy, Endpoint::DiscardVolumeCopy),
 ];
 
 /// Endpoints served outside `query` and `mutation`: none.

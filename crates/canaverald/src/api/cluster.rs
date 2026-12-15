@@ -11,29 +11,36 @@
 use super::{body, input::name, input::Decoded, required, Binding, Endpoint, Ids, Read, State};
 use crate::{auth::token_verifier, diagnostics, ApiResult};
 use axum::{extract::Request, http::Method, response::Response};
+use canaveral_api::OperationId;
 use canaveral_domain::*;
 use serde::Deserialize;
 use uuid::Uuid;
 
 pub(super) const BINDINGS: &[Binding] = &[
-    ("getInstallation", Endpoint::Installation),
-    ("editInstallation", Endpoint::Installation),
-    ("getInstallationDiagnostics", Endpoint::Diagnostics),
-    ("getControlSet", Endpoint::ControlSet),
-    ("manageControlMembership", Endpoint::ControlMembership),
-    ("explainPlacement", Endpoint::Placement),
-    ("listNodes", Endpoint::Nodes),
-    ("getNodeUsage", Endpoint::NodeUsage),
-    ("getJoinMaterial", Endpoint::JoinMaterial),
-    ("getNode", Endpoint::Node),
-    ("editNode", Endpoint::Node),
-    ("removeNode", Endpoint::RemoveNode),
-    ("getNodeDefaults", Endpoint::NodeDefaults),
-    ("setNodeDefaults", Endpoint::NodeDefaults),
-    ("rotateNodeIdentity", Endpoint::NodeIdentity),
-    ("listJoinTokens", Endpoint::JoinTokens),
-    ("createJoinToken", Endpoint::JoinToken),
-    ("revokeJoinToken", Endpoint::JoinToken),
+    (OperationId::GetInstallation, Endpoint::Installation),
+    (OperationId::EditInstallation, Endpoint::Installation),
+    (
+        OperationId::GetInstallationDiagnostics,
+        Endpoint::Diagnostics,
+    ),
+    (OperationId::GetControlSet, Endpoint::ControlSet),
+    (
+        OperationId::ManageControlMembership,
+        Endpoint::ControlMembership,
+    ),
+    (OperationId::ExplainPlacement, Endpoint::Placement),
+    (OperationId::ListNodes, Endpoint::Nodes),
+    (OperationId::GetNodeUsage, Endpoint::NodeUsage),
+    (OperationId::GetJoinMaterial, Endpoint::JoinMaterial),
+    (OperationId::GetNode, Endpoint::Node),
+    (OperationId::EditNode, Endpoint::Node),
+    (OperationId::RemoveNode, Endpoint::RemoveNode),
+    (OperationId::GetNodeDefaults, Endpoint::NodeDefaults),
+    (OperationId::SetNodeDefaults, Endpoint::NodeDefaults),
+    (OperationId::RotateNodeIdentity, Endpoint::NodeIdentity),
+    (OperationId::ListJoinTokens, Endpoint::JoinTokens),
+    (OperationId::CreateJoinToken, Endpoint::JoinToken),
+    (OperationId::RevokeJoinToken, Endpoint::JoinToken),
 ];
 
 /// Endpoints that answer an anonymous caller with 404 instead of 401.

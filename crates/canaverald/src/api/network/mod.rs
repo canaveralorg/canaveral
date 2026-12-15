@@ -13,6 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use canaveral_api::OperationId;
 use canaveral_domain::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -21,34 +22,70 @@ use uuid::Uuid;
 pub(crate) mod hostname;
 
 pub(super) const BINDINGS: &[Binding] = &[
-    ("listRoutes", Endpoint::PermanentList(PermanentKind::Route)),
-    ("getRoute", Endpoint::PermanentItem(PermanentKind::Route)),
-    ("createRoute", Endpoint::PermanentItem(PermanentKind::Route)),
-    ("editRoute", Endpoint::PermanentItem(PermanentKind::Route)),
-    ("deleteRoute", Endpoint::PermanentItem(PermanentKind::Route)),
     (
-        "manageRoute",
+        OperationId::ListRoutes,
+        Endpoint::PermanentList(PermanentKind::Route),
+    ),
+    (
+        OperationId::GetRoute,
+        Endpoint::PermanentItem(PermanentKind::Route),
+    ),
+    (
+        OperationId::CreateRoute,
+        Endpoint::PermanentItem(PermanentKind::Route),
+    ),
+    (
+        OperationId::EditRoute,
+        Endpoint::PermanentItem(PermanentKind::Route),
+    ),
+    (
+        OperationId::DeleteRoute,
+        Endpoint::PermanentItem(PermanentKind::Route),
+    ),
+    (
+        OperationId::ManageRoute,
         Endpoint::PermanentManagement(PermanentKind::Route),
     ),
-    ("getHostnameLimits", Endpoint::HostnameLimits),
-    ("setHostnameLimits", Endpoint::HostnameLimits),
-    ("getSharedWebListeners", Endpoint::SharedWebListeners),
-    ("setSharedWebListeners", Endpoint::SharedWebListeners),
-    ("getHostname", Endpoint::Hostname),
-    ("claimHostname", Endpoint::Hostname),
-    ("withdrawHostname", Endpoint::Hostname),
-    ("verifyHostname", Endpoint::HostnameVerification),
-    ("getIngressLimits", Endpoint::IngressLimits),
-    ("setIngressLimits", Endpoint::IngressLimits),
-    ("getIngressAddresses", Endpoint::IngressAddresses),
-    ("setIngressAddresses", Endpoint::IngressAddresses),
-    ("getIngressDelegation", Endpoint::IngressDelegation),
-    ("setIngressDelegation", Endpoint::IngressDelegation),
-    ("getIngressPermission", Endpoint::IngressPermission),
-    ("setIngressPermission", Endpoint::IngressPermission),
-    ("getIngressPublication", Endpoint::IngressPublication),
-    ("publishIngress", Endpoint::IngressPublication),
-    ("withdrawIngress", Endpoint::IngressPublication),
+    (OperationId::GetHostnameLimits, Endpoint::HostnameLimits),
+    (OperationId::SetHostnameLimits, Endpoint::HostnameLimits),
+    (
+        OperationId::GetSharedWebListeners,
+        Endpoint::SharedWebListeners,
+    ),
+    (
+        OperationId::SetSharedWebListeners,
+        Endpoint::SharedWebListeners,
+    ),
+    (OperationId::GetHostname, Endpoint::Hostname),
+    (OperationId::ClaimHostname, Endpoint::Hostname),
+    (OperationId::WithdrawHostname, Endpoint::Hostname),
+    (OperationId::VerifyHostname, Endpoint::HostnameVerification),
+    (OperationId::GetIngressLimits, Endpoint::IngressLimits),
+    (OperationId::SetIngressLimits, Endpoint::IngressLimits),
+    (OperationId::GetIngressAddresses, Endpoint::IngressAddresses),
+    (OperationId::SetIngressAddresses, Endpoint::IngressAddresses),
+    (
+        OperationId::GetIngressDelegation,
+        Endpoint::IngressDelegation,
+    ),
+    (
+        OperationId::SetIngressDelegation,
+        Endpoint::IngressDelegation,
+    ),
+    (
+        OperationId::GetIngressPermission,
+        Endpoint::IngressPermission,
+    ),
+    (
+        OperationId::SetIngressPermission,
+        Endpoint::IngressPermission,
+    ),
+    (
+        OperationId::GetIngressPublication,
+        Endpoint::IngressPublication,
+    ),
+    (OperationId::PublishIngress, Endpoint::IngressPublication),
+    (OperationId::WithdrawIngress, Endpoint::IngressPublication),
 ];
 
 /// Endpoints served outside `query` and `mutation`: the hostname proof, run

@@ -33,8 +33,8 @@ fn resolve<'a>(api: &'a Value, value: &'a Value) -> &'a Value {
     }
 }
 
-fn described() -> BTreeMap<String, Operation> {
-    let api = description();
+/// The operations of any contract document, by operationId.
+fn described_in(api: &Value) -> BTreeMap<String, Operation> {
     let mut operations = BTreeMap::new();
     for (path, item) in api["paths"].as_mapping().unwrap() {
         for method in ["get", "put", "post", "patch", "delete"] {
@@ -45,7 +45,7 @@ fn described() -> BTreeMap<String, Operation> {
                 .iter()
                 .filter_map(|holder| holder.get("parameters")?.as_sequence())
                 .flatten()
-                .map(|parameter| resolve(&api, parameter))
+                .map(|parameter| resolve(api, parameter))
                 .collect();
             let named = |place: &str| {
                 let held = parameters.iter().filter(|one| one["in"] == place);
@@ -66,8 +66,19 @@ fn described() -> BTreeMap<String, Operation> {
     operations
 }
 
-#[test]
-fn every_operation_matches_the_api_description() {
+/// How the SDK's routes compare with a contract document.
+#[derive(Debug, Default)]
+struct Coverage {
+    /// Operations of the document without an SDK route.
+    uncovered: Vec<String>,
+    /// SDK routes whose operation the document does not have.
+    unknown: Vec<String>,
+    /// SDK routes that differ from the document's operation.
+    mismatched: Vec<String>,
+}
+
+/// Compares `canaveral_sdk::routes()` with the contract document `api`.
+fn coverage(api: &Value) -> Coverage {
     let covered: BTreeMap<_, _> = routes()
         .map(|route| {
             let operation = Operation {
@@ -81,18 +92,53 @@ fn every_operation_matches_the_api_description() {
         })
         .collect();
     assert_eq!(covered.len(), routes().count(), "an operationId repeats");
-    let described = described();
+    let described = described_in(api);
+    let mut coverage = Coverage::default();
     for (id, operation) in &covered {
-        let Some(expected) = described.get(id) else {
-            panic!("the API description has no operation {id}");
-        };
-        assert_eq!(operation, expected, "{id}");
+        match described.get(id) {
+            None => coverage.unknown.push(id.clone()),
+            Some(expected) if expected != operation => coverage
+                .mismatched
+                .push(format!("{id}: {operation:?} != {expected:?}")),
+            Some(_) => {}
+        }
     }
-    let missing: Vec<_> = described
+    coverage.uncovered = described
         .keys()
         .filter(|id| !covered.contains_key(*id))
+        .cloned()
         .collect();
-    assert!(missing.is_empty(), "the SDK does not cover {missing:?}");
+    coverage
+}
+
+#[test]
+fn every_operation_matches_the_api_description() {
+    let coverage = coverage(&description());
+    assert!(
+        coverage.unknown.is_empty(),
+        "the API description has no operation {:?}",
+        coverage.unknown
+    );
+    assert!(coverage.mismatched.is_empty(), "{:?}", coverage.mismatched);
+    assert!(
+        coverage.uncovered.is_empty(),
+        "the SDK does not cover {:?}",
+        coverage.uncovered
+    );
+}
+
+/// The contract probe's operation has no SDK method, so comparing the SDK
+/// with the probe's fragment reports it: an operation the SDK misses fails.
+#[test]
+fn an_operation_without_an_sdk_method_is_reported() {
+    let probe: Value = serde_yaml_ng::from_str(include_str!(
+        "../../../crates/canaveral-contract-probe/api.yaml"
+    ))
+    .unwrap();
+    let coverage = coverage(&probe);
+    assert_eq!(coverage.uncovered, ["getContractProbe"]);
+    assert!(coverage.mismatched.is_empty(), "{:?}", coverage.mismatched);
+    assert_eq!(coverage.unknown.len(), routes().count());
 }
 
 #[test]

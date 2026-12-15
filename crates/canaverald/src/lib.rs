@@ -3,10 +3,10 @@
 
 //! HTTP control plane and local host supervision for Canaveral.
 
+mod access;
 pub mod acme;
 mod api;
 mod auth;
-mod capability_host;
 pub mod compute;
 #[doc(hidden)]
 pub mod container_output;
@@ -16,7 +16,7 @@ pub use control_membership::{ControlDomainEffect, ControlMembershipRequest, Memb
 pub mod control_proof;
 pub mod control_renewal;
 mod cursor;
-pub use capability_host::remote as capability_channel;
+pub use access::remote as capability_channel;
 
 mod diagnostics;
 mod host;
@@ -28,17 +28,17 @@ mod transport;
 mod watch;
 pub mod workload_host;
 
-pub use api::{build, ApiConfig, ApiPorts, CapabilityPorts, HostnameTxtResolver, TxtLookup};
-pub use capability_host::{
-    AgentConnection, CapabilityCall, CapabilityCaller, CapabilityFuture, CapabilityHop,
-    CapabilityProvider, CapabilityResult, DisplayImage, DisplayStream, FileTransferRoute,
-    HostCapabilityProvider, LifecycleAttempt, LifecycleAuthority, LifecycleDriver,
-    LifecycleObservation, LifecycleOperation, LifecyclePower, LifecycleProvider, LifecycleSequence,
-    LifecycleStatus, NetworkEvent, NetworkHandle, NetworkOperation, ProviderBindings, RfbEndpoint,
-    RfbProvider, RfbSocket, SshBinding, SshCredential, SshEndpoint, SshHostKey, SshKey,
-    SshProjectSecret, SshProvider, SshSecretResolver, SshSocket, SshTransports, SshUnresolved,
-    TargetAdvertisement, TargetConnector,
+pub use access::{
+    AgentConnection, CapabilityCall, CapabilityFuture, CapabilityHop, CapabilityProvider,
+    CapabilityResult, DisplayImage, DisplayStream, FileTransferRoute, HostCapabilityProvider,
+    LifecycleAttempt, LifecycleAuthority, LifecycleDriver, LifecycleObservation,
+    LifecycleOperation, LifecyclePower, LifecycleProvider, LifecycleSequence, LifecycleStatus,
+    NetworkEvent, NetworkHandle, NetworkOperation, ProviderBindings, RfbEndpoint, RfbProvider,
+    RfbSocket, SshBinding, SshCredential, SshEndpoint, SshHostKey, SshKey, SshProjectSecret,
+    SshProvider, SshSecretResolver, SshSocket, SshTransports, SshUnresolved, TargetAdvertisement,
+    TargetConnector,
 };
+pub use api::{build, ApiConfig, ApiPorts, CapabilityPorts, HostnameTxtResolver, TxtLookup};
 
 pub use diagnostics::{ControlSetReport, Diagnostics, UnconfirmedMember};
 pub use host::{initialise, initialise_durable, inventory, Bootstrap, NodeIdentity};

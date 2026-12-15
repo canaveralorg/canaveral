@@ -28,6 +28,7 @@ flowchart LR
     canaveral_api_gen["canaveral-api-gen"]
     canaveral_capability["canaveral-capability"]
     canaveral_container["canaveral-container"]
+    canaveral_contract_probe["canaveral-contract-probe"]
     canaveral_domain["canaveral-domain"]
     canaveral_image_cache["canaveral-image-cache"]
     canaveral_install["canaveral-install"]
@@ -54,6 +55,8 @@ flowchart LR
   canaveral_agent --> canaveral_capability
   canaveral_agent_protocol --> canaveral_capability
   canaveral_container --> canaveral_domain
+  canaveral_contract_probe --> canaveral_api
+  canaveral_contract_probe --> canaveral_api_gen
   canaveral_domain --> canaveral_api
   canaveral_install --> canaveral_store
   canaveral_network -.-> canaveral_mesh
@@ -82,10 +85,11 @@ flowchart LR
 | `canaveral-boot-bundle` | `crates/boot-bundle/` | root | `canaveral-agent-protocol` |  |
 | `canaveral-agent` | `crates/canaveral-agent/` | root | `canaveral-agent-protocol`, `canaveral-capability` |  |
 | `canaveral-agent-protocol` | `crates/canaveral-agent-protocol/` | root | `canaveral-capability` | `canaveral-boot-bundle`, `canaveral-agent`, `canaverald` |
-| `canaveral-api` | `crates/canaveral-api/` | root |  | `canaveral-domain`, `canaverald` |
-| `canaveral-api-gen` | `crates/canaveral-api-gen/` | root |  |  |
+| `canaveral-api` | `crates/canaveral-api/` | root |  | `canaveral-contract-probe`, `canaveral-domain`, `canaverald` |
+| `canaveral-api-gen` | `crates/canaveral-api-gen/` | root |  | `canaveral-contract-probe` |
 | `canaveral-capability` | `crates/canaveral-capability/` | root |  | `canaveral-agent`, `canaveral-agent-protocol`, `canaverald` |
 | `canaveral-container` | `crates/canaveral-container/` | root | `canaveral-domain` | `canaverald` |
+| `canaveral-contract-probe` | `crates/canaveral-contract-probe/` | root | `canaveral-api`, `canaveral-api-gen` |  |
 | `canaveral-domain` | `crates/canaveral-domain/` | root | `canaveral-api` | `canaveral-cli (dev)`, `canaveral-container`, `canaveral-store`, `canaverald`, `canaveral-sdk (dev)` |
 | `canaveral-image-cache` | `crates/canaveral-image-cache/` | root |  |  |
 | `canaveral-install` | `crates/canaveral-install/` | root | `canaveral-store` | `canaverald` |

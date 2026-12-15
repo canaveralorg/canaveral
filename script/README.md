@@ -8,6 +8,8 @@ private. It has no dependencies and publishes nothing.
 | `npm run setup` | Installs the locked `script/core` dependencies, then the hooks |
 | `npm run hooks` | Points Git at `.githooks` and nothing else; the logic is in `githooks.mjs` |
 | `npm run test:tools` | Runs the tests beside the scripts in this directory and in `release/` |
+| `npm run generate` | Runs `generate.mjs`: regenerates the API bundle, the Rust server bindings, the SDK's generated code and the API reference, in that order |
+| `npm run check:generated` | `generate.mjs --check`: read-only; fails on a stale, hand-edited or unmarked generated output and runs the single-source guard (`--guard` runs the guard alone), see [core testing](../docs/core/testing.md) |
 | `node --test script/core/*.test.mjs` | Runs the validation tooling tests; needs `npm --prefix script/core ci` or `npm run setup` first |
 | `node --test script/lab/lab.test.mjs` | Runs the rehearsal lab tests |
 | `node --test tools/linux-guest-builder/*.test.mjs` | Runs the Linux guest builder tests |
@@ -93,7 +95,7 @@ deletes its line in the same commit. A path reached through a glob import of
 binary (`canaverald-bin::…`, rooted at `crates/canaverald/src/main.rs`) to its
 owner in the [ownership map](../docs/core/ownership.md). A module that has a
 mapped child maps all of its children, as `canaveral-domain::apply`,
-`canaverald::capability_host`, `canaverald::reconcile` and
+`canaverald::access`, `canaverald::reconcile` and
 `canaverald-bin::remote_placement` do. Test modules (`tests`, `*_tests`) are
 not mapped. An entry reads:
 

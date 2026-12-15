@@ -1,0 +1,18 @@
+{
+  "openapi": "3.1.0",
+  "paths": {
+    "/widgets/{widgetId}": {
+      "get": {
+        "operationId": "getWidget"
+      },
+      "delete": {
+        "operationId": "deleteWidget"
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "/api/v1"
+    }
+  ]
+}

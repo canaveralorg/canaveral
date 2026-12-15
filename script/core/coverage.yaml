@@ -94,6 +94,24 @@ coverage:
         tests:
           - generated_handler::generated_get_installation_matches_the_router
   - capabilities:
+      - feature:contract-single-source
+    checks:
+      - job: validate
+        tests:
+          - "boundaries::the contract probe is test-only: nothing depends on it and the real contract never holds its path"
+      - job: core/tools
+        commands:
+          - npm run test:tools
+  - capabilities:
+      - feature:generated-outputs-single-source
+    checks:
+      - job: core/foundation
+        commands:
+          - npm run check:generated
+      - job: core/tools
+        commands:
+          - npm run test:tools
+  - capabilities:
       - feature:container-runtime-pins
     checks:
       - job: core/container
@@ -6255,9 +6273,9 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::heartbeat_tests::display_delivery_refreshes_the_mixed_channel_idle_deadline
-          - canaverald::capability_host::rfb::tests::superseded_display_images_are_released_while_the_viewer_is_stalled
-          - canaverald::capability_host::rfb::protocol::tests::png_uses_rgb24_and_stays_within_the_maximum_frame
+          - canaverald::access::heartbeat_tests::display_delivery_refreshes_the_mixed_channel_idle_deadline
+          - canaverald::access::rfb::tests::superseded_display_images_are_released_while_the_viewer_is_stalled
+          - canaverald::access::rfb::protocol::tests::png_uses_rgb24_and_stays_within_the_maximum_frame
           - http::capability_routes::rfb::rfb_socket_refuses_public_paths_symlinks_and_regular_files
           - http::capability_routes::rfb::display_credit_controls_reads_and_input_reaches_only_the_bound_endpoint
           - http::capability_routes::rfb::display_child_endpoint_refuses_excess_credit_and_allows_resume
@@ -6276,13 +6294,13 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::rfb::protocol::tests::handshake_validates_dimensions_pixel_format_and_name_before_allocation
-          - canaverald::capability_host::rfb::protocol::tests::handshake_refuses_other_versions_security_and_failed_authentication
-          - canaverald::capability_host::rfb::protocol::tests::refuses_oversized_count_sizes_copy_source_and_unrequested_encodings
-          - canaverald::capability_host::rfb::protocol::tests::cumulative_rectangles_cannot_cover_more_than_one_surface
-          - canaverald::capability_host::rfb::protocol::tests::a_server_stalled_mid_rectangle_hits_the_total_read_deadline
-          - canaverald::capability_host::rfb::protocol::tests::seeded_hostile_frames_stay_within_the_allocated_surface
-          - canaverald::capability_host::rfb::protocol::tests::raw_copy_rect_and_desktop_size_are_bounded
+          - canaverald::access::rfb::protocol::tests::handshake_validates_dimensions_pixel_format_and_name_before_allocation
+          - canaverald::access::rfb::protocol::tests::handshake_refuses_other_versions_security_and_failed_authentication
+          - canaverald::access::rfb::protocol::tests::refuses_oversized_count_sizes_copy_source_and_unrequested_encodings
+          - canaverald::access::rfb::protocol::tests::cumulative_rectangles_cannot_cover_more_than_one_surface
+          - canaverald::access::rfb::protocol::tests::a_server_stalled_mid_rectangle_hits_the_total_read_deadline
+          - canaverald::access::rfb::protocol::tests::seeded_hostile_frames_stay_within_the_allocated_surface
+          - canaverald::access::rfb::protocol::tests::raw_copy_rect_and_desktop_size_are_bounded
   - capabilities:
       - error:display_size_exceeded
       - feature:host-display-fault-recovery
@@ -6296,8 +6314,8 @@ coverage:
           - http::capability_routes::rfb::idle_display_keeps_the_view_and_detach_releases_input
           - http::capability_routes::rfb::display_truncated_frame_never_completes_after_lease_end
           - http::capability_routes::rfb::display_restart_ends_the_old_view_and_uses_the_new_endpoint
-          - canaverald::capability_host::rfb::protocol::tests::incremental_idle_can_stay_silent_and_interleaved_notices_are_discarded
-          - canaverald::capability_host::rfb::protocol::tests::silent_full_frame_times_out_even_after_bell
+          - canaverald::access::rfb::protocol::tests::incremental_idle_can_stay_silent_and_interleaved_notices_are_discarded
+          - canaverald::access::rfb::protocol::tests::silent_full_frame_times_out_even_after_bell
   - capabilities:
       - feature:host-rfb-input-channel-and-live-admission
     checks:
@@ -6305,18 +6323,18 @@ coverage:
         tests:
           - http::capability_routes::rfb::input_only_applies_http_wire_event_budget_without_requesting_frames
           - http::capability_routes::rfb::display_truncated_frame_never_completes_after_lease_end
-          - canaverald::capability_host::rfb::tests::stale_channel_cannot_write_input_on_a_live_rfb_connection
-          - canaverald::capability_host::heartbeat_tests::host_call_queued_before_revocation_never_reaches_the_provider
+          - canaverald::access::rfb::tests::stale_channel_cannot_write_input_on_a_live_rfb_connection
+          - canaverald::access::heartbeat_tests::host_call_queued_before_revocation_never_reaches_the_provider
   - capabilities:
       - feature:host-rfb-input-mapping-and-budget
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::rfb::input::tests::key_table_round_trips_press_and_release_and_refuses_unmapped_keys
-          - canaverald::capability_host::rfb::input::tests::scroll_emits_bounded_wheel_pulses_and_preserves_held_buttons
-          - canaverald::capability_host::rfb::input::tests::text_types_shifted_ascii_and_restores_held_modifiers
+          - canaverald::access::rfb::input::tests::key_table_round_trips_press_and_release_and_refuses_unmapped_keys
+          - canaverald::access::rfb::input::tests::scroll_emits_bounded_wheel_pulses_and_preserves_held_buttons
+          - canaverald::access::rfb::input::tests::text_types_shifted_ascii_and_restores_held_modifiers
           - http::capability_routes::rfb::display_qemu_software_smoke
-          - canaverald::capability_host::rfb::tests::input_budget_refuses_excess_and_refills_once_per_second
+          - canaverald::access::rfb::tests::input_budget_refuses_excess_and_refills_once_per_second
           - http::capability_routes::rfb::display_credit_controls_reads_and_input_reaches_only_the_bound_endpoint
   - capabilities:
       - trait:SshEndpoint.connect
@@ -6337,7 +6355,7 @@ coverage:
         tests:
           - http::capability_routes::ssh::ssh_cancel_after_an_exit_status_keeps_trailing_output
           - http::capability_routes::ssh::ssh_acknowledged_cancel_closes_its_channel_and_transport
-          - canaverald::capability_host::ssh::process::tests::only_an_acknowledged_signal_cancel_discards_later_output
+          - canaverald::access::ssh::process::tests::only_an_acknowledged_signal_cancel_discards_later_output
           - http::capability_routes::ssh::ssh_passes_the_shared_process_checks
           - http::capability_routes::ssh::ssh_passes_the_shared_file_checks
           - http::capability_routes::ssh::ssh_openssh_unprivileged_smoke
@@ -6347,7 +6365,7 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::ssh::transport::tests::the_client_never_rekeys_on_time_and_keeps_the_byte_limits
+          - canaverald::access::ssh::transport::tests::the_client_never_rekeys_on_time_and_keeps_the_byte_limits
           - http::capability_routes::ssh::ssh_rekey_closes_the_unverified_transport
   - capabilities:
       - feature:ssh-per-job-transport-isolation
@@ -6365,7 +6383,7 @@ coverage:
       - job: core/foundation
         tests:
           - http::capability_routes::ssh::ssh_transport_bound_refuses_instead_of_queueing
-          - canaverald::capability_host::ssh::transport::tests::each_bound_refuses_its_extra_transport_without_waiting
+          - canaverald::access::ssh::transport::tests::each_bound_refuses_its_extra_transport_without_waiting
   - capabilities:
       - feature:ssh-job-transport-closed-on-every-exit
     checks:
@@ -6377,14 +6395,14 @@ coverage:
           - http::capability_routes::ssh::ssh_credential_and_attested_key_refusals_do_not_create_a_tofu_pin
           - http::capability_routes::ssh::ssh_pty_bad_dimensions_and_rejection_leave_no_open_channel
           - http::capability_routes::ssh::ssh_output_flood_is_bounded_and_lease_end_closes_the_transport
-          - canaverald::capability_host::ssh::transport::tests::a_panicking_job_task_closes_its_transport_and_returns_its_permits
+          - canaverald::access::ssh::transport::tests::a_panicking_job_task_closes_its_transport_and_returns_its_permits
   - capabilities:
       - feature:ssh-liveness-probe-bounded
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::ssh::transport::tests::liveness_keeps_one_probe_outstanding_and_stops_when_it_is_unanswered
-          - canaverald::capability_host::ssh::transport::tests::an_idle_answering_transport_outlives_the_inactivity_timeout
+          - canaverald::access::ssh::transport::tests::liveness_keeps_one_probe_outstanding_and_stops_when_it_is_unanswered
+          - canaverald::access::ssh::transport::tests::an_idle_answering_transport_outlives_the_inactivity_timeout
   - capabilities:
       - feature:ssh-refuses-server-opened-channels
     checks:
@@ -6397,7 +6415,7 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::ssh::transport::tests::injected_keys_are_fresh_and_expose_only_the_public_half
+          - canaverald::access::ssh::transport::tests::injected_keys_are_fresh_and_expose_only_the_public_half
           - http::capability_routes::ssh::ssh_project_secret_stays_out_of_captured_logs_and_responses
           - http::capability_routes::ssh::ssh_and_rfb_share_lifecycle_binding_and_restart_fences_old_channels
   - capabilities:
@@ -6413,15 +6431,15 @@ coverage:
           - http::capability_routes::ssh::ssh_output_flood_is_bounded_and_lease_end_closes_the_transport
           - http::capability_routes::ssh::ssh_revocation_interrupts_a_command_waiting_for_its_exec_reply
           - http::capability_routes::ssh::ssh_and_rfb_share_lifecycle_binding_and_restart_fences_old_channels
-          - canaverald::capability_host::heartbeat_tests::host_call_queued_before_revocation_never_reaches_the_provider
-          - canaverald::capability_host::ssh::process::tests::command_output_exhaustion_caps_memory_and_terminal_replay_keeps_the_tail
+          - canaverald::access::heartbeat_tests::host_call_queued_before_revocation_never_reaches_the_provider
+          - canaverald::access::ssh::process::tests::command_output_exhaustion_caps_memory_and_terminal_replay_keeps_the_tail
   - capabilities:
       - feature:ssh-bounded-phases-and-parsing
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::ssh::transport::tests::oversized_ssh_banner_and_packet_are_refused_without_waiting_for_more_bytes
-          - canaverald::capability_host::ssh::transport::tests::attachment_identification_and_key_exchange_stalls_time_out
+          - canaverald::access::ssh::transport::tests::oversized_ssh_banner_and_packet_are_refused_without_waiting_for_more_bytes
+          - canaverald::access::ssh::transport::tests::attachment_identification_and_key_exchange_stalls_time_out
           - http::capability_routes::ssh::ssh_auth_channel_open_and_subsystem_phases_have_deadlines
   - capabilities:
       - feature:bootstrap-host-enrolment-and-daemon-restart
@@ -6474,7 +6492,7 @@ coverage:
           - http::capability_routes::ssh::ssh_exit_evidence_survives_deadline_without_channel_close
           - http::capability_routes::ssh::ssh_cancel_without_exit_report_cannot_succeed
           - http::capability_routes::ssh::ssh_process_timeout_without_an_exit_report_is_unknown
-          - canaverald::capability_host::ssh::process::tests::a_signal_exit_reports_its_portable_number
+          - canaverald::access::ssh::process::tests::a_signal_exit_reports_its_portable_number
           - http::capability_routes::ssh::ssh_changed_host_key_is_refused_before_authentication_and_unknown_exec_is_held
   - capabilities:
       - feature:ssh-command-slots-retain-unread-output
@@ -6486,7 +6504,7 @@ coverage:
           - http::capability_routes::ssh::ssh_output_flood_is_bounded_and_lease_end_closes_the_transport
           - http::capability_routes::ssh::ssh_both_terminal_routes_refuse_a_stale_reattachment
           - http::capability_routes::ssh::ssh_pty_bad_dimensions_and_rejection_leave_no_open_channel
-          - canaverald::capability_host::ssh::process::tests::repeated_pty_cursor_does_not_extend_the_exact_attach_deadline
+          - canaverald::access::ssh::process::tests::repeated_pty_cursor_does_not_extend_the_exact_attach_deadline
   - capabilities:
       - feature:ssh-unconfirmed-publication-and-transport-retirement
     checks:
@@ -6494,13 +6512,13 @@ coverage:
         tests:
           - http::capability_routes::ssh::ssh_sftp_lost_rename_reply_is_held_without_a_second_commit
           - http::capability_routes::ssh::ssh_sftp_checks_eof_slots_scan_and_atomic_replace
-          - canaverald::capability_host::heartbeat_tests::abandoned_host_call_requires_channel_retirement
+          - canaverald::access::heartbeat_tests::abandoned_host_call_requires_channel_retirement
   - capabilities:
       - feature:ssh-execution-state-retirement
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::ssh::tests::dropping_the_execution_guard_releases_an_inherited_lock
+          - canaverald::access::ssh::tests::dropping_the_execution_guard_releases_an_inherited_lock
           - http::capability_routes::ssh::ssh_unresolved_records_are_read_before_removal_and_removal_waits_for_providers
   - capabilities:
       - trait:TargetConnector.lifecycle
@@ -6511,8 +6529,8 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::lifecycle::tests::lifecycle_conformance_against_fake_driver
-          - canaverald::capability_host::target_tests::the_lifecycle_fence_answers_through_the_authority
+          - canaverald::access::lifecycle::tests::lifecycle_conformance_against_fake_driver
+          - canaverald::access::target_tests::the_lifecycle_fence_answers_through_the_authority
           - http::capability_routes::lifecycle::lifecycle_conformance_against_child_driver
   - capabilities:
       - trait:LifecycleDriver.record_sequence
@@ -6521,9 +6539,9 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::lifecycle::tests::dropping_the_directory_lock_releases_an_inherited_description
-          - canaverald::capability_host::lifecycle::tests::lifecycle_reopen_holds_missing_and_rolled_back_ledgers
-          - canaverald::capability_host::lifecycle::tests::lifecycle_execution_rechecks_the_persisted_pending_record_before_effect
+          - canaverald::access::lifecycle::tests::dropping_the_directory_lock_releases_an_inherited_description
+          - canaverald::access::lifecycle::tests::lifecycle_reopen_holds_missing_and_rolled_back_ledgers
+          - canaverald::access::lifecycle::tests::lifecycle_execution_rechecks_the_persisted_pending_record_before_effect
           - http::capability_routes::lifecycle::lifecycle_http_holds_missing_or_old_ledger_and_refuses_stale_agent
           - http::capability_routes::lifecycle::lifecycle_daemon_crash_recovers_each_effect_boundary
   - capabilities:
@@ -6531,7 +6549,7 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::lifecycle::tests::lifecycle_prepare_refuses_a_replaced_execution
+          - canaverald::access::lifecycle::tests::lifecycle_prepare_refuses_a_replaced_execution
           - http::capability_routes::lifecycle::lifecycle_http_reports_agent_drift_and_execution_replacement
           - http::capability_routes::lifecycle::lifecycle_http_restart_refuses_an_unchanged_agent
   - capabilities:
@@ -6549,8 +6567,8 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::lifecycle::tests::unknown_effect_requires_definite_observation_of_the_same_attempt
-          - canaverald::capability_host::lifecycle::tests::lifecycle_effect_deadline_preserves_the_hold
+          - canaverald::access::lifecycle::tests::unknown_effect_requires_definite_observation_of_the_same_attempt
+          - canaverald::access::lifecycle::tests::lifecycle_effect_deadline_preserves_the_hold
           - http::capability_routes::lifecycle::lifecycle_daemon_crash_recovers_each_effect_boundary
   - capabilities:
       - limit:MAX_LIFECYCLE_RECEIPTS
@@ -6559,7 +6577,7 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::lifecycle::tests::lifecycle_receipts_remain_replayable_at_the_ledger_limit
+          - canaverald::access::lifecycle::tests::lifecycle_receipts_remain_replayable_at_the_ledger_limit
   - capabilities:
       - trait:CapabilityHop.channel_end
       - feature:lifecycle-agent-teardown-and-reattestation
@@ -6601,14 +6619,14 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::network::tests::close_invalidates_ticket_before_stream_retirement
+          - canaverald::access::network::tests::close_invalidates_ticket_before_stream_retirement
           - http::capability_routes::network_websockets_route_duplex_and_isolate_tickets
   - capabilities:
       - feature:network-unread-close-discards-without-abort
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::lane_tests::closed_network_stream_with_unread_bytes_retires_without_abort
+          - canaverald::access::lane_tests::closed_network_stream_with_unread_bytes_retires_without_abort
       - job: core/capability-agent
         tests:
           - node_driver::closed_stream_with_unread_bytes_is_not_admitted
@@ -6620,8 +6638,8 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::lane_tests::terminal_reconnect_validation_error_answers_only_that_call
-          - canaverald::capability_host::lane_tests::terminal_reconnect_without_stream_capacity_is_busy_for_that_call
+          - canaverald::access::lane_tests::terminal_reconnect_validation_error_answers_only_that_call
+          - canaverald::access::lane_tests::terminal_reconnect_without_stream_capacity_is_busy_for_that_call
   - capabilities:
       - feature:network-write-drain
     checks:
@@ -6699,9 +6717,9 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::tests::one_channel_per_lease_and_session_admission_is_bounded
-          - canaverald::capability_host::target_tests::a_grant_is_keyed_by_its_lease
-          - canaverald::capability_host::target_tests::an_ended_lease_refuses_every_hop_call_before_a_session_opens
+          - canaverald::access::tests::one_channel_per_lease_and_session_admission_is_bounded
+          - canaverald::access::target_tests::a_grant_is_keyed_by_its_lease
+          - canaverald::access::target_tests::an_ended_lease_refuses_every_hop_call_before_a_session_opens
           - http::capability_routes::hostile_peer_and_stalled_queue_are_isolated
   - capabilities:
       - error:capability_lease_ended
@@ -6736,8 +6754,8 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::heartbeat_tests::keepalives_preserve_idle_call_and_revalidation
-          - canaverald::capability_host::heartbeat_tests::idle_channel_expires_even_when_peer_answers_keepalives
+          - canaverald::access::heartbeat_tests::keepalives_preserve_idle_call_and_revalidation
+          - canaverald::access::heartbeat_tests::idle_channel_expires_even_when_peer_answers_keepalives
           - http::capability_routes::interrupted_transfer_and_terminal_resume_and_restart
   - capabilities:
       - feature:capability-tenant-node-and-notice-revocation
@@ -6745,9 +6763,9 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::heartbeat_tests::poll_revalidates_exact_incarnation_without_a_change_notification
-          - canaverald::capability_host::heartbeat_tests::clock_progress_expires_even_when_store_reports_availability
-          - canaverald::capability_host::target_tests::a_stale_clock_refuses_the_call_with_its_own_code
+          - canaverald::access::heartbeat_tests::poll_revalidates_exact_incarnation_without_a_change_notification
+          - canaverald::access::heartbeat_tests::clock_progress_expires_even_when_store_reports_availability
+          - canaverald::access::target_tests::a_stale_clock_refuses_the_call_with_its_own_code
           - canaverald::api::capabilities::tests::capability_routes_check_the_lease_through_the_injected_authority
           - durable::acknowledged_cli_writes_survive_sigkill
           - http::capability_routes::in_flight_streams_end_on_release_expiry_and_preemption
@@ -6786,7 +6804,7 @@ coverage:
       - job: core/foundation
         tests:
           - http::capability_routes::claim_refuses_stalled_clock
-          - canaverald::capability_host::heartbeat_tests::clock_requires_two_samples_after_monotonic_or_wall_gap
+          - canaverald::access::heartbeat_tests::clock_requires_two_samples_after_monotonic_or_wall_gap
   - capabilities:
       - limit:MAX_CAPABILITY_SOCKETS_PER_ORGANISATION
       - limit:MAX_CAPABILITY_SESSIONS_PER_ORGANISATION
@@ -6796,8 +6814,8 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::api::capabilities::tests::socket_limits_are_global_per_organisation_and_per_lease
-          - canaverald::capability_host::tests::one_channel_per_lease_and_session_admission_is_bounded
-          - canaverald::capability_host::heartbeat_tests::advertisement_admission_releases_a_cancelled_request
+          - canaverald::access::tests::one_channel_per_lease_and_session_admission_is_bounded
+          - canaverald::access::heartbeat_tests::advertisement_admission_releases_a_cancelled_request
           - http::capability_routes::changed_local_incarnation_is_unavailable
   - capabilities:
       - feature:capability-socket-bounds-and-disconnect
@@ -6818,7 +6836,7 @@ coverage:
       - job: core/foundation
         tests:
           - http::capability_routes::route_validation_precedes_dispatch_and_agent_errors_are_distinct
-          - canaverald::capability_host::target_tests::one_routing_decision_covers_every_route
+          - canaverald::access::target_tests::one_routing_decision_covers_every_route
   - capabilities:
       - query:Replay
       - feature:ephemeral-frozen-clock-replays-receipts
@@ -7944,18 +7962,18 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::remote::tests::control_api_discovers_remote_guest_and_prepares_only_file_operations
-          - canaverald::capability_host::remote::tests::enrolled_tls_pins_host_and_guest_generation
-          - canaverald::capability_host::remote::tests::local_route_requires_enrolment_and_keeps_the_ssh_fallback
+          - canaverald::access::remote::tests::control_api_discovers_remote_guest_and_prepares_only_file_operations
+          - canaverald::access::remote::tests::enrolled_tls_pins_host_and_guest_generation
+          - canaverald::access::remote::tests::local_route_requires_enrolment_and_keeps_the_ssh_fallback
   - capabilities:
       - feature:bulk-capability-quotas-and-control-lane
       - feature:bulk-capability-inflight-trust-and-lease-revocation
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::remote::tests::cancel_precedes_dispatch_and_control_remains_live_at_job_limit
-          - canaverald::capability_host::remote::tests::quota_limits_are_independent_and_released_on_drop
-          - canaverald::capability_host::remote::tests::trust_and_lease_changes_interrupt_remote_dispatch
+          - canaverald::access::remote::tests::cancel_precedes_dispatch_and_control_remains_live_at_job_limit
+          - canaverald::access::remote::tests::quota_limits_are_independent_and_released_on_drop
+          - canaverald::access::remote::tests::trust_and_lease_changes_interrupt_remote_dispatch
   - capabilities:
       - feature:bulk-capability-shared-session-admission
       - feature:bulk-capability-listener-recovery-and-compatibility
@@ -7963,31 +7981,31 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::remote::tests::remote_discovery_uses_the_local_session_limit
-          - canaverald::capability_host::remote::tests::transient_accept_failures_keep_the_listener_and_compatibility_route_alive
-          - canaverald::capability_host::remote::tests::host_checks_the_address_and_latest_fence_incarnation_and_deadline
+          - canaverald::access::remote::tests::remote_discovery_uses_the_local_session_limit
+          - canaverald::access::remote::tests::transient_accept_failures_keep_the_listener_and_compatibility_route_alive
+          - canaverald::access::remote::tests::host_checks_the_address_and_latest_fence_incarnation_and_deadline
   - capabilities:
       - feature:bulk-data-chunk-credit
       - feature:bulk-data-control-independent-admission
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::remote::data::tests::each_chunk_uses_fresh_credit_at_the_confirmed_offset
-          - canaverald::capability_host::remote::data::tests::malformed_header_is_refused_before_payload_read
-          - canaverald::capability_host::remote::data::tests::stalled_data_does_not_consume_control_credit_or_slots
-          - canaverald::capability_host::remote::tests::stalled_host_data_listener_keeps_control_slots_available
+          - canaverald::access::remote::data::tests::each_chunk_uses_fresh_credit_at_the_confirmed_offset
+          - canaverald::access::remote::data::tests::malformed_header_is_refused_before_payload_read
+          - canaverald::access::remote::data::tests::stalled_data_does_not_consume_control_credit_or_slots
+          - canaverald::access::remote::tests::stalled_host_data_listener_keeps_control_slots_available
   - capabilities:
       - feature:bulk-data-enrolled-file-relay
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::remote::tests::separate_data_listener_forwards_both_file_directions_on_one_guest_session
-          - canaverald::capability_host::remote::tests::reusable_data_lane_stops_on_change_and_poll_during_credit_wait
-          - canaverald::capability_host::remote::tests::cached_lane_refuses_host_removed_from_client_trust
-          - canaverald::capability_host::remote::tests::full_host_pool_can_reclaim_an_idle_reusable_lane
-          - canaverald::capability_host::remote::tests::client_pool_reclaims_idle_lane_with_spare_host_slots
-          - canaverald::capability_host::remote::tests::reusable_relay_completes_slow_snapshot_from_real_agent
-          - canaverald::capability_host::remote::tests::reusable_relay_admits_large_upload_begin_on_real_agent
+          - canaverald::access::remote::tests::separate_data_listener_forwards_both_file_directions_on_one_guest_session
+          - canaverald::access::remote::tests::reusable_data_lane_stops_on_change_and_poll_during_credit_wait
+          - canaverald::access::remote::tests::cached_lane_refuses_host_removed_from_client_trust
+          - canaverald::access::remote::tests::full_host_pool_can_reclaim_an_idle_reusable_lane
+          - canaverald::access::remote::tests::client_pool_reclaims_idle_lane_with_spare_host_slots
+          - canaverald::access::remote::tests::reusable_relay_completes_slow_snapshot_from_real_agent
+          - canaverald::access::remote::tests::reusable_relay_admits_large_upload_begin_on_real_agent
   - capabilities:
       - feature:bulk-guest-configured-byte-bound
     checks:
@@ -8004,28 +8022,28 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::remote::retained::tests::retained_transfers_count_against_staging_after_the_request_finishes
-          - canaverald::capability_host::remote::retained::tests::staging_budgets_accept_defaults_and_enforce_operator_caps
-          - canaverald::capability_host::remote::retained::tests::publish_retries_return_only_evidence_or_uncertainty
-          - canaverald::capability_host::remote::retained::tests::publish_without_a_reservation_or_receipt_is_uncertain
-          - canaverald::capability_host::remote::tests::transient_bulk_failure_preserves_guest_until_authority_is_revoked
-          - canaverald::capability_host::remote::tests::host_expires_one_upload_without_interrupting_a_siblings_chunk
-          - canaverald::capability_host::remote::retained::tests::retiring_a_publication_preserves_evidence_across_sessions_and_leases
-          - canaverald::capability_host::remote::retained::tests::expired_reservation_does_not_retire_an_active_sibling
-          - canaverald::capability_host::remote::tests::publish_retry_after_guest_disconnect_remains_uncertain
-          - canaverald::capability_host::remote::tests::publish_refused_at_the_ordered_queue_can_be_retried
-          - canaverald::capability_host::remote::tests::lease_ending_after_guest_publish_is_reported_as_uncertain
-          - canaverald::capability_host::remote::tests::retained_watch_releases_staging_on_lease_end_and_generation_change
-          - canaverald::capability_host::remote::tests::host_enrolment_loss_revokes_session_and_releases_staging
-          - canaverald::capability_host::remote::tests::separate_data_listener_forwards_both_file_directions_on_one_guest_session
+          - canaverald::access::remote::retained::tests::retained_transfers_count_against_staging_after_the_request_finishes
+          - canaverald::access::remote::retained::tests::staging_budgets_accept_defaults_and_enforce_operator_caps
+          - canaverald::access::remote::retained::tests::publish_retries_return_only_evidence_or_uncertainty
+          - canaverald::access::remote::retained::tests::publish_without_a_reservation_or_receipt_is_uncertain
+          - canaverald::access::remote::tests::transient_bulk_failure_preserves_guest_until_authority_is_revoked
+          - canaverald::access::remote::tests::host_expires_one_upload_without_interrupting_a_siblings_chunk
+          - canaverald::access::remote::retained::tests::retiring_a_publication_preserves_evidence_across_sessions_and_leases
+          - canaverald::access::remote::retained::tests::expired_reservation_does_not_retire_an_active_sibling
+          - canaverald::access::remote::tests::publish_retry_after_guest_disconnect_remains_uncertain
+          - canaverald::access::remote::tests::publish_refused_at_the_ordered_queue_can_be_retried
+          - canaverald::access::remote::tests::lease_ending_after_guest_publish_is_reported_as_uncertain
+          - canaverald::access::remote::tests::retained_watch_releases_staging_on_lease_end_and_generation_change
+          - canaverald::access::remote::tests::host_enrolment_loss_revokes_session_and_releases_staging
+          - canaverald::access::remote::tests::separate_data_listener_forwards_both_file_directions_on_one_guest_session
   - capabilities:
       - feature:bulk-data-public-route
       - error:capability_publish_uncertain
     checks:
       - job: core/foundation
         tests:
-          - canaverald::capability_host::remote::tests::public_websocket_transfers_large_files_and_reports_uncertain_publish
-          - canaverald::capability_host::remote::tests::guest_without_managed_staging_cannot_advertise_the_route
+          - canaverald::access::remote::tests::public_websocket_transfers_large_files_and_reports_uncertain_publish
+          - canaverald::access::remote::tests::guest_without_managed_staging_cannot_advertise_the_route
   - capabilities:
       - feature:bulk-data-private-stage-sweep
     checks:

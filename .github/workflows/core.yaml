@@ -65,6 +65,8 @@ jobs:
         with:
           node-version: '24.11.0'
       - run: npm --prefix script/core ci --ignore-scripts --no-audit --no-fund
+      - name: Check the generated outputs and the single-source guard
+        run: npm run check:generated
       - uses: ./.github/actions/cargo-cache
         with:
           mode: save

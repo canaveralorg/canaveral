@@ -1,7 +1,7 @@
 use super::{bounded_bytes, required, Binding, Endpoint, Ids, State};
 use crate::{
+    access::{self as host, contract_error, TargetGrant, TargetKey},
     auth,
-    capability_host::{self as host, contract_error, TargetGrant, TargetKey},
     transport::ConnectionPermit,
     ApiResult, CapabilityCall,
 };
@@ -16,6 +16,7 @@ use axum::{
     Json,
 };
 use canaveral_agent_protocol::MAX_FRAME_BYTES;
+use canaveral_api::OperationId;
 use canaveral_capability::Operation;
 use canaveral_domain::{CredentialKind, ErrorCode, LeaseScope, Problem, Store, Verifier};
 use serde::Serialize;
@@ -49,15 +50,15 @@ pub(super) enum AccessOperation {
 
 pub(super) const BINDINGS: &[Binding] = &[
     (
-        "getCapabilities",
+        OperationId::GetCapabilities,
         Endpoint::Access(AccessOperation::Advertisement),
     ),
     (
-        "invokeCapability",
+        OperationId::InvokeCapability,
         Endpoint::Access(AccessOperation::Invoke),
     ),
     (
-        "streamCapabilities",
+        OperationId::StreamCapabilities,
         Endpoint::Access(AccessOperation::Stream),
     ),
 ];
@@ -541,7 +542,7 @@ mod tests {
 
     #[tokio::test]
     async fn capability_routes_check_the_lease_through_the_injected_authority() {
-        use crate::capability_host::FakeTargetAuthority;
+        use crate::access::FakeTargetAuthority;
         use axum::http::Request;
         use hyper::service::Service;
         use hyper_util::service::TowerToHyperService;

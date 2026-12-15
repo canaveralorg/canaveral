@@ -1,6 +1,6 @@
 use super::capabilities::{receive_text, send, SOCKET_SEND_TIMEOUT};
 use super::State;
-use crate::{capability_host::TargetGrant, NetworkEvent, NetworkOperation};
+use crate::{access::TargetGrant, NetworkEvent, NetworkOperation};
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use canaveral_domain::{ErrorCode, Store};
 use serde::{Deserialize, Serialize};

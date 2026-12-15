@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { before, describe, test } from 'node:test';
 import {
-  consolePackage, consoleViolations, coreDependencyViolations, daemonAssetViolations, startupPolicyViolations,
+  consolePackage, consoleViolations, contractProbeViolations, coreDependencyViolations, daemonAssetViolations, startupPolicyViolations,
   daemonCommandViolations, declaredModules, formatRegistry, kinds, moduleMapViolations, moduleReport,
   networkPeerViolations, parseModuleEntry, persistenceAccessViolations, recordAccessViolations, recordFamilyNames,
   recordFamilyViolations, registryViolations, rustPaths,
@@ -257,7 +257,7 @@ const registryMetadata = (manifests, extra = []) => {
 const registryKinds = {
   client: ['library', 'sdk'], contract: ['contract'], daemon: ['contract', 'library', 'persistence'],
   library: ['contract', 'library', 'persistence'], persistence: ['contract', 'library'],
-  sdk: ['library'], tool: ['contract', 'library'],
+  sdk: ['library'], test: ['contract', 'tool'], tool: ['contract', 'library'],
 };
 
 test('the registry rejects unregistered and stale components and unknown kinds', () => {
@@ -371,6 +371,46 @@ test('the API contract is server-only: the daemon and the domain may use it, cli
   assert.deepEqual(registryViolations(registryMetadata({
     ...edges, 'crates/canaveral-api': ['crates/canaveral-domain'], 'crates/canaveral-domain': [],
   }), null, registry), ['crates/canaveral-api (contract) depends on crates/canaveral-domain (library)']);
+});
+
+test('the contract probe is test-only: nothing depends on it and the real contract never holds its path', () => {
+  const registry = {
+    components: {
+      'apps/cli': 'client', 'crates/canaveral-api': 'contract', 'crates/canaveral-api-gen': 'tool',
+      'crates/canaveral-contract-probe': 'test', 'crates/canaverald': 'daemon', 'sdk/rust': 'sdk',
+    },
+    kinds: registryKinds,
+  };
+  const edges = {
+    'apps/cli': ['sdk/rust'], 'crates/canaveral-api': [], 'crates/canaveral-api-gen': [],
+    'crates/canaveral-contract-probe': ['crates/canaveral-api', 'crates/canaveral-api-gen'],
+    'crates/canaverald': ['crates/canaveral-api'], 'sdk/rust': [],
+  };
+  const contract = 'paths:\n  /installation:\n    get:\n      operationId: getInstallation\n';
+  assert.deepEqual(registryViolations(registryMetadata(edges), null, registry), []);
+  assert.deepEqual(contractProbeViolations(registryMetadata(edges), contract), []);
+  // Seeded: the daemon, the CLI and the SDK each depend on the probe.
+  const seeded = registryMetadata({
+    ...edges,
+    'apps/cli': ['sdk/rust', 'crates/canaveral-contract-probe'],
+    'crates/canaverald': ['crates/canaveral-api', 'crates/canaveral-contract-probe'],
+    'sdk/rust': ['crates/canaveral-contract-probe'],
+  });
+  assert.deepEqual(registryViolations(seeded, null, registry), [
+    'apps/cli (client) depends on crates/canaveral-contract-probe (test)',
+    'crates/canaverald (daemon) depends on crates/canaveral-contract-probe (test)',
+    'sdk/rust (sdk) depends on crates/canaveral-contract-probe (test)',
+  ]);
+  assert.deepEqual(contractProbeViolations(seeded, contract), [
+    'cli depends on canaveral-contract-probe, which is test-only',
+    'canaverald depends on canaveral-contract-probe, which is test-only',
+    'rust depends on canaveral-contract-probe, which is test-only',
+  ]);
+  // Seeded: the probe's path in the real contract.
+  assert.deepEqual(contractProbeViolations(registryMetadata(edges), `${contract}  /contract-probe:\n    get:\n`), [
+    'api/openapi.yaml holds the contract probe path /contract-probe',
+  ]);
+  assert.deepEqual(contractProbeViolations(registryMetadata(edges), readFileSync(new URL('../api/openapi.yaml', import.meta.url), 'utf8')), []);
 });
 
 test('the registry rejects component cycles', () => {

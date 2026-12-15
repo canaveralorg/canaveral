@@ -28,6 +28,18 @@ Commit the sources and both generated files together. Never edit
 `api/openapi.yaml` or `api/openapi.json` by hand: the next `write` replaces
 the edit, and `check` fails until then.
 
+`npm run generate` regenerates everything in one pass: the bundle, the Rust
+server bindings in `crates/canaveral-api/src/generated/`, the SDK's generated
+code and the [API reference](api-reference.md). CI runs
+`npm run check:generated`, which writes nothing and fails on a stale or
+hand-edited output, on an output without its generator's marker and on a
+handwritten operationId or path template outside tests (the single-source
+guard). The test-only crate `crates/canaveral-contract-probe` proves the one
+source: its operation, `getContractProbe`, is defined once in its own
+`api.yaml`, generated into its bindings at build time and served by one
+handler, with no route, operation or SDK list to edit. The real contract never
+holds its path.
+
 ## Owners and fragments
 
 Every path and every component has exactly one owner, and the owner's

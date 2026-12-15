@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    capability_host::{wire, AgentConnection, RefusingConnector, TargetConnector},
+    access::{wire, AgentConnection, RefusingConnector, TargetConnector},
     ApiConfig, ChangeSignal,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};

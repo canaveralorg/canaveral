@@ -13,6 +13,7 @@ use axum::{
     routing::{on, MethodFilter},
     Json, Router,
 };
+use canaveral_api::OperationId;
 use canaveral_domain::*;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::json;
@@ -62,7 +63,7 @@ pub(crate) struct State<S> {
     pub capabilities: Arc<dyn crate::CapabilityHop>,
     pub capability_sockets: Arc<capabilities::SocketAdmission>,
     /// Every capability target check of the HTTP routes goes through here.
-    pub access_authority: Arc<dyn crate::capability_host::TargetAuthority>,
+    pub access_authority: Arc<dyn crate::access::TargetAuthority>,
     pub capability_node: Option<NodeActor>,
     pub capability_remote_files: bool,
     pub archive_failure: std::sync::Mutex<Option<crate::control_membership::ArchiveFailure>>,
@@ -215,7 +216,7 @@ enum Endpoint {
 }
 
 /// One operation of the contract and the endpoint that serves it.
-type Binding = (&'static str, Endpoint);
+type Binding = (OperationId, Endpoint);
 
 /// The bindings of every owner, by the owner's fragment name. Each group
 /// names exactly the operations of `api/<owner>.yaml`; `root` would hold the
@@ -234,8 +235,8 @@ const BINDINGS: &[(&str, &[Binding])] = &[
 ];
 
 const FOUNDATION: &[Binding] = &[
-    ("watchResources", Endpoint::Watch),
-    ("getOpenApi", Endpoint::OpenApi),
+    (OperationId::WatchResources, Endpoint::Watch),
+    (OperationId::GetOpenApi, Endpoint::OpenApi),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -253,7 +254,7 @@ enum UnboundKind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Unbound {
-    operation_id: &'static str,
+    operation_id: OperationId,
     kind: UnboundKind,
 }
 
@@ -272,7 +273,7 @@ fn bind(
         for &(operation_id, endpoint) in group {
             let Some(operation) = operations
                 .iter()
-                .find(|operation| operation.id.as_str() == operation_id)
+                .find(|operation| operation.id == operation_id)
             else {
                 return Err(Unbound {
                     operation_id,
@@ -295,10 +296,10 @@ fn bind(
     }
     operations
         .iter()
-        .map(|operation| match bound.get(operation.id.as_str()) {
+        .map(|operation| match bound.get(&operation.id) {
             Some(&endpoint) => Ok((operation, endpoint)),
             None => Err(Unbound {
-                operation_id: operation.id.as_str(),
+                operation_id: operation.id,
                 kind: UnboundKind::Missing,
             }),
         })
@@ -425,12 +426,12 @@ async fn refusing_hop<S: Store + 'static>(
         node_id: context.node_id,
         incarnation: context.incarnation,
     });
-    let clock = crate::capability_host::ClockProgress::start(store, shutdown.clone()).await;
-    Arc::new(crate::capability_host::LocalCapabilityHop::new(
+    let clock = crate::access::ClockProgress::start(store, shutdown.clone()).await;
+    Arc::new(crate::access::LocalCapabilityHop::new(
         store.clone(),
         node,
         clock,
-        Arc::new(crate::capability_host::RefusingConnector),
+        Arc::new(crate::access::RefusingConnector),
         config.change_signal.clone(),
         shutdown,
     ))
@@ -479,7 +480,7 @@ async fn build_state_with_connector<S: Store + 'static>(
     let capability_remote_files = remote
         .as_ref()
         .is_some_and(|client| client.has_data_route());
-    let capabilities = Arc::new(crate::capability_host::remote::RoutingHop { local, remote });
+    let capabilities = Arc::new(crate::access::remote::RoutingHop { local, remote });
     let (node_id, resolver) = diagnostics.as_ref().map_or_else(
         || {
             (
@@ -1135,7 +1136,7 @@ mod tests {
     #[tokio::test]
     async fn every_capability_ports_variant_builds_a_router() {
         // The channel variant needs a control node's credentials and a host
-        // listener; the capability_host::remote tests build it through build
+        // listener; the access::remote tests build it through build
         // with `CapabilityPorts::Channel`.
         let refusing = ApiPorts {
             store: Arc::new(MemoryStore::default()),
@@ -1152,7 +1153,7 @@ mod tests {
                     node_id: Uuid::from_u128(1),
                     incarnation: 1,
                 },
-                connector: Arc::new(crate::capability_host::RefusingConnector),
+                connector: Arc::new(crate::access::RefusingConnector),
             },
         };
         let _router = build(local, config(), Some(shutdown)).await.unwrap();
@@ -1168,7 +1169,7 @@ mod tests {
                     node_id: Uuid::from_u128(1),
                     incarnation: 1,
                 },
-                connector: Arc::new(crate::capability_host::RefusingConnector),
+                connector: Arc::new(crate::access::RefusingConnector),
             },
         };
         assert!(matches!(
@@ -1278,7 +1279,8 @@ mod tests {
     #[test]
     fn bind_reports_missing_duplicate_unknown_and_misplaced_bindings() {
         let operations = &canaveral_api::OPERATIONS[..2];
-        let (one, two) = (operations[0].id.as_str(), operations[1].id.as_str());
+        let (one, two) = (operations[0].id, operations[1].id);
+        let unknown = canaveral_api::OPERATIONS[2].id;
         let (owner_one, owner_two) = (operations[0].owner, operations[1].owner);
         let first = (one, Endpoint::Watch);
         let second = (two, Endpoint::Watch);
@@ -1297,9 +1299,9 @@ mod tests {
         assert_eq!(
             bind(
                 operations,
-                &[(owner_one, &[first, ("noSuchOperation", Endpoint::Watch)])]
+                &[(owner_one, &[first, (unknown, Endpoint::Watch)])]
             ),
-            unbound("noSuchOperation", UnboundKind::Unknown)
+            unbound(unknown, UnboundKind::Unknown)
         );
         assert_eq!(
             bind(operations, &[("noSuchOwner", &[first])]),
@@ -1358,7 +1360,7 @@ mod tests {
             let group: BTreeSet<&str> = BINDINGS
                 .iter()
                 .filter(|(name, _)| *name == owner)
-                .flat_map(|(_, group)| group.iter().map(|(operation_id, _)| *operation_id))
+                .flat_map(|(_, group)| group.iter().map(|(operation_id, _)| operation_id.as_str()))
                 .collect();
             assert_eq!(group, operations, "{owner}");
             fragments.insert(owner);
@@ -1393,12 +1395,12 @@ mod tests {
     async fn adapter_serves(
         state: &State<MemoryStore>,
         owner: &str,
-        operation_id: &str,
+        operation_id: OperationId,
         endpoint: Endpoint,
     ) -> bool {
         let operation = canaveral_api::OPERATIONS
             .iter()
-            .find(|operation| operation.id.as_str() == operation_id)
+            .find(|operation| operation.id == operation_id)
             .unwrap();
         let method = Method::from_bytes(operation.method.as_str().as_bytes()).unwrap();
         let ids = all_ids();
@@ -1445,7 +1447,7 @@ mod tests {
             let served = adapter_serves(&state, owner, operation_id, endpoint).await;
             assert!(
                 served != special.contains(&endpoint),
-                "{owner} {operation_id}: served by the adapter {served}"
+                "{owner} {operation_id:?}: served by the adapter {served}"
             );
         }
     }
@@ -1486,7 +1488,7 @@ mod tests {
     }
 
     fn group_ids(group: &[Binding]) -> Vec<&str> {
-        let mut ids: Vec<&str> = group.iter().map(|(id, _)| *id).collect();
+        let mut ids: Vec<&str> = group.iter().map(|(id, _)| id.as_str()).collect();
         ids.sort_unstable();
         ids
     }
@@ -1552,8 +1554,8 @@ mod tests {
                 assert!(
                     canaveral_api::OPERATIONS
                         .iter()
-                        .any(|operation| operation.id.as_str() == *operation_id),
-                    "{operation_id} has no route"
+                        .any(|operation| operation.id == *operation_id),
+                    "{operation_id:?} has no route"
                 );
             }
         }

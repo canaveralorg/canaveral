@@ -7,15 +7,34 @@
 use super::{input::Decoded, Binding, Endpoint, Ids, Read};
 use crate::ApiResult;
 use axum::{extract::Request, http::Method};
+use canaveral_api::OperationId;
 use canaveral_domain::*;
 
 pub(super) const BINDINGS: &[Binding] = &[
-    ("listVms", Endpoint::PermanentList(PermanentKind::Vm)),
-    ("getVm", Endpoint::PermanentItem(PermanentKind::Vm)),
-    ("createVm", Endpoint::PermanentItem(PermanentKind::Vm)),
-    ("editVm", Endpoint::PermanentItem(PermanentKind::Vm)),
-    ("deleteVm", Endpoint::PermanentItem(PermanentKind::Vm)),
-    ("manageVm", Endpoint::PermanentManagement(PermanentKind::Vm)),
+    (
+        OperationId::ListVms,
+        Endpoint::PermanentList(PermanentKind::Vm),
+    ),
+    (
+        OperationId::GetVm,
+        Endpoint::PermanentItem(PermanentKind::Vm),
+    ),
+    (
+        OperationId::CreateVm,
+        Endpoint::PermanentItem(PermanentKind::Vm),
+    ),
+    (
+        OperationId::EditVm,
+        Endpoint::PermanentItem(PermanentKind::Vm),
+    ),
+    (
+        OperationId::DeleteVm,
+        Endpoint::PermanentItem(PermanentKind::Vm),
+    ),
+    (
+        OperationId::ManageVm,
+        Endpoint::PermanentManagement(PermanentKind::Vm),
+    ),
 ];
 
 /// Endpoints served outside `query` and `mutation`: none.

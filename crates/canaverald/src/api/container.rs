@@ -11,31 +11,32 @@ mod output;
 use super::{input::Decoded, Binding, Endpoint, Ids, Read, State};
 use crate::ApiResult;
 use axum::{extract::Request, http::Method};
+use canaveral_api::OperationId;
 use canaveral_domain::*;
 
 pub(super) const BINDINGS: &[Binding] = &[
     (
-        "listServices",
+        OperationId::ListServices,
         Endpoint::PermanentList(PermanentKind::Service),
     ),
     (
-        "getService",
+        OperationId::GetService,
         Endpoint::PermanentItem(PermanentKind::Service),
     ),
     (
-        "createService",
+        OperationId::CreateService,
         Endpoint::PermanentItem(PermanentKind::Service),
     ),
     (
-        "editService",
+        OperationId::EditService,
         Endpoint::PermanentItem(PermanentKind::Service),
     ),
     (
-        "deleteService",
+        OperationId::DeleteService,
         Endpoint::PermanentItem(PermanentKind::Service),
     ),
     (
-        "manageService",
+        OperationId::ManageService,
         Endpoint::PermanentManagement(PermanentKind::Service),
     ),
 ];

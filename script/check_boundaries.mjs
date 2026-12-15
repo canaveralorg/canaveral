@@ -264,7 +264,7 @@ export function daemonAssetViolations(pkg, sourceFiles) {
 
 // The component registry, script/boundaries.json, names the kind of every
 // manifest directory. A kind lists the kinds its components may depend on.
-export const kinds = ['client', 'contract', 'daemon', 'library', 'persistence', 'sdk', 'tool'];
+export const kinds = ['client', 'contract', 'daemon', 'library', 'persistence', 'sdk', 'test', 'tool'];
 
 /** The registry as it is written: sorted, one entry per line. */
 export function formatRegistry(registry) {
@@ -349,6 +349,26 @@ export function registryViolations(metadata, consoleMetadata, registry) {
   return violations;
 }
 
+const contractProbe = 'canaveral-contract-probe';
+
+/**
+ * The contract probe is test code: no workspace package depends on it, as a
+ * normal, development or build dependency, and the real contract,
+ * `api/openapi.yaml`, never holds its path.
+ */
+export function contractProbeViolations(metadata, contract) {
+  const violations = [];
+  for (const pkg of metadata.packages.filter(pkg => metadata.workspace_members.includes(pkg.id))) {
+    if (pkg.name !== contractProbe && pkg.dependencies.some(dependency => dependency.name === contractProbe)) {
+      violations.push(`${pkg.name} depends on ${contractProbe}, which is test-only`);
+    }
+  }
+  if (/^\s+["']?\/contract-probe\b/m.test(contract)) {
+    violations.push('api/openapi.yaml holds the contract probe path /contract-probe');
+  }
+  return violations;
+}
+
 /** Tarjan's strongly connected components with more than one node, or a self loop, each sorted. */
 export function cyclesOf(nodes, edges) {
   let index = 0;
@@ -386,7 +406,7 @@ export function cyclesOf(nodes, edges) {
 }
 
 // Kinds outside the owner graph: their kind alone governs them.
-const unownedKinds = new Set(['client', 'contract', 'sdk', 'tool']);
+const unownedKinds = new Set(['client', 'contract', 'sdk', 'test', 'tool']);
 
 /**
  * The owner order of decision 8 at crate level. `registry.owners` lists, for
@@ -1377,6 +1397,7 @@ export function checkRepository({ root = ROOT, metadata, consoleMetadata, overla
     ...registryViolations(metadata, consoleMetadata !== undefined ? consoleMetadata
       : hasConsole ? consolePackage(join(root, consoleManifest), files.read(consoleManifest)) : null, registry),
     ...owners.violations,
+    ...contractProbeViolations(metadata, files.exists('api/openapi.yaml') ? files.read('api/openapi.yaml') : ''),
     ...recordAccessViolations(componentSources, registry),
     ...persistenceAccessViolations(componentSources, registry),
     ...vmDriverViolations(new Map(componentSources), registry),

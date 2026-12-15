@@ -11,41 +11,42 @@
 use super::{body, input::timed, input::Decoded, required, Binding, Endpoint, Ids, Read};
 use crate::ApiResult;
 use axum::{extract::Request, http::Method, response::IntoResponse, response::Response, Json};
+use canaveral_api::OperationId;
 use canaveral_domain::*;
 
 pub(super) const BINDINGS: &[Binding] = &[
-    ("listEphemeral", Endpoint::EphemeralRequests),
-    ("getEphemeral", Endpoint::EphemeralRequest),
-    ("submitEphemeral", Endpoint::EphemeralRequest),
-    ("cancelEphemeral", Endpoint::CancelEphemeral),
-    ("renewEphemeral", Endpoint::RenewEphemeral),
-    ("releaseEphemeral", Endpoint::ReleaseEphemeral),
-    ("explainEphemeral", Endpoint::ExplainEphemeral),
+    (OperationId::ListEphemeral, Endpoint::EphemeralRequests),
+    (OperationId::GetEphemeral, Endpoint::EphemeralRequest),
+    (OperationId::SubmitEphemeral, Endpoint::EphemeralRequest),
+    (OperationId::CancelEphemeral, Endpoint::CancelEphemeral),
+    (OperationId::RenewEphemeral, Endpoint::RenewEphemeral),
+    (OperationId::ReleaseEphemeral, Endpoint::ReleaseEphemeral),
+    (OperationId::ExplainEphemeral, Endpoint::ExplainEphemeral),
     (
-        "getOrganisationEphemeralPolicy",
+        OperationId::GetOrganisationEphemeralPolicy,
         Endpoint::OrganisationEphemeralPolicy,
     ),
     (
-        "setOrganisationEphemeralPolicy",
+        OperationId::SetOrganisationEphemeralPolicy,
         Endpoint::OrganisationEphemeralPolicy,
     ),
     (
-        "getProjectEphemeralPolicy",
+        OperationId::GetProjectEphemeralPolicy,
         Endpoint::ProjectEphemeralPolicy,
     ),
     (
-        "setProjectEphemeralPolicy",
+        OperationId::SetProjectEphemeralPolicy,
         Endpoint::ProjectEphemeralPolicy,
     ),
     (
-        "getOrganisationEphemeralCeiling",
+        OperationId::GetOrganisationEphemeralCeiling,
         Endpoint::OrganisationEphemeralCeiling,
     ),
     (
-        "setOrganisationEphemeralCeiling",
+        OperationId::SetOrganisationEphemeralCeiling,
         Endpoint::OrganisationEphemeralCeiling,
     ),
-    ("getEphemeralQueue", Endpoint::EphemeralQueue),
+    (OperationId::GetEphemeralQueue, Endpoint::EphemeralQueue),
 ];
 
 /// Endpoints served outside `query` and `mutation`: none.

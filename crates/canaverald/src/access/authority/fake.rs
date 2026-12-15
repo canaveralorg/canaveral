@@ -2,7 +2,7 @@
 //! result scripted for it and counts its calls.
 
 use super::TargetAuthority;
-use crate::capability_host::{CapabilityFuture, CapabilityResult, TargetGrant};
+use crate::access::{CapabilityFuture, CapabilityResult, TargetGrant};
 use canaveral_domain::{
     BulkLeaseRefusal, ErrorCode, LeaseScope, LeaseTarget, NodeActor, Timestamp, Verifier,
 };

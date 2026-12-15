@@ -511,7 +511,7 @@ impl TransferCall {
         let retained = Arc::downgrade(&self.records);
         let hop = Arc::downgrade(hop);
         tokio::spawn(async move {
-            let mut tick = interval(crate::capability_host::CAPABILITY_REVOCATION_POLL);
+            let mut tick = interval(crate::access::CAPABILITY_REVOCATION_POLL);
             tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
             loop {
                 tick.tick().await;

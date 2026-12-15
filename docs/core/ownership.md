@@ -280,7 +280,7 @@ assets stay outside the daemon.
 | Compute | every kind decision of the local reconcile lane, which runs virtual machines only: reconcile/compute (the VM restart after a committed exit) and the VM driver contract in workload_host, and compute (VmWorkloadDriver, the execution journal and the protected launch), the only daemon module besides the executor worker and its driver adapter (carve-outs until CVRL-98 and CVRL-103) that names `canaveral_vm` |
 | Container | every service decision, made only in the remote lane: the domain's container/visit planner (formerly remote_placement/plan) and remote_placement/images, node_enrolment/placement, api/output, container_output, node_enrolment/output, executor/output and executor/probes, and the test-only registry_fixture |
 | Network | ingress, acme, api/hostname, remote_placement/routes (deleted-route removal on the control scan), node_enrolment/{mesh,ingress,control/ingress_control}, executor/{endpoints,project_endpoints,worker/ingress,worker/routed} |
-| Access | api/{capabilities,capability_display,capability_network}, capability_host and its children authority, dispatch, grant, session, lifecycle delegation, network channels, providers, remote relay, RFB and SSH |
+| Access | api/{capabilities,capability_display,capability_network}, access and its children authority, dispatch, grant, session, lifecycle delegation, network channels, providers, remote relay, RFB and SSH |
 
 ### Local durability
 

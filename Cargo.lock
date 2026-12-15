@@ -543,6 +543,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "canaveral-contract-probe"
+version = "0.10.0-rc.1"
+dependencies = [
+ "axum",
+ "canaveral-api",
+ "canaveral-api-gen",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "canaveral-domain"
 version = "0.10.0-rc.1"
 dependencies = [

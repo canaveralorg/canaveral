@@ -828,6 +828,21 @@ impl Default for Layout {
     }
 }
 
+impl Layout {
+    /// The same inputs, with every output written into `dir` instead: the
+    /// bundle as `openapi.yaml` and `openapi.json`, and the Rust bindings as
+    /// `types.rs` with the operation table, calls and handlers beside it.
+    /// `dir` is relative to the repository or absolute, so a build script can
+    /// generate one fragment root into its `OUT_DIR`.
+    pub fn in_dir(mut self, dir: &str) -> Self {
+        let dir = dir.trim_end_matches('/');
+        self.yaml = format!("{dir}/openapi.yaml");
+        self.json = format!("{dir}/openapi.json");
+        self.rust = Some(format!("{dir}/types.rs"));
+        self
+    }
+}
+
 /// Why generation stopped.
 #[derive(Debug)]
 pub enum Failure {

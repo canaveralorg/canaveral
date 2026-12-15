@@ -221,7 +221,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> DataLane<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capability_host::remote::{read_frame, write_frame, Control};
+    use crate::access::remote::{read_frame, write_frame, Control};
     use std::time::Duration;
     use tokio::io::duplex;
 

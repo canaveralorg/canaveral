@@ -45,19 +45,19 @@ export function derive(add, rustMembers, read) {
     constants('crates/canaveral-agent/src/server.rs', /^const (FRAME_QUEUE_\w+|MAX_INPUT_BEFORE_DISPATCH):/gm));
 
   // The daemon's lease capability routes and host-side capability providers.
-  add('limit', ['api/capabilities.rs', 'capability_host.rs'].flatMap(file =>
+  add('limit', ['api/capabilities.rs', 'access.rs'].flatMap(file =>
     constants(`${daemon}/${file}`, /^const (MAX_LEASE_CLAIM_ATTEMPTS|MAX_CAPABILITY_\w+_PER_\w+):/gm)));
   add('limit',
-    constants(`${daemon}/capability_host/lifecycle.rs`, /^const (MAX_LIFECYCLE_\w+|LIFECYCLE_EFFECT_TIMEOUT):/gm));
+    constants(`${daemon}/access/lifecycle.rs`, /^const (MAX_LIFECYCLE_\w+|LIFECYCLE_EFFECT_TIMEOUT):/gm));
   const traits = [
-    ['capability_host.rs', 'TargetConnector'],
-    ['capability_host.rs', 'CapabilityHop'],
-    ['capability_host/providers.rs', 'HostCapabilityProvider'],
-    ['capability_host/lifecycle.rs', 'LifecycleDriver'],
-    ['capability_host/lifecycle.rs', 'LifecycleAuthority'],
-    ['capability_host/rfb.rs', 'RfbEndpoint'],
-    ['capability_host/ssh/transport.rs', 'SshEndpoint'],
-    ['capability_host/ssh/transport.rs', 'SshSecretResolver'],
+    ['access.rs', 'TargetConnector'],
+    ['access.rs', 'CapabilityHop'],
+    ['access/providers.rs', 'HostCapabilityProvider'],
+    ['access/lifecycle.rs', 'LifecycleDriver'],
+    ['access/lifecycle.rs', 'LifecycleAuthority'],
+    ['access/rfb.rs', 'RfbEndpoint'],
+    ['access/ssh/transport.rs', 'SshEndpoint'],
+    ['access/ssh/transport.rs', 'SshSecretResolver'],
   ];
   add('trait', traits.flatMap(([path, name]) =>
     rustMembers(`${daemon}/${path}`, `pub trait ${name}\\b`, /^    (?:async )?fn (\w+)\b/gm)
