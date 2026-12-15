@@ -46,6 +46,20 @@ The web client and the TypeScript SDK were removed on 2026-12-15.
 | `tools/` | Image builders and Canaveral OS |
 | `script/` | [Repository checks, fixtures and the lab](script/README.md) |
 
+## Install
+
+Once a release is published, this installs the daemon on Linux x86-64, Linux
+arm64 or macOS on Apple silicon. The script checks the archive against the
+release's `SHA256SUMS` and runs `canaverald install` with `sudo`:
+
+```sh
+curl -fsSL https://github.com/seventwo-studio/canaveral/releases/latest/download/install.sh | sh
+```
+
+Add `-s -- --version X.Y.Z` after `sh` for a particular release. No release of
+the new core is published yet; [releasing](docs/core/releasing.md#the-install-script)
+describes the script, the release candidate workflow and the publisher.
+
 ## Build and check
 
 You need the Rust toolchain pinned in `rust-toolchain.toml`. The repository

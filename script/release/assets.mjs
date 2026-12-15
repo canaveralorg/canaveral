@@ -20,10 +20,11 @@ export const RECORD = 'release.json';
 export const SUMS = 'SHA256SUMS';
 
 /**
- * Files copied into the release as they are and covered by SHA256SUMS, as
- * asset name to path in the repository. The install script is added here.
+ * Files copied into the release byte for byte and covered by SHA256SUMS, as
+ * asset name to path in the repository. The install script embeds no version,
+ * so the same bytes serve every release.
  */
-export const EXTRA_ASSETS = {};
+export const EXTRA_ASSETS = { 'install.sh': 'script/release/install.sh' };
 /**
  * Files that may exist next to SHA256SUMS without being listed in it, because
  * they are made from it. The Sigstore bundle is added here.

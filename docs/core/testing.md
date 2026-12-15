@@ -13,7 +13,7 @@ The foundation daemon and store currently target Linux and macOS.
 Validation covers the new core only. It was suspended on 2026-12-14 while
 release 0.9 was removed, then rebuilt without the 0.9 jobs. Release 0.9 and
 its workflows stay readable at tag `v0.9.0`. No workflow runs on a schedule,
-and none releases or deploys.
+and none publishes a release or deploys.
 
 | Stage | What runs | Reports |
 | --- | --- | --- |
@@ -22,6 +22,7 @@ and none releases or deploys.
 | Merge queue candidate | Every job, once for each candidate | `ci-required`, which merges it |
 | Push to `main` | A lookup of the queue result for the exact SHA. The jobs that save a shared cache also run when one of its keys changed. | Verification summary |
 | Manual | [Validate Canaveral](../../.github/workflows/validate.yaml) for a full run, [Canaveral core soak](../../.github/workflows/core-soak.yaml) for a full run with repeated and extended suites | The dispatched run |
+| Manual, release | [Release candidate](../../.github/workflows/release-candidate.yaml) builds each target, packages, verifies, runs the install trial on both Linux runners and attests the candidate. It is not part of validation and the gate does not read it. See [releasing](releasing.md#build-a-candidate). | The dispatched run and its `canaveral-<version>-candidate` artifact |
 
 A missing, renamed, skipped or failed job fails the gate. See
 [required CI](#required-ci-and-draft-feedback) for the rules of each stage.

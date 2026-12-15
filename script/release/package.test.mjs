@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pack, unpack } from './archive.mjs';
-import { RECORD, STD_NOTICES, SUMS, TARGETS, archiveName, coveredAssets, sbomName } from './assets.mjs';
+import { EXTRA_ASSETS, RECORD, STD_NOTICES, SUMS, TARGETS, archiveName, coveredAssets, sbomName } from './assets.mjs';
 import { REGISTRY, combine, lockChecksums, parseTree } from './cargo.mjs';
 import { createLicenses } from './licenses.mjs';
 import { ROOT, checkPlatformFloor, checkRelease, describeBuild, elfVersionNeeds, machoMinimums, packageRelease, parseRecord, parseStateFormat, verifyRelease } from './package.mjs';
@@ -30,6 +30,8 @@ function temporary(t) {
 function fixture(t) {
   const root = temporary(t), builds = join(root, 'builds');
   writeFileSync(join(root, 'LICENSE'), 'MIT License\n');
+  // The files copied into every release, as the repository has them.
+  for (const path of Object.values(EXTRA_ASSETS)) cpSync(join(ROOT, path), join(root, path));
   writeFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), '# Third-party notices\n');
   for (const name of ['alpha', 'beta']) {
     mkdirSync(join(root, name));
@@ -151,7 +153,20 @@ test('the asset list takes later additions', t => {
   assert.match(readFileSync(join(root, 'out', SUMS), 'utf8'), /  install\.sh\n/);
   writeFileSync(join(root, 'out', 'SHA256SUMS.sigstore.json'), '{}');
   verify('out', { extras, detached: ['SHA256SUMS.sigstore.json'] });
-  assert.throws(() => verify('out', { detached: ['SHA256SUMS.sigstore.json'] }), /does not list exactly the files/);
+  assert.throws(() => verify('out', { extras: {}, detached: ['SHA256SUMS.sigstore.json'] }), /does not list exactly the files/);
+});
+
+test('every release carries the install script byte for byte', t => {
+  const { root, run, verify } = fixture(t);
+  assert.deepEqual(EXTRA_ASSETS, { 'install.sh': 'script/release/install.sh' });
+  run('out');
+  const script = readFileSync(join(ROOT, 'script/release/install.sh'));
+  assert.ok(readFileSync(join(root, 'out', 'install.sh')).equals(script));
+  assert.match(readFileSync(join(root, 'out', SUMS), 'utf8'), new RegExp(`^${sha256(script)}  install\\.sh$`, 'm'));
+  verify('out');
+  // A changed script no longer matches SHA256SUMS.
+  appendFileSync(join(root, 'out', 'install.sh'), '\n');
+  assert.throws(() => verify('out'), /install\.sh does not match SHA256SUMS/);
 });
 
 test('package refuses builds that do not belong to the release', t => {

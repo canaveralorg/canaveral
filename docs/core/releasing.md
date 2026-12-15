@@ -1,9 +1,12 @@
 # Releasing
 
-This guide covers the tooling that assembles and checks a release of
-`canaverald` and the `canaveral` CLI. **Nothing publishes a release yet.** No
-workflow builds, signs or uploads one, and the tooling only reads and writes
-local files. The [later changes](#what-later-changes-add) add those steps.
+This guide covers the tooling that assembles, checks and publishes a release
+of `canaverald` and the `canaveral` CLI. **Nothing publishes a release yet.**
+The [release candidate workflow](#build-a-candidate) builds, trials and attests
+a candidate and keeps it as a workflow artifact. The
+[publisher](#publish-a-release) and the [install script](#the-install-script)
+exist, but no workflow runs the publisher. The
+[later changes](#what-later-changes-add) add signing and publishing.
 
 ## What a release contains
 
@@ -17,6 +20,7 @@ it.
 | `canaveral-<version>-<os>-<arch>.tar.gz` | `canaverald`, `canaveral`, `LICENSE`, `RUST_STD_NOTICES.html`, `THIRD_PARTY_LICENSES.txt` and `THIRD_PARTY_NOTICES.md`, in a directory named like the archive. One archive each for `linux-x86_64`, `linux-arm64` and `macos-arm64`. |
 | `<archive>.cdx.json` | CycloneDX 1.6 bill of materials for that archive |
 | `release.json` | The release record described below |
+| `install.sh` | The [install script](#the-install-script), copied byte for byte from [`script/release/install.sh`](../../script/release/install.sh) |
 | `SHA256SUMS` | SHA-256 of every other file |
 
 `release.json` follows
@@ -162,6 +166,116 @@ they may lack it. A malformed section table or load command fails packaging.
 The check reads what the binary declares; it does not run it on the oldest
 system.
 
+## Build a candidate
+
+The [Release candidate](../../.github/workflows/release-candidate.yaml)
+workflow is dispatched by hand with one input, `version`, on the commit to
+build. It publishes nothing and holds no write permission on the repository.
+
+```sh
+gh workflow run release-candidate.yaml --ref main -f version=0.10.0-rc.1
+```
+
+| Job | Does |
+| --- | --- |
+| `plan` | `cli.mjs version <version> --matches-workspace`, then [`candidate.mjs plan`](../../script/release/candidate.mjs), which also refuses a version without `-rc.N` and names the runner of each build and trial |
+| `build` | One job per target on GitHub-hosted runners: `cargo build --release --locked` with the path remapping above, then `describe` on the same machine. Linux builds run in a `debian:12` container so the binaries need glibc 2.36 at most; `macos-arm64` builds on `macos-15` with `MACOSX_DEPLOYMENT_TARGET=15.0`. |
+| `package` | `package` and `verify` over the three builds, at the dispatched commit |
+| `trial` | The [install trial](#the-install-trial) on `ubuntu-24.04` and `ubuntu-24.04-arm` |
+| `attest` | Verifies the packaged bytes again, records GitHub build provenance for every file and uploads them as the artifact `canaveral-<version>-candidate` |
+
+The jobs pass the bytes on as workflow artifacts, so the trial installs the
+packaged archives and the attested files are the trialled ones. Runs for one
+version queue behind each other and are never cancelled. Every action is
+pinned to a full commit SHA. Builds use no cache.
+
+macOS binaries keep the ad-hoc signature the linker gives them. Developer ID
+signing needs credentials the workflow does not have, and a final release is
+refused until it is in place. `release.json` does not record the signature
+yet: its schema has no field for it.
+
+### The install trial
+
+[`trial.mjs`](../../script/release/trial.mjs) installs a candidate on the
+machine it runs on and removes it again. It needs `sudo -n` and changes the
+machine, so run it on a disposable runner or virtual machine only.
+
+```sh
+node script/release/trial.mjs --assets target/assets --target linux-x86_64 \
+  [--previous-assets <directory of an earlier release>] --evidence trial.json
+```
+
+Each step records its result and duration in the evidence file:
+
+1. **verify**: `verify` on the assets, and the target must be this machine.
+2. **unpack**: the archive of that target into a temporary directory.
+3. **install**: `canaverald install` from the archive, which must report
+   `installed`. With `--previous-assets`, the earlier release is installed
+   first.
+4. **versions**: `canaverald --version`, `canaveral --version` and
+   `canaverald --state-format-version` must match `release.json`.
+5. **sign-in**: wait until `canaverald status --local --system` succeeds and
+   the API answers, redeem the installer's setup credential with a new
+   password, sign in for a bearer session and read `GET /api/v1/me`.
+6. **upgrade**: only with `--previous-assets`. Install the candidate over the
+   earlier release, which must report `upgraded`, and sign in again with the
+   account made before the upgrade.
+7. **uninstall**: `canaverald uninstall --purge-all-state-without-confirmation`,
+   then no installed path may remain and the API must not answer. This step
+   runs even after a failure, once something was installed.
+
+The trial exits with status 1 unless every step passed or was skipped.
+
+## Publish a release
+
+[`publish.mjs`](../../script/release/publish.mjs) uploads a verified release
+directory as it is; it never rebuilds. `cli.mjs publish` runs it:
+
+```sh
+# A local directory, for a dry run
+node script/release/cli.mjs publish --assets target/assets --destination dir --root target/published
+# GitHub, with a token that may write releases in GITHUB_TOKEN
+node script/release/cli.mjs publish --assets target/assets --destination github \
+  --repository seventwo-studio/canaveral --notes notes.md
+```
+
+The publisher verifies the directory, finds the release for tag
+`v<version>` and then:
+
+- creates a draft when there is none, marked as a prerelease for a candidate;
+- uploads each missing file, `SHA256SUMS` last. A file already in the draft
+  with the same bytes is kept, and one with other bytes is refused;
+- publishes the draft only when its files are exactly those `SHA256SUMS`
+  lists, plus `SHA256SUMS` itself and any signature next to it.
+
+A run that stopped part way converges when it is repeated: it finds the draft,
+deletes an upload GitHub left unfinished, and uploads what is missing. A
+published release is never changed; a repeated run only checks that it
+matches. GitHub reports a SHA-256 for each asset; for an asset without one the
+publisher downloads it and hashes it. Test data is published to a directory
+only. An administrator's release tag is enough to publish; the workflow that
+runs the publisher on that tag is a later change.
+
+## The install script
+
+[`install.sh`](../../script/release/install.sh) is published with every
+release and covered by `SHA256SUMS`. It is POSIX `sh` and passes
+ShellCheck. It embeds no version, so the same bytes serve every release.
+
+```sh
+curl -fsSL https://github.com/seventwo-studio/canaveral/releases/latest/download/install.sh | sh
+sh install.sh --version 0.10.0-rc.1
+```
+
+It maps `uname` to `linux-x86_64`, `linux-arm64` or `macos-arm64` and
+refuses any other system. Without `--version` it resolves the latest
+release. It downloads the archive and `SHA256SUMS`, refuses the archive
+unless its SHA-256 matches the one line that lists it, and runs
+`canaverald install` from the archive with `sudo` unless it runs as root.
+It installs the daemon only; the `canaveral` CLI stays in the archive.
+`CANAVERAL_RELEASES_URL` replaces the releases address, and
+`CANAVERAL_SUDO` the command that gains root (empty for none).
+
 ## Write the release notes
 
 ```sh
@@ -197,10 +311,8 @@ description is correct.
 
 | Change | Adds |
 | --- | --- |
-| Candidate workflow | Builds and tests on each target, `describe` there, then one `package` run. The tested bytes are the packaged bytes. |
 | Signing | `SHA256SUMS.sigstore.json`, a keyless Sigstore signature over `SHA256SUMS`. Add it to `DETACHED_ASSETS` in [`assets.mjs`](../../script/release/assets.mjs). Developer ID signing for macOS happens before `describe`. |
-| Install script | `install.sh`. Add it to `EXTRA_ASSETS` in the same file so `SHA256SUMS` covers it. |
-| Publishing | Uploads the verified candidate without rebuilding it, as an immutable GitHub release |
+| Publish workflow | Runs `cli.mjs publish --destination github` on the release tag over the attested candidate artifact, without rebuilding it, as an immutable GitHub release |
 
 ## Verify a download
 
@@ -221,6 +333,14 @@ release. `cli.mjs verify` checks a complete set of files and also reads the
 archives, but it does not check the signature either.
 
 ## Not verified
+
+- The release candidate workflow has not been dispatched. Its build, trial and
+  attestation steps have run only as `actionlint` and the fixture tests.
+- The install trial has run only against fakes of the installer and the API,
+  and never on macOS. The upgrade step needs an earlier published release.
+- The publisher has run against a directory and a fake of the GitHub API only.
+- The install script has run against a local fixture server, with a stand-in
+  for `canaverald`.
 
 - No Linux build has been packaged. The Linux targets have run only with
   placeholders.
