@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
         with:
-          node-version: '24.11.0'
+          node-version: '24.22.3'
       - if: github.event_name == 'pull_request' && (github.event_name != 'pull_request' || github.event.pull_request.draft == true || (github.event.action != 'labeled' || github.event.label.name == 'ci:full') && (github.event.action != 'edited' || github.event.changes.base))
         run: npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
       - id: scope
@@ -79,24 +79,33 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '24.11.0'
+          node-version: '24.22.3'
       - run: npm run check:no-python
-      - run: npm run check:boundaries
       - run: node script/ci/check-links.mjs
-      - run: node --test script/check-no-python.test.mjs script/check-boundaries.test.mjs
       - run: npm --prefix script/ci ci --ignore-scripts --no-audit --no-fund
       - uses: ./.github/actions/cargo-cache
         if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')
         with:
           platform: ubuntu-24.04
           build: daemon-default
-      - run: node --test script/ci/ci-plan.test.mjs script/ci/ci-gate.test.mjs script/ci/ci-integration.test.mjs
-      - run: node --test script/ci/check-coverage.test.mjs script/ci/workflow-startup.test.mjs script/ci/renovate.test.mjs script/ci/check-links.test.mjs
-      - run: node --test script/ci/check-evidence.test.mjs script/ci/dependency-graph.test.mjs
+      # Resolve rust-toolchain.toml before concurrent Cargo calls can race rustup.
+      - run: cargo --version
+      - name: Run boundary, graph and validation checks
+        shell: bash
+        run: >-
+          (npm run check:boundaries && node script/ci/dependency-graph.mjs --check) &
+
+          checks=$!
+
+          node --test --test-concurrency=4
+          script/check-no-python.test.mjs script/check-boundaries.test.mjs
+          script/ci/ci-plan.test.mjs script/ci/ci-gate.test.mjs script/ci/ci-integration.test.mjs
+          script/ci/check-coverage.test.mjs script/ci/workflow-startup.test.mjs script/ci/renovate.test.mjs script/ci/check-links.test.mjs
+          script/ci/check-evidence.test.mjs script/ci/dependency-graph.test.mjs
+
+          wait "$checks"
       - name: Check the evidence matrix against the coverage map
         run: node script/ci/check-evidence.mjs
-      - name: Check the generated crate dependency graph
-        run: node script/ci/dependency-graph.mjs --check
       - id: core-coverage
         env:
           FULL: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
@@ -121,7 +130,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '24.11.0'
+          node-version: '24.22.3'
       - env:
           BASE: ${{ github.event.merge_group.base_sha || 'HEAD^1' }}
         run: |

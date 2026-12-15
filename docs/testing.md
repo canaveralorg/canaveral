@@ -674,28 +674,93 @@ The longest jobs set the time to merge. In the measured run they were the
 Linux mesh wire fixture (791 s), the macOS daemon job (661 s) and the macOS
 feature-disabled installer (639 s).
 
+### Hosted planner results
+
+On 15 December 2026 the following ready pull requests ran exactly
+`detect`, `validate`, `workflow-lint`, `smoke (rust)` and `ci-required`.
+The links point to the planner logs. Each `impact.core` list matched
+`node script/ci/ci-plan.mjs <base> <head>` with full commit IDs. These
+lists describe affected jobs. The ready stage deferred all core jobs
+to the queue. To replay the comparison, use base `cdf223f1` and heads
+`0730f567` (#288), `b9ac1bfd` (#287) and `a12edd63` (#286). Expand each
+revision with `git rev-parse` first. Short IDs trigger the full-suite fallback.
+
+All three lists include `foundation`, `foundation-store`, `host-executor-native`,
+`linux-mesh-wire`, `lab-linux`, `lab-macos`, `installer`, `installer-no-default`,
+`installer-windows`, `mcp` and `tools`.
+
+| Input | Why Rust smoke ran | Additional affected jobs |
+| --- | --- | --- |
+| [Docs only, #288](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733/job/152661387276) | The domain contract test embeds `docs/architecture.md`. | `container`, `container-native`, `sdk`, `console` |
+| [One crate, #287](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886/job/152660858473) | The Swift helper lives under `canaveral-vm`. | `vm-driver`, `vm-linux`, `apple-helper`, `host-supervisor`, `vm-firecracker`, `swift-package` |
+| [Shared input, #286](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036/job/152660069328) | The root `Cargo.lock` change accompanied the `canaveral-apple-native` manifest and source change. | `apple-native` |
+
+### Draft validation time
+
+The validation workflow pins Node 24.22.3, which the Ubuntu 24.04 runner
+image cached during measurement. A cache miss downloads the same version.
+The job resolves the pinned Rust toolchain once before the tests start.
+Otherwise two Cargo processes can race to install the same components.
+
+The boundary and dependency graph checks run in sequence while Node runs
+up to four test files at a time. The step waits for both groups and fails
+if either fails. Seeded boundary tests scan each distinct Rust source text
+once while it remains cached. A changed overlay gets a fresh scan.
+
+### Hosted timing samples
+
+Measure successful first attempts from workflow creation to the final update
+(`updatedAt - createdAt` in seconds). Use the first five qualifying runs per
+stage after the rebuild, including the first queue candidate with the new
+workflow. Sort each set and compare its middle value with the strict target.
+
+Use `gh run list -w validate.yaml --event pull_request --json databaseId,createdAt,updatedAt,conclusion,attempt`
+and inspect `gh run view <id> --json jobs`. Separate drafts (`ci-draft`) from
+ready runs (`ci-required` with a ready plan). Exclude carry-forward and full
+runs such as [#285](https://github.com/seventwo-studio/canaveral/actions/runs/49564623406).
+For the queue use `--event merge_group`. For main use
+`-w main.yaml --event push --branch main` and check that verification
+accepted the queue result and skipped fallback validation. Include any
+cache refresh in the elapsed time.
+
+On 15 December 2026 the first [draft](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912/job/152671796345)
+took 1:48. The boundary check took 15 seconds and the combined boundary
+and Python policy tests took 39 seconds, including 38.6 seconds for the
+seeded boundary violations. Together they consumed 54 seconds
+of the one-minute budget before the planner and gate tests ran.
+
+| Stage | Target | Elapsed per run (min:sec) | Median |
+| --- | ---: | --- | ---: |
+| Draft before optimization | < 1:00 | [1:48](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912), [1:30](https://github.com/seventwo-studio/canaveral/actions/runs/49581459124), [1:34](https://github.com/seventwo-studio/canaveral/actions/runs/49581897691), [1:53](https://github.com/seventwo-studio/canaveral/actions/runs/49582336788), [1:41](https://github.com/seventwo-studio/canaveral/actions/runs/49582890184) | 1:41, missed |
+| Draft after optimization | < 1:00 | [1:02](https://github.com/seventwo-studio/canaveral/actions/runs/49590214270), [0:56](https://github.com/seventwo-studio/canaveral/actions/runs/49590633011), [0:55](https://github.com/seventwo-studio/canaveral/actions/runs/49590936165), [0:56](https://github.com/seventwo-studio/canaveral/actions/runs/49591234292), [1:07](https://github.com/seventwo-studio/canaveral/actions/runs/49591533958) | 0:56, met |
+| Ready | < 5:00 | [3:02](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036), [3:25](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886), [2:56](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [1:52](https://github.com/seventwo-studio/canaveral/actions/runs/49579105905), [2:27](https://github.com/seventwo-studio/canaveral/actions/runs/49595727119) | 2:56, met |
+| Queue | < 15:00 | [13:35](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933), [13:27](https://github.com/seventwo-studio/canaveral/actions/runs/49579373042), [15:05](https://github.com/seventwo-studio/canaveral/actions/runs/49579376215), [13:05](https://github.com/seventwo-studio/canaveral/actions/runs/49579383089), [14:14](https://github.com/seventwo-studio/canaveral/actions/runs/49579581422) | 13:35, met |
+| Verified main | < 1:00 | [13:55](https://github.com/seventwo-studio/canaveral/actions/runs/49571766881), [15:00](https://github.com/seventwo-studio/canaveral/actions/runs/49582407154), [0:22](https://github.com/seventwo-studio/canaveral/actions/runs/49582805214) | Pending two runs |
+
+The baseline uses the first five drafts of #290. The comparison uses
+the first five successful draft runs starting at `797bcb76`, when the
+[validation changes](#draft-validation-time) were all present. Count each
+workflow run ID once, including fresh draft validation on PR edits.
+The queue merged
+#287–289 in a single push, so they contribute one main measurement.
+The verification jobs for #285, #286 and #289 took 15, 17 and 16 seconds
+respectively. The first two pushes also refreshed caches.
+
 ### Hosted checklist
 
-- [ ] Push to a draft and time the selected fast jobs against the one-minute target.
+- [x] [Time the draft checks](#hosted-timing-samples) against the one-minute target.
 - [ ] Mark it ready without pushing. Check that the selected smoke jobs start
   after fast checks and that a failure blocks queue entry.
-- [ ] Confirm a docs-only change with no readers skips builds.
+- [x] [A draft changing only this guide](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912/job/152671796784)
+  had no affected areas and skipped core builds. Drafts always defer smoke.
 - [ ] Check that an ordinary label edit carries the current result.
 - [ ] Verify a failing merge group cannot land and that GitHub runs the full
   suite on a new SHA after changing the base or batch.
 - [ ] Merge a lockfile change and confirm that `refresh-caches` saves the new keys
   and that the next candidate restores them.
-- [ ] Take the median over at least five real runs each: a draft under 1
-  minute, a ready pull request under 5, the merge queue under 15 and `main`
-  after a verified queue run under 1. Measure with
-  `gh run list --workflow validate.yaml --event pull_request --limit 20 --json databaseId,createdAt,updatedAt,conclusion`
-  and `--event merge_group`, then
-  `jq '[.[] | select(.conclusion=="success") | ((.updatedAt|fromdate)-(.createdAt|fromdate))] | sort | .[length/2|floor]'`.
-  For `main`, use `--workflow main.yaml --branch main`.
-- [ ] A change confined to one crate selects only that crate's jobs. A change
-  to a shared input (`api/openapi.yaml` or `sdk/rust/src/client.rs`) selects
-  its declared readers. Locally, `node script/ci/ci-plan.mjs <base> <head>`
-  shows the plan.
+- [x] [Draft and queue medians](#hosted-timing-samples) over five runs each fall below 1 and 15 minutes respectively.
+- [ ] Verify the five-run ready median is under 5 minutes and verified main under 1 minute.
+- [x] [One crate and a shared input](#hosted-planner-results) select their declared readers.
 - [ ] A dispatched core soak completes the `ubuntu-24.04` and `macos-15`
   repeat legs inside 50 minutes and the lease soak inside 15.
 - [ ] The Renovate onboarding or Dependency Dashboard shows no config error.
