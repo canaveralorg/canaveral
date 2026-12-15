@@ -349,7 +349,7 @@ crate paths in ownership.
 | CVRL-109 | Missing mandatory proof blocks acceptance | Met locally | `node script/ci/check-evidence.mjs --release 0.10.0` exits 1 with three blockers; `node --test script/ci/check-evidence.test.mjs` |
 | CVRL-109 | Clean builds, matching offline and HTTP discovery, SDK operations versus contract | Met locally | `offline_and_http_discovery_match_on_loopback`; `cargo test -p canaveral-sdk --test contract`; [extending the core](extending.md) demonstrates one operation |
 | CVRL-117 | Each builder runs without `coordination/` | Met locally | `git grep coordination/ -- tools` finds nothing |
-| CVRL-117 | A built Linux image boots and the agent answers | Met on GitHub | [Desktop and browser boot](https://github.com/seventwo-studio/canaveral/actions/runs/49600299558) on [#293](https://github.com/seventwo-studio/canaveral/pull/293) branch commit `7e85705f`. Both guests passed the [session probe](../crates/canaveral-agent/tests/support/session_probe.rs), which requires a successful `files.stat` reply. Chromium, Firefox and WebKit each rendered all 6,144 expected pixels. |
+| CVRL-117 | A built Linux image boots and the agent answers | Met on GitHub | [Desktop and browser boot](https://github.com/seventwo-studio/canaveral/actions/runs/49614162163) on main at `4873fb7c`. Both guests passed the [session probe](../crates/canaveral-agent/tests/support/session_probe.rs), which requires a successful `files.stat` reply. Chromium, Firefox and WebKit each rendered all 6,144 expected pixels. |
 | CVRL-117 | `docs/canaveral-os.md` and `docs/images.md` describe the new inputs | Met by document | [Canaveral OS](canaveral-os.md), [images](images.md) |
 | CVRL-122 | Median targets over five real runs | Met on GitHub | [Five-run medians](testing.md#hosted-timing-samples) met all targets. Draft 0:56, ready 2:56, queue 13:35 and verified main 0:22. |
 | CVRL-122 | No `schedule` trigger and no deleted path | Met locally | `git grep schedule: -- .github/workflows` finds nothing; `node --test script/ci/workflow-startup.test.mjs` |
@@ -362,7 +362,7 @@ crate paths in ownership.
 | CVRL-123 | Decision: one shared workspace version | Met locally | `node script/release/cli.mjs version --workspace` prints `0.10.0-rc.1` |
 | CVRL-123 | A dry run produces and verifies every artifact, signature, attestation and SBOM | Needs hosted run | a dispatched `release.yaml` dry run; locally packaged, verified and published to a directory with test data and no signature or attestation |
 | CVRL-123 | Interrupting at each stage and rerunning converges or refuses | Met locally | `node --test script/release/publish.test.mjs`; the local publish rerun reported the release unchanged |
-| CVRL-123 | Every artifact was started and health-checked before a stable name | Needs hosted run | [The first candidate run](https://github.com/seventwo-studio/canaveral/actions/runs/49595356643) built and packaged all three targets but skipped the trials, attestations and record. Require a completed trial for each target before promotion. |
+| CVRL-123 | Every artifact was started and health-checked before a stable name | Needs hosted run | [The first candidate run](https://github.com/seventwo-studio/canaveral/actions/runs/49595356643) built and packaged all three targets but skipped the trials, attestations and record. [The next run](https://github.com/seventwo-studio/canaveral/actions/runs/49614438327) started all three trials. Each failed the store directory ownership or mode check during sign-in. Promotion still requires three successful trials. |
 | CVRL-124 | actionlint with ShellCheck passes on every workflow | Met locally | `actionlint -shellcheck=shellcheck` |
 | CVRL-124 | Every action pin carries its version; the Renovate config validates | Met locally | `node --test script/ci/workflow-startup.test.mjs script/ci/renovate.test.mjs` |
 | CVRL-124 | A queue run after a lockfile change restores a warm cache | Needs hosted run | a merge queue run after a lockfile change |
@@ -370,6 +370,8 @@ crate paths in ownership.
 | CVRL-125 | The workflow token reads `read` and `false` | Met on GitHub | The repository Actions API returned `default_workflow_permissions: read` and `can_approve_pull_request_reviews: false` on 15 December 2026. |
 | CVRL-125 | A workflow change cannot merge without code-owner review | Deferred by decision | D95: code-owner review stays advisory |
 | CVRL-125 | A deliberately failed run produces the chosen notification | Met on GitHub | The [expected failure](https://github.com/seventwo-studio/canaveral/actions/runs/49595668274) at 16:55:56 UTC produced a matching GitHub notification at 16:56:18 UTC. The test branch was removed. |
+
+On 15 December 2026 the owner deferred the organization Actions allowlist and enterprise secret scanning and push protection to CVRL-145. These settings require owner action and do not block CVRL-125.
 
 Done in Linear, with no open item: CVRL-113, CVRL-114, CVRL-115, CVRL-116, CVRL-118, CVRL-119, CVRL-120, CVRL-121, CVRL-126, CVRL-127, CVRL-128, CVRL-129, CVRL-130, CVRL-131, CVRL-132, CVRL-133.
 
