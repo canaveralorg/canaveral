@@ -170,7 +170,7 @@ jobs:
           fi
           if grep -qx release.json <<< "$assets"; then
             gh release download "$previous" --repo "$GITHUB_REPOSITORY" --pattern release.json --dir previous
-            node script/release/cli.mjs gate --previous previous/release.json --next candidate/release.json --notes notes.md
+            node script/release/cli.mjs gate --previous previous/release.json --next candidate/release.json --notes notes.md --previous-tag "$previous"
           else
             echo "Release $previous has no release.json, so there is no state format to compare with."
           fi

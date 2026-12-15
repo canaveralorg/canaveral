@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 /** Release tooling. Only `publish --destination github` reaches the network; see docs/releasing.md. */
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { checkCompatibility, commitMessages, renderNotes, renderReleaseNotes } from './notes.mjs';
-import { ROOT, cleanCommit, describeBuild, packageRelease, parseRecord, verifyRelease } from './package.mjs';
+import { checkCompatibility, commitMessages, FORWARD_MIGRATION_FROM, renderNotes, renderReleaseNotes } from './notes.mjs';
+import { ROOT, checkRelease, cleanCommit, describeBuild, packageRelease, parseRecord, verifyRelease } from './package.mjs';
 import { DirectoryDestination, GitHubDestination, publishRelease } from './publish.mjs';
 import { checkWorkspaceVersion, parseVersion, versionFromTag, workspaceVersion } from './version.mjs';
 
@@ -15,7 +16,7 @@ const USAGE = `Usage: node script/release/cli.mjs <command>
   package --builds <directory> --output <new directory> --version <version> --commit <sha> --run <identifier> [--allow-test-data]
   verify --assets <directory> [--version <version>] [--commit <sha>] [--allow-test-data]
   notes --from <revision> --to <revision> [--version <version> [--candidate <candidate.json>]] [--output <file>]
-  gate --previous <release.json> --next <release.json> --notes <file>
+  gate --previous <release.json> --next <release.json> --notes <file> [--previous-tag <tag>]
   publish --assets <directory> --destination dir --root <directory> [--notes <file>] [--allow-test-data]
   publish --assets <directory> --destination github --repository <owner/name> [--notes <file>]   (token in GITHUB_TOKEN)`;
 
@@ -71,8 +72,20 @@ const commands = {
     return `Wrote ${output}.`;
   },
   gate(args) {
-    const { previous, next, notes } = options(args, ['previous', 'next', 'notes']);
-    checkCompatibility({ previous: parseRecord(readFileSync(previous)), next: parseRecord(readFileSync(next)), notes: readFileSync(notes, 'utf8') });
+    const values = options(args, ['previous', 'next', 'notes'], ['previous-tag']);
+    const previous = readFileSync(values.previous);
+    const next = parseRecord(readFileSync(values.next));
+    const notes = readFileSync(values.notes, 'utf8');
+    // The published v0.9.0 image manifest predates the core's state formats.
+    // Recognize only those exact bytes at the first core release.
+    if (values['previous-tag'] === 'v0.9.0' && next.version === FORWARD_MIGRATION_FROM) {
+      checkRelease(next);
+      if (createHash('sha256').update(previous).digest('hex') !== '9f90da522645c28dc5e8faf2192540445dec82f77a4362ca4ae9ab950732e5d5') {
+        throw new Error('The previous record differs from the published v0.9.0 image manifest.');
+      }
+      return 'The v0.9.0 image manifest has no core state formats to compare.';
+    }
+    checkCompatibility({ previous: parseRecord(previous), next, notes });
     return 'The notes cover every state format change.';
   },
   async publish(args) {

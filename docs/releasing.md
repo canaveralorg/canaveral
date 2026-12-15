@@ -576,12 +576,15 @@ fails when a format changed and the compatibility changes do not say so, and
 prints the line to add. Several pull requests may each describe one step.
 
 ```sh
-node script/release/cli.mjs gate --previous previous/release.json --next target/assets/release.json --notes notes.md
+node script/release/cli.mjs gate --previous previous/release.json --next target/assets/release.json --notes notes.md --previous-tag "$previous"
 ```
 
-`0.10.0-rc.1` has no earlier `release.json`, so the gate starts with the
-release after it. The gate checks that a change is described, not that the
-description is correct.
+Set `previous` to the tag that supplied the downloaded manifest. The
+[published v0.9.0 manifest](https://github.com/seventwo-studio/canaveral/releases/download/v0.9.0/release.json)
+describes images and deployment. It has no core state formats. Only for
+`v0.9.0` to `0.10.0-rc.1`, the gate checks that manifest against its pinned
+SHA-256 and validates the new release record. An altered image manifest fails.
+Every other pair goes through the normal state format comparison.
 
 When the previous release is `0.10.0-rc.1` or later, the gate also requires
 every `State format:` line of a changed format to contain the sentence "The
@@ -666,42 +669,23 @@ archives, but it does not check the signature either.
 
 ## Not verified
 
-State on 15 December 2026, at the commit that froze the goldens at
-`v0.10.0-rc.1`. That commit is the one the owner tags; the candidate
-dispatch, the tag push and the release are the owner's.
+The [candidate on 15 December 2026](https://github.com/seventwo-studio/canaveral/actions/runs/49626898072)
+at `01e90d40` built and packaged all three targets. Installation, sign-in,
+restart and uninstall passed on every target. The workflow recorded trials
+and attestations. Upgrade needs a previous core release.
 
-What did run, on a Mac with Apple silicon at that commit: a release build of
-both binaries with the path remapping, `describe` for `macos-arm64` (signature
-`adhoc`), placeholders for both Linux targets, `package --allow-test-data`,
-`verify`, `notes --from v0.9.0 --to HEAD --version 0.10.0-rc.1`, and
-`publish --destination dir` into a scratch directory, twice: the second run
-found the release published and unchanged. The publish step needs a
-signature; this run used a placeholder file beside `SHA256SUMS`, because
-nothing may be signed locally. No `gate` ran, because no earlier release has a
-`release.json`.
+The [first pre-tag dry run](https://github.com/seventwo-studio/canaveral/actions/runs/49629380163)
+verified the candidate and its provenance, then stopped at the legacy
+manifest. The corrected gate still needs a hosted dry run. The owner
+controls tagging and publication. The tag and post-publication checks
+remain outstanding.
 
-- The release candidate workflow has not been dispatched. Its plan, build,
-  trial, attestation and record steps have run only as `actionlint` and the
-  fixture tests; the plan's tag and main validation checks have run against a
-  fake of the GitHub API only.
-- The release workflow has run neither on a tag nor as a dispatched dry run.
-  The tag and pre-tag resolvers have run against a fake of the GitHub API only, and
-  `gh attestation verify` has never run against a real attestation. No tag
-  has been pushed, nothing has been published and no `postcheck` has run;
-  they wait for the owner's `v0.10.0-rc.1` tag.
-- The notes and gate step of `verify` has run only locally: the previous
-  release lookup with `gh release view` has not run against GitHub.
-- The install trial has run only against fakes of the installer, the service
-  managers and the API, and never on a macOS or Linux arm64 runner. The
-  upgrade step needs an earlier published release.
 - The publisher has run against a directory and a fake of the GitHub API only.
 - The install script has run against a local fixture server, with stand-ins
   for `canaverald`, `sudo` and `cosign`.
 - No keyless signature has been made: it needs a GitHub OIDC token. The `sign`
   job has run only as `actionlint`, and `cosign verify-blob` only as a stub
   that checks its arguments.
-- No Linux build has been packaged. The Linux targets have run only with
-  placeholders.
 - No binary has been started on Debian 12 or macOS 15.0. Packaging checks the
   glibc and macOS versions the binaries declare, not that they run there.
 - No macOS binary has been signed with a Developer ID or notarised. The

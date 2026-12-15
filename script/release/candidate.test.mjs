@@ -401,7 +401,7 @@ test('the release workflow publishes a resolved candidate on its tag and dispatc
   for (const runner of ['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-15']) assert.match(postcheck, new RegExp(`runner: ${runner}\n`));
   for (const command of ['sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3', 'sh install.sh --version "$VERSION"', 'uninstall --purge-all-state-without-confirmation']) assert.ok(postcheck.includes(command), command);
   // Both runs write the notes; the gate runs when the previous release has a release.json.
-  for (const command of ['cli.mjs notes --from "$previous" --to "$COMMIT"', '--version "$VERSION" --candidate record/candidate.json --output notes.md', 'cli.mjs gate --previous previous/release.json --next candidate/release.json --notes notes.md']) assert.ok(job('verify').includes(command), command);
+  for (const command of ['cli.mjs notes --from "$previous" --to "$COMMIT"', '--version "$VERSION" --candidate record/candidate.json --output notes.md', 'cli.mjs gate --previous previous/release.json --next candidate/release.json --notes notes.md --previous-tag "$previous"']) assert.ok(job('verify').includes(command), command);
   assert.match(workflow, /^ {2}verify:\n {4}needs: resolve$/m);
   // Only the sign job mints a token, for the keyless signature over SHA256SUMS of the verified candidate.
   assert.equal(workflow.match(/id-token: write/g).length, 1);

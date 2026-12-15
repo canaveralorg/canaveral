@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -95,6 +96,26 @@ function release(version, state_format) {
     targets: Object.entries(TARGETS).map(([target, { os, arch }]) => ({ os, arch, archive: file(archiveName(version, target)), sbom: file(sbomName(version, target)), binaries: [file('canaverald'), file('canaveral')], state_format, ...(os === 'macos' ? { signature: 'developer-id' } : {}) })),
   };
 }
+
+test('only the published image manifest precedes the first core state format', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'release-baseline-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const legacy = readFileSync(new URL('./fixtures/v0.9.0.json', import.meta.url));
+  const format = { schema: 50, raft: 47, snapshot: 'CNVSNP42' };
+  const first = release('0.10.0-rc.1', format);
+  const run = (tag, previous, next) => {
+    writeFileSync(join(dir, 'previous'), previous);
+    writeFileSync(join(dir, 'next'), JSON.stringify(next, null, 2) + '\n');
+    writeFileSync(join(dir, 'notes'), '## Compatibility changes\n\nNone.\n');
+    return execFileSync(process.execPath, [fileURLToPath(new URL('./cli.mjs', import.meta.url)), 'gate', '--previous', 'previous', '--next', 'next',
+      '--notes', 'notes', '--previous-tag', tag], { cwd: dir, encoding: 'utf8', stdio: 'pipe' });
+  };
+  assert.match(run('v0.9.0', legacy, first), /no core state formats/);
+  assert.throws(() => run('v0.9.0', legacy + ' ', first), /differs from the published/);
+  assert.throws(() => run('v0.9.0', legacy, { version: first.version }), /schema_version/);
+  assert.throws(() => run('v0.8.0', legacy, first), /schema_version/);
+  assert.throws(() => run('v0.9.0', legacy, release('0.10.0-rc.2', format)), /schema_version/);
+});
 
 test('the compatibility gate wants every format change explained', () => {
   const previous = release('0.10.0', { schema: 50, raft: 47, snapshot: 'CNVSNP42' });
