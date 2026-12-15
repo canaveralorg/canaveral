@@ -1416,3 +1416,12 @@ test('a stale or unnumbered VM driver carve-out fails', () => {
     'canaverald-bin::node_enrolment::executor::worker::driver has a VM driver exception without its issue IDs',
   ]);
 });
+
+test('the Rust source scan is memoized by exact text, so an edited source is never stale', () => {
+  const clean = '// canaveral_domain::Record\nfn f() {}\n';
+  const dirty = 'fn f() { canaveral_domain::Record::new(); }\n';
+  assert.deepEqual(rustPaths(clean, 'canaveral_domain'), []);
+  assert.deepEqual(rustPaths(dirty, 'canaveral_domain'), ['Record::new']);
+  assert.deepEqual(rustPaths(clean, 'canaveral_domain'), []);
+  assert.deepEqual(rustPaths(dirty, 'canaveral_domain'), ['Record::new']);
+});

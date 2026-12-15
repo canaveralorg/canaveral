@@ -40,29 +40,35 @@ export const rustRuns = [
   },
   ...packages.flatMap(pkg => pkg.rustRuns ?? []),
 ];
-const scannerTests = 'node --test script/check-no-python.test.mjs script/check-boundaries.test.mjs';
+export const validationTests = [
+  'node --test --test-concurrency=4',
+  'script/check-no-python.test.mjs script/check-boundaries.test.mjs',
+  'script/ci/ci-plan.test.mjs script/ci/ci-gate.test.mjs script/ci/ci-integration.test.mjs',
+  'script/ci/check-coverage.test.mjs script/ci/workflow-startup.test.mjs script/ci/renovate.test.mjs script/ci/check-links.test.mjs',
+  'script/ci/check-evidence.test.mjs script/ci/dependency-graph.test.mjs',
+].join(' ');
 const nodeRuns = [
   {
     job: 'validate',
-    command: scannerTests,
+    command: validationTests,
     files: ['script/check-no-python.test.mjs'],
     target: 'interpreter-scanner',
   },
   {
     job: 'validate',
-    command: 'node --test script/ci/check-coverage.test.mjs script/ci/workflow-startup.test.mjs script/ci/renovate.test.mjs script/ci/check-links.test.mjs',
+    command: validationTests,
     files: ['script/ci/check-coverage.test.mjs', 'script/ci/workflow-startup.test.mjs', 'script/ci/renovate.test.mjs', 'script/ci/check-links.test.mjs'],
     target: 'coverage-checker',
   },
   {
     job: 'validate',
-    command: 'node --test script/ci/ci-plan.test.mjs script/ci/ci-gate.test.mjs script/ci/ci-integration.test.mjs',
+    command: validationTests,
     files: ['script/ci/ci-plan.test.mjs', 'script/ci/ci-gate.test.mjs', 'script/ci/ci-integration.test.mjs'],
     target: 'ci-scoping',
   },
   {
     job: 'validate',
-    command: scannerTests,
+    command: validationTests,
     files: ['script/check-boundaries.test.mjs'],
     target: 'boundaries',
   },

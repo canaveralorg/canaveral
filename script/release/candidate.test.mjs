@@ -8,7 +8,7 @@ import test from 'node:test';
 import { TARGETS } from './assets.mjs';
 import {
   BUILDERS, CANDIDATE_WORKFLOW, OPTIONAL_TRIALS, REQUIRED_TRIALS, TRIAL_RUNNERS, candidateRecord, checkCandidate, checkCandidateRecord, checkFrozenGoldens, checkPlan,
-  outputLines, planCandidate, readMainVerification, resolveRelease, tagCommand, tagTrailers, writeCandidateRecord,
+  outputLines, planCandidate, readMainVerification, resolvePreTag, resolveRelease, tagCommand, tagTrailers, writeCandidateRecord,
 } from './candidate.mjs';
 import { ROOT, packageRelease, verifyRelease } from './package.mjs';
 import { writePlaceholderBuild } from './test-data.mjs';
@@ -189,7 +189,7 @@ test('a candidate record is written once and checked against SHA256SUMS', t => {
   assert.equal(checkCandidate({ assets: packaged.assets, record: output, digest: written.sums_sha256, version: '0.10.0-rc.1', commit: COMMIT, allowTestData: true }).sums_sha256, written.sums_sha256);
   // A tampered SHA256SUMS no longer matches the record.
   assert.throws(() => checkCandidateRecord(written, packaged.release, Buffer.concat([sums, Buffer.from('\n')])), /SHA256SUMS does not match the digest/);
-  assert.throws(() => checkCandidate({ assets: packaged.assets, record: output, digest: 'a'.repeat(64), allowTestData: true }), /tag names SHA256SUMS digest a{64}/);
+  assert.throws(() => checkCandidate({ assets: packaged.assets, record: output, digest: 'a'.repeat(64), allowTestData: true }), /Expected SHA256SUMS digest a{64}/);
   const broken = (change, pattern) => assert.throws(() => checkCandidateRecord({ ...written, ...change }, packaged.release, sums), pattern);
   broken({ schema_version: 2 }, /schema 2/);
   broken({ commit: 'd'.repeat(40) }, /names 0\.10\.0-rc\.1 of d{40}/);
@@ -249,6 +249,52 @@ test('resolve finds the attested candidate run an annotated tag names', async t 
   await assert.rejects(resolveWith(tagged({ attestations: [] })), /has no attestation/);
 });
 
+test('pre-tag resolve pins a successful main candidate and its digest without reading a tag', async () => {
+  const run = { head_repository: { full_name: REPOSITORY }, head_branch: 'main', event: 'workflow_dispatch' };
+  const resolveWith = (answers = {}, inputs = {}) => {
+    const fixture = tagged({ ...answers, run: { ...run, ...answers.run } });
+    const fake = github(Object.fromEntries(Object.entries(fixture.routes).filter(([path]) => !path.includes('/git/'))));
+    const result = resolvePreTag({ candidateRun: RUN, candidateDigest: `sha256:${fixture.digest}`, repository: REPOSITORY, fetch: fake.fetch, ...inputs });
+    return { ...fake, result, digest: fixture.digest };
+  };
+  const good = resolveWith();
+  assert.deepEqual(await good.result, { version: '0.10.0-rc.1', commit: COMMIT, candidate_run: RUN, digest: good.digest, assets: 'canaveral-0.10.0-rc.1-candidate' });
+  assert.deepEqual(good.requests.map(({ path }) => path), [
+    `/repos/${REPOSITORY}/actions/runs/${RUN}`,
+    `/repos/${REPOSITORY}/actions/runs/${RUN}/artifacts?per_page=100`,
+    `/repos/${REPOSITORY}/attestations/sha256:${good.digest}`,
+  ]);
+  for (const [inputs, error] of [
+    [{ candidateRun: '' }, /--candidate-run/],
+    [{ candidateRun: '4242/other' }, /--candidate-run/],
+    [{ candidateDigest: '' }, /--candidate-digest/],
+    [{ candidateDigest: good.digest }, /--candidate-digest/],
+    [{ candidateDigest: `sha256:${good.digest}\ncommit=other` }, /--candidate-digest/],
+  ]) {
+    const invalid = resolveWith({}, inputs);
+    await assert.rejects(invalid.result, error);
+    assert.equal(invalid.requests.length, 0);
+  }
+  for (const [invalidRun, error] of [
+    [{ path: '.github/workflows/other.yaml' }, /not .github\/workflows\/release-candidate.yaml/],
+    [{ head_branch: 'feature' }, /must be a dispatch on main/],
+    [{ head_repository: { full_name: 'fork/canaveral' } }, /must be a dispatch on main/],
+    [{ event: 'push' }, /must be a dispatch on main/],
+    [{ id: 1 }, /must be a dispatch on main/],
+    [{ head_sha: 'abc' }, /did not report a full commit SHA/],
+    [{ status: 'in_progress' }, /not a success/],
+    [{ conclusion: 'failure' }, /not a success/],
+  ]) await assert.rejects(resolveWith({ run: invalidRun }).result, error);
+
+  const record = { name: 'candidate-record', expired: false };
+  const assets = { name: 'canaveral-0.10.0-rc.1-candidate', expired: false };
+  await assert.rejects(resolveWith({ artifacts: [record, { ...assets, expired: true }] }).result, /exactly one unexpired/);
+  await assert.rejects(resolveWith({ artifacts: [record, assets, { ...assets, name: 'canaveral-0.10.0-rc.2-candidate' }] }).result, /exactly one unexpired/);
+  await assert.rejects(resolveWith({ artifacts: [record, { ...assets, name: 'canaveral-0.10.0-candidate' }] }).result, /is final/);
+  await assert.rejects(resolveWith({ artifacts: [assets, { ...record, expired: true }] }).result, /no unexpired artifact candidate-record/);
+  await assert.rejects(resolveWith({ attestations: [] }).result, /has no attestation/);
+});
+
 test('Linux builds run in Debian 12 and macOS builds keep an ad-hoc signature', () => {
   for (const [target, builder] of Object.entries(BUILDERS)) {
     if (TARGETS[target].os === 'linux') {
@@ -284,6 +330,16 @@ test('the candidate workflow is dispatched, pinned and publishes nothing', () =>
   // The record is written once every trial passed and the candidate is attested.
   assert.match(WORKFLOW, /^ {2}record:\n {4}needs: \[plan, attest\]$/m);
   assert.match(WORKFLOW, /name: candidate-record\n/);
+  // The skipped optional signing job must not suppress the required stages.
+  for (const [stage, first, second] of [
+    ['trial', 'plan', 'package'],
+    ['attest', 'package', 'trial'],
+    ['record', 'plan', 'attest'],
+  ]) {
+    const body = WORKFLOW.split(`\n  ${stage}:\n`)[1].split(/\n  \S/)[0];
+    assert.ok(body.includes(`    needs: [${first}, ${second}]\n`), stage);
+    assert.ok(body.includes(`    if: \${{ !cancelled() && needs.${first}.result == 'success' && needs.${second}.result == 'success' }}\n`), stage);
+  }
 });
 
 test('Developer ID signing runs only once the repository variable enables it', () => {
@@ -311,11 +367,14 @@ test('the release workflow publishes a resolved candidate on its tag and dispatc
   // Pushing an administrator's v* tag publishes; a dispatch is a dry run.
   assert.match(workflow, /^on:\n {2}push:\n {4}tags: \['v\*'\]\n {2}workflow_dispatch:\n {4}inputs:\n {6}tag:\n/m);
   assert.match(workflow, /^ {6}candidate_run:\n/m);
+  assert.match(workflow, /^ {6}candidate_digest:\n/m);
   assert.match(workflow, /^ {6}dry_run:\n(?: {8}.*\n)*? {8}type: boolean\n {8}default: true\n/m);
   assert.doesNotMatch(workflow, /^ {2}(pull_request|schedule|workflow_call|release):/m);
   assert.ok(workflow.includes('TAG: ${{ inputs.tag || github.ref_name }}'));
+  assert.ok(workflow.includes("PRE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' }}"));
+  assert.ok(workflow.includes("ref: ${{ env.PRE_TAG == 'true' && github.sha || format('refs/tags/{0}', env.TAG) }}"));
   assert.match(workflow, /^permissions: \{\}$/m);
-  assert.match(workflow, /^concurrency:\n {2}group: release\n {2}cancel-in-progress: false$/m);
+  assert.ok(workflow.includes('  group: release-${{ github.event_name }}\n  cancel-in-progress: false'));
   const uses = [...workflow.matchAll(/^\s*(?:- )?uses: (.*)$/gm)].map(match => match[1]);
   assert.ok(uses.length > 0);
   for (const value of uses) assert.match(value, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, value);
@@ -328,6 +387,10 @@ test('the release workflow publishes a resolved candidate on its tag and dispatc
   assert.equal(workflow.match(/contents: write/g).length, 1);
   assert.equal(workflow.match(/--destination github/g).length, 1);
   const publish = job('publish');
+  assert.match(job('resolve'), /elif \[ -n "\$CANDIDATE_DIGEST" \]; then[\s\S]*?exit 1/);
+  for (const name of ['sign', 'publish-dry-run', 'publish', 'postcheck']) {
+    assert.doesNotMatch(job(name), /PRE_TAG/);
+  }
   assert.match(publish, /^ {4}if: github\.event_name == 'push'\n {4}needs: \[resolve, verify, sign\]\n/);
   assert.match(publish, /^ {4}permissions:\n {6}contents: write\n {4}env:/m);
   assert.doesNotMatch(publish, /environment:/);
@@ -356,6 +419,12 @@ test('the release workflow publishes a resolved candidate on its tag and dispatc
     assert.ok(workflow.includes(command), command);
   }
   assert.match(workflow, /args=\(resolve --tag "\$TAG"/);
+  assert.ok(workflow.includes('[ "$GITHUB_REF" != "refs/heads/main" ] || [ -z "$CANDIDATE_RUN" ] || [ -z "$CANDIDATE_DIGEST" ]'));
+  assert.ok(workflow.includes('args=(resolve-pre-tag --candidate-run "$CANDIDATE_RUN" --candidate-digest "$CANDIDATE_DIGEST")'));
+  assert.ok(workflow.includes('test "$(git rev-parse HEAD)" = "$COMMIT"'));
+  assert.ok(workflow.includes('version "$VERSION" --matches-workspace'));
+  assert.ok(workflow.includes('jq -er .candidate_run record/candidate.json'));
+  assert.ok(workflow.includes('source+=(--source-ref refs/heads/main)'));
 });
 
 test('from 0.10.0-rc.1 a candidate needs the state goldens frozen and unchanged', async t => {

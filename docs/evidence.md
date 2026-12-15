@@ -221,12 +221,12 @@ items in full.
 
 | Status | Items |
 | --- | --- |
-| Met locally | 81 |
 | Met by document | 12 |
-| Needs hosted run | 22 |
-| Needs owner or hardware | 1 |
+| Met locally | 80 |
+| Needs hosted run | 21 |
 | Deferred by decision | 7 |
-| Not met | 0 |
+| Met on GitHub | 2 |
+| Needs owner or hardware | 1 |
 | Total | 123 |
 
 Storage driver substitution is deferred to phase 4 (CVRL-108, D100).
@@ -328,14 +328,14 @@ crate paths in ownership.
 | CVRL-108 | Decision: owner order enforced in CI | Met locally | `npm run check:boundaries` passes. `--complete` still reports 22 module exceptions (down from 25), two persistence exceptions, five record-layout entries and the incomplete module conversions. |
 | CVRL-108 | Decision: `canaveral-storage` renamed `canaveral-volume` | Met by document | D80; `crates/canaveral-volume` |
 | CVRL-108 | All eight owner suites pass independently | Met locally | Separate `cargo test -p canaveral-domain-<owner> --locked` runs passed for Access, Cluster, Compute, Container, Environment, Identity, Network and Storage. |
-| CVRL-108 | Compute substitution through composition | Met locally | `cargo test -p canaverald --lib composition_can_substitute_the_vm_driver --locked` registers the fake through the same seam as the VM adapter, proves the first dispatch committed, and compares peer-owner records. Storage substitution is deferred to phase 4 (D100). |
+| CVRL-108 | Compute substitution through composition | Met locally | `cargo test -p canaverald --lib composition_can_substitute_the_vm_driver --locked` registers the fake through the same composition function as the VM adapter tests, proves the first dispatch committed, and compares peer-owner records. Storage substitution is deferred to phase 4 (D100). |
 | CVRL-108 | Forbidden import, cycle, client embed and removed capability mapping fail CI | Met locally | `node --test script/check-boundaries.test.mjs`; `node --test script/ci/check-coverage.test.mjs` |
 | CVRL-108 | Coverage and affected platform jobs remain required | Met locally | `node script/ci/check-coverage.mjs --sources` passes |
 | CVRL-108 | The test operation needs no registry edit; stale or manual edits fail | Met locally | `cargo test -p canaveral-contract-probe`; `npm run check:generated` |
 | CVRL-108 | No unused duplicate paths; installer and test-only consumers build | Needs hosted run | `core/installer`; the full workspace pass of final-local-pass |
 | CVRL-109 | Decision: the quarantine list is empty | Met locally | `quarantine: []` in `script/ci/quarantine.yaml`, read by `node script/ci/check-coverage.mjs` |
 | CVRL-109 | Decision: mandatory evidence is the single-node install | Met by document | [mandatory proof](evidence.md#mandatory-proof); D91 |
-| CVRL-109 | Decision: the validation timing medians move here | Needs hosted run | the median targets in [core testing](testing.md) |
+| CVRL-109 | Decision: the validation timing medians move here | Needs hosted run | [Hosted timing samples](testing.md#hosted-timing-samples) |
 | CVRL-109 | Required CI and coverage pass | Needs hosted run | coverage, `ci-integration.test.mjs` and `cargo test --workspace` (2476 passed, 0 failed) pass locally; the required gate runs on the hosted queue |
 | CVRL-109 | Restart, loss, fencing and isolation regressions pass | Met locally | `cargo test -p canaverald --test durable` (26 passed); `cargo test -p canaveral-store` (226 passed) |
 | CVRL-109 | Every responsibility, trial, unsupported capability and retired path accounted for | Met by document | [disposition](disposition.md) has no unmatched row; [ownership](ownership.md) has a row for every crate |
@@ -344,10 +344,10 @@ crate paths in ownership.
 | CVRL-117 | Each builder runs without `coordination/` | Met locally | `git grep coordination/ -- tools` finds nothing |
 | CVRL-117 | A built Linux image boots and the agent answers | Needs hosted run | the image boot of `linux-images.yaml`, or a recorded native trial |
 | CVRL-117 | `docs/canaveral-os.md` and `docs/images.md` describe the new inputs | Met by document | [Canaveral OS](canaveral-os.md), [images](images.md) |
-| CVRL-122 | Median targets over five real runs | Needs hosted run | the median targets in [core testing](testing.md) |
+| CVRL-122 | Median targets over five real runs | Needs hosted run | [Hosted timing samples](testing.md#hosted-timing-samples) show draft 0:56 (down from 1:41), ready 2:56 and queue 13:35. Verified main needs two more runs. |
 | CVRL-122 | No `schedule` trigger and no deleted path | Met locally | `git grep schedule: -- .github/workflows` finds nothing; `node --test script/ci/workflow-startup.test.mjs` |
-| CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Met locally | `node --test script/ci/ci-plan.test.mjs script/ci/ci-gate.test.mjs script/ci/ci-integration.test.mjs` (168 passed), `check-coverage.mjs --sources` and actionlint pass |
-| CVRL-122 | Docs-only, single-crate and shared-input pull requests select the right jobs | Needs hosted run | three real pull requests (the planner tests pass locally) |
+| CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Met on GitHub | [Draft validation](https://github.com/seventwo-studio/canaveral/actions/runs/49590936165) ran the combined Node suite, source coverage and workflow lint. The queue checks compiled inventories. |
+| CVRL-122 | Docs-only, single-crate and shared-input pull requests select the right jobs | Met on GitHub | [Planner output and job lists](testing.md#hosted-planner-results) for [#288](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [#287](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886) and [#286](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036) |
 | CVRL-123 | Decision: forward migration from 0.10.0; goldens frozen at `0.10.0-rc.1` | Met locally | `node script/release/goldens.mjs check` (frozen at `v0.10.0-rc.1`, not yet tagged) |
 | CVRL-123 | Decision: single-node support bar | Met by document | [releasing](releasing.md#what-a-release-contains); `script/release/support.json`; D91 |
 | CVRL-123 | Decision: ad-hoc signed candidates; a final release refused | Met locally | `node --test script/release/*.test.mjs`; the local `describe` recorded `adhoc` |

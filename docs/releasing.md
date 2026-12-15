@@ -197,9 +197,13 @@ gh workflow run release-candidate.yaml --ref main -f version=0.10.0-rc.1
 | `record` | Writes [`candidate.json`](#the-candidate-record) from the assets and the trial evidence, uploads it as `candidate-record` and puts the tag command in the job summary |
 
 The jobs pass the bytes on as workflow artifacts, so the trial installs the
-packaged archives and the attested files are the trialled ones. Runs for one
-version queue behind each other and are never cancelled. Every action is
-pinned to a full commit SHA. Builds use no cache.
+packaged archives and the attested files are the trialled ones. Even when
+optional signing is skipped, a successful package must go through all three
+trials. Attestation requires all trials to pass, and the record requires
+successful attestation. Check those jobs before using the candidate.
+
+For each version, a new dispatch leaves the running job alone but replaces
+any pending run. Every action is pinned to a full commit SHA. Builds use no cache.
 
 Until `CANAVERAL_MACOS_SIGNING` is `enabled`, macOS binaries keep the ad-hoc
 signature the linker gives them, and a final release is refused.
@@ -350,11 +354,35 @@ unless every step passed or was skipped.
 The [Release](../.github/workflows/release.yaml) workflow runs on two events.
 Pushing an annotated `v*` tag publishes the release. The repository's tag
 ruleset lets only administrators create `v*` tags, so that tag is the only
-publish approval: there is no environment and no reviewer. A dispatch by hand,
-with `tag`, an optional `candidate_run` and `dry_run`, is a dry run. It
-refuses `dry_run` false, because a dispatch runs on a branch and signs as
-`release.yaml@refs/heads/main`, an identity the install script never accepts.
-Runs queue in one `release` group and are never cancelled.
+publish approval. A manual dispatch requires `dry_run` to be true, its
+default. A dispatch on `main` signs as `release.yaml@refs/heads/main`.
+The install script requires the identity at the release tag. Sigstore records
+the signing event publicly even during a rehearsal. Dispatches and tag pushes
+queue separately so a rehearsal cannot displace a pending publication.
+Within each group, a newer pending run replaces an older pending run.
+
+Before tagging, wait for a successful Release candidate dispatch on `main`.
+The rehearsal runs the workflow from the current tip of `main` with the
+candidate commit's verification scripts and artifacts. A tag push uses the
+workflow at the tagged commit. To rehearse that same workflow revision,
+build and rehearse the candidate before `main` advances.
+Copy the run ID and the `Candidate-Digest` value from the `record` job summary
+or use the `candidate_run` and `sums_sha256` fields of `candidate.json`. Set
+`CANDIDATE_RUN` to the run ID and `SUMS_SHA256` to the 64 hex digits. Leave
+`tag` blank and dispatch Release on `main`:
+
+```sh
+gh workflow run release.yaml --ref main \
+  -f candidate_run="$CANDIDATE_RUN" -f candidate_digest="sha256:$SUMS_SHA256"
+```
+
+Check that `resolve`, `verify`, `sign` and `publish-dry-run` passed. The
+`release-dry-run-<version>` workflow artifact holds the release files, SBOMs,
+checksum signature and notes. Build provenance remains attached to the files
+through GitHub attestations, which `verify` checks before signing.
+
+To rehearse an existing annotated tag, supply `tag`. An optional
+`candidate_run` must match the tag's trailer, and the digest comes from the tag.
 
 ```sh
 gh workflow run release.yaml --ref main -f tag=v0.10.0-rc.1   # a dry run of a pushed tag
@@ -362,8 +390,8 @@ gh workflow run release.yaml --ref main -f tag=v0.10.0-rc.1   # a dry run of a p
 
 | Job | Runs on | Does |
 | --- | --- | --- |
-| `resolve` | both | Checks out the tag (`github.ref_name` on a push, the `tag` input on a dispatch) and runs `candidate.mjs resolve`. It refuses a final version (a final release waits for Developer ID signing), a version other than the tagged workspace version, a lightweight tag, a tag without exactly one `Candidate-Run` and one `Candidate-Digest` trailer, a `candidate_run` input other than the trailer, a run that is not a successful Release candidate run of the tagged commit, a run without unexpired `canaveral-<version>-candidate` and `candidate-record` artifacts, and a `SHA256SUMS` digest without an attestation in the repository |
-| `verify` | both | Runs `check-evidence.mjs --release <version>`, which refuses a final version with an unmet mandatory proof. Downloads both artifacts from the candidate run, runs `cli.mjs verify` and `candidate.mjs check-record` with the tag's digest, then `gh attestation verify` on every file against the Release candidate workflow and the tagged commit. It then writes the [release notes](#write-the-release-notes) from the previous `v*` tag with `notes --version --candidate`, runs the [gate](#write-the-release-notes) when that release published a `release.json`, and uploads the candidate, its record and the notes as `release-inputs` |
+| `resolve` | both | For a tag, checks out the annotated tag and resolves its `Candidate-Run` and `Candidate-Digest` trailers against the tagged commit and workspace version. Before tagging, takes the explicit run ID and digest and resolves the version and commit from a successful Release candidate dispatch on this repository's `main`. Both paths require an RC, unexpired `canaveral-<version>-candidate` and `candidate-record` artifacts, and an attestation for the `SHA256SUMS` digest |
+| `verify` | both | Runs `check-evidence.mjs --release <version>`, which refuses a final version with an unmet mandatory proof. Downloads both candidate artifacts and verifies the files and record against the resolved commit, version and digest. Before tagging, also checks the candidate commit's workspace version and the run ID in the record. Checks every file's provenance against the Release candidate workflow and candidate commit, and for a pre-tag run requires the provenance source ref to be `refs/heads/main`. Writes the [release notes](#write-the-release-notes) from the previous `v*` tag, runs the compatibility gate when that release published a `release.json`, and uploads the candidate, record and notes as `release-inputs` |
 | `sign` | both | Downloads the candidate, installs cosign with `sigstore/cosign-installer`, runs `cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS`, checks the bundle with `cosign verify-blob` against the identity `https://github.com/<repository>/.github/workflows/release.yaml@<ref>` and the issuer `https://token.actions.githubusercontent.com`, and uploads it as `release-signature` |
 | `publish-dry-run` | dispatch | Checks the record again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination dir` with the notes into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
 | `publish` | tag push | Downloads `release-inputs` and `release-signature` from the same run, checks the record against the tag's digest again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination github` with the notes. The [publisher](#publish-a-release) marks a candidate as a prerelease; GitHub marks only a final release as the latest |
@@ -390,8 +418,9 @@ An administrator publishes a candidate in four steps.
    gh workflow run release-candidate.yaml --ref main -f version=0.10.0-rc.1
    ```
 
-2. Read the job summary of its `record` job. It names the candidate run, the
-   `SHA256SUMS` digest and the trials, and prints the tag command.
+2. Read the summary of its `record` job. It names the candidate run, the
+   `SHA256SUMS` digest and the trials, and prints the tag command. Use the run
+   ID and digest to dispatch the pre-tag dry run above when rehearsing a release.
 3. From an administrator's account, create the annotated tag with the printed
    trailers and push it. `--trailer` needs Git 2.46 or later; the command the
    summary prints works with any Git:
@@ -652,7 +681,7 @@ nothing may be signed locally. No `gate` ran, because no earlier release has a
   fixture tests; the plan's tag and main validation checks have run against a
   fake of the GitHub API only.
 - The release workflow has run neither on a tag nor as a dispatched dry run.
-  `resolve` has run against a fake of the GitHub API only, and
+  The tag and pre-tag resolvers have run against a fake of the GitHub API only, and
   `gh attestation verify` has never run against a real attestation. No tag
   has been pushed, nothing has been published and no `postcheck` has run;
   they wait for the owner's `v0.10.0-rc.1` tag.

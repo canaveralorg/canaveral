@@ -74,7 +74,11 @@ if [[ $stage != passed ]]; then
   tail -n 200 "$serial" >&2 || true
   exit 1
 fi
-echo 'canaveral-agent started and announced its generation'
+if [[ -n $probe ]]; then
+  echo 'canaveral-agent completed the handshake and files.stat session'
+else
+  echo 'canaveral-agent started and announced its generation'
+fi
 [[ $kind == browser ]] || exit 0
 convert -size 48x64 xc:'#135389' xc:'#e7a729' +append -depth 8 rgb:expected.rgb
 for engine in chromium firefox webkit; do
