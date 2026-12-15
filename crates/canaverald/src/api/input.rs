@@ -1,36 +1,14 @@
-use super::{body, cluster, identity, network, required, Endpoint, Ids};
+use super::{
+    body, cluster, compute, container, environment, identity, network, storage, Endpoint, Ids,
+};
 use crate::ApiResult;
 use axum::{extract::Request, http::Method};
 use canaveral_domain::*;
-use uuid::Uuid;
 
 /// An owner adapter's decoded command, or the request given back when the
 /// endpoint is not the owner's.
 pub(super) type Decoded = Result<ApiResult<Mutation>, Box<Request>>;
 
-input!(EphemeralRenew {
-    ttl_seconds: u32,
-    generation: u64
-});
-input!(EphemeralGeneration { generation: u64 });
-input!(EphemeralSubmit {
-    kind: EphemeralKind,
-    image: String,
-    image_source: ImageSource,
-    architecture: String,
-    workload_kind: WorkloadKind,
-    resources: Resources,
-    duration_seconds: u32,
-    access: std::collections::BTreeSet<NetworkAccess>,
-    priority: u8,
-    preemptible: bool,
-    queue_ttl_seconds: Option<u32>,
-});
-input!(VolumeGrow { size_bytes: u64 });
-input!(VolumeRecoveryInput {
-    copy_id: Uuid,
-    epoch: u64
-});
 input!(PermanentWrite { spec: serde_json::Value, manager: Option<PermanentManager> });
 input!(PermanentManagementPut {
     manager: PermanentManager
@@ -87,40 +65,67 @@ pub(super) async fn mutation(
         Ok(mutation) => return mutation,
         Err(request) => *request,
     };
+    let request = match storage::mutation(endpoint, method, &ids, request).await {
+        Ok(mutation) => return mutation,
+        Err(request) => *request,
+    };
+    let request = match compute::mutation(endpoint, method, &ids, request).await {
+        Ok(mutation) => return mutation,
+        Err(request) => *request,
+    };
+    let request = match container::mutation(endpoint, method, &ids, request).await {
+        Ok(mutation) => return mutation,
+        Err(request) => *request,
+    };
+    let request = match environment::mutation(endpoint, method, &ids, request).await {
+        Ok(mutation) => return mutation,
+        Err(request) => *request,
+    };
+    // The remaining permanent resources (routes) share the decoding of the
+    // virtual machines and services.
+    let request = match permanent(endpoint, method, &ids, request).await {
+        Ok(mutation) => return mutation,
+        Err(request) => *request,
+    };
+    drop(request);
+    match (endpoint, method) {
+        (_, &Method::DELETE) => Ok(Mutation::Delete {
+            object: endpoint.object(&ids)?,
+        }),
+        _ => Err(ErrorCode::Internal.into()),
+    }
+}
+
+/// The command of a permanent resource write, shared by every permanent
+/// kind. The request comes back for an endpoint that is not one.
+pub(super) async fn permanent(
+    endpoint: Endpoint,
+    method: &Method,
+    ids: &Ids,
+    request: Request,
+) -> Decoded {
+    use Endpoint::*;
+    match (endpoint, method) {
+        (PermanentItem(_), &Method::PUT | &Method::PATCH | &Method::DELETE)
+        | (PermanentManagement(_), &Method::PUT) => {
+            Ok(decode_permanent(endpoint, method, ids, request).await)
+        }
+        _ => Err(Box::new(request)),
+    }
+}
+
+async fn decode_permanent(
+    endpoint: Endpoint,
+    method: &Method,
+    ids: &Ids,
+    request: Request,
+) -> ApiResult<Mutation> {
     use Endpoint::*;
     Ok(match (endpoint, method) {
-        (ClearVolumeHold, &Method::PUT) | (DiscardVolumeCopy, &Method::PUT) => {
-            let input: VolumeRecoveryInput = body(request).await?;
-            let object = endpoint.object(&ids)?;
-            if matches!(endpoint, ClearVolumeHold) {
-                Mutation::ClearVolumeHold {
-                    object,
-                    copy_id: input.copy_id,
-                    epoch: input.epoch,
-                }
-            } else {
-                Mutation::DiscardVolumeCopy {
-                    object,
-                    copy_id: input.copy_id,
-                    epoch: input.epoch,
-                }
-            }
-        }
-        (Volume, &Method::PUT) => Mutation::CreateVolume {
-            object: endpoint.object(&ids)?,
-            spec: body::<VolumeSpec>(request).await?,
-        },
-        (Volume, &Method::PATCH) => Mutation::GrowVolume {
-            object: endpoint.object(&ids)?,
-            size_bytes: body::<VolumeGrow>(request).await?.size_bytes,
-        },
-        (Volume, &Method::DELETE) => Mutation::DeleteVolume {
-            object: endpoint.object(&ids)?,
-        },
         (PermanentItem(_), &Method::PUT) => {
             let input: PermanentWrite = body(request).await?;
             Mutation::CreatePermanent {
-                object: endpoint.object(&ids)?,
+                object: endpoint.object(ids)?,
                 spec: Box::new(PermanentSpec::decode_write(input.spec)?),
                 manager: input.manager.unwrap_or_default(),
             }
@@ -128,81 +133,17 @@ pub(super) async fn mutation(
         (PermanentItem(_), &Method::PATCH) => {
             let input: PermanentWrite = body(request).await?;
             Mutation::EditPermanent {
-                object: endpoint.object(&ids)?,
+                object: endpoint.object(ids)?,
                 patch: input.spec,
                 manager: input.manager.unwrap_or_default(),
             }
         }
         (PermanentItem(_), &Method::DELETE) => Mutation::DeletePermanent {
-            object: endpoint.object(&ids)?,
+            object: endpoint.object(ids)?,
         },
         (PermanentManagement(_), &Method::PUT) => Mutation::ManagePermanent {
-            object: endpoint.object(&ids)?,
+            object: endpoint.object(ids)?,
             manager: body::<PermanentManagementPut>(request).await?.manager,
-        },
-        (EphemeralRequest, &Method::PUT) => {
-            let input: EphemeralSubmit = body(request).await?;
-            timed(
-                input.queue_ttl_seconds,
-                Mutation::SubmitEphemeral {
-                    project: ids.project()?,
-                    request_id: required(ids.request_id)?,
-                    spec: EphemeralSpec {
-                        kind: input.kind,
-                        image: input.image,
-                        image_source: input.image_source,
-                        architecture: input.architecture,
-                        workload_kind: input.workload_kind,
-                        resources: input.resources,
-                        duration_seconds: input.duration_seconds,
-                        access: input.access,
-                        priority: input.priority,
-                        preemptible: input.preemptible,
-                        queue_deadline: 0,
-                    },
-                },
-            )
-        }
-        (CancelEphemeral, &Method::PUT) => Mutation::CancelEphemeral {
-            project: ids.project()?,
-            request_id: required(ids.request_id)?,
-            generation: body::<EphemeralGeneration>(request).await?.generation,
-        },
-        (RenewEphemeral, &Method::PUT) => {
-            let input: EphemeralRenew = body(request).await?;
-            timed(
-                Some(input.ttl_seconds),
-                Mutation::RenewEphemeral {
-                    project: ids.project()?,
-                    request_id: required(ids.request_id)?,
-                    generation: input.generation,
-                    deadline: 0,
-                },
-            )
-        }
-        (ReleaseEphemeral, &Method::PUT) => Mutation::ReleaseEphemeral {
-            project: ids.project()?,
-            request_id: required(ids.request_id)?,
-            generation: body::<EphemeralGeneration>(request).await?.generation,
-        },
-        (OrganisationEphemeralCeiling, &Method::PUT) => Mutation::SetEphemeralCeiling {
-            organisation_id: ids.organisation()?,
-            policy: body(request).await?,
-        },
-        (OrganisationEphemeralPolicy, &Method::PUT) => Mutation::SetEphemeralPolicy {
-            scope: EphemeralScope::Organisation {
-                organisation_id: ids.organisation()?,
-            },
-            policy: body(request).await?,
-        },
-        (ProjectEphemeralPolicy, &Method::PUT) => Mutation::SetEphemeralPolicy {
-            scope: EphemeralScope::Project {
-                project: ids.project()?,
-            },
-            policy: body(request).await?,
-        },
-        (_, &Method::DELETE) => Mutation::Delete {
-            object: endpoint.object(&ids)?,
         },
         _ => return Err(ErrorCode::Internal.into()),
     })

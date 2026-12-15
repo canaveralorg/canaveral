@@ -374,6 +374,12 @@ test counts the writes.
 
 ## API and credentials
 
+The contract of these operations is the Environment fragment, `api/environment.yaml`.
+The daemon serves them from `canaverald::api::environment`, which decodes the
+requests, holds the clock gate and the reply rules, and leaves the internal
+commands (admission, readiness, expiry, preemption, failure, destruction and
+the clock) without a public path.
+
 The API adds 14 operations. Under a project, `ephemeral-requests` supports
 list, submit, read, placement explanation, cancel, renew and release.
 Submission optionally specifies `queueTtlSeconds`, which defaults to the

@@ -117,8 +117,8 @@ coverage:
       - job: core/foundation
         tests:
           - http::service_output_queries_share_project_scope_and_use_named_missing_state
-          - canaverald::api::output::tests::output_passes_the_callers_identity_and_exact_scope_to_service_authorization
-          - canaverald::api::output::tests::relay_returns_only_scoped_tail_after_rechecking_the_grant
+          - canaverald::api::container::output::tests::output_passes_the_callers_identity_and_exact_scope_to_service_authorization
+          - canaverald::api::container::output::tests::relay_returns_only_scoped_tail_after_rechecking_the_grant
           - canaverald::container_output::tests::relay_binds_work_to_the_exact_host_incarnation
           - canaverald::container_output::tests::concurrent_host_reads_wait_fifo_and_report_busy_at_the_bound
           - canaverald::container_output::tests::relayed_tail_never_reaches_records_or_snapshots
@@ -422,6 +422,11 @@ coverage:
           - canaverald::api::tests::identity_adapter_serves_every_identity_operation
           - canaverald::api::tests::cluster_adapter_serves_every_cluster_operation
           - canaverald::api::tests::network_adapter_serves_every_network_operation
+          - canaverald::api::tests::storage_adapter_serves_every_storage_operation
+          - canaverald::api::tests::compute_adapter_serves_every_compute_operation
+          - canaverald::api::tests::container_adapter_serves_every_container_operation
+          - canaverald::api::tests::environment_adapter_serves_every_environment_operation
+          - canaverald::api::tests::storage_compute_container_and_environment_bind_exactly_their_operations
           - durable::offline_and_http_discovery_match_on_loopback
       - job: core/foundation-store
         tests:
@@ -10637,7 +10642,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::executor::output::tests::exit_tail_is_scoped_and_published_only_after_confirmed_cleanup
-          - canaverald::api::output::tests::relay_returns_only_scoped_tail_after_rechecking_the_grant
+          - canaverald::api::container::output::tests::relay_returns_only_scoped_tail_after_rechecking_the_grant
           - canaverald::container_output::tests::relayed_tail_never_reaches_records_or_snapshots
       - job: core/foundation-store
         tests:

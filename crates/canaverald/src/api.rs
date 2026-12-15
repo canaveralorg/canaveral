@@ -36,10 +36,13 @@ mod capabilities;
 mod capability_display;
 mod capability_network;
 mod cluster;
+mod compute;
+mod container;
+mod environment;
 mod identity;
 pub(crate) mod input;
 pub(crate) mod network;
-mod output;
+mod storage;
 // TODO(CVRL-105): callers outside the Network adapter still use these paths;
 // they move to `api::network::hostname` when the router is composed.
 pub(crate) use network::hostname;
@@ -221,100 +224,18 @@ type Binding = (&'static str, Endpoint);
 const BINDINGS: &[(&str, &[Binding])] = &[
     ("access", capabilities::BINDINGS),
     ("cluster", cluster::BINDINGS),
-    ("compute", COMPUTE),
-    ("container", CONTAINER),
-    ("environment", ENVIRONMENT),
+    ("compute", compute::BINDINGS),
+    ("container", container::BINDINGS),
+    ("environment", environment::BINDINGS),
     ("foundation", FOUNDATION),
     ("identity", identity::BINDINGS),
     ("network", network::BINDINGS),
-    ("storage", STORAGE),
-];
-
-const COMPUTE: &[Binding] = &[
-    ("listVms", Endpoint::PermanentList(PermanentKind::Vm)),
-    ("getVm", Endpoint::PermanentItem(PermanentKind::Vm)),
-    ("createVm", Endpoint::PermanentItem(PermanentKind::Vm)),
-    ("editVm", Endpoint::PermanentItem(PermanentKind::Vm)),
-    ("deleteVm", Endpoint::PermanentItem(PermanentKind::Vm)),
-    ("manageVm", Endpoint::PermanentManagement(PermanentKind::Vm)),
-];
-
-const CONTAINER: &[Binding] = &[
-    (
-        "listServices",
-        Endpoint::PermanentList(PermanentKind::Service),
-    ),
-    (
-        "getService",
-        Endpoint::PermanentItem(PermanentKind::Service),
-    ),
-    (
-        "createService",
-        Endpoint::PermanentItem(PermanentKind::Service),
-    ),
-    (
-        "editService",
-        Endpoint::PermanentItem(PermanentKind::Service),
-    ),
-    (
-        "deleteService",
-        Endpoint::PermanentItem(PermanentKind::Service),
-    ),
-    (
-        "manageService",
-        Endpoint::PermanentManagement(PermanentKind::Service),
-    ),
-];
-
-const ENVIRONMENT: &[Binding] = &[
-    ("listEphemeral", Endpoint::EphemeralRequests),
-    ("getEphemeral", Endpoint::EphemeralRequest),
-    ("submitEphemeral", Endpoint::EphemeralRequest),
-    ("cancelEphemeral", Endpoint::CancelEphemeral),
-    ("renewEphemeral", Endpoint::RenewEphemeral),
-    ("releaseEphemeral", Endpoint::ReleaseEphemeral),
-    ("explainEphemeral", Endpoint::ExplainEphemeral),
-    (
-        "getOrganisationEphemeralPolicy",
-        Endpoint::OrganisationEphemeralPolicy,
-    ),
-    (
-        "setOrganisationEphemeralPolicy",
-        Endpoint::OrganisationEphemeralPolicy,
-    ),
-    (
-        "getProjectEphemeralPolicy",
-        Endpoint::ProjectEphemeralPolicy,
-    ),
-    (
-        "setProjectEphemeralPolicy",
-        Endpoint::ProjectEphemeralPolicy,
-    ),
-    (
-        "getOrganisationEphemeralCeiling",
-        Endpoint::OrganisationEphemeralCeiling,
-    ),
-    (
-        "setOrganisationEphemeralCeiling",
-        Endpoint::OrganisationEphemeralCeiling,
-    ),
-    ("getEphemeralQueue", Endpoint::EphemeralQueue),
+    ("storage", storage::BINDINGS),
 ];
 
 const FOUNDATION: &[Binding] = &[
     ("watchResources", Endpoint::Watch),
     ("getOpenApi", Endpoint::OpenApi),
-];
-
-const STORAGE: &[Binding] = &[
-    ("listVolumes", Endpoint::Volumes),
-    ("getVolume", Endpoint::Volume),
-    ("createVolume", Endpoint::Volume),
-    ("growVolume", Endpoint::Volume),
-    ("deleteVolume", Endpoint::Volume),
-    ("getVolumeRecovery", Endpoint::VolumeRecovery),
-    ("clearVolumeHold", Endpoint::ClearVolumeHold),
-    ("discardVolumeCopy", Endpoint::DiscardVolumeCopy),
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -773,12 +694,7 @@ async fn dispatch<S: Store + 'static>(
     // advance it. A read is refused at once. A command is refused only as new
     // work: a retry of an operation that already committed replays its
     // receipt first, as apply would.
-    let requires_ephemeral_clock = matches!(
-        endpoint,
-        Endpoint::RenewEphemeral | Endpoint::ExplainEphemeral
-    ) || (matches!(endpoint, Endpoint::EphemeralRequest)
-        && protected);
-    let clock_frozen = requires_ephemeral_clock
+    let clock_frozen = environment::requires_clock(endpoint, protected)
         && !state
             .store
             .ephemeral_clock_available()
@@ -790,10 +706,9 @@ async fn dispatch<S: Store + 'static>(
         }
         let mut response =
             get(&state, endpoint, &ids, credentials.actor, parts.uri.query()).await?;
-        if matches!(
-            endpoint,
-            Endpoint::EphemeralRequests | Endpoint::JoinTokens | Endpoint::SetupCredentials
-        ) {
+        if environment::times_list(endpoint)
+            || matches!(endpoint, Endpoint::JoinTokens | Endpoint::SetupCredentials)
+        {
             timing_headers(&state, &mut response, None).await?;
         }
         return Ok(response);
@@ -863,11 +778,11 @@ async fn dispatch<S: Store + 'static>(
         Ok(response) => return Ok(response),
         Err(outcome) => *outcome,
     };
+    let outcome = match environment::applied(outcome) {
+        Ok(response) => return Ok(response),
+        Err(outcome) => *outcome,
+    };
     match outcome {
-        Applied::EphemeralPolicyChanged { waiting, held } => Ok(Json(
-            serde_json::json!({ "waitingOverLimit": waiting, "heldOverLimit": held }),
-        )
-        .into_response()),
         Applied::PermanentVersionConflict { version } => {
             let mut response = crate::ApiError(ErrorCode::VersionConflict).into_response();
             set_etag(&mut response, version);
@@ -885,13 +800,9 @@ async fn dispatch<S: Store + 'static>(
         }
         Applied::Resource(resource) => {
             let status = if expected == Method::PUT
-                && !matches!(
-                    endpoint,
-                    Endpoint::CancelEphemeral
-                        | Endpoint::RenewEphemeral
-                        | Endpoint::ReleaseEphemeral
-                        | Endpoint::PermanentManagement(_)
-                ) {
+                && !(environment::replies_ok(endpoint)
+                    || matches!(endpoint, Endpoint::PermanentManagement(_)))
+            {
                 StatusCode::CREATED
             } else {
                 StatusCode::OK
@@ -1069,11 +980,16 @@ async fn get<S: Store>(
         read
     } else if let Some(kind) = network::query(endpoint, ids)? {
         Read::Query(kind)
+    } else if let Some(read) = storage::query(endpoint, ids)? {
+        read
+    } else if let Some(read) = compute::query(endpoint, ids)? {
+        read
+    } else if let Some(read) = container::query(state, endpoint, ids, actor, query).await? {
+        read
+    } else if let Some(read) = environment::query(endpoint, ids)? {
+        read
     } else {
         match endpoint {
-            Endpoint::PermanentItem(PermanentKind::Service) => {
-                return output::get(state, actor, endpoint.object(ids)?, query).await;
-            }
             Endpoint::OpenApi => {
                 // The contract of this build, for the callers that may read their
                 // own account: the same check as getMe, whose answer is dropped.
@@ -1085,30 +1001,7 @@ async fn get<S: Store>(
                 );
                 return Ok(response);
             }
-            Endpoint::VolumeRecovery => Read::Query(QueryKind::VolumeRecovery {
-                object: endpoint.object(ids)?,
-            }),
-            Endpoint::OrganisationEphemeralCeiling => Read::Query(QueryKind::EphemeralCeiling {
-                organisation_id: ids.organisation()?,
-            }),
-            Endpoint::EphemeralQueue => Read::Query(QueryKind::EphemeralQueue),
-            Endpoint::ExplainEphemeral => Read::Query(QueryKind::ExplainEphemeral {
-                project: ids.project()?,
-                request_id: required(ids.request_id)?,
-            }),
-            Endpoint::OrganisationEphemeralPolicy => {
-                Read::Query(QueryKind::EphemeralPolicy(EphemeralScope::Organisation {
-                    organisation_id: ids.organisation()?,
-                }))
-            }
-            Endpoint::ProjectEphemeralPolicy => {
-                Read::Query(QueryKind::EphemeralPolicy(EphemeralScope::Project {
-                    project: ids.project()?,
-                }))
-            }
-            Endpoint::Volumes | Endpoint::PermanentList(_) | Endpoint::EphemeralRequests => {
-                Read::List
-            }
+            Endpoint::PermanentList(_) => Read::List,
             _ => Read::Query(QueryKind::Get(Subject::Object(endpoint.object(ids)?))),
         }
     };
@@ -1418,6 +1311,12 @@ mod tests {
                     .await
                     .map(|read| read.is_some()),
                 "network" => network::query(endpoint, &ids).map(|read| read.is_some()),
+                "storage" => storage::query(endpoint, &ids).map(|read| read.is_some()),
+                "compute" => compute::query(endpoint, &ids).map(|read| read.is_some()),
+                "container" => container::query(state, endpoint, &ids, actor, None)
+                    .await
+                    .map(|read| read.is_some()),
+                "environment" => environment::query(endpoint, &ids).map(|read| read.is_some()),
                 _ => unreachable!(),
             };
             return read.unwrap_or(true);
@@ -1430,6 +1329,10 @@ mod tests {
             "identity" => identity::mutation(endpoint, &method, &ids, request).await,
             "cluster" => cluster::mutation(endpoint, &method, &ids, None, request).await,
             "network" => network::mutation(endpoint, &method, &ids, request).await,
+            "storage" => storage::mutation(endpoint, &method, &ids, request).await,
+            "compute" => compute::mutation(endpoint, &method, &ids, request).await,
+            "container" => container::mutation(endpoint, &method, &ids, request).await,
+            "environment" => environment::mutation(endpoint, &method, &ids, request).await,
             _ => unreachable!(),
         };
         decoded.is_ok()
@@ -1459,5 +1362,99 @@ mod tests {
     #[tokio::test]
     async fn network_adapter_serves_every_network_operation() {
         adapter_serves_its_group("network", network::BINDINGS, network::SPECIAL).await;
+    }
+
+    #[tokio::test]
+    async fn storage_adapter_serves_every_storage_operation() {
+        adapter_serves_its_group("storage", storage::BINDINGS, storage::SPECIAL).await;
+    }
+
+    #[tokio::test]
+    async fn compute_adapter_serves_every_compute_operation() {
+        adapter_serves_its_group("compute", compute::BINDINGS, compute::SPECIAL).await;
+    }
+
+    #[tokio::test]
+    async fn container_adapter_serves_every_container_operation() {
+        adapter_serves_its_group("container", container::BINDINGS, container::SPECIAL).await;
+    }
+
+    #[tokio::test]
+    async fn environment_adapter_serves_every_environment_operation() {
+        adapter_serves_its_group("environment", environment::BINDINGS, environment::SPECIAL).await;
+    }
+
+    fn group_ids(group: &[Binding]) -> Vec<&str> {
+        let mut ids: Vec<&str> = group.iter().map(|(id, _)| *id).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Each of these owners binds exactly the operations of its fragment and
+    /// each one is a public route: the internal commands have no path.
+    #[test]
+    fn storage_compute_container_and_environment_bind_exactly_their_operations() {
+        let expected: [(&[Binding], &[&str]); 4] = [
+            (
+                storage::BINDINGS,
+                &[
+                    "clearVolumeHold",
+                    "createVolume",
+                    "deleteVolume",
+                    "discardVolumeCopy",
+                    "getVolume",
+                    "getVolumeRecovery",
+                    "growVolume",
+                    "listVolumes",
+                ],
+            ),
+            (
+                compute::BINDINGS,
+                &[
+                    "createVm", "deleteVm", "editVm", "getVm", "listVms", "manageVm",
+                ],
+            ),
+            (
+                container::BINDINGS,
+                &[
+                    "createService",
+                    "deleteService",
+                    "editService",
+                    "getService",
+                    "listServices",
+                    "manageService",
+                ],
+            ),
+            (
+                environment::BINDINGS,
+                &[
+                    "cancelEphemeral",
+                    "explainEphemeral",
+                    "getEphemeral",
+                    "getEphemeralQueue",
+                    "getOrganisationEphemeralCeiling",
+                    "getOrganisationEphemeralPolicy",
+                    "getProjectEphemeralPolicy",
+                    "listEphemeral",
+                    "releaseEphemeral",
+                    "renewEphemeral",
+                    "setOrganisationEphemeralCeiling",
+                    "setOrganisationEphemeralPolicy",
+                    "setProjectEphemeralPolicy",
+                    "submitEphemeral",
+                ],
+            ),
+        ];
+        for (group, operations) in expected {
+            assert_eq!(group_ids(group), operations);
+            for (operation_id, _) in group {
+                assert!(
+                    HTTP_ROUTES
+                        .iter()
+                        .any(|route| route.operation_id == *operation_id),
+                    "{operation_id} has no route"
+                );
+            }
+        }
     }
 }
