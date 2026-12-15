@@ -1,5 +1,6 @@
 //! Node mesh authority carried by the enrolment TLS connection.
 use super::*;
+use canaveral_domain::network::MAX_HOST_PROJECT_NETWORKS;
 #[cfg(any(test, target_os = "linux"))]
 use canaveral_mesh::{
     Adapter, AppliedRevision, ContinuousClock, Gate, Mesh, Peer, PeerIdentity, PeerPlan,

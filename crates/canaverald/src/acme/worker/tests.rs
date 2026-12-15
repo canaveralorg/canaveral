@@ -554,7 +554,7 @@ impl Fixture {
             Mutation::IssueIngressProjection {
                 node: self.node,
                 identity_revision: 0,
-                observations: canaveral_domain::IngressObservations::Complete(Default::default()),
+                observations: canaveral_domain::IngressObservations::default(),
                 challenge_ack,
             },
         )

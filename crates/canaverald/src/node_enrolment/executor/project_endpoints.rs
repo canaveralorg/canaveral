@@ -1,4 +1,5 @@
 use super::*;
+use canaveral_domain::network::{ProjectEndpoint, ProjectEndpointSnapshot, ProjectNetworkSlice};
 use std::collections::{BTreeMap, VecDeque};
 
 pub(super) const READ_BOUND: Duration = Duration::from_secs(2);

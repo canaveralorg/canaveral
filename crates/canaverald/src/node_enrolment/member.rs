@@ -1,4 +1,5 @@
 use super::*;
+use canaveral_domain::network::MAX_HOST_PROJECT_NETWORKS;
 use canaveral_supervisor::{
     renewal::{Heartbeat, Message, VerifiedEnvelope, HEARTBEAT_INTERVAL},
     BootClock, Outcome as SupervisorOutcome,

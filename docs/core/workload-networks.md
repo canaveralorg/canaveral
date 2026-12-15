@@ -281,7 +281,11 @@ controller idle.
   candidates, for both the project endpoint read and the ingress backends;
   Network addresses candidates in its committed network and never judges
   readiness. A candidate without an address under its exact incarnation is
-  corrupt.
+  corrupt. Service-name answers and the D42 reads come from that one composed
+  committed readiness input, bound to the node incarnation, the backend permit
+  and the attachment deadline in the same revision, with no mirror. Network
+  code names no Container readiness or placement module; `npm run
+  check:boundaries` rejects it.
 - Service DNS across several voters is deferred (decided 15 December 2026).
   Service-name answers need a single-voter control cluster in 0.10. A read
   on an installation with several voters returns `service_clock_unavailable`.

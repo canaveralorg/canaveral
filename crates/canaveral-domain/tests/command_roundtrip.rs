@@ -1,5 +1,6 @@
 use canaveral_domain::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use uuid::Uuid;
 
 #[derive(Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -313,14 +314,10 @@ fn samples() -> Golden {
                 node: remote_node,
                 identity_revision: 3,
                 challenge_ack: Some(1),
-                observations: vec![IngressObservation {
-                    listener: IngressRetirement {
-                        route,
-                        generation: 1,
-                    },
-                    state: IngressRuntimeState::ProjectConnectionShareExhausted,
-                }]
-                .into(),
+                observations: IngressObservations(BTreeMap::from([(
+                    IngressRuntimeState::ProjectConnectionShareExhausted,
+                    vec![1],
+                )])),
             },
         ),
         (

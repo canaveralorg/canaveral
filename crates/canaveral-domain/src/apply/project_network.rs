@@ -1,6 +1,5 @@
 use super::*;
-use crate::network::project::ingress_address_conflicts;
-use crate::network::project::{Slice, ENDPOINT_OFFSETS, HOST_SLOTS};
+use crate::network::{ingress_address_conflicts, Slice, ENDPOINT_OFFSETS, HOST_SLOTS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
@@ -696,6 +695,7 @@ fn write_host(plan: &mut Plan, node: Uuid, projects: Vec<ProjectScope>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::network::RetiredProjectAddress;
     use crate::store::MemoryTransaction;
 
     const FIRST: NodeActor = NodeActor {

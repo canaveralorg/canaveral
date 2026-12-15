@@ -456,7 +456,7 @@ fn complete_observations(
     for (generation, state) in states {
         groups.entry(state).or_default().push(generation);
     }
-    IngressObservations::Complete(groups)
+    IngressObservations(groups)
 }
 
 #[cfg(test)]
@@ -509,7 +509,7 @@ mod tests {
         let super::super::Request::IngressV1 {
             request:
                 Request::Snapshot {
-                    observations: IngressObservations::Complete(states),
+                    observations: IngressObservations(states),
                     challenge_ack: Some(u64::MAX),
                     ..
                 },

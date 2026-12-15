@@ -21,6 +21,7 @@ pub use project::{
     disjoint_workload_range, HostProjectNetwork, ProjectNetwork, ProjectNetworkSlice,
     RetiredProjectAddress, MAX_HOST_PROJECT_NETWORKS,
 };
+pub(crate) use project::{ingress_address_conflicts, Slice, ENDPOINT_OFFSETS, HOST_SLOTS};
 
 /// Prefixes visible to one host: routed, nonempty slices of the projects in
 /// which that exact incarnation has an active slice.

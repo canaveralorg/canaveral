@@ -903,7 +903,7 @@ mod tests {
                     mutation: Mutation::IssueIngressProjection {
                         node: actor,
                         identity_revision: node.cluster.identity.revision,
-                        observations: IngressObservations::Legacy(Vec::new()),
+                        observations: IngressObservations::default(),
                         challenge_ack: None,
                     },
                 },

@@ -441,6 +441,29 @@ fn ready_replicas_reach_dns_ingress_and_route_status() {
 }
 
 #[test]
+fn first_empty_report_keeps_listeners_pending() {
+    let mut published = published();
+    // The first snapshot of an ingress node carries an empty complete report.
+    let first = published.seen();
+    assert_eq!(
+        first.status,
+        (IngressState::Pending, IngressReason::ListenerPending)
+    );
+    assert!(published
+        .tx
+        .get(&RecordKey::IngressReportedStates(HOST))
+        .unwrap()
+        .is_some());
+    assert!(published
+        .tx
+        .get(&RecordKey::IngressReportUntil(HOST))
+        .unwrap()
+        .is_some());
+    // Repeating the empty report changes nothing a route can see.
+    assert_eq!(published.seen().status, first.status);
+}
+
+#[test]
 fn an_unready_replica_leaves_dns_and_ingress_together() {
     let mut published = published();
     let [first, _] = published.permits();

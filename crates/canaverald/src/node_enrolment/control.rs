@@ -1,4 +1,5 @@
 use super::*;
+use canaveral_domain::network::MeshPlacementAdmission;
 use canaveral_store::{Identity, SqliteStore};
 use canaverald::{
     control_features::OrdinaryRenewal,

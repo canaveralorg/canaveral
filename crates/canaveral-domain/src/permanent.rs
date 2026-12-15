@@ -66,8 +66,6 @@ pub struct SecretRef {
 }
 
 pub use crate::network::route::{RouteAudience, RouteBackend, RouteListener, RouteSpec};
-// Network owns the project endpoint snapshot; its public paths stay here.
-pub use crate::network::{ProjectEndpoint, ProjectEndpointSnapshot};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "config", rename_all = "snake_case")]

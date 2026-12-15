@@ -122,5 +122,3 @@ pub enum RemotePlacement {
         generation: Version,
     },
 }
-
-pub use crate::network::MeshPlacementAdmission;

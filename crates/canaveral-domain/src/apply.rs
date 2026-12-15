@@ -32,7 +32,11 @@ use identity::{check, check_watch, identify, project_member_name, setup_usable, 
 pub fn ingress_limits(reader: &impl Reader) -> StorageResult<IngressLimits> {
     network::limits(reader)
 }
-pub use project_network::{
+use crate::network::{
+    disjoint_workload_range, HostProjectNetwork, MeshPlacementAdmission, ProjectNetwork,
+    ProjectNetworkSlice, MAX_HOST_PROJECT_NETWORKS,
+};
+pub(crate) use project_network::{
     committed_host_networks, committed_project_network, host_project_networks,
     project_member_address, routed_project_slices,
 };

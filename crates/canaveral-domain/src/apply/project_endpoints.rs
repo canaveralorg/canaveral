@@ -4,9 +4,16 @@
 //! reservations and host eligibility are judged in
 //! `apply::endpoint_projection`, never here.
 
-use super::*;
+use crate::apply::{
+    committed_project_network, maintenance, Decision, Reader, Record, RecordKey, View,
+};
 use crate::network::EndpointCandidate;
+use crate::{
+    ErrorCode, NodeActor, ProjectScope, StorageResult, StoreError, Timestamp,
+    MAX_INGRESS_ROUTES_PER_PROJECT,
+};
 use std::collections::BTreeSet;
+use uuid::Uuid;
 
 /// The project endpoint snapshot of `project` for the consumer reservation
 /// `consumer` (its node and assignment), which composition has already
@@ -76,6 +83,7 @@ fn ingress_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apply::*;
     use crate::network::testing::{candidate, NetworkBuilder};
     use crate::store::MemoryTransaction;
     use std::cell::RefCell;

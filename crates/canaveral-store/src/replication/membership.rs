@@ -759,7 +759,7 @@ impl SqliteStore {
         &self,
         expected_applied: u64,
         node: canaveral_domain::NodeActor,
-    ) -> StorageResult<Option<Vec<canaveral_domain::ProjectNetworkSlice>>> {
+    ) -> StorageResult<Option<Vec<canaveral_domain::network::ProjectNetworkSlice>>> {
         self.database
             .snapshot(move |rows| {
                 if rows
@@ -778,7 +778,7 @@ impl SqliteStore {
         node: canaveral_domain::NodeActor,
         member: Option<canaveral_domain::PermanentWork>,
     ) -> StorageResult<(
-        Vec<canaveral_domain::HostProjectNetwork>,
+        Vec<canaveral_domain::network::HostProjectNetwork>,
         Option<std::net::Ipv4Addr>,
     )> {
         self.database
@@ -800,7 +800,7 @@ impl SqliteStore {
         expected: Revision,
         caller: canaveral_domain::NodeActor,
         consumer: canaveral_domain::PermanentWork,
-    ) -> canaveral_domain::ReadResult<canaveral_domain::ProjectEndpointSnapshot> {
+    ) -> canaveral_domain::ReadResult<canaveral_domain::network::ProjectEndpointSnapshot> {
         use canaveral_domain::ErrorCode;
         let unavailable = ErrorCode::ServiceClockUnavailable;
         let Some(lane) = &self.replication else {

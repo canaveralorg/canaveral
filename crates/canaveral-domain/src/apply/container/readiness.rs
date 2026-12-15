@@ -377,7 +377,7 @@ pub(in crate::apply) fn endpoints(
     }))
 }
 
-pub(in crate::apply) fn ready_replica(
+fn ready_replica(
     reader: &impl Reader,
     object: Object,
     replica: u16,
@@ -429,8 +429,6 @@ pub(in crate::apply) struct ReadyReplica {
 
 /// The ready replica in `replica` of the service `object`, if it is ready at
 /// `now`.
-// Network switches its readers to this in a later change.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(in crate::apply) fn ready(
     reader: &impl Reader,
     object: Object,
@@ -443,8 +441,6 @@ pub(in crate::apply) fn ready(
 
 /// Every ready replica of the service `object`, in replica order. A service
 /// holds at most `MAX_SERVICE_REPLICAS` replicas, which bounds the set.
-// Network switches its readers to this in a later change.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(in crate::apply) fn ready_set(
     reader: &impl Reader,
     object: Object,

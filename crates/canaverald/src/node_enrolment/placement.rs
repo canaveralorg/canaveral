@@ -1,4 +1,5 @@
 use super::*;
+use canaveral_domain::network::{HostProjectNetwork, ProjectEndpointSnapshot};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 

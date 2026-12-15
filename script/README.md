@@ -71,7 +71,11 @@ not mapped. An entry reads:
 | `alias cluster CVRL-95` | A path kept for old callers, a module or a `use … as name;`; the issue removes it |
 
 `npm run check:boundaries` rejects a module without an entry, an entry whose
-module is gone and a `converted` module that reaches into a peer.
+module is gone and a `converted` module that reaches into a peer. It also
+keeps Network out of Container and Cluster internals (decision 8): Network
+files name no readiness, placement, remote-service or cluster-mutation module,
+read Identity keys and Cluster helpers only in `apply/network/ports.rs`, and
+only `apply/endpoint_projection.rs` combines Container readiness with Network.
 `npm run check:boundaries -- --report` prints the map, needs no cargo, and
 fails only on the module rules.
 

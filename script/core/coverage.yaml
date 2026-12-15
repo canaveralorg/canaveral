@@ -4539,6 +4539,7 @@ coverage:
           - boundaries::declared modules skip tests, comments and nested modules, and list use aliases
           - boundaries::every module below a crate root or an expanded module has one owner
           - boundaries::a converted module reaches its peers only through their published roots
+          - boundaries::Network files stay out of Container and Cluster internals
           - boundaries::the module report lists every module with its status and owners
           - boundaries::the committed module map and persistence exceptions are well formed
   - capabilities:
@@ -11599,6 +11600,7 @@ coverage:
           - canaveral_domain::apply::network::ingress::projection::tests::endpoint_grants::only_ready_replicas_on_routed_slices_become_backends
           - canaveral_domain::apply::network::ingress::projection::tests::endpoint_grants::a_withdrawn_replica_disappears_from_the_next_projection
           - canaveral_domain::apply::network::ingress::projection::tests::endpoint_grants::a_replaced_permit_appears_only_once_ready
+          - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::endpoint_readiness::first_empty_report_keeps_listeners_pending
           - command_roundtrip::command_roundtrip
   - capabilities:
       - feature:ingress-tcp-forwarding-deadline-and-budgets

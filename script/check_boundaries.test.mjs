@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import {
   consolePackage, consoleViolations, coreDependencyViolations, daemonAssetViolations,
   daemonCommandViolations, declaredModules, formatRegistry, kinds, moduleMapViolations, moduleReport,
-  parseModuleEntry, persistenceAccessViolations, recordAccessViolations, registryViolations, rustPaths,
+  networkPeerViolations, parseModuleEntry, persistenceAccessViolations, recordAccessViolations, registryViolations, rustPaths,
   sdkViolations,
 } from './check_boundaries.mjs';
 
@@ -531,6 +531,49 @@ test('the module report lists every module with its status and owners', () => {
     '',
     '2 modules: cluster 1, foundation 1, network 1',
   ].join('\n'));
+});
+
+test('Network files stay out of Container and Cluster internals', () => {
+  const domain = 'crates/canaveral-domain/src/';
+  const files = () => new Map([
+    [`${domain}apply/network/ingress/projection.rs`, 'use crate::apply::network::ports;\nfn f() { ports::ready(); }'],
+    [`${domain}apply/network/ports.rs`, 'fn g() { current_node(); let _ = RecordKey::OrganisationGrant(a, b); }'],
+    [`${domain}apply/project_endpoints.rs`, 'fn h() {}'],
+    [`${domain}apply/endpoint_projection.rs`, 'use crate::network::EndpointCandidate;\nfn k() { readiness::ready_set(); }'],
+    [`${domain}apply/container/readiness.rs`, 'pub fn ready() {}'],
+  ]);
+  assert.deepEqual(networkPeerViolations(files()), []);
+  // A Network file that imports Container readiness, even through the
+  // permanent alias, fails.
+  const seeded = files();
+  seeded.set(`${domain}apply/network/ingress/projection.rs`,
+    'use crate::apply::container::readiness::ready_set;');
+  seeded.set(`${domain}network/mesh.rs`, 'use crate::apply::permanent::service::ready;');
+  seeded.set(`${domain}apply/project_network.rs`, 'fn f() { remote_service::eligible(); mutation::cluster::x(); }');
+  assert.deepEqual(networkPeerViolations(seeded), [
+    `${domain}apply/network/ingress/projection.rs is Network and names container::readiness`,
+    `${domain}apply/project_network.rs is Network and names remote_service::`,
+    `${domain}network/mesh.rs is Network and names permanent::service`,
+  ]);
+  // Identity keys and Cluster helpers belong to ports.rs alone.
+  const keys = files();
+  keys.set(`${domain}apply/network/ingress.rs`, 'fn f() { node_ledger(); }');
+  keys.set(`${domain}apply/network/hostname.rs`, 'fn f() { reader.get(&RecordKey::ProjectGrant(p, id)); }');
+  assert.deepEqual(networkPeerViolations(keys), [
+    `${domain}apply/network/hostname.rs reads the Identity key RecordKey::ProjectGrant outside ${domain}apply/network/ports.rs`,
+    `${domain}apply/network/ingress.rs calls the Cluster helper node_ledger outside ${domain}apply/network/ports.rs`,
+  ]);
+  // Only the endpoint composition combines readiness with Network.
+  const combined = files();
+  combined.set(`${domain}apply/permanent.rs`, 'use crate::network::EndpointCandidate;\nfn f() { readiness::ready(); }');
+  assert.deepEqual(networkPeerViolations(combined), [
+    `${domain}apply/permanent.rs combines Container readiness with Network outside ${domain}apply/endpoint_projection.rs`,
+  ]);
+  // Test code is held to nothing.
+  const tests = files();
+  tests.set(`${domain}apply/network/ingress.rs`, 'fn a() {}\n#[cfg(test)]\nmod tests { use crate::apply::container::readiness; }');
+  tests.set(`${domain}apply/network/hostname/tests.rs`, 'use crate::apply::container::placement;');
+  assert.deepEqual(networkPeerViolations(tests), []);
 });
 
 test('the committed module map and persistence exceptions are well formed', () => {

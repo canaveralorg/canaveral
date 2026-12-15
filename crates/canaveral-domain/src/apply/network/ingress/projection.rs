@@ -1,4 +1,18 @@
-use super::*;
+use super::{addresses, budget, claim, delegated, limits, route_project, routes, save_claim};
+use crate::apply::network::{hostname, ports, EndpointGrants};
+use crate::apply::{
+    committed_project_network, maintenance, permanent, Applied, Decision, Identity, Plan, Reader,
+    Record, RecordKey,
+};
+use crate::network::ProjectNetwork;
+use crate::{
+    issuer_deadline, ErrorCode, IngressBackend, IngressClaim, IngressObservation,
+    IngressObservations, IngressPreparation, IngressProjection, IngressPublication, IngressReason,
+    IngressRetirement, IngressRuntimeState, NodeActor, PermanentConfig, PermanentState,
+    ProjectScope, RouteAudience, RouteBackend, RouteListener, StorageResult, StoreError, Timestamp,
+    Version, INGRESS_GRANT_SECONDS, INGRESS_OBSERVATION_SECONDS, INGRESS_PROJECTION_VERSION,
+    MAX_INGRESS_LISTENERS_PER_NODE,
+};
 use std::collections::BTreeMap;
 
 pub(super) fn issue(
@@ -34,16 +48,7 @@ pub(super) fn issue(
             Record::ExecutionRevision(clock.saturating_add(5)),
         );
     }
-    let mut reported = match observations {
-        IngressObservations::Legacy(observations) => {
-            if observations.len() > MAX_INGRESS_OBSERVATIONS {
-                return Err(ErrorCode::InvalidRequest.into());
-            }
-            report_observations(&mut plan, reader, node, clock, observations)?;
-            None
-        }
-        IngressObservations::Complete(groups) => Some(complete_states(groups)?),
-    };
+    let mut reported = complete_states(&observations.0)?;
     let report_until = clock.saturating_add(INGRESS_OBSERVATION_SECONDS);
     let mut accepted = BTreeMap::new();
     let mut publications = Vec::new();
@@ -235,10 +240,7 @@ pub(super) fn issue(
                 .grant_deadline
                 .is_some_and(|deadline| deadline >= report_until)
         {
-            if let Some(state) = reported
-                .as_mut()
-                .and_then(|states| states.remove(&claim.generation))
-            {
+            if let Some(state) = reported.remove(&claim.generation) {
                 accepted.insert(claim.generation, state);
             }
         }
@@ -251,9 +253,7 @@ pub(super) fn issue(
             save_claim(&mut plan, claim);
         }
     }
-    if reported.is_some() {
-        save_complete_report(&mut plan, reader, node, report_until, accepted)?;
-    }
+    save_complete_report(&mut plan, reader, node, report_until, accepted)?;
     publications.sort_unstable_by_key(|publication| publication.route);
     withdrawals.sort_unstable_by_key(|retirement| retirement.route);
     plan.put(key, Record::ExecutionRevision(revision));
@@ -362,43 +362,6 @@ fn save_complete_report(
     Ok(())
 }
 
-fn report_observations(
-    plan: &mut Plan,
-    reader: &impl Reader,
-    node: NodeActor,
-    clock: Timestamp,
-    observations: &[IngressObservation],
-) -> Decision<()> {
-    for &observation in observations {
-        if observation.state == IngressRuntimeState::NoReadyReplica {
-            return Err(ErrorCode::InvalidRequest.into());
-        }
-        let IngressRetirement { route, generation } = observation.listener;
-        let Some(claim) = claim(reader, route)? else {
-            continue;
-        };
-        if claim.generation != generation || claim.withdrawal_reason.is_some() {
-            continue;
-        }
-        let Some(deadline) = claim
-            .attachments
-            .iter()
-            .find(|row| row.node == node && !row.withdrawn)
-            .and_then(|row| row.grant_deadline)
-        else {
-            continue;
-        };
-        let until = deadline.min(clock.saturating_add(INGRESS_OBSERVATION_SECONDS));
-        if until > clock {
-            plan.put(
-                RecordKey::IngressObservation(route, node),
-                Record::IngressObservation { observation, until },
-            );
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn observed_reason(
     reader: &impl Reader,
     claim: &IngressClaim,
@@ -416,17 +379,19 @@ pub(super) fn observed_reason(
         {
             continue;
         }
-        let legacy =
+        let no_ready_replica =
             match reader.get(&RecordKey::IngressObservation(claim.route, attachment.node))? {
                 Some(Record::IngressObservation { observation, until })
-                    if until > now && observation.listener.generation == claim.generation =>
+                    if until > now
+                        && observation.listener.generation == claim.generation
+                        && observation.state == IngressRuntimeState::NoReadyReplica =>
                 {
                     Some(observation.state)
                 }
                 _ => None,
             };
-        let state = if legacy == Some(IngressRuntimeState::NoReadyReplica) {
-            legacy
+        let state = if no_ready_replica.is_some() {
+            no_ready_replica
         } else if revision(reader, &RecordKey::IngressReportUntil(attachment.node))? > now {
             match reader.get(&RecordKey::IngressReportedStates(attachment.node))? {
                 Some(Record::IngressReportedStates(states)) => states
@@ -436,7 +401,7 @@ pub(super) fn observed_reason(
                 _ => return Err(StoreError::Corrupt.into()),
             }
         } else {
-            legacy
+            None
         };
         let Some(state) = state else {
             continue;
@@ -466,6 +431,7 @@ pub(super) fn observed_reason(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::apply::network::ingress::*;
     use crate::store::MemoryTransaction;
 
     #[test]

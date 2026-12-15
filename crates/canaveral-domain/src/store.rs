@@ -327,7 +327,7 @@ pub enum View {
     },
     PermanentScanAfter(Option<Uuid>),
     ServiceEndpoints(crate::ServiceEndpointPage),
-    ProjectEndpoints(crate::ProjectEndpointSnapshot),
+    ProjectEndpoints(crate::network::ProjectEndpointSnapshot),
     PermanentRunScan {
         work: Option<crate::PermanentWork>,
         next_after: Option<Uuid>,

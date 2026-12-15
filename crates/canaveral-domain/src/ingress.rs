@@ -246,8 +246,6 @@ pub struct HostnameHttpGrant {
     pub addresses: Vec<IpAddr>,
 }
 
-pub const MAX_INGRESS_OBSERVATIONS: usize = 32;
-
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IngressRuntimeState {
@@ -279,21 +277,6 @@ pub struct HostnameChallengeGrant {
 
 /// A complete observation contains only the installation-wide claim generation
 /// for each route. Grouping by state keeps all 512 reports within one frame.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum IngressObservations {
-    Legacy(Vec<IngressObservation>),
-    Complete(BTreeMap<IngressRuntimeState, Vec<Version>>),
-}
-
-impl Default for IngressObservations {
-    fn default() -> Self {
-        Self::Legacy(Vec::new())
-    }
-}
-
-impl From<Vec<IngressObservation>> for IngressObservations {
-    fn from(observations: Vec<IngressObservation>) -> Self {
-        Self::Legacy(observations)
-    }
-}
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct IngressObservations(pub BTreeMap<IngressRuntimeState, Vec<Version>>);

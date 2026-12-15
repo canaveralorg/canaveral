@@ -6,8 +6,8 @@
 //! module only addresses them inside the committed project network and
 //! orders the result.
 
-use super::ProjectNetwork;
-use crate::{Cursor, NodeActor, ProjectNetworkSlice, ProjectScope, StoreError, Timestamp, Version};
+use super::{ProjectNetwork, ProjectNetworkSlice};
+use crate::{Cursor, NodeActor, ProjectScope, StoreError, Timestamp, Version};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use uuid::Uuid;

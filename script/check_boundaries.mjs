@@ -650,6 +650,51 @@ export function moduleMapViolations(files, modules) {
   return [...new Set(violations)].sort();
 }
 
+// Decision 8: Container > Network, so Network never reads Container or
+// Cluster internals. Its files are the Network owner's modules in the domain.
+const networkDomain = 'crates/canaveral-domain/src/';
+const isNetworkFile = path => path.startsWith(networkDomain)
+  && (path.startsWith(`${networkDomain}apply/network/`) || path.startsWith(`${networkDomain}network/`)
+    || [`${networkDomain}apply/network.rs`, `${networkDomain}network.rs`,
+      `${networkDomain}apply/project_network.rs`, `${networkDomain}apply/project_endpoints.rs`].includes(path));
+const networkPorts = `${networkDomain}apply/network/ports.rs`;
+const endpointComposition = `${networkDomain}apply/endpoint_projection.rs`;
+const containerInternals = /\b(?:permanent\s*::\s*service|container\s*::\s*(?:readiness|placement)|remote_service\s*::|mutation\s*::\s*cluster)\b/;
+const readinessPath = /\b(?:readiness|permanent\s*::\s*service)\s*::\s*(?:ready|ready_set|ReadyReplica)\b/;
+const identityKey = /\bRecordKey\s*::\s*(?:OrganisationGrant|ProjectGrant|Password|AccountMemberships|MembershipRevision|OrganisationWatchRevision|ProjectWatchRevision|OrganisationRevision|Session|JoinVerifier|JoinBinding)\b/;
+const clusterHelper = /(?<![\w])(?:current_node|node_ledger|write_ledger)\b/;
+const networkName = /\b(?:EndpointCandidate|ProjectEndpointSnapshot|endpoint_snapshot|IngressBackend|committed_project_network)\b/;
+
+/**
+ * Network peer violations in the domain crate. Network files, outside their
+ * tests, name no Container readiness or placement, no remote-service
+ * placement and no Cluster mutation module; Identity record keys and the
+ * Cluster helpers current_node, node_ledger and write_ledger appear only in
+ * Network's ports file; and only the endpoint composition combines Container
+ * readiness with Network. `files` maps repository paths to sources.
+ */
+export function networkPeerViolations(files) {
+  const violations = [];
+  for (const [path, source] of [...files].sort(([a], [b]) => a.localeCompare(b))) {
+    if (!path.startsWith(networkDomain) || isTestSource(path) || /_tests\//.test(path)) continue;
+    const code = rustCode(withoutTests(source));
+    if (isNetworkFile(path)) {
+      const peer = containerInternals.exec(code);
+      if (peer) violations.push(`${path} is Network and names ${peer[0].replace(/\s/g, '')}`);
+      if (path !== networkPorts) {
+        const key = identityKey.exec(code);
+        if (key) violations.push(`${path} reads the Identity key ${key[0].replace(/\s/g, '')} outside ${networkPorts}`);
+        const helper = clusterHelper.exec(code);
+        if (helper) violations.push(`${path} calls the Cluster helper ${helper[0]} outside ${networkPorts}`);
+      }
+    } else if (path !== endpointComposition && !path.startsWith(`${networkDomain}apply/container/`)
+      && readinessPath.test(code) && networkName.test(code)) {
+      violations.push(`${path} combines Container readiness with Network outside ${endpointComposition}`);
+    }
+  }
+  return violations;
+}
+
 /** The module map as a table, one module per line, for `--report`. */
 export function moduleReport(modules) {
   const rows = Object.entries(modules ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => {
@@ -704,7 +749,10 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const registry = JSON.parse(readFileSync(join(ROOT, 'script/boundaries.json'), 'utf8'));
   const moduleSources = new Map([...new Set(Object.values(moduleRoots).map(root => join(ROOT, dirname(root))))]
     .flatMap(rustSources).map(path => [posix(relative(ROOT, path)), readFileSync(path, 'utf8')]));
-  const modules = moduleMapViolations(moduleSources, registry.modules);
+  const modules = [
+    ...moduleMapViolations(moduleSources, registry.modules),
+    ...networkPeerViolations(moduleSources),
+  ];
   // The module map needs no cargo: print it with its violations and stop.
   if (process.argv.includes('--report')) {
     console.log(moduleReport(registry.modules));
