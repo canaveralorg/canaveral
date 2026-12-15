@@ -1,7 +1,7 @@
 #![cfg(feature = "testing")]
 
 use canaveral_vm::{
-    apple::{AppleDriver, Backend, Channel, Recovery},
+    apple::{self, AppleDriver, Backend, Channel, Recovery},
     apple_protocol::{self, Frame, Reply, Request},
     testing::{driver_conformance, verify_supervisor, Fixture, LaunchCut, RecoveryCut, StopCut},
     Architecture, Boot, BootDisk, ContinuousInstant, Driver, DriverError, ErrorCode,
@@ -529,6 +529,10 @@ impl Fixture for TestFixture {
     fn process_has_exited(&self, run: &RunRef) -> bool {
         self.channel(run).0.lock().unwrap().exited
     }
+    fn interrupt_destroy(&self) -> bool {
+        fs::write(self.root.path().join(apple::DESTROY_CUT), b"").unwrap();
+        true
+    }
 }
 
 #[test]
@@ -770,6 +774,168 @@ fn destroy_reclaims_lock_and_old_handle_cannot_touch_recreated_instance() {
         assert_eq!(remaining, [".instance-namespace.lock"]);
         previous = Some(instance);
     }
+}
+
+fn root_names(fixture: &TestFixture) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(fixture.root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn destroy_cut_before_detach_keeps_the_instance_until_a_retry_removes_it() {
+    let fixture = TestFixture::new();
+    let driver = fixture.reopen();
+    let id = Uuid::new_v4();
+    let spec = fixture.spec(id);
+    let instance = driver.prepare(id, &spec).unwrap().instance;
+    fs::write(fixture.root.path().join(apple::DETACH_CUT), b"").unwrap();
+    assert_eq!(
+        driver.destroy(&instance),
+        Err(DriverError::OutcomeUnknown(
+            ErrorCode::CannotStageInstanceDeletion
+        ))
+    );
+    let successor = fixture.reopen();
+    assert_eq!(successor.pending_removals(), Ok(vec![instance.clone()]));
+    assert_eq!(
+        successor.observe(&instance).unwrap().state,
+        VmState::Stopped
+    );
+    assert_eq!(
+        successor.prepare(id, &spec),
+        Err(DriverError::Refused(ErrorCode::InstanceStopIsInProgress))
+    );
+    successor.destroy(&instance).unwrap();
+    assert_eq!(successor.pending_removals(), Ok(Vec::new()));
+    assert_eq!(root_names(&fixture), [".instance-namespace.lock"]);
+}
+
+#[test]
+fn a_retry_finishes_a_partly_or_wholly_removed_instance() {
+    for wholly in [false, true] {
+        let fixture = TestFixture::new();
+        let driver = fixture.reopen();
+        let id = Uuid::new_v4();
+        let instance = driver.prepare(id, &fixture.spec(id)).unwrap().instance;
+        let run = driver.start(&instance).unwrap();
+        assert_eq!(driver.force_stop(&run), Ok(StopOutcome::Stopped));
+        assert!(fixture.interrupt_destroy());
+        assert_eq!(
+            driver.destroy(&instance),
+            Err(DriverError::OutcomeUnknown(
+                ErrorCode::CannotConfirmDurableInstanceDeletion
+            ))
+        );
+        let detached = fixture.root.path().join(format!(".removing-{id}"));
+        if wholly {
+            fs::remove_dir_all(&detached).unwrap();
+        } else {
+            // An earlier attempt removed the owner marker and record.
+            fs::remove_file(detached.join("owner.marker")).unwrap();
+            fs::remove_file(detached.join("owner.json")).unwrap();
+        }
+        let successor = fixture.reopen();
+        assert_eq!(successor.pending_removals(), Ok(vec![instance.clone()]));
+        successor.destroy(&instance).unwrap();
+        assert_eq!(successor.pending_removals(), Ok(Vec::new()));
+        assert_eq!(root_names(&fixture), [".instance-namespace.lock"]);
+    }
+}
+
+#[test]
+fn only_the_supervisor_finishes_a_protected_removal() {
+    let fixture = TestFixture::new();
+    let owner = SupervisorToken::issue();
+    let driver = fixture.reopen();
+    let scoped = driver.for_supervisor(&owner);
+    let id = Uuid::new_v4();
+    let instance = scoped.prepare(id, &fixture.spec(id)).unwrap().instance;
+    assert!(fixture.interrupt_destroy());
+    assert!(scoped.destroy(&instance).is_err());
+    assert_eq!(driver.pending_removals(), Ok(vec![instance.clone()]));
+    assert_eq!(
+        driver.destroy(&instance),
+        Err(DriverError::Refused(ErrorCode::SupervisorTokenRequired))
+    );
+    assert_eq!(
+        driver
+            .for_supervisor(&SupervisorToken::issue())
+            .destroy(&instance),
+        Err(DriverError::Refused(ErrorCode::SupervisorTokenMismatch))
+    );
+    assert_eq!(driver.pending_removals(), Ok(vec![instance.clone()]));
+    fixture
+        .reopen()
+        .for_supervisor(&owner)
+        .destroy(&instance)
+        .unwrap();
+    assert_eq!(driver.pending_removals(), Ok(Vec::new()));
+    assert_eq!(root_names(&fixture), [".instance-namespace.lock"]);
+}
+
+/// Only hosts with a directory identity can tell a replaced directory apart.
+#[test]
+fn removal_touches_only_the_directory_it_recorded() {
+    #[cfg(unix)]
+    removal_touches_only_the_recorded_directory();
+}
+
+#[cfg(unix)]
+fn removal_touches_only_the_recorded_directory() {
+    use std::os::unix::fs::symlink;
+    let fixture = TestFixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("keep"), b"base image").unwrap();
+    let driver = fixture.reopen();
+    let id = Uuid::new_v4();
+    let instance = driver.prepare(id, &fixture.spec(id)).unwrap().instance;
+    let directory = fixture.root.path().join(id.to_string());
+    let saved = fixture.root.path().join("saved");
+    symlink(outside.path(), directory.join("base-link")).unwrap();
+
+    // A copy that replaced the prepared directory is never detached.
+    fs::rename(&directory, &saved).unwrap();
+    fs::create_dir(&directory).unwrap();
+    for name in ["owner.json", "owner.marker"] {
+        fs::copy(saved.join(name), directory.join(name)).unwrap();
+    }
+    assert_eq!(
+        driver.destroy(&instance),
+        Err(DriverError::Failed(
+            ErrorCode::CannotDetachInstanceDirectory
+        ))
+    );
+    assert_eq!(driver.pending_removals(), Ok(Vec::new()));
+    fs::remove_dir_all(&directory).unwrap();
+    fs::rename(&saved, &directory).unwrap();
+
+    // Nor is a directory that replaced the detached one removed.
+    assert!(fixture.interrupt_destroy());
+    assert!(driver.destroy(&instance).is_err());
+    let detached = fixture.root.path().join(format!(".removing-{id}"));
+    fs::rename(&detached, &saved).unwrap();
+    fs::create_dir(&detached).unwrap();
+    fs::write(detached.join("foreign"), b"not ours").unwrap();
+    assert_eq!(
+        driver.destroy(&instance),
+        Err(DriverError::Failed(
+            ErrorCode::CannotRemoveDetachedInstanceFiles
+        ))
+    );
+    assert!(detached.join("foreign").exists());
+    assert_eq!(driver.pending_removals(), Ok(vec![instance.clone()]));
+    fs::remove_dir_all(&detached).unwrap();
+    fs::rename(&saved, &detached).unwrap();
+    driver.destroy(&instance).unwrap();
+    assert_eq!(
+        fs::read(outside.path().join("keep")).unwrap(),
+        b"base image"
+    );
+    assert_eq!(root_names(&fixture), [".instance-namespace.lock"]);
 }
 
 #[test]

@@ -34,14 +34,15 @@ substitution during the read. The content is exactly:
 
 Version 1 media is refused. UUIDs are lowercase and canonical, and `fingerprint`
 is 64 lowercase hexadecimal digits. A desktop without a lease carries its machine
-ID as `leaseId`; `LaunchMediaPin.validate` accepts that only for an unleased
-desktop machine.
+ID as `leaseId`; release 0.9 accepted that only for an unleased desktop
+machine.
 
-On the host, `LaunchMediaPin` (version 2) records the ISO's path, owner, mode
-0400, single link, size, SHA-256, device and inode with the assignment.
-`CanaveralVMRunner` checks the pin around attachment and attaches the media as
-a read-only virtio disk after the system disk. These checks detect ordinary
-substitution, not a same-user swap that is restored between two checks.
+In release 0.9, at tag `v0.9.0`, the host's `LaunchMediaPin` (version 2)
+recorded the ISO's path, owner, mode 0400, single link, size, SHA-256, device
+and inode with the assignment, and the runner checked the pin around attachment and
+attached the media as a read-only virtio disk after the system disk. The Apple
+VM driver does not attach launch media yet. Those checks detected ordinary
+substitution, not a same-user swap restored between two checks.
 
 The media stays readable to other processes in the guest, so it must hold only
 that launch's secrets.
@@ -105,7 +106,7 @@ Canaveral-Binding-v2
 
 `identity-request` appends the nonce, `identity-response` appends the nonce and
 the incarnation, and `request` appends the incarnation.
-`Tests/CanaveralMachineTests/Fixtures/guest-binding-v2.json` pins the exact bytes;
+`Tests/CanaveralVMCoreTests/Fixtures/guest-binding-v2.json` pins the exact bytes;
 `guest-binding-v1.json` is kept to test that the old form is refused.
 
 The proof shows that a holder of the credential answered this challenge. It does

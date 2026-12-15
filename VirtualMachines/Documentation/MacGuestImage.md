@@ -16,16 +16,18 @@ permissions must be granted inside the guest.
 | Input | Source |
 | --- | --- |
 | Apple silicon Mac with macOS 26 or later | The build host |
-| IPSW restore image for macOS 26 or later | Apple. `CanaveralVMRunner restore-image` prints the URL, version and build of the latest image this Mac supports. Record its SHA-256. |
+| IPSW restore image for macOS 26 or later | Apple's restore image source. Virtualization's `VZMacOSRestoreImage.latestSupported` names the URL, version and build of the latest image this Mac supports. Record its SHA-256. |
 | Guest bundle `canaveral-assigned-guest-macos-arm64.tar.gz` | `CANAVERAL_SIGNING_IDENTITY=<identity> bash tools/macos-image/build-guest-app.sh OUTPUT_DIR`. The screen-recording and accessibility grants follow the app's signature, so use a stable identity. Rebuilding an ad-hoc signed app voids them. |
 
 Apple's macOS license limits how many macOS virtual machines may run on one Mac.
 
 ## Prepare the image
 
-1. Create a build VM with the **Canaveral Machines** app
-   (`VirtualMachines/script/build_and_run.sh`). Choose macOS and the IPSW, at
-   least 4 vCPUs and 8 GiB memory, and the disk size every clone starts with.
+1. Create a build VM from the IPSW with at least 4 vCPUs and 8 GiB memory and
+   the disk size every clone starts with, and open its display. **No supported
+   route exists today.** The Apple VM driver installs macOS from the IPSW, but
+   it does not attach launch media or show a guest display for Setup Assistant
+   yet. Release 0.9 used its Canaveral Machines app, which is at tag `v0.9.0`.
 2. Complete Setup Assistant. Create one administrator account for the desktop
    session. Do not sign in with an Apple Account. Leave FileVault off, because
    automatic login requires it.
@@ -60,11 +62,12 @@ Apple's macOS license limits how many macOS virtual machines may run on one Mac.
 8. Shut the guest down from the Apple menu. Do not boot it again before export;
    every later change becomes part of every clone. Without launch media the helper
    stops at startup and leaves only its empty service lock, which the check allows.
-9. From the build VM's folder in the Canaveral Machines storage location
-   (`~/Library/Application Support/Canaveral Machines` by default), copy these
-   files into a new image directory:
+9. Copy the build VM's files into a new image directory. The Apple VM driver
+   has no supported export of an installed guest's disk yet. In release 0.9 the
+   files were in the build VM's folder of the Canaveral Machines storage
+   location (`~/Library/Application Support/Canaveral Machines` by default):
 
-   | Build VM file | Image directory file |
+   | 0.9 build VM file | Image directory file |
    | --- | --- |
    | `disk.img` | `disk.raw` (`cp -c` makes an APFS clone) |
    | `auxiliary.bin` | `auxiliary.bin` |

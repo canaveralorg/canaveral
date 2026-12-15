@@ -17,6 +17,28 @@ generation is stopped. An expired intent that never published a PID is stopped
 once the driver acquires the instance lock. `testing::driver_conformance` runs
 these transitions against replaceable driver fixtures.
 
+## Removal
+
+`destroy` removes a stopped instance and its files, and survives a crash part
+way through. Before it detaches the files, the driver writes a durable removal
+intent that names the handle. A destroy cut short by a crash or an error is
+finished by calling `destroy` again with the same handle; until then a prepare
+of the same ID is refused with `InstanceStopIsInProgress`, and `observe`
+reports the detached instance as `NotOwned`. `pending_removals` lists the
+handles of this installation whose destroy began and did not finish, so a
+supervisor that restarts can find them and destroy each again. Like `list`, it
+needs no supervisor token; finishing a protected removal does.
+
+| Driver | Removal intent |
+| --- | --- |
+| Apple | `.removal-<id>.json` in the driver root. The instance directory moves to `.removing-<id>` and is removed relative to open descriptors, only while its device and inode match those recorded in the owner record at prepare. A link is unlinked, never followed. |
+| QEMU, Windows guest | The reap receipt `.windows-reap-<id>.owner`. |
+| QEMU, Firecracker | The retiring identity reservation. |
+| QEMU, other Linux guests | None yet: a crash after the move leaves a `.reap-*` directory that `pending_removals` does not report. |
+
+`testing::driver_conformance` interrupts a destroy where the fixture can, then
+checks the pending removal and its finish.
+
 ## Linux QEMU
 
 Supply absolute paths to trusted native-architecture QEMU and `qemu-img`
@@ -443,7 +465,7 @@ records use a versioned envelope that older driver binaries cannot open.
 | `start` | Always refused. Use paused start, arm, then resume. |
 | `start_paused`, `arm_deadline`, `pause`, `resume`, `force_stop` | Require the scoped handle, even for equal-epoch renewal and stop. |
 | `acknowledge_exit`, `destroy` | Require the scoped handle because these operations can make the instance or disk reusable. |
-| `probe`, `list`, `observe`, `continuous_now`, `stop_bound` | Open to ordinary handles. Observation changes no execution authority. |
+| `probe`, `list`, `observe`, `pending_removals`, `continuous_now`, `stop_bound` | Open to ordinary handles. Observation changes no execution authority. |
 
 A missing token yields `SupervisorTokenRequired` and a different one
 `SupervisorTokenMismatch`. A scoped handle used on a legacy instance also gets

@@ -56,6 +56,11 @@ pub trait Fixture {
     fn check_start_of_paused_run(&self, run: &RunRef) {
         assert_eq!(self.reopen().start(&run.instance).unwrap(), *run);
     }
+    /// Make the next destroy stop after it detached the instance, as a
+    /// crash would. Returns false where the fixture cannot interrupt one.
+    fn interrupt_destroy(&self) -> bool {
+        false
+    }
 }
 
 fn reference(instance: &InstanceHandle, observed: Observation) -> RunRef {
@@ -319,6 +324,11 @@ pub fn driver_conformance(fixture: &impl Fixture) {
     let replacement = fixture.reopen().prepare(id, &spec).unwrap();
     assert_ne!(replacement.instance, *instance);
     fixture.reopen().destroy(&replacement.instance).unwrap();
+    assert_eq!(fixture.reopen().pending_removals(), Ok(Vec::new()));
+    if fixture.interrupt_destroy() {
+        eprintln!("conformance interrupted destroy");
+        interrupted_destroy_conformance(fixture, id, &spec, &replacement.instance);
+    }
 
     eprintln!("conformance supervised owner");
     supervised_driver_conformance(
@@ -328,6 +338,48 @@ pub fn driver_conformance(fixture: &impl Fixture) {
         &spec,
         fixture.supervisor_token(),
     );
+}
+
+/// A destroy cut short after it detached the instance stays pending: the
+/// instance is gone, its ID cannot be prepared again and only a retry with
+/// the same handle finishes the removal.
+fn interrupted_destroy_conformance(
+    fixture: &impl Fixture,
+    id: Uuid,
+    spec: &VmSpec,
+    earlier: &InstanceHandle,
+) {
+    let instance = fixture.reopen().prepare(id, spec).unwrap().instance;
+    assert!(fixture.reopen().destroy(&instance).is_err());
+    assert_eq!(
+        fixture.reopen().pending_removals(),
+        Ok(vec![instance.clone()])
+    );
+    assert_eq!(fixture.foreign().pending_removals(), Ok(Vec::new()));
+    assert_eq!(
+        fixture.reopen().observe(&instance).unwrap().state,
+        VmState::NotOwned
+    );
+    assert_eq!(
+        fixture.reopen().prepare(id, spec),
+        Err(DriverError::Refused(ErrorCode::InstanceStopIsInProgress))
+    );
+    assert_eq!(
+        fixture.reopen().destroy(earlier),
+        Err(DriverError::Refused(ErrorCode::InstanceNotOwned))
+    );
+    assert_eq!(
+        fixture.foreign().destroy(&instance),
+        Err(DriverError::Refused(ErrorCode::InstanceNotOwned))
+    );
+    fixture.reopen().destroy(&instance).unwrap();
+    assert_eq!(fixture.reopen().pending_removals(), Ok(Vec::new()));
+    assert_eq!(
+        fixture.reopen().destroy(&instance),
+        Err(DriverError::Refused(ErrorCode::InstanceNotOwned))
+    );
+    let replacement = fixture.reopen().prepare(id, spec).unwrap();
+    fixture.reopen().destroy(&replacement.instance).unwrap();
 }
 
 /// Run the supervisor-ownership portion against an independently reopened
@@ -448,6 +500,9 @@ struct Instance {
 
 struct State {
     instances: HashMap<Uuid, Instance>,
+    /// Instances whose destroy was cut short, by ID.
+    removing: HashMap<Uuid, Instance>,
+    destroy_cut: bool,
     errors: HashMap<(Operation, Injection), DriverError>,
     cut: Option<LaunchCut>,
     now: ContinuousInstant,
@@ -457,6 +512,8 @@ impl Default for State {
     fn default() -> Self {
         Self {
             instances: HashMap::new(),
+            removing: HashMap::new(),
+            destroy_cut: false,
             errors: HashMap::new(),
             cut: None,
             now: ContinuousInstant::from_elapsed(Duration::ZERO),
@@ -524,6 +581,12 @@ impl MemoryDriver {
 
     pub fn interrupt_launch(&self, cut: LaunchCut) {
         self.state.lock().unwrap().cut = Some(cut);
+    }
+
+    /// The next destroy detaches its instance and then fails, as a crash
+    /// after the detach would. A retried destroy finishes the removal.
+    pub fn interrupt_destroy(&self) {
+        self.state.lock().unwrap().destroy_cut = true;
     }
 
     pub fn interrupt_recovery(&self, handle: &InstanceHandle, cut: RecoveryCut) {
@@ -668,6 +731,9 @@ impl Driver for MemoryDriver {
 
     fn prepare(&self, id: Uuid, spec: &VmSpec) -> Result<Prepared> {
         self.perform(Operation::Prepare, |state| {
+            if state.removing.contains_key(&id) {
+                return Err(DriverError::Refused(ErrorCode::InstanceStopIsInProgress));
+            }
             if let Some(instance) = state.instances.get(&id) {
                 if instance.prepared.instance.installation != self.installation
                     || instance.spec != *spec
@@ -822,6 +888,15 @@ impl Driver for MemoryDriver {
 
     fn destroy(&self, handle: &InstanceHandle) -> Result<()> {
         self.perform(Operation::Destroy, |state| {
+            if let Some(removing) = state.removing.get(&handle.id) {
+                if handle.installation != self.installation || removing.prepared.instance != *handle
+                {
+                    return Err(DriverError::Refused(ErrorCode::InstanceNotOwned));
+                }
+                authorize_supervisor(removing.supervisor_verifier, self.supervisor)?;
+                state.removing.remove(&handle.id);
+                return Ok(());
+            }
             let instance = self.find(state, handle)?;
             authorize_supervisor(instance.supervisor_verifier, self.supervisor)?;
             if !matches!(
@@ -832,9 +907,27 @@ impl Driver for MemoryDriver {
                     ErrorCode::InstanceStillHasALiveProcess,
                 ));
             }
-            state.instances.remove(&handle.id);
+            let instance = state.instances.remove(&handle.id).expect("found above");
+            if std::mem::take(&mut state.destroy_cut) {
+                state.removing.insert(handle.id, instance);
+                return Err(DriverError::OutcomeUnknown(
+                    ErrorCode::CannotConfirmDurableInstanceDeletion,
+                ));
+            }
             Ok(())
         })
+    }
+
+    fn pending_removals(&self) -> Result<Vec<InstanceHandle>> {
+        let state = self.state.lock().unwrap();
+        let mut pending: Vec<_> = state
+            .removing
+            .values()
+            .map(|instance| instance.prepared.instance.clone())
+            .filter(|handle| handle.installation == self.installation)
+            .collect();
+        pending.sort_by_key(|handle| handle.id);
+        Ok(pending)
     }
 
     fn stop_bound(&self) -> Duration {
@@ -876,6 +969,10 @@ mod tests {
         }
         fn interrupt_recovery(&self, handle: &InstanceHandle, cut: RecoveryCut) {
             self.interrupt_recovery(handle, cut);
+        }
+        fn interrupt_destroy(&self) -> bool {
+            MemoryDriver::interrupt_destroy(self);
+            true
         }
 
         fn set_stop_cut(&self, run: &RunRef, cut: Option<StopCut>) {

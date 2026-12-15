@@ -2346,6 +2346,54 @@ impl Driver for QemuDriver {
             .map_err(|_| DriverError::Failed(ErrorCode::CannotRemoveDetachedInstanceFiles))
     }
 
+    /// The durable removal intents are a Windows guest's reap receipt and a
+    /// retiring Firecracker identity reservation; both name the handle. The
+    /// receipts are written whole, so they are read without the instance lock.
+    fn pending_removals(&self) -> Result<Vec<InstanceHandle>> {
+        // These prefixes are those of `windows::reap_path` and of the
+        // reservations in `firecracker_ids`.
+        const WINDOWS_REAP: &str = ".windows-reap-";
+        const IDENTITY: &str = ".fc-identity-";
+        #[derive(Deserialize)]
+        struct Receipt {
+            handle: InstanceHandle,
+        }
+        let error = || DriverError::OutcomeUnknown(ErrorCode::InstanceListUnavailable);
+        let mut pending = Vec::new();
+        for entry in fs::read_dir(&self.config.root).map_err(|_| error())? {
+            let name = entry.map_err(|_| error())?.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let windows = name
+                .strip_prefix(WINDOWS_REAP)
+                .and_then(|rest| rest.strip_suffix(".owner"));
+            if let Some(id) = windows.and_then(|id| id.parse::<Uuid>().ok()) {
+                let receipt = self.config.root.join(name);
+                if let Some(receipt) = read_optional::<Receipt>(&receipt).map_err(|_| error())? {
+                    if receipt.handle.id == id
+                        && receipt.handle.installation == self.config.installation
+                    {
+                        pending.push(receipt.handle);
+                    }
+                }
+                continue;
+            }
+            let reserved = name.strip_prefix(IDENTITY);
+            if let Some(id) = reserved.and_then(|id| id.parse::<Uuid>().ok()) {
+                if self.firecracker.is_some() {
+                    if let Some(reservation) = self.identity_reservation(id)? {
+                        if reservation.retiring {
+                            pending.push(reservation.handle);
+                        }
+                    }
+                }
+            }
+        }
+        pending.sort_by_key(|handle| handle.id);
+        Ok(pending)
+    }
+
     fn stop_bound(&self) -> Duration {
         STOP_BOUND
     }

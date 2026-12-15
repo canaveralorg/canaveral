@@ -180,6 +180,9 @@ impl Driver for FirecrackerDriver {
     fn destroy(&self, instance: &InstanceHandle) -> Result<()> {
         self.0.destroy(instance)
     }
+    fn pending_removals(&self) -> Result<Vec<InstanceHandle>> {
+        self.0.pending_removals()
+    }
     fn stop_bound(&self) -> Duration {
         self.0.stop_bound()
     }

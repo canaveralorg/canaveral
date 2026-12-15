@@ -1724,12 +1724,21 @@ coverage:
       - trait:Driver.observe
       - trait:Driver.acknowledge_exit
       - trait:Driver.destroy
+      - trait:Driver.pending_removals
       - trait:Driver.stop_bound
     checks:
       - job: core/vm-driver
         tests:
           - canaveral_vm::testing::tests::memory_conforms
           - canaveral_vm::testing::tests::every_operation_accepts_before_and_after_failure_injection
+          - contract::interrupted_destroy_stays_pending_until_a_retry_finishes_it
+          - apple_driver::destroy_cut_before_detach_keeps_the_instance_until_a_retry_removes_it
+          - apple_driver::a_retry_finishes_a_partly_or_wholly_removed_instance
+          - apple_driver::only_the_supervisor_finishes_a_protected_removal
+          - apple_driver::removal_touches_only_the_directory_it_recorded
+          - canaveral_vm::apple::removal::tests::removal_never_follows_a_link_out_of_the_directory
+          - canaveral_vm::apple::removal::tests::a_replaced_directory_or_marker_is_never_detached_or_removed
+          - canaveral_vm::apple::removal::tests::detach_never_replaces_an_existing_name
   - capabilities:
       - state:VmState.Stopped
       - state:VmState.Running
@@ -4335,7 +4344,7 @@ coverage:
       - job: core/swift-package
         commands:
           - swift build --package-path VirtualMachines --jobs 2
-          - swift test --package-path VirtualMachines --jobs 2 --filter 'DirectBoot|SerialConsoleTests|GuestAssignmentTests|GuestBootstrapTests|GuestTLSTests'
+          - swift test --package-path VirtualMachines --jobs 2 --filter 'GuestAssignmentTests|GuestBootstrapTests|GuestTLSTests'
           - bash tools/macos-image/build-guest-app.sh --adhoc "$RUNNER_TEMP/macos-guest"
   - capabilities:
       - feature:repository-hook-tests

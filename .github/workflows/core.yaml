@@ -859,7 +859,7 @@ jobs:
       - run: swift build --package-path VirtualMachines --jobs 2
       # These suites have run on hosted runners without a guest. apple-helper runs
       # the CanaveralVMHelper suites; the remaining ones have no hosted run yet.
-      - run: swift test --package-path VirtualMachines --jobs 2 --filter 'DirectBoot|SerialConsoleTests|GuestAssignmentTests|GuestBootstrapTests|GuestTLSTests'
+      - run: swift test --package-path VirtualMachines --jobs 2 --filter 'GuestAssignmentTests|GuestBootstrapTests|GuestTLSTests'
       # Packaging only. An ad-hoc signature uses no identity or entitlement;
       # images need a stable one.
       - run: bash tools/macos-image/build-guest-app.sh --adhoc "$RUNNER_TEMP/macos-guest"

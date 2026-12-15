@@ -1,10 +1,20 @@
 # Canaveral Virtual Machines
 
-This Swift package targets macOS 26+. Its `CanaveralVMHelper` is the helper of the Apple VM driver; it also holds the macOS guest helpers and parts of release 0.9 described in [Apple VM driver](../docs/core/apple-vms.md#parts). See `Package.swift` for products and dependencies. The signed guest bundle runs inside macOS guests.
+This Swift package targets macOS 26+. It holds three things:
 
-Guest-helper HTTP endpoints are distinct from the Canaveral API; see [macOS guest helpers](Documentation/MacGuestHelper.md), how to prepare a [macOS desktop image](Documentation/MacGuestImage.md) and the 0.9 runner's [direct Linux boot](Documentation/DirectBoot.md).
+| Product | What it is |
+| --- | --- |
+| `CanaveralVMHelper` | The helper process of the [Apple VM driver](../docs/core/apple-vms.md), with its targets `CanaveralVMHelperCore`, `CanaveralVMHelperPower` and `CanaveralVMSlotAnchor`. |
+| `CanaveralVMCore` | The library the guest helpers share, with `CanaveralGuestPTYSupport`. |
+| `CanaveralGuest`, `CanaveralAssignedGuest` | The macOS guest helpers, built on `CanaveralGuestDesktop`. The signed guest bundle runs inside macOS guests. |
 
-`CanaveralVMHelper` is the helper process of the [Apple VM driver](../docs/core/apple-vms.md), which also records what was proven on real hardware. Its tests read the shared protocol vectors in `crates/canaveral-vm/tests/`. The guest vectors are in `Tests/CanaveralMachineTests/Fixtures/`.
+The release 0.9 runner, manager apps and configuration check were deleted on
+15 December 2026 and remain at tag `v0.9.0`. See `Package.swift` for targets
+and dependencies.
+
+Guest-helper HTTP endpoints are distinct from the Canaveral API; see [macOS guest helpers](Documentation/MacGuestHelper.md) and how to prepare a [macOS desktop image](Documentation/MacGuestImage.md).
+
+The [Apple VM driver](../docs/core/apple-vms.md) page also records what was proven on real hardware. The helper's tests read the shared protocol vectors in `crates/canaveral-vm/tests/`. The guest vectors are in `Tests/CanaveralVMCoreTests/Fixtures/`.
 
 Build and test with `swift test --package-path VirtualMachines` on macOS 26 or later.
 

@@ -71,7 +71,7 @@ import ApplicationServices
                 Text(model.status)
                 if !model.credential.isEmpty {
                     Section("Connect this guest") {
-                        Text("Run Tailscale Serve for 127.0.0.1:8767, then register its HTTPS address and this credential in the Canaveral Machines settings on the host.")
+                        Text("The helper listens on 127.0.0.1:8767. Give its HTTPS address and this credential to the Canaveral host that manages this guest.")
                         Text(model.credential).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                     }
                     Section("Guest permissions") {

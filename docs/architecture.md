@@ -1016,7 +1016,7 @@ up to commit `740d1e6d`.
 
 | Disposition | What | Why |
 | --- | --- | --- |
-| **Port** | Swift virtualisation package (`VirtualMachines/`) | Booted Linux guests on real hardware; becomes the Apple VM driver's helper |
+| **Port** | Swift virtualisation package (`VirtualMachines/`) | Booted Linux guests on real hardware; becomes the Apple VM driver's helper. Its 0.9 products (the runner `CanaveralVMRunner`, the `CanaveralMachines` library, the manager apps and the configuration check) were deleted on 2026-12-15 by owner decision; the VM helper, `CanaveralVMCore` and the macOS guest helpers stay |
 | **Port** | Apple ownership helper (`crates/apple-native`) | Used in the real-hardware Apple trials; becomes part of the Apple VM driver |
 | **Ported** | Mobile lease supervisor (`crates/mobile-native`) and the Android and iOS lease logic from `coordination/src/providers/`, now `crates/canaveral-mobile` | No real lease has run through it, the daemon does not call it yet, and the device capability operations are not ported (D70); see [mobile drivers](core/mobile-drivers.md) |
 | **Ported** | Rust guest agent and wire protocol (`crates/guest-agent`, `crates/guest-protocol`) | Ran in real Linux guests. Its vsock channel, Linux boot and workspace disk checks moved into `crates/canaveral-agent` and `crates/canaveral-agent-protocol`, which have not booted a guest yet. [What was ported and dropped](core/guest-agent.md#release-09-agent) |

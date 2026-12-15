@@ -21,6 +21,21 @@ use uuid::Uuid;
 const RPC_BOUND: Duration = Duration::from_secs(2);
 const STOP_BOUND: Duration = Duration::from_secs(3);
 const LOCK_BOUND: Duration = Duration::from_millis(250);
+/// A removal intent in the root, `.removal-<id>.json`, names the handle whose
+/// destroy began. It stays until the detached directory is gone.
+const REMOVAL_PREFIX: &str = ".removal-";
+/// Arming file for the fixture cut that stops destroy right after it
+/// detached the instance directory, as a crash would.
+#[cfg(feature = "testing")]
+pub const DESTROY_CUT: &str = "fixture-apple-destroy-cut";
+/// Arming file for the fixture cut that stops destroy after it wrote the
+/// removal intent and before it detached the directory.
+#[cfg(feature = "testing")]
+pub const DETACH_CUT: &str = "fixture-apple-detach-cut";
+
+fn detached_name(id: Uuid) -> String {
+    format!(".removing-{id}")
+}
 
 pub trait Channel: Send {
     fn exchange(&mut self, frame: Frame<Request>, limit: Duration) -> io::Result<Frame<Reply>>;
@@ -209,6 +224,11 @@ struct Record {
     macos_session: Option<MacOsBootSession>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     macos_launch: Option<MacOsLaunch>,
+    /// The instance directory recorded at prepare, so destroy removes only
+    /// the directory this driver created. None where the host has no
+    /// directory identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory: Option<removal::Directory>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -235,6 +255,17 @@ impl Record {
                 .then(|| directory.join("agent.sock")),
         }
     }
+}
+
+/// Written before an instance directory is detached, so a retried destroy
+/// can finish the removal and pending_removals can report it.
+#[derive(Deserialize, Serialize)]
+struct RemovalIntent {
+    instance: InstanceHandle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supervisor_verifier: Option<[u8; 32]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    directory: Option<removal::Directory>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -779,6 +810,45 @@ impl<B: Backend> AppleDriver<B> {
         self.root.join(id.to_string())
     }
 
+    fn removal_intent_path(&self, id: Uuid) -> PathBuf {
+        self.root.join(format!("{REMOVAL_PREFIX}{id}.json"))
+    }
+
+    fn removal_pending(&self, id: Uuid) -> Result<bool> {
+        match fs::symlink_metadata(self.removal_intent_path(id)) {
+            Ok(_) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(unknown()),
+        }
+    }
+
+    fn removal_intent(&self, id: Uuid) -> Result<Option<RemovalIntent>> {
+        let intent = load::<RemovalIntent>(&self.removal_intent_path(id))?;
+        if intent
+            .as_ref()
+            .is_some_and(|intent| intent.instance.id != id)
+        {
+            return Err(unknown());
+        }
+        Ok(intent)
+    }
+
+    /// Remove the detached directory, then the intent. Both steps can be
+    /// repeated after a crash.
+    fn finish_removal(&self, intent: &RemovalIntent) -> Result<()> {
+        let id = intent.instance.id;
+        removal::remove(&self.root, &detached_name(id), intent.directory.as_ref())
+            .map_err(|_| DriverError::Failed(ErrorCode::CannotRemoveDetachedInstanceFiles))?;
+        let durable =
+            || DriverError::OutcomeUnknown(ErrorCode::CannotConfirmDurableInstanceDeletion);
+        match fs::remove_file(self.removal_intent_path(id)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(durable()),
+        }
+        sync_directory(&self.root).map_err(|_| durable())
+    }
+
     fn owned(&self, instance: &InstanceHandle) -> Result<(PathBuf, Record)> {
         let directory = self.directory(instance.id);
         let record = load_owner(&directory)?
@@ -1259,6 +1329,9 @@ impl<B: Backend> Driver for AppleDriver<B> {
             return Err(DriverError::Refused(ErrorCode::UnsupportedOrInvalidVmSpec));
         }
         let directory = self.directory(id);
+        if self.removal_pending(id)? {
+            return Err(DriverError::Refused(ErrorCode::InstanceStopIsInProgress));
+        }
         let existing = if spec.boot.is_macos() {
             // Read only until the media and host have passed preflight.
             load_owner(&directory)?
@@ -1319,6 +1392,7 @@ impl<B: Backend> Driver for AppleDriver<B> {
             macos_generation: None,
             macos_session: None,
             macos_launch: None,
+            directory: removal::mark(stage.path()).map_err(|_| unknown())?,
         };
         save(
             &stage.path().join("owner.json"),
@@ -1326,6 +1400,9 @@ impl<B: Backend> Driver for AppleDriver<B> {
         )?;
         // A competing preparer cannot replace an already populated directory.
         let namespace = self.lock_namespace(std::time::Instant::now() + LOCK_BOUND)?;
+        if self.removal_pending(id)? {
+            return Err(DriverError::Refused(ErrorCode::InstanceStopIsInProgress));
+        }
         if fs::rename(stage.path(), &directory).is_err() {
             let existing = load_owner(&directory)?;
             drop(namespace);
@@ -1448,6 +1525,24 @@ impl<B: Backend> Driver for AppleDriver<B> {
         }
     }
     fn destroy(&self, instance: &InstanceHandle) -> Result<()> {
+        if instance.installation != self.installation {
+            return Err(DriverError::Refused(ErrorCode::InstanceNotOwned));
+        }
+        if let Some(intent) = self.removal_intent(instance.id)? {
+            if intent.instance != *instance {
+                return Err(DriverError::Refused(ErrorCode::InstanceNotOwned));
+            }
+            authorize_supervisor(intent.supervisor_verifier, self.supervisor)?;
+            // An instance directory still in place was never detached; the
+            // ordinary path below detaches it under the same intent.
+            if !self
+                .directory(instance.id)
+                .try_exists()
+                .map_err(|_| unknown())?
+            {
+                return self.finish_removal(&intent);
+            }
+        }
         let (lock, directory, owner) = self.lock_owned(instance)?;
         authorize_supervisor(owner.supervisor_verifier, self.supervisor)?;
         let cache = self.instance_sessions(instance.id)?;
@@ -1472,17 +1567,63 @@ impl<B: Backend> Driver for AppleDriver<B> {
             .lock()
             .map_err(|_| unknown())?
             .remove(&instance.id);
-        let scratch = tempfile::tempdir_in(&self.root).map_err(|_| unknown())?;
+        let name = instance.id.to_string();
+        let intent = RemovalIntent {
+            instance: instance.clone(),
+            supervisor_verifier: owner.supervisor_verifier,
+            directory: owner.directory,
+        };
+        // Only the directory this driver created is ever detached.
+        removal::verify(&self.root, &name, intent.directory.as_ref())
+            .map_err(|_| DriverError::Failed(ErrorCode::CannotDetachInstanceDirectory))?;
+        save(&self.removal_intent_path(instance.id), &intent)
+            .map_err(|_| DriverError::OutcomeUnknown(ErrorCode::CannotStageInstanceDeletion))?;
+        #[cfg(feature = "testing")]
+        if fs::remove_file(self.root.join(DETACH_CUT)).is_ok() {
+            return Err(DriverError::OutcomeUnknown(
+                ErrorCode::CannotStageInstanceDeletion,
+            ));
+        }
         // Windows cannot rename a directory with an open descendant. Keep the
         // namespace locked across closing the instance lock and detaching it.
         let namespace = self.lock_namespace(std::time::Instant::now() + LOCK_BOUND)?;
         drop(lock);
-        fs::rename(directory, scratch.path().join("instance")).map_err(|_| unknown())?;
+        removal::detach(
+            &self.root,
+            &name,
+            &detached_name(instance.id),
+            intent.directory.as_ref(),
+        )
+        .map_err(|_| DriverError::Failed(ErrorCode::CannotDetachInstanceDirectory))?;
         drop(namespace);
-        sync_directory(&self.root)?;
-        scratch
-            .close()
-            .map_err(|_| DriverError::Failed(ErrorCode::CannotRemoveDetachedInstanceFiles))
+        sync_directory(&self.root).map_err(|_| {
+            DriverError::OutcomeUnknown(ErrorCode::CannotConfirmDurableInstanceDeletion)
+        })?;
+        #[cfg(feature = "testing")]
+        if fs::remove_file(self.root.join(DESTROY_CUT)).is_ok() {
+            return Err(DriverError::OutcomeUnknown(
+                ErrorCode::CannotConfirmDurableInstanceDeletion,
+            ));
+        }
+        self.finish_removal(&intent)
+    }
+    fn pending_removals(&self) -> Result<Vec<InstanceHandle>> {
+        let mut pending = Vec::new();
+        for entry in fs::read_dir(&self.root).map_err(|_| unknown())? {
+            let name = entry.map_err(|_| unknown())?.file_name();
+            let id = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(REMOVAL_PREFIX))
+                .and_then(|name| name.strip_suffix(".json"))
+                .and_then(|id| id.parse::<Uuid>().ok());
+            if let Some(intent) = id.map(|id| self.removal_intent(id)).transpose()?.flatten() {
+                if intent.instance.installation == self.installation {
+                    pending.push(intent.instance);
+                }
+            }
+        }
+        pending.sort_by_key(|instance| instance.id);
+        Ok(pending)
     }
     fn stop_bound(&self) -> Duration {
         STOP_BOUND
@@ -1491,6 +1632,7 @@ impl<B: Backend> Driver for AppleDriver<B> {
 
 #[cfg(target_os = "macos")]
 mod native;
+mod removal;
 #[cfg(target_os = "macos")]
 pub use native::NativeBackend;
 

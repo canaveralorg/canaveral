@@ -405,3 +405,64 @@ fn windows_spec_roundtrips_and_rejects_unsupported_inputs() {
         Err(DriverError::Refused(ErrorCode::WrongGuestOs))
     );
 }
+
+/// The driver contract for crash-safe removal: a destroy cut short after it
+/// detached the instance is listed by pending_removals until a retried
+/// destroy with the same handle finishes it.
+#[test]
+fn interrupted_destroy_stays_pending_until_a_retry_finishes_it() {
+    use canaveral_vm::{
+        testing::MemoryDriver, Architecture, Boot, BootDisk, Driver, Network, SupervisorToken,
+    };
+    let installation = uuid::Uuid::new_v4();
+    let driver = MemoryDriver::new(installation);
+    let owner = SupervisorToken::issue();
+    let scoped = driver.for_supervisor(&owner);
+    let id = uuid::Uuid::new_v4();
+    let spec = VmSpec {
+        architecture: Architecture::Aarch64,
+        vcpus: 1,
+        memory_mib: 512,
+        disk: BootDisk {
+            base: "base".into(),
+            sha256: [0; 32],
+        },
+        boot: Boot::Efi,
+        network: Network::None,
+        serial_log: false,
+        agent_channel: false,
+        additional_devices: Vec::new(),
+    };
+    let instance = scoped.prepare(id, &spec).unwrap().instance;
+    assert_eq!(driver.pending_removals(), Ok(Vec::new()));
+    driver.interrupt_destroy();
+    assert_eq!(
+        scoped.destroy(&instance),
+        Err(DriverError::OutcomeUnknown(
+            ErrorCode::CannotConfirmDurableInstanceDeletion
+        ))
+    );
+    assert_eq!(driver.pending_removals(), Ok(vec![instance.clone()]));
+    assert_eq!(
+        driver
+            .for_installation(uuid::Uuid::new_v4())
+            .pending_removals(),
+        Ok(Vec::new())
+    );
+    assert_eq!(driver.observe(&instance).unwrap().state, VmState::NotOwned);
+    assert_eq!(
+        scoped.prepare(id, &spec),
+        Err(DriverError::Refused(ErrorCode::InstanceStopIsInProgress))
+    );
+    assert_eq!(
+        driver.destroy(&instance),
+        Err(DriverError::Refused(ErrorCode::SupervisorTokenRequired))
+    );
+    scoped.destroy(&instance).unwrap();
+    assert_eq!(driver.pending_removals(), Ok(Vec::new()));
+    assert_eq!(
+        scoped.destroy(&instance),
+        Err(DriverError::Refused(ErrorCode::InstanceNotOwned))
+    );
+    assert_ne!(scoped.prepare(id, &spec).unwrap().instance, instance);
+}

@@ -210,6 +210,9 @@ impl Driver for ContainerDriver {
     fn destroy(&self, _: &InstanceHandle) -> canaveral_vm::Result<()> {
         Err(UNSUPPORTED)
     }
+    fn pending_removals(&self) -> canaveral_vm::Result<Vec<InstanceHandle>> {
+        Err(UNSUPPORTED)
+    }
     fn stop_bound(&self) -> Duration {
         Duration::from_secs(8)
     }
@@ -258,6 +261,9 @@ impl Driver for Rejected {
         Err(UNSUPPORTED)
     }
     fn destroy(&self, _: &InstanceHandle) -> canaveral_vm::Result<()> {
+        Err(UNSUPPORTED)
+    }
+    fn pending_removals(&self) -> canaveral_vm::Result<Vec<InstanceHandle>> {
         Err(UNSUPPORTED)
     }
     fn stop_bound(&self) -> Duration {
@@ -389,6 +395,9 @@ impl Driver for Binding<'_> {
         Err(UNSUPPORTED)
     }
     fn destroy(&self, _: &InstanceHandle) -> canaveral_vm::Result<()> {
+        Err(UNSUPPORTED)
+    }
+    fn pending_removals(&self) -> canaveral_vm::Result<Vec<InstanceHandle>> {
         Err(UNSUPPORTED)
     }
     fn stop_bound(&self) -> Duration {

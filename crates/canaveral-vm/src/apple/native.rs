@@ -1719,6 +1719,7 @@ mod tests {
             macos_generation: Some(run.generation),
             macos_session: None,
             macos_launch: None,
+            directory: None,
         };
         save(&path.join("owner.json"), &OwnerFile::new(&owner, true)).unwrap();
         let mut rendezvous = Rendezvous {

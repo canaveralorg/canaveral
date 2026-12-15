@@ -53,7 +53,7 @@ archive_legacy_slots() {
       fail 'legacy migration requires an empty, readable pre-inventory journal'
   fi
   writers=$(ps -axo uid=,comm=) || fail 'cannot census account VM writers before moving the legacy journal'
-  if awk -v owner="$(id -u)" '$1 == owner && /CanaveralVMHelper|CanaveralVMRunner|com.apple.Virtualization|\/VirtualMachine$/ { found=1 } END { exit !found }' <<< "$writers"; then
+  if awk -v owner="$(id -u)" '$1 == owner && /CanaveralVMHelper|com.apple.Virtualization|\/VirtualMachine$/ { found=1 } END { exit !found }' <<< "$writers"; then
     fail 'account VM writers must drain before moving the legacy journal'
   fi
   backup=$(mktemp -d "$directory/legacy.XXXXXXXX")

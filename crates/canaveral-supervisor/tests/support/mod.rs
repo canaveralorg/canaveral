@@ -342,6 +342,9 @@ impl Driver for TestVm {
     fn destroy(&self, instance: &InstanceHandle) -> canaveral_vm::Result<()> {
         self.memory.destroy(instance)
     }
+    fn pending_removals(&self) -> canaveral_vm::Result<Vec<InstanceHandle>> {
+        self.memory.pending_removals()
+    }
     fn stop_bound(&self) -> Duration {
         Duration::from_nanos(S)
     }

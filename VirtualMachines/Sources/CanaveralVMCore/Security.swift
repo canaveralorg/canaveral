@@ -46,9 +46,6 @@ public struct KeychainVault: CredentialVault {
         try withInteraction { try readItem(key) }
     }
     private func readItem(_ key: String) throws -> Data? {
-        #if os(macOS)
-        _ = try MacKeychainPolicy.make(service: service, key: key)
-        #endif
         var query = operationQuery(key); query[kSecReturnData as String] = true; query[kSecReturnAttributes as String] = true; query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
@@ -63,15 +60,9 @@ public struct KeychainVault: CredentialVault {
     private func writeItem(_ key: String, data: Data) throws {
         let query = operationQuery(key)
         let changes: [String: Any] = [kSecValueData as String: data]
-        #if os(macOS)
-        let policy = try MacKeychainPolicy.make(service: service, key: key)
-        #endif
         let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
         if status == errSecItemNotFound {
             var item = query; item.merge(changes) { _, value in value }
-            #if os(macOS)
-            if let policy { item[kSecAttrAccess as String] = policy.access; item[kSecAttrGeneric as String] = policy.stamp }
-            #endif
             item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             let result = SecItemAdd(item as CFDictionary, nil)
             guard result == errSecSuccess else { throw KeychainAccessError(status: result) }
@@ -81,9 +72,6 @@ public struct KeychainVault: CredentialVault {
         try withInteraction { try deleteItem(key) }
     }
     private func deleteItem(_ key: String) throws {
-        #if os(macOS)
-        _ = try MacKeychainPolicy.make(service: service, key: key)
-        #endif
         let status = SecItemDelete(operationQuery(key) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainAccessError(status: status) }
     }
