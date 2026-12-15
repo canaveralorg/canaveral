@@ -709,9 +709,18 @@ For the queue use `--event merge_group`. For main use
 accepted the queue result and skipped fallback validation. Include any
 cache refresh in the elapsed time.
 
+On 15 December 2026 the first [draft](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912/job/152671796345)
+took 1:48. The boundary check took 15 seconds and the combined boundary
+and Python policy tests took 39 seconds. Together they consumed 54 seconds
+of the one-minute budget before the planner and gate tests ran.
+
+| Stage | Target | Elapsed per run (min:sec) | Median |
+| --- | ---: | --- | ---: |
+| Ready | < 5:00 | [3:02](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036), [3:25](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886), [2:56](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [1:52](https://github.com/seventwo-studio/canaveral/actions/runs/49579105905) | Pending fifth run |
+
 ### Hosted checklist
 
-- [ ] Push to a draft and time the selected fast jobs against the one-minute target.
+- [x] [Time the draft checks](#hosted-timing-samples) against the one-minute target.
 - [ ] Mark it ready without pushing. Check that the selected smoke jobs start
   after fast checks and that a failure blocks queue entry.
 - [x] [A draft changing only this guide](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912/job/152671796784)
