@@ -10,7 +10,7 @@
 //! it reads keys back through `canaveral_domain::persistence`, and the
 //! boundary scanner forbids naming the record layout outside persistence.
 
-use crate::apply::scope::{OwnedKey, Owner};
+use crate::apply::{OwnedKey, Owner};
 use crate::{HostContact, LeaseLedger, Record, RecordKey, StorageResult, StoreError, Version};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -165,7 +165,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apply::scope::OwnerView;
+    use crate::apply::OwnerView;
     use crate::store::MemoryTransaction;
     use crate::Cursor;
 

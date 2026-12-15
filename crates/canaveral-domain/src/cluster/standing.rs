@@ -112,8 +112,8 @@ pub(crate) fn slot_reservation(
 pub(crate) fn container_admission_retirement(
     reader: &impl Reader,
     work: PermanentWork,
-) -> StorageResult<Option<crate::apply::scope::Staged>> {
-    super::protected::retire_for_work(&crate::apply::scope::OwnerView::reader(reader), work)
+) -> StorageResult<Option<crate::apply::Staged>> {
+    super::protected::retire_for_work(&crate::apply::OwnerView::reader(reader), work)
 }
 
 #[cfg(test)]

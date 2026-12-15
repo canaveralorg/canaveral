@@ -31,7 +31,7 @@ pub use crate::apply::{
 };
 /// The sealed keys of Cluster's protected-execution records. Only Cluster
 /// builds them; the persistence adapter decodes and reads them.
-pub use crate::cluster::protected::records::{AdmissionId, ContactId, PermitId};
+pub use crate::cluster::{AdmissionId, ContactId, PermitId};
 
 /// The installation row, if the store has been initialised. Any other record
 /// under the installation key is corrupt.

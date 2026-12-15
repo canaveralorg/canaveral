@@ -5,7 +5,7 @@
 //! through the readers below and stage changes through the writers, which
 //! return typed [`Staged`] writes in a fixed order or a refusal. The keys
 //! themselves are sealed in [`records`].
-use crate::apply::scope::{OwnerView, Staged};
+use crate::apply::{OwnerView, Staged};
 use crate::{
     permanent_assignment, Collection, Command, ErrorCode, Fingerprint, HostContact, HostRole,
     Mutation, NodeActor, NodeState, Object, PermanentKind, PermanentProtection, PermanentState,
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub(crate) mod records;
-pub(crate) use records::{AdmissionId, ContactId, PermitId};
+pub use records::{AdmissionId, ContactId, PermitId};
 
 pub const LEASE_EPOCH: u64 = 1;
 pub const LEASE_DURATION_NS: u64 = 90_000_000_000;

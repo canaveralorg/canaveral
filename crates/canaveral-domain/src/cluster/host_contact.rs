@@ -1,5 +1,5 @@
 use super::protected::ContactId;
-use crate::apply::scope::OwnerView;
+use crate::apply::OwnerView;
 use crate::{
     Collection, ErrorCode, NodeActor, NodeState, Object, Record, RecordKey, Resource,
     StorageResult, StoreError, Subject, Timestamp, Version,

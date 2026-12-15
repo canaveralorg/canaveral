@@ -18,6 +18,7 @@ mod project_endpoints;
 mod project_network;
 pub(crate) mod scope;
 use ports::{CapacityReservations as _, NodeFacts as _};
+pub(crate) use scope::{OwnedKey, Owner, OwnerView, Staged};
 // TODO(CVRL-98): callers outside Container still name `remote_service`;
 // switch them to `container::placement` and drop this alias.
 use container::placement as remote_service;
