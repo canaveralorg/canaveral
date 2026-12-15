@@ -225,14 +225,14 @@ repeat every command marked “Met locally”.
 | Status | Items |
 | --- | --- |
 | Met by document | 12 |
-| Met locally | 79 |
-| Met on GitHub | 17 |
+| Met locally | 78 |
+| Met on GitHub | 21 |
 | Deferred by decision | 7 |
 | Not met | 2 |
-| Needs hosted run | 6 |
+| Needs hosted run | 3 |
 | Total | 123 |
 
-"Not met" items, each also reported to the lead:
+"Not met" items:
 
 - Two owner crates, `canaveral-domain-environment` and
   `canaveral-domain-storage`, have no tests of their own, and no test
@@ -342,7 +342,7 @@ crate paths in ownership.
 | CVRL-108 | No unused duplicate paths; installer and test-only consumers build | Met on GitHub | [Linux installer](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628024697), [macOS installer](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628024729) and [repository tools](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152628025052) passed alongside the local workspace tests. |
 | CVRL-109 | Decision: the quarantine list is empty | Met locally | `quarantine: []` in `script/ci/quarantine.yaml`, read by `node script/ci/check-coverage.mjs` |
 | CVRL-109 | Decision: mandatory evidence is the single-node install | Met by document | [mandatory proof](evidence.md#mandatory-proof); D91 |
-| CVRL-109 | Decision: the validation timing medians move here | Needs hosted run | the median targets in [core testing](testing.md) |
+| CVRL-109 | Decision: the validation timing medians move here | Met on GitHub | [Five-run medians](testing.md#hosted-timing-samples) met all targets. Draft 0:56, ready 2:56, queue 13:35 and verified main 0:22. |
 | CVRL-109 | Required CI and coverage pass | Met on GitHub | [Coverage and validation](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152627926742) and [ci-required](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933/job/152638448175) passed. |
 | CVRL-109 | Restart, loss, fencing and isolation regressions pass | Met locally | `cargo test -p canaverald --test durable` (26 passed); `cargo test -p canaveral-store` (226 passed) |
 | CVRL-109 | Every responsibility, trial, unsupported capability and retired path accounted for | Met by document | [disposition](disposition.md) has no unmatched row; [ownership](ownership.md) has a row for every crate |
@@ -351,10 +351,10 @@ crate paths in ownership.
 | CVRL-117 | Each builder runs without `coordination/` | Met locally | `git grep coordination/ -- tools` finds nothing |
 | CVRL-117 | A built Linux image boots and the agent answers | Met on GitHub | [Desktop and browser boot](https://github.com/seventwo-studio/canaveral/actions/runs/49600299558) on [#293](https://github.com/seventwo-studio/canaveral/pull/293) branch commit `7e85705f`. Both guests passed the [session probe](../crates/canaveral-agent/tests/support/session_probe.rs), which requires a successful `files.stat` reply. Chromium, Firefox and WebKit each rendered all 6,144 expected pixels. |
 | CVRL-117 | `docs/canaveral-os.md` and `docs/images.md` describe the new inputs | Met by document | [Canaveral OS](canaveral-os.md), [images](images.md) |
-| CVRL-122 | Median targets over five real runs | Needs hosted run | the median targets in [core testing](testing.md) |
+| CVRL-122 | Median targets over five real runs | Met on GitHub | [Five-run medians](testing.md#hosted-timing-samples) met all targets. Draft 0:56, ready 2:56, queue 13:35 and verified main 0:22. |
 | CVRL-122 | No `schedule` trigger and no deleted path | Met locally | `git grep schedule: -- .github/workflows` finds nothing; `node --test script/ci/workflow-startup.test.mjs` |
-| CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Met locally | `node --test script/ci/ci-plan.test.mjs script/ci/ci-gate.test.mjs script/ci/ci-integration.test.mjs` (168 passed), `check-coverage.mjs --sources` and actionlint pass |
-| CVRL-122 | Docs-only, single-crate and shared-input pull requests select the right jobs | Needs hosted run | three real pull requests (the planner tests pass locally) |
+| CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Met on GitHub | [Draft validation](https://github.com/seventwo-studio/canaveral/actions/runs/49590936165) ran the combined Node suite, source coverage and workflow lint. The queue checks compiled inventories. |
+| CVRL-122 | Docs-only, single-crate and shared-input pull requests select the right jobs | Met on GitHub | [Planner output and job lists](testing.md#hosted-planner-results) for [#288](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [#287](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886) and [#286](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036) |
 | CVRL-123 | Decision: forward migration from 0.10.0; goldens frozen at `0.10.0-rc.1` | Met locally | `node script/release/goldens.mjs check` (frozen at `v0.10.0-rc.1`, not yet tagged) |
 | CVRL-123 | Decision: single-node support bar | Met by document | [releasing](releasing.md#what-a-release-contains); `script/release/support.json`; D91 |
 | CVRL-123 | Decision: ad-hoc signed candidates; a final release refused | Met locally | `node --test script/release/*.test.mjs`; the local `describe` recorded `adhoc` |

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { isAlias, parse, parseDocument, visit } from 'yaml';
+import { validationTests } from './check-coverage.mjs';
 
 const directory = new URL('../../.github/workflows/', import.meta.url);
 const cargoCache = './.github/actions/cargo-cache';
@@ -492,10 +493,23 @@ test('the permission check rejects a callee that exceeds any caller, at any dept
 
 test('a change to a boundary input always runs boundary enforcement', () => {
   const validate = parse(readFileSync(new URL('validate.yaml', directory), 'utf8')).jobs.validate;
-  for (const command of ['npm run check:boundaries', 'node --test script/check-no-python.test.mjs script/check-boundaries.test.mjs']) {
-    const steps = validate.steps.filter(step => step.run === command);
-    assert.equal(steps.length, 1, command);
-    assert.equal(steps[0].if, undefined, command);
+  assert.ok(validationTests.split(' ').includes('script/check-boundaries.test.mjs'));
+  const checks = 'npm run check:boundaries && node script/ci/dependency-graph.mjs --check';
+  const expected = ['(' + checks + ') &', 'checks=$!', validationTests, 'wait "$checks"'].join('\n');
+  const steps = validate.steps.filter(step => step.run === expected);
+  assert.equal(steps.length, 1);
+  const [step] = steps;
+  assert.deepEqual(validate.steps[validate.steps.indexOf(step) - 1], { run: 'cargo --version' });
+  assert.equal(step.shell, 'bash');
+  assert.equal(step.if, undefined);
+  assert.equal(step['continue-on-error'], undefined);
+  // Exercise the hosted shell with each command failing in isolation.
+  for (const failed of [null, ...checks.split(' && '), validationTests]) {
+    let script = step.run;
+    for (const command of [...checks.split(' && '), validationTests]) {
+      script = script.replace(command, command === failed ? 'false' : 'true');
+    }
+    assert.equal(spawnSync('bash', ['-eo', 'pipefail', '-c', script]).status, failed ? 1 : 0, failed);
   }
   // The job follows the event alone: no plan output, no detector and no area
   // decide whether it runs.
