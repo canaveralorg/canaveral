@@ -4,6 +4,8 @@
 
 mod apply;
 mod authorization;
+#[cfg(doctest)]
+mod boundary_fixtures;
 mod cluster;
 mod credentials;
 mod ephemeral;
@@ -15,6 +17,7 @@ mod ingress;
 mod lease;
 mod model;
 mod permanent;
+pub mod persistence;
 mod remote_service;
 mod routes;
 mod scheduler;
