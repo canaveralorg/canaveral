@@ -77,20 +77,6 @@ pub(super) fn eligible(node: &Node, project: ProjectScope) -> bool {
         && !node.cluster.placement.fenced
 }
 
-fn pinned(
-    reader: &impl Reader,
-    object: Object,
-    generation: Version,
-) -> StorageResult<Option<ServiceImages>> {
-    match reader.get(&RecordKey::PinnedServiceImages(object))? {
-        Some(Record::PinnedServiceImages(value)) if value.generation == generation => {
-            Ok(Some(value.images))
-        }
-        Some(Record::PinnedServiceImages(_)) | None => Ok(None),
-        _ => Err(StoreError::Corrupt),
-    }
-}
-
 fn registry_allowed(reader: &impl Reader, project: ProjectScope) -> Decision<bool> {
     Ok(
         ephemeral::policy(reader, EphemeralScope::Project { project })?
@@ -270,7 +256,7 @@ pub(super) fn replica_steps(
     {
         return Ok(Vec::new());
     }
-    let images_pinned = pinned(reader, object, value.generation)?.is_some();
+    let images_pinned = storage::pinned_images(reader, object, value.generation)?.is_some();
     let service_block = if !registry_allowed(reader, value.project)? {
         Some(PlacementBlockReason::ImageSourceNotAllowed)
     } else if !images_pinned
@@ -464,7 +450,14 @@ fn volume_target(
     value: &PermanentResource,
     replica: u16,
 ) -> Decision<VolumesPlacement> {
-    let requirements = storage::requirements(reader, value, replica, None)?;
+    let requirements = storage::requirements(
+        reader,
+        permanent::resource_object(value),
+        value.project,
+        &value.spec.volume_ids(),
+        replica,
+        None,
+    )?;
     Ok(VolumesPlacement {
         required: requirements.node,
         blocked: match requirements.access {
@@ -487,7 +480,7 @@ pub(super) fn placement(
     };
     let (value, _) = service(reader, object)?;
     Ok(View::ServicePlacement {
-        images_pinned: pinned(reader, object, value.generation)?.is_some(),
+        images_pinned: storage::pinned_images(reader, object, value.generation)?.is_some(),
         registry_allowed: registry_allowed(reader, value.project)?,
         decision: choose(reader, controller, object, replica, &value, time)?,
     })
@@ -539,9 +532,9 @@ pub(crate) fn committed_container_work(
             && view.resource.project == project
             && view.volumes.access == VolumeAccess::Ready
             && registry_allowed(reader, project)?
-            && pinned(reader, work.object, work.generation())?.is_some_and(|images| {
-                container_launch_digest(&view.resource.spec, &images) == launch
-            })
+            && storage::pinned_images(reader, work.object, work.generation())?.is_some_and(
+                |images| container_launch_digest(&view.resource.spec, &images) == launch,
+            )
             && progress(reader, work)?.is_some_and(|entry| {
                 matches!(
                     entry.result,
@@ -623,7 +616,7 @@ pub(super) fn dispatch(
         let images = if cleanup_only {
             Some(ServiceImages::new())
         } else {
-            pinned(reader, work.object, work.generation())?
+            storage::pinned_images(reader, work.object, work.generation())?
         };
         images.map(|images| {
             Box::new(RemoteDispatch {
@@ -711,7 +704,7 @@ pub(super) fn prepare(
             if value.generation != generation || value.state != PermanentState::Desired {
                 return Err(ErrorCode::PermanentReportStale.into());
             }
-            let before = pinned(reader, object, generation)?;
+            let before = storage::pinned_images(reader, object, generation)?;
             if let Some(known) = before {
                 if images.as_ref() != Some(&known) {
                     return Err(ErrorCode::OperationConflict.into());
@@ -733,13 +726,7 @@ pub(super) fn prepare(
                 {
                     return Err(ErrorCode::InvalidRequest.into());
                 }
-                plan.put(
-                    RecordKey::PinnedServiceImages(object),
-                    Record::PinnedServiceImages(PinnedServiceImages {
-                        generation,
-                        images: images.clone(),
-                    }),
-                );
+                storage::pin_images(&mut plan, object, generation, images.clone());
                 value
                     .conditions
                     .retain(|condition| condition.reason != reason);
@@ -765,7 +752,7 @@ pub(super) fn prepare(
         } => {
             let (value, _) = service(reader, object)?;
             if value.generation != generation
-                || pinned(reader, object, generation)?.is_none()
+                || storage::pinned_images(reader, object, generation)?.is_none()
                 || !registry_allowed(reader, value.project)?
             {
                 return Err(ErrorCode::PermanentReportAuthority.into());
@@ -839,7 +826,7 @@ pub(super) fn prepare(
             let target = standing(reader, node)?;
             if value.generation != generation
                 || !eligible(&target, value.project)
-                || pinned(reader, object, generation)?.is_none()
+                || storage::pinned_images(reader, object, generation)?.is_none()
                 || !admitted(reader, &target, clock, controller, time)?
                 || !registry_allowed(reader, value.project)?
             {
@@ -1030,7 +1017,8 @@ fn report(
         || reader
             .get(&RecordKey::PermanentExecutionFence(work.permit.id))?
             .is_some()
-        || (!superseded && pinned(reader, work.object, work.generation())?.is_none())
+        || (!superseded
+            && storage::pinned_images(reader, work.object, work.generation())?.is_none())
         || !eligible(&node, view.resource.project)
     {
         return Err(ErrorCode::PermanentReportAuthority.into());

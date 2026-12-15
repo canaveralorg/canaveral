@@ -443,7 +443,7 @@ pub(super) fn prepare(
             previous_revision,
             inventory,
         } => {
-            let contact = crate::host_contact::observe(
+            let contact = crate::cluster::host_contact::observe(
                 reader,
                 *node,
                 Some((*previous_revision, *received_at)),
@@ -511,7 +511,7 @@ pub(super) fn prepare(
                 // organisation land beside them, so the operator drains first.
                 if *tenancy == NodeTenancy::Shared
                     && ledger.reservations.values().any(|request| {
-                        crate::scheduler::runs_direct(request.role, request.workload_kind)
+                        crate::cluster::placement::runs_direct(request.role, request.workload_kind)
                     })
                 {
                     return Err(ErrorCode::NodeHasDirectReservations.into());
@@ -901,7 +901,14 @@ pub(super) fn prepare(
             if permanent::restart_blocked(reader, *object, *replica, *generation)? {
                 return Err(ErrorCode::PermanentBusy.into());
             }
-            let needs = storage::requirements(reader, &resource, *replica, None)?;
+            let needs = storage::requirements(
+                reader,
+                permanent::resource_object(&resource),
+                resource.project,
+                &resource.spec.volume_ids(),
+                *replica,
+                None,
+            )?;
             if let VolumeAccess::Blocked(reason) = needs.access {
                 return Err(reason.into());
             }
@@ -990,7 +997,7 @@ pub(super) fn prepare(
                 None => {}
                 _ => return Err(StoreError::Corrupt.into()),
             }
-            let borrowed = crate::scheduler::allocation(
+            let borrowed = crate::cluster::placement::allocation(
                 request,
                 PlacementNode {
                     node: &value,
@@ -1104,6 +1111,81 @@ pub(super) fn prepare(
             }
             permanent::ensure_permanent_stopped(reader, *workload_id)?;
             unassign(reader, *node, *workload_id, *expected_revision, at)
+        }
+        Mutation::AdmitProtectedExecution { .. }
+        | Mutation::RenewProtectedExecution { .. }
+        | Mutation::RetireProtectedExecution { .. } => protected_execution(reader, command),
+        _ => Err(StoreError::Corrupt.into()),
+    }
+}
+
+/// Admits, renews and retires a protected execution's lease ledger.
+fn protected_execution(reader: &impl Reader, command: &CommandV2) -> Decision<Plan> {
+    match &command.mutation {
+        Mutation::AdmitProtectedExecution { admission } => {
+            crate::cluster::protected::check_admission(reader, admission)?.map_err(|reason| {
+                match reason {
+                    LeaseRefusal::SharedContainerHost => ErrorCode::NoEligibleNode,
+                    _ => ErrorCode::InvalidRequest,
+                }
+            })?;
+            let id = admission.execution.execution_generation;
+            let mut plan = Plan::new(Applied::Empty);
+            let permit = RecordKey::LeasePermit(admission.permit_id);
+            match crate::cluster::protected::lease_ledger(reader, id)? {
+                Some(current) if !current.retired && current.admission == *admission => {}
+                Some(_) => return Err(ErrorCode::AlreadyExists.into()),
+                None if reader.get(&permit)?.is_none() => {
+                    plan.put(permit, Record::LeaseExecution(id));
+                    plan.put(
+                        RecordKey::LeaseAdmission(id),
+                        Record::LeaseLedger(Box::new(LeaseLedger {
+                            admission: *admission,
+                            retired: false,
+                            last: None,
+                        })),
+                    );
+                }
+                None => return Err(ErrorCode::AlreadyExists.into()),
+            }
+            Ok(plan)
+        }
+        Mutation::RenewProtectedExecution {
+            renewal,
+            committing_term,
+        } => {
+            check_lease_renewal(reader, renewal)?.map_err(|_| ErrorCode::InvalidRequest)?;
+            let id = renewal.execution.execution_generation;
+            let ledger =
+                crate::cluster::protected::lease_ledger(reader, id)?.ok_or(StoreError::Corrupt)?;
+            let mut plan = Plan::new(Applied::Empty);
+            plan.put(
+                RecordKey::LeaseAdmission(id),
+                Record::LeaseLedger(Box::new(ledger.record(renewal, *committing_term)??)),
+            );
+            let node = renewal.execution.node;
+            let contact = crate::cluster::host_contact::observe(reader, node, None)??;
+            plan.put(
+                RecordKey::HostContact(node.node_id),
+                Record::HostContact(contact),
+            );
+            Ok(plan)
+        }
+        Mutation::RetireProtectedExecution {
+            execution_generation,
+        } => {
+            let id = *execution_generation;
+            let mut ledger =
+                crate::cluster::protected::lease_ledger(reader, id)?.ok_or(ErrorCode::NotFound)?;
+            let mut plan = Plan::new(Applied::Empty);
+            if !ledger.retired {
+                ledger.retired = true;
+                plan.put(
+                    RecordKey::LeaseAdmission(id),
+                    Record::LeaseLedger(Box::new(ledger)),
+                );
+            }
+            Ok(plan)
         }
         _ => Err(StoreError::Corrupt.into()),
     }

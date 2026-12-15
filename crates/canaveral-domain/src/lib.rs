@@ -9,18 +9,16 @@ mod boundary_fixtures;
 mod cluster;
 mod credentials;
 mod ephemeral;
-mod host_contact;
 mod hostname;
 mod hostname_keys;
 mod hostname_order;
 mod ingress;
-mod lease;
+mod lease_scope;
 mod model;
 mod permanent;
 pub mod persistence;
 mod remote_service;
 mod routes;
-mod scheduler;
 mod store;
 mod wire;
 
@@ -37,19 +35,30 @@ pub use authorization::*;
 pub use cluster::*;
 pub use credentials::*;
 pub use ephemeral::*;
-pub use host_contact::HostContact;
 pub use hostname::*;
 pub use hostname_keys::*;
 pub use hostname_order::*;
 pub use ingress::*;
-pub use lease::*;
+pub use lease_scope::*;
 pub use model::*;
 pub use permanent::*;
 pub use remote_service::*;
 pub use routes::{HttpRoute, HTTP_ROUTES};
-pub use scheduler::*;
 pub use store::*;
 pub use wire::{WatchMessage, WatchRefusal};
+
+// Private aliases that keep the pre-move crate paths alive for files outside
+// Cluster that still name them.
+// TODO(CVRL-95 S10): point those files at `crate::cluster::...` and remove these.
+mod host_contact {
+    pub(crate) use crate::cluster::host_contact::*;
+}
+mod lease {
+    pub(crate) use crate::cluster::protected::*;
+}
+mod scheduler {
+    pub(crate) use crate::cluster::placement::*;
+}
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

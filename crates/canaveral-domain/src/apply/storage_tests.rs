@@ -1858,3 +1858,139 @@ fn undelivered_attach_recovers_with_stop_and_owned_detached_evidence() {
     assert_eq!(floor.answered_epoch, Some(1));
     assert!(!floor.attach_authorized);
 }
+
+impl Volumes {
+    /// The project and organisation volume usage rows.
+    fn usage(&self) -> [Option<Record>; 2] {
+        [
+            EphemeralScope::Project {
+                project: self.project,
+            },
+            EphemeralScope::Organisation {
+                organisation_id: self.project.organisation_id,
+            },
+        ]
+        .map(|scope| self.tx.get(&RecordKey::VolumeUsage(scope)).unwrap())
+    }
+
+    /// A provisioned 4096-byte volume with a copy on `HOST`.
+    fn provisioned(&mut self, id: u128, copy_id: Uuid) -> Object {
+        let (volume, created) = self.create(id, 4096);
+        assert!(matches!(created, Applied::Resource(_)));
+        assert!(matches!(
+            self.allocate(volume, copy_id, HOST),
+            Applied::Resource(_)
+        ));
+        self.begin(volume, VolumeOperation::Provision);
+        assert!(matches!(
+            self.complete(volume, VolumeEvent::Provisioned { size_bytes: 4096 }),
+            Applied::Resource(_)
+        ));
+        volume
+    }
+}
+
+#[test]
+fn growing_an_attached_volume_is_refused_without_charging() {
+    let mut f = Volumes::new();
+    let volume = f.provisioned(300, id(400));
+    let mut host = fixture_node(&f.tx, HOST);
+    host.cluster.budgets.permanent.disk_bytes = 8192;
+    put_node(&mut f.tx, host);
+    let workload = f.workload(volume, 1);
+    let work = f.grant(workload, 0);
+    assert_eq!(
+        f.send(
+            Actor::Node(HOST),
+            None,
+            Mutation::GrantVolumeAttachments { work }
+        ),
+        Applied::Empty
+    );
+    assert!(f.copy(volume).attachment.is_some());
+    let ledger = f.ledger(HOST);
+    let usage = f.usage();
+    let before = f.volume(volume);
+    let bounds = f.tx.change_bounds().unwrap();
+    assert_eq!(
+        f.send(
+            f.owner,
+            Some(before.version),
+            Mutation::GrowVolume {
+                object: volume,
+                size_bytes: 8192,
+            }
+        ),
+        Applied::Rejected(ErrorCode::VolumeWriterBusy)
+    );
+    assert_eq!(f.tx.change_bounds().unwrap(), bounds);
+    assert_eq!(f.ledger(HOST), ledger);
+    assert_eq!(f.usage(), usage);
+    assert_eq!(f.volume(volume), before);
+}
+
+#[test]
+fn a_stale_expected_ledger_changes_nothing() {
+    let mut f = Volumes::new();
+    let (volume, _) = f.create(300, 4096);
+    let stale = f.ledger(HOST).revision;
+    // Another reservation moves the ledger on.
+    f.provisioned(301, id(401));
+    let ledger = f.ledger(HOST);
+    assert_ne!(ledger.revision, stale);
+    let usage = f.usage();
+    let before = f.volume(volume);
+    let bounds = f.tx.change_bounds().unwrap();
+    assert_eq!(
+        f.send(
+            Actor::Node(CONTROL),
+            Some(before.version),
+            Mutation::AllocateVolume {
+                object: volume,
+                copy_id: id(400),
+                node: HOST,
+                expected_ledger: stale,
+            }
+        ),
+        Applied::Rejected(ErrorCode::VersionConflict)
+    );
+    assert_eq!(f.tx.change_bounds().unwrap(), bounds);
+    assert_eq!(f.ledger(HOST), ledger);
+    assert_eq!(f.usage(), usage);
+    assert_eq!(f.volume(volume), before);
+    assert_eq!(
+        f.tx.get(&RecordKey::VolumeCopyIdentity(id(400))).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_refusal_after_the_quota_step_leaves_usage_and_the_ledger_unchanged() {
+    let mut f = Volumes::new();
+    let volume = f.provisioned(300, id(400));
+    // The grow passes the logical quota, which stages new usage rows, and is
+    // then refused by the node's volume contribution.
+    let mut host = fixture_node(&f.tx, HOST);
+    host.cluster.budgets.volume_bytes = 4096;
+    put_node(&mut f.tx, host);
+    let ledger = f.ledger(HOST);
+    let usage = f.usage();
+    assert!(usage.iter().all(Option::is_some));
+    let before = f.volume(volume);
+    let bounds = f.tx.change_bounds().unwrap();
+    assert_eq!(
+        f.send(
+            f.owner,
+            Some(before.version),
+            Mutation::GrowVolume {
+                object: volume,
+                size_bytes: 8192,
+            }
+        ),
+        Applied::Rejected(ErrorCode::VolumeContribution)
+    );
+    assert_eq!(f.tx.change_bounds().unwrap(), bounds);
+    assert_eq!(f.ledger(HOST), ledger);
+    assert_eq!(f.usage(), usage);
+    assert_eq!(f.volume(volume), before);
+}

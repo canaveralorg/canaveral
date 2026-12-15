@@ -2527,6 +2527,10 @@ coverage:
           - canaveral_domain::apply::cluster_tests::cluster_authority_matrix_and_indistinguishable_node_errors
           - canaveral_domain::apply::cluster_tests::assignment_lookup_and_fencing_reconcile_pruned_receipts
           - canaveral_domain::apply::cluster_tests::one_principal_cannot_hold_back_another_principals_budget
+          - canaveral_domain::apply::cluster_tests::assigns_at_one_ledger_revision_charge_the_ledger_once
+          - canaveral_domain::apply::cluster_tests::replayed_assign_returns_the_original_receipt
+          - canaveral_domain::apply::cluster_tests::fenced_or_removed_nodes_refuse_assign_contact_and_renewal
+          - canaveral_domain::apply::cluster_tests::only_an_active_control_actor_assigns_failover_claims
           - canaveral_store::tests::plan_placement_loads_full_sqlite_snapshot
           - command_roundtrip::command_roundtrip
   - capabilities:
@@ -2550,13 +2554,13 @@ coverage:
         tests:
           - canaveral_domain::apply::cluster_tests::preemptible_capacity_is_reported_without_evicting
           - canaveral_domain::apply::cluster_tests::failover_prefers_free_permanent_budget_and_never_uses_occupied_ephemeral_space
-          - canaveral_domain::scheduler::tests::only_preemptible_environments_occupy_the_failover_reserve
+          - canaveral_domain::cluster::placement::tests::only_preemptible_environments_occupy_the_failover_reserve
   - capabilities:
       - feature:failover-reserve-preemptible-only
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_domain::scheduler::tests::only_preemptible_environments_occupy_the_failover_reserve
+          - canaveral_domain::cluster::placement::tests::only_preemptible_environments_occupy_the_failover_reserve
           - canaveral_domain::apply::cluster_tests::only_preemptible_environments_may_occupy_the_failover_reserve
           - canaveral_domain::apply::cluster_tests::generated_cluster_commands_preserve_capacity
   - capabilities:
@@ -2610,12 +2614,16 @@ coverage:
         tests:
           - canaveral_domain::apply::cluster_tests::ordinary_reservations_stop_at_the_limit_and_failover_claims_are_exempt
           - canaveral_domain::apply::cluster_tests::reserve_enforces_the_limit_and_the_claim_rule_without_the_scheduler
+          - canaveral_domain::apply::cluster_tests::only_an_active_control_actor_assigns_failover_claims
   - capabilities:
       - feature:reservation-limit-restore-and-fencing
     checks:
       - job: core/foundation-store
         tests:
           - canaveral_store::tests::snapshot_install_checks_the_ordinary_reservation_limit_by_provenance
+          - canaveral_domain::cluster::capacity::tests::stored_ledger_accepts_the_limit_and_exempts_failover_claims
+          - canaveral_domain::cluster::capacity::tests::stored_ledger_over_the_limit_is_refused
+          - canaveral_domain::cluster::capacity::tests::stored_ledger_with_an_invalid_reservation_is_refused
           - canaveral_domain::apply::cluster_tests::ordinary_reservations_stop_at_the_limit_and_failover_claims_are_exempt
           - canaveral_domain::apply::cluster_tests::fencing_completes_on_a_ledger_past_the_limit
   - capabilities:
@@ -7803,6 +7811,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::storage_tests::volume_plans_reserve_against_revisions_and_keep_fenced_copy_bytes
+          - canaveral_domain::apply::cluster_tests::storage_tests::a_stale_expected_ledger_changes_nothing
   - capabilities:
       - command:GrantVolumeAttachments
       - command:BeginVolumeOperation
@@ -7942,6 +7951,8 @@ coverage:
         tests:
           - canaveral_domain::apply::cluster_tests::storage_tests::volume_reservations_enforce_copy_count_growth_and_compute_limits
           - canaveral_domain::apply::cluster_tests::storage_tests::growing_a_volume_checks_project_quota_before_reserving
+          - canaveral_domain::apply::cluster_tests::storage_tests::growing_an_attached_volume_is_refused_without_charging
+          - canaveral_domain::apply::cluster_tests::storage_tests::a_refusal_after_the_quota_step_leaves_usage_and_the_ledger_unchanged
           - canaveral_domain::testing::tests::memory_store_conforms
           - canaveral_store::tests::domain_conformance
   - capabilities:
@@ -8632,6 +8643,7 @@ coverage:
           - canaveral_image_cache::tests::pin_and_collect_have_a_deterministic_winner
           - canaveral_image_cache::tests::budget_refuses_without_evicting_and_ids_remain_scoped
           - canaveral_image_cache::tests::duplicated_pin_descriptor_protects_image_until_closed
+          - canaveral_image_cache::tests::pins_need_verified_bytes_survive_reopen_and_release_once
   - capabilities:
       - image-exposure:Path
       - image-pin:file
@@ -9412,6 +9424,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::host_contact_is_incarnation_bound_and_replay_safe
+          - canaveral_domain::apply::cluster_tests::fenced_or_removed_nodes_refuse_assign_contact_and_renewal
           - command_roundtrip::command_roundtrip
   - capabilities:
       - command:AdmitProtectedExecution
@@ -9427,6 +9440,8 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::protected_admission_is_internal_immutable_and_bound_to_the_active_execution
+          - canaveral_domain::apply::cluster_tests::fenced_or_removed_nodes_refuse_assign_contact_and_renewal
+          - canaveral_domain::apply::cluster_tests::stale_committing_terms_and_replayed_challenges_are_refused
           - command_roundtrip::command_roundtrip
           - canaveral_store::tests::snapshot_install_preserves_renewal_identity_and_retirement
   - capabilities:
@@ -9897,7 +9912,7 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
-          - canaveral_domain::scheduler::tests::spread_count_orders_only_placeable_candidates
+          - canaveral_domain::cluster::placement::tests::spread_count_orders_only_placeable_candidates
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::three_replicas_spread_over_three_hosts
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::three_replicas_on_two_hosts_land_two_and_one
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::spreading_never_chooses_an_ineligible_host

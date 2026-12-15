@@ -1459,12 +1459,46 @@ fn missing_exit_evidence(run: PermanentRun) -> bool {
         })
 }
 
-pub(super) fn execution(
+/// The object a stored permanent resource is addressed by.
+pub(super) fn resource_object(value: &PermanentResource) -> Object {
+    obj(
+        Collection::Permanent {
+            project: value.project,
+            resource_kind: value.spec.kind(),
+        },
+        value.id,
+    )
+}
+
+/// The facts Storage needs about one permanent execution to grant or keep
+/// its volume attachments: the consumer, the volumes it names, its current
+/// permit and whether that permit may run. Storage reads these instead of
+/// the whole [`PermanentExecution`] view.
+pub(super) struct ExecutionAuthority {
+    pub(super) consumer: Object,
+    pub(super) resource_project: ProjectScope,
+    pub(super) volume_ids: BTreeSet<Uuid>,
+    pub(super) permit: Option<ReportPermit>,
+    pub(super) runnable: bool,
+}
+
+/// What an authorised caller may learn about one replica's execution.
+struct Authorised {
+    actor: NodeActor,
+    control: bool,
+    visible_runs: Vec<PermanentRun>,
+    resource: PermanentResource,
+    protection: PermanentProtection,
+    permit: Option<ReportPermit>,
+    runnable: bool,
+}
+
+fn authorise(
     reader: &impl Reader,
     identity: Identity,
     object: Object,
     replica: u16,
-) -> Decision<PermanentExecution> {
+) -> Decision<Authorised> {
     let Identity::Node(actor) = identity else {
         return Err(ErrorCode::Unauthenticated.into());
     };
@@ -1529,6 +1563,48 @@ pub(super) fn execution(
         }
         _ => false,
     };
+    Ok(Authorised {
+        actor,
+        control,
+        visible_runs,
+        resource,
+        protection,
+        permit,
+        runnable,
+    })
+}
+
+pub(super) fn execution_authority(
+    reader: &impl Reader,
+    identity: Identity,
+    object: Object,
+    replica: u16,
+) -> Decision<ExecutionAuthority> {
+    let authorised = authorise(reader, identity, object, replica)?;
+    Ok(ExecutionAuthority {
+        consumer: resource_object(&authorised.resource),
+        resource_project: authorised.resource.project,
+        volume_ids: authorised.resource.spec.volume_ids(),
+        permit: authorised.permit,
+        runnable: authorised.runnable,
+    })
+}
+
+pub(super) fn execution(
+    reader: &impl Reader,
+    identity: Identity,
+    object: Object,
+    replica: u16,
+) -> Decision<PermanentExecution> {
+    let Authorised {
+        actor,
+        control,
+        visible_runs,
+        resource,
+        protection,
+        permit,
+        runnable,
+    } = authorise(reader, identity, object, replica)?;
     let reservation = match reader.get(&RecordKey::PermanentReservation(permanent_assignment(
         object, replica,
     )))? {
@@ -1537,7 +1613,14 @@ pub(super) fn execution(
         _ => return Err(StoreError::Corrupt.into()),
     };
     Ok(PermanentExecution {
-        volumes: storage::requirements(reader, &resource, replica, permit)?,
+        volumes: storage::requirements(
+            reader,
+            resource_object(&resource),
+            resource.project,
+            &resource.spec.volume_ids(),
+            replica,
+            permit,
+        )?,
         restart_blocked: restart_blocked(reader, object, replica, resource.generation)?,
         restart_reserved: restart_reserved(reader, object, replica, &resource)?,
         refresh_service_readiness: service::needs_refresh(
@@ -1940,7 +2023,13 @@ pub(super) fn prepare(
             return Err(ErrorCode::AlreadyExists.into());
         }
         update_quota(&mut plan, reader, project, None, Some(spec))?;
-        storage::update_references(&mut plan, object, project, None, Some(spec));
+        storage::update_references(
+            &mut plan,
+            object,
+            project,
+            &BTreeSet::new(),
+            &spec.volume_ids(),
+        );
         plan.put(reconcile_key(object), Record::PermanentObject(object));
         publish(
             &mut plan,
@@ -2089,8 +2178,8 @@ pub(super) fn prepare(
                         &mut plan,
                         object,
                         project,
-                        Some(&value.spec),
-                        Some(&spec),
+                        &value.spec.volume_ids(),
+                        &spec.volume_ids(),
                     );
                     value
                         .conditions
@@ -2316,7 +2405,13 @@ pub(super) fn prepare(
             }
             ensure_unbound(&mut plan, reader, object, &value, 0)?;
             update_quota(&mut plan, reader, project, Some(&value.spec), None)?;
-            storage::update_references(&mut plan, object, project, Some(&value.spec), None);
+            storage::update_references(
+                &mut plan,
+                object,
+                project,
+                &value.spec.volume_ids(),
+                &BTreeSet::new(),
+            );
             plan.put(
                 RecordKey::Subject(Subject::Object(obj(
                     Collection::PermanentLive {
@@ -2329,7 +2424,7 @@ pub(super) fn prepare(
             );
             plan.put(reconcile_key(object), Record::Pruned);
             plan.put(RecordKey::PermanentProtection(object), Record::Pruned);
-            plan.put(RecordKey::PinnedServiceImages(object), Record::Pruned);
+            storage::forget_images(&mut plan, object);
             plan.delete(object, value.version)?;
             return Ok(plan);
         }

@@ -1,5 +1,9 @@
 use super::*;
 use mutation::Access;
+use std::collections::BTreeSet;
+
+mod images;
+pub(super) use images::{forget_images, pin_images, pinned_images};
 
 fn scope(object: Object) -> Decision<ProjectScope> {
     match object.collection {
@@ -469,21 +473,22 @@ fn references(project: ProjectScope, volume_id: Uuid) -> Collection {
     Collection::VolumeReferences { project, volume_id }
 }
 
+/// Records which volumes `object` refers to. Callers pass the volume IDs of
+/// the consumer before and after the change (empty when it did not or no
+/// longer exists); Storage never reads the consumer itself.
 pub(super) fn update_references(
     plan: &mut Plan,
     object: Object,
     project: ProjectScope,
-    before: Option<&PermanentSpec>,
-    after: Option<&PermanentSpec>,
+    before: &BTreeSet<Uuid>,
+    after: &BTreeSet<Uuid>,
 ) {
-    let before = before.map(PermanentSpec::volume_ids).unwrap_or_default();
-    let after = after.map(PermanentSpec::volume_ids).unwrap_or_default();
     for (&id, record) in before
-        .difference(&after)
+        .difference(after)
         .map(|id| (id, Record::Pruned))
         .chain(
             after
-                .difference(&before)
+                .difference(before)
                 .map(|id| (id, Record::Grant(object))),
         )
     {
@@ -529,19 +534,16 @@ pub(super) fn ensure_detached(reader: &impl Reader, permit: ReportPermit) -> Dec
     Ok(())
 }
 
+/// Whether the volumes `volume_ids` of project `project` let replica
+/// `replica` of `consumer` run under `permit`, and on which node.
 pub(super) fn requirements(
     reader: &impl Reader,
-    value: &PermanentResource,
+    consumer: Object,
+    project: ProjectScope,
+    volume_ids: &BTreeSet<Uuid>,
     replica: u16,
     permit: Option<ReportPermit>,
 ) -> Decision<VolumeRequirements> {
-    let object = obj(
-        Collection::Permanent {
-            project: value.project,
-            resource_kind: value.spec.kind(),
-        },
-        value.id,
-    );
     let mut result = VolumeRequirements {
         node: None,
         access: VolumeAccess::Ready,
@@ -552,8 +554,8 @@ pub(super) fn requirements(
             access: VolumeAccess::Blocked(reason),
         })
     };
-    for id in value.spec.volume_ids() {
-        let volume = volume_object(value.project, id);
+    for &id in volume_ids {
+        let volume = volume_object(project, id);
         let Some(copy) = copy(reader, volume)? else {
             return blocked(ErrorCode::VolumeNotReady);
         };
@@ -562,7 +564,7 @@ pub(super) fn requirements(
             let mine = permit.is_some_and(|permit| {
                 attachment.work
                     == (PermanentWork {
-                        object,
+                        object: consumer,
                         replica,
                         permit,
                     })
@@ -597,23 +599,40 @@ pub(super) fn requirements(
     Ok(result)
 }
 
+/// [`requirements`] for the execution that `authority` describes.
+fn authority_requirements(
+    reader: &impl Reader,
+    authority: &permanent::ExecutionAuthority,
+    replica: u16,
+) -> Decision<VolumeRequirements> {
+    requirements(
+        reader,
+        authority.consumer,
+        authority.resource_project,
+        &authority.volume_ids,
+        replica,
+        authority.permit,
+    )
+}
+
 fn grant_attachments(
     reader: &impl Reader,
     identity: Identity,
     work: PermanentWork,
 ) -> Decision<Plan> {
-    let view = permanent::execution(reader, identity, work.object, work.replica)?;
-    if view.permit != Some(work.permit) || !view.runnable {
+    let authority = permanent::execution_authority(reader, identity, work.object, work.replica)?;
+    let volumes = authority_requirements(reader, &authority, work.replica)?;
+    if authority.permit != Some(work.permit) || !authority.runnable {
         return Err(ErrorCode::PermanentReportStale.into());
     }
-    if let VolumeAccess::Blocked(reason) = view.volumes.access {
+    if let VolumeAccess::Blocked(reason) = volumes.access {
         return Err(reason.into());
     }
     let mut plan = Plan::new(Applied::Empty);
     let mut objects = execution_volumes(reader, work)?;
     let mut advanced_floor = false;
-    for id in view.resource.spec.volume_ids() {
-        let volume = volume_object(view.resource.project, id);
+    for &id in &authority.volume_ids {
+        let volume = volume_object(authority.resource_project, id);
         let mut copy = copy(reader, volume)?.ok_or(StoreError::Corrupt)?;
         if copy
             .attachment
@@ -972,8 +991,13 @@ pub(super) fn prepare(
                     .filter(|a| a.first_dispatch.is_none() && !a.held)
                 {
                     let work = attachment.work;
-                    let view = permanent::execution(reader, identity, work.object, work.replica)?;
-                    if view.permit == Some(work.permit) && view.runnable {
+                    let authority = permanent::execution_authority(
+                        reader,
+                        identity,
+                        work.object,
+                        work.replica,
+                    )?;
+                    if authority.permit == Some(work.permit) && authority.runnable {
                         return Err(ErrorCode::VolumeWriterBusy.into());
                     }
                     detach(&mut plan, reader, object, &mut copy)?;
@@ -1158,10 +1182,16 @@ fn begin(
 
 fn attach_authority(reader: &impl Reader, copy: &VolumeCopy) -> Decision<PermanentWork> {
     let work = copy.attachment.ok_or(StoreError::Corrupt)?.work;
-    let view = permanent::execution(reader, Identity::Node(copy.node), work.object, work.replica)?;
-    if view.permit != Some(work.permit)
-        || !view.runnable
-        || matches!(view.volumes.access, VolumeAccess::Blocked(_))
+    let authority = permanent::execution_authority(
+        reader,
+        Identity::Node(copy.node),
+        work.object,
+        work.replica,
+    )?;
+    let volumes = authority_requirements(reader, &authority, work.replica)?;
+    if authority.permit != Some(work.permit)
+        || !authority.runnable
+        || matches!(volumes.access, VolumeAccess::Blocked(_))
     {
         return Err(ErrorCode::PermanentReportStale.into());
     }

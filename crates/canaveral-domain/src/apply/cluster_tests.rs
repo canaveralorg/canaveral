@@ -4549,7 +4549,7 @@ fn host_contact_is_incarnation_bound_and_replay_safe() {
     node.cluster.placement.draining = true;
     put_node(&mut tx, node.clone());
     // Draining stops new placements. Existing workloads can still renew.
-    assert!(crate::host_contact::observe(&tx, HOST, None)
+    assert!(crate::cluster::host_contact::observe(&tx, HOST, None)
         .unwrap()
         .is_ok());
     let mut report = contact(HOST, 20, 2);
@@ -4568,10 +4568,12 @@ fn host_contact_is_incarnation_bound_and_replay_safe() {
     assert!(!matches!(result, Outcome::V1(Applied::Rejected(_))));
     node = fixture_node(&tx, HOST);
     assert_eq!(node.cluster.updated_at, committed);
-    let recorded = crate::host_contact::read(&tx, HOST).unwrap().unwrap();
+    let recorded = crate::cluster::host_contact::read(&tx, HOST)
+        .unwrap()
+        .unwrap();
     assert_eq!((recorded.revision, recorded.last_report_at), (3, Some(3)));
     assert_eq!(
-        crate::host_contact::observe(&tx, HOST, Some((3, 4))).unwrap(),
+        crate::cluster::host_contact::observe(&tx, HOST, Some((3, 4))).unwrap(),
         Err(ErrorCode::RateLimited)
     );
     node.cluster.placement.draining = false;
@@ -4588,4 +4590,341 @@ fn host_contact_is_incarnation_bound_and_replay_safe() {
         run(&mut tx, contact(HOST, 20, 2)),
         Applied::Rejected(_)
     ));
+}
+
+fn assign_command(
+    actor: Actor,
+    seq: u64,
+    workload_id: Uuid,
+    expected_revision: Version,
+    request: &PlacementRequest,
+) -> CommandV2 {
+    command(
+        actor,
+        seq,
+        None,
+        Mutation::Assign {
+            node: HOST,
+            workload_id,
+            expected_revision,
+            request: request.clone(),
+            slot: None,
+        },
+    )
+}
+
+fn observe_host(seq: u64, previous_revision: Version) -> CommandV2 {
+    command(
+        Actor::Node(HOST),
+        seq,
+        None,
+        Mutation::ObserveHost {
+            node: HOST,
+            received_at: AT + seq,
+            previous_revision,
+            inventory: inventory([4, 4096, 4096, 0], 1),
+        },
+    )
+}
+
+/// An admitted protected execution on `HOST` and its first renewal.
+fn admitted_protected_execution(tx: &mut MemoryTransaction) -> LeaseRenewal {
+    let position = LeasePosition {
+        term: 1,
+        index: 51,
+        leader: CONTROL.node_id,
+    };
+    let execution = ProtectedExecution {
+        installation_id: id(90),
+        workload_id: id(91),
+        node: HOST,
+        generation: 3,
+        execution_generation: id(92),
+        epoch: LEASE_EPOCH,
+        boot_origin: id(93),
+        supervisor_origin: 5,
+    };
+    let admission = LeaseAdmission {
+        binding: crate::LeaseBinding::Vm,
+        execution,
+        permit_id: 4,
+        admission: LeasePosition {
+            index: 52,
+            ..position
+        },
+        required_revocation: 50,
+        roster: position,
+        voter_keys_digest: [7; 32],
+    };
+    assert_eq!(
+        internal(tx, Mutation::AdmitProtectedExecution { admission }),
+        Applied::Empty
+    );
+    LeaseRenewal {
+        execution,
+        challenge: 11,
+        sent_nanos: 19,
+        roster: position,
+        voter_keys_digest: [7; 32],
+        duration_nanos: LEASE_DURATION_NS,
+        term_floor: 1,
+        permit_id: admission.permit_id,
+        admission: admission.admission,
+        required_revocation: admission.required_revocation,
+    }
+}
+
+fn internal(tx: &mut MemoryTransaction, mutation: Mutation) -> Applied {
+    let Outcome::V1(applied) = apply(
+        tx,
+        Command::V2(CommandV2 {
+            actor: Actor::Internal,
+            at: AT,
+            operation: None,
+            if_match: None,
+            mutation,
+        }),
+    )
+    .unwrap();
+    applied
+}
+
+fn renew(tx: &mut MemoryTransaction, renewal: LeaseRenewal, committing_term: u64) -> Applied {
+    internal(
+        tx,
+        Mutation::RenewProtectedExecution {
+            renewal,
+            committing_term,
+        },
+    )
+}
+
+#[test]
+fn assigns_at_one_ledger_revision_charge_the_ledger_once() {
+    let (mut tx, _) = fixture();
+    let request = placement_request();
+    let expected = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    assert!(matches!(
+        run(
+            &mut tx,
+            assign_command(Actor::Node(CONTROL), 1, id(500), expected, &request)
+        ),
+        Applied::Resource(_)
+    ));
+    let charged = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let host = fixture_node(&tx, HOST);
+    let bounds = tx.change_bounds().unwrap();
+    // A second scheduler decision taken at the same ledger revision loses,
+    // whether it names another workload or the same one.
+    for (seq, workload) in [(2, id(501)), (3, id(500))] {
+        assert_eq!(
+            run(
+                &mut tx,
+                assign_command(Actor::Node(CONTROL), seq, workload, expected, &request)
+            ),
+            Applied::Rejected(ErrorCode::VersionConflict)
+        );
+    }
+    assert_eq!(tx.change_bounds().unwrap(), bounds);
+    assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), charged);
+    assert_eq!(fixture_node(&tx, HOST), host);
+    assert_eq!(charged.revision, expected + 1);
+    assert_eq!(
+        charged.reservations.keys().copied().collect::<Vec<_>>(),
+        [id(500)]
+    );
+    assert_eq!(tx.get(&RecordKey::AssignmentNode(id(501))).unwrap(), None);
+}
+
+#[test]
+fn replayed_assign_returns_the_original_receipt() {
+    let (mut tx, _) = fixture();
+    let request = placement_request();
+    let expected = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let assign = assign_command(Actor::Node(CONTROL), 1, id(500), expected, &request);
+    let original = run(&mut tx, assign.clone());
+    assert!(matches!(original, Applied::Resource(_)));
+    let charged = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    let host = fixture_node(&tx, HOST);
+    // The ledger revision has moved on, so only the receipt can answer.
+    assert_eq!(run(&mut tx, assign), original);
+    assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), charged);
+    assert_eq!(fixture_node(&tx, HOST), host);
+    assert_eq!(charged.reservations.len(), 1);
+}
+
+#[test]
+fn fenced_or_removed_nodes_refuse_assign_contact_and_renewal() {
+    let (mut tx, _) = fixture();
+    let renewal = admitted_protected_execution(&mut tx);
+    assert_eq!(run(&mut tx, observe_host(1, 0)), Applied::Empty);
+    let request = placement_request();
+    let active = fixture_node(&tx, HOST);
+    let mut fenced = active.clone();
+    fenced.cluster.placement.fenced = true;
+    let mut removed = active.clone();
+    removed.cluster.state = NodeState::Removed;
+    let lease_key = RecordKey::LeaseAdmission(renewal.execution.execution_generation);
+    let mut seq = 10;
+    for (node, assign, contact, renewed) in [
+        (
+            fenced,
+            ErrorCode::NodeFenced,
+            ErrorCode::Forbidden,
+            ErrorCode::Forbidden,
+        ),
+        (
+            removed,
+            ErrorCode::NodeNotActive,
+            ErrorCode::Forbidden,
+            ErrorCode::InvalidRequest,
+        ),
+    ] {
+        put_node(&mut tx, node.clone());
+        let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+        let lease = tx.get(&lease_key).unwrap();
+        let contact_row = tx.get(&RecordKey::HostContact(HOST.node_id)).unwrap();
+        seq += 10;
+        assert_eq!(
+            run(
+                &mut tx,
+                assign_command(
+                    Actor::Node(CONTROL),
+                    seq,
+                    id(500),
+                    ledger.revision,
+                    &request
+                )
+            ),
+            Applied::Rejected(assign),
+            "{:?}",
+            node.cluster.state
+        );
+        assert_eq!(
+            run(&mut tx, observe_host(seq + 1, 1)),
+            Applied::Rejected(contact)
+        );
+        assert_eq!(
+            renew(&mut tx, renewal, 1),
+            Applied::Rejected(renewed),
+            "{:?}",
+            node.cluster.state
+        );
+        assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), ledger);
+        assert_eq!(tx.get(&lease_key).unwrap(), lease);
+        assert_eq!(
+            tx.get(&RecordKey::HostContact(HOST.node_id)).unwrap(),
+            contact_row
+        );
+        assert_eq!(tx.get(&RecordKey::AssignmentNode(id(500))).unwrap(), None);
+    }
+    // The same renewal is accepted once the node is active again.
+    put_node(&mut tx, active);
+    assert_eq!(renew(&mut tx, renewal, 1), Applied::Empty);
+}
+
+#[test]
+fn stale_committing_terms_and_replayed_challenges_are_refused() {
+    let (mut tx, _) = fixture();
+    let renewal = LeaseRenewal {
+        term_floor: 2,
+        ..admitted_protected_execution(&mut tx)
+    };
+    assert_eq!(renew(&mut tx, renewal, 3), Applied::Empty);
+    let lease_key = RecordKey::LeaseAdmission(renewal.execution.execution_generation);
+    let accepted = tx.get(&lease_key).unwrap();
+    let later = LeaseRenewal {
+        challenge: renewal.challenge + 1,
+        sent_nanos: renewal.sent_nanos + 1,
+        ..renewal
+    };
+    for (candidate, term, refusal) in [
+        // The same challenge, replayed at the same term.
+        (renewal, 3, ErrorCode::AlreadyExists),
+        // An older challenge.
+        (
+            LeaseRenewal {
+                challenge: renewal.challenge - 1,
+                sent_nanos: renewal.sent_nanos + 2,
+                ..renewal
+            },
+            3,
+            ErrorCode::OperationConflict,
+        ),
+        // A later challenge committed in an older term.
+        (later, 2, ErrorCode::OperationConflict),
+        // A committing term below the renewal's own floor.
+        (later, 1, ErrorCode::InvalidRequest),
+        (later, 0, ErrorCode::InvalidRequest),
+    ] {
+        assert_eq!(
+            renew(&mut tx, candidate, term),
+            Applied::Rejected(refusal),
+            "{candidate:?} at term {term}"
+        );
+        assert_eq!(tx.get(&lease_key).unwrap(), accepted);
+    }
+    assert_eq!(renew(&mut tx, later, 3), Applied::Empty);
+}
+
+#[test]
+fn only_an_active_control_actor_assigns_failover_claims() {
+    let (mut tx, operator) = fixture();
+    let failover = PlacementRequest {
+        failover: true,
+        ..placement_request()
+    };
+    let expected = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
+    let ledger = mutation::node_ledger(&tx, HOST.node_id).unwrap();
+    for (seq, actor) in [
+        (1, Actor::Node(HOST)),
+        (2, Actor::Node(SECOND)),
+        (3, operator),
+        (4, Actor::Anonymous),
+    ] {
+        assert!(
+            matches!(
+                run(
+                    &mut tx,
+                    assign_command(actor, seq, id(500), expected, &failover)
+                ),
+                Applied::Rejected(_)
+            ),
+            "{actor:?}"
+        );
+    }
+    assert_eq!(
+        run(
+            &mut tx,
+            assign_command(Actor::Node(HOST), 5, id(500), expected, &failover)
+        ),
+        Applied::Rejected(ErrorCode::Forbidden)
+    );
+    // A control node that is no longer active is refused too.
+    let active = fixture_node(&tx, CONTROL);
+    let mut joining = active.clone();
+    joining.cluster.state = NodeState::Joining;
+    put_node(&mut tx, joining);
+    assert_eq!(
+        run(
+            &mut tx,
+            assign_command(Actor::Node(CONTROL), 6, id(500), expected, &failover)
+        ),
+        Applied::Rejected(ErrorCode::Forbidden)
+    );
+    assert_eq!(mutation::node_ledger(&tx, HOST.node_id).unwrap(), ledger);
+    put_node(&mut tx, active);
+    assert!(matches!(
+        run(
+            &mut tx,
+            assign_command(Actor::Node(CONTROL), 7, id(500), expected, &failover)
+        ),
+        Applied::Resource(_)
+    ));
+    assert!(
+        mutation::node_ledger(&tx, HOST.node_id)
+            .unwrap()
+            .reservations[&id(500)]
+            .failover
+    );
 }

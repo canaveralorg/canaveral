@@ -12,7 +12,7 @@
 
 use crate::{
     CapacityLedger, Collection, Installation, Node, Object, Resource, StorageResult, StoreError,
-    Subject, Version, MAX_NODE_RESERVATIONS,
+    StoredLedgerFault, Subject, Version,
 };
 use uuid::Uuid;
 
@@ -75,20 +75,13 @@ pub fn check_snapshot_row(
     Ok(())
 }
 
-/// Admission never writes more ordinary reservations than the limit, so a
-/// snapshot cannot add them. Failover claims are exempt; their stored
-/// provenance must have a claim's shape, so an ordinary reservation cannot be
-/// relabelled to escape the count.
+/// Cluster owns the ledger rules ([`CapacityLedger::check_stored`]); this only
+/// names the refusal for a snapshot.
 fn check_snapshot_ledger(ledger: &CapacityLedger) -> Result<(), &'static str> {
-    if ledger.reservations.iter().any(|(workload, reservation)| {
-        *workload != reservation.workload_id || reservation.check_shape().is_err()
-    }) {
-        return Err("snapshot ledger holds an invalid reservation");
-    }
-    if ledger.ordinary_reservations() > MAX_NODE_RESERVATIONS {
-        return Err("snapshot ledger exceeds the node reservation limit");
-    }
-    Ok(())
+    ledger.check_stored().map_err(|fault| match fault {
+        StoredLedgerFault::InvalidReservation => "snapshot ledger holds an invalid reservation",
+        StoredLedgerFault::OverLimit => "snapshot ledger exceeds the node reservation limit",
+    })
 }
 
 /// The fence queue position whose release maintenance refused, if one is
@@ -105,6 +98,7 @@ pub fn ingress_fence_maintenance_issue(reader: &dyn Reader) -> StorageResult<Opt
 mod tests {
     use super::*;
     use crate::store::MemoryTransaction;
+    use crate::MAX_NODE_RESERVATIONS;
     use crate::{
         Bucket, HostPlatform, HostRole, NodeInventory, ReservationRequest, Resources, WorkloadKind,
     };

@@ -5,7 +5,7 @@ use crate::{
     StoreMarker,
 };
 use canaveral_domain::{
-    ChangeRecord, Record, RecordKey, Resource, Subject, Transaction, MAX_NODE_RESERVATIONS,
+    ChangeRecord, Record, RecordKey, Resource, StoredLedgerFault, Subject, Transaction,
     PHASE_ZERO_CHANGE_RETENTION,
 };
 use openraft::type_config::alias::{SnapshotMetaOf, SnapshotOf};
@@ -871,22 +871,18 @@ fn visit(
                 {
                     return Err(invalid("snapshot installation row does not match header"));
                 }
-                // Admission never writes more ordinary reservations than the
-                // limit, so a snapshot cannot add them. Failover claims are
-                // exempt; their stored provenance must have a claim's shape, so
-                // an ordinary reservation cannot be relabelled to escape the
-                // count.
+                // Cluster owns the stored-ledger rules.
                 if let Record::CapacityLedger(ledger) = value {
-                    if ledger.reservations.iter().any(|(workload, reservation)| {
-                        *workload != reservation.workload_id || reservation.check_shape().is_err()
-                    }) {
-                        return Err(invalid("snapshot ledger holds an invalid reservation"));
-                    }
-                    if ledger.ordinary_reservations() > MAX_NODE_RESERVATIONS {
-                        return Err(invalid(
-                            "snapshot ledger exceeds the node reservation limit",
-                        ));
-                    }
+                    ledger.check_stored().map_err(|fault| {
+                        invalid(match fault {
+                            StoredLedgerFault::InvalidReservation => {
+                                "snapshot ledger holds an invalid reservation"
+                            }
+                            StoredLedgerFault::OverLimit => {
+                                "snapshot ledger exceeds the node reservation limit"
+                            }
+                        })
+                    })?;
                 }
                 previous_key = encoded;
                 records += 1;
