@@ -1,7 +1,7 @@
 use crate::{
     auth::{self, RateLimit},
     cursor::{Owner, Position, Sealer},
-    diagnostics::{self, Diagnostics},
+    diagnostics::Diagnostics,
     now, watch, ApiResult, ChangeSignal, Limits,
 };
 use axum::{
@@ -23,13 +23,27 @@ use std::{
 use tokio::sync::{RwLock, Semaphore};
 use uuid::Uuid;
 
+/// A request body: a JSON object with exactly these fields.
+macro_rules! input {
+    ($name:ident { $($field:ident: $type:ty),* $(,)? }) => {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields, rename_all = "camelCase")]
+        struct $name { $($field: $type),* }
+    };
+}
+
 mod capabilities;
 mod capability_display;
 mod capability_network;
-pub(crate) mod hostname;
-pub use hostname::{HostnameTxtResolver, TxtLookup};
+mod cluster;
+mod identity;
 pub(crate) mod input;
+pub(crate) mod network;
 mod output;
+// TODO(CVRL-105): callers outside the Network adapter still use these paths;
+// they move to `api::network::hostname` when the router is composed.
+pub(crate) use network::hostname;
+pub use network::hostname::{HostnameTxtResolver, TxtLookup};
 
 #[derive(Clone)]
 pub struct ApiConfig {
@@ -130,7 +144,7 @@ impl<S: Store> State<S> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Endpoint {
     HostnameLimits,
     SharedWebListeners,
@@ -162,9 +176,7 @@ enum Endpoint {
     ReleaseEphemeral,
     ExplainEphemeral,
     LeaseKey,
-    CapabilityAdvertisement,
-    CapabilityInvoke,
-    CapabilityStream,
+    Access(capabilities::AccessOperation),
     OrganisationEphemeralPolicy,
     OrganisationEphemeralCeiling,
     ProjectEphemeralPolicy,
@@ -199,145 +211,205 @@ enum Endpoint {
     Watch,
 }
 
-macro_rules! routes {
-    ($($method:ident $path:literal => $endpoint:ident $(($kind:path))?),* $(,)?) => {
-        /// Method and path inventory, relative to /api/v1.
-        pub const API_ROUTES: &[(&str, &str)] = &[$((stringify!($method), $path)),*];
+/// One operation of the contract and the endpoint that serves it.
+type Binding = (&'static str, Endpoint);
 
-        fn register<S: Store + 'static>() -> Router<Arc<State<S>>> {
-            Router::new()$(.route($path, on(MethodFilter::$method,
-                |state, request| async move {
-                    let endpoint = Endpoint::$endpoint $(($kind))?;
-                    dispatch(endpoint, Method::$method, state, request).await.map_err(|error| {
-                        if endpoint.hides_unauthenticated() && error.0.status() == 401 {
-                            ErrorCode::NotFound.into()
-                        } else {
-                            error
-                        }
-                    })
-                }
-            )))*
-        }
-    }
+/// The bindings of every owner, by the owner's fragment name. Each group
+/// names exactly the operations of `api/<owner>.yaml`; `root` would hold the
+/// operations still in `api/root.yaml`, which has none. Adding an operation
+/// edits one fragment and adds one binding to that owner's group.
+const BINDINGS: &[(&str, &[Binding])] = &[
+    ("access", capabilities::BINDINGS),
+    ("cluster", cluster::BINDINGS),
+    ("compute", COMPUTE),
+    ("container", CONTAINER),
+    ("environment", ENVIRONMENT),
+    ("foundation", FOUNDATION),
+    ("identity", identity::BINDINGS),
+    ("network", network::BINDINGS),
+    ("storage", STORAGE),
+];
+
+const COMPUTE: &[Binding] = &[
+    ("listVms", Endpoint::PermanentList(PermanentKind::Vm)),
+    ("getVm", Endpoint::PermanentItem(PermanentKind::Vm)),
+    ("createVm", Endpoint::PermanentItem(PermanentKind::Vm)),
+    ("editVm", Endpoint::PermanentItem(PermanentKind::Vm)),
+    ("deleteVm", Endpoint::PermanentItem(PermanentKind::Vm)),
+    ("manageVm", Endpoint::PermanentManagement(PermanentKind::Vm)),
+];
+
+const CONTAINER: &[Binding] = &[
+    (
+        "listServices",
+        Endpoint::PermanentList(PermanentKind::Service),
+    ),
+    (
+        "getService",
+        Endpoint::PermanentItem(PermanentKind::Service),
+    ),
+    (
+        "createService",
+        Endpoint::PermanentItem(PermanentKind::Service),
+    ),
+    (
+        "editService",
+        Endpoint::PermanentItem(PermanentKind::Service),
+    ),
+    (
+        "deleteService",
+        Endpoint::PermanentItem(PermanentKind::Service),
+    ),
+    (
+        "manageService",
+        Endpoint::PermanentManagement(PermanentKind::Service),
+    ),
+];
+
+const ENVIRONMENT: &[Binding] = &[
+    ("listEphemeral", Endpoint::EphemeralRequests),
+    ("getEphemeral", Endpoint::EphemeralRequest),
+    ("submitEphemeral", Endpoint::EphemeralRequest),
+    ("cancelEphemeral", Endpoint::CancelEphemeral),
+    ("renewEphemeral", Endpoint::RenewEphemeral),
+    ("releaseEphemeral", Endpoint::ReleaseEphemeral),
+    ("explainEphemeral", Endpoint::ExplainEphemeral),
+    (
+        "getOrganisationEphemeralPolicy",
+        Endpoint::OrganisationEphemeralPolicy,
+    ),
+    (
+        "setOrganisationEphemeralPolicy",
+        Endpoint::OrganisationEphemeralPolicy,
+    ),
+    (
+        "getProjectEphemeralPolicy",
+        Endpoint::ProjectEphemeralPolicy,
+    ),
+    (
+        "setProjectEphemeralPolicy",
+        Endpoint::ProjectEphemeralPolicy,
+    ),
+    (
+        "getOrganisationEphemeralCeiling",
+        Endpoint::OrganisationEphemeralCeiling,
+    ),
+    (
+        "setOrganisationEphemeralCeiling",
+        Endpoint::OrganisationEphemeralCeiling,
+    ),
+    ("getEphemeralQueue", Endpoint::EphemeralQueue),
+];
+
+const FOUNDATION: &[Binding] = &[
+    ("watchResources", Endpoint::Watch),
+    ("getOpenApi", Endpoint::OpenApi),
+];
+
+const STORAGE: &[Binding] = &[
+    ("listVolumes", Endpoint::Volumes),
+    ("getVolume", Endpoint::Volume),
+    ("createVolume", Endpoint::Volume),
+    ("growVolume", Endpoint::Volume),
+    ("deleteVolume", Endpoint::Volume),
+    ("getVolumeRecovery", Endpoint::VolumeRecovery),
+    ("clearVolumeHold", Endpoint::ClearVolumeHold),
+    ("discardVolumeCopy", Endpoint::DiscardVolumeCopy),
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum UnboundKind {
+    /// The contract has the operation and no owner binds it.
+    Missing,
+    /// Two bindings name the same operation.
+    Duplicate,
+    /// A binding names an operation the contract does not have.
+    Unknown,
 }
 
-routes! {
-    GET "/installation/hostname-limits" => HostnameLimits,
-    PUT "/installation/hostname-limits" => HostnameLimits,
-    GET "/nodes/{nodeId}/shared-web-listeners" => SharedWebListeners,
-    PUT "/nodes/{nodeId}/shared-web-listeners" => SharedWebListeners,
-    GET "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname" => Hostname,
-    PUT "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname" => Hostname,
-    DELETE "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname" => Hostname,
-    POST "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/hostname/verification" => HostnameVerification,
-    GET "/installation/ingress-limits" => IngressLimits,
-    PUT "/installation/ingress-limits" => IngressLimits,
-    GET "/nodes/{nodeId}/ingress-addresses" => IngressAddresses,
-    PUT "/nodes/{nodeId}/ingress-addresses" => IngressAddresses,
-    GET "/organisations/{organisationId}/projects/{projectId}/ingress-delegation" => IngressDelegation,
-    PUT "/organisations/{organisationId}/projects/{projectId}/ingress-delegation" => IngressDelegation,
-    GET "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}/ingress-permission" => IngressPermission,
-    PUT "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}/ingress-permission" => IngressPermission,
-    GET "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/publication" => IngressPublication,
-    PUT "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/publication" => IngressPublication,
-    DELETE "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/publication" => IngressPublication,
-    GET "/organisations/{organisationId}/projects/{projectId}/volumes" => Volumes,
-    GET "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}" => Volume,
-    PUT "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}" => Volume,
-    PATCH "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}" => Volume,
-    DELETE "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}" => Volume,
-    GET "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}/recovery" => VolumeRecovery,
-    PUT "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}/clear-hold" => ClearVolumeHold,
-    PUT "/organisations/{organisationId}/projects/{projectId}/volumes/{resourceId}/discard-copy" => DiscardVolumeCopy,
-    GET "/organisations/{organisationId}/projects/{projectId}/vms" => PermanentList(PermanentKind::Vm),
-    GET "/organisations/{organisationId}/projects/{projectId}/vms/{resourceId}" => PermanentItem(PermanentKind::Vm),
-    PUT "/organisations/{organisationId}/projects/{projectId}/vms/{resourceId}" => PermanentItem(PermanentKind::Vm),
-    PATCH "/organisations/{organisationId}/projects/{projectId}/vms/{resourceId}" => PermanentItem(PermanentKind::Vm),
-    DELETE "/organisations/{organisationId}/projects/{projectId}/vms/{resourceId}" => PermanentItem(PermanentKind::Vm),
-    PUT "/organisations/{organisationId}/projects/{projectId}/vms/{resourceId}/management" => PermanentManagement(PermanentKind::Vm),
-    GET "/organisations/{organisationId}/projects/{projectId}/services" => PermanentList(PermanentKind::Service),
-    GET "/organisations/{organisationId}/projects/{projectId}/services/{resourceId}" => PermanentItem(PermanentKind::Service),
-    PUT "/organisations/{organisationId}/projects/{projectId}/services/{resourceId}" => PermanentItem(PermanentKind::Service),
-    PATCH "/organisations/{organisationId}/projects/{projectId}/services/{resourceId}" => PermanentItem(PermanentKind::Service),
-    DELETE "/organisations/{organisationId}/projects/{projectId}/services/{resourceId}" => PermanentItem(PermanentKind::Service),
-    PUT "/organisations/{organisationId}/projects/{projectId}/services/{resourceId}/management" => PermanentManagement(PermanentKind::Service),
-    GET "/organisations/{organisationId}/projects/{projectId}/routes" => PermanentList(PermanentKind::Route),
-    GET "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}" => PermanentItem(PermanentKind::Route),
-    PUT "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}" => PermanentItem(PermanentKind::Route),
-    PATCH "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}" => PermanentItem(PermanentKind::Route),
-    DELETE "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}" => PermanentItem(PermanentKind::Route),
-    PUT "/organisations/{organisationId}/projects/{projectId}/routes/{resourceId}/management" => PermanentManagement(PermanentKind::Route),
-    GET "/installation" => Installation,
-    GET "/installation/diagnostics" => Diagnostics,
-    GET "/installation/control-set" => ControlSet,
-    PUT "/installation/control-membership" => ControlMembership,
-    PATCH "/installation" => Installation,
-    GET "/nodes" => Nodes,
-    GET "/placement" => Placement,
-    GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests" => EphemeralRequests,
-    GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}" => EphemeralRequest,
-    PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}" => EphemeralRequest,
-    PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/cancel" => CancelEphemeral,
-    PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/renew" => RenewEphemeral,
-    PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/release" => ReleaseEphemeral,
-    GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/placement" => ExplainEphemeral,
-    GET "/organisations/{organisationId}/ephemeral-policy" => OrganisationEphemeralPolicy,
-    PUT "/organisations/{organisationId}/ephemeral-policy" => OrganisationEphemeralPolicy,
-    GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-policy" => ProjectEphemeralPolicy,
-    PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-policy" => ProjectEphemeralPolicy,
-    GET "/organisations/{organisationId}/ephemeral-ceiling" => OrganisationEphemeralCeiling,
-    PUT "/organisations/{organisationId}/ephemeral-ceiling" => OrganisationEphemeralCeiling,
-    GET "/ephemeral-queue" => EphemeralQueue,
-    PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/key" => LeaseKey,
-    GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/capabilities" => CapabilityAdvertisement,
-    PUT "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/capabilities/{capabilityOperation}" => CapabilityInvoke,
-    GET "/organisations/{organisationId}/projects/{projectId}/ephemeral-requests/{requestId}/leases/{leaseId}/capability-stream" => CapabilityStream,
-    GET "/nodes/{nodeId}" => Node,
-    GET "/nodes/{nodeId}/usage" => NodeUsage,
-    GET "/installation/join-material" => JoinMaterial,
-    PATCH "/nodes/{nodeId}" => Node,
-    DELETE "/nodes/{nodeId}" => RemoveNode,
-    PATCH "/nodes/{nodeId}/identity" => NodeIdentity,
-    GET "/installation/node-defaults" => NodeDefaults,
-    PATCH "/installation/node-defaults" => NodeDefaults,
-    GET "/join-tokens" => JoinTokens,
-    PUT "/join-tokens/{joinTokenId}" => JoinToken,
-    DELETE "/join-tokens/{joinTokenId}" => JoinToken,
-    GET "/organisations" => Organisations,
-    GET "/organisations/{organisationId}" => Organisation,
-    PUT "/organisations/{organisationId}" => Organisation,
-    PATCH "/organisations/{organisationId}" => Organisation,
-    GET "/organisations/{organisationId}/members" => OrganisationMembers,
-    GET "/organisations/{organisationId}/members/{organisationMemberId}" => OrganisationMember,
-    PUT "/organisations/{organisationId}/members/{organisationMemberId}" => OrganisationMember,
-    PATCH "/organisations/{organisationId}/members/{organisationMemberId}" => OrganisationMember,
-    DELETE "/organisations/{organisationId}/members/{organisationMemberId}" => OrganisationMember,
-    GET "/organisations/{organisationId}/setup-credentials" => SetupCredentials,
-    GET "/organisations/{organisationId}/setup-credentials/{setupId}" => SetupCredential,
-    PUT "/organisations/{organisationId}/setup-credentials/{setupId}" => SetupCredential,
-    PUT "/organisations/{organisationId}/first-owner-setup" => FirstOwnerSetup,
-    GET "/organisations/{organisationId}/projects" => Projects,
-    GET "/organisations/{organisationId}/projects/{projectId}" => Project,
-    PUT "/organisations/{organisationId}/projects/{projectId}" => Project,
-    PATCH "/organisations/{organisationId}/projects/{projectId}" => Project,
-    DELETE "/organisations/{organisationId}/projects/{projectId}" => Project,
-    GET "/organisations/{organisationId}/projects/{projectId}/members" => ProjectMembers,
-    GET "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}" => ProjectMember,
-    PUT "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}" => ProjectMember,
-    PATCH "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}" => ProjectMember,
-    DELETE "/organisations/{organisationId}/projects/{projectId}/members/{projectMemberId}" => ProjectMember,
-    GET "/organisations/{organisationId}/projects/{projectId}/keys" => Keys,
-    GET "/organisations/{organisationId}/projects/{projectId}/keys/{keyId}" => Key,
-    PUT "/organisations/{organisationId}/projects/{projectId}/keys/{keyId}" => Key,
-    DELETE "/organisations/{organisationId}/projects/{projectId}/keys/{keyId}" => Key,
-    GET "/projects/{projectId}/grant-candidates" => GrantCandidates,
-    GET "/me" => Me,
-    PATCH "/me" => Me,
-    GET "/openapi.json" => OpenApi,
-    PUT "/auth/setup" => Setup,
-    PUT "/auth/sessions/{sessionId}" => Login,
-    DELETE "/auth/sessions/current" => Logout,
-    GET "/watch" => Watch,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Unbound {
+    operation_id: &'static str,
+    kind: UnboundKind,
+}
+
+/// Pair every route with its endpoint by operation ID, in route order. The
+/// table must bind each operation exactly once and nothing else.
+fn bind(
+    routes: &'static [HttpRoute],
+    bindings: &[(&str, &[Binding])],
+) -> Result<Vec<(HttpRoute, Endpoint)>, Unbound> {
+    let mut bound = std::collections::BTreeMap::new();
+    for &(operation_id, endpoint) in bindings.iter().flat_map(|(_, group)| group.iter()) {
+        let Some(route) = routes
+            .iter()
+            .find(|route| route.operation_id == operation_id)
+        else {
+            return Err(Unbound {
+                operation_id,
+                kind: UnboundKind::Unknown,
+            });
+        };
+        if bound.insert(route.operation_id, endpoint).is_some() {
+            return Err(Unbound {
+                operation_id: route.operation_id,
+                kind: UnboundKind::Duplicate,
+            });
+        }
+    }
+    routes
+        .iter()
+        .map(|route| match bound.get(route.operation_id) {
+            Some(&endpoint) => Ok((*route, endpoint)),
+            None => Err(Unbound {
+                operation_id: route.operation_id,
+                kind: UnboundKind::Missing,
+            }),
+        })
+        .collect()
+}
+
+/// Method and path inventory, relative to /api/v1, of the bound operations.
+/// It is empty when the binding table is inconsistent, as the router then
+/// refuses to start.
+pub fn api_routes() -> Vec<(&'static str, &'static str)> {
+    bind(HTTP_ROUTES, BINDINGS)
+        .map(|bound| {
+            bound
+                .iter()
+                .map(|(route, _)| (route.method, route.template))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn register<S: Store + 'static>(bound: &[(HttpRoute, Endpoint)]) -> Router<Arc<State<S>>> {
+    bound
+        .iter()
+        .fold(Router::new(), |router, &(route, endpoint)| {
+            let expected =
+                Method::from_bytes(route.method.as_bytes()).expect("contract method is valid");
+            let filter = MethodFilter::try_from(expected.clone()).expect("routable method");
+            // Axum merges the method routers of one path, so every method of a
+            // path reaches its own endpoint.
+            router.route(
+                route.template,
+                on(filter, move |state, request| {
+                    let expected = expected.clone();
+                    async move {
+                        dispatch(endpoint, expected, state, request)
+                            .await
+                            .map_err(|error| {
+                                if endpoint.hides_unauthenticated() && error.0.status() == 401 {
+                                    ErrorCode::NotFound.into()
+                                } else {
+                                    error
+                                }
+                            })
+                    }
+                }),
+            )
+        })
 }
 
 /// Build the API against a caller-owned store.
@@ -415,7 +487,14 @@ async fn make_router<S: Store + 'static>(
     let state =
         build_state_with_connector(store, config, shutdown, diagnostics, local, remote).await?;
     let missing = || async { crate::ApiError(ErrorCode::NotFound) };
-    let api = register()
+    let bound = bind(HTTP_ROUTES, BINDINGS).map_err(|unbound| {
+        tracing::error!(
+            ?unbound,
+            "the API binding table does not match the contract"
+        );
+        ErrorCode::Internal
+    })?;
+    let api = register(&bound)
         .fallback(missing)
         .method_not_allowed_fallback(|| async { crate::ApiError(ErrorCode::MethodNotAllowed) })
         .layer(middleware::from_fn(move |request, next| {
@@ -578,17 +657,15 @@ impl Ids {
 }
 
 impl Endpoint {
+    /// An anonymous caller sees 404 instead of 401 on these endpoints.
     fn hides_unauthenticated(self) -> bool {
-        matches!(
-            self,
-            Self::NodeIdentity
-                | Self::NodeUsage
-                | Self::JoinMaterial
-                | Self::NodeDefaults
-                | Self::JoinTokens
-                | Self::JoinToken
-                | Self::RemoveNode
-        )
+        cluster::HIDES_UNAUTHENTICATED.contains(&self)
+    }
+
+    /// A request whose credentials cannot be read sees 404 on these endpoints.
+    fn hides_authentication_failure(self) -> bool {
+        cluster::HIDES_AUTHENTICATION_FAILURE.contains(&self)
+            || identity::HIDES_AUTHENTICATION_FAILURE.contains(&self)
     }
 
     fn collection(self, ids: &Ids) -> ApiResult<Collection> {
@@ -671,13 +748,7 @@ async fn dispatch<S: Store + 'static>(
     if matches!(endpoint, Endpoint::Watch) {
         return watch::upgrade(state, parts).await;
     }
-    if matches!(
-        endpoint,
-        Endpoint::LeaseKey
-            | Endpoint::CapabilityAdvertisement
-            | Endpoint::CapabilityInvoke
-            | Endpoint::CapabilityStream
-    ) {
+    if matches!(endpoint, Endpoint::LeaseKey | Endpoint::Access(_)) {
         return capabilities::dispatch(state, endpoint, parts, body).await;
     }
     let protected = expected != Method::GET;
@@ -685,13 +756,7 @@ async fn dispatch<S: Store + 'static>(
         auth::origin(&parts.headers, &state.config.origin, false)?;
     }
     let credentials = auth::authenticate(&parts.headers).map_err(|error| {
-        if matches!(
-            endpoint,
-            Endpoint::Diagnostics
-                | Endpoint::ControlSet
-                | Endpoint::ControlMembership
-                | Endpoint::GrantCandidates
-        ) {
+        if endpoint.hides_authentication_failure() {
             ErrorCode::NotFound.into()
         } else {
             error
@@ -734,27 +799,13 @@ async fn dispatch<S: Store + 'static>(
         return Ok(response);
     }
     if matches!(endpoint, Endpoint::ControlMembership) {
-        diagnostics::require_operator(&state, credentials.actor, Action::ManageCluster)
-            .await
-            .map_err(|error| {
-                if error.0 == ErrorCode::Unavailable
-                    && state
-                        .diagnostics
-                        .as_ref()
-                        .is_some_and(|config| config.membership.is_some())
-                {
-                    ErrorCode::ControlQuorumUnavailable.into()
-                } else {
-                    error
-                }
-            })?;
+        cluster::require_membership_operator(&state, credentials.actor).await?;
     }
     let id = auth::single_header(&parts.headers, "operation-id", ErrorCode::InvalidRequest)?
         .and_then(|value| Uuid::parse_str(value).ok())
         .ok_or(ErrorCode::InvalidRequest)?;
     if matches!(endpoint, Endpoint::ControlMembership) {
-        let request = self::body(Request::from_parts(parts, body)).await?;
-        return diagnostics::membership(&state, id, request).await;
+        return cluster::manage_membership(&state, id, Request::from_parts(parts, body)).await;
     }
     let if_match = if matches!(
         endpoint,
@@ -766,49 +817,19 @@ async fn dispatch<S: Store + 'static>(
     } else {
         None
     };
-    let node = if matches!(
-        endpoint,
-        Endpoint::Node | Endpoint::NodeIdentity | Endpoint::RemoveNode
-    ) {
-        let snapshot = state
-            .read(
-                credentials.actor,
-                QueryKind::Get(Subject::Object(Endpoint::Node.object(&ids)?)),
-            )
-            .await?;
-        let View::Resource(Resource::Node(node)) = snapshot.value else {
-            return Err(ErrorCode::Internal.into());
-        };
-        Some(node)
-    } else {
-        None
-    };
+    let node = cluster::node(&state, endpoint, credentials.actor, &ids).await?;
     let request = Request::from_parts(parts, body);
     if matches!(endpoint, Endpoint::Login) {
-        // Browser cookies may be left over from an expired session. They
-        // carry no authority on this password endpoint and still need Origin.
-        if credentials.actor != Actor::Anonymous && !credentials.cookie {
-            return Err(ErrorCode::InvalidCredentials.into());
-        }
-        let ip = source(&request);
-        return auth::sign_in(&state, request, ip, required(ids.session_id)?, id).await;
+        return identity::sign_in(&state, &credentials, &ids, request, id).await;
     }
     let (actor, mutation) = if matches!(endpoint, Endpoint::HostnameVerification) {
-        let route = Endpoint::PermanentItem(PermanentKind::Route).object(&ids)?;
         let actor = credentials.actor;
-        let (verification, ownership_epoch) =
-            hostname::verification(&state, actor, route, if_match, id).await?;
         (
             actor,
-            Mutation::VerifyHostname {
-                route,
-                verification,
-                ownership_epoch,
-            },
+            network::verify_hostname(&state, actor, &ids, if_match, id).await?,
         )
     } else if matches!(endpoint, Endpoint::Setup) {
-        let ip = source(&request);
-        input::redeem(&state, request, credentials.actor, ip).await?
+        identity::redeem_setup(&state, request, credentials.actor).await?
     } else {
         (
             credentials.actor,
@@ -838,15 +859,11 @@ async fn dispatch<S: Store + 'static>(
         } => (*outcome, Some(expires_at)),
         other => (other, None),
     };
+    let outcome = match network::applied(outcome) {
+        Ok(response) => return Ok(response),
+        Err(outcome) => *outcome,
+    };
     match outcome {
-        Applied::HostnameStatus(status) => Ok(hostname_status(*status)),
-        Applied::IngressStatus(status) => {
-            let mut response = Json(&status).into_response();
-            if let Some(generation) = status.claim_generation {
-                set_etag(&mut response, generation);
-            }
-            Ok(response)
-        }
         Applied::EphemeralPolicyChanged { waiting, held } => Ok(Json(
             serde_json::json!({ "waitingOverLimit": waiting, "heldOverLimit": held }),
         )
@@ -1029,6 +1046,16 @@ fn page_size() -> u16 {
     DEFAULT_PAGE_SIZE
 }
 
+/// How an owner adapter answers a read.
+enum Read {
+    /// Read this query and shape its view in the shared code.
+    Query(QueryKind),
+    /// A page of the endpoint's collection, through the shared list code.
+    List,
+    /// The owner shaped the response itself.
+    Response(Response),
+}
+
 async fn get<S: Store>(
     state: &State<S>,
     endpoint: Endpoint,
@@ -1036,105 +1063,67 @@ async fn get<S: Store>(
     actor: Actor,
     query: Option<&str>,
 ) -> ApiResult<Response> {
-    let kind = match endpoint {
-        Endpoint::PermanentItem(PermanentKind::Service) => {
-            return output::get(state, actor, endpoint.object(ids)?, query).await;
-        }
-        Endpoint::HostnameLimits => QueryKind::Hostname(HostnameQuery::Limits),
-        Endpoint::SharedWebListeners => QueryKind::Hostname(HostnameQuery::SharedListeners {
-            node_id: required(ids.node_id)?,
-        }),
-        Endpoint::Hostname => QueryKind::Hostname(HostnameQuery::Status {
-            route: Endpoint::PermanentItem(PermanentKind::Route).object(ids)?,
-        }),
-        Endpoint::IngressLimits => QueryKind::Ingress(IngressQuery::Limits),
-        Endpoint::IngressAddresses => QueryKind::Ingress(IngressQuery::Addresses {
-            node_id: required(ids.node_id)?,
-        }),
-        Endpoint::IngressDelegation => QueryKind::Ingress(IngressQuery::Delegation {
-            project: ids.project()?,
-        }),
-        Endpoint::IngressPermission => QueryKind::Ingress(IngressQuery::Permission {
-            member: Endpoint::ProjectMember.object(ids)?,
-        }),
-        Endpoint::IngressPublication => QueryKind::Ingress(IngressQuery::Publication {
-            route: Endpoint::PermanentItem(PermanentKind::Route).object(ids)?,
-        }),
-        Endpoint::Installation => QueryKind::Get(Subject::Installation),
-        Endpoint::NodeDefaults => QueryKind::NodeDefaults,
-        Endpoint::Me => QueryKind::Me,
-        Endpoint::OpenApi => {
-            // The contract of this build, for the callers that may read their
-            // own account: the same check as getMe, whose answer is dropped.
-            state.read(actor, QueryKind::Me).await?;
-            let mut response = crate::openapi::OPENAPI_JSON.into_response();
-            response.headers_mut().insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            );
-            return Ok(response);
-        }
-        Endpoint::VolumeRecovery => QueryKind::VolumeRecovery {
-            object: endpoint.object(ids)?,
-        },
-        Endpoint::Placement => QueryKind::ExplainPlacement(placement_request(query)?),
-        Endpoint::OrganisationEphemeralCeiling => QueryKind::EphemeralCeiling {
-            organisation_id: ids.organisation()?,
-        },
-        Endpoint::EphemeralQueue => QueryKind::EphemeralQueue,
-        Endpoint::ExplainEphemeral => QueryKind::ExplainEphemeral {
-            project: ids.project()?,
-            request_id: required(ids.request_id)?,
-        },
-        Endpoint::OrganisationEphemeralPolicy => {
-            QueryKind::EphemeralPolicy(EphemeralScope::Organisation {
+    let read = if let Some(read) = identity::query(state, endpoint, ids, actor, query).await? {
+        read
+    } else if let Some(read) = cluster::query(state, endpoint, ids, actor, query).await? {
+        read
+    } else if let Some(kind) = network::query(endpoint, ids)? {
+        Read::Query(kind)
+    } else {
+        match endpoint {
+            Endpoint::PermanentItem(PermanentKind::Service) => {
+                return output::get(state, actor, endpoint.object(ids)?, query).await;
+            }
+            Endpoint::OpenApi => {
+                // The contract of this build, for the callers that may read their
+                // own account: the same check as getMe, whose answer is dropped.
+                state.read(actor, QueryKind::Me).await?;
+                let mut response = crate::openapi::OPENAPI_JSON.into_response();
+                response.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                );
+                return Ok(response);
+            }
+            Endpoint::VolumeRecovery => Read::Query(QueryKind::VolumeRecovery {
+                object: endpoint.object(ids)?,
+            }),
+            Endpoint::OrganisationEphemeralCeiling => Read::Query(QueryKind::EphemeralCeiling {
                 organisation_id: ids.organisation()?,
-            })
+            }),
+            Endpoint::EphemeralQueue => Read::Query(QueryKind::EphemeralQueue),
+            Endpoint::ExplainEphemeral => Read::Query(QueryKind::ExplainEphemeral {
+                project: ids.project()?,
+                request_id: required(ids.request_id)?,
+            }),
+            Endpoint::OrganisationEphemeralPolicy => {
+                Read::Query(QueryKind::EphemeralPolicy(EphemeralScope::Organisation {
+                    organisation_id: ids.organisation()?,
+                }))
+            }
+            Endpoint::ProjectEphemeralPolicy => {
+                Read::Query(QueryKind::EphemeralPolicy(EphemeralScope::Project {
+                    project: ids.project()?,
+                }))
+            }
+            Endpoint::Volumes | Endpoint::PermanentList(_) | Endpoint::EphemeralRequests => {
+                Read::List
+            }
+            _ => Read::Query(QueryKind::Get(Subject::Object(endpoint.object(ids)?))),
         }
-        Endpoint::ProjectEphemeralPolicy => QueryKind::EphemeralPolicy(EphemeralScope::Project {
-            project: ids.project()?,
-        }),
-        Endpoint::NodeUsage => QueryKind::NodeUsage {
-            node_id: required(ids.node_id)?,
-        },
-        Endpoint::JoinMaterial => QueryKind::JoinMaterial,
-        Endpoint::Diagnostics => return diagnostics::get(state, actor).await,
-        Endpoint::ControlSet => return diagnostics::control_set(state, actor).await,
-        Endpoint::GrantCandidates => return grant_candidates(state, actor, ids, query).await,
-        Endpoint::Nodes
-        | Endpoint::Volumes
-        | Endpoint::PermanentList(_)
-        | Endpoint::EphemeralRequests
-        | Endpoint::JoinTokens
-        | Endpoint::Organisations
-        | Endpoint::OrganisationMembers
-        | Endpoint::Projects
-        | Endpoint::ProjectMembers
-        | Endpoint::Keys
-        | Endpoint::SetupCredentials => {
-            return list(state, actor, endpoint.collection(ids)?, query).await;
-        }
-        _ => QueryKind::Get(Subject::Object(endpoint.object(ids)?)),
     };
-    match state.read(actor, kind).await?.value {
+    let kind = match read {
+        Read::Query(kind) => kind,
+        Read::List => return list(state, actor, endpoint.collection(ids)?, query).await,
+        Read::Response(response) => return Ok(response),
+    };
+    let value = match network::response(state.read(actor, kind).await?.value) {
+        Ok(response) => return Ok(response),
+        Err(value) => *value,
+    };
+    match value {
         View::Resource(resource) => {
             timed_resource_response(state, StatusCode::OK, resource, None).await
-        }
-        View::HostnameLimits(limits) => Ok(Json(limits).into_response()),
-        View::SharedWebListeners(listeners) => Ok(Json(listeners).into_response()),
-        View::HostnameStatus(status) => Ok(hostname_status(*status)),
-        View::IngressLimits(limits) => Ok(Json(limits).into_response()),
-        View::IngressAddresses(addresses) => {
-            Ok(Json(json!({ "addresses": addresses })).into_response())
-        }
-        View::IngressDelegation(ranges) => Ok(Json(json!({ "ranges": ranges })).into_response()),
-        View::IngressPermission(allowed) => Ok(Json(json!({ "allowed": allowed })).into_response()),
-        View::IngressStatus(status) => {
-            let mut response = Json(&status).into_response();
-            if let Some(generation) = status.claim_generation {
-                set_etag(&mut response, generation);
-            }
-            Ok(response)
         }
         View::Me(me) => Ok(Json(me).into_response()),
         View::VolumeRecovery(status) => Ok(Json(status).into_response()),
@@ -1164,57 +1153,6 @@ async fn get<S: Store>(
         View::EphemeralQueue(summary) => Ok(Json(summary).into_response()),
         _ => Err(ErrorCode::Internal.into()),
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct PlacementParameters {
-    architecture: String,
-    role: HostRole,
-    bucket: Bucket,
-    cpu_millicores: u64,
-    memory_bytes: u64,
-    disk_bytes: u64,
-    gpu_memory_bytes: u64,
-    #[serde(default)]
-    failover: bool,
-    required_node: Option<Uuid>,
-    organisation_id: Option<Uuid>,
-    #[serde(default)]
-    workload_kind: WorkloadKind,
-    #[serde(default)]
-    preemptible: bool,
-    excluded_nodes: Option<String>,
-}
-
-fn placement_request(query: Option<&str>) -> ApiResult<PlacementRequest> {
-    let params: PlacementParameters = serde_urlencoded::from_str(query.unwrap_or_default())
-        .map_err(|_| ErrorCode::InvalidRequest)?;
-    let excluded_nodes = match params.excluded_nodes {
-        Some(ids) => ids
-            .split(',')
-            .map(Uuid::parse_str)
-            .collect::<Result<_, _>>()
-            .map_err(|_| ErrorCode::InvalidRequest)?,
-        None => Default::default(),
-    };
-    Ok(PlacementRequest {
-        architecture: params.architecture,
-        role: params.role,
-        bucket: params.bucket,
-        resources: Resources {
-            cpu_millicores: params.cpu_millicores,
-            memory_bytes: params.memory_bytes,
-            disk_bytes: params.disk_bytes,
-            gpu_memory_bytes: params.gpu_memory_bytes,
-        },
-        failover: params.failover,
-        required_node: params.required_node,
-        organisation_id: params.organisation_id,
-        workload_kind: params.workload_kind,
-        preemptible: params.preemptible,
-        excluded_nodes,
-    })
 }
 
 async fn list<S: Store>(
@@ -1277,89 +1215,6 @@ async fn list<S: Store>(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| ErrorCode::Internal)?;
     Ok(Json(json!({ "items": items, "nextCursor": next, "watchCursor": watch })).into_response())
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct CandidateList {
-    organisation_id: Uuid,
-    cursor: Option<String>,
-    #[serde(default = "page_size")]
-    limit: u16,
-}
-
-async fn grant_candidates<S: Store>(
-    state: &State<S>,
-    actor: Actor,
-    ids: &Ids,
-    query: Option<&str>,
-) -> ApiResult<Response> {
-    let params: CandidateList = serde_urlencoded::from_str(query.unwrap_or_default())
-        .map_err(|_| ErrorCode::InvalidRequest)?;
-    let project = ProjectScope {
-        organisation_id: params.organisation_id,
-        project_id: required(ids.project_id)?,
-    };
-    let owner = state.owner(actor).await.map_err(|error| {
-        if error.0.status() == 401 {
-            ErrorCode::NotFound.into()
-        } else {
-            error
-        }
-    })?;
-    let after = match params.cursor {
-        Some(token) => match state.sealer.open(owner, &token) {
-            Ok(Position::GrantCandidates {
-                project: bound,
-                after,
-            }) if bound == project => Some(after),
-            _ => {
-                // A caller who cannot see this project gets the same 404
-                // regardless of the supplied cursor.
-                state
-                    .read(
-                        actor,
-                        QueryKind::GrantCandidates {
-                            project,
-                            after: None,
-                            limit: 1,
-                        },
-                    )
-                    .await?;
-                return Err(ErrorCode::CursorExpired.into());
-            }
-        },
-        None => None,
-    };
-    let reply = state
-        .read(
-            actor,
-            QueryKind::GrantCandidates {
-                project,
-                after,
-                limit: params.limit,
-            },
-        )
-        .await?;
-    let View::GrantCandidates(page) = reply.value else {
-        return Err(ErrorCode::Internal.into());
-    };
-    let next = page
-        .next_after
-        .map(|after| {
-            state
-                .sealer
-                .seal(owner, Position::GrantCandidates { project, after })
-        })
-        .transpose()?;
-    Ok(Json(json!({"items": page.items, "nextCursor": next})).into_response())
-}
-
-fn hostname_status(status: HostnameStatus) -> Response {
-    let generation = status.generation;
-    let mut response = Json(status).into_response();
-    set_etag(&mut response, generation);
-    response
 }
 
 #[cfg(test)]
@@ -1433,12 +1288,176 @@ mod tests {
             .body(Body::from(body.to_string()))
             .unwrap();
         assert_eq!(
-            input::redeem(&state, setup, Actor::Anonymous, source)
+            identity::redeem(&state, setup, Actor::Anonymous, source)
                 .await
                 .err()
                 .unwrap()
                 .0,
             ErrorCode::InvalidCredentials
         );
+    }
+
+    #[test]
+    fn bind_reports_missing_duplicate_and_unknown_bindings() {
+        let routes = &HTTP_ROUTES[..2];
+        let first = (routes[0].operation_id, Endpoint::Watch);
+        let second = (routes[1].operation_id, Endpoint::Watch);
+        let unbound = |operation_id, kind| Err(Unbound { operation_id, kind });
+        assert_eq!(
+            bind(routes, &[("one", &[first])]),
+            unbound(routes[1].operation_id, UnboundKind::Missing)
+        );
+        assert_eq!(
+            bind(routes, &[("one", &[first, second]), ("two", &[first])]),
+            unbound(routes[0].operation_id, UnboundKind::Duplicate)
+        );
+        assert_eq!(
+            bind(
+                routes,
+                &[("one", &[first, ("noSuchOperation", Endpoint::Watch)])]
+            ),
+            unbound("noSuchOperation", UnboundKind::Unknown)
+        );
+        let bound = bind(routes, &[("one", &[second, first])]).unwrap();
+        assert_eq!(
+            bound,
+            vec![(routes[0], Endpoint::Watch), (routes[1], Endpoint::Watch)]
+        );
+    }
+
+    #[test]
+    fn every_contract_operation_is_bound() {
+        let bound = bind(HTTP_ROUTES, BINDINGS).unwrap();
+        assert_eq!(bound.len(), HTTP_ROUTES.len());
+        let inventory: Vec<_> = HTTP_ROUTES
+            .iter()
+            .map(|route| (route.method, route.template))
+            .collect();
+        assert_eq!(api_routes(), inventory);
+    }
+
+    /// Each owner group binds exactly the operations of its fragment, read
+    /// from `api/<owner>.yaml`; `root` holds those of `api/root.yaml`.
+    #[cfg(unix)]
+    #[test]
+    fn owner_groups_match_fragments() {
+        use std::collections::BTreeSet;
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api");
+        let mut fragments = BTreeSet::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let owner = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            if path.extension().is_none_or(|extension| extension != "yaml") || owner == "openapi" {
+                continue;
+            }
+            let fragment: serde_json::Value =
+                serde_yaml_ng::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let operations: BTreeSet<&str> = fragment
+                .get("paths")
+                .and_then(serde_json::Value::as_object)
+                .into_iter()
+                .flat_map(|paths| paths.values())
+                .filter_map(serde_json::Value::as_object)
+                .flat_map(|methods| methods.values())
+                .filter_map(|operation| operation.get("operationId")?.as_str())
+                .collect();
+            let group: BTreeSet<&str> = BINDINGS
+                .iter()
+                .filter(|(name, _)| *name == owner)
+                .flat_map(|(_, group)| group.iter().map(|(operation_id, _)| *operation_id))
+                .collect();
+            assert_eq!(group, operations, "{owner}");
+            fragments.insert(owner);
+        }
+        assert!(fragments.contains("root"));
+        for (owner, _) in BINDINGS {
+            assert!(fragments.contains(*owner), "{owner} has no fragment");
+        }
+    }
+
+    fn all_ids() -> Ids {
+        let id = |n| Some(Uuid::from_u128(n));
+        Ids {
+            node_id: id(1),
+            join_token_id: id(2),
+            request_id: id(3),
+            resource_id: id(4),
+            organisation_id: id(5),
+            organisation_member_id: id(6),
+            setup_id: id(7),
+            project_id: id(8),
+            project_member_id: id(9),
+            key_id: id(10),
+            session_id: id(11),
+            lease_id: id(12),
+            capability_operation: Some("files.read".into()),
+        }
+    }
+
+    /// Whether `owner`'s adapter reads or decodes the endpoint of one bound
+    /// operation. An error still counts: the adapter answered it.
+    async fn adapter_serves(
+        state: &State<MemoryStore>,
+        owner: &str,
+        operation_id: &str,
+        endpoint: Endpoint,
+    ) -> bool {
+        let route = HTTP_ROUTES
+            .iter()
+            .find(|route| route.operation_id == operation_id)
+            .unwrap();
+        let method = Method::from_bytes(route.method.as_bytes()).unwrap();
+        let ids = all_ids();
+        let actor = Actor::Anonymous;
+        if method == Method::GET {
+            let read = match owner {
+                "identity" => identity::query(state, endpoint, &ids, actor, None)
+                    .await
+                    .map(|read| read.is_some()),
+                "cluster" => cluster::query(state, endpoint, &ids, actor, None)
+                    .await
+                    .map(|read| read.is_some()),
+                "network" => network::query(endpoint, &ids).map(|read| read.is_some()),
+                _ => unreachable!(),
+            };
+            return read.unwrap_or(true);
+        }
+        let request = Request::builder()
+            .method(method.clone())
+            .body(Body::empty())
+            .unwrap();
+        let decoded = match owner {
+            "identity" => identity::mutation(endpoint, &method, &ids, request).await,
+            "cluster" => cluster::mutation(endpoint, &method, &ids, None, request).await,
+            "network" => network::mutation(endpoint, &method, &ids, request).await,
+            _ => unreachable!(),
+        };
+        decoded.is_ok()
+    }
+
+    async fn adapter_serves_its_group(owner: &str, group: &[Binding], special: &[Endpoint]) {
+        let state = state().await;
+        for &(operation_id, endpoint) in group {
+            let served = adapter_serves(&state, owner, operation_id, endpoint).await;
+            assert!(
+                served != special.contains(&endpoint),
+                "{owner} {operation_id}: served by the adapter {served}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn identity_adapter_serves_every_identity_operation() {
+        adapter_serves_its_group("identity", identity::BINDINGS, identity::SPECIAL).await;
+    }
+
+    #[tokio::test]
+    async fn cluster_adapter_serves_every_cluster_operation() {
+        adapter_serves_its_group("cluster", cluster::BINDINGS, cluster::SPECIAL).await;
+    }
+
+    #[tokio::test]
+    async fn network_adapter_serves_every_network_operation() {
+        adapter_serves_its_group("network", network::BINDINGS, network::SPECIAL).await;
     }
 }

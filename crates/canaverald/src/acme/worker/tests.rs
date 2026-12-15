@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    api::hostname::TxtLookup, control_features::OrdinaryRenewal,
+    api::network::hostname::TxtLookup, control_features::OrdinaryRenewal,
     control_renewal::ControlRenewalGate,
 };
 use canaveral_domain::{

@@ -29,8 +29,8 @@ mod watch;
 pub mod workload_host;
 
 pub use api::{
-    router, router_with_capability_channel, router_with_connector, router_with_diagnostics,
-    ApiConfig, HostnameTxtResolver, TxtLookup, API_ROUTES,
+    api_routes, router, router_with_capability_channel, router_with_connector,
+    router_with_diagnostics, ApiConfig, HostnameTxtResolver, TxtLookup,
 };
 pub use capability_host::{
     AgentConnection, CapabilityCall, CapabilityCaller, CapabilityFuture, CapabilityHop,

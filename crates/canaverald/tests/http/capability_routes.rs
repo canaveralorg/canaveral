@@ -2904,3 +2904,43 @@ async fn network_half_close_reports_late_guest_write_failure() {
     join_peers(&tasks).await;
     timeout(WAIT, server.stop()).await.unwrap();
 }
+
+/// The lease prelude reads the lease path first: a malformed path is 404
+/// even with a foreign Origin and no lease key, while a well-formed path with
+/// the same request is refused for its Origin.
+#[tokio::test]
+async fn advertisement_reads_the_lease_path_before_origin_and_bearer() {
+    let f = Fixture::build().await;
+    let server = f.serve().await;
+    let anonymous = f.auth("unauthenticated");
+    let lease = |lease: &str| {
+        format!(
+            "/organisations/{}/projects/{}/ephemeral-requests/{}/leases/{lease}/capabilities",
+            f.org,
+            f.project.project_id,
+            id(1),
+        )
+    };
+    let refusal = |path: String| {
+        let request = server
+            .request(Method::GET, &path, anonymous)
+            .header("Origin", "http://foreign.invalid");
+        async move {
+            let response = request.send().await.unwrap();
+            let status = response.status().as_u16();
+            let body: Value = response.json().await.unwrap();
+            (status, body["code"].as_str().unwrap().to_owned())
+        }
+    };
+    let not_found = ErrorCode::NotFound;
+    assert_eq!(
+        refusal(lease("not-a-lease")).await,
+        (not_found.status(), not_found.code().to_owned())
+    );
+    let origin = ErrorCode::OriginRejected;
+    assert_eq!(
+        refusal(lease(&id(2).to_string())).await,
+        (origin.status(), origin.code().to_owned())
+    );
+    server.stop().await;
+}

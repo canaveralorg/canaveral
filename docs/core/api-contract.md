@@ -106,6 +106,25 @@ crate's validator implements it by name, as it does for the capability path
 patterns. The daemon does not use the crate yet, and the SDK keeps its own
 tolerant types.
 
+## Daemon bindings
+
+The daemon serves each operation by its `operationId`. `BINDINGS` in
+`crates/canaverald/src/api.rs` holds one group per owner, named after the
+owner's fragment: an owner with an HTTP adapter keeps its group in its own
+module (`api/identity.rs`, `api/cluster.rs`, `api/network/mod.rs` and the
+`Access` group in `api/capabilities.rs`), together with the code that
+decodes its reads and commands. At startup the daemon pairs every operation of
+the contract's route table with exactly one binding. An operation without a
+binding, a binding listed twice or a binding that names no operation stops
+the daemon from starting, so it never serves a partial API, and the unit test
+`owner_groups_match_fragments` checks that each group names exactly the
+operations of its fragment.
+
+Adding an operation therefore edits one fragment and adds one binding to that
+owner's group. The request handling that the owners share (the order of the
+Origin and credential checks, paging, timing headers and response shaping)
+stays in `api.rs`.
+
 ## Discovery
 
 A running daemon serves the contract it was built with at

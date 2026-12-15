@@ -10,8 +10,8 @@ use canaveral_store::{
     OpenOptions, SqliteStore, StoreHealth, StoreMarker,
 };
 use canaverald::{
-    initialise, serve, serve_with_diagnostics, BoundListener, ControlSetReport, Diagnostics,
-    Limits, ListenConfig, API_ROUTES,
+    api_routes, initialise, serve, serve_with_diagnostics, BoundListener, ControlSetReport,
+    Diagnostics, Limits, ListenConfig,
 };
 use futures_util::StreamExt;
 use reqwest::{header::HeaderMap, Client, Method};
@@ -1836,7 +1836,7 @@ async fn openapi_conformance() {
     let openapi: BTreeSet<_> = operations()
         .map(|(method, path, _)| (method.to_ascii_uppercase(), path))
         .collect();
-    let router: BTreeSet<_> = API_ROUTES
+    let router: BTreeSet<_> = api_routes()
         .iter()
         .map(|(method, path)| ((*method).to_owned(), *path))
         .collect();
@@ -1930,6 +1930,44 @@ async fn discovery_serves_the_contract_to_signed_in_callers() {
             .send(Method::GET, "/openapi.json", f.auth(actor), None, None)
             .await
             .code(code);
+    }
+    server.stop().await;
+}
+
+/// Every bound operation reaches its handler: its path is routed, as a method
+/// that no operation uses gets the router's 405 there instead of the
+/// unmatched-path 404, and its own method is bound on that path, as it never
+/// gets the router's 405.
+#[tokio::test]
+async fn every_bound_route_reaches_its_handler() {
+    let f = Fixture::build().await;
+    let server = f.serve().await;
+    let anonymous = f.auth("unauthenticated");
+    let unused = |path: String| {
+        let request = server.request(Method::TRACE, &path, anonymous);
+        async move { request.send().await.unwrap().status().as_u16() }
+    };
+    assert_eq!(unused("/no-such-path".into()).await, 404);
+    let routes = api_routes();
+    assert_eq!(routes.len(), HTTP_ROUTES.len());
+    for (method, template) in routes {
+        let path = template
+            .split('/')
+            .enumerate()
+            .map(|(n, segment)| {
+                if segment.starts_with('{') {
+                    id(n as u128 + 1).to_string()
+                } else {
+                    segment.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        assert_eq!(unused(path.clone()).await, 405, "{template}");
+        let method = Method::from_bytes(method.as_bytes()).unwrap();
+        let request = server.request(method.clone(), &path, anonymous);
+        let status = request.send().await.unwrap().status().as_u16();
+        assert_ne!(status, 405, "{method} {template}");
     }
     server.stop().await;
 }

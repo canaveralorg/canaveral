@@ -1,8 +1,7 @@
-use super::{bounded_bytes, required, Endpoint, Ids, State};
+use super::{bounded_bytes, required, Binding, Endpoint, Ids, State};
 use crate::{
     auth,
     capability_host::{self as host, contract_error, TargetGrant, TargetKey},
-    now,
     transport::ConnectionPermit,
     ApiResult, CapabilityCall,
 };
@@ -12,16 +11,13 @@ use axum::{
         ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade},
         FromRequestParts, Path, Request,
     },
-    http::{header, request::Parts, HeaderMap, StatusCode},
+    http::{header, request::Parts, HeaderMap},
     response::{IntoResponse, Response},
     Json,
 };
 use canaveral_agent_protocol::MAX_FRAME_BYTES;
 use canaveral_capability::Operation;
-use canaveral_domain::{
-    Applied, CommandV2, CredentialKind, ErrorCode, Fingerprint, LeaseScope, Mutation, Problem,
-    QueryKind, Store, Verifier, View,
-};
+use canaveral_domain::{CredentialKind, ErrorCode, LeaseScope, Problem, Store, Verifier};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::future::Future;
@@ -36,11 +32,38 @@ use uuid::Uuid;
 const MAX_CAPABILITY_SOCKETS: usize = 32;
 const MAX_CAPABILITY_SOCKETS_PER_ORGANISATION: usize = MAX_CAPABILITY_SOCKETS / 2;
 const MAX_SOCKETS_PER_LEASE: usize = 4;
-const MAX_LEASE_CLAIM_ATTEMPTS: usize = 3;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(300);
 pub(super) const SOCKET_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const SUBPROTOCOL: &str = "canaveral.capability.v1";
 
+/// Access's public operations on a lease's capabilities.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AccessOperation {
+    /// getCapabilities: the target's advertisement.
+    Advertisement,
+    /// invokeCapability: one bounded operation.
+    Invoke,
+    /// streamCapabilities: the WebSocket for streaming operations.
+    Stream,
+}
+
+pub(super) const BINDINGS: &[Binding] = &[
+    (
+        "getCapabilities",
+        Endpoint::Access(AccessOperation::Advertisement),
+    ),
+    (
+        "invokeCapability",
+        Endpoint::Access(AccessOperation::Invoke),
+    ),
+    (
+        "streamCapabilities",
+        Endpoint::Access(AccessOperation::Stream),
+    ),
+];
+
+/// The lease routes: Access's three operations and Identity's lease key
+/// claim, which share the lease path prelude.
 pub(super) async fn dispatch<S: Store + 'static>(
     state: Arc<State<S>>,
     endpoint: Endpoint,
@@ -48,49 +71,21 @@ pub(super) async fn dispatch<S: Store + 'static>(
     body: Body,
 ) -> ApiResult<Response> {
     let lease = async {
-        let Path(ids) = Path::<Ids>::from_request_parts(&mut parts, &state)
-            .await
-            .map_err(|_| ErrorCode::NotFound)?;
-        let scope = LeaseScope {
-            project: ids.project().map_err(|_| ErrorCode::NotFound)?,
-            request_id: required(ids.request_id).map_err(|_| ErrorCode::NotFound)?,
-            lease_id: required(ids.lease_id).map_err(|_| ErrorCode::NotFound)?,
-        };
-        auth::origin(&parts.headers, &state.config.origin, false)?;
+        let (scope, ids) = lease_path(&state, &mut parts).await?;
         if matches!(endpoint, Endpoint::LeaseKey) {
-            return issue(&state, parts, body, scope).await;
+            return super::identity::issue_lease_key(&state, parts, body, scope).await;
         }
-        let verifier = bearer(&parts.headers)?;
-        let caller = state.access_authority.authorise(scope, verifier).await?;
-        match endpoint {
-            Endpoint::CapabilityAdvertisement => {
-                let ad = state.capabilities.advertisement(caller).await?;
-                Ok(Json(ad).into_response())
-            }
-            Endpoint::CapabilityInvoke => {
+        let Endpoint::Access(operation) = endpoint else {
+            return Err(ErrorCode::Internal.into());
+        };
+        let grant = lease_grant(&state, &parts, scope).await?;
+        match operation {
+            AccessOperation::Advertisement => advertisement(&state, grant).await,
+            AccessOperation::Invoke => {
                 let operation = ids.capability_operation.ok_or(ErrorCode::InvalidRequest)?;
-                let operation_id = if matches!(
-                    operation.as_str(),
-                    "lifecycle.start" | "lifecycle.stop" | "lifecycle.restart"
-                ) {
-                    auth::single_header(&parts.headers, "operation-id", ErrorCode::InvalidRequest)?
-                        .and_then(|value| Uuid::parse_str(value).ok())
-                        .filter(|id| !id.is_nil())
-                } else {
-                    None
-                };
-                let call = decode_call(
-                    &bounded_bytes(Request::from_parts(parts, body), MAX_FRAME_BYTES).await?,
-                )?;
-                check_path(&operation, call.request.operation)?;
-                if streaming(call.request.operation) {
-                    return Err(ErrorCode::UpgradeRequired.into());
-                }
-                let result = invoke(&state, caller, call, operation_id).await?;
-                Ok(Json(result).into_response())
+                invoke_operation(&state, grant, operation, parts, body).await
             }
-            Endpoint::CapabilityStream => upgrade(state, parts, caller).await,
-            _ => Err(ErrorCode::Internal.into()),
+            AccessOperation::Stream => upgrade(state, parts, grant).await,
         }
     };
     let response: ApiResult<Response> = lease.await;
@@ -100,92 +95,66 @@ pub(super) async fn dispatch<S: Store + 'static>(
     response
 }
 
-/// The claim names the request generation it acts on, as cancel, renew and
-/// release do.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LeaseKeyClaim {
-    generation: u64,
+/// The shared lease prelude: the lease path, where any failure is NotFound,
+/// then the Origin check.
+async fn lease_path<S: Store>(state: &State<S>, parts: &mut Parts) -> ApiResult<(LeaseScope, Ids)> {
+    let Path(ids) = Path::<Ids>::from_request_parts(parts, state)
+        .await
+        .map_err(|_| ErrorCode::NotFound)?;
+    let scope = LeaseScope {
+        project: ids.project().map_err(|_| ErrorCode::NotFound)?,
+        request_id: required(ids.request_id).map_err(|_| ErrorCode::NotFound)?,
+        lease_id: required(ids.lease_id).map_err(|_| ErrorCode::NotFound)?,
+    };
+    auth::origin(&parts.headers, &state.config.origin, false)?;
+    Ok((scope, ids))
 }
 
-async fn issue<S: Store + 'static>(
-    state: &Arc<State<S>>,
+/// Access's grant for a lease: the lease key bearer, then the target
+/// authority's decision.
+async fn lease_grant<S: Store>(
+    state: &State<S>,
+    parts: &Parts,
+    scope: LeaseScope,
+) -> ApiResult<TargetGrant> {
+    let verifier = bearer(&parts.headers)?;
+    Ok(state.access_authority.authorise(scope, verifier).await?)
+}
+
+/// getCapabilities.
+async fn advertisement<S: Store>(state: &State<S>, grant: TargetGrant) -> ApiResult<Response> {
+    let ad = state.capabilities.advertisement(grant).await?;
+    Ok(Json(ad).into_response())
+}
+
+/// invokeCapability: lifecycle operations carry an operation ID, the body is
+/// bounded by the frame limit, the path must name the call's operation and
+/// streaming operations need the stream.
+async fn invoke_operation<S: Store>(
+    state: &State<S>,
+    grant: TargetGrant,
+    operation: String,
     parts: Parts,
     body: Body,
-    scope: LeaseScope,
 ) -> ApiResult<Response> {
-    let headers = &parts.headers;
-    let credentials = auth::authenticate(headers)?;
-    if credentials.cookie {
-        auth::origin(headers, &state.config.origin, true)?;
+    let operation_id = if matches!(
+        operation.as_str(),
+        "lifecycle.start" | "lifecycle.stop" | "lifecycle.restart"
+    ) {
+        auth::single_header(&parts.headers, "operation-id", ErrorCode::InvalidRequest)?
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .filter(|id| !id.is_nil())
+    } else {
+        None
+    };
+    let call =
+        decode_call(&bounded_bytes(Request::from_parts(parts, body), MAX_FRAME_BYTES).await?)?;
+    check_path(&operation, call.request.operation)?;
+    if streaming(call.request.operation) {
+        return Err(ErrorCode::UpgradeRequired.into());
     }
-    let id = auth::single_header(headers, "operation-id", ErrorCode::InvalidRequest)?
-        .and_then(|value| Uuid::parse_str(value).ok())
-        .ok_or(ErrorCode::InvalidRequest)?;
-    let LeaseKeyClaim { generation } = super::body(Request::from_parts(parts, body)).await?;
-    let token = auth::generate(CredentialKind::LeaseKey)?;
-    let verifier = auth::token_verifier(CredentialKind::LeaseKey, &token, ErrorCode::Internal)?;
-    // The receipt binds the request's scope and principal. The generated
-    // verifier and the expected previous digest stay outside the intent hash.
-    let intent = serde_json::to_vec(&("issue_lease_key", scope, generation))
-        .map_err(|_| ErrorCode::Internal)?;
-    let fingerprint = Fingerprint::of(&intent);
-    state.access_authority.sample_clock().await?;
-    let previous = claim_precondition(state, credentials.actor, scope).await?;
-    for attempt in 1..=MAX_LEASE_CLAIM_ATTEMPTS {
-        let result = state
-            .propose(CommandV2 {
-                actor: credentials.actor,
-                at: now(),
-                operation: Some(canaveral_domain::Operation { id, fingerprint }),
-                if_match: None,
-                mutation: Mutation::IssueLeaseKey {
-                    scope,
-                    generation,
-                    previous,
-                    verifier,
-                },
-            })
-            .await;
-        match result {
-            Ok(Applied::Empty) => {
-                return Ok(
-                    (StatusCode::CREATED, Json(json!({ "leaseKey": token }))).into_response()
-                );
-            }
-            Err(error) if error.0 == ErrorCode::LeaseKeyClaimRaced => {
-                if attempt == MAX_LEASE_CLAIM_ATTEMPTS {
-                    return Err(error);
-                }
-                state.access_authority.sample_clock().await?;
-                if claim_precondition(state, credentials.actor, scope).await? != previous {
-                    return Err(error);
-                }
-            }
-            Err(error) => return Err(error),
-            Ok(_) => return Err(ErrorCode::Internal.into()),
-        }
-    }
-    Err(ErrorCode::LeaseKeyClaimRaced.into())
-}
-
-async fn claim_precondition<S: Store>(
-    state: &State<S>,
-    actor: canaveral_domain::Actor,
-    scope: LeaseScope,
-) -> ApiResult<Option<Fingerprint>> {
-    match state
-        .read(actor, QueryKind::LeaseKeyPrevious { scope })
-        .await
-    {
-        Ok(view) => match view.value {
-            View::LeaseKeyPrevious(previous) => Ok(previous),
-            _ => Err(ErrorCode::Internal.into()),
-        },
-        // Replicated apply records normal refusals for this operation ID.
-        Err(error) if error.0 == ErrorCode::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+    let result = invoke(state, grant, call, operation_id).await?;
+    Ok(Json(result).into_response())
 }
 
 fn bearer(headers: &HeaderMap) -> ApiResult<Verifier> {
@@ -520,6 +489,19 @@ mod tests {
     use canaveral_domain::ProjectScope;
 
     #[test]
+    fn every_access_operation_is_bound_exactly_once() {
+        use AccessOperation::*;
+        for operation in [Advertisement, Invoke, Stream] {
+            let bound = BINDINGS
+                .iter()
+                .filter(|(_, endpoint)| *endpoint == Endpoint::Access(operation))
+                .count();
+            assert_eq!(bound, 1, "{operation:?}");
+        }
+        assert_eq!(BINDINGS.len(), 3);
+    }
+
+    #[test]
     fn socket_limits_are_global_per_organisation_and_per_lease() {
         let sockets = Arc::new(SocketAdmission::default());
         let scope = |org, lease| {
@@ -580,7 +562,9 @@ mod tests {
             ErrorCode::CapabilityLeaseEnded,
         ));
         Arc::get_mut(&mut state).unwrap().access_authority = authority.clone();
-        let router = super::super::register().with_state(state);
+        let bound =
+            super::super::bind(canaveral_domain::HTTP_ROUTES, super::super::BINDINGS).unwrap();
+        let router = super::super::register(&bound).with_state(state);
         let service = TowerToHyperService::new(router.layer(axum::Extension(
             axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 1))),
         )));

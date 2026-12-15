@@ -1,4 +1,4 @@
-use super::*;
+use super::super::*;
 use hickory_resolver::{lookup::Lookup, proto::rr::RData, TokioResolver};
 use std::{collections::BTreeSet, future::Future, pin::Pin, time::Duration};
 
@@ -73,14 +73,14 @@ fn exact_txt(answers: &Lookup) -> Result<Vec<Vec<u8>>, HostnameProofResult> {
     Ok(records)
 }
 
-pub(super) struct Verifier {
+pub(in crate::api) struct Verifier {
     node_id: Uuid,
     resolver: Arc<dyn HostnameTxtResolver>,
     in_flight: Mutex<BTreeSet<Object>>,
 }
 
 impl Verifier {
-    pub(super) fn new(node_id: Uuid, resolver: Arc<dyn HostnameTxtResolver>) -> Self {
+    pub(in crate::api) fn new(node_id: Uuid, resolver: Arc<dyn HostnameTxtResolver>) -> Self {
         Self {
             node_id,
             resolver,
@@ -147,6 +147,23 @@ pub(crate) async fn inspect_txt(
     }
 }
 
+/// Cluster's local-node fact for a hostname proof: the node that answers
+/// must hold the control role and be Active, and the proof records it with
+/// its current incarnation. Any other node refuses with Unavailable.
+async fn verifying_node<S: Store>(state: &State<S>, node_id: Uuid) -> ApiResult<Node> {
+    let View::Resource(Resource::Node(local)) = state
+        .read(Actor::Internal, QueryKind::LocalNode { node_id })
+        .await?
+        .value
+    else {
+        return Err(ErrorCode::Internal.into());
+    };
+    if !local.cluster.roles.control || local.cluster.state != NodeState::Active {
+        return Err(ErrorCode::Unavailable.into());
+    }
+    Ok(local)
+}
+
 pub(super) async fn verification<S: Store>(
     state: &State<S>,
     actor: Actor,
@@ -193,21 +210,7 @@ pub(super) async fn verification<S: Store>(
     }
     let verifier = &state.hostname_verifier;
     let _slot = verifier.admit(route)?;
-    let View::Resource(Resource::Node(local)) = state
-        .read(
-            Actor::Internal,
-            QueryKind::LocalNode {
-                node_id: verifier.node_id,
-            },
-        )
-        .await?
-        .value
-    else {
-        return Err(ErrorCode::Internal.into());
-    };
-    if !local.cluster.roles.control || local.cluster.state != NodeState::Active {
-        return Err(ErrorCode::Unavailable.into());
-    }
+    let local = verifying_node(state, verifier.node_id).await?;
     let result = inspect_txt(
         verifier.resolver.as_ref(),
         &format!("{}.", claim.txt_name),

@@ -4,7 +4,7 @@ use super::{
     plan::{self, PrepareAction, Reconcile},
 };
 use crate::{
-    api::hostname::{inspect_txt, HostnameTxtResolver, SystemResolver},
+    api::network::hostname::{inspect_txt, HostnameTxtResolver, SystemResolver},
     control_features::require_ephemeral_clock,
 };
 use canaveral_domain::{

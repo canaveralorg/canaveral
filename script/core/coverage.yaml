@@ -338,6 +338,12 @@ coverage:
           - canaveral-bin::cli::mcp::client::tests::mcp_redacts_credential_shaped_output
           - canaveral-bin::cli::mcp::client::tests::mcp_redacts_dense_markers_in_one_pass
   - capabilities:
+      - feature:network-operations-match-the-fragment
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::api::network::tests::network_operations_match_the_fragment
+  - capabilities:
       - api:getInstallation
       - api:editInstallation
       - api:getInstallationDiagnostics
@@ -385,6 +391,13 @@ coverage:
           - http::openapi_conformance
           - http::tenant_matrix
           - http::discovery_serves_the_contract_to_signed_in_callers
+          - http::every_bound_route_reaches_its_handler
+          - canaverald::api::tests::bind_reports_missing_duplicate_and_unknown_bindings
+          - canaverald::api::tests::every_contract_operation_is_bound
+          - canaverald::api::tests::owner_groups_match_fragments
+          - canaverald::api::tests::identity_adapter_serves_every_identity_operation
+          - canaverald::api::tests::cluster_adapter_serves_every_cluster_operation
+          - canaverald::api::tests::network_adapter_serves_every_network_operation
           - durable::offline_and_http_discovery_match_on_loopback
       - job: core/foundation-store
         tests:
@@ -5846,6 +5859,8 @@ coverage:
         tests:
           - http::capability_routes::api_conformance_against_child_agent
           - http::capability_routes::api_conformance_against_host_provider
+          - http::capability_routes::advertisement_reads_the_lease_path_before_origin_and_bearer
+          - canaverald::api::capabilities::tests::every_access_operation_is_bound_exactly_once
   - capabilities:
       - trait:TargetConnector.providers
       - trait:HostCapabilityProvider.advertisement
@@ -11816,9 +11831,9 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald::api::hostname::tests::txt_verification_requires_exact_match_and_bounds_dns_answers_and_time
-          - canaverald::api::hostname::tests::txt_adapter_concatenates_exact_owner_strings_and_refuses_aliases
-          - canaverald::api::hostname::tests::txt_admission_limits_routes_projects_and_total_lookups
+          - canaverald::api::network::hostname::tests::txt_verification_requires_exact_match_and_bounds_dns_answers_and_time
+          - canaverald::api::network::hostname::tests::txt_adapter_concatenates_exact_owner_strings_and_refuses_aliases
+          - canaverald::api::network::hostname::tests::txt_admission_limits_routes_projects_and_total_lookups
           - http::hostname_cases::hostname_claim_verifies_replays_hides_and_withdraws_via_http
   - capabilities:
       - feature:hostname-claims-and-certification-budgets
