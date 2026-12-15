@@ -5559,12 +5559,21 @@ fn a_committed_fence_returns_its_exclusion_evidence() {
     let (tx, workload, lease) = compose_fenceable();
     let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
     let hold = |fenced, draining| PlacementHold { fenced, draining };
-    let decided = |hold, ingress_claims| {
-        mutation::set_placement_hold(&tx, HOST, revision, hold, ingress_claims, AT + 5)
+    // Only an unfencing of a fenced node may read Network's fact; every
+    // other hold must decide without it, so a read here is a store failure.
+    let decided = |hold| {
+        mutation::set_placement_hold(
+            &tx,
+            HOST,
+            revision,
+            hold,
+            || Err(StoreError::Corrupt),
+            AT + 5,
+        )
     };
     // A fence releases every reservation, in ledger order, at the new
     // revision.
-    let Ok(Some((_, Some(exclusion)))) = decided(hold(true, true), false) else {
+    let Ok(Some((_, Some(exclusion)))) = decided(hold(true, true)) else {
         panic!("a fence is committed with its evidence")
     };
     let mut released = vec![workload, lease];
@@ -5578,17 +5587,11 @@ fn a_committed_fence_returns_its_exclusion_evidence() {
         }
     );
     // Draining alone excludes nothing.
-    assert!(matches!(
-        decided(hold(false, true), false),
-        Ok(Some((_, None)))
-    ));
+    assert!(matches!(decided(hold(false, true)), Ok(Some((_, None)))));
     // A hold already in place changes nothing.
-    assert!(matches!(decided(hold(false, false), false), Ok(None)));
-    // Network's ingress fact refuses only an unfencing.
-    assert!(matches!(
-        decided(hold(true, false), true),
-        Ok(Some((_, Some(_))))
-    ));
+    assert!(matches!(decided(hold(false, false)), Ok(None)));
+    // A fence never reads the fact.
+    assert!(matches!(decided(hold(true, false)), Ok(Some((_, Some(_))))));
 }
 
 #[test]
@@ -5599,13 +5602,59 @@ fn unfencing_waits_for_the_ingress_fact() {
     let revision = mutation::node_ledger(&tx, HOST.node_id).unwrap().revision;
     let unfence = PlacementHold::default();
     assert!(matches!(
-        mutation::set_placement_hold(&tx, HOST, revision, unfence, true, AT + 6),
+        mutation::set_placement_hold(&tx, HOST, revision, unfence, || Ok(true), AT + 6),
         Err(Failure::Rejected(ErrorCode::IngressWithdrawalPending))
     ));
     assert!(matches!(
-        mutation::set_placement_hold(&tx, HOST, revision, unfence, false, AT + 6),
+        mutation::set_placement_hold(&tx, HOST, revision, unfence, || Ok(false), AT + 6),
         Ok(Some((_, None)))
     ));
+    // The fact is read after the revision check, so a stale unfencing is a
+    // conflict, not a store failure.
+    assert!(matches!(
+        mutation::set_placement_hold(
+            &tx,
+            HOST,
+            revision + 1,
+            unfence,
+            || Err(StoreError::Corrupt),
+            AT + 6
+        ),
+        Err(Failure::Rejected(ErrorCode::VersionConflict))
+    ));
+}
+
+#[test]
+fn only_an_unfencing_reads_the_ingress_fact() {
+    let (mut tx, _, _) = compose_fenceable();
+    // Corrupt ingress rows for the node: any read of Network's fact fails.
+    tx.put(
+        RecordKey::IngressNode(HOST),
+        Record::AssignmentNode(HOST.node_id),
+    )
+    .unwrap();
+    let hold = |tx: &MemoryTransaction, seq, fenced, draining| {
+        command(
+            Actor::Node(CONTROL),
+            seq,
+            None,
+            Mutation::SetPlacementHold {
+                node: HOST,
+                expected_revision: mutation::node_ledger(tx, HOST.node_id).unwrap().revision,
+                hold: PlacementHold { fenced, draining },
+            },
+        )
+    };
+    // Draining, and lifting a drain on a node that is not fenced, decide
+    // without the fact.
+    let drain = hold(&tx, 5, false, true);
+    let drained = run(&mut tx, drain);
+    assert!(matches!(drained, Applied::Resource(_)), "{drained:?}");
+    let undrain = hold(&tx, 6, false, false);
+    assert!(matches!(run(&mut tx, undrain), Applied::Resource(_)));
+    // A hold already in place is a no-op without the fact.
+    let again = hold(&tx, 7, false, false);
+    assert!(matches!(run(&mut tx, again), Applied::Empty));
 }
 
 #[test]

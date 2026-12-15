@@ -1094,8 +1094,10 @@ pub(in crate::apply) fn newly_fences(
 
 /// Cluster's half of a placement hold: checks the node and the ledger
 /// revision, records the hold and, for a fence, releases every reservation
-/// the node holds. `ingress_claims` is Network's fact that published routes
-/// still claim assignments on the node; it refuses only an unfencing.
+/// the node holds. `ingress_claims` reads Network's fact that published
+/// routes still claim assignments on the node; it is read only for an
+/// unfencing of a fenced node, after the revision and state checks, because
+/// only an unfencing can be refused by it.
 /// Returns `None` when the hold is already in place, and the plan with the
 /// committed fence's evidence otherwise.
 pub(in crate::apply) fn set_placement_hold(
@@ -1103,7 +1105,7 @@ pub(in crate::apply) fn set_placement_hold(
     node: NodeActor,
     expected_revision: Version,
     hold: PlacementHold,
-    ingress_claims: bool,
+    ingress_claims: impl FnOnce() -> StorageResult<bool>,
     at: Timestamp,
 ) -> Decision<Option<(Plan, Option<NodeExclusion>)>> {
     let mut value = view::node_at(reader, node)?;
@@ -1114,7 +1116,7 @@ pub(in crate::apply) fn set_placement_hold(
     {
         return Err(ErrorCode::NodeNotActive.into());
     }
-    if value.cluster.placement.fenced && !hold.fenced && ingress_claims {
+    if value.cluster.placement.fenced && !hold.fenced && ingress_claims()? {
         return Err(ErrorCode::IngressWithdrawalPending.into());
     }
     if value.cluster.placement == hold {

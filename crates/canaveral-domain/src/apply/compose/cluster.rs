@@ -209,8 +209,8 @@ fn assign<H: PlacementHolds>(
     Ok(plan)
 }
 
-/// A placement hold. Network's ingress fact is read before Cluster decides;
-/// a committed fence then reaches the other owners in this order: Compute's
+/// A placement hold. Cluster reads Network's ingress fact only when an
+/// unfencing needs it; a committed fence then reaches the other owners in this order: Compute's
 /// drain, Compute's fence, the project networks, ingress, and for each
 /// released workload Environment's lease fence and the pruned assignment
 /// rows, with Environment's returned charges written once at the end.
@@ -222,7 +222,7 @@ fn set_placement_hold(
     hold: PlacementHold,
     at: Timestamp,
 ) -> Decision<Plan> {
-    let ingress_claims = !hold.fenced && network::node_has_ingress_claims(reader, node)?;
+    let ingress_claims = || network::node_has_ingress_claims(reader, node);
     let Some((mut plan, exclusion)) =
         mutation::set_placement_hold(reader, node, expected_revision, hold, ingress_claims, at)?
     else {
