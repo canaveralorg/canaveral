@@ -23,12 +23,12 @@ fn skip_ephemeral_invariants() {
     CHECK_EPHEMERAL.set(false);
 }
 
-const AT: u64 = 10;
+pub(super) const AT: u64 = 10;
 const CONTROL: NodeActor = NodeActor {
     node_id: Uuid::from_u128(1),
     incarnation: 1,
 };
-const HOST: NodeActor = NodeActor {
+pub(super) const HOST: NodeActor = NodeActor {
     node_id: Uuid::from_u128(2),
     incarnation: 1,
 };
@@ -189,7 +189,7 @@ fn operator_node_usage_aggregates_charges_without_exposing_assignments() {
     }
 }
 
-fn put_node(tx: &mut MemoryTransaction, node: Node) {
+pub(super) fn put_node(tx: &mut MemoryTransaction, node: Node) {
     put_resource(
         tx,
         Subject::Object(obj(Collection::Nodes, node.id)),
@@ -227,7 +227,7 @@ fn put_person(tx: &mut MemoryTransaction, mark: u8, operator: bool) -> (Actor, U
     (Actor::Session(verifier), account)
 }
 
-fn fixture() -> (MemoryTransaction, Actor) {
+pub(super) fn fixture() -> (MemoryTransaction, Actor) {
     let mut tx = MemoryTransaction::default();
     put_resource(
         &mut tx,
@@ -246,7 +246,7 @@ fn fixture() -> (MemoryTransaction, Actor) {
     (tx, operator)
 }
 
-fn fixture_node(tx: &impl Reader, actor: NodeActor) -> Node {
+pub(super) fn fixture_node(tx: &impl Reader, actor: NodeActor) -> Node {
     mutation::current_node(tx, actor).unwrap_or_else(|_| panic!("missing fixture node"))
 }
 
@@ -2713,7 +2713,7 @@ fn public_ca_requires_a_single_x509_ca_and_matching_fingerprint() {
     assert!(serde_json::from_value::<PublicControlCa>(wire).is_err());
 }
 
-fn placement_request() -> PlacementRequest {
+pub(super) fn placement_request() -> PlacementRequest {
     PlacementRequest {
         organisation_id: None,
         workload_kind: WorkloadKind::General,
@@ -4823,7 +4823,7 @@ fn observe_host(seq: u64, previous_revision: Version) -> CommandV2 {
 }
 
 /// An admitted protected execution on `HOST` and its first renewal.
-fn admitted_protected_execution(tx: &mut MemoryTransaction) -> LeaseRenewal {
+pub(super) fn admitted_protected_execution(tx: &mut MemoryTransaction) -> LeaseRenewal {
     let vm = placed_vm(tx);
     let position = LeasePosition {
         term: 1,

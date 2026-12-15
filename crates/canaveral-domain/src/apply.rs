@@ -13,9 +13,11 @@ mod maintenance;
 mod mutation;
 mod network;
 mod permanent;
+mod ports;
 mod project_endpoints;
 mod project_network;
 pub(crate) mod scope;
+use ports::{CapacityReservations as _, NodeFacts as _};
 // TODO(CVRL-98): callers outside Container still name `remote_service`;
 // switch them to `container::placement` and drop this alias.
 use container::placement as remote_service;
@@ -229,8 +231,8 @@ fn terminal(reader: &impl Reader, mutation: &Mutation) -> StorageResult<bool> {
         | Mutation::FailEphemeral { .. }
         | Mutation::CancelEphemeralPreemption { .. } => true,
         Mutation::SetPlacementHold { node, hold, .. } if hold.fenced => {
-            match mutation::current_node(reader, *node) {
-                Ok(current) => !current.cluster.placement.fenced,
+            match ports::ClusterFacts::new(reader).current(*node) {
+                Ok(current) => !current.fenced,
                 Err(Failure::Rejected(_)) => false,
                 Err(Failure::Store(error)) => return Err(error),
             }
@@ -1571,8 +1573,8 @@ fn scheduler_control(reader: &impl Reader, identity: Identity) -> Decision<()> {
     let Identity::Node(actor) = identity else {
         return Err(ErrorCode::Unauthenticated.into());
     };
-    let source = mutation::current_node(reader, actor)?;
-    if source.cluster.state != NodeState::Active || !source.cluster.roles.control {
+    let source = ports::ClusterFacts::new(reader).current(actor)?;
+    if source.state != NodeState::Active || !source.control {
         return Err(ErrorCode::Forbidden.into());
     }
     Ok(())
@@ -1605,7 +1607,9 @@ fn placement_explanation(
                     continue;
                 }
             }
-            let ledger = mutation::node_ledger(reader, node.id)?;
+            let ledger = ports::ClusterReservations::new(reader, at)
+                .ledger(node.id)?
+                .ledger;
             nodes.push(scheduler::explain_node(
                 request,
                 PlacementNode {

@@ -1,5 +1,7 @@
 use super::*;
 
+mod view;
+
 // Ports Cluster consumes.
 
 /// Environment's preemption holds, as Cluster sees them. Cluster defines the
@@ -80,12 +82,10 @@ fn read_node(reader: &impl Reader, id: Uuid) -> Decision<Node> {
     }
 }
 
+/// Peers still read nodes here; Cluster and the coordinator read
+/// [`view::node_at`], the coordinator through `ports::ClusterFacts`.
 pub(in crate::apply) fn current_node(reader: &impl Reader, node: NodeActor) -> Decision<Node> {
-    let value = read_node(reader, node.node_id)?;
-    if value.cluster.incarnation != node.incarnation {
-        return Err(ErrorCode::StaleIncarnation.into());
-    }
-    Ok(value)
+    view::node_at(reader, node)
 }
 
 pub(in crate::apply) fn node_defaults(reader: &impl Reader) -> StorageResult<NodeDefaults> {
@@ -96,15 +96,12 @@ pub(in crate::apply) fn node_defaults(reader: &impl Reader) -> StorageResult<Nod
     }
 }
 
+/// Peers still read ledgers here; Cluster reads [`view::ledger`].
 pub(in crate::apply) fn node_ledger(
     reader: &impl Reader,
     id: Uuid,
 ) -> StorageResult<CapacityLedger> {
-    match reader.get(&RecordKey::CapacityLedger(id))? {
-        None => Ok(CapacityLedger::default()),
-        Some(Record::CapacityLedger(value)) => Ok(value),
-        _ => Err(StoreError::Corrupt),
-    }
+    view::ledger(&crate::apply::scope::OwnerView::reader(reader), id)
 }
 
 fn read_token(reader: &impl Reader, id: Uuid) -> Decision<JoinToken> {
@@ -201,12 +198,12 @@ fn guard_node(
     if !control && actor.node_id != expected.node_id {
         return Err(ErrorCode::NotFound.into());
     }
-    let source = current_node(reader, actor)?;
+    let source = view::node_at(reader, actor)?;
     if source.cluster.state != NodeState::Active || (control && !source.cluster.roles.control) {
         return Err(ErrorCode::Forbidden.into());
     }
     if actor != expected {
-        current_node(reader, expected)?;
+        view::node_at(reader, expected)?;
     }
     Ok(source)
 }
@@ -281,7 +278,7 @@ pub(in crate::apply) fn cluster_guard(
             ..
         } => {
             if identity.is_operator() {
-                current_node(
+                view::node_at(
                     reader,
                     NodeActor {
                         node_id: *node_id,
@@ -294,7 +291,7 @@ pub(in crate::apply) fn cluster_guard(
         | Mutation::RemoveNode { node, .. }
         | Mutation::RotateNodeIdentity { node, .. } => {
             if identity.is_operator() {
-                current_node(reader, *node)?;
+                view::node_at(reader, *node)?;
             }
         }
         Mutation::EnrolNode {
@@ -520,7 +517,7 @@ pub(in crate::apply) fn prepare(
             budgets,
             tenancy,
         } => {
-            let mut value = current_node(reader, *node)?;
+            let mut value = view::node_at(reader, *node)?;
             expect_version(value.version, version)?;
             if value.cluster.state == NodeState::Removed {
                 return Err(ErrorCode::NodeNotActive.into());
@@ -790,7 +787,7 @@ pub(in crate::apply) fn prepare(
             certificate_issuer,
             control_ca,
         } => {
-            let mut value = current_node(reader, *node)?;
+            let mut value = view::node_at(reader, *node)?;
             if value.cluster.state != NodeState::Joining {
                 return Err(ErrorCode::NodeNotActive.into());
             }
@@ -819,7 +816,7 @@ pub(in crate::apply) fn prepare(
             ca,
             enrolment_public_key,
         } => {
-            let mut value = current_node(reader, *node)?;
+            let mut value = view::node_at(reader, *node)?;
             let mut changed = match &value.cluster.control_ca {
                 Some(current) if current == ca => false,
                 Some(_) => return Err(ErrorCode::CertificateChangeForbidden.into()),
@@ -853,7 +850,7 @@ pub(in crate::apply) fn prepare(
             }
         }
         Mutation::RemoveNode { node, force } => {
-            let mut value = current_node(reader, *node)?;
+            let mut value = view::node_at(reader, *node)?;
             expect_version(value.version, version)?;
             if value.cluster.state == NodeState::Removed {
                 return Ok(Plan::new(Applied::Empty));
@@ -877,7 +874,7 @@ pub(in crate::apply) fn prepare(
             node,
             identity: replacement,
         } => {
-            let mut value = current_node(reader, *node)?;
+            let mut value = view::node_at(reader, *node)?;
             expect_version(value.version, version)?;
             if value.cluster.state != NodeState::Active {
                 return Err(ErrorCode::NodeNotActive.into());
@@ -919,7 +916,7 @@ pub(in crate::apply) fn prepare(
             previous_key,
             replacement_key,
         } => {
-            let mut value = current_node(reader, *node)?;
+            let mut value = view::node_at(reader, *node)?;
             if value.cluster.state != NodeState::Active {
                 return Err(ErrorCode::NodeNotActive.into());
             }
@@ -970,7 +967,7 @@ pub(in crate::apply) fn prepare(
             if needs.node.is_some_and(|required| required != *node) {
                 return Err(ErrorCode::VolumeNotReady.into());
             }
-            let target = current_node(reader, *node)?;
+            let target = view::node_at(reader, *node)?;
             let request = resource
                 .spec
                 .placement_for(resource.project, &target)
@@ -1005,7 +1002,7 @@ pub(in crate::apply) fn prepare(
             Ok(plan)
         }
         Mutation::ConfirmControlSet { node, confirmation } => {
-            let mut value = current_node(reader, *node)?;
+            let mut value = view::node_at(reader, *node)?;
             if value.cluster.state != NodeState::Active {
                 return Err(ErrorCode::NodeNotActive.into());
             }
@@ -1039,7 +1036,7 @@ pub(in crate::apply) fn prepare(
             request,
             slot,
         } => {
-            let value = current_node(reader, *node)?;
+            let value = view::node_at(reader, *node)?;
             let mut ledger = node_ledger(reader, node.node_id)?;
             expect_version(ledger.revision, Some(*expected_revision))?;
             request.validate()?;
@@ -1094,7 +1091,7 @@ pub(in crate::apply) fn prepare(
             expected_revision,
             hold,
         } => {
-            let mut value = current_node(reader, *node)?;
+            let mut value = view::node_at(reader, *node)?;
             let mut ledger = node_ledger(reader, node.node_id)?;
             expect_version(ledger.revision, Some(*expected_revision))?;
             if value.cluster.state != NodeState::Active
@@ -1172,37 +1169,23 @@ pub(in crate::apply) fn prepare(
     }
 }
 
-/// Admits, renews and retires a protected execution's lease ledger.
+/// Admits, renews and retires a protected execution's lease ledger, through
+/// Cluster's permit port.
 fn protected_execution(reader: &impl Reader, command: &CommandV2) -> Decision<Plan> {
-    use crate::cluster::protected::{self, AdmitRefusal, RenewRefusal};
+    use crate::apply::ports::{ClusterPermits, ExecutionPermits};
     let mut plan = Plan::new(Applied::Empty);
-    let staged = match &command.mutation {
+    match &command.mutation {
         Mutation::AdmitProtectedExecution { admission } => {
-            protected::admit(&plan.view(reader), admission)?.map_err(|refusal| match refusal {
-                AdmitRefusal::Lease(LeaseRefusal::SharedContainerHost) => ErrorCode::NoEligibleNode,
-                AdmitRefusal::Lease(_) => ErrorCode::InvalidRequest,
-                AdmitRefusal::Taken => ErrorCode::AlreadyExists,
-            })?
+            ClusterPermits.admit(&mut plan, reader, admission)?
         }
         Mutation::RenewProtectedExecution {
             renewal,
             committing_term,
-        } => {
-            protected::renew(&plan.view(reader), renewal, *committing_term)?.map_err(|refusal| {
-                match refusal {
-                    RenewRefusal::Lease(_) => ErrorCode::InvalidRequest,
-                    RenewRefusal::Code(code) => code,
-                }
-            })?
-        }
+        } => ClusterPermits.renew(&mut plan, reader, renewal, *committing_term)?,
         Mutation::RetireProtectedExecution {
             execution_generation,
-        } => protected::retire(&plan.view(reader), *execution_generation)?
-            .ok_or(ErrorCode::NotFound)?,
+        } => ClusterPermits.retire(&mut plan, reader, *execution_generation)?,
         _ => return Err(StoreError::Corrupt.into()),
-    };
-    for write in staged {
-        plan.stage(write);
     }
     Ok(plan)
 }
@@ -1268,7 +1251,7 @@ fn unassign(
     revision: Version,
     at: Timestamp,
 ) -> Decision<Plan> {
-    let value = current_node(reader, node)?;
+    let value = view::node_at(reader, node)?;
     let mut ledger = node_ledger(reader, node.node_id)?;
     ledger.release(workload_id, revision)?;
     if ledger.revision == revision {
