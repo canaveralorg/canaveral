@@ -711,12 +711,14 @@ cache refresh in the elapsed time.
 
 On 15 December 2026 the first [draft](https://github.com/seventwo-studio/canaveral/actions/runs/49580926912/job/152671796345)
 took 1:48. The boundary check took 15 seconds and the combined boundary
-and Python policy tests took 39 seconds. Together they consumed 54 seconds
+and Python policy tests took 39 seconds, including 38.6 seconds for the
+seeded boundary violations. Together they consumed 54 seconds
 of the one-minute budget before the planner and gate tests ran.
 
 | Stage | Target | Elapsed per run (min:sec) | Median |
 | --- | ---: | --- | ---: |
 | Ready | < 5:00 | [3:02](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036), [3:25](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886), [2:56](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [1:52](https://github.com/seventwo-studio/canaveral/actions/runs/49579105905) | Pending fifth run |
+| Queue | < 15:00 | [13:35](https://github.com/seventwo-studio/canaveral/actions/runs/49568691933), [13:27](https://github.com/seventwo-studio/canaveral/actions/runs/49579373042), [15:05](https://github.com/seventwo-studio/canaveral/actions/runs/49579376215), [13:05](https://github.com/seventwo-studio/canaveral/actions/runs/49579383089), [14:14](https://github.com/seventwo-studio/canaveral/actions/runs/49579581422) | 13:35, met |
 
 ### Hosted checklist
 
