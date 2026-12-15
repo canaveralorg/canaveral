@@ -1,22 +1,45 @@
-//! Draws the application's real shell into an image, without a display.
+//! Draws the application's real shell into an image, without a display. The
+//! session comes from a fake API, so nothing reaches a network.
 
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc, thread, time::Duration};
+
+#[path = "../../tests/common/fixture.rs"]
+#[allow(dead_code)]
+mod fixture;
 
 use canaveral_console::{
-    init, kit,
+    bridge, init, kit,
     model::{palette::Appearance, route::Route},
     shell::Shell,
     window_options,
 };
+use canaveral_sdk::testing::FakeResponse;
+use fixture::Fixture;
 use gpui_kit::{
     platform, px, size, test::TestWindowExt as _, Bounds, HeadlessAppContext, Result, WindowBounds,
 };
 use image::RgbaImage;
 
+/// The session to show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FakeSession {
+    /// Nobody has signed in.
+    SignedOut,
+    /// Ada Example, a member of two organisations.
+    SignedIn,
+    /// The API is still answering.
+    Connecting,
+    /// The API no longer accepts the saved session.
+    Expired,
+    /// The API cannot be reached.
+    Unreachable,
+}
+
 /// What to draw.
 pub struct Snapshot {
     pub route: Route,
     pub appearance: Appearance,
+    pub session: FakeSession,
     /// Width and height of the window's content, in points.
     pub size: (u16, u16),
     /// Pixels for each point. A Retina display has 2.
@@ -27,14 +50,30 @@ pub struct Snapshot {
 
 /// Call this on the main thread, where GPUI expects the code for macOS to run.
 pub fn render(snapshot: &Snapshot) -> Result<RgbaImage> {
+    let fixture = match snapshot.session {
+        FakeSession::SignedOut => Fixture::signed_out(),
+        _ => Fixture::signed_in(),
+    };
+    match snapshot.session {
+        FakeSession::SignedOut => {}
+        FakeSession::SignedIn => fixture.answer_me(),
+        FakeSession::Connecting => fixture.api.hang("getMe"),
+        FakeSession::Expired => fixture
+            .api
+            .reply("getMe", FakeResponse::problem(401, "unauthenticated")),
+        FakeSession::Unreachable => fixture.api.disconnect("getMe"),
+    }
+
     let mut cx = HeadlessAppContext::with_platform(
         platform::current_platform(true).text_system(),
         Arc::new(gpui_kit::assets::Assets),
         platform::current_headless_renderer,
     );
+    // The SDK's runtime has threads of its own.
+    cx.allow_parking();
     let opened = Rc::new(RefCell::new(None));
     cx.update(|cx| {
-        init(cx);
+        init(fixture.connection(), cx);
         let (width, height) = snapshot.size;
         let mut options = window_options();
         options.window_bounds = Some(WindowBounds::Windowed(Bounds {
@@ -48,6 +87,7 @@ pub fn render(snapshot: &Snapshot) -> Result<RgbaImage> {
     });
     cx.run_until_parked();
     let (window, shell) = opened.take().expect("the window has opened")?;
+    settle(&mut cx);
 
     cx.simulate_window_scale_factor_change(window, snapshot.scale);
     cx.update(|cx| kit::theme::apply(snapshot.appearance, cx));
@@ -58,7 +98,19 @@ pub fn render(snapshot: &Snapshot) -> Result<RgbaImage> {
             window.press(key, cx);
         }
     })?;
-    cx.run_until_parked();
+    settle(&mut cx);
     cx.update_window(window, |_, window, cx| window.render_frame(cx))?;
     cx.capture_screenshot(window)
+}
+
+/// Waits for the SDK's answers, or a second for one that never comes.
+fn settle(cx: &mut HeadlessAppContext) {
+    for _ in 0..1_000 {
+        cx.run_until_parked();
+        if cx.update(|cx| bridge::pending(cx)) == 0 {
+            cx.run_until_parked();
+            return;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
 }

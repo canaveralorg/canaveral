@@ -1,0 +1,119 @@
+//! Changes that were sent, kept by the application rather than by the view
+//! that started them.
+//!
+//! A view can close while its change is on the way. The store keeps the SDK's
+//! call, so the outcome still arrives, and trying again sends the same
+//! operation ID and body: the API answers with the first outcome instead of
+//! making the change twice.
+
+use std::collections::HashMap;
+
+use canaveral_sdk::{Call, Error};
+use gpui_kit::{App, AppContext as _, Context, Entity, Global, Task};
+use serde_json::Value;
+
+use crate::bridge;
+
+/// Names one change in the store.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub struct MutationId(u64);
+
+/// Where a change stands.
+#[derive(Clone, Debug)]
+pub enum MutationState {
+    Sending,
+    /// The API's answer.
+    Done(Value),
+    /// The API refused, or the outcome is unknown: see
+    /// [`Error::UncertainMutation`].
+    Failed(Error),
+}
+
+struct Entry {
+    call: Call,
+    state: MutationState,
+    /// Owned here, so closing a view does not abort the request.
+    _sending: Option<Task<()>>,
+}
+
+/// Every change of this run of the application, until it is forgotten.
+#[derive(Default)]
+pub struct Mutations {
+    next: u64,
+    entries: HashMap<MutationId, Entry>,
+}
+
+struct MutationsGlobal(Entity<Mutations>);
+
+impl Global for MutationsGlobal {}
+
+pub(super) fn init(cx: &mut App) {
+    let mutations = cx.new(|_| Mutations::default());
+    cx.set_global(MutationsGlobal(mutations));
+}
+
+impl Mutations {
+    pub fn global(cx: &App) -> Entity<Self> {
+        cx.global::<MutationsGlobal>().0.clone()
+    }
+
+    /// Sends a change and keeps it until [`Mutations::forget`].
+    pub fn send(&mut self, call: Call, cx: &mut Context<Self>) -> MutationId {
+        let id = MutationId(self.next);
+        self.next += 1;
+        self.entries.insert(
+            id,
+            Entry {
+                call,
+                state: MutationState::Sending,
+                _sending: None,
+            },
+        );
+        self.dispatch(id, cx);
+        id
+    }
+
+    /// Sends a change that failed again, with the same operation ID and body.
+    pub fn retry(&mut self, id: MutationId, cx: &mut Context<Self>) {
+        if matches!(self.state(id), Some(MutationState::Failed(_))) {
+            self.dispatch(id, cx);
+        }
+    }
+
+    pub fn state(&self, id: MutationId) -> Option<&MutationState> {
+        self.entries.get(&id).map(|entry| &entry.state)
+    }
+
+    /// Whether the API may have made the change, even if it failed since.
+    pub fn may_have_committed(&self, id: MutationId) -> bool {
+        self.entries
+            .get(&id)
+            .is_some_and(|entry| entry.call.may_have_committed())
+    }
+
+    pub fn forget(&mut self, id: MutationId) {
+        self.entries.remove(&id);
+    }
+
+    fn dispatch(&mut self, id: MutationId, cx: &mut Context<Self>) {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        entry.state = MutationState::Sending;
+        // A clone of the call is the same operation.
+        let sending = bridge::run(cx, entry.call.clone().send());
+        entry._sending = Some(cx.spawn(async move |this, cx| {
+            let state = match sending.await {
+                Ok(response) => MutationState::Done(response.data),
+                Err(error) => MutationState::Failed(error),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if let Some(entry) = this.entries.get_mut(&id) {
+                    entry.state = state;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+}

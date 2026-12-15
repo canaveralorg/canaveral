@@ -3,20 +3,21 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    div, prelude::FluentBuilder as _, Action as _, App, AppContext as _, Context, Entity,
-    FocusHandle, InteractiveElement as _, IntoElement, KeyBinding, KeyBindingContextPredicate,
-    Menu, MenuItem, ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TestSupportExt as _, Window,
+    div, prelude::FluentBuilder as _, Action as _, AnyElement, App, AppContext as _, Context,
+    Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyBinding,
+    KeyBindingContextPredicate, Menu, MenuItem, ParentElement as _, Render, Role,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window,
 };
 
 use crate::{
+    api::Session,
     kit::{self, Icon, NavigationItem},
     model::{
         history::History,
         route::{Route, SECTIONS},
-        session::Session,
         text,
     },
+    screens::account::AccountScreen,
 };
 
 gpui_kit::actions!(console, [GoBack, GoForward, Quit]);
@@ -69,12 +70,14 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 pub struct Shell {
-    session: Session,
+    session: Entity<Session>,
+    account: Entity<AccountScreen>,
     history: History,
     back: FocusHandle,
     forward: FocusHandle,
     content: FocusHandle,
     _appearance: Subscription,
+    _session: Subscription,
 }
 
 impl Shell {
@@ -83,23 +86,30 @@ impl Shell {
     }
 
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let session = Session::default();
+        let session = Session::global(cx);
+        let observing = cx.observe(&session, |_, _, cx| cx.notify());
         let content = cx.focus_handle();
         // Keys reach the window's actions only while something has focus.
         window.focus(&content, cx);
         Self {
             session,
-            history: History::new(session.start()),
+            account: cx.new(AccountScreen::new),
+            history: History::new(Route::Connection),
             back: cx.focus_handle(),
             forward: cx.focus_handle(),
             content,
             _appearance: kit::theme::follow_system(window, cx),
+            _session: observing,
         }
     }
 
     /// The current screen.
     pub fn route(&self) -> Route {
         self.history.current()
+    }
+
+    pub fn account(&self) -> &Entity<AccountScreen> {
+        &self.account
     }
 
     pub fn go_to(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
@@ -150,7 +160,7 @@ impl Shell {
         kit::navigation(
             text::NAVIGATION,
             groups.collect(),
-            text::session_status(self.session),
+            text::session_status(self.session.read(cx).state()),
             cx,
         )
     }
@@ -203,9 +213,41 @@ impl Shell {
                     .px_6()
                     .pt_6()
                     .pb_6()
-                    .child(kit::paragraphs(text::paragraphs(route, self.session), cx)),
+                    .child(self.content(route, cx)),
             )
             .child(kit::announcement("screen", route.title()))
+    }
+}
+
+impl Shell {
+    /// What the current screen shows below its title.
+    fn content(&self, route: Route, cx: &mut Context<Self>) -> AnyElement {
+        match route {
+            Route::Account => self.account.clone().into_any_element(),
+            Route::Connection => {
+                let session = self.session.read(cx);
+                let state = session.state();
+                let retry = state.can_retry();
+                let paragraphs = text::connection(state, session.address());
+                let session = self.session.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(kit::paragraphs("connection", paragraphs, cx))
+                    .when(retry, |this| {
+                        this.child(kit::button(
+                            "try-again",
+                            text::TRY_AGAIN,
+                            move |_, _, cx| {
+                                session.update(cx, |session, cx| session.connect(cx));
+                            },
+                        ))
+                    })
+                    .into_any_element()
+            }
+            _ => kit::paragraphs("not-built", text::not_built(route), cx).into_any_element(),
+        }
     }
 }
 

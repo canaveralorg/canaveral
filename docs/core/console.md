@@ -4,15 +4,29 @@ Canaveral Console is the native desktop application for Canaveral, written in
 Rust with GPUI ([D73](../architecture.md#decision-log)). It lives in
 `apps/console`, and its package and binary are called `canaveral-console`.
 
-**It does not connect to anything yet.** Today it is one window with the
-navigation, the history and the theme. Every screen except the connection screen
-says only that it is not built. There is no release, bundle or installer, and the
-application has not been accepted in a real window on any platform.
+**It reads one screen so far.** Today it is one window with the navigation, the
+history and the theme. It uses the session of the command line tool, and the
+account screen shows who is signed in. It cannot sign in itself yet. Every other
+screen except the connection screen says only that it is not built. There is no
+release, bundle or installer, and the application has not been accepted in a
+real window or against a real installation on any platform.
 
 ## Rules
 
-- **Only the Rust SDK reaches the API.** The Console contains no HTTP client and
-  no wire types of its own. The SDK is added with the first change that needs it.
+- **Only the [Rust SDK](sdk.md) reaches the API.** The Console contains no HTTP
+  or WebSocket client and no wire types of its own, and its manifest names none.
+- **Only `src/api/` names what reaches the API**: the SDK client, its calls,
+  credentials and the session file. Every other module gets plain data and the
+  SDK's error types from it.
+- **The SDK runs on a tokio runtime that the application owns.** `src/bridge.rs`
+  keeps it as a GPUI global, and its `run` turns an SDK future into a GPUI task.
+  Dropping that task aborts the request. So a view never owns the task of a
+  change it started: it hands the SDK's `Call` to `api::Mutations`, which
+  outlives the view, sends it and keeps the outcome. Trying again sends the same
+  `Call`, with the same operation ID and body, so the API can tell it is a retry.
+- **Every error is worded in one place**, `src/model/errors.rs`: what happened,
+  and what to do. Each error code of the SDK has its own words, and a test fails
+  when a new code has none. An unknown code is named in the text.
 - **It is its own workspace**, with its own `Cargo.lock` and
   `rust-toolchain.toml`. GPUI 0.3 needs Rust 1.100, because `gpui-macros` 0.3.0
   uses `trim_prefix`, which 1.99.1 does not have as a stable function. The core
@@ -31,7 +45,8 @@ application has not been accepted in a real window on any platform.
   out of the accessibility tree.
 - **No invented data.** A screen that has nothing to show says so.
 
-`tests/boundaries.rs` checks the two module rules.
+`tests/boundaries.rs` checks the rules on the SDK, `src/api/`, GPUI Kit and
+`src/model/`.
 
 ## Layout
 
@@ -40,10 +55,41 @@ application has not been accepted in a real window on any platform.
 | `src/main.rs` | Starts the application |
 | `src/lib.rs` | The window and its options |
 | `src/shell.rs` | Navigation, history, keys, menu and the current screen |
-| `src/model/` | Routes, history, session, palette and every string |
+| `src/model/` | Routes, history, session, account, palette, error text and every string |
 | `src/kit/` | The controls and the theme, on GPUI Kit |
+| `src/bridge.rs` | The tokio runtime and the step from an SDK future to a GPUI task |
+| `src/api/` | The SDK client, the session and the changes that were sent |
+| `src/screens/` | Screens with data of their own, such as the account |
 | `tests/` | Tests of the whole window, without a display |
 | `examples/snapshot/` | Draws a screen to a PNG file, for development |
+
+## Session
+
+The Console shares the session of the command line tool, so a person who ran
+`canaveral login` is signed in when the Console starts. It reads the same
+settings, when it starts:
+
+| Variable | Means | Without it |
+| --- | --- | --- |
+| `CANAVERAL_CORE_API` | The address of the installation | `http://127.0.0.1:8080` |
+| `CANAVERAL_CORE_CA_CERT` | The certificate authority for `https` | Required for `https` |
+| `CANAVERAL_CORE_SESSION_FILE` | The session file | The SDK's shared file, `SessionStore::shared()` |
+
+The Console only reads the session file. It uses the session when the file holds
+one for the same address, and then asks the API who is signed in. The session
+model in `src/model/session.rs` has these states:
+
+| State | When | The screens show |
+| --- | --- | --- |
+| Connecting | Reading the file and asking the API | Loading |
+| Signed in | The API answered who is signed in | The data |
+| Signed out | No session, one for another address, or a file it cannot read | How to sign in, and Try again |
+| Session ended | The API refused the session | How to sign in again, and Try again |
+| Connection lost | The API could not be reached or answered wrongly | What happened, and Try again |
+
+A read that the API refuses for an ended session ends the session everywhere.
+Other errors stay on the screen that read. Reads are not tried again on their
+own: a person chooses Try again.
 
 ## Theme
 
@@ -85,7 +131,9 @@ cargo deny check
 
 The tests run GPUI without a display. They click, press keys and read the
 accessibility tree, but they do not say how the window looks or what a screen
-reader says.
+reader says. They reach the API only through the SDK's `testing::FakeApi`, and
+keep the session in a temporary file, so no test uses the network or your own
+session.
 
 ### See a screen without a display
 
@@ -94,11 +142,14 @@ reader says.
 ```sh
 cargo run --example snapshot -- nodes.png --route nodes --appearance dark
 cargo run --example snapshot -- focus.png --size 900x600 --scale 2 --keys tab,down
+cargo run --example snapshot -- account.png --route account --session signed-in
 ```
 
 The default is the connection screen in light, 1280 by 800 points, with one
 pixel for each point. `--scale 2` matches a Retina display. `--keys` presses keys
-first, which shows the keyboard focus. Look at both appearances when you change
+first, which shows the keyboard focus. `--session` picks the session of a fake
+API, with invented data: `signed-out` (the default), `signed-in`, `connecting`,
+`expired` or `unreachable`. Look at both appearances when you change
 what a screen looks like, and do not commit the images.
 
 The image has the window's content, without the title bar that the system draws.
@@ -126,9 +177,12 @@ Each step is one change, in this order.
 
 - [x] Workspace, window and tests
 - [x] Theme, shell and navigation
-- [ ] Tokio bridge, a fake client and error text
+- [x] Tokio bridge, a fake client and error text. This change also reads the
+  session of the command line tool and adds a read-only account screen.
 - [ ] Profiles, sign-in, setup and sign-out
-- [ ] Live-data entity and the account screen
+- [ ] Live-data entity and the account screen. The account screen reads once
+  and has its loading, empty, error and signed-out states. It does not follow
+  changes yet.
 - [ ] Mutation and one-time credential dialogs, profile edit and invitations
 - [ ] Installation, organisations and diagnostics
 - [ ] Organisation members, invitations and audit

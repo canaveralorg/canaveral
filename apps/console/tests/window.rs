@@ -1,25 +1,28 @@
 //! The application's window and its shell, on GPUI's headless test platform.
+//! Nobody is signed in here: `tests/session.rs` covers the session.
+
+mod common;
 
 use canaveral_console::{
-    init, kit,
-    model::{palette::Appearance, route::Route, session::Session, text},
+    api::Session,
+    kit,
+    model::{palette::Appearance, route::Route, text},
     shell::Shell,
     window_options,
 };
+use common::{settle, Fixture};
 use gpui_kit::{
     test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _},
     AnyWindowHandle, App, AppContext as _, Entity, Modifiers, Role, TestAppContext,
     VisualTestContext, Window,
 };
 
-/// Opens the window the way the application does.
+/// Opens the window, signed out, once the session has been read.
 async fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Shell>) {
-    cx.update(|cx| {
-        init(cx);
-        gpui_kit::open_window(window_options(), cx, Shell::build)
-    })
-    .await
-    .unwrap()
+    let fixture = Fixture::signed_out();
+    let opened = common::open(cx, fixture.connection()).await;
+    settle(cx);
+    opened
 }
 
 /// Opens the window and runs a test against its shell.
@@ -110,7 +113,8 @@ async fn a_click_goes_to_a_screen(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn the_navigation_works_from_the_keyboard(cx: &mut TestAppContext) {
     in_shell(cx, |shell, window, cx| {
-        press(window, cx, &["tab", "down", "down"]);
+        // Back and Forward are disabled, so the navigation is right before.
+        press(window, cx, &["shift-tab", "down", "down"]);
         assert_eq!(
             shell.read(cx).route(),
             Route::Connection,
@@ -157,18 +161,22 @@ async fn back_and_forward_retrace_the_screens(cx: &mut TestAppContext) {
 async fn tab_follows_the_reading_order(cx: &mut TestAppContext) {
     in_shell(cx, |_, window, cx| {
         assert_eq!(focus(window), "content", "keys work as the window opens");
-        press(window, cx, &["tab"]);
-        assert_eq!(focus(window), "navigation");
-        press(window, cx, &["tab"]);
-        assert_eq!(focus(window), "navigation", "both buttons are disabled");
-
-        // Something behind and something ahead enables both.
-        press(window, cx, &["secondary-2", "secondary-3", "secondary-["]);
-        for expected in [text::BACK, text::FORWARD, "navigation"] {
+        // The next stop after the screen is on it, and Back and Forward are
+        // disabled.
+        for expected in [text::TRY_AGAIN, "navigation", text::TRY_AGAIN] {
             press(window, cx, &["tab"]);
             assert_eq!(focus(window), expected);
         }
-        for expected in [text::FORWARD, text::BACK, "navigation"] {
+        press(window, cx, &["shift-tab"]);
+        assert_eq!(focus(window), "navigation");
+
+        // Something behind and something ahead enables both.
+        press(window, cx, &["secondary-2", "secondary-3", "secondary-["]);
+        for expected in [text::BACK, text::FORWARD, text::TRY_AGAIN, "navigation"] {
+            press(window, cx, &["tab"]);
+            assert_eq!(focus(window), expected);
+        }
+        for expected in [text::TRY_AGAIN, text::FORWARD, text::BACK, "navigation"] {
             press(window, cx, &["shift-tab"]);
             assert_eq!(focus(window), expected);
         }
@@ -194,7 +202,7 @@ async fn the_focus_survives_the_ends_of_the_history(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn changing_the_appearance_keeps_the_place(cx: &mut TestAppContext) {
     in_shell(cx, |shell, window, cx| {
-        press(window, cx, &["tab", "down", "enter"]);
+        press(window, cx, &["shift-tab", "down", "enter"]);
         for appearance in [Appearance::Dark, Appearance::Light] {
             kit::theme::apply(appearance, cx);
             window.render_frame(cx);
@@ -217,13 +225,20 @@ async fn a_screen_reader_gets_every_screen(cx: &mut TestAppContext) {
             shell.update(cx, |shell, cx| shell.go_to(route, window, cx));
             window.render_frame(cx);
             let tree = window.debug_a11y_tree_json().unwrap();
-            let mut expected = text::paragraphs(route, Session::default());
+            let session = Session::global(cx);
+            let session = session.read(cx);
+            let state = session.state();
+            let mut expected = match route {
+                Route::Connection => text::connection(state, session.address()),
+                Route::Account => text::account_unavailable(state),
+                _ => text::not_built(route),
+            };
             expected.extend([
                 r#""role": "Navigation""#.into(),
                 r#""role": "Main""#.into(),
                 r#""role": "Heading""#.into(),
                 r#""role": "Status""#.into(),
-                text::session_status(Session::default()).into(),
+                text::session_status(state),
             ]);
             for text in expected {
                 assert!(tree.contains(&text), "{route:?} lacks {text}: {tree}");
