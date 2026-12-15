@@ -5266,6 +5266,16 @@ coverage:
           - release::pre-tag resolve pins a successful main candidate and its digest without reading a tag
           - release::the release workflow publishes a resolved candidate on its tag and dispatches only a pinned dry run
   - capabilities:
+      - feature:release-trial-service-account
+    checks:
+      - job: core/tools
+        tests:
+          - release::the trial installs, signs in and uninstalls a candidate
+          - release::a root caller still runs private probes as the service account
+          - release::on macOS the trial restarts through launchd and checks the macOS paths
+          - release::the trial upgrades from a previous release and keeps its state
+          - release::a failed step still uninstalls and fails the trial
+  - capabilities:
       - feature:release-record
     checks:
       - job: core/tools

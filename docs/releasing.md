@@ -329,9 +329,13 @@ Each step records its result and duration in the evidence file:
    first.
 4. **versions**: `canaverald --version`, `canaveral --version` and
    `canaverald --state-format-version` must match `release.json`.
-5. **sign-in**: wait until `canaverald status --local --system` succeeds and
-   the API answers, redeem the installer's setup credential with a new
-   password, sign in for a bearer session and read `GET /api/v1/me`.
+5. **sign-in**: wait until the installed daemon's `status --local --system`
+   succeeds and the API answers, read the pending credential with
+   `setup-credential --system`, redeem it with a new password, sign in for
+   a bearer session and read `GET /api/v1/me`. The two local commands run as
+   the installed service account, `canaveral-core` on Linux and
+   `_canaveral_core` on macOS, because they check that the caller owns the
+   private state or credential.
 6. **restart**: restart the service, `systemctl restart canaveral-core.service`
    on Linux and `launchctl kickstart -k system/com.canaveral.core` on macOS,
    wait for it and sign in again with the same account.
