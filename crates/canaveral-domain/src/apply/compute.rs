@@ -1,9 +1,17 @@
-//! The Compute owner's apply checks for virtual machines.
-//!
-//! `crate::apply::compute` is distinct from the VM spec module
-//! `crate::compute`.
+//! Transaction adapter for Compute's VM lease facts and by-kind records.
 
-use crate::apply::*;
+use super::{
+    permanent,
+    scope::{OwnedKey, Owner, Staged},
+    Decision, Failure, Identity, Reader, Record, RecordKey,
+};
+use crate::store::{StorageResult, StoreError};
+use canaveral_domain_cluster::{
+    Node, PermanentProtection, PermanentRestart, PermanentRun, PermanentWork,
+};
+use canaveral_domain_compute::VmLeaseFacts;
+use canaveral_domain_foundation::{Collection, Object, PermanentKind, ProjectScope};
+use canaveral_domain_storage::VolumeAccess;
 
 /// Whether `work` is the current, committed and placed VM replica that a
 /// protected lease may bind to: the node's runnable permit, the exact
@@ -26,20 +34,17 @@ pub(crate) fn committed_vm_work(
             work.object,
             work.replica,
         )?;
-        Ok(view.runnable
-            && view.permit == Some(work.permit)
-            && view.reservation
-                == Some(PermanentReservation {
-                    object: work.object,
-                    replica: work.replica,
-                    generation: work.generation(),
-                    node: work.node(),
-                })
-            && view.reservation_revision == work.permit.reservation_revision
-            && view.resource.project == project
-            && view.resource.state != PermanentState::Deleting
-            && view.resource.generation == work.generation()
-            && view.volumes.access == VolumeAccess::Ready)
+        Ok(VmLeaseFacts {
+            runnable: view.runnable,
+            permit: view.permit,
+            reservation: view.reservation,
+            reservation_revision: view.reservation_revision,
+            project: view.resource.project,
+            state: view.resource.state,
+            generation: view.resource.generation,
+            volumes_ready: view.volumes.access == VolumeAccess::Ready,
+        }
+        .binds(project, work))
     };
     match check() {
         Ok(result) => Ok(result),
@@ -132,16 +137,6 @@ impl VmView {
     /// Stages the VM's protection class; `None` prunes it.
     pub(in crate::apply) fn protection(self, protection: Option<PermanentProtection>) -> Staged {
         Staged::new(VmProtectionKey(self.object), protection)
-    }
-}
-
-/// Whether a VM exit restarts. A VM has one workload and restarts on every
-/// exit (the `always` policy); an exit that names a container is not a VM
-/// exit and is refused, as before.
-pub(in crate::apply) fn vm_exit_restarts(container: Option<u16>) -> Decision<bool> {
-    match container {
-        None => Ok(true),
-        Some(_) => Err(ErrorCode::InvalidRequest.into()),
     }
 }
 

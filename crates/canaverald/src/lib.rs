@@ -9,6 +9,14 @@ pub mod acme;
 mod api;
 mod auth;
 mod capability_store;
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+#[path = "config/compose.rs"]
+pub mod compose;
+#[cfg(not(any(test, feature = "testing")))]
+#[allow(dead_code, unreachable_pub)]
+#[path = "config/compose.rs"]
+mod compose;
 pub mod compute;
 #[doc(hidden)]
 pub mod container_output;

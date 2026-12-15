@@ -1,11 +1,16 @@
 use crate::{
-    Bucket, EphemeralCapacity, ErrorCode, HostPlatform, HostRole, Node, NodeActor, NodeTenancy,
-    Object, PlacementRequest, ProjectScope, Resources, ServiceSpec, Timestamp, Version, VmSpec,
-    WorkloadKind, MAX_SERVICE_CONTAINERS, MAX_SERVICE_REPLICAS,
+    Bucket, EphemeralCapacity, ErrorCode, HostPlatform, HostRole, Node, NodeTenancy, Object,
+    PlacementRequest, ProjectScope, Resources, ServiceSpec, Version, VmSpec, WorkloadKind,
 };
 pub use canaveral_domain_foundation::PermanentKind;
 // Cluster's execution-permit contract, at its pre-move paths.
-pub use crate::cluster::{PermanentProtection, PermanentWork, ReportPermit};
+pub use crate::cluster::{
+    PermanentExit, PermanentHold, PermanentObservation, PermanentObservationState,
+    PermanentProtection, PermanentReservation, PermanentResolution, PermanentRun,
+    PermanentRunUpdate, ReportPermit,
+};
+use canaveral_domain_foundation::label;
+pub use canaveral_domain_foundation::{ImageRef, PermanentState, SecretRef, VolumeRef};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -32,24 +37,6 @@ impl PermanentManager {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImageRef {
-    pub id: Uuid,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VolumeRef {
-    pub id: Uuid,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SecretRef {
-    pub id: Uuid,
-}
-
 pub use crate::network::route::{RouteAudience, RouteBackend, RouteListener, RouteSpec};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -66,13 +53,6 @@ pub struct PermanentSpec {
     pub schema_version: u16,
     pub name: String,
     pub workload: PermanentConfig,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermanentState {
-    Desired,
-    Deleting,
 }
 
 #[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq, Serialize, Deserialize)]
@@ -294,138 +274,6 @@ impl PlacementBlockReason {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermanentHold {
-    Create,
-    Start,
-    Stop,
-    Destroy,
-    Observe,
-}
-
-impl PermanentHold {
-    pub const fn reason(self) -> &'static str {
-        match self {
-            Self::Create => "execution_create_indeterminate",
-            Self::Start => "execution_start_indeterminate",
-            Self::Stop => "execution_stop_indeterminate",
-            Self::Destroy => "execution_destroy_indeterminate",
-            Self::Observe => "execution_observation_indeterminate",
-        }
-    }
-
-    /// A remote start hold whose host accepted the launch but never
-    /// confirmed a start.
-    pub const LAUNCH_UNCONFIRMED: &'static str = "execution_launch_unconfirmed";
-    /// A remote start hold whose host reported a start and then stopped
-    /// confirming that it still supervises the replica.
-    pub const SUPERVISION_LOST: &'static str = "execution_supervision_lost";
-
-    /// Whether a condition reason names a start hold. Remote start holds
-    /// stored before the two remote reasons existed carry the generic start
-    /// reason, which a local start hold still uses.
-    pub fn is_start_reason(reason: &str) -> bool {
-        [
-            Self::Start.reason(),
-            Self::LAUNCH_UNCONFIRMED,
-            Self::SUPERVISION_LOST,
-        ]
-        .contains(&reason)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermanentResolution {
-    Running,
-    Stopped,
-    Absent,
-    Operator,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    content = "value",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum PermanentRunUpdate {
-    Track { retiring: bool },
-    MarkDispatched { operation_id: Uuid, unstarted: bool },
-    Hold(PermanentHold),
-    Resolve(PermanentResolution),
-    Observe(PermanentObservation),
-    Cleaned,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PermanentRun {
-    pub work: PermanentWork,
-    pub retiring: bool,
-    pub first_dispatch: Option<Uuid>,
-    pub hold: Option<PermanentHold>,
-    pub resolution: Option<PermanentResolution>,
-    pub sample: Option<PermanentObservation>,
-    pub exit: Option<PermanentExit>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PermanentObservation {
-    pub sequence: Version,
-    pub exits: u32,
-    pub restarts: u32,
-    pub state: PermanentObservationState,
-    /// A known absence or stop outside initial creation is uncertain unless
-    /// it matches an accepted exit or a retiring permit.
-    pub uncertain_if_live: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase"
-)]
-pub enum PermanentObservationState {
-    Running {
-        ready: bool,
-    },
-    Stopped,
-    Absent,
-    Exited {
-        container: Option<u16>,
-        failed: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pending_hold: Option<PermanentHold>,
-    },
-    Indeterminate {
-        reason: PermanentHold,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PermanentExit {
-    pub count: u32,
-    pub observed_at: Timestamp,
-    pub restart: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PermanentRestart {
-    pub generation: Version,
-    /// Exit attempts accumulated across permits at this generation.
-    #[serde(default)]
-    pub attempts: u32,
-    /// None means the policy suppresses another execution at this generation.
-    pub retry_at: Option<Timestamp>,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PermanentReconcileItem {
     pub object: Object,
@@ -442,16 +290,6 @@ pub struct PermanentSlot {
     pub object: Object,
     pub replica: u16,
     pub generation: Version,
-}
-
-/// Immutable identity of a committed declarative reservation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PermanentReservation {
-    pub object: Object,
-    pub replica: u16,
-    pub generation: Version,
-    pub node: NodeActor,
 }
 
 /// Linearizable view for a scheduler or the node holding this execution grant.
@@ -478,7 +316,7 @@ pub struct PermanentExecution {
 impl PermanentSpec {
     pub fn volume_ids(&self) -> BTreeSet<Uuid> {
         match &self.workload {
-            PermanentConfig::Vm(vm) => crate::compute::vm_volume_ids(vm),
+            PermanentConfig::Vm(vm) => canaveral_domain_compute::vm_volume_ids(vm),
             PermanentConfig::Service(service) => service
                 .containers
                 .iter()
@@ -538,7 +376,7 @@ impl PermanentSpec {
             PermanentConfig::Vm(vm) => (
                 vm.architecture.as_str(),
                 HostRole::Vm,
-                crate::compute::vm_workload_kind(&vm.boot),
+                canaveral_domain_compute::vm_workload_kind(&vm.boot),
             ),
             PermanentConfig::Service(service) => (
                 service.architecture.as_str(),
@@ -586,7 +424,7 @@ impl PermanentSpec {
             PermanentConfig::Vm(vm) => (
                 &vm.architecture,
                 HostRole::Vm,
-                crate::compute::vm_workload_kind(&vm.boot),
+                canaveral_domain_compute::vm_workload_kind(&vm.boot),
             ),
             PermanentConfig::Service(service) => {
                 if node.inventory.platform == HostPlatform::Macos
@@ -634,48 +472,8 @@ impl PermanentSpec {
         }
         let resources = self.replica_resources();
         let valid = match &self.workload {
-            PermanentConfig::Vm(vm) => crate::compute::vm_valid(vm),
-            PermanentConfig::Service(service) => {
-                if !architecture(&service.architecture)
-                    || !(1..=MAX_SERVICE_REPLICAS).contains(&service.replicas)
-                    || !(1..=MAX_SERVICE_CONTAINERS).contains(&service.containers.len())
-                {
-                    return Err(ErrorCode::InvalidRequest);
-                }
-                if service.replicas > 1
-                    && service
-                        .containers
-                        .iter()
-                        .any(|container| !container.volumes.is_empty())
-                {
-                    return Err(ErrorCode::VolumeWriterBusy);
-                }
-                let mut names = BTreeSet::new();
-                let mut ports = BTreeSet::new();
-                let mut numbers = BTreeSet::new();
-                service.containers.iter().all(|container| {
-                    label(&container.name)
-                        && names.insert(&container.name)
-                        && !container.image.id.is_nil()
-                        && container.resources != Resources::default()
-                        && container.ports.len() <= 8
-                        && container.ports.iter().all(|port| {
-                            label(&port.name)
-                                && port.port != 0
-                                && ports.insert(&port.name)
-                                && numbers.insert(port.port)
-                        })
-                        && attachments(&container.volumes, &container.secrets)
-                        && container.process_valid()
-                        && container.health_check.as_ref().is_none_or(|check| {
-                            (1..=3600).contains(&check.interval_seconds)
-                                && (1..=check.interval_seconds).contains(&check.timeout_seconds)
-                                && (1..=20).contains(&check.failure_threshold)
-                                && (1..=20).contains(&check.success_threshold)
-                                && container.ports.iter().any(|port| port.name == check.port)
-                        })
-                })
-            }
+            PermanentConfig::Vm(vm) => canaveral_domain_compute::vm_valid(vm),
+            PermanentConfig::Service(service) => service.valid_workload()?,
             PermanentConfig::Route(route) => route.validate()?,
         };
         if !valid
@@ -692,24 +490,4 @@ impl PermanentSpec {
 /// Whether `workload_id` has the shape of a permanent slot identity.
 pub(crate) fn is_permanent_slot(workload_id: Uuid) -> bool {
     workload_id.get_version_num() == 8
-}
-
-pub(crate) fn attachments(volumes: &[VolumeRef], secrets: &[SecretRef]) -> bool {
-    volumes.len() <= 8
-        && secrets.len() <= 8
-        && volumes.iter().all(|value| !value.id.is_nil())
-        && secrets.iter().all(|value| !value.id.is_nil())
-}
-
-pub(crate) fn architecture(value: &str) -> bool {
-    matches!(value, "aarch64" | "x86_64")
-}
-
-pub(crate) fn label(value: &str) -> bool {
-    (1..=63).contains(&value.len())
-        && !value.starts_with('-')
-        && !value.ends_with('-')
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }

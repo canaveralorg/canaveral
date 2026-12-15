@@ -540,6 +540,30 @@ impl MemoryStore {
         key.actions = actions;
     }
 
+    /// Fingerprint committed records apart from the selected execution's run
+    /// list and scan index, plus transaction bookkeeping.
+    pub fn fixture_outside_run_fingerprint(
+        &self,
+        work: crate::PermanentWork,
+    ) -> crate::Fingerprint {
+        use crate::apply::scope::{key_owner, Owner};
+
+        let index = RecordKey::Subject(Subject::Object(Object {
+            collection: Collection::PermanentRuns { node: work.node() },
+            id: Uuid::from_u128(work.permit.id.into()),
+        }));
+        let runs = RecordKey::PermanentRuns(work.object);
+        let state = self.state.lock().expect("fixture store");
+        let rows = state
+            .rows()
+            .iter()
+            .filter(|(key, _)| {
+                **key != index && **key != runs && key_owner(key) != Owner::Foundation
+            })
+            .collect::<Vec<_>>();
+        crate::Fingerprint::of(&serde_json::to_vec(&rows).expect("serializable fixture rows"))
+    }
+
     pub(crate) fn advance_fixture_clock(&self, at: Timestamp) -> StorageResult<()> {
         let mut state = self
             .state

@@ -17,3 +17,6 @@ use canaveral_domain_foundation::*;
 mod storage;
 
 pub use storage::*;
+
+#[cfg(test)]
+mod tests;

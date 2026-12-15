@@ -53,7 +53,7 @@ impl RouteSpec {
         Ok(listener
             && match &self.backend {
                 RouteBackend::Service { service_id, port } => {
-                    !service_id.is_nil() && crate::permanent::label(port)
+                    !service_id.is_nil() && canaveral_domain_foundation::label(port)
                 }
                 RouteBackend::Environment { request_id, port } => {
                     !request_id.is_nil() && *port != 0

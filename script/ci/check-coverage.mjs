@@ -27,8 +27,8 @@ const replication = `${store}/replication`;
 export const rustRuns = [
   {
     job: foundationStore,
-    command: 'cargo test -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store --all-features --locked',
-    targets: ['canaveral_domain', 'canaveral_domain_cluster', 'canaveral_domain_environment', 'canaveral_domain_foundation', 'canaveral_domain_identity', 'canaveral_domain_network', 'canaveral_domain_storage', 'canaveral_store', 'contract_lint', 'command_roundtrip'],
+    command: 'cargo test -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-compute -p canaveral-domain-container -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store --all-features --locked',
+    targets: ['canaveral_domain', 'canaveral_domain_cluster', 'canaveral_domain_compute', 'canaveral_domain_container', 'canaveral_domain_environment', 'canaveral_domain_foundation', 'canaveral_domain_identity', 'canaveral_domain_network', 'canaveral_domain_storage', 'canaveral_store', 'contract_lint', 'command_roundtrip'],
     localCheck: true,
   },
   {
@@ -145,13 +145,13 @@ export function workloadCapabilities() {
     [`${daemon}/workload_host.rs`, ['DriverState', 'DriverStep', 'OperationStatus']],
     [`${daemon}/reconcile.rs`, ['ReconcileStep']],
     [`crates/canaveral-domain-storage/src/storage.rs`, ['VolumeCondition', 'VolumeEvent', 'VolumeEngineState', 'VolumeOperation', 'VolumeExposure', 'VolumeRefusal', 'VolumeRecoveryAction']],
-    [`crates/canaveral-domain-cluster/src/permit.rs`, ['PermanentProtection']],
-    [`${domain}/permanent.rs`, ['PermanentHold', 'PermanentResolution', 'PermanentRunUpdate', 'PermanentObservationState', 'PermanentConditionType']],
+    [`crates/canaveral-domain-cluster/src/permit.rs`, ['PermanentProtection', 'PermanentHold', 'PermanentResolution', 'PermanentRunUpdate', 'PermanentObservationState']],
+    [`${domain}/permanent.rs`, ['PermanentConditionType']],
   ];
   return {
     limit: [
       ...[...read(`${daemon}/reconcile.rs`).matchAll(/^pub const (MAX_\w+):/gm)].map(match => match[1]),
-      ...[...read(`${domain}/container.rs`).matchAll(/^pub const (MAX_SERVICE_\w+|SERVICE_OBSERVATION_STALE_SECONDS):/gm)].map(match => match[1]),
+      ...[...read('crates/canaveral-domain-container/src/lib.rs').matchAll(/^pub const (MAX_SERVICE_\w+|SERVICE_OBSERVATION_STALE_SECONDS):/gm)].map(match => match[1]),
     ],
     state: sources.flatMap(([file, declarations]) => declarations.flatMap(name =>
       rustMembers(file, `pub enum ${name}`, variants).map(member => `${name}.${member}`))),

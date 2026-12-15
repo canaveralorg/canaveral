@@ -231,6 +231,7 @@ export const startupFiles = [
   'crates/canaverald/src/transport.rs',
   'crates/canaverald/src/config.rs',
   'crates/canaverald/src/config/compose.rs',
+  'crates/canaverald/src/config/compose/serve.rs',
   'crates/canaverald/src/main.rs',
   'crates/canaverald/src/local_cli.rs',
 ];

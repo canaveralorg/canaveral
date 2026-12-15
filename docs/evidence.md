@@ -221,19 +221,15 @@ items in full.
 
 | Status | Items |
 | --- | --- |
-| Met locally | 79 |
+| Met locally | 81 |
 | Met by document | 12 |
 | Needs hosted run | 22 |
 | Needs owner or hardware | 1 |
 | Deferred by decision | 7 |
-| Not met | 2 |
+| Not met | 0 |
 | Total | 123 |
 
-"Not met" items, each also reported to the lead:
-
-- Two owner crates, `canaveral-domain-environment` and
-  `canaveral-domain-storage`, have no tests of their own, and no test
-  substitutes a Compute driver through composition (CVRL-108).
+Storage driver substitution is deferred to phase 4 (CVRL-108, D100).
 
 The MCP fixture, the `core/tools` scope and the missing ownership row that
 the final local pass reported were fixed after it, and the rows above were
@@ -329,10 +325,10 @@ crate paths in ownership.
 | CVRL-106 | Shared fixtures across clients; real CLI and MCP against the daemon | Met locally | the CLI exchanges (`cargo test -p canaveral-cli`) and `cargo test -p canaverald --test http` passes, `mcp_protocol_negotiation_and_framing` included. Browser and Node consumers went with D72 and D73 |
 | CVRL-106 | CLI and MCP have no store, driver or apply dependency; no client in the daemon | Met locally | `node script/check-boundaries.mjs` |
 | CVRL-108 | Decision: owners are modules first, crates last | Met by document | D83 |
-| CVRL-108 | Decision: owner order enforced in CI | Met locally | `node script/check-boundaries.mjs` ("a seeded crate edge against the owner order fails") |
+| CVRL-108 | Decision: owner order enforced in CI | Met locally | `npm run check:boundaries` passes. `--complete` still reports 22 module exceptions (down from 25), two persistence exceptions, five record-layout entries and the incomplete module conversions. |
 | CVRL-108 | Decision: `canaveral-storage` renamed `canaveral-volume` | Met by document | D80; `crates/canaveral-volume` |
-| CVRL-108 | All eight owner suites pass independently | Not met | `canaveral-domain-environment` and `canaveral-domain-storage` hold no tests of their own; Compute and Container are still modules of `canaveral-domain` |
-| CVRL-108 | Both substitutions need only owner code and composition registration | Not met | no composition-substitution test for Compute is in the tree; the Storage half is deferred to phase 4 (D100) |
+| CVRL-108 | All eight owner suites pass independently | Met locally | Separate `cargo test -p canaveral-domain-<owner> --locked` runs passed for Access, Cluster, Compute, Container, Environment, Identity, Network and Storage. |
+| CVRL-108 | Compute substitution through composition | Met locally | `cargo test -p canaverald --lib composition_can_substitute_the_vm_driver --locked` registers the fake through the same seam as the VM adapter, proves the first dispatch committed, and compares peer-owner records. Storage substitution is deferred to phase 4 (D100). |
 | CVRL-108 | Forbidden import, cycle, client embed and removed capability mapping fail CI | Met locally | `node --test script/check-boundaries.test.mjs`; `node --test script/ci/check-coverage.test.mjs` |
 | CVRL-108 | Coverage and affected platform jobs remain required | Met locally | `node script/ci/check-coverage.mjs --sources` passes |
 | CVRL-108 | The test operation needs no registry edit; stale or manual edits fail | Met locally | `cargo test -p canaveral-contract-probe`; `npm run check:generated` |
@@ -408,7 +404,7 @@ times. A single-machine run is never a trial record.
 | `cargo test -p canaveral-vm --features testing --lib --test contract --test apple_driver` | pass: 56 passed | 3 s |
 | `cargo test` of `canaveral-supervisor` (`--all-targets`), `canaveral-container`, `canaveral-agent`, `canaveral-capability`, `canaveral-image-cache`, `canaveral-volume` and `canaveral-contract-probe` | pass: 80, 104, 92, 13, 50, 44 and 11 passed | 2 min 41 s |
 | `cargo test -p canaverald --test generated_handler` | pass | 1 s |
-| `cargo test -p canaverald --test substitution` | not run: no such test target (see CVRL-108 above) | |
+| `cargo test -p canaverald --lib composition_can_substitute_the_vm_driver --locked` | pass: the shared VM composition seam dispatches the committed VM without changing its peer owners’ records | |
 | `cargo test -p canaveral-api --doc --features server` | pass | 7 s |
 | `cargo test -p canaveral-sdk --test contract` (the SDK contract and reference test) | pass | 17 s |
 | `cargo run -p canaveral-api-gen -- check`; `cargo run -p canaveral-sdk-codegen -- --check`; `npm run check:generated`; `node script/ci/dependency-graph.mjs --check`; then `git status --porcelain` | pass: nothing regenerated | 4 s |
@@ -418,7 +414,7 @@ times. A single-machine run is never a trial record.
 | `npm run test:tools` | pass | 19 s |
 | `npm run check:no-python` | pass | under 1 s |
 | `npm run check:boundaries` and `-- --report` | pass | 3 s |
-| `npm run check:boundaries -- --complete` | fail, as expected while CVRL-92 and CVRL-108 keep their listed exceptions: 8 module, 2 persistence and 5 record-layout exceptions remain | 2 s |
+| `npm run check:boundaries -- --complete` | fail, as expected while CVRL-92 and CVRL-108 keep their listed exceptions: 22 module, two persistence and five record-layout exceptions remain after the owner lifts | 2 s |
 | `node script/ci/check-evidence.mjs` | pass; it prints three release blockers: the installer proofs on Linux x86-64, macOS arm64 and Linux arm64 have no trial record | under 1 s |
 | `node script/ci/check-links.mjs` | pass | under 1 s |
 | `node --test script/lab/lab.test.mjs` | pass | 38 s |

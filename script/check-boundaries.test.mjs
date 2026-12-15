@@ -371,6 +371,7 @@ test('startup and transport name no policy', () => {
     'crates/canaverald/src/transport.rs names policy (Principal); decide it in the API or an owner',
   ]);
   assert.deepEqual(seed('config/compose.rs', 'if require_operator(&actor) {}').length, 1);
+  assert.deepEqual(seed('config/compose/serve.rs', 'if require_operator(&actor) {}').length, 1);
   assert.deepEqual(seed('main.rs', 'let a = Action::Read;').length, 1);
   assert.deepEqual(seed('config.rs', 'fn f(role: ProjectRole) {}').length, 1);
   assert.deepEqual(seed('local_cli.rs', 'x.authorise(y);').length, 1);
@@ -894,6 +895,8 @@ const orderEdges = {
   'canaveral-domain-foundation': [],
   'canaveral-domain-identity': ['canaveral-domain-foundation'],
   'canaveral-domain-cluster': ['canaveral-domain-foundation'],
+  'canaveral-domain-compute': ['canaveral-domain-cluster', 'canaveral-domain-foundation'],
+  'canaveral-domain-container': ['canaveral-domain-cluster', 'canaveral-domain-foundation'],
   'canaveral-domain-network': ['canaveral-domain-foundation'],
   'canaveral-domain-storage': ['canaveral-domain-cluster', 'canaveral-domain-foundation'],
   'canaveral-domain-environment': ['canaveral-domain-cluster', 'canaveral-domain-foundation'],
@@ -962,18 +965,18 @@ test('an owner crate depending on the coordinator fails', () => {
 });
 
 test('an owner crate missing from ownerCrates fails', () => {
-  assert.deepEqual(ownerOrderViolations(orderMetadata({
-    'canaveral-domain-compute': ['canaveral-domain-foundation'],
-  }), orderRegistry()), [
+  const registry = orderRegistry();
+  delete registry.ownerCrates['canaveral-domain-compute'];
+  assert.deepEqual(ownerOrderViolations(orderMetadata(), registry), [
     'canaveral-domain-compute is an owner crate missing from ownerCrates',
   ]);
 });
 
 test('a stale ownerCrates entry fails', () => {
   const registry = orderRegistry();
-  registry.ownerCrates = { ...registry.ownerCrates, 'canaveral-domain-container': 'container 4' };
+  registry.ownerCrates = { ...registry.ownerCrates, 'canaveral-domain-removed': 'container 4' };
   assert.deepEqual(ownerOrderViolations(orderMetadata(), registry), [
-    'ownerCrates canaveral-domain-container is not a workspace package',
+    'ownerCrates canaveral-domain-removed is not a workspace package',
   ]);
 });
 

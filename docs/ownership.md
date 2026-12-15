@@ -1,13 +1,10 @@
 # Core ownership
 
 Use this map to find the one place allowed to change a fact. It describes
-the tree at `54e9df33`, after the first owner extractions. Owners are modules
-for now; lifting finished modules into crates is the last step of the
-program (CVRL-108). [`lib.rs`](../crates/canaveral-domain/src/lib.rs) still
-re-exports most peer types, but the record layout is public only as
-`canaveral_domain::persistence`, and outside the domain and the store only
-the daemon files listed in `persistenceAccessExceptions` name even that. The
-boundaries below that CI does not yet check are targets.
+the owner crates and their transaction adapters. [The coordinator](../crates/canaveral-domain/src/lib.rs)
+re-exports owner contracts. The record layout is public through
+`canaveral_domain::persistence`. Outside the domain and the store,
+`persistenceAccessExceptions` lists the daemon files that still name it.
 [Architecture](architecture.md) takes precedence. Its open decisions stay open.
 
 [`script/boundaries.json`](../script/boundaries.json) is the machine copy
@@ -38,11 +35,11 @@ the [public contract](api-ownership.md).
 | Cluster | `canaveral-domain-cluster` | Node incarnation, capacity reservation, placement, fence and execution permit | Storage, Network, Compute, Container, Environment, Access |
 | Storage | `canaveral-domain-storage` | Verified image handle, copy charge and attachment grant | Compute, Container |
 | Network | `canaveral-domain-network` | Project attachment, endpoint lease and publication result | Compute, Container |
-| Compute | In `canaveral-domain` until CVRL-97 | VM observation and power or stop result | Environment, Access |
-| Container | In `canaveral-domain` until CVRL-98 | Replica observation, stop proof and bounded ready endpoints | Environment, Access |
+| Compute | `canaveral-domain-compute` | VM observation and power or stop result | Environment, Access |
+| Container | `canaveral-domain-container` | Replica observation, stop proof and bounded ready endpoints | Environment, Access |
 | Environment | `canaveral-domain-environment` | Current target, lease generation, deadline and allowed actions | Access |
 | Access | `canaveral-domain-access` | Capability session and operation result | None |
-| Foundation primitives | `canaveral-domain-foundation` | IDs, versions, time values and errors | All eight |
+| Foundation primitives | `canaveral-domain-foundation` | IDs, versions, time values, errors, workload state and attachment references | All eight |
 
 Each owner with a crate links only the crates of the owners it may use, of
 strictly lower rank in the order below, and the workspace crates its row in
@@ -51,9 +48,9 @@ strictly lower rank in the order below, and the workspace crates its row in
 crate its rank, and `npm run check:boundaries` fails on an upward or sibling
 edge, of any kind, and on an unlisted owner crate. `canaveral-domain` is the
 transaction coordinator and the record encoding, at composition level above
-every owner crate: it re-exports the owner crates below Access and still
-holds the Compute and Container contracts until CVRL-97 and CVRL-98 lift
-them. `canaverald` composes the owner crates and the coordinator.
+every owner crate. It re-exports the owner contracts below Access and adapts
+their decisions into atomic transactions. `canaverald` composes the owner
+crates and the coordinator.
 
 The order below runs from consumers to providers. Only the table grants
 imports. Foundation primitives are a leaf. The Foundation coordinator is
@@ -204,12 +201,12 @@ issue that splits it.
 
 | Owner | Current source and responsibility |
 | --- | --- |
-| Foundation | the `canaveral-domain-foundation` crate (IDs, versions, time values and errors), lib composition, persistence (the record layout's one public path), store ports and memory adapter, testing, boundary_fixtures, wire watch envelopes, routes, apply dispatch, settle, replay, relative time, generic get/list/scan, apply/maintenance receipts and change retention |
+| Foundation | the `canaveral-domain-foundation` crate (IDs, versions, time values, errors, resource references and shared permanent-spec validation), lib composition, persistence (the record layout's one public path), store ports and memory adapter, testing, boundary_fixtures, wire watch envelopes, routes, apply dispatch, settle, replay, relative time, generic get/list/scan, apply/maintenance receipts and change retention |
 | Identity | the `canaveral-domain-identity` crate (resources, credentials and role policy), apply/identity (session, setup and tenant handlers, identification and watch access), apply/mutation tenant CRUD, apply/identity/lease_key credential checks |
-| Cluster | the `canaveral-domain-cluster` crate (node identity and roles, capacity ledgers, placement, protected-execution lease types, the execution permit, host contact and the control role's rules), cluster_records (the protected-execution, host contact and standing records, the control role's row effect and the relay rules over commands), apply/mutation/cluster enrolment, inventory and assignments, installation bootstrap and edits in apply/mutation, placement explanation in apply |
+| Cluster | the `canaveral-domain-cluster` crate (node identity and roles, capacity ledgers, placement, protected-execution lease types, the execution permit, reservation identity, run observations, restart values, host contact and the control role's rules), cluster_records (the protected-execution, host contact and standing records, the control role's row effect and the relay rules over commands), apply/mutation/cluster enrolment, inventory and assignments, installation bootstrap and edits in apply/mutation, placement explanation in apply |
 | Environment | the `canaveral-domain-environment` crate (ephemeral specs, policies, scopes, capacity and usage, and the lease scope and target types published to Access), apply/environment queue, preemption, expiry and cleanup, its typed record view (apply/environment/records), the lease facts and liveness rule that Identity's lease-key checks read (`lease_facts`, `live_lease`) |
-| Compute | compute (the VM spec and its validation), apply/compute (the committed VM work a protected lease binds to, the VM exit restart decision and the `VmView` port that alone stages a VM's runs, restart and protection records) and the VM transitions apply/permanent routes to it. Cluster's protected admission asks it through the binding facts that composition passes from apply/execution |
-| Container | container (the service spec), container_output, remote_service, apply/container (placement, readiness and restart), apply/permanent service transitions |
+| Compute | the `canaveral-domain-compute` crate (VM spec, validation, lease binding and exit restart); apply/compute projects committed facts and stages runs, restart and protection through `VmView`; apply/permanent stages VM transitions. Cluster's protected admission asks it through the binding facts that composition passes from apply/execution |
+| Container | the `canaveral-domain-container` crate (service spec, validation, remote progress, slot planning and readiness); container_output; remote_service dispatch commands; apply/container and apply/permanent read facts and stage placement, readiness and restart |
 | Storage | the `canaveral-domain-storage` crate (volumes, their specs, copies, requirements, operations, recovery and engine floors), apply/storage and apply/storage/images, copy and attachment accounting in apply/permanent |
 | Network | the `canaveral-domain-network` crate (ingress, hostname, hostname_keys, hostname_order and the project network values), network (the endpoint snapshot, mesh admission and route values, and the reads over Network's records), apply/network (hostname and ingress handlers), apply/project_network, apply/project_endpoints, permanent route spec |
 | Access | the `canaveral-domain-access` crate (capability dispatch over authorized targets, lifecycle delegation, network channels, providers, the remote relay, RFB and SSH), which reads committed state only through its `CommittedState` port. No separate replicated session writer |
@@ -253,11 +250,13 @@ tag `v0.9.0` keeps them.
 | Owner | Member directory | Kind | Disposition |
 | --- | --- | --- | --- |
 | Mixed | `crates/canaveral-domain` (split above) | library | Refactor |
-| Foundation | `crates/canaveral-domain-foundation` (IDs, versions, time values and errors, lifted out of the domain and re-exported by it; links no workspace crate) | library | Reuse; the first owner crate |
+| Foundation | `crates/canaveral-domain-foundation` (IDs, versions, time values and errors, permanent workload state, attachment references and spec validation helpers, lifted out of the domain and re-exported by it; links no workspace crate) | library | Reuse; the first owner crate |
 | Identity | `crates/canaveral-domain-identity` (Identity resources, credentials and role policy, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
-| Cluster | `crates/canaveral-domain-cluster` (node identity and roles, capacity ledgers, placement, protected-execution lease types, the execution permit and host contact, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
+| Cluster | `crates/canaveral-domain-cluster` (node identity and roles, capacity ledgers, placement, protected-execution lease types, execution permits, reservation identity, run observations, restart values and host contact, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
 | Network | `crates/canaveral-domain-network` (ingress, hostnames and the project network values, lifted out of the domain and re-exported by it; links only the Foundation crate) | library | Reuse |
 | Storage | `crates/canaveral-domain-storage` (the volume contract, lifted out of the domain and re-exported by it; links only the Foundation and Cluster crates) | library | Reuse |
+| Compute | `crates/canaveral-domain-compute` (VM spec, boot and attachment validation, protected lease bindings and exit restart policy) | library | Reuse; links Cluster and Foundation |
+| Container | `crates/canaveral-domain-container` (service spec, validation, launch identity, slot planner, remote progress, readiness and exits) | library | Reuse; links Cluster and Foundation |
 | Environment | `crates/canaveral-domain-environment` (the ephemeral contract and the lease scope, lifted out of the domain and re-exported by it; links only the Foundation and Cluster crates) | library | Reuse |
 | Access | `crates/canaveral-domain-access` (capability dispatch, lifecycle delegation, network channels, providers, the remote relay, RFB and SSH, lifted out of the daemon; links the Environment, Cluster, Identity and Foundation crates and Access's contract and wire crates, never the coordinator, the store or the daemon) | library | Reuse; the daemon implements its `CommittedState` port in `capability_store` |
 | Foundation | `crates/canaveral-store` (SQLite with Raft and snapshots) | persistence | Refactor |
@@ -297,7 +296,7 @@ assets stay outside the daemon.
 | Cluster | control_features, control_membership, control_proof, control_renewal, host bootstrap and inventory, node_enrolment root, control, member, replica, renewal, first_placement and placement authority (`node_enrolment` is `unsplit`, CVRL-95) |
 | Host | workload_host driver port (`unsplit` with Compute, CVRL-97), the virtual-machine-only local reconcile loop with reconcile/journal and reconcile/slot, remote_placement scan and retry (the only service lane), node_enrolment/host_executor_native and executor queue, liveness, threads, recovery, fence_floor, worker and worker/driver |
 | Compute | every kind decision of the local reconcile lane, which runs virtual machines only: reconcile/compute (the VM restart after a committed exit) and the VM driver contract in workload_host, and compute (VmWorkloadDriver, the execution journal and the protected launch), the only daemon module besides the executor worker and its driver adapter (carve-outs until CVRL-98 and CVRL-103) that names `canaveral_vm` |
-| Container | every service decision, made only in the remote lane: the domain's container/visit planner (formerly remote_placement/plan) and remote_placement/images, node_enrolment/placement, api/output, container_output, node_enrolment/output, executor/output and executor/probes, and the test-only registry_fixture |
+| Container | every service decision, made only in the remote lane: the Container owner's slot planner (formerly remote_placement/plan) and remote_placement/images, node_enrolment/placement, api/output, container_output, node_enrolment/output, executor/output and executor/probes, and the test-only registry_fixture |
 | Network | ingress, acme, api/hostname, remote_placement/routes (deleted-route removal on the control scan), node_enrolment/{mesh,ingress,control/ingress_control}, executor/{endpoints,project_endpoints,worker/ingress,worker/routed} |
 | Access | api/{capabilities,capability_display,capability_network} and capability_store, the adapter that answers Access's `CommittedState` port from the store. The Access module itself is the `canaveral-domain-access` crate, which the library names `access` |
 
