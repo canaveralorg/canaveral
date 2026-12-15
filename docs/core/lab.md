@@ -378,10 +378,7 @@ all local guests and disk writers. Set `CNV_APPLE_MACOS_ROOTS_FILE` to a
 private JSON file with `{"roots": [...]}` containing the absolute paths of
 all existing Apple driver pools for the account. The harness adds its new
 root. An existing journal requires separate operator reconciliation before
-provisioning. After that reconciliation and after draining account VM
-writers, the operator may set `CNV_APPLE_MIGRATE_LEGACY_SLOTS=1` to
-archive an empty legacy journal. Where an older ownership inventory
-exists, it must agree with the journal and stays in place. Successful
+provisioning. Successful
 provisioning with the current helper verifies access to its boot-bound
 POSIX shared-memory watermark.
 

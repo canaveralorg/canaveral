@@ -480,7 +480,7 @@ fn promises_membership_recovery_and_maintenance_leave_the_deadline_unchanged() {
 fn unprotected_and_single_machine_workloads_are_not_armed_or_stopped() {
     for (protected, has_other_node) in [(true, false), (false, true)] {
         // Neither configuration prepares a protected instance.
-        let vm = TestVm::legacy();
+        let vm = TestVm::unprotected();
         vm.memory.start(&vm.handle).unwrap();
         let mut store = MemoryStore::default();
         for process in [1, 2] {
@@ -638,7 +638,8 @@ fn record_roundtrip_detects_torn_older_and_corrupt_state() {
     );
     let stops = vm.stops.load(Relaxed);
     let report = supervisor.dispatch(Event::Tick).report;
-    assert!(vm.stops.load(Relaxed) > stops);
+    // Without a token the stop is refused before it reaches the driver.
+    assert_eq!(vm.stops.load(Relaxed), stops);
     assert_eq!(vm.physical().state, VmState::Running);
     assert_eq!(report.inventory.state(), VmState::Unknown);
     assert_eq!(
@@ -774,10 +775,9 @@ fn ownership_scopes_every_supervisor_mutation_to_the_provisioned_token() {
 }
 
 #[test]
-fn a_token_for_a_legacy_instance_falls_back_to_an_ordinary_stop() {
-    // An operator reprovisioned the authority record without reprovisioning
-    // the instance, which still has no verifier.
-    let vm = TestVm::legacy();
+fn a_mismatched_token_never_falls_back_to_an_ordinary_stop() {
+    // The authority record holds a token the instance was not prepared with.
+    let vm = TestVm::unprotected();
     let run = vm.memory.start(&vm.handle).unwrap();
     assert_eq!(
         vm.memory.scoped(&fixture_owner()).force_stop(&run),
@@ -793,15 +793,18 @@ fn a_token_for_a_legacy_instance_falls_back_to_an_ordinary_stop() {
         Recovery::Provision,
     );
     supervisor.dispatch(Event::Tick);
-    assert_eq!(vm.physical().state, VmState::Stopped);
-    // Start goes through the scoped handle, which the legacy instance refuses.
-    let grant = mint(&mut supervisor, PLACEMENT, 5 * SECOND);
-    assert!(matches!(
-        supervisor.dispatch(Event::Authority(&grant)).outcome,
-        Some(Outcome::Accepted(_))
-    ));
-    supervisor.dispatch(Event::Start);
-    assert_eq!(vm.physical().state, VmState::Stopped);
+    // Containment uses the scoped handle only, so the run is not stopped.
+    assert_eq!(vm.physical().state, VmState::Running);
+    let report = supervisor.dispatch(Event::Tick).report;
+    assert_eq!(report.inventory.state(), VmState::Unknown);
+    assert_eq!(
+        supervisor.record_placement_request(),
+        Err(Outcome::StartRefused)
+    );
+    assert_eq!(
+        vm.physical(),
+        Observation::new(VmState::Running, Some(run.generation))
+    );
 }
 
 #[test]
@@ -1259,10 +1262,10 @@ fn file_recovery_fences_on_every_load_failure() {
         } else {
             std::fs::remove_file(&path).unwrap();
         }
-        // Simulate recovery of a workload that has been running since before
-        // ownership enforcement. Its instance accepts an ordinary stop.
-        let vm = TestVm::legacy();
-        vm.memory.start(&vm.handle).unwrap();
+        // A protected run whose record is unusable: without a token the
+        // binding cannot stop it, which leaves it to the watchdog.
+        let vm = TestVm::new();
+        let run = vm.control().start_paused(&vm.handle).unwrap();
         let mut supervisor = open(
             &vm,
             &mut store,
@@ -1272,7 +1275,10 @@ fn file_recovery_fences_on_every_load_failure() {
             true,
             timeout,
         );
-        assert_eq!(vm.physical().state, VmState::Stopped);
+        assert_eq!(
+            vm.physical(),
+            Observation::new(VmState::Paused, Some(run.generation))
+        );
         assert_eq!(
             supervisor.record_placement_request(),
             Err(Outcome::DurableStateUnavailable)
@@ -2230,9 +2236,9 @@ fn earlier_records_are_refused_and_fence() {
         Err(RecordError::UnsupportedVersion(4))
     ));
     assert!(file_store.containment().is_err());
-    // Its instance was prepared without a verifier and is still running.
-    let vm = TestVm::legacy();
-    vm.memory.start(&vm.handle).unwrap();
+    // Its protected run is still paused; without a token it cannot be stopped.
+    let vm = TestVm::new();
+    let run = vm.control().start_paused(&vm.handle).unwrap();
     let mut supervisor = open(
         &vm,
         &mut file_store,
@@ -2242,7 +2248,10 @@ fn earlier_records_are_refused_and_fence() {
         true,
         std::time::Duration::from_secs(2),
     );
-    assert_eq!(vm.physical().state, VmState::Stopped);
+    assert_eq!(
+        vm.physical(),
+        Observation::new(VmState::Paused, Some(run.generation))
+    );
     assert_eq!(
         supervisor.record_placement_request(),
         Err(Outcome::DurableStateUnavailable)

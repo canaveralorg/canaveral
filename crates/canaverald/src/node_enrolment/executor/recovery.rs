@@ -303,7 +303,8 @@ mod tests {
         ] {
             let mut cut = Cut::<u8>::new(generation);
             cut.armed_deadline = armed_deadline;
-            // None encodes a legacy cut without the field.
+            // None is a cut saved before its deadline was armed, which omits
+            // the field.
             let cut_file = dir.path().join("execution.json");
             save(&cut_file, &cut, true).unwrap();
             let mut cut = load::<Cut<u8>>(&cut_file).unwrap().unwrap();

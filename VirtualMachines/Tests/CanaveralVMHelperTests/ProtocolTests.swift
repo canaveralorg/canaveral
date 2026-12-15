@@ -152,11 +152,16 @@ private final class ScriptedWire: ControlWire, @unchecked Sendable {
 }
 
 final class ProtocolTests: XCTestCase {
-    private func fixture(version: Int = 1) throws -> [String: [[String: Any]]] {
+    private func fixture() throws -> [String: [[String: Any]]] {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let url = root.appendingPathComponent("crates/canaveral-vm/tests/apple-protocol-v\(version).json")
+        let url = root.appendingPathComponent("crates/canaveral-vm/tests/apple-protocol-v2.json")
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [[String: Any]]])
+    }
+
+    /// The frames of an ordinary run: version 2 without an owner token.
+    private func ordinaryRequests() throws -> [[String: Any]] {
+        try XCTUnwrap(fixture()["ordinary_requests"])
     }
 
     private func json(_ object: Any) throws -> Data {
@@ -164,23 +169,21 @@ final class ProtocolTests: XCTestCase {
     }
 
     @MainActor func testSharedWireFixtures() throws {
-        try checkWireFixtures(version: 1)
-        try checkWireFixtures(version: 2)
-    }
-
-    private func checkWireFixtures(version: Int) throws {
-        let cases = try fixture(version: version)
+        let cases = try fixture()
         let decoder = JSONDecoder()
-        let requests = try XCTUnwrap(cases["requests"])
-        var requestKinds = [Request.Kind]()
-        for request in requests {
-            let frame = try decoder.decode(Request.self, from: json(request))
-            requestKinds.append(frame.message.kind)
-            XCTAssertEqual(try json(JSONSerialization.jsonObject(with: JSONEncoder().encode(frame))), try json(request))
+        // Install is only ever sent for a protected run.
+        for (group, excluded) in [("requests", Set<Request.Kind>()), ("ordinary_requests", [.install])] {
+            let requests = try XCTUnwrap(cases[group])
+            var requestKinds = [Request.Kind]()
+            for request in requests {
+                let frame = try decoder.decode(Request.self, from: json(request))
+                requestKinds.append(frame.message.kind)
+                XCTAssertEqual(try json(JSONSerialization.jsonObject(with: JSONEncoder().encode(frame))), try json(request))
+            }
+            let expected = Request.Kind.allCases.filter { !excluded.contains($0) }
+            XCTAssertEqual(Set(requestKinds), Set(expected), group)
+            XCTAssertEqual(requestKinds.count, expected.count, group)
         }
-        let expected = Request.Kind.allCases.filter { version >= 2 || $0 != .install }
-        XCTAssertEqual(Set(requestKinds), Set(expected))
-        XCTAssertEqual(requestKinds.count, expected.count)
 
         let replies = try XCTUnwrap(cases["replies"])
         var replyKinds = [Reply.Message.Kind]()
@@ -198,7 +201,7 @@ final class ProtocolTests: XCTestCase {
         let run = UUID()
         let service = Service(rendezvous: Rendezvous(generation: run, ticket: UUID(), boot: UUID(),
                                                      fifos: []))
-        let requests = try XCTUnwrap(fixture()["requests"])
+        let requests = try ordinaryRequests()
         _ = try await service.handle(json(requests[0]))
         let message = try XCTUnwrap(requests[2]["message"] as? [String: Any])
         var body = try XCTUnwrap(message["body"] as? [String: Any])
@@ -220,7 +223,7 @@ final class ProtocolTests: XCTestCase {
         let unknown = try await service.handle(future)
         XCTAssertEqual(try json(JSONSerialization.jsonObject(with: unknown)), try json(["id": 4, "message": ["kind": "unknown"]]))
         let hello = try await service.handle(json(requests[0]))
-        XCTAssertEqual(try json(JSONSerialization.jsonObject(with: hello)), try json(["id": 1, "message": ["kind": "hello", "body": ["version": 1]]]))
+        XCTAssertEqual(try json(JSONSerialization.jsonObject(with: hello)), try json(["id": 1, "message": ["kind": "hello", "body": ["version": 2]]]))
     }
 
     func testGarbledFIFOFrameCanBeFollowedByANewFrameAndReplacedFIFOIsRejected() throws {
@@ -316,7 +319,7 @@ final class ProtocolTests: XCTestCase {
     /// a guest. The driver relies on this when it records a child that was
     /// killed and reaped before any request as never having run.
     @MainActor func testGuestIsCreatedOnlyByConfigure() async throws {
-        let requests = try XCTUnwrap(fixture()["requests"])
+        let requests = try ordinaryRequests()
         let fifos = try FIFOFixture()
         defer { fifos.remove() }
         let generation = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000004"))
@@ -396,7 +399,7 @@ final class ProtocolTests: XCTestCase {
     /// Drives the helper's FIFO request loop: every accepted attach issues a
     /// new session, and a request on the previous one is refused.
     @MainActor func testAcceptedAttachRevokesThePreviousFIFOSessionInTheRequestLoop() async throws {
-        let requests = try XCTUnwrap(fixture()["requests"])
+        let requests = try ordinaryRequests()
         let configure = try XCTUnwrap(requests[2]["message"] as? [String: Any])
         XCTAssertEqual(configure["kind"] as? String, "configure")
         let run = try XCTUnwrap((configure["body"] as? [String: Any])?["run"] as? [String: Any])
@@ -456,8 +459,8 @@ final class ProtocolTests: XCTestCase {
         let permissions = try FileManager.default.attributesOfItem(atPath: record.path)[.posixPermissions] as? NSNumber
         XCTAssertEqual(permissions?.intValue, 0o600)
         let one = try session(await attach(currentTicket()))
-        try XCTAssertReply(await exchange("hello", session: one, body: ["versions": [1]]),
-                           ["kind": "hello", "body": ["version": 1]])
+        try XCTAssertReply(await exchange("hello", session: one, body: ["versions": [2]]),
+                           ["kind": "hello", "body": ["version": 2]])
         let observedOne = try await exchange("observe", session: one, body: observe)
         XCTAssertEqual(observedOne["kind"] as? String, "observed")
         try XCTAssertReply(await exchange("observe", session: nil, body: observe), notOwned)
@@ -470,9 +473,9 @@ final class ProtocolTests: XCTestCase {
         let two = try session(await attach(currentTicket()))
         XCTAssertNotEqual(one, two)
         try XCTAssertReply(await exchange("observe", session: one, body: observe), notOwned)
-        try XCTAssertReply(await exchange("hello", session: one, body: ["versions": [1]]), notOwned)
-        try XCTAssertReply(await exchange("hello", session: two, body: ["versions": [1]]),
-                           ["kind": "hello", "body": ["version": 1]])
+        try XCTAssertReply(await exchange("hello", session: one, body: ["versions": [2]]), notOwned)
+        try XCTAssertReply(await exchange("hello", session: two, body: ["versions": [2]]),
+                           ["kind": "hello", "body": ["version": 2]])
         let observedTwo = try await exchange("observe", session: two, body: observe)
         XCTAssertEqual(observedTwo["kind"] as? String, "observed")
         // A used ticket cannot attach again.
@@ -489,7 +492,7 @@ final class ProtocolTests: XCTestCase {
     /// attached over the FIFOs, with a running guest.
     @MainActor private func attachedHelper(now: @escaping @Sendable () -> UInt64 = continuousNanoseconds) async throws
         -> (service: Service, guest: StillGuest, session: String, run: [String: Any], root: URL) {
-        let requests = try XCTUnwrap(fixture()["requests"])
+        let requests = try ordinaryRequests()
         let configure = try XCTUnwrap(requests[2]["message"] as? [String: Any])
         let run = try XCTUnwrap((configure["body"] as? [String: Any])?["run"] as? [String: Any])
         let generation = try XCTUnwrap(UUID(uuidString: try XCTUnwrap(run["generation"] as? String)))
@@ -529,7 +532,7 @@ final class ProtocolTests: XCTestCase {
     }
 
     private func hello(_ session: String, id: Int) throws -> Data {
-        try json(["id": id, "session": session, "message": ["kind": "hello", "body": ["versions": [1]]]])
+        try json(["id": id, "session": session, "message": ["kind": "hello", "body": ["versions": [2]]]])
     }
 
     @MainActor private func assertDetached(_ service: Service, _ guest: StillGuest, line: UInt = #line) {
@@ -645,7 +648,7 @@ final class ProtocolTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let table = root.appendingPathComponent("crates/canaveral-vm/tests/apple-control-transitions.json")
         let scenarios = try JSONDecoder().decode([Scenario].self, from: Data(contentsOf: table))
-        let requests = try XCTUnwrap(fixture()["requests"])
+        let requests = try ordinaryRequests()
         let configure = try XCTUnwrap(requests[2]["message"] as? [String: Any])
         let configuration = try XCTUnwrap(configure["body"] as? [String: Any])
         let run = try XCTUnwrap(configuration["run"] as? [String: Any])
@@ -822,7 +825,7 @@ extension ProtocolTests {
     /// A configured protected helper over standard I/O, with an injected guest.
     @MainActor private func protectedHelper(directory: URL, fifos: [Rendezvous.FIFOIdentity] = [])
         throws -> (Service, StillGuest, [[String: Any]]) {
-        let requests = try XCTUnwrap(fixture(version: 2)["requests"])
+        let requests = try XCTUnwrap(fixture()["requests"])
         let configure = try JSONDecoder().decode(Request.self, from: json(requests[2]))
         let generation = try XCTUnwrap(configure.message.body?.run?.generation)
         let service = Service(rendezvous: Rendezvous(generation: generation, ticket: UUID(), boot: UUID(),
@@ -848,10 +851,11 @@ extension ProtocolTests {
             XCTAssertEqual(try json(JSONSerialization.jsonObject(with: actual)),
                            try json(JSONSerialization.jsonObject(with: encoded)), line: line)
         }
-        // A version 1 session cannot configure a protected run.
-        let oldHello = try XCTUnwrap(fixture()["requests"])[0]
-        try await check(oldHello, .hello(.init(version: 1)))
-        try await check(requests[2], .error(["Refused": "protected_helper_protocol_unsupported"]))
+        // The helper speaks only version 2: a version 1 hello negotiates
+        // nothing, so configuration is not understood.
+        let oldHello: [String: Any] = ["id": 1, "message": ["kind": "hello", "body": ["versions": [1]]]]
+        try await check(oldHello, .unknown)
+        try await check(requests[2], .unknown)
         XCTAssertNil(service.supervisor)
         try await check(requests[0], .hello(.init(version: 2)))
         var noOwner = requests[2]
@@ -863,7 +867,7 @@ extension ProtocolTests {
         XCTAssertNil(service.supervisor)
         try await check(requests[2], .ack)
         XCTAssertNotNil(service.supervisorVerifier)
-        // Once protected, the helper no longer speaks version 1.
+        // Once protected, a version 1 hello is still not understood.
         try await check(oldHello, .unknown)
         try await check(requests[0], .hello(.init(version: 2)))
         var arm = requests[3]
@@ -934,7 +938,7 @@ extension ProtocolTests {
         let session = try XCTUnwrap((attached["body"] as? [String: Any])?["session"] as? String)
         XCTAssertNotEqual(try Rendezvous.read(path: record.path).ticket, ticket)
         // The supervisor confirms the session with a version 2 hello.
-        let hello = try json(["id": 61, "session": session, "message": ["kind": "hello", "body": ["versions": [2, 1]]]])
+        let hello = try json(["id": 61, "session": session, "message": ["kind": "hello", "body": ["versions": [2]]]])
         let confirmed = try await service.handle(hello, over: .fifo)
         XCTAssertEqual(try json(replyMessage(confirmed)), try json(["kind": "hello", "body": ["version": 2]]))
         XCTAssertEqual(service.control, .attached(try XCTUnwrap(UUID(uuidString: session))))
@@ -963,7 +967,7 @@ extension ProtocolTests {
         let decoded = try JSONDecoder().decode(Spec.self, from: json(spec))
         XCTAssertEqual(decoded.macOSRestore?.sha256, Array(repeating: 42, count: 32))
         XCTAssertEqual(try json(JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded))), try json(spec))
-        let requests = try XCTUnwrap(fixture(version: 2)["requests"])
+        let requests = try XCTUnwrap(fixture()["requests"])
         var config = requests[2]
         var configMessage = try XCTUnwrap(config["message"] as? [String: Any])
         var configBody = try XCTUnwrap(configMessage["body"] as? [String: Any])
@@ -1417,7 +1421,10 @@ extension ProtocolTests {
         }
     }
 
-    func testLegacyWatermarkNeedsExplicitProvisioning() throws {
+    /// A watermark without the current format is refused unless it is a new,
+    /// zeroed object: a counter with no bound boot or journal is never
+    /// imported, not even by provisioning.
+    func testUnboundWatermarkWithACounterIsRefused() throws {
         let root = try privateFixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let session = MacHostBoot(host: UUID(), boot: UUID())
@@ -1426,13 +1433,13 @@ extension ProtocolTests {
         try slots.initializeEmpty(roots: [root.path])
         let owners = journal.appendingPathExtension("ownership").appendingPathComponent("owners.json")
         let active = journal.appendingPathComponent("slots.json")
+        // Journals without an identity, as before the watermark was bound.
         var snapshot = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: owners)) as? [String: Any])
         snapshot.removeValue(forKey: "journalID")
         try json(snapshot).write(to: owners)
         try json(snapshot).write(to: active)
         XCTAssertEqual(shm_unlink(slots.watermark), 0)
         let view = try XCTUnwrap(cnv_slot_open(slots.watermark))
-        // Legacy stored just the sequence at the start of the mapping.
         UnsafeMutableRawPointer(view).storeBytes(of: UInt64(1), as: UInt64.self)
         cnv_slot_close(view)
         let run = slotTestRun()
@@ -1441,11 +1448,11 @@ extension ProtocolTests {
             XCTAssertEqual($0 as? ConfigurationError, .slotJournalUnavailable)
         }
         try FileManager.default.removeItem(at: active)
-        // The candidate has not started. Register it only after provisioning
-        // has checked the old inventory and the empty live census.
         try FileManager.default.removeItem(at: instance)
-        try slots.initializeEmpty(roots: [root.path])
-        try slots.reserve(run, in: own(run, in: root, session: session))
+        XCTAssertThrowsError(try slots.initializeEmpty(roots: [root.path])) {
+            XCTAssertEqual($0 as? ConfigurationError, .slotJournalUnavailable)
+        }
+        XCTAssertEqual(shm_unlink(slots.watermark), 0)
     }
 
     func testRebootProofRequiresTheAnchoredOwnerSession() throws {

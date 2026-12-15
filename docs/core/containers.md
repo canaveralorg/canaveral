@@ -207,8 +207,7 @@ Timed waits can use `nanosleep` or an event poll timeout. The profile keeps
 x86-64 admits legacy syscall forms
 with an unfiltered equivalent in the common policy. Its argumentless
 `fork` and `vfork` use fixed flags that satisfy the namespace mask on
-`clone`. Existing objects with a previous exact profile can be
-observed and removed. Recreate them to start with the updated policy.
+`clone`. Only the current exact profile is owned.
 Socket operations allow UNIX, IPv4 and
 IPv6. Socketpair permits UNIX. NETLINK, VSOCK, namespace changes, mounts,
 device creation and kernel administration are denied. The workload uses

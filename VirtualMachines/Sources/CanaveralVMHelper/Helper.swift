@@ -233,9 +233,9 @@ enum ControlState: Equatable {
             guard control == .launch else { return try failureReply("instance_not_owned") }
         }
         if request.message.kind == .hello {
-            // Version 2 carries supervisor ownership; a protected run speaks only it.
-            let supported: [UInt16] = supervisorVerifier == nil ? [2, 1] : [2]
-            guard let version = supported.first(where: { body?.versions?.contains($0) == true })
+            // Version 2, which carries supervisor ownership, is the only version.
+            let version: UInt16 = 2
+            guard body?.versions?.contains(version) == true
             else { return try Reply.frame(id: request.id, .unknown) }
             if case .unconfirmed(let session, _) = control {
                 control = .attached(session)
@@ -245,7 +245,7 @@ enum ControlState: Equatable {
             renewIdleWindow()
             return try Reply.frame(id: request.id, .hello(.init(version: version)))
         }
-        guard let negotiated, body != nil, let run = body?.run else {
+        guard negotiated != nil, body != nil, let run = body?.run else {
             return try Reply.frame(id: request.id, .unknown)
         }
         if let reference, reference != run { return try failureReply("stale_run") }
@@ -261,7 +261,7 @@ enum ControlState: Equatable {
                 return try failureReply("instance_ownership_or_spec_differs")
             }
             let verifier = body?.supervisor_verifier
-            if verifier != nil && (negotiated != 2 || !supervised) {
+            if verifier != nil && !supervised {
                 return try failureReply("protected_helper_protocol_unsupported")
             }
             if let error = ownerRefusal(verifier, token: request.owner) {

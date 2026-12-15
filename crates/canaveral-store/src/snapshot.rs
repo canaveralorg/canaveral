@@ -951,11 +951,11 @@ fn format_version_is_checked_independently_of_checksum() {
         b"CNVSNP14",
         b"CNVSNP15",
     ] {
-        let mut legacy = tempfile::tempfile().unwrap();
-        legacy.write_all(earlier).unwrap();
-        finish(&mut legacy, || Ok(())).unwrap();
+        let mut image = tempfile::tempfile().unwrap();
+        image.write_all(earlier).unwrap();
+        finish(&mut image, || Ok(())).unwrap();
         assert_eq!(
-            validate(&mut legacy, identity, crate::SnapshotLimits::default())
+            validate(&mut image, identity, crate::SnapshotLimits::default())
                 .err()
                 .unwrap()
                 .to_string(),

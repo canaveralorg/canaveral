@@ -227,10 +227,7 @@ struct Run {
     startup_deadline_ns: u64,
     #[serde(default)]
     startup_cont_submitted: bool,
-    // Older records lack confirmation. For a live legacy process, discover
-    // its state before deciding whether the startup window still applies.
-    #[serde(default)]
-    startup_confirmed: Option<bool>,
+    startup_confirmed: bool,
     #[cfg(feature = "testing")]
     cut: Option<crate::testing::LaunchCut>,
 }
@@ -249,8 +246,8 @@ impl Run {
     }
 
     fn confirm_startup(mut self, dir: &Path) -> Result<Self> {
-        if self.startup_confirmed != Some(true) {
-            self.startup_confirmed = Some(true);
+        if !self.startup_confirmed {
+            self.startup_confirmed = true;
             write_run(dir, &self)
                 .map_err(|_| DriverError::OutcomeUnknown(ErrorCode::QmpStateChangeUnconfirmed))?;
         }
@@ -338,8 +335,7 @@ fn read_run(dir: &Path) -> Result<Option<Run>> {
                     && fence.identity.is_some()
                     && run.identity.is_some()
                     && (!run.startup_cont_submitted || fence.startup_cont_submitted)
-                    && (fence.startup_confirmed == run.startup_confirmed
-                        || fence.startup_confirmed == Some(true)) =>
+                    && (fence.startup_confirmed || !run.startup_confirmed) =>
             {
                 run.startup_cont_submitted = fence.startup_cont_submitted;
                 run.startup_confirmed = fence.startup_confirmed;
@@ -936,7 +932,7 @@ impl QemuDriver {
             supervised,
             startup_deadline_ns: deadline.nanos().expect("local timeout is representable"),
             startup_cont_submitted: false,
-            startup_confirmed: Some(false),
+            startup_confirmed: false,
             #[cfg(feature = "testing")]
             cut,
         };
@@ -1022,8 +1018,8 @@ impl QemuDriver {
             if let Some(run) = read_run(&dir)? {
                 validate_namespace(&run)?;
                 let startup_deadline = BootInstant::from_nanos(run.startup_deadline_ns);
-                let pending = run.boot == self.boot
-                    && (run.startup_confirmed == Some(false) || run.identity.is_none());
+                let pending =
+                    run.boot == self.boot && (!run.startup_confirmed || run.identity.is_none());
                 let adoption_deadline = if pending {
                     deadline.min(startup_deadline)
                 } else {
@@ -1113,7 +1109,6 @@ impl QemuDriver {
                 if deadline.expired() {
                     break;
                 }
-                crate::firecracker::reject_legacy_isolated_attachment(&record.spec)?;
                 if !self.software && !kvm_available() {
                     return Err(DriverError::Refused(ErrorCode::KvmIsUnavailable));
                 }
@@ -1771,7 +1766,8 @@ enum HaltEvidence {
     Confirmed,
     CancelledBeforeExec,
     Acknowledged,
-    Legacy,
+    /// A bare record names the generation without saying how it halted.
+    Unclassified,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1781,7 +1777,8 @@ enum HaltRecord {
         generation: Uuid,
         evidence: HaltEvidence,
     },
-    Legacy(Uuid),
+    /// Only the generation. Every run but a Windows run records this form.
+    Bare(Uuid),
 }
 
 fn halt_evidence(dir: &Path, expected: Uuid) -> Result<Option<HaltEvidence>> {
@@ -1792,8 +1789,8 @@ fn halt_evidence(dir: &Path, expected: Uuid) -> Result<Option<HaltEvidence>> {
             generation,
             evidence,
         }) if generation == expected => Some(evidence),
-        Some(HaltRecord::Legacy(generation)) if generation == expected => {
-            Some(HaltEvidence::Legacy)
+        Some(HaltRecord::Bare(generation)) if generation == expected => {
+            Some(HaltEvidence::Unclassified)
         }
         _ => None,
     })
@@ -1810,7 +1807,7 @@ fn persist_halt(dir: &Path, run: &Run, evidence: HaltEvidence) -> Result<()> {
             evidence,
         }
     } else {
-        HaltRecord::Legacy(run.generation)
+        HaltRecord::Bare(run.generation)
     };
     disk::write(&dir.join(HALT), &record)
         .map_err(|_| DriverError::OutcomeUnknown(ErrorCode::CannotPersistHaltConfirmation))
@@ -1977,7 +1974,6 @@ impl Driver for QemuDriver {
         if spec.boot.is_macos() {
             return Err(DriverError::Refused(ErrorCode::WrongGuestOs));
         }
-        crate::firecracker::reject_legacy_isolated_attachment(spec)?;
         if self.firecracker.is_some() && self.supervisor.is_none() {
             return Err(DriverError::Refused(ErrorCode::SupervisorTokenRequired));
         }

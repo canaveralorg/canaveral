@@ -397,7 +397,6 @@ impl Refused {
 pub(super) struct Attempt {
     pub term: u64,
     pub retry: bool,
-    #[serde(default = "maximum_wait_ms")]
     wait_ms: u16,
 }
 
@@ -430,11 +429,10 @@ impl Attempt {
 
 #[cfg(test)]
 #[test]
-fn omitted_or_oversized_wait_uses_the_cadence_limit() {
-    let legacy: Attempt = serde_json::from_str(r#"{"term":7,"retry":false}"#).unwrap();
+fn oversized_wait_uses_the_cadence_limit_and_omitted_wait_is_refused() {
+    assert!(serde_json::from_str::<Attempt>(r#"{"term":7,"retry":false}"#).is_err());
     let oversized: Attempt =
         serde_json::from_str(r#"{"term":7,"retry":false,"wait_ms":65535}"#).unwrap();
-    assert_eq!(legacy.budget(), Duration::from_millis(4750));
     assert_eq!(oversized.budget(), Duration::from_millis(4750));
     let sent = Attempt::with_budget(7, true, Duration::from_millis(123));
     let received: Attempt = serde_json::from_str(&serde_json::to_string(&sent).unwrap()).unwrap();

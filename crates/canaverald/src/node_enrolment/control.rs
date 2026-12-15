@@ -4261,7 +4261,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_leaf_can_renew_into_matching_dual_identity() {
+    fn only_a_matching_dual_identity_leaf_carries_a_claim() {
         let subject = SubjectId {
             installation_id: Uuid::from_u128(101),
             node_id: Uuid::from_u128(102),
@@ -4269,12 +4269,13 @@ mod tests {
         };
         let authority = Authority::generate(subject.actor(), subject.installation_id).unwrap();
         let enrolled = key().unwrap();
-        let mut legacy = leaf_params(600, now()).unwrap();
-        legacy.subject_alt_names = vec![SanType::URI(subject.uri().try_into().unwrap())];
-        let leaf = legacy
+        // A leaf naming only the subject has no replication identity.
+        let mut single = leaf_params(600, now()).unwrap();
+        single.subject_alt_names = vec![SanType::URI(subject.uri().try_into().unwrap())];
+        let leaf = single
             .signed_by(&enrolled, &authority.issuer().unwrap())
             .unwrap();
-        assert_eq!(decode_claim(leaf.der()).unwrap().0, subject);
+        assert!(decode_claim(leaf.der()).is_err());
 
         let renewed = authority.issue(subject, &enrolled, 600).unwrap();
         let leaf = leaf_der(&renewed.certificate).unwrap();
@@ -4287,11 +4288,11 @@ mod tests {
             incarnation: 1,
             ..replication
         };
-        legacy.subject_alt_names.extend([
+        single.subject_alt_names.extend([
             SanType::URI(stale.certificate_uri().try_into().unwrap()),
             SanType::DnsName(replication.certificate_dns_name().try_into().unwrap()),
         ]);
-        let leaf = legacy
+        let leaf = single
             .signed_by(&enrolled, &authority.issuer().unwrap())
             .unwrap();
         assert!(decode_claim(leaf.der()).is_err());

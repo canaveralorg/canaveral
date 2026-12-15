@@ -52,9 +52,9 @@ bool cnv_slot_read(const CNVSlotAnchor *anchor, uint64_t *sequence,
     *sequence = atomic_load(&anchor->sequence);
     bool empty_boot = memcmp(anchor->boot, zero_id, sizeof(zero_id)) == 0;
     bool empty_journal = memcmp(anchor->journal, zero_id, sizeof(zero_id)) == 0;
-    // The first format stored only the counter. Its identity is unbound;
-    // a nonzero legacy counter can be imported only by explicit provisioning.
-    bool unbound = anchor->version == 0 && empty_boot && empty_journal;
+    // A new object is zeroed: unbound, with no counter. Any other object
+    // without the current format is refused.
+    bool unbound = anchor->version == 0 && *sequence == 0 && empty_boot && empty_journal;
     bool bound = anchor->version == format_version && *sequence > 0 && !empty_boot && !empty_journal;
     if (!unbound && !bound) {
         return false;

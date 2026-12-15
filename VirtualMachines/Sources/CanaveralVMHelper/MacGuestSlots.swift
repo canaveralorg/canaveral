@@ -291,8 +291,6 @@ struct MacGuestSlots: Sendable {
             if let boot = kernel.boot {
                 guard boot == current.boot, journal.journalID == nil || journal.journalID == kernel.journalID
                 else { throw ConfigurationError.slotJournalUnavailable }
-            } else if kernel.sequence > 0 && journal.journalID != nil {
-                throw ConfigurationError.slotJournalUnavailable
             }
             var blocked = try liveProcesses()
             for slot in journal.reservations where !instanceStopProof(slot.run, in: URL(fileURLWithPath: slot.directory), current: current) {
@@ -466,7 +464,8 @@ struct MacGuestSlots: Sendable {
 
     func attestStopped(_ run: Reference, in instance: URL, reason: String) throws {
         guard MacOperatorStop.validReason(reason) else { throw PolicyError.unproven }
-        // The operator may attest a legacy generation whose helper never created a lease.
+        // The operator may also attest the owner's current generation when
+        // the anchor holds no reservation for it.
         let lease = try MacSlotLease(in: instance, create: true)
         try withExtendedLifetime(lease) {
             try locked(create: true) { current in

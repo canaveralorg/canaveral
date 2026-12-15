@@ -9,8 +9,8 @@ and resume only behind an armed driver deadline. A stop with missing physical
 proof leaves the workload ineligible. First placement provisions a supervisor
 token with the record, and the driver refuses protected mutations from any
 handle without it. Recovery uses the token of a refused record only to stop a
-surviving run; a legacy instance without a token falls back to an ordinary
-stop.
+surviving run; without a token, or with one the instance does not match,
+recovery cannot stop it.
 
 Hosted Linux and macOS run the deterministic driver and recovery tests through
 the `core/host-supervisor` matrix job in the required core workflow. The

@@ -44,23 +44,12 @@ impl SandboxSelection {
     }
 }
 
-const LEGACY_ISOLATED_ATTACHMENT: &str = "isolated";
-
-pub(crate) fn reject_legacy_isolated_attachment(spec: &VmSpec) -> Result<()> {
-    if matches!(&spec.network, Network::NamedAttachment(name) if name == LEGACY_ISOLATED_ATTACHMENT)
-    {
-        return Err(DriverError::Refused(ErrorCode::LegacyIsolatedAttachment));
-    }
-    Ok(())
-}
-
 /// Route a sandbox with the specified minimum isolation. Only an explicit
 /// `HostCredentials` acceptance permits selection of the QEMU sandbox route.
 pub fn select_engine(spec: &VmSpec, accepted: SandboxBoundary) -> Result<SandboxSelection> {
     if spec.boot.is_macos() || spec.boot.is_windows() {
         return Err(DriverError::Refused(ErrorCode::WrongGuestOs));
     }
-    reject_legacy_isolated_attachment(spec)?;
     if spec.additional_devices.is_empty()
         && matches!(spec.boot, Boot::Kernel { .. })
         && matches!(spec.network, Network::None | Network::Isolated)
@@ -250,22 +239,6 @@ mod tests {
         assert!(render_config(&request).is_err());
         request.vcpus = 1;
         request.memory_mib = 0;
-        assert!(render_config(&request).is_err());
-    }
-
-    #[test]
-    fn legacy_isolated_attachment_cannot_be_routed() {
-        let mut request = spec();
-        request.network = serde_json::from_str(r#"{"NamedAttachment":"isolated"}"#).unwrap();
-        for boundary in [
-            SandboxBoundary::JailedMicroVm,
-            SandboxBoundary::HostCredentials,
-        ] {
-            assert_eq!(
-                select_engine(&request, boundary),
-                Err(DriverError::Refused(ErrorCode::LegacyIsolatedAttachment))
-            );
-        }
         assert!(render_config(&request).is_err());
     }
 

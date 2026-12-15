@@ -86,19 +86,21 @@ pub(crate) fn assert_owner_golden<T: serde::de::DeserializeOwned + Serialize>(
         serde_json::to_value(OwnerFile::new(protected, true)).unwrap(),
         *expected
     );
-    let mut legacy = expected["protected_owner_v1"].clone();
-    legacy
+    // An ordinary record is the same record without a verifier or envelope.
+    let mut ordinary = expected["protected_owner_v1"].clone();
+    ordinary
         .as_object_mut()
         .unwrap()
         .remove("supervisor_verifier");
-    let unprotected: OwnerFile<T> = serde_json::from_value(legacy.clone()).unwrap();
+    let unprotected: OwnerFile<T> = serde_json::from_value(ordinary.clone()).unwrap();
     let unprotected = unprotected.into_record(&has_verifier).unwrap();
     assert_eq!(
         serde_json::to_value(OwnerFile::new(unprotected, false)).unwrap(),
-        legacy
+        ordinary
     );
+    // A protected envelope without a verifier is refused.
     let malformed: OwnerFile<T> =
-        serde_json::from_value(serde_json::json!({"protected_owner_v1": legacy})).unwrap();
+        serde_json::from_value(serde_json::json!({"protected_owner_v1": ordinary})).unwrap();
     assert!(malformed.into_record(has_verifier).is_err());
 }
 

@@ -463,7 +463,6 @@ pub enum ErrorCode {
     FirecrackerIdentityRangeInvalid,
     FirecrackerIdentityInUse,
     FirecrackerIdentityLookupFailed,
-    LegacyIsolatedAttachment,
     SandboxHostCredentialsNotAccepted,
     HypervisorDidNotChangeState,
     InstanceAlreadyRunning,

@@ -619,7 +619,8 @@ async fn contact(
         check_issued(state, key, certificate, Some(subject.incarnation))?;
     }
     let mut updated = state.clone();
-    let legacy_view = if state.checkpoint.is_none() {
+    // A member enrols without a checkpoint and adopts its first one here.
+    let unanchored_view = if state.checkpoint.is_none() {
         state.check_trust(&trust, renewed.as_ref())?
     } else {
         TrustView::Pinned
@@ -651,7 +652,7 @@ async fn contact(
         updated.write(directory, true)?;
         *state = updated;
     }
-    Ok(legacy_view)
+    Ok(unanchored_view)
 }
 
 #[derive(Default)]
@@ -1793,7 +1794,12 @@ mod tests {
             ..subject
         };
         let mut params = CertificateParams::default();
-        params.subject_alt_names = vec![rcgen::SanType::URI(old.uri().try_into().unwrap())];
+        let replication = old.replication_identity();
+        params.subject_alt_names = vec![
+            rcgen::SanType::URI(old.uri().try_into().unwrap()),
+            rcgen::SanType::URI(replication.certificate_uri().try_into().unwrap()),
+            rcgen::SanType::DnsName(replication.certificate_dns_name().try_into().unwrap()),
+        ];
         let leaf = params.self_signed(&key).unwrap();
         let checkpoint = Checkpoint {
             installation_id: subject.installation_id,

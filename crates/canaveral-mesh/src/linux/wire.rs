@@ -1176,9 +1176,9 @@ mod tests {
         assert_eq!(intent_nonce(&intent, boot, "mesh-wg"), Some(0x5eed_0001));
         assert_eq!(intent_nonce(&intent, Uuid::nil(), "mesh-wg"), None);
         assert_eq!(intent_nonce(&intent, boot, "other-wg"), None);
-        // The earlier two-line intent carried no creation identity.
-        let legacy = format!("{boot}\nmesh-wg\n");
-        assert_eq!(intent_nonce(&legacy, boot, "mesh-wg"), None);
+        // A two-line intent carries no creation identity.
+        let without_nonce = format!("{boot}\nmesh-wg\n");
+        assert_eq!(intent_nonce(&without_nonce, boot, "mesh-wg"), None);
         for broken in [
             creation_intent(boot, "mesh-wg", 0),
             format!("{boot}\nmesh-wg\n5eed0001"),

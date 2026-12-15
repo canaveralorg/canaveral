@@ -121,9 +121,9 @@ impl TestVm {
         Self::with_memory(MemoryDriver::new(INSTALLATION), TARGET.workload)
     }
 
-    /// An instance prepared through an ordinary handle, as before ownership
-    /// enforcement: it has no verifier and accepts no token.
-    pub fn legacy() -> Self {
+    /// An instance prepared through an ordinary handle, as for a workload the
+    /// supervisor does not manage: it has no verifier and accepts no token.
+    pub fn unprotected() -> Self {
         Self::prepare(MemoryDriver::new(INSTALLATION), TARGET.workload, false)
     }
 

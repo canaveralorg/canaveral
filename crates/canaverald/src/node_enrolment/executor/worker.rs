@@ -93,8 +93,6 @@ struct Settings {
     nsenter: Tool,
     nft: Tool,
     conntrack: Tool,
-    #[serde(default, rename = "unshare")]
-    _legacy_unshare: Option<Tool>,
 }
 
 #[derive(Deserialize)]

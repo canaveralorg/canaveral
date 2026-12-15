@@ -99,7 +99,7 @@ mod tests {
     }
 
     #[test]
-    fn qemu_owner_record_roundtrips_with_legacy_compatibility() {
+    fn qemu_owner_record_roundtrips() {
         crate::testing::assert_owner_golden::<Record>("qemu", |record| {
             record.supervisor_verifier.is_some()
         });
@@ -115,14 +115,15 @@ mod tests {
         assert_eq!(serde_json::to_vec(&value).unwrap(), bytes);
 
         let value: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-        let mut legacy = value["protected_owner_v1"].clone();
-        legacy
+        // An ordinary record: the same fields without a verifier or envelope.
+        let mut ordinary = value["protected_owner_v1"].clone();
+        ordinary
             .as_object_mut()
             .unwrap()
             .remove("supervisor_verifier");
-        let mut legacy_null = legacy.clone();
-        legacy_null["base_stamp"] = serde_json::Value::Null;
-        let value: OwnerFile<Record> = serde_json::from_value(legacy_null).unwrap();
-        assert_eq!(serde_json::to_value(value).unwrap(), legacy);
+        let mut ordinary_null = ordinary.clone();
+        ordinary_null["base_stamp"] = serde_json::Value::Null;
+        let value: OwnerFile<Record> = serde_json::from_value(ordinary_null).unwrap();
+        assert_eq!(serde_json::to_value(value).unwrap(), ordinary);
     }
 }

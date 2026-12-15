@@ -46,16 +46,11 @@ fn future_wire_values_stay_unknown() {
 }
 
 #[test]
-fn apple_protocol_v1_frames() {
-    verify_apple_protocol(include_str!("apple-protocol-v1.json"), false);
-}
-
-#[test]
 fn apple_protocol_v2_frames() {
-    verify_apple_protocol(include_str!("apple-protocol-v2.json"), true);
+    verify_apple_protocol(include_str!("apple-protocol-v2.json"));
 }
 
-fn verify_apple_protocol(fixture: &str, install: bool) {
+fn verify_apple_protocol(fixture: &str) {
     use canaveral_vm::apple_protocol::{self, Frame, Message, Reply, Request, MAX_FRAME};
     let cases: Value = serde_json::from_str(fixture).unwrap();
     fn verify<T: Message + Serialize>(
@@ -84,14 +79,14 @@ fn verify_apple_protocol(fixture: &str, install: bool) {
         assert!(missing.is_empty(), "missing fixtures: {missing:?}");
     }
     macro_rules! verify_variants {
-        ($kind:ty, $group:literal, { $($pattern:pat => $tag:literal),+ $(,)? }) => {
-            let kinds: Vec<_> = [$($tag),+].into_iter().filter(|tag| install || *tag != "install").collect();
+        ($kind:ty, $group:literal, $except:expr, { $($pattern:pat => $tag:literal),+ $(,)? }) => {
+            let kinds: Vec<_> = [$($tag),+].into_iter().filter(|tag| !$except.contains(tag)).collect();
             verify::<$kind>(&cases[$group], &kinds, |value| match value {
                 $($pattern => $tag),+
             })
         }
     }
-    verify_variants!(Request, "requests", {
+    verify_variants!(Request, "requests", [], {
             Request::Hello { .. } => "hello",
             Request::Attach { .. } => "attach",
             Request::Configure { .. } => "configure",
@@ -104,7 +99,26 @@ fn verify_apple_protocol(fixture: &str, install: bool) {
             Request::Observe { .. } => "observe",
             Request::Unknown => "unknown",
     });
-    verify_variants!(Reply, "replies", {
+    // Ordinary runs speak v2 without an owner token; install is protected only.
+    verify_variants!(Request, "ordinary_requests", ["install"], {
+            Request::Hello { .. } => "hello",
+            Request::Attach { .. } => "attach",
+            Request::Configure { .. } => "configure",
+            Request::Install { .. } => "install",
+            Request::Arm { .. } => "arm",
+            Request::Start { .. } => "start",
+            Request::Pause { .. } => "pause",
+            Request::Resume { .. } => "resume",
+            Request::Stop { .. } => "stop",
+            Request::Observe { .. } => "observe",
+            Request::Unknown => "unknown",
+    });
+    assert!(cases["ordinary_requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|case| case.get("owner").is_none()));
+    verify_variants!(Reply, "replies", [], {
             Reply::Hello { .. } => "hello",
             Reply::Ack => "ack",
             Reply::Attached { .. } => "attached",
@@ -132,9 +146,7 @@ fn verify_apple_protocol(fixture: &str, install: bool) {
 
 #[test]
 fn apple_fifo_frames_fit_pipe_buf_and_larger_frames_are_refused() {
-    use canaveral_vm::apple_protocol::{
-        self, Frame, Reply, Request, FIFO_FRAME_LIMIT, LEGACY_VERSION, VERSION,
-    };
+    use canaveral_vm::apple_protocol::{self, Frame, Reply, Request, FIFO_FRAME_LIMIT, VERSION};
     use canaveral_vm::SupervisorToken;
     use std::time::Duration;
     use uuid::Uuid;
@@ -164,7 +176,7 @@ fn apple_fifo_frames_fit_pipe_buf_and_larger_frames_are_refused() {
     let owner: SupervisorToken = serde_json::from_value(json!([Uuid::max(), Uuid::max()])).unwrap();
     let requests = [
         Request::Hello {
-            versions: vec![VERSION, LEGACY_VERSION],
+            versions: vec![VERSION],
         },
         Request::Attach {
             run: run.clone(),
@@ -295,7 +307,7 @@ fn complete_wire_vocabulary_roundtrips() {
 }
 
 #[test]
-fn macos_restore_spec_roundtrips_with_legacy_boot_and_refuses_linux_routing() {
+fn macos_restore_spec_roundtrips_and_refuses_linux_routing() {
     use canaveral_vm::{firecracker, Boot, DriverError, ErrorCode, VmSpec};
     let fixture: Value = serde_json::from_str(include_str!("macos-restore-spec.json")).unwrap();
     let spec: VmSpec = serde_json::from_value(fixture.clone()).unwrap();
@@ -324,14 +336,15 @@ fn macos_restore_spec_roundtrips_with_legacy_boot_and_refuses_linux_routing() {
         canaveral_vm::MacOsRestoreStaging::CloneOnly
     );
     assert_eq!(serde_json::to_value(explicit).unwrap(), clone_only);
-    let mut legacy = fixture;
-    legacy["boot"] = json!("MacOs");
-    let restored: VmSpec = serde_json::from_value(legacy.clone()).unwrap();
+    // An installed guest boots from its disk.
+    let mut installed = fixture;
+    installed["boot"] = json!("MacOs");
+    let restored: VmSpec = serde_json::from_value(installed.clone()).unwrap();
     assert_eq!(restored.boot, Boot::MacOs);
-    assert_eq!(serde_json::to_value(restored).unwrap(), legacy);
-    legacy["boot"] =
+    assert_eq!(serde_json::to_value(restored).unwrap(), installed);
+    installed["boot"] =
         json!({"MacOsRestore":{"restore":{"path":"/fixture/operator.ipsw","sha256":[42]}}});
-    assert!(serde_json::from_value::<VmSpec>(legacy).is_err());
+    assert!(serde_json::from_value::<VmSpec>(installed).is_err());
 }
 
 #[test]

@@ -271,7 +271,7 @@ impl Trial {
                 }
                 // The driver removes the instance directory on cleanup, so keep
                 // the accepted proof and helper record as case evidence.
-                fs::copy(&proof, self.evidence.join("framework-stopped.json"))?;
+                fs::copy(&proof, self.evidence.join("stop-proof.json"))?;
                 fs::copy(
                     directory.join("helper-process.json"),
                     self.evidence.join("helper-process.json"),

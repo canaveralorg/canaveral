@@ -778,7 +778,7 @@ fn projected_plan_bytes_stay_pinned() {
 }
 
 #[test]
-fn malformed_legacy_peer_cannot_withdraw_other_nodes_plans() {
+fn malformed_peer_cannot_withdraw_other_nodes_plans() {
     let own = subject();
     let peer = SubjectId {
         node_id: Uuid::from_u128(3),

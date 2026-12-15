@@ -38,7 +38,6 @@ fn validate_tap(name: &str) -> io::Result<()> {
 }
 
 pub(super) fn validate(spec: &VmSpec, directory: &Path) -> io::Result<()> {
-    crate::firecracker::reject_legacy_isolated_attachment(spec).map_err(io::Error::other)?;
     if spec.network == Network::Isolated || !spec.additional_devices.is_empty() {
         return Err(io::ErrorKind::Unsupported.into());
     }

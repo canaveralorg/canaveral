@@ -245,14 +245,13 @@ of a record that passed every check of `load`.
 Recovery has an authorized stop for a surviving run. When `load` refuses the
 record, the binding still reads the target and token of a checksummed
 current-version record through `Store::containment`. It uses that token only
-to observe, pause and stop the run, never to start, arm, resume or admit. An
-instance prepared before ownership enforcement has no verifier. The driver
-accepts an ordinary stop for it, so the binding falls back to an ordinary stop
-when it holds no token or the driver reports a token mismatch. A legacy survivor
-therefore stops on the first recovery tick, and admission stays closed until
-the operator reprovisions the instance as protected. The binding cannot stop a
-protected run whose token is lost with every copy of the record: a missing,
-torn or older-version record, or a copy for another target. The armed watchdog
+to observe, pause and stop the run, never to start, arm, resume or admit. Pause
+and stop always use the token-scoped handle: without a token the binding
+refuses them with `SupervisorTokenRequired` before reaching the driver, and a
+token the instance does not match is refused, never retried as an ordinary
+stop. The binding therefore cannot stop a protected run whose token is lost
+with every copy of the record: a missing, torn or older-version record, or a
+copy for another target. The armed watchdog
 and the service-level interlock own fencing in that case, as they do for a
 stalled supervisor.
 Only the placement path can initialize a record through `FileStore::provision`
@@ -418,11 +417,10 @@ The library and hosted fixtures supply the host state machine and driver
 binding. A service entry point, IPC, independent interlocks, and native
 timing and physical-containment trials are integration work.
 
-The inventory oracle exhausts 15,788,431 six-step continuations from six
+The inventory oracle exhausts 11,837,184 six-step continuations from five
 prepared checkpoints: empty, running, paused, awaiting a stop of a replaced
-run, after the resume intent is saved, and a legacy survivor recovered without
-a token. Every saved record must keep the provisioned token, and a binding
-without one may only observe, pause or stop. The enabled actions vary by
+run, and after the resume intent is saved. Every saved record must keep the
+provisioned token. The enabled actions vary by
 checkpoint. They cover lifecycle events, observations of named and unnamed
 runs, delivered or lost replies, refusals, failures, timeouts, worker
 return, replacement, exit and removal, crash before dispatch or reply, same-boot

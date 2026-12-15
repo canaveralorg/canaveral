@@ -845,24 +845,18 @@ fn scoped<D: Driver, T>(
     }
 }
 
-/// Containment calls (pause and stop) use the token-scoped handle. Without a
-/// token, or when the driver reports that the instance has no matching
-/// verifier, they use an ordinary handle. The driver accepts that only for
-/// an instance prepared before ownership enforcement, so a surviving legacy
-/// run is stopped rather than left to the watchdog. A protected instance
-/// refuses it, which keeps the stop uncertain.
+/// Containment calls (pause and stop) use the token-scoped handle too, with
+/// the token the containment record holds when the full record is unusable.
+/// Without a token they are refused like `scoped` calls: every supervised
+/// instance is protected and accepts no ordinary handle, so the stop stays
+/// uncertain and the watchdog and service interlock remain responsible. A
+/// token the instance does not match is refused the same way.
 fn contain<D: Driver, T>(
     driver: &D,
     owner: Option<SupervisorToken>,
-    call: impl Fn(&dyn Driver) -> canaveral_vm::Result<T>,
+    call: impl FnOnce(&dyn Driver) -> canaveral_vm::Result<T>,
 ) -> canaveral_vm::Result<T> {
-    let Some(owner) = owner else {
-        return call(driver);
-    };
-    match call(&*driver.for_supervisor(&owner)) {
-        Err(DriverError::Refused(ErrorCode::SupervisorTokenMismatch)) => call(driver),
-        result => result,
-    }
+    scoped(driver, owner, call)
 }
 
 /// Observation changes no execution authority. The scoped handle sees a

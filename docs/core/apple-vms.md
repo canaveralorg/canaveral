@@ -13,7 +13,7 @@ over, what they were seen to do on a real Mac, and what only fixtures cover.
 | Part | Source | Bound to the `Driver` contract |
 | --- | --- | --- |
 | Driver | `crates/canaveral-vm/src/apple.rs` | Yes. `AppleDriver` implements `Driver`. |
-| VM helper | `CanaveralVMHelper` in `VirtualMachines/` | Yes, over helper protocol v1 and v2. The Swift and Rust tests read the same golden frames in `crates/canaveral-vm/tests/`. |
+| VM helper | `CanaveralVMHelper` in `VirtualMachines/` | Yes, over helper protocol v2. The Swift and Rust tests read the same golden frames in `crates/canaveral-vm/tests/`. |
 | macOS guest helpers | `CanaveralGuest` and `CanaveralAssignedGuest` in `VirtualMachines/` | No. See [macOS guest helpers](../../VirtualMachines/Documentation/MacGuestHelper.md) and the [desktop image](../../VirtualMachines/Documentation/MacGuestImage.md). |
 | Ownership helper | `crates/apple-native`, binary `apple-native-helper` | No. See [ownership helper](#ownership-helper). |
 
@@ -50,7 +50,7 @@ entitlement, mostly with one guest at a time.
 
 | Behaviour | Why hardware evidence is missing |
 | --- | --- |
-| `AppleDriver` and `CanaveralVMHelper`: launch, attach, arm, pause, resume, stop proof, relaunch, upgrade preflight | Covered by the Rust driver tests and the Swift helper tests with fake guests and processes. |
+| `AppleDriver` and `CanaveralVMHelper`: launch, attach, arm, pause, resume, stop proof, relaunch | Covered by the Rust driver tests and the Swift helper tests with fake guests and processes. |
 | macOS guests: install, boot, slots, the assigned guest app and its TLS server, display, input, files, shells, accessibility | The 0.9 macOS trial [did not run][macos]. The new install path was merged without a hardware run. |
 | `AppleDriver` removal after a crash | Covered by the Rust driver tests, which interrupt a destroy. |
 | Host sleep and wake across a deadline | Not exercised in any record. |

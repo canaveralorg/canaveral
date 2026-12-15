@@ -24,42 +24,6 @@ slot_roots() {
     else error("expected one object containing a roots array of absolute paths")
     end' "$1"
 }
-archive_legacy_slots() {
-  local directory="$HOME/.canaveral-macos-slots" ownership="$HOME/.canaveral-macos-slots.ownership"
-  local journal="$directory/slots.json" backup mode writers
-  [[ -d $directory && ! -L $directory && -O $directory && -f $journal && ! -L $journal && -O $journal &&
-    ! -L $ownership ]] || fail 'legacy migration requires private journal paths'
-  mode=$(stat -f %Lp "$directory")
-  (( (8#$mode & 0077) == 0 )) || fail 'legacy journal directory must be owner-only'
-  mode=$(stat -f %Lp "$journal")
-  (( (8#$mode & 0077) == 0 )) || fail 'legacy journal must be owner-only'
-  if [[ -d $ownership ]]; then
-    [[ -O $ownership && -f $ownership/owners.json && ! -L $ownership/owners.json &&
-      -O $ownership/owners.json ]] || fail 'cannot verify the existing ownership inventory'
-    for location in "$ownership" "$ownership/owners.json"; do
-      mode=$(stat -f %Lp "$location")
-      (( (8#$mode & 0077) == 0 )) || fail 'ownership inventory must be owner-only'
-    done
-    jq -es 'length == 2 and .[0] == .[1] and (.[0] | type == "object" and
-      (keys | sort) == ["host", "reservations", "roots", "sequence"] and
-      (.host | type == "string" and length > 0) and (.roots | type == "array") and
-      (.sequence | type == "number" and . > 0) and .reservations == [])' \
-      "$journal" "$ownership/owners.json" >/dev/null ||
-      fail 'upgrade requires matching empty journals from before the boot-bound watermark'
-  else
-    [[ ! -e $ownership ]] || fail 'unexpected ownership inventory path'
-    jq -e 'type == "object" and (keys | sort) == ["host", "reservations"] and
-      (.host | type == "string" and length > 0) and .reservations == []' "$journal" >/dev/null ||
-      fail 'legacy migration requires an empty, readable pre-inventory journal'
-  fi
-  writers=$(ps -axo uid=,comm=) || fail 'cannot census account VM writers before moving the legacy journal'
-  if awk -v owner="$(id -u)" '$1 == owner && /CanaveralVMHelper|com.apple.Virtualization|\/VirtualMachine$/ { found=1 } END { exit !found }' <<< "$writers"; then
-    fail 'account VM writers must drain before moving the legacy journal'
-  fi
-  backup=$(mktemp -d "$directory/legacy.XXXXXXXX")
-  mv -- "$journal" "$backup/slots.json"
-  printf 'Archived the empty legacy journal at %s.\n' "$backup/slots.json" >> "$evidence/slots.log"
-}
 if [[ $# == 3 && $1 == macos-slot-roots ]]; then
   slot_roots "$2" "$3"
   exit
@@ -614,11 +578,11 @@ capture_retained_receipts() {
 # evidence, because cleanup removes the instance directory.
 case_stop_proven() {
   local directory=$1 pid
-  [[ -f $directory/framework-stopped.json && -f $directory/helper-process.json && -s $directory/helper.pid ]] ||
+  [[ -f $directory/stop-proof.json && -f $directory/helper-process.json && -s $directory/helper.pid ]] ||
     return 1
   read -r pid < "$directory/helper.pid"
   [[ $pid =~ ^[0-9]+$ ]] || return 1
-  jq -ne --slurpfile proof "$directory/framework-stopped.json" \
+  jq -ne --slurpfile proof "$directory/stop-proof.json" \
     --slurpfile helper "$directory/helper-process.json" --argjson pid "$pid" "$stop_proof_jq"'
     ($helper[0][0] | generation) as $generation |
     ($generation | accepted) and $helper[0][1].pid == $pid' >/dev/null
@@ -637,7 +601,6 @@ for mode in "${modes[@]}"; do
   state=$(cd "$state" && pwd -P)
   if $provision_slots; then
     slot_roots "$roots_file" "$state" > "$work/slot-roots.json" || fail 'invalid account driver-root inventory'
-    if [[ ${CNV_APPLE_MIGRATE_LEGACY_SLOTS:-} == 1 ]]; then archive_legacy_slots; fi
     "$helper" --macos-init-empty-slots < "$work/slot-roots.json" >> "$evidence/slots.log" 2>&1 ||
       fail 'slot journal provisioning refused. See slots.log in the private evidence directory'
     printf '%s\n' 'Provisioned the empty account slot journal with the signed helper and the supplied root inventory.' >> "$evidence/slots.log"

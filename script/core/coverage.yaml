@@ -2121,7 +2121,7 @@ coverage:
       - apple-message:Reply.Unknown
     checks:
       - job: core/vm-driver
-        tests: [contract::apple_protocol_v1_frames]
+        tests: [contract::apple_protocol_v2_frames]
       - job: core/apple-helper
         tests:
           - CanaveralVMHelperTests::ProtocolTests.testSharedWireFixtures
@@ -7584,21 +7584,21 @@ coverage:
       - job: core/vm-driver
         tests:
           - canaveral_vm::testing::tests::memory_conforms
-          - canaveral_vm::apple::tests::apple_owner_record_roundtrips_with_legacy_compatibility
+          - canaveral_vm::apple::tests::apple_owner_record_roundtrips
           - canaveral_vm::tests::supervisor_token_verifier_matches_shared_apple_golden
           - apple_driver::apple_driver_conforms
           - contract::complete_wire_vocabulary_roundtrips
       - job: core/vm-linux
         tests:
           - linux_driver::driver conformance
-          - canaveral_vm::qemu_owner::tests::qemu_owner_record_roundtrips_with_legacy_compatibility
+          - canaveral_vm::qemu_owner::tests::qemu_owner_record_roundtrips
   - capabilities:
       - feature:vm-qemu-portable-owner-encoding
     checks:
       - job: core/vm-driver
-        tests: [canaveral_vm::qemu_owner::tests::qemu_owner_record_roundtrips_with_legacy_compatibility]
+        tests: [canaveral_vm::qemu_owner::tests::qemu_owner_record_roundtrips]
       - job: core/vm-linux
-        tests: [canaveral_vm::qemu_owner::tests::qemu_owner_record_roundtrips_with_legacy_compatibility]
+        tests: [canaveral_vm::qemu_owner::tests::qemu_owner_record_roundtrips]
   - capabilities:
       - error:VmErrorCode.ProtectedHelperProtocolUnsupported
       - feature:vm-apple-supervised-protocol-v2
@@ -7607,12 +7607,10 @@ coverage:
         tests:
           - contract::apple_protocol_v2_frames
           - contract::apple_fifo_frames_fit_pipe_buf_and_larger_frames_are_refused
-          - apple_driver::protected_start_never_configures_a_legacy_helper
           - apple_driver::recovering_a_protected_run_over_v1_records_that_it_was_never_configured
-          - apple_driver::ordinary_runs_still_use_a_legacy_helper
+          - apple_driver::ordinary_start_refuses_a_helper_without_v2
       - job: core/apple-helper
         tests:
-          - apple_native::native_protected_legacy_helper_is_ended_unconfigured
           - CanaveralVMHelperTests::ProtocolTests.testSharedWireFixtures
           - CanaveralVMHelperTests::ProtocolTests.testProtectedFramesRequireNegotiatedOwnership
   - capabilities:
@@ -7636,7 +7634,6 @@ coverage:
         tests: [apple_driver::protected_launch_exits_before_configuration_leave_stop_proof]
       - job: core/apple-helper
         tests:
-          - apple_native::native_protected_legacy_helper_is_ended_unconfigured
           - apple_native::native_reaped_unrequested_helper_never_ran
           - CanaveralVMHelperTests::ProtocolTests.testGuestIsCreatedOnlyByConfigure
   - capabilities:
@@ -7654,13 +7651,13 @@ coverage:
           - supervision::inconsistent_evidence_in_checksummed_records_fences_on_recovery
           - supervision::earlier_records_are_refused_and_fence
   - capabilities:
-      - feature:supervisor-legacy-survivor-stop
+      - feature:supervisor-containment-requires-the-token
     checks:
       - job: core/host-supervisor
         tests:
-          - supervision::a_token_for_a_legacy_instance_falls_back_to_an_ordinary_stop
+          - supervision::a_mismatched_token_never_falls_back_to_an_ordinary_stop
           - supervision::earlier_records_are_refused_and_fence
-          - canaveral_supervisor::state::oracle::tokenless_binding_stops_a_legacy_survivor_and_stays_closed
+          - supervision::file_recovery_fences_on_every_load_failure
   - capabilities:
       - feature:supervisor-lost-token-watchdog-ownership
     checks:
@@ -7698,17 +7695,10 @@ coverage:
           - apple_native::native_stale_helper_cannot_replace_a_later_generations_proof
           - CanaveralVMHelperTests::ProtocolTests.testHelperIsBoundToItsLaunchGeneration
   - capabilities:
-      - feature:vm-apple-legacy-stop-proof-upgrade-preflight
+      - feature:vm-apple-unreadable-boot-id-refuses-recovery
     checks:
       - job: core/apple-helper
-        tests: [apple_native::native_legacy_stop_proof_is_reported_until_a_reboot]
-  - capabilities:
-      - feature:vm-apple-upgrade-preflight-reports-unreadable-evidence
-    checks:
-      - job: core/apple-helper
-        tests:
-          - apple_native::native_upgrade_preflight_reports_every_instance
-          - apple_native::native_unreadable_boot_id_refuses_recovery
+        tests: [apple_native::native_unreadable_boot_id_refuses_recovery]
   - capabilities:
       - feature:vm-apple-earlier-boot-recovery-admits-relaunch
     checks:
@@ -7723,11 +7713,6 @@ coverage:
     checks:
       - job: core/vm-driver
         tests: [canaveral_vm::firecracker::tests::selection_and_device_rendering_are_explicit]
-  - capabilities:
-      - error:VmErrorCode.LegacyIsolatedAttachment
-    checks:
-      - job: core/vm-driver
-        tests: [canaveral_vm::firecracker::tests::legacy_isolated_attachment_cannot_be_routed]
   - capabilities:
       - feature:firecracker-engine-pins-and-digest-refusal
     checks:
@@ -8325,7 +8310,7 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald-bin::node_enrolment::control::tests::legacy_leaf_can_renew_into_matching_dual_identity
+          - canaverald-bin::node_enrolment::control::tests::only_a_matching_dual_identity_leaf_carries_a_claim
   - capabilities:
       - feature:durable-one-voter-daemon-provisioning
     checks:
@@ -9365,7 +9350,7 @@ coverage:
     checks:
       - job: core/container
         tests:
-          - canaveral_container::oci::tests::x86_fork_uses_current_profile_and_keeps_previous_ownership
+          - canaveral_container::oci::tests::x86_fork_uses_current_profile
           - canaveral_container::oci::tests::x86_aliases_follow_the_unfiltered_generic_allowlist
       - job: core/container-native
         tests: [containerd_native::pinned_containerd_replica_lifecycle]
@@ -9400,7 +9385,7 @@ coverage:
       - job: core/vm-driver
         tests:
           - contract::apple_protocol_v2_frames
-          - contract::macos_restore_spec_roundtrips_with_legacy_boot_and_refuses_linux_routing
+          - contract::macos_restore_spec_roundtrips_and_refuses_linux_routing
           - apple_driver::prepare_refuses_unsupported_boot_specs_and_conflicting_owners
           - apple_driver::macos_prepare_checks_shape_digest_and_host_before_writing
       - job: core/apple-helper
@@ -9466,7 +9451,7 @@ coverage:
           - CanaveralVMHelperTests::ProtocolTests.testNewBootAndEmptyWriterCensusAllowFreshWatermark
           - CanaveralVMHelperTests::ProtocolTests.testFreshWatermarkRefusesUnavailableWriterCensus
           - CanaveralVMHelperTests::ProtocolTests.testWatermarkRefusesMismatchedJournalIdentityAtMatchingSequence
-          - CanaveralVMHelperTests::ProtocolTests.testLegacyWatermarkNeedsExplicitProvisioning
+          - CanaveralVMHelperTests::ProtocolTests.testUnboundWatermarkWithACounterIsRefused
           - CanaveralVMHelperTests::ProtocolTests.testSlotLockContentionReturnsTheBoundedRefusal
           - CanaveralVMHelperTests::ProtocolTests.testRebootProofRequiresTheAnchoredOwnerSession
           - CanaveralVMHelperTests::ProtocolTests.testReconcileFinishesInterruptedAttestationPublication
@@ -9492,7 +9477,7 @@ coverage:
       - job: core/vm-driver
         tests:
           - contract::complete_wire_vocabulary_roundtrips
-          - contract::macos_restore_spec_roundtrips_with_legacy_boot_and_refuses_linux_routing
+          - contract::macos_restore_spec_roundtrips_and_refuses_linux_routing
       - job: core/apple-helper
         tests:
           - CanaveralVMHelperTests::ProtocolTests.testCloneOnlyRefusalLeavesNoStageInPreflightOrConfigure
@@ -10442,7 +10427,7 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald-bin::node_enrolment::renewal::omitted_or_oversized_wait_uses_the_cadence_limit
+          - canaverald-bin::node_enrolment::renewal::oversized_wait_uses_the_cadence_limit_and_omitted_wait_is_refused
           - canaverald-bin::node_enrolment::control::renewal_tests::fifty_enrolled_hosts_share_the_fifo_renewal_lane
           - canaverald-bin::node_enrolment::control::renewal_tests::saturated_store_queue_refuses_without_submitting_over_mtls
           - canaverald-bin::node_enrolment::control::renewal_replication_tests::delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer
@@ -10566,7 +10551,7 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::control::tests::mesh_plans_follow_committed_rotation_and_removal_over_mtls
           - http::forwarded_write_replays_after_lost_raft_reply
-          - canaverald-bin::node_enrolment::mesh::tests::malformed_legacy_peer_cannot_withdraw_other_nodes_plans
+          - canaverald-bin::node_enrolment::mesh::tests::malformed_peer_cannot_withdraw_other_nodes_plans
           - canaverald::control_membership::tests::mesh_relay_is_bound_to_the_node_and_conditional_version
           - canaverald-bin::node_enrolment::mesh::tests::mesh_key_replacement_requires_exact_predecessor
       - job: core/foundation-store
@@ -11368,7 +11353,7 @@ coverage:
     checks:
       - job: core/container
         tests:
-          - canaveral_container::oci::tests::attached_annotation_keeps_legacy_oci_ownership
+          - canaveral_container::oci::tests::attached_project_uses_exact_namespace_and_read_only_stub
   - capabilities:
       - container-operation:Runtime.prove_unreleased
     checks:
@@ -11431,13 +11416,11 @@ coverage:
           - containerd_native::pinned_containerd_replica_lifecycle
   - capabilities:
       - feature:container-seccomp-enosys-default
-      - feature:container-previous-seccomp-ownership
     checks:
       - job: core/container
         tests:
           - canaveral_container::oci::tests::oci_golden
           - canaveral_container::oci::tests::seccomp_unlisted_calls_return_enosys
-          - canaveral_container::oci::tests::previous_seccomp_profile_remains_owned_on_both_architectures
   - capabilities:
       - container-operation:Runtime.create_with_registry_images_and_network
       - feature:container-attached-network-intent-and-replay
