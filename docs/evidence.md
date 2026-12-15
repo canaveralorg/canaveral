@@ -221,9 +221,9 @@ items in full.
 
 | Status | Items |
 | --- | --- |
-| Met locally | 79 |
+| Met locally | 78 |
 | Met by document | 12 |
-| Met on GitHub | 1 |
+| Met on GitHub | 2 |
 | Needs hosted run | 20 |
 | Needs owner or hardware | 1 |
 | Deferred by decision | 7 |
@@ -352,7 +352,7 @@ crate paths in ownership.
 | CVRL-117 | `docs/canaveral-os.md` and `docs/images.md` describe the new inputs | Met by document | [Canaveral OS](canaveral-os.md), [images](images.md) |
 | CVRL-122 | Median targets over five real runs | Not met | [Hosted timing samples](testing.md#hosted-timing-samples) show draft 1:41 (target under 1:00), queue 13:35 (under 15:00). Ready and main samples incomplete. |
 | CVRL-122 | No `schedule` trigger and no deleted path | Met locally | `git grep schedule: -- .github/workflows` finds nothing; `node --test script/ci/workflow-startup.test.mjs` |
-| CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Met locally | `node --test script/ci/ci-plan.test.mjs script/ci/ci-gate.test.mjs script/ci/ci-integration.test.mjs` (168 passed), `check-coverage.mjs --sources` and actionlint pass |
+| CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Met on GitHub | [Draft validation](https://github.com/seventwo-studio/canaveral/actions/runs/49590936165) ran the combined Node suite, source coverage and workflow lint. The queue checks compiled inventories.
 | CVRL-122 | Docs-only, single-crate and shared-input pull requests select the right jobs | Met on GitHub | [Planner output and job lists](testing.md#hosted-planner-results) for [#288](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [#287](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886) and [#286](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036) |
 | CVRL-123 | Decision: forward migration from 0.10.0; goldens frozen at `0.10.0-rc.1` | Met locally | `node script/release/goldens.mjs check` (frozen at `v0.10.0-rc.1`, not yet tagged) |
 | CVRL-123 | Decision: single-node support bar | Met by document | [releasing](releasing.md#what-a-release-contains); `script/release/support.json`; D91 |
