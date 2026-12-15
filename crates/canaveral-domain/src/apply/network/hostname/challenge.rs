@@ -53,8 +53,7 @@ pub(super) fn addresses_for(
         || !ingress::eligible(host, project)
         || count(reader, &RecordKey::IngressFence(actor))? >= claim.generation
         || owner(reader, &claim.hostname)? != Some(claim.route)
-        || !organisation(reader, project.organisation_id)?
-            .is_some_and(|org| org.state == OrganisationState::Active)
+        || !ports::organisation_active(reader, project.organisation_id)?
     {
         return Ok(None);
     }
@@ -98,7 +97,7 @@ pub(super) fn acknowledged(
     Ok(!claim.nodes.is_empty())
 }
 
-pub(in crate::apply) fn project(
+pub(in crate::apply::network) fn project(
     reader: &impl Reader,
     plan: &mut Plan,
     host: &Node,

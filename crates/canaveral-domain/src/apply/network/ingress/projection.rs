@@ -81,8 +81,7 @@ pub(super) fn issue(
             plan.put(RecordKey::IngressObservation(route, node), Record::Pruned);
             continue;
         }
-        if !organisation(reader, project.organisation_id)?
-            .is_some_and(|org| org.state == OrganisationState::Active)
+        if !ports::organisation_active(reader, project.organisation_id)?
             || !delegated(reader, project, claim.port)?
             || !attachment.addresses.iter().all(|ip| allowed.contains(ip))
         {

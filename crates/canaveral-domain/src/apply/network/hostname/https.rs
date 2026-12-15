@@ -10,7 +10,7 @@ fn current_certificate(
     }))
 }
 
-pub(in crate::apply) fn participants(
+pub(in crate::apply::network) fn participants(
     reader: &impl Reader,
     project: ProjectScope,
     clock: Timestamp,
@@ -41,7 +41,7 @@ pub(in crate::apply) fn participants(
     Ok(nodes)
 }
 
-pub(in crate::apply) fn project(
+pub(in crate::apply::network) fn project(
     reader: &impl Reader,
     plan: &mut Plan,
     host: &Node,
@@ -85,7 +85,7 @@ pub(in crate::apply) fn project(
     Ok(grants)
 }
 
-pub(in crate::apply) fn authorize(
+pub(in crate::apply::network) fn authorize(
     reader: &impl Reader,
     plan: &mut Plan,
     route: Object,

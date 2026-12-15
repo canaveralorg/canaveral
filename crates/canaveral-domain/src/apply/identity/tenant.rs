@@ -5,12 +5,51 @@ use super::setup::{add_setup, link_membership};
 use super::*;
 use crate::apply::mutation::{bumped, expect_version, free, name};
 
+/// Whether a project holds anything other owners keep for it: ephemeral
+/// requests waiting or held, volumes or permanent resources. Composition reads
+/// it from those owners before a tenant command, so Identity decides when to
+/// refuse a project deletion without reading their records.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::apply) enum ProjectEmpty {
+    /// The command does not delete a project.
+    NotAsked,
+    Empty,
+    InUse,
+}
+
+/// What a tenant command removed or demoted, for the owners that keep
+/// records about projects and project members to forget them in the same
+/// transaction.
+#[derive(Debug, Default, Eq, PartialEq)]
+pub(in crate::apply) struct TenantEffects {
+    /// A deleted project.
+    pub removed_project: Option<ProjectScope>,
+    /// Deleted project members, in the order Identity deleted them.
+    pub removed_members: Vec<Object>,
+    /// A project member whose role became Viewer.
+    pub demoted_to_viewer: Option<Object>,
+}
+
 pub(in crate::apply) fn prepare(
     reader: &impl Reader,
     identity: Identity,
     command: &CommandV2,
+    emptiness: ProjectEmpty,
+) -> Decision<(Plan, TenantEffects)> {
+    let mut effects = TenantEffects::default();
+    let plan = plan(reader, identity, command, emptiness, &mut effects)?;
+    Ok((plan, effects))
+}
+
+fn plan(
+    reader: &impl Reader,
+    identity: Identity,
+    command: &CommandV2,
+    emptiness: ProjectEmpty,
+    effects: &mut TenantEffects,
 ) -> Decision<Plan> {
     let at = command.at;
+
     let version = command.if_match;
     match &command.mutation {
         Mutation::CreateOrganisation {
@@ -274,7 +313,7 @@ pub(in crate::apply) fn prepare(
                 bumped(Resource::ProjectMember(value))?,
             );
             if *role == ProjectRole::Viewer {
-                plan.put(RecordKey::IngressPermission(object), Record::Pruned);
+                effects.demoted_to_viewer = Some(object);
             }
             if changed {
                 touch_project_member(reader, &mut plan, *project, membership)?;
@@ -318,7 +357,7 @@ pub(in crate::apply) fn prepare(
             plan.put(binding, Record::Grant(object));
             Ok(plan)
         }
-        Mutation::Delete { object } => delete(reader, *object, version),
+        Mutation::Delete { object } => delete(reader, *object, version, emptiness, effects),
         Mutation::IssueLeaseKey {
             scope,
             generation,
@@ -512,7 +551,13 @@ fn other_project_owner(
     Ok(())
 }
 
-fn delete(reader: &impl Reader, object: Object, version: Option<Version>) -> Decision<Plan> {
+fn delete(
+    reader: &impl Reader,
+    object: Object,
+    version: Option<Version>,
+    emptiness: ProjectEmpty,
+    effects: &mut TenantEffects,
+) -> Decision<Plan> {
     let value = required(reader, object)?;
     let actual_version = value.version();
     expect_version(actual_version, version)?;
@@ -559,13 +604,10 @@ fn delete(reader: &impl Reader, object: Object, version: Option<Version>) -> Dec
         }
         Resource::Project(project) => {
             let scope = project.project;
-            let usage = ephemeral::usage(reader, EphemeralScope::Project { project: scope })?;
-            if usage.waiting.count != 0
-                || usage.held.count != 0
-                || storage::usage(reader, EphemeralScope::Project { project: scope })? != 0
-                || permanent::usage(reader, EphemeralScope::Project { project: scope })?.count != 0
-            {
-                return Err(ErrorCode::ParentNotEmpty.into());
+            match emptiness {
+                ProjectEmpty::Empty => {}
+                ProjectEmpty::InUse => return Err(ErrorCode::ParentNotEmpty.into()),
+                ProjectEmpty::NotAsked => return Err(StoreError::Corrupt.into()),
             }
             if any_object(
                 reader,
@@ -601,12 +643,10 @@ fn delete(reader: &impl Reader, object: Object, version: Option<Version>) -> Dec
                     Record::Tombstone,
                 );
                 touch_project_member(reader, &mut plan, scope, organisation_member_id)?;
-                plan.put(RecordKey::IngressPermission(owner), Record::Pruned);
+                effects.removed_members.push(owner);
                 plan.delete(owner, version)?;
             }
-            plan.put(RecordKey::IngressDelegation(scope), Record::Pruned);
-            ingress::cleanup_budget(&mut plan, scope);
-            ephemeral::drop_project(&mut plan, reader, scope)?;
+            effects.removed_project = Some(scope);
             change_org_count(
                 &mut plan,
                 live_organisation(reader, scope.organisation_id)?,
@@ -615,7 +655,7 @@ fn delete(reader: &impl Reader, object: Object, version: Option<Version>) -> Dec
             )?;
         }
         Resource::ProjectMember(member) => {
-            plan.put(RecordKey::IngressPermission(object), Record::Pruned);
+            effects.removed_members.push(object);
             other_project_owner(reader, object, &member)?;
             plan.put(
                 RecordKey::ProjectGrant(member.project, member.organisation_member_id),

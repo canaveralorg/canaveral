@@ -2058,7 +2058,7 @@ pub(super) fn prepare(
             EditPermanent { .. } | DeletePermanent { .. }
         )
     {
-        ingress::require_unclaimed(reader, object)?;
+        network::require_route_unclaimed(reader, object)?;
     }
     match &command.mutation {
         ReportServiceProbe { work, report } => {

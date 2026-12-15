@@ -2487,6 +2487,10 @@ coverage:
           - canaveral_domain::apply::identity_tests::foreign_and_missing_tenants_are_indistinguishable
           - canaveral_domain::apply::identity_tests::receipts_replay_after_their_target_is_revoked_but_not_after_the_actor_is
           - canaveral_domain::apply::identity_tests::stale_lease_grants_are_refused
+          - canaveral_domain::apply::identity::tests::a_grant_names_the_actor_action_and_target_it_was_decided_for
+          - canaveral_domain::apply::identity::tests::check_answers_exactly_what_authorize_decides
+          - canaveral_domain::apply::identity::tests::project_membership_is_only_a_persons_own_grant
+          - canaveral_domain::apply::identity::tests::receipt_principals_name_people_by_account
   - capabilities:
       - state:NodeState.joining
       - state:NodeState.active
@@ -11246,6 +11250,8 @@ coverage:
           - canaveral_store::tests::sqlite_store_ingress_conforms
           - canaveral_domain::apply::network::ingress::tests::fence_requires_the_exact_claim_and_its_grant_deadline
           - canaveral_domain::apply::network::ingress::tests::ingress_allocations_for_multiple_hosts_compose_in_one_transaction
+          - canaveral_domain::apply::network::tests::forget_project_keeps_the_prune_order
+          - canaveral_domain::apply::network::ports::tests::may_publish_follows_the_permission_and_lets_owners_withdraw
           - command_roundtrip::command_roundtrip
   - capabilities:
       - api:getIngressLimits
@@ -11265,6 +11271,7 @@ coverage:
           - http::openapi_conformance
           - http::tenant_matrix
           - http::ingress_cases::publication_rechecks_permission_before_replay
+          - http::ingress_cases::revoking_publication_permission_keeps_a_live_publication
   - capabilities:
       - feature:ingress-store-format
     checks:

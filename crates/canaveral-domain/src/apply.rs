@@ -22,16 +22,13 @@ pub use maintenance::{
     Maintenance, PruneTarget, ReceiptQueue, PRUNE_LIMIT, RECEIPT_QUOTA, RECEIPT_REPLAY_WINDOW,
 };
 use mutation::{mutation_access, prepare, Plan};
-use network::{hostname, ingress};
 // Identity's names stay reachable under `apply` so sibling modules keep compiling
 // unchanged.
 pub use identity::validate_setup_note;
-use identity::{
-    check, check_watch, grant, identify, project_member_name, setup_usable, Identity, Target,
-};
+use identity::{check, check_watch, identify, project_member_name, setup_usable, Identity, Target};
 
 pub fn ingress_limits(reader: &impl Reader) -> StorageResult<IngressLimits> {
-    ingress::limits(reader)
+    network::limits(reader)
 }
 pub use project_network::{
     committed_host_networks, committed_project_network, host_project_networks,
@@ -309,7 +306,7 @@ pub enum Record {
     HostnameWrappingKey(HostnameWrappingKeyStatus),
     HostnameOrderTimes(Vec<Timestamp>),
     IngressLimits(IngressLimits),
-    IngressBudget(ingress::IngressBudget),
+    IngressBudget(network::IngressBudget),
     IngressObservation {
         observation: IngressObservation,
         until: Timestamp,
@@ -688,7 +685,7 @@ pub(crate) fn advance_fixture_clock(tx: &mut impl Transaction, at: Timestamp) ->
     let at = at.max(maintenance::clock(tx)?.at);
     maintenance::advance(tx, at)?;
     ephemeral::maintain(tx, at)?;
-    ingress::maintain(tx, at)
+    network::maintain(tx, at)
 }
 
 pub fn apply(
@@ -714,7 +711,7 @@ pub fn apply(
                 let next = at.saturating_add(u64::from(elapsed_seconds));
                 maintenance::advance(tx, next)?;
                 ephemeral::maintain(tx, next)?;
-                ingress::maintain(tx, next)?;
+                network::maintain(tx, next)?;
             }
             Applied::Empty
         };
@@ -756,8 +753,7 @@ fn settle(tx: &impl Reader, command: &CommandV2) -> Decision<Settled> {
     let identity = identify(tx, command.actor, command.at)?;
     let access = mutation_access(&command.mutation)?;
     identity::guard(tx, identity, command)?;
-    hostname::guard(tx, identity, &command.mutation)?;
-    ingress::guard(tx, identity, &command.mutation)?;
+    network::guard(tx, identity, &command.mutation)?;
     ephemeral::guard(tx, identity, &command.mutation)?;
     permanent::guard(tx, identity, &command.mutation)?;
     storage::guard(tx, identity, &command.mutation)?;
@@ -1125,8 +1121,8 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
     let at = maintenance::clock(reader)?.at;
     let identity = identify(reader, query.actor, at)?;
     let value = match query.kind {
-        QueryKind::Hostname(query) => hostname::read(reader, identity, query)?,
-        QueryKind::Ingress(query) => ingress::read(reader, identity, query)?,
+        QueryKind::Hostname(query) => network::read_hostname(reader, identity, query)?,
+        QueryKind::Ingress(query) => network::read_ingress(reader, identity, query)?,
         QueryKind::Get(Subject::Installation) => {
             check(
                 reader,
@@ -1148,7 +1144,7 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             if let Resource::Permanent(permanent) = &mut value {
                 remote_service::project_status(reader, object, permanent)
                     .map_err(projection_failure)?;
-                ingress::project_status(reader, object, permanent).map_err(projection_failure)?;
+                network::project_status(reader, object, permanent).map_err(projection_failure)?;
             }
             View::Resource(value)
         }

@@ -3,10 +3,10 @@ use std::net::{IpAddr, SocketAddr};
 
 mod budget;
 mod projection;
-pub(in crate::apply) use budget::cleanup as cleanup_budget;
+pub(in crate::apply::network) use budget::cleanup as cleanup_budget;
 pub use budget::IngressBudget;
 
-pub(in crate::apply) fn route_project(route: Object) -> Decision<ProjectScope> {
+pub(in crate::apply::network) fn route_project(route: Object) -> Decision<ProjectScope> {
     match route.collection {
         Collection::Permanent {
             project,
@@ -23,7 +23,7 @@ fn member_project(member: Object) -> Decision<ProjectScope> {
     }
 }
 
-pub(in crate::apply) fn route_access(
+pub(in crate::apply::network) fn route_access(
     route: Object,
     endpoint: HttpRoute,
 ) -> Decision<mutation::Access> {
@@ -36,7 +36,7 @@ pub(in crate::apply) fn route_access(
     })
 }
 
-pub(in crate::apply) fn member_access(member: Object) -> Decision<mutation::Access> {
+pub(in crate::apply::network) fn member_access(member: Object) -> Decision<mutation::Access> {
     let project = member_project(member)?;
     Ok(mutation::Access {
         action: SET_INGRESS_PERMISSION.action(),
@@ -50,44 +50,19 @@ pub(in crate::apply) fn member_access(member: Object) -> Decision<mutation::Acce
     })
 }
 
-pub(in crate::apply) fn check_publish(
+pub(in crate::apply::network) fn check_publish(
     reader: &impl Reader,
     identity: Identity,
     route: Object,
     withdrawing: bool,
 ) -> Decision<()> {
     let project = route_project(route)?;
-    check(
-        reader,
-        identity,
-        Action::PublishIngress,
-        Target::Project(project),
-    )?;
-    let Identity::Person { account, .. } = identity else {
-        return Err(ErrorCode::Forbidden.into());
-    };
-    let Some(Resource::OrganisationMember(member)) = grant(
-        reader,
-        RecordKey::OrganisationGrant(project.organisation_id, account),
-    )?
-    else {
-        return Err(ErrorCode::NotFound.into());
-    };
-    let Some(Record::Grant(object)) = reader.get(&RecordKey::ProjectGrant(project, member.id))?
-    else {
-        return Err(ErrorCode::NotFound.into());
-    };
-    let Some(Resource::ProjectMember(member)) = object_resource(reader, object)? else {
-        return Err(ErrorCode::NotFound.into());
-    };
-    if (withdrawing && member.role == ProjectRole::Owner) || permission(reader, object)? {
-        Ok(())
-    } else {
-        Err(ErrorCode::Forbidden.into())
-    }
+    let publisher = ports::publisher(reader, identity, project)?;
+    let permitted = permission(reader, publisher.member)?;
+    ports::may_publish(&publisher, permitted, withdrawing)
 }
 
-pub(in crate::apply) fn guard(
+pub(in crate::apply::network) fn guard(
     reader: &impl Reader,
     identity: Identity,
     mutation: &Mutation,
@@ -114,14 +89,17 @@ pub(in crate::apply) fn guard(
     Ok(())
 }
 
-pub(in crate::apply) fn require_unclaimed(reader: &impl Reader, route: Object) -> Decision<()> {
+pub(in crate::apply::network) fn require_unclaimed(
+    reader: &impl Reader,
+    route: Object,
+) -> Decision<()> {
     if claim(reader, route)?.is_some() || hostname::holds_route(reader, route)? {
         return Err(ErrorCode::IngressWithdrawalPending.into());
     }
     Ok(())
 }
 
-pub(in crate::apply) fn limits(reader: &impl Reader) -> StorageResult<IngressLimits> {
+pub(in crate::apply::network) fn limits(reader: &impl Reader) -> StorageResult<IngressLimits> {
     match reader.get(&RecordKey::IngressLimits)? {
         Some(Record::IngressLimits(value)) => Ok(value),
         None => Ok(IngressLimits::default()),
@@ -129,7 +107,7 @@ pub(in crate::apply) fn limits(reader: &impl Reader) -> StorageResult<IngressLim
     }
 }
 
-pub(in crate::apply) fn addresses(
+pub(in crate::apply::network) fn addresses(
     reader: &impl Reader,
     node: NodeActor,
 ) -> StorageResult<Vec<IpAddr>> {
@@ -170,7 +148,7 @@ fn claim(reader: &impl Reader, route: Object) -> StorageResult<Option<IngressCla
     }
 }
 
-pub(in crate::apply) fn routes(
+pub(in crate::apply::network) fn routes(
     reader: &impl Reader,
     key: &RecordKey,
     limit: u16,
@@ -190,21 +168,21 @@ fn write_routes(plan: &mut Plan, key: RecordKey, routes: Vec<Object>) {
     }
 }
 
-pub(in crate::apply) fn get_node(reader: &impl Reader, node_id: Uuid) -> Decision<Node> {
+pub(in crate::apply::network) fn get_node(reader: &impl Reader, node_id: Uuid) -> Decision<Node> {
     let Resource::Node(node) = required(reader, obj(Collection::Nodes, node_id))? else {
         return Err(StoreError::Corrupt.into());
     };
     Ok(node)
 }
 
-pub(in crate::apply) fn actor(node: &Node) -> NodeActor {
+pub(in crate::apply::network) fn actor(node: &Node) -> NodeActor {
     NodeActor {
         node_id: node.id,
         incarnation: node.cluster.incarnation,
     }
 }
 
-pub(in crate::apply) fn live_host(node: &Node) -> bool {
+pub(in crate::apply::network) fn live_host(node: &Node) -> bool {
     node.inventory.platform == HostPlatform::Linux
         && node.cluster.state == NodeState::Active
         && node.cluster.roles.host.contains(&HostRole::Ingress)
@@ -212,7 +190,7 @@ pub(in crate::apply) fn live_host(node: &Node) -> bool {
         && !node.cluster.placement.draining
 }
 
-pub(in crate::apply) fn eligible(node: &Node, project: ProjectScope) -> bool {
+pub(in crate::apply::network) fn eligible(node: &Node, project: ProjectScope) -> bool {
     live_host(node)
         && node
             .cluster
@@ -220,7 +198,7 @@ pub(in crate::apply) fn eligible(node: &Node, project: ProjectScope) -> bool {
             .permits(Some(project.organisation_id), WorkloadKind::General)
 }
 
-pub(in crate::apply) fn may_activate_slice(
+pub(in crate::apply::network) fn may_activate_slice(
     reader: &impl Reader,
     host: &Node,
     project: ProjectScope,
@@ -264,7 +242,10 @@ pub(in crate::apply) fn may_activate_slice(
     Ok(false)
 }
 
-pub(in crate::apply) fn validate_address(reader: &impl Reader, address: IpAddr) -> Decision<()> {
+pub(in crate::apply::network) fn validate_address(
+    reader: &impl Reader,
+    address: IpAddr,
+) -> Decision<()> {
     if address.is_unspecified() {
         return Err(ErrorCode::IngressWildcardAddress.into());
     }
@@ -295,7 +276,7 @@ pub(in crate::apply) fn validate_address(reader: &impl Reader, address: IpAddr) 
     Ok(())
 }
 
-pub(in crate::apply) fn read(
+pub(in crate::apply::network) fn read(
     reader: &impl Reader,
     identity: Identity,
     query: IngressQuery,
@@ -329,7 +310,7 @@ pub(in crate::apply) fn read(
                 Action::ConfigureIngress,
                 Target::Installation,
             )?;
-            required(reader, project_object(project))?;
+            ports::require_project(reader, project)?;
             Ok(View::IngressDelegation(delegation(reader, project)?))
         }
         IngressQuery::Permission { member } => {
@@ -340,7 +321,7 @@ pub(in crate::apply) fn read(
                 Action::ManageProjectMembers,
                 Target::Object(member),
             )?;
-            required(reader, member)?;
+            ports::member_role(reader, member)?;
             Ok(View::IngressPermission(permission(reader, member)?))
         }
         IngressQuery::Publication { route } => {
@@ -361,7 +342,7 @@ pub(in crate::apply) fn read(
     }
 }
 
-pub(in crate::apply) fn backend_exists(
+pub(in crate::apply::network) fn backend_exists(
     reader: &impl Reader,
     project: ProjectScope,
     backend: &RouteBackend,
@@ -480,7 +461,7 @@ fn status_with(claim: &IngressClaim, reason: IngressReason) -> IngressStatus {
     }
 }
 
-pub(in crate::apply) fn sequence(reader: &impl Reader) -> StorageResult<Version> {
+pub(in crate::apply::network) fn sequence(reader: &impl Reader) -> StorageResult<Version> {
     match reader.get(&RecordKey::IngressSequence)? {
         Some(Record::ExecutionRevision(value)) => Ok(value),
         None => Ok(0),
@@ -510,7 +491,7 @@ fn attachment_error(reason: PlacementBlockReason) -> ErrorCode {
     }
 }
 
-pub(in crate::apply) fn tcp_listener_count(
+pub(in crate::apply::network) fn tcp_listener_count(
     reader: &impl Reader,
     node: NodeActor,
 ) -> StorageResult<usize> {
@@ -757,7 +738,7 @@ fn confirm(
     Ok(plan)
 }
 
-pub(in crate::apply) fn claimed_assignments(
+pub(in crate::apply::network) fn claimed_assignments(
     reader: &impl Reader,
     node: NodeActor,
 ) -> StorageResult<std::collections::BTreeSet<Uuid>> {
@@ -779,7 +760,7 @@ pub(in crate::apply) fn claimed_assignments(
     Ok(assignments)
 }
 
-pub(in crate::apply) fn fence(
+pub(in crate::apply::network) fn fence(
     plan: &mut Plan,
     reader: &impl Reader,
     node: NodeActor,
@@ -835,7 +816,10 @@ fn fence_queue(reader: &impl Reader) -> StorageResult<Maintenance> {
 
 /// A committed clock tick releases a bounded batch of fenced claims. An
 /// unexpired head can delay later entries by at most one grant horizon.
-pub(in crate::apply) fn maintain(tx: &mut impl Transaction, at: Timestamp) -> StorageResult<()> {
+pub(in crate::apply::network) fn maintain(
+    tx: &mut impl Transaction,
+    at: Timestamp,
+) -> StorageResult<()> {
     let mut queue = fence_queue(tx)?;
     let before = queue.head;
     for _ in 0..maintenance::PRUNE_LIMIT {
@@ -887,7 +871,7 @@ pub(in crate::apply) fn maintain(tx: &mut impl Transaction, at: Timestamp) -> St
     Ok(())
 }
 
-pub(in crate::apply) fn prepare(
+pub(in crate::apply::network) fn prepare(
     reader: &impl Reader,
     identity: Identity,
     command: &CommandV2,
@@ -961,7 +945,7 @@ pub(in crate::apply) fn prepare(
             );
         }
         Mutation::SetIngressDelegation { project, ranges } => {
-            required(reader, project_object(*project))?;
+            ports::require_project(reader, *project)?;
             if ranges.len() > MAX_INGRESS_PORT_RANGES
                 || ranges
                     .iter()
@@ -990,10 +974,8 @@ pub(in crate::apply) fn prepare(
             );
         }
         Mutation::SetIngressPermission { member, allowed } => {
-            let Resource::ProjectMember(value) = required(reader, *member)? else {
-                return Err(StoreError::Corrupt.into());
-            };
-            if *allowed && value.role == ProjectRole::Viewer {
+            let role = ports::member_role(reader, *member)?;
+            if *allowed && role == ProjectRole::Viewer {
                 return Err(ErrorCode::IngressInvalid.into());
             }
             plan.put(
@@ -1033,7 +1015,7 @@ pub(in crate::apply) fn prepare(
     Ok(plan)
 }
 
-pub(in crate::apply) fn project_status(
+pub(in crate::apply::network) fn project_status(
     reader: &impl Reader,
     object: Object,
     value: &mut PermanentResource,

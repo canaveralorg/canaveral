@@ -76,6 +76,9 @@ impl Plan {
 }
 
 pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
+    if let Some(access) = network::access(mutation) {
+        return access;
+    }
     use crate::routes::*;
     use Mutation::*;
     let (route, target, ids): (HttpRoute, Target, &[Uuid]) = match *mutation {
@@ -93,9 +96,10 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             Target::Installation,
             std::slice::from_ref(node_id),
         ),
-        ClaimHostname { route, .. } => return ingress::route_access(route, CLAIM_HOSTNAME),
-        VerifyHostname { route, .. } => return ingress::route_access(route, VERIFY_HOSTNAME),
-        WithdrawHostname { route } => return ingress::route_access(route, WITHDRAW_HOSTNAME),
+        // Network describes these through `network::access` above.
+        ClaimHostname { .. } | VerifyHostname { .. } | WithdrawHostname { .. } => {
+            return Err(StoreError::Corrupt.into())
+        }
         AuthorizeHostnameServing { route, .. } => {
             return permanent::internal_path(route, "hostname-serving")
         }
@@ -132,9 +136,9 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             Target::Installation,
             &[project.organisation_id, project.project_id],
         ),
-        SetIngressPermission { member, .. } => return ingress::member_access(member),
-        PublishIngress { route, .. } => return ingress::route_access(route, PUBLISH_INGRESS),
-        WithdrawIngress { route } => return ingress::route_access(route, WITHDRAW_INGRESS),
+        SetIngressPermission { .. } | PublishIngress { .. } | WithdrawIngress { .. } => {
+            return Err(StoreError::Corrupt.into())
+        }
         ConfirmIngressWithdrawal { route, .. } => {
             return permanent::internal_path(route, "ingress-withdrawn")
         }
@@ -477,27 +481,7 @@ pub(super) fn prepare(
     let at = command.at;
     let version = command.if_match;
     match &command.mutation {
-        Mutation::SetHostnameLimits { .. }
-        | Mutation::SetSharedWebListeners { .. }
-        | Mutation::ClaimHostname { .. }
-        | Mutation::VerifyHostname { .. }
-        | Mutation::RefreshHostnameProof { .. }
-        | Mutation::WithdrawHostname { .. }
-        | Mutation::AuthorizeHostnameServing { .. }
-        | Mutation::ObserveHostnameNode { .. }
-        | Mutation::CheckHostnameWrappingKey { .. }
-        | Mutation::UpdateHostnameAcmeAccount { .. }
-        | Mutation::BeginHostnameOrder { .. }
-        | Mutation::UpdateHostnameOrder { .. }
-        | Mutation::FinishHostnameOrder { .. } => hostname::prepare(reader, identity, command),
-        Mutation::IssueIngressProjection { .. }
-        | Mutation::SetIngressLimits { .. }
-        | Mutation::SetIngressAddresses { .. }
-        | Mutation::SetIngressDelegation { .. }
-        | Mutation::SetIngressPermission { .. }
-        | Mutation::PublishIngress { .. }
-        | Mutation::WithdrawIngress { .. }
-        | Mutation::ConfirmIngressWithdrawal { .. } => ingress::prepare(reader, identity, command),
+        mutation if network::owns(mutation) => network::prepare(reader, identity, command),
         Mutation::RemotePlacement {
             controller,
             time,
@@ -634,7 +618,7 @@ pub(super) fn prepare(
         | Mutation::EditProjectMember { .. }
         | Mutation::CreateProjectKey { .. }
         | Mutation::Delete { .. }
-        | Mutation::IssueLeaseKey { .. } => identity::tenant::prepare(reader, identity, command),
+        | Mutation::IssueLeaseKey { .. } => tenant(reader, identity, command),
         mutation
             if ephemeral::internal_command(mutation)
                 || matches!(
@@ -690,4 +674,59 @@ pub(super) fn bumped(mut value: Resource) -> Decision<Resource> {
     let version = value.version().checked_add(1).ok_or(StoreError::Corrupt)?;
     value.set_version(version);
     Ok(value)
+}
+
+/// Composition for Identity's tenant commands: other owners' facts go in,
+/// and their records about a removed project or member are forgotten in the
+/// same plan, after Identity's own writes.
+fn tenant(reader: &impl Reader, identity: Identity, command: &CommandV2) -> Decision<Plan> {
+    use identity::tenant::{ProjectEmpty, TenantEffects};
+    let emptiness = match command.mutation {
+        Mutation::Delete {
+            object:
+                Object {
+                    collection: Collection::Projects { organisation_id },
+                    id,
+                },
+        } => {
+            let scope = EphemeralScope::Project {
+                project: ProjectScope {
+                    organisation_id,
+                    project_id: id,
+                },
+            };
+            let usage = ephemeral::usage(reader, scope)?;
+            if usage.waiting.count != 0
+                || usage.held.count != 0
+                || storage::usage(reader, scope)? != 0
+                || permanent::usage(reader, scope)?.count != 0
+            {
+                ProjectEmpty::InUse
+            } else {
+                ProjectEmpty::Empty
+            }
+        }
+        _ => ProjectEmpty::NotAsked,
+    };
+    let (mut plan, effects) = identity::tenant::prepare(reader, identity, command, emptiness)?;
+    let TenantEffects {
+        removed_project,
+        removed_members,
+        demoted_to_viewer,
+    } = effects;
+    if let Some(member) = demoted_to_viewer {
+        network::forget_member_permission(&mut plan, member);
+    }
+    match removed_project {
+        Some(project) => {
+            network::forget_project(&mut plan, project, &removed_members);
+            ephemeral::drop_project(&mut plan, reader, project)?;
+        }
+        None => {
+            for member in removed_members {
+                network::forget_member_permission(&mut plan, member);
+            }
+        }
+    }
+    Ok(plan)
 }

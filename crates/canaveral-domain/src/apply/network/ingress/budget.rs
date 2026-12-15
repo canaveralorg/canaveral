@@ -195,7 +195,7 @@ fn participants(
     Ok(nodes.into_iter().collect())
 }
 
-pub(in crate::apply) fn cleanup(plan: &mut Plan, project: ProjectScope) {
+pub(in crate::apply::network) fn cleanup(plan: &mut Plan, project: ProjectScope) {
     // Deleting requires deleting all routes first. Exact withdrawals have
     // already released every listener that could use this budget.
     plan.put(RecordKey::IngressBudget(project), Record::Pruned);

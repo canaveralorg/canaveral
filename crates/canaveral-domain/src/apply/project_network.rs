@@ -484,7 +484,7 @@ pub(super) fn release_fenced_ingress(
 }
 
 pub(super) fn fence(plan: &mut Plan, reader: &impl Reader, node: NodeActor) -> StorageResult<()> {
-    let ingress = ingress::claimed_assignments(reader, node)?;
+    let ingress = network::claimed_assignments(reader, node)?;
     let projects = committed_host_networks(reader, node.node_id)?;
     let mut retained = Vec::new();
     let mut retired = Vec::new();

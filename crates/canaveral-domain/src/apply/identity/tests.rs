@@ -1723,3 +1723,136 @@ fn identity_read_matrix_for_every_actor() {
     );
     assert_eq!(page.next_after, None);
 }
+
+fn code<T>(decision: Decision<T>) -> Result<T, ErrorCode> {
+    decision.map_err(|failure| match failure {
+        Failure::Rejected(code) => code,
+        Failure::Store(error) => panic!("store error {error:?}"),
+    })
+}
+
+fn identity_of(world: &World, who: Who) -> Identity {
+    identify(&world.tx, world.actor(who), AT).unwrap()
+}
+
+#[test]
+fn a_grant_names_the_actor_action_and_target_it_was_decided_for() {
+    let world = world();
+    let owner = identity_of(&world, Who::Owner);
+    let grant = code(grant::authorize(
+        &world.tx,
+        owner,
+        Action::ReadPermanent,
+        Target::Project(PROJECT),
+    ))
+    .unwrap();
+    assert_eq!(
+        grant.actor(),
+        grant::GrantActor::Account {
+            id: world.accounts[&Who::Owner],
+            operator: false,
+        }
+    );
+    assert_eq!(grant.action(), Action::ReadPermanent);
+    assert!(matches!(grant.target(), Target::Project(project) if project == PROJECT));
+
+    let internal = code(grant::authorize(
+        &world.tx,
+        Identity::Internal,
+        Action::Internal,
+        Target::Public,
+    ))
+    .unwrap();
+    assert_eq!(internal.actor(), grant::GrantActor::Internal);
+    let node = identity_of(&world, Who::Node);
+    assert_eq!(node.grant_actor(), grant::GrantActor::Node(HOST));
+}
+
+#[test]
+fn check_answers_exactly_what_authorize_decides() {
+    let world = world();
+    let targets = [
+        Target::Public,
+        Target::Installation,
+        Target::Organisation(ORGANISATION),
+        Target::Organisation(FOREIGN),
+        Target::Project(PROJECT),
+        Target::Project(FOREIGN_PROJECT),
+        Target::Project(MISSING_PROJECT),
+        Target::Object(project_grant(PROJECT, MEMBER_GRANT)),
+        Target::Object(key_object(PROJECT, KEY)),
+    ];
+    let actions = [
+        Action::ReadMe,
+        Action::ReadPermanent,
+        Action::PublishIngress,
+        Action::ManageProjectMembers,
+        Action::ConfigureIngress,
+        Action::Internal,
+    ];
+    for who in Who::ALL {
+        let identity = identity_of(&world, who);
+        for target in targets {
+            for action in actions {
+                let checked = code(check(&world.tx, identity, action, target));
+                let granted = code(grant::authorize(&world.tx, identity, action, target).map(drop));
+                assert_eq!(checked, granted, "{who:?} {action:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn project_membership_is_only_a_persons_own_grant() {
+    let world = world();
+    let membership = |who| {
+        code(grant::project_membership(
+            &world.tx,
+            identity_of(&world, who),
+            PROJECT,
+        ))
+        .map(|(object, member)| (object, member.role))
+    };
+    assert_eq!(
+        membership(Who::Owner),
+        Ok((project_grant(PROJECT, OWNER_GRANT), ProjectRole::Owner))
+    );
+    assert_eq!(
+        membership(Who::Member),
+        Ok((project_grant(PROJECT, MEMBER_GRANT), ProjectRole::Member))
+    );
+    assert_eq!(
+        membership(Who::Viewer),
+        Ok((project_grant(PROJECT, VIEWER_GRANT), ProjectRole::Viewer))
+    );
+    for who in [
+        Who::Key,
+        Who::Node,
+        Who::Setup,
+        Who::Anonymous,
+        Who::Internal,
+    ] {
+        assert_eq!(membership(who), Err(ErrorCode::Forbidden), "{who:?}");
+    }
+    assert_eq!(membership(Who::Foreign), Err(ErrorCode::NotFound));
+}
+
+#[test]
+fn receipt_principals_name_people_by_account() {
+    let world = world();
+    assert_eq!(
+        identity_of(&world, Who::Owner).receipt_principal(),
+        Some(ReceiptPrincipal::Account(world.accounts[&Who::Owner]))
+    );
+    assert_eq!(
+        identity_of(&world, Who::Node).receipt_principal(),
+        Some(ReceiptPrincipal::Node(HOST))
+    );
+    for who in [Who::Key, Who::Anonymous, Who::Revoked, Who::Internal] {
+        assert_eq!(
+            identity_of(&world, who).receipt_principal(),
+            None,
+            "{who:?}"
+        );
+    }
+}

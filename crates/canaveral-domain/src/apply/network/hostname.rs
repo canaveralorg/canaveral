@@ -1,9 +1,9 @@
 use super::*;
 use std::net::IpAddr;
 
-pub(in crate::apply) mod challenge;
-pub(in crate::apply) mod http;
-pub(in crate::apply) mod https;
+pub(in crate::apply::network) mod challenge;
+pub(in crate::apply::network) mod http;
+pub(in crate::apply::network) mod https;
 mod keys;
 mod order;
 
@@ -46,7 +46,10 @@ fn adjust_count(
     Ok(())
 }
 
-pub(in crate::apply) fn shared_port(reader: &impl Reader, port: u16) -> StorageResult<bool> {
+pub(in crate::apply::network) fn shared_port(
+    reader: &impl Reader,
+    port: u16,
+) -> StorageResult<bool> {
     Ok(WEB_PORTS.contains(&port) && count(reader, &RecordKey::SharedWebPort(port))? != 0)
 }
 
@@ -63,7 +66,7 @@ fn reservation(
     }
 }
 
-pub(in crate::apply) fn listener_count(
+pub(in crate::apply::network) fn listener_count(
     reader: &impl Reader,
     node: NodeActor,
 ) -> StorageResult<usize> {
@@ -74,14 +77,14 @@ pub(in crate::apply) fn listener_count(
         }))
 }
 
-pub(in crate::apply) fn has_node_grants(
+pub(in crate::apply::network) fn has_node_grants(
     reader: &impl Reader,
     node: NodeActor,
 ) -> StorageResult<bool> {
     Ok(count(reader, &RecordKey::NodeHostnames(node))? != 0)
 }
 
-pub(in crate::apply) fn guard_addresses(
+pub(in crate::apply::network) fn guard_addresses(
     reader: &impl Reader,
     node: NodeActor,
     allowed: &[IpAddr],
@@ -98,7 +101,7 @@ pub(in crate::apply) fn guard_addresses(
     Ok(())
 }
 
-pub(in crate::apply) fn project_count(
+pub(in crate::apply::network) fn project_count(
     reader: &impl Reader,
     project: ProjectScope,
 ) -> StorageResult<usize> {
@@ -121,7 +124,10 @@ fn claim(reader: &impl Reader, route: Object) -> StorageResult<Option<HostnameCl
     }
 }
 
-pub(in crate::apply) fn holds_route(reader: &impl Reader, route: Object) -> StorageResult<bool> {
+pub(in crate::apply::network) fn holds_route(
+    reader: &impl Reader,
+    route: Object,
+) -> StorageResult<bool> {
     Ok(claim(reader, route)?.is_some_and(|claim| claim.state != HostnameState::Released))
 }
 
@@ -181,7 +187,7 @@ fn status(reader: &impl Reader, claim: &HostnameClaim) -> Decision<Box<HostnameS
     }))
 }
 
-pub(in crate::apply) fn read(
+pub(in crate::apply::network) fn read(
     reader: &impl Reader,
     identity: Identity,
     query: HostnameQuery,
@@ -257,12 +263,12 @@ pub(in crate::apply) fn read(
                     operation_id: Some(operation_id),
                     ..
                 },
-                Identity::Person { account, .. },
-            ) = (query, identity)
+                Some(principal @ ReceiptPrincipal::Account(_)),
+            ) = (query, identity.receipt_principal())
             {
                 let access = ingress::route_access(route, VERIFY_HOSTNAME)?;
                 let key = ReceiptKey {
-                    principal: ReceiptPrincipal::Account(account),
+                    principal,
                     method: VERIFY_HOSTNAME.method.to_owned(),
                     path: access.path,
                     operation_id,
@@ -289,7 +295,7 @@ pub(in crate::apply) fn read(
     }
 }
 
-pub(in crate::apply) fn guard(
+pub(in crate::apply::network) fn guard(
     reader: &impl Reader,
     identity: Identity,
     mutation: &Mutation,
@@ -836,7 +842,7 @@ fn observe(
     Ok(())
 }
 
-pub(in crate::apply) fn confirm(
+pub(in crate::apply::network) fn confirm(
     reader: &impl Reader,
     identity: Identity,
     route: Object,
@@ -855,7 +861,7 @@ pub(in crate::apply) fn confirm(
     Ok(plan)
 }
 
-pub(in crate::apply) fn prepare(
+pub(in crate::apply::network) fn prepare(
     reader: &impl Reader,
     identity: Identity,
     command: &CommandV2,

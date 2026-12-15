@@ -3,6 +3,11 @@
 
 use super::*;
 
+pub(super) mod grant;
+// The queries other owners use instead of reading Identity's records.
+pub(super) use grant::{
+    organisation_active, project_member_role, project_membership, require_project,
+};
 pub(super) mod session;
 pub(super) mod setup;
 pub(super) mod tenant;
@@ -250,143 +255,7 @@ pub(super) fn check(
     action: Action,
     target: Target,
 ) -> Decision<()> {
-    let (org, project) = target.scopes();
-    let mut visible = matches!(target, Target::Public | Target::Installation);
-    let principal = match identity {
-        Identity::Anonymous | Identity::Join(_) => Principal::Anonymous,
-        Identity::Node(_) => Principal::Node,
-        Identity::Revoked => Principal::RevokedSession,
-        Identity::Internal => Principal::Internal,
-        Identity::Setup { usable, .. } => Principal::Setup { usable },
-        Identity::Key {
-            object,
-            read,
-            ephemeral_use,
-            permanent_write,
-        } => {
-            let in_project = project.is_some() && project == object.collection.project();
-            visible |= in_project
-                && read
-                && matches!(
-                    target,
-                    Target::Project(_)
-                        | Target::Object(Object {
-                            collection: Collection::Projects { .. },
-                            ..
-                        })
-                );
-            Principal::ProjectKey {
-                in_project,
-                project_read: read,
-                ephemeral_use,
-                permanent_write,
-            }
-        }
-        Identity::Person { account, operator } => {
-            let mut organisation_role = None;
-            let mut project_role = None;
-            visible |= operator
-                && matches!(
-                    target,
-                    Target::Object(Object {
-                        collection: Collection::Nodes,
-                        ..
-                    })
-                );
-            if let Some(org_id) = org {
-                if operator {
-                    visible |= matches!(
-                        target,
-                        Target::Organisation(_)
-                            | Target::Object(Object {
-                                collection: Collection::Organisations,
-                                ..
-                            })
-                    );
-                }
-                if organisation(reader, org_id)?
-                    .is_some_and(|org| org.state == OrganisationState::Active)
-                {
-                    if let Some(Resource::OrganisationMember(member)) =
-                        grant(reader, RecordKey::OrganisationGrant(org_id, account))?
-                    {
-                        organisation_role = Some(member.role);
-                        if let Some(project) = project {
-                            if let Some(Resource::ProjectMember(grant)) =
-                                grant(reader, RecordKey::ProjectGrant(project, member.id))?
-                            {
-                                project_role = Some(grant.role);
-                            }
-                        }
-                        visible |= match target {
-                            Target::Organisation(_) => true,
-                            Target::Project(_) => {
-                                project_role.is_some() || member.role == OrganisationRole::Owner
-                            }
-                            Target::Object(object) => match object.collection {
-                                Collection::Organisations => true,
-                                Collection::Projects { .. } => {
-                                    project_role.is_some() || member.role == OrganisationRole::Owner
-                                }
-                                Collection::OrganisationMembers { .. }
-                                | Collection::SetupCredentials { .. } => {
-                                    member.role == OrganisationRole::Owner
-                                }
-                                Collection::ProjectMembers { .. }
-                                | Collection::ProjectKeys { .. } => {
-                                    project_role == Some(ProjectRole::Owner)
-                                }
-                                Collection::Permanent { .. }
-                                | Collection::Volumes { .. }
-                                | Collection::Ephemeral { .. } => project_role.is_some(),
-                                Collection::LiveVolumes { .. }
-                                | Collection::VolumeReferences { .. }
-                                | Collection::VolumeEngineFloors { .. }
-                                | Collection::PermanentLive { .. }
-                                | Collection::PermanentReconcile
-                                | Collection::HostnameReconcile
-                                | Collection::PermanentRuns { .. } => false,
-                                Collection::Nodes
-                                | Collection::JoinTokens
-                                | Collection::EphemeralWaiting
-                                | Collection::EphemeralHoldDeadline
-                                | Collection::EphemeralTerminal
-                                | Collection::EphemeralRank { .. }
-                                | Collection::EphemeralShapes { .. }
-                                | Collection::EphemeralShapeQueue { .. }
-                                | Collection::EphemeralPriority { .. } => false,
-                            },
-                            _ => false,
-                        };
-                    }
-                }
-            }
-            Principal::Session {
-                operator,
-                organisation: organisation_role,
-                project: project_role,
-            }
-        }
-    };
-    // Do not distinguish a missing named object from a foreign one on denial.
-    if visible && action != Action::ListOrganisations {
-        visible = match target {
-            Target::Object(object) => object_resource(reader, object)?.is_some(),
-            Target::Organisation(id) => organisation(reader, id)?.is_some(),
-            Target::Project(project) => object_resource(reader, project_object(project))?.is_some(),
-            _ => true,
-        };
-    }
-    authorise(
-        principal,
-        action,
-        if visible {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        },
-    )?;
-    Ok(())
+    grant::authorize(reader, identity, action, target).map(drop)
 }
 
 pub(super) fn grant_candidates(

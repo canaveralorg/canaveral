@@ -138,6 +138,7 @@ claim before publishing the replacement set of nodes.
 
 ## Withdraw the publication
 
+Revoking a member's publication permission does not withdraw publications that member already made; a project owner withdraws them explicitly (D46). The permission gates only the publish and withdraw commands.
 
 Use the publication's claim generation for withdrawal. The route resource generation was used to publish. Control holds the port and attachment until it receives proof that the listener and connections are closed, or until a confirmed fence and grant expiry establish that proof.
 
@@ -454,3 +455,17 @@ failure. Times are Unix seconds from committed state. `ready` means a
 stored certificate is still within its lifetime. It can carry a failure
 reason if the last renewal failed. Once expired, the status reports
 `expired` while the worker still follows its committed retry schedule.
+
+## Code layout
+
+Network owns ingress and hostnames. In `canaveral-domain` the handlers live
+under `apply::network`, and the rest of apply calls them only through the
+facade in `apply/network.rs`: `guard`, `owns` and `prepare` for commands,
+`access` for their public routes, `read_hostname` and `read_ingress` for
+queries, `maintain`, `limits`, `project_status`, `require_route_unclaimed`,
+`node_has_ingress_claims`, `claimed_assignments`, `fence_node`,
+`may_activate_slice`, and `forget_project` and `forget_member_permission`,
+which project deletion and member removal or demotion call after Identity's
+own writes. Identity's decisions reach Network through
+`apply/network/ports.rs`, the only Network file that calls Identity: the
+publisher check, the publication rule, organisation state and member roles.

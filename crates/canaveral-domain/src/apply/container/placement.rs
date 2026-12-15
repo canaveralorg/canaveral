@@ -924,7 +924,7 @@ pub(in crate::apply) fn prepare(
             }
             let host = standing(reader, node)?;
             if !eligible(&host, project)
-                && !ingress::may_activate_slice(reader, &host, project, generation)?
+                && !network::may_activate_slice(reader, &host, project, generation)?
             {
                 return Err(ErrorCode::PermanentReportAuthority.into());
             }

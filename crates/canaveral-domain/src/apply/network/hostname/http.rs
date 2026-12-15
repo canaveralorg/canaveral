@@ -66,7 +66,7 @@ pub(super) fn routes(
     }
 }
 
-pub(in crate::apply) fn project(
+pub(in crate::apply::network) fn project(
     reader: &impl Reader,
     plan: &mut Plan,
     host: &Node,

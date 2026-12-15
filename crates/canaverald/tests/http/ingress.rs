@@ -317,3 +317,73 @@ async fn publication_rechecks_permission_before_replay() {
     assert_eq!(held.json()["reason"], "withdrawal_pending");
     server.stop().await;
 }
+
+/// D46: the ingress permission gates the publish and withdraw commands only.
+/// Revoking it leaves a publication the member already made in place, with
+/// its status unchanged, until an owner withdraws it.
+#[tokio::test]
+async fn revoking_publication_permission_keeps_a_live_publication() {
+    let f = Fixture::build_with_ingress(true).await;
+    seed(&f, false).await;
+    let server = f.serve().await;
+    let owner = f.auth("project_owner");
+    let member = f.auth("member");
+    let base = format!("/organisations/{}/projects/{}", f.org, f.project.project_id);
+    let permission = format!("{base}/members/{}/ingress-permission", id(53));
+    let route = format!("{base}/routes/{}/publication", actor_route("member"));
+    let request = publish_body(f.node);
+
+    // The publisher must be a person with a membership of the project.
+    server
+        .send_id(
+            Method::PUT,
+            &route,
+            f.auth("project_key"),
+            Some(request.clone()),
+            None,
+            Uuid::new_v4(),
+        )
+        .await
+        .code(ErrorCode::Forbidden);
+    server
+        .send_id(
+            Method::PUT,
+            &route,
+            f.auth("foreign_organisation_owner"),
+            Some(request.clone()),
+            None,
+            Uuid::new_v4(),
+        )
+        .await
+        .code(ErrorCode::NotFound);
+
+    let published = server
+        .send_id(
+            Method::PUT,
+            &route,
+            member,
+            Some(request),
+            None,
+            Uuid::new_v4(),
+        )
+        .await;
+    published.assert_status(200);
+    let before = server.send(Method::GET, &route, owner, None, None).await;
+    before.assert_status(200);
+
+    server
+        .send(
+            Method::PUT,
+            &permission,
+            owner,
+            Some(json!({"allowed":false})),
+            None,
+        )
+        .await
+        .assert_status(204);
+    let after = server.send(Method::GET, &route, owner, None, None).await;
+    after.assert_status(200);
+    assert_eq!(after.json(), before.json());
+    assert_ne!(after.json()["reason"], "withdrawal_pending");
+    server.stop().await;
+}
