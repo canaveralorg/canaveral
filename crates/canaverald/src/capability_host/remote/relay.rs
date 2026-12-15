@@ -15,7 +15,7 @@ const CLIENT_DATA_IDLE: Duration = Duration::from_secs(25);
 const SLOW_REPLY: Duration = MANAGED_FILE_WORK_TIMEOUT.saturating_add(CONTROL_TIMEOUT);
 
 struct CachedLane {
-    caller: CapabilityCaller,
+    caller: TargetGrant,
     lane: ClientLane,
     used: Instant,
 }
@@ -165,7 +165,7 @@ impl<S: Store + 'static> Host<S> {
                             // Drop immediately. A partial exchange must not delay revocation.
                             if refusal.revokes_session() {
                                 if let Ok(session) = self.hop.session(
-                                    CapabilityCaller { target: open.target, verifier: open.verifier },
+                                    TargetGrant::lease(open.target, open.verifier),
                                     Some(channel),
                                 ) {
                                     session.revoke.notify_one();
@@ -284,10 +284,7 @@ impl<S: Store + 'static> Host<S> {
         binding.transfer = Some(transfer);
         self.validate(peer, open).await?;
         self.check_generation(open.target, binding.generation)?;
-        let caller = CapabilityCaller {
-            target: open.target,
-            verifier: open.verifier,
-        };
+        let caller = TargetGrant::lease(open.target, open.verifier);
         let long_work = call.request.managed_file_work();
         let finish = matches!(operation, contract::Operation::FilesUpload) && long_work;
         let reply_expires = if binding.reusable && long_work {
@@ -319,7 +316,7 @@ impl<S: Store + 'static> Host<S> {
     async fn forward(
         self: &Arc<Self>,
         peer: &[Peer],
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         call: CapabilityCall,
         generation: NonZeroU64,
     ) -> Result<super::super::CapabilityResult<contract::Reply>> {
@@ -392,7 +389,7 @@ impl<S: Store + 'static> Client<S> {
     #[cfg(test)]
     pub(super) fn cached_address(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         call: &CapabilityCall,
     ) -> Option<SocketAddr> {
         let (download, id) = transfer_id(&call.request)?;
@@ -413,7 +410,7 @@ impl<S: Store + 'static> Client<S> {
     #[cfg(test)]
     pub(super) fn take_cached_lane(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         call: &CapabilityCall,
     ) -> Option<ClientLane> {
         let (download, id) = transfer_id(&call.request)?;
@@ -428,7 +425,7 @@ impl<S: Store + 'static> Client<S> {
     fn checkout(
         &self,
         key: TransferKey,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
     ) -> super::super::CapabilityResult<(CheckedOut<'_>, Option<ClientLane>)> {
         let mut lanes = self.data_lanes.lock().map_err(|_| ErrorCode::Internal)?;
         if !lanes.in_use.insert(key) {
@@ -480,7 +477,7 @@ impl<S: Store + 'static> Client<S> {
 
     async fn data_lane(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         address: SocketAddr,
     ) -> super::super::CapabilityResult<(ClientLane, bool)> {
         let target = caller.target.node;
@@ -506,7 +503,7 @@ impl<S: Store + 'static> Client<S> {
     /// operation means the result is unknown to this caller.
     pub async fn invoke_transfer(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         call: CapabilityCall,
     ) -> super::super::CapabilityResult<contract::Reply> {
         if !matches!(
@@ -606,7 +603,7 @@ impl<S: Store + 'static> Client<S> {
 
 async fn begin_exchange(
     lane: &mut ClientLane,
-    caller: CapabilityCaller,
+    caller: TargetGrant,
     call: &CapabilityCall,
     length: usize,
 ) -> super::super::CapabilityResult<(u32, Instant)> {

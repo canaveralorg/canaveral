@@ -1,10 +1,10 @@
-use super::{bounded_body, required, Endpoint, Ids, State};
+use super::{bounded_bytes, required, Endpoint, Ids, State};
 use crate::{
     auth,
-    capability_host::{self as host, contract_error},
+    capability_host::{self as host, contract_error, TargetGrant, TargetKey},
     now,
     transport::ConnectionPermit,
-    ApiResult, CapabilityCall, CapabilityCaller,
+    ApiResult, CapabilityCall,
 };
 use axum::{
     body::Body,
@@ -61,9 +61,7 @@ pub(super) async fn dispatch<S: Store + 'static>(
             return issue(&state, parts, body, scope).await;
         }
         let verifier = bearer(&parts.headers)?;
-        let target =
-            host::authorise(&*state.store, &state.capability_clock, scope, verifier).await?;
-        let caller = CapabilityCaller { target, verifier };
+        let caller = state.access_authority.authorise(scope, verifier).await?;
         match endpoint {
             Endpoint::CapabilityAdvertisement => {
                 let ad = state.capabilities.advertisement(caller).await?;
@@ -81,8 +79,9 @@ pub(super) async fn dispatch<S: Store + 'static>(
                 } else {
                     None
                 };
-                let call: CapabilityCall =
-                    bounded_body(Request::from_parts(parts, body), MAX_FRAME_BYTES).await?;
+                let call = decode_call(
+                    &bounded_bytes(Request::from_parts(parts, body), MAX_FRAME_BYTES).await?,
+                )?;
                 check_path(&operation, call.request.operation)?;
                 if streaming(call.request.operation) {
                     return Err(ErrorCode::UpgradeRequired.into());
@@ -131,7 +130,7 @@ async fn issue<S: Store + 'static>(
     let intent = serde_json::to_vec(&("issue_lease_key", scope, generation))
         .map_err(|_| ErrorCode::Internal)?;
     let fingerprint = Fingerprint::of(&intent);
-    state.capability_clock.sample(&*state.store).await?;
+    state.access_authority.sample_clock().await?;
     let previous = claim_precondition(state, credentials.actor, scope).await?;
     for attempt in 1..=MAX_LEASE_CLAIM_ATTEMPTS {
         let result = state
@@ -158,7 +157,7 @@ async fn issue<S: Store + 'static>(
                 if attempt == MAX_LEASE_CLAIM_ATTEMPTS {
                     return Err(error);
                 }
-                state.capability_clock.sample(&*state.store).await?;
+                state.access_authority.sample_clock().await?;
                 if claim_precondition(state, credentials.actor, scope).await? != previous {
                     return Err(error);
                 }
@@ -199,6 +198,19 @@ fn bearer(headers: &HeaderMap) -> ApiResult<Verifier> {
     auth::token_verifier(CredentialKind::LeaseKey, key, bad)
 }
 
+/// Decode a capability call as the API schema describes it: the call and its
+/// request are JSON objects, never positional arrays. Records inside the
+/// arguments are checked when the request's arguments are validated.
+pub(super) fn decode_call(bytes: &[u8]) -> Result<CapabilityCall, ErrorCode> {
+    let call: CapabilityCall =
+        serde_json::from_slice(bytes).map_err(|_| ErrorCode::InvalidRequest)?;
+    let shape: Value = serde_json::from_slice(bytes).map_err(|_| ErrorCode::InvalidRequest)?;
+    if !shape.get("request").is_some_and(Value::is_object) {
+        return Err(ErrorCode::InvalidRequest);
+    }
+    Ok(call)
+}
+
 fn check_path(path: &str, operation: Operation) -> ApiResult<()> {
     let path_operation = Operation::ALL
         .iter()
@@ -213,45 +225,44 @@ fn check_path(path: &str, operation: Operation) -> ApiResult<()> {
 }
 
 #[derive(Default)]
-pub(crate) struct SocketAdmission(Mutex<BTreeMap<LeaseScope, usize>>);
+pub(crate) struct SocketAdmission(Mutex<BTreeMap<TargetKey, usize>>);
 
 impl SocketAdmission {
-    fn take(self: &Arc<Self>, scope: LeaseScope) -> ApiResult<SocketPermit> {
+    fn take(self: &Arc<Self>, key: TargetKey) -> ApiResult<SocketPermit> {
         let mut sockets = self.0.lock().map_err(|_| ErrorCode::Internal)?;
         if sockets.values().sum::<usize>() >= MAX_CAPABILITY_SOCKETS {
             return Err(ErrorCode::CapabilityBusy.into());
         }
         if sockets
             .iter()
-            .filter(|(active, _)| active.project.organisation_id == scope.project.organisation_id)
+            .filter(|(active, _)| active.organisation() == key.organisation())
             .map(|(_, count)| count)
             .sum::<usize>()
             >= MAX_CAPABILITY_SOCKETS_PER_ORGANISATION
         {
             return Err(ErrorCode::CapabilityBusy.into());
         }
-        let count = sockets.entry(scope).or_default();
+        let count = sockets.entry(key).or_default();
         if *count >= MAX_SOCKETS_PER_LEASE {
             return Err(ErrorCode::CapabilityBusy.into());
         }
         *count += 1;
         Ok(SocketPermit {
             admission: self.clone(),
-            scope,
+            key,
         })
     }
 }
 
 struct SocketPermit {
     admission: Arc<SocketAdmission>,
-    scope: LeaseScope,
+    key: TargetKey,
 }
 
 impl Drop for SocketPermit {
     fn drop(&mut self) {
         if let Ok(mut sockets) = self.admission.0.lock() {
-            if let std::collections::btree_map::Entry::Occupied(mut entry) =
-                sockets.entry(self.scope)
+            if let std::collections::btree_map::Entry::Occupied(mut entry) = sockets.entry(self.key)
             {
                 if *entry.get() == 1 {
                     entry.remove();
@@ -277,7 +288,7 @@ fn streaming(operation: Operation) -> bool {
 
 async fn invoke<S: Store>(
     state: &State<S>,
-    caller: CapabilityCaller,
+    caller: TargetGrant,
     call: CapabilityCall,
     operation_id: Option<Uuid>,
 ) -> ApiResult<Value> {
@@ -312,7 +323,7 @@ enum Frame {
 async fn upgrade<S: Store + 'static>(
     state: Arc<State<S>>,
     mut parts: Parts,
-    caller: CapabilityCaller,
+    caller: TargetGrant,
 ) -> ApiResult<Response> {
     let remote = match host::check_local(state.capability_node, caller.target) {
         Ok(()) => false,
@@ -346,7 +357,7 @@ async fn upgrade<S: Store + 'static>(
             return Err(ErrorCode::CapabilityRemote.into());
         }
     }
-    let permit = state.capability_sockets.take(caller.target.scope)?;
+    let permit = state.capability_sockets.take(caller.key)?;
     let connection = parts.extensions.remove::<Arc<ConnectionPermit>>();
     let changes = state.config.change_signal.subscribe();
     Ok(ws.protocols([protocol])
@@ -358,7 +369,7 @@ async fn upgrade<S: Store + 'static>(
             let _admission = (permit, connection);
             let result = tokio::select! {
                 biased;
-                error = host::monitor(&*state.store, &state.capability_clock, caller, changes, state.shutdown.clone()) => Some(error),
+                error = host::monitor(&*state.access_authority, caller, changes, state.shutdown.clone()) => Some(error),
                 result = async {
                     if protocol == super::capability_network::SUBPROTOCOL {
                         super::capability_network::serve(&state, &mut socket, caller).await
@@ -386,7 +397,7 @@ async fn upgrade<S: Store + 'static>(
 async fn serve<S: Store>(
     state: &State<S>,
     socket: &mut WebSocket,
-    caller: CapabilityCaller,
+    caller: TargetGrant,
 ) -> Option<ErrorCode> {
     let mut idle = Instant::now() + SOCKET_TIMEOUT;
     let mut channel = None;
@@ -407,7 +418,7 @@ async fn serve<S: Store>(
             Err(error) => return Some(error),
         };
         idle = Instant::now() + SOCKET_TIMEOUT;
-        let call = match serde_json::from_str::<CapabilityCall>(&frame) {
+        let call = match decode_call(frame.as_bytes()) {
             Ok(call) => call,
             Err(_) => return Some(ErrorCode::InvalidRequest),
         };
@@ -511,13 +522,15 @@ mod tests {
     #[test]
     fn socket_limits_are_global_per_organisation_and_per_lease() {
         let sockets = Arc::new(SocketAdmission::default());
-        let scope = |org, lease| LeaseScope {
-            project: ProjectScope {
-                organisation_id: Uuid::from_u128(org),
-                project_id: Uuid::from_u128(lease + 200),
-            },
-            request_id: Uuid::from_u128(lease + 100),
-            lease_id: Uuid::from_u128(lease),
+        let scope = |org, lease| {
+            TargetKey::Lease(LeaseScope {
+                project: ProjectScope {
+                    organisation_id: Uuid::from_u128(org),
+                    project_id: Uuid::from_u128(lease + 200),
+                },
+                request_id: Uuid::from_u128(lease + 100),
+                lease_id: Uuid::from_u128(lease),
+            })
         };
         let mut permits: Vec<_> = (0..4).map(|_| sockets.take(scope(1, 1)).unwrap()).collect();
         let busy = |scope| {
@@ -542,6 +555,55 @@ mod tests {
         busy(scope(3, 1));
         drop(permits.pop());
         assert!(sockets.take(scope(3, 1)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn capability_routes_check_the_lease_through_the_injected_authority() {
+        use crate::capability_host::FakeTargetAuthority;
+        use axum::http::Request;
+        use hyper::service::Service;
+        use hyper_util::service::TowerToHyperService;
+        let mut state = super::super::build_state(
+            Arc::new(canaveral_domain::MemoryStore::default()),
+            crate::ApiConfig {
+                origin: "http://127.0.0.1".into(),
+                secure: false,
+                limits: crate::Limits::default(),
+                change_signal: crate::ChangeSignal::default(),
+            },
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let authority = Arc::new(FakeTargetAuthority::refusing(
+            ErrorCode::CapabilityLeaseEnded,
+        ));
+        Arc::get_mut(&mut state).unwrap().access_authority = authority.clone();
+        let router = super::super::register().with_state(state);
+        let service = TowerToHyperService::new(router.layer(axum::Extension(
+            axum::extract::ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 1))),
+        )));
+        let token = CredentialKind::LeaseKey.generate().unwrap();
+        let path = format!(
+            "/organisations/{}/projects/{}/ephemeral-requests/{}/leases/{}/capabilities",
+            Uuid::from_u128(1),
+            Uuid::from_u128(2),
+            Uuid::from_u128(3),
+            Uuid::from_u128(4),
+        );
+        let request = Request::get(path)
+            .header(header::AUTHORIZATION, format!("LeaseKey {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let response = service.call(request).await.unwrap();
+        assert_eq!(authority.calls(), 1);
+        assert_eq!(
+            response.status(),
+            crate::ApiError(ErrorCode::CapabilityLeaseEnded)
+                .into_response()
+                .status()
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -1,6 +1,6 @@
 use crate::ChangeSignal;
 use canaveral_capability::{self as contract, Advertisement, Reply, Request};
-use canaveral_domain::{ErrorCode, LeaseTarget, NodeActor, Store, Verifier};
+use canaveral_domain::{ErrorCode, LeaseTarget, NodeActor, Store};
 use serde::{Deserialize, Serialize};
 use std::future::{pending, Future};
 use std::num::NonZeroU64;
@@ -12,8 +12,14 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 mod authority;
 mod dispatch;
+mod grant;
 mod session;
-pub(crate) use authority::{authorise, check_local, monitor, revalidate, ClockProgress};
+#[cfg(test)]
+pub(crate) use authority::fake::FakeTargetAuthority;
+pub(crate) use authority::{
+    check_local, monitor, ClockProgress, StoreTargetAuthority, TargetAuthority,
+};
+pub use grant::{TargetGrant, TargetKey};
 use session::{AdvertisementAdmission, LifecycleCall, Sessions};
 // The test modules below reach these through `use super::*`, as they did
 // before the split.
@@ -46,7 +52,7 @@ pub use lifecycle::{
     LifecycleOperation, LifecyclePower, LifecycleProvider, LifecycleSequence, LifecycleStatus,
 };
 pub use network::{NetworkEvent, NetworkHandle, NetworkOperation};
-use providers::{ActiveProviders, Receipts};
+use providers::{ActiveProviders, Receipts, Route};
 pub use providers::{CapabilityProvider, HostCapabilityProvider, ProviderBindings};
 use uuid::Uuid;
 
@@ -95,12 +101,8 @@ impl TargetConnector for RefusingConnector {
     }
 }
 
-/// Proof presented by the control role and revalidated against committed state by the host.
-#[derive(Clone, Copy, Debug)]
-pub struct CapabilityCaller {
-    pub target: LeaseTarget,
-    pub verifier: Verifier,
-}
+/// The former name of [`TargetGrant`], kept for one release.
+pub type CapabilityCaller = TargetGrant;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,29 +136,28 @@ pub struct TargetAdvertisement {
 pub trait CapabilityHop: Send + Sync {
     fn open_network(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         channel: Uuid,
         operation: NetworkOperation,
     ) -> CapabilityFuture<'_, NetworkHandle>;
     fn open_display(
         &self,
-        _caller: CapabilityCaller,
+        _caller: TargetGrant,
         _channel: Uuid,
         _args: contract::DisplayFrames,
     ) -> CapabilityFuture<'_, DisplayStream> {
         Box::pin(async { Err(ErrorCode::CapabilityUnsupported) })
     }
 
-    fn advertisement(&self, caller: CapabilityCaller) -> CapabilityFuture<'_, TargetAdvertisement>;
-    fn invoke(&self, caller: CapabilityCaller, call: CapabilityCall)
-        -> CapabilityFuture<'_, Reply>;
-    fn channel_end(&self, _caller: CapabilityCaller, _channel: Uuid) -> CapabilityFuture<'_, ()> {
+    fn advertisement(&self, caller: TargetGrant) -> CapabilityFuture<'_, TargetAdvertisement>;
+    fn invoke(&self, caller: TargetGrant, call: CapabilityCall) -> CapabilityFuture<'_, Reply>;
+    fn channel_end(&self, _caller: TargetGrant, _channel: Uuid) -> CapabilityFuture<'_, ()> {
         Box::pin(pending())
     }
 
     fn invoke_lifecycle(
         &self,
-        _caller: CapabilityCaller,
+        _caller: TargetGrant,
         _channel: Uuid,
         _operation_id: Option<Uuid>,
         _operation: LifecycleOperation,
@@ -168,7 +169,8 @@ pub trait CapabilityHop: Send + Sync {
 pub struct LocalCapabilityHop<S> {
     pub(crate) store: Arc<S>,
     pub(crate) node: Option<NodeActor>,
-    pub(crate) clock: Arc<ClockProgress>,
+    /// Every target check of this hop and its sessions goes through here.
+    pub(crate) authority: Arc<dyn TargetAuthority>,
     pub(crate) connector: Arc<dyn TargetConnector>,
     pub(crate) changes: ChangeSignal,
     pub(crate) shutdown: Option<watch::Receiver<()>>,
@@ -204,10 +206,12 @@ impl<S: Store + 'static> LocalCapabilityHop<S> {
         changes: ChangeSignal,
         shutdown: Option<watch::Receiver<()>>,
     ) -> Self {
+        let authority: Arc<dyn TargetAuthority> =
+            Arc::new(StoreTargetAuthority::new(store.clone(), clock));
         Self {
             store,
             node,
-            clock,
+            authority,
             connector,
             changes,
             shutdown,
@@ -220,7 +224,7 @@ impl<S: Store + 'static> LocalCapabilityHop<S> {
 impl<S: Store + 'static> CapabilityHop for LocalCapabilityHop<S> {
     fn open_network(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         channel: Uuid,
         operation: NetworkOperation,
     ) -> CapabilityFuture<'_, NetworkHandle> {
@@ -244,7 +248,7 @@ impl<S: Store + 'static> CapabilityHop for LocalCapabilityHop<S> {
 
     fn open_display(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         channel: Uuid,
         args: contract::DisplayFrames,
     ) -> CapabilityFuture<'_, DisplayStream> {
@@ -264,15 +268,15 @@ impl<S: Store + 'static> CapabilityHop for LocalCapabilityHop<S> {
         })
     }
 
-    fn advertisement(&self, caller: CapabilityCaller) -> CapabilityFuture<'_, TargetAdvertisement> {
+    fn advertisement(&self, caller: TargetGrant) -> CapabilityFuture<'_, TargetAdvertisement> {
         Box::pin(async move {
-            let _permit = self.advertisements.take(caller.target.scope)?;
+            let _permit = self.advertisements.take(caller.key)?;
             self.check(caller).await?;
             let mut session = self.session(caller, None)?;
             let advertisement = session.ready().await?;
             let file_transfer_route =
                 remote::local_route(self, caller.target, &advertisement).await;
-            revalidate(&*self.store, &self.clock, caller).await?;
+            self.authority.revalidate(caller).await?;
             Ok(TargetAdvertisement {
                 channel: session.channel,
                 advertisement: advertisement.advertisement.clone(),
@@ -281,21 +285,17 @@ impl<S: Store + 'static> CapabilityHop for LocalCapabilityHop<S> {
         })
     }
 
-    fn invoke(
-        &self,
-        caller: CapabilityCaller,
-        call: CapabilityCall,
-    ) -> CapabilityFuture<'_, Reply> {
+    fn invoke(&self, caller: TargetGrant, call: CapabilityCall) -> CapabilityFuture<'_, Reply> {
         self.invoke_ordered(caller, call, None, None)
     }
 
-    fn channel_end(&self, caller: CapabilityCaller, channel: Uuid) -> CapabilityFuture<'_, ()> {
+    fn channel_end(&self, caller: TargetGrant, channel: Uuid) -> CapabilityFuture<'_, ()> {
         Box::pin(async move { Err(self.session(caller, Some(channel))?.failure().await) })
     }
 
     fn invoke_lifecycle(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         channel: Uuid,
         operation_id: Option<Uuid>,
         operation: LifecycleOperation,
@@ -359,6 +359,10 @@ mod heartbeat_tests;
 mod lane_tests;
 
 #[cfg(test)]
+#[path = "capability_host/target_tests.rs"]
+mod target_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use canaveral_domain::{CredentialKind, MemoryStore, ProjectScope};
@@ -378,22 +382,24 @@ mod tests {
         );
         let kind = CredentialKind::LeaseKey;
         let verifier = kind.verifier(&kind.generate().unwrap()).unwrap();
-        let caller = |org, id| CapabilityCaller {
-            target: LeaseTarget {
-                scope: LeaseScope {
-                    project: ProjectScope {
-                        organisation_id: Uuid::from_u128(org),
-                        project_id: Uuid::from_u128(id + 300),
+        let caller = |org, id| {
+            TargetGrant::lease(
+                LeaseTarget {
+                    scope: LeaseScope {
+                        project: ProjectScope {
+                            organisation_id: Uuid::from_u128(org),
+                            project_id: Uuid::from_u128(id + 300),
+                        },
+                        request_id: Uuid::from_u128(id),
+                        lease_id: Uuid::from_u128(id + 100),
                     },
-                    request_id: Uuid::from_u128(id),
-                    lease_id: Uuid::from_u128(id + 100),
+                    node: NodeActor {
+                        node_id: Uuid::from_u128(1),
+                        incarnation: 1,
+                    },
                 },
-                node: NodeActor {
-                    node_id: Uuid::from_u128(1),
-                    incarnation: 1,
-                },
-            },
-            verifier,
+                verifier,
+            )
         };
         let mut session = hop.session(caller(2, 1), None).unwrap();
         let first = session.channel;

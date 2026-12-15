@@ -1,13 +1,13 @@
 //! Request dispatch: the checks a call passes before it is queued, and the
 //! ordered loop that sends each call to the guest agent or a host provider.
 
-use super::authority::{check_local, revalidate, LeaseAuthority};
+use super::authority::{check_local, LeaseAuthority};
 use super::session::{Pending, SessionState};
 use super::{
-    contract, contract_error, network, ActiveProviders, CapabilityCall, CapabilityCaller,
-    CapabilityFuture, CapabilityProvider, CapabilityResult, LifecycleAuthority, LifecycleProvider,
-    LocalCapabilityHop, ProviderBindings, Receipts, TargetConnector, CAPABILITY_CONNECT_TIMEOUT,
-    CAPABILITY_REVOCATION_POLL, CAPABILITY_SESSION_IDLE,
+    contract, contract_error, network, ActiveProviders, CapabilityCall, CapabilityFuture,
+    CapabilityProvider, CapabilityResult, LifecycleAuthority, LifecycleProvider,
+    LocalCapabilityHop, ProviderBindings, Receipts, Route, TargetConnector, TargetGrant,
+    CAPABILITY_CONNECT_TIMEOUT, CAPABILITY_REVOCATION_POLL, CAPABILITY_SESSION_IDLE,
 };
 use canaveral_agent_protocol::{
     self as wire, Binding, Deadlines, DriverEvent, Message, NodeDriver, StreamBinding,
@@ -28,7 +28,7 @@ use uuid::Uuid;
 impl<S: Store + 'static> LocalCapabilityHop<S> {
     pub(super) fn invoke_ordered(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         call: CapabilityCall,
         managed_generation: Option<NonZeroU64>,
         dispatched: Option<Arc<AtomicBool>>,
@@ -36,21 +36,16 @@ impl<S: Store + 'static> LocalCapabilityHop<S> {
         Box::pin(async move {
             self.check(caller).await?;
             let mut session = self.session(caller, Some(call.channel))?;
-            let advertisement = session.ready().await?;
-            if let Some(generation) = managed_generation {
-                if advertisement.guest_generation != Some(generation)
-                    || !advertisement.guest_transfer(call.request.operation)
-                {
-                    return Err(ErrorCode::CapabilityChannelLost);
+            let active = session.ready().await?;
+            match active.route(call.request.operation, managed_generation) {
+                Route::ChannelLost => return Err(ErrorCode::CapabilityChannelLost),
+                // Lifecycle calls have their own path; the ordered path
+                // never answers them.
+                Route::Unsupported | Route::Lifecycle => {
+                    return Ok(Reply::Error(contract::Error::CapabilityUnsupported));
                 }
-            }
-            if advertisement.provider(call.request.operation).is_none() {
-                return Ok(Reply::Error(contract::Error::CapabilityUnsupported));
-            }
-            if call.request.operation.capability() == contract::Capability::Network
-                || call.request.operation == contract::Operation::DisplayFrames
-            {
-                return Err(ErrorCode::UpgradeRequired);
+                Route::UpgradeRequired => return Err(ErrorCode::UpgradeRequired),
+                Route::Guest | Route::Host(_) => {}
             }
             call.request.validate_arguments().map_err(contract_error)?;
             let queue_slot = session.reserve_call()?;
@@ -70,13 +65,13 @@ impl<S: Store + 'static> LocalCapabilityHop<S> {
                 Ok(reply) => reply?,
                 Err(_) => return Err(session.failure().await),
             };
-            revalidate(&*self.store, &self.clock, caller).await?;
+            self.authority.revalidate(caller).await?;
             Ok(reply)
         })
     }
 
-    pub(super) async fn check(&self, caller: CapabilityCaller) -> CapabilityResult<()> {
-        revalidate(&*self.store, &self.clock, caller).await?;
+    pub(super) async fn check(&self, caller: TargetGrant) -> CapabilityResult<()> {
+        self.authority.revalidate(caller).await?;
         check_local(self.node, caller.target)
     }
 }
@@ -112,7 +107,7 @@ impl Work {
 }
 
 pub(super) async fn run(
-    authority: &LeaseAuthority<'_, impl Store>,
+    authority: &LeaseAuthority<'_>,
     channel: Uuid,
     connector: &dyn TargetConnector,
     bindings: &ProviderBindings,
@@ -126,8 +121,6 @@ pub(super) async fn run(
     }: Inputs,
 ) -> ErrorCode {
     let caller = authority.caller;
-    let store = authority.store;
-    let clock = authority.clock;
     let mut host_idle = Instant::now() + CAPABILITY_SESSION_IDLE;
     let mut receipts = Receipts::default();
     let (mut driver, active, expected_generation) = loop {
@@ -277,7 +270,7 @@ pub(super) async fn run(
                         waiting = None;
                         continue;
                     }
-                    if let Err(error) = revalidate(store, clock, caller).await {
+                    if let Err(error) = authority.authority.revalidate(caller).await {
                         if let Some(work) = waiting.take() {
                             work.fail(error);
                         }
@@ -516,7 +509,9 @@ async fn invoke_host(
     channel: Uuid,
     request: Request,
 ) -> CapabilityResult<Reply> {
-    let Some(CapabilityProvider::Host(provider)) = active.provider(request.operation) else {
+    // Only calls the ordered path admitted are queued, so a call never
+    // reaches here for a streaming operation.
+    let Route::Host(provider) = active.route(request.operation, None) else {
         return Err(ErrorCode::CapabilityUnsupported);
     };
     // Host providers answer under the contract version the session advertised.

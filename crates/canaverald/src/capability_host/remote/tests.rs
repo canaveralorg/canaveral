@@ -116,7 +116,7 @@ fn credentials() -> (Vec<Node>, NodeCredentials, NodeCredentials) {
 
 struct State {
     nodes: Mutex<Vec<Node>>,
-    caller: CapabilityCaller,
+    caller: TargetGrant,
     clock: AtomicU64,
     revoked: AtomicBool,
     hold: AtomicU64,
@@ -130,7 +130,7 @@ struct State {
 }
 
 impl State {
-    fn new(nodes: Vec<Node>, caller: CapabilityCaller) -> Self {
+    fn new(nodes: Vec<Node>, caller: TargetGrant) -> Self {
         Self {
             nodes: Mutex::new(nodes),
             caller,
@@ -263,7 +263,7 @@ struct Loopback {
     client: Client<State>,
     local: Arc<LocalCapabilityHop<State>>,
     store: Arc<State>,
-    caller: CapabilityCaller,
+    caller: TargetGrant,
     token: String,
     stop: watch::Sender<()>,
     host: JoinHandle<std::io::Result<()>>,
@@ -303,13 +303,13 @@ impl Loopback {
         let (nodes, control_leaf, host_leaf) = credentials();
         let kind = CredentialKind::LeaseKey;
         let token = kind.generate().unwrap();
-        let caller = CapabilityCaller {
-            target: LeaseTarget {
+        let caller = TargetGrant::lease(
+            LeaseTarget {
                 scope: scope(4),
                 node: HOST,
             },
-            verifier: kind.verifier(&token).unwrap(),
-        };
+            kind.verifier(&token).unwrap(),
+        );
         let store = Arc::new(State::new(nodes.clone(), caller));
         let control_store = Arc::new(State::new(nodes, caller));
         let (implementation, agent) = tokio::io::duplex(8192);
@@ -668,13 +668,13 @@ fn quota_limits_are_independent_and_released_on_drop() {
 #[tokio::test(start_paused = true)]
 async fn enrolled_tls_pins_host_and_guest_generation() {
     let (nodes, control, host) = credentials();
-    let caller = CapabilityCaller {
-        target: LeaseTarget {
+    let caller = TargetGrant::lease(
+        LeaseTarget {
             scope: scope(4),
             node: HOST,
         },
-        verifier: serde_json::from_value(serde_json::json!(vec![1_u8; 32])).unwrap(),
-    };
+        serde_json::from_value(serde_json::json!(vec![1_u8; 32])).unwrap(),
+    );
     let store = Arc::new(State::new(nodes, caller));
     let (guest_side, mut agent) = tokio::io::duplex(8192);
     let guest = Arc::new(Guest {
@@ -823,10 +823,10 @@ async fn local_route_requires_enrolment_and_keeps_the_ssh_fallback() {
         scope: scope(4),
         node: HOST,
     };
-    let caller = CapabilityCaller {
+    let caller = TargetGrant::lease(
         target,
-        verifier: serde_json::from_value(serde_json::json!(vec![1_u8; 32])).unwrap(),
-    };
+        serde_json::from_value(serde_json::json!(vec![1_u8; 32])).unwrap(),
+    );
     let store = Arc::new(State::new(nodes, caller));
     let guest = Arc::new(Guest {
         generation: 1.into(),
@@ -984,13 +984,13 @@ async fn host_checks_the_address_and_latest_fence_incarnation_and_deadline() {
 #[tokio::test]
 async fn remote_discovery_uses_the_local_session_limit() {
     let (nodes, _, credentials) = credentials();
-    let caller = CapabilityCaller {
-        target: LeaseTarget {
+    let caller = TargetGrant::lease(
+        LeaseTarget {
             scope: scope(4),
             node: HOST,
         },
-        verifier: serde_json::from_value(serde_json::json!(vec![1_u8; 32])).unwrap(),
-    };
+        serde_json::from_value(serde_json::json!(vec![1_u8; 32])).unwrap(),
+    );
     let store = Arc::new(State::new(nodes, caller));
     let guest = Arc::new(Guest {
         generation: 1.into(),
@@ -1008,7 +1008,7 @@ async fn remote_discovery_uses_the_local_session_limit() {
             ..caller.target
         };
         local
-            .session(CapabilityCaller { target, ..caller }, None)
+            .session(TargetGrant::lease(target, caller.verifier), None)
             .unwrap();
     }
     assert!(matches!(
@@ -2008,13 +2008,13 @@ async fn reusable_data_lane_stops_on_change_and_poll_during_credit_wait() {
         let (nodes, client_leaf, host_leaf) = credentials();
         let kind = CredentialKind::LeaseKey;
         let token = kind.generate().unwrap();
-        let caller = CapabilityCaller {
-            target: LeaseTarget {
+        let caller = TargetGrant::lease(
+            LeaseTarget {
                 scope: scope(4),
                 node: HOST,
             },
-            verifier: kind.verifier(&token).unwrap(),
-        };
+            kind.verifier(&token).unwrap(),
+        );
         let store = Arc::new(State::new(nodes, caller));
         let changes = ChangeSignal::default();
         let (_stop, shutdown) = watch::channel(());
@@ -2119,13 +2119,13 @@ async fn real_agent_relay(upload: bool) {
     let (nodes, client_leaf, host_leaf) = credentials();
     let kind = CredentialKind::LeaseKey;
     let token = kind.generate().unwrap();
-    let caller = CapabilityCaller {
-        target: LeaseTarget {
+    let caller = TargetGrant::lease(
+        LeaseTarget {
             scope: scope(4),
             node: HOST,
         },
-        verifier: kind.verifier(&token).unwrap(),
-    };
+        kind.verifier(&token).unwrap(),
+    );
 
     let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
     let private = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();

@@ -171,6 +171,23 @@ impl ProviderBindings {
     }
 }
 
+/// Where the ordered path sends one operation: the single routing decision
+/// for a call admitted on a session.
+#[derive(Clone)]
+pub(super) enum Route {
+    /// The session does not advertise the operation.
+    Unsupported,
+    /// The operation streams and needs its own upgraded socket.
+    UpgradeRequired,
+    /// A managed-agent call names another guest incarnation, or an operation
+    /// the managed agent does not transfer.
+    ChannelLost,
+    Guest,
+    Host(Arc<dyn HostCapabilityProvider>),
+    /// A power operation the lifecycle provider answers.
+    Lifecycle,
+}
+
 pub(super) struct ActiveProviders {
     pub(super) advertisement: Advertisement,
     pub(super) lifecycle: bool,
@@ -200,6 +217,36 @@ impl ActiveProviders {
             .0
             .iter()
             .any(|(_, provider)| matches!(provider, CapabilityProvider::Host(_)))
+    }
+
+    pub(super) fn route(
+        &self,
+        operation: Operation,
+        managed_generation: Option<NonZeroU64>,
+    ) -> Route {
+        if let Some(generation) = managed_generation {
+            if self.guest_generation != Some(generation) || !self.guest_transfer(operation) {
+                return Route::ChannelLost;
+            }
+        }
+        let Some(provider) = self.provider(operation) else {
+            return if self.lifecycle
+                && super::LifecycleOperation::from_operation(operation).is_some()
+            {
+                Route::Lifecycle
+            } else {
+                Route::Unsupported
+            };
+        };
+        if operation.capability() == canaveral_capability::Capability::Network
+            || operation == Operation::DisplayFrames
+        {
+            return Route::UpgradeRequired;
+        }
+        match provider {
+            CapabilityProvider::Guest => Route::Guest,
+            CapabilityProvider::Host(provider) => Route::Host(provider.clone()),
+        }
     }
 
     pub(super) fn provider(&self, operation: Operation) -> Option<&CapabilityProvider> {

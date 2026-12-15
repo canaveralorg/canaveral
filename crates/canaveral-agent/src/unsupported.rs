@@ -27,7 +27,7 @@ impl Agent {
             advertisement: Advertisement {
                 managed_staging: false,
                 version: VERSION,
-                operations: Vec::new(),
+                operations: crate::supported_operations(crate::Platform::Windows).to_vec(),
                 limits: Limits::default(),
             },
         })

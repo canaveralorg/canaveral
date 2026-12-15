@@ -9,7 +9,7 @@ use tokio::sync::Notify;
 use tokio::time::advance;
 
 pub(super) struct Fixture {
-    pub(super) caller: CapabilityCaller,
+    pub(super) caller: TargetGrant,
     pub(super) logical: AtomicU64,
     incarnation: AtomicU64,
     expired: std::sync::atomic::AtomicBool,
@@ -22,8 +22,8 @@ impl Fixture {
     pub(super) fn new() -> Arc<Self> {
         let kind = CredentialKind::LeaseKey;
         Arc::new(Self {
-            caller: CapabilityCaller {
-                target: LeaseTarget {
+            caller: TargetGrant::lease(
+                LeaseTarget {
                     scope: LeaseScope {
                         project: ProjectScope {
                             organisation_id: Uuid::from_u128(1),
@@ -37,8 +37,8 @@ impl Fixture {
                         incarnation: 1,
                     },
                 },
-                verifier: kind.verifier(&kind.generate().unwrap()).unwrap(),
-            },
+                kind.verifier(&kind.generate().unwrap()).unwrap(),
+            ),
             logical: AtomicU64::new(1),
             incarnation: AtomicU64::new(1),
             expired: false.into(),
@@ -151,11 +151,12 @@ pub(super) async fn start_session(store: Arc<Fixture>, advertisement: Advertisem
         let clock = clock.clone();
         let progress = progress.clone();
         async move {
+            let caller = store.caller;
+            let authority = StoreTargetAuthority::new(store, clock);
             run(
                 &LeaseAuthority {
-                    store: &*store,
-                    clock: &clock,
-                    caller: store.caller,
+                    authority: &authority,
+                    caller,
                 },
                 Uuid::from_u128(6),
                 &Connector(Mutex::new(Some(a))),
@@ -280,7 +281,7 @@ async fn keepalives_preserve_idle_call_and_revalidation() {
 #[tokio::test(start_paused = true)]
 async fn clock_progress_expires_even_when_store_reports_availability() {
     let store = Fixture::new();
-    let clock = ClockProgress::default();
+    let clock = Arc::new(ClockProgress::default());
     assert_eq!(
         clock.sample(&*store).await,
         Err(ErrorCode::EphemeralClockUnavailable)
@@ -291,7 +292,9 @@ async fn clock_progress_expires_even_when_store_reports_availability() {
     assert_eq!(clock.sample(&*store).await, Ok(()));
     advance(CLOCK_STALE / 2).await;
     assert_eq!(
-        revalidate(&*store, &clock, store.caller).await,
+        StoreTargetAuthority::new(store.clone(), clock)
+            .revalidate(store.caller)
+            .await,
         Err(ErrorCode::EphemeralClockUnavailable)
     );
 }
@@ -331,12 +334,13 @@ async fn display_delivery_refreshes_the_mixed_channel_idle_deadline() {
 #[tokio::test(start_paused = true)]
 async fn poll_revalidates_exact_incarnation_without_a_change_notification() {
     let store = Fixture::new();
-    let clock = ClockProgress::default();
+    let clock = Arc::new(ClockProgress::default());
     let _ = clock.sample(&*store).await;
     store.logical.store(2, Ordering::SeqCst);
     assert_eq!(clock.sample(&*store).await, Ok(()));
     let (_changes, rx) = watch::channel(());
-    let mut observer = Box::pin(monitor(&*store, &clock, store.caller, rx, None));
+    let authority = StoreTargetAuthority::new(store.clone(), clock);
+    let mut observer = Box::pin(monitor(&authority, store.caller, rx, None));
     tokio::select! {
         error = &mut observer => panic!("unexpected initial error {error:?}"),
         () = tokio::time::sleep(Duration::from_millis(1)) => {}
@@ -481,18 +485,19 @@ async fn host_call_queued_before_revocation_never_reaches_the_provider() {
         contract::Operation::FilesStat,
         Some(CapabilityProvider::Host(host.clone())),
     );
-    let clock = ClockProgress::default();
+    let clock = Arc::new(ClockProgress::default());
     let _ = clock.sample(&*store).await;
     store.logical.store(2, Ordering::SeqCst);
     clock.sample(&*store).await.unwrap();
     let fixture = store.clone();
     let worker = tokio::spawn(async move {
         let (_network, opens, lane) = network::channels();
+        let caller = store.caller;
+        let authority = StoreTargetAuthority::new(store, clock);
         run(
             &LeaseAuthority {
-                store: &*store,
-                clock: &clock,
-                caller: store.caller,
+                authority: &authority,
+                caller,
             },
             Uuid::from_u128(6),
             &Connector(Mutex::new(None)),

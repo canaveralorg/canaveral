@@ -419,7 +419,7 @@ impl TransferCall {
         &mut self,
         host: Arc<Host<S>>,
         peer: Vec<rustls::pki_types::CertificateDer<'static>>,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         generation: NonZeroU64,
     ) {
         let Some(ended) = self.watch.take() else {
@@ -475,7 +475,7 @@ impl TransferCall {
     pub(super) async fn invoke<S: Store + 'static>(
         self,
         hop: Arc<LocalCapabilityHop<S>>,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         call: CapabilityCall,
         generation: NonZeroU64,
     ) -> Outcome {
@@ -496,7 +496,7 @@ impl TransferCall {
     fn watch_receipts<S: Store + 'static>(
         &self,
         hop: &Arc<LocalCapabilityHop<S>>,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
     ) {
         let scope = self.key.scope;
         let Ok(mut records) = self.records.records.lock() else {
@@ -520,9 +520,7 @@ impl TransferCall {
                 };
                 // Only a definitive loss of this lease ends receipt retention.
                 // Temporary store or clock failure will be checked again.
-                if super::super::revalidate(&*hop.store, &hop.clock, caller).await
-                    == Err(ErrorCode::CapabilityLeaseEnded)
-                {
+                if hop.authority.revalidate(caller).await == Err(ErrorCode::CapabilityLeaseEnded) {
                     if let Ok(mut records) = retained.records.lock() {
                         records.receipts.remove(&scope);
                     }

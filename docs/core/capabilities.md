@@ -7,8 +7,37 @@ lists the schemas and the differences from release 0.9.
 Version 1 defines 38 operations across nine capabilities: the operations the
 [architecture](../architecture.md#reaching-into-a-target) names, plus
 `files.mkdir`. The initial agent advertises the 17 Files, Commands and
-Terminal operations on Linux and macOS and none on Windows. An unadvertised
-operation returns `capability_unsupported` before dispatch.
+Terminal operations and the two Network operations on Linux and macOS, and
+none on Windows. An unadvertised operation returns `capability_unsupported`
+before dispatch.
+
+### Support matrix
+
+What the contract defines is not what a target supports. The contract column
+lists version 1; each other column is what that answerer advertises. The
+agent builds its advertisement from `supported_operations(platform)` in
+`canaveral-agent`, and a test holds each platform's advertisement to that
+list and to the contract. Every cell is fixture-verified: tests drive it
+against scripted peers, temporary workspaces and fixture servers. None is
+hardware-verified yet; no cell has a trial record on real machines.
+
+| Capability | Contract v1 | Agent, Linux and macOS | Agent, Windows | SSH fallback | RFB adapter |
+| --- | --- | --- | --- | --- | --- |
+| Files | 8 operations | all 8 | none | 7, without `mkdir`, when the binding confines files | none |
+| Terminal | 6 | all 6 | none | all 6 | none |
+| Commands | 3 | all 3 | none | all 3 | none |
+| Network | 2 | both | none | none | none |
+| Display | 3 | none | none | none | all 3 |
+| Input | 4 | none | none | none | `pointer`, `keys`, `text` |
+| Accessibility | 3 | none | none | none | none |
+| Apps | 4 | none | none | none | none |
+| Lifecycle | 5 | none (the host's lifecycle provider) | none | none | none |
+| Evidence | fixture-verified | fixture-verified | fixture-verified | fixture-verified | fixture-verified |
+
+Decoding follows the schema. Capability records are JSON objects: a call,
+its request, and every record in the arguments given as a positional array
+returns `invalid_request`, and a `display.frames` subscription that names a
+`mutation`, even `null`, returns `invalid_request`.
 
 Version 1 uses `Request { version, operation, mutation?, arguments }` and a
 reply of `{"status":"ok","value":…}` or `{"status":"error","value":"error_code"}`.

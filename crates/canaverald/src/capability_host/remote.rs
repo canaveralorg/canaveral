@@ -1,8 +1,8 @@
 //! Versioned, mutually authenticated control traffic for managed file transfers.
 
 use super::{
-    contract, CapabilityCall, CapabilityCaller, CapabilityFuture, CapabilityHop, DisplayStream,
-    FileTransferRoute, LifecycleOperation, NetworkHandle, NetworkOperation, TargetAdvertisement,
+    contract, CapabilityCall, CapabilityFuture, CapabilityHop, DisplayStream, FileTransferRoute,
+    LifecycleOperation, NetworkHandle, NetworkOperation, TargetAdvertisement, TargetGrant,
     CAPABILITY_CONNECT_TIMEOUT, CAPABILITY_REVOCATION_POLL,
 };
 use crate::now;
@@ -448,23 +448,12 @@ impl<S: Store + 'static> Host<S> {
             return Err(Refusal::StaleIncarnation);
         }
         self.hop
-            .clock
-            .sample(&*self.hop.store)
+            .authority
+            .check_bulk(control, open.target, open.verifier)
             .await
-            .map_err(|_| Refusal::Unavailable)?;
-        match read(
-            &*self.hop.store,
-            QueryKind::BulkLease {
-                control,
-                target: open.target,
-                verifier: open.verifier,
-            },
-        )
-        .await?
-        {
-            View::BulkLease(result) => result.map(drop).map_err(Refusal::Lease),
-            _ => Err(Refusal::Unavailable),
-        }
+            .map_err(|_| Refusal::Unavailable)?
+            .map(drop)
+            .map_err(Refusal::Lease)
     }
 
     async fn monitor(
@@ -529,10 +518,7 @@ impl<S: Store + 'static> Host<S> {
     }
 
     async fn dispatch(&self, open: &Open, generation: NonZeroU64) -> Result<Response> {
-        let caller = CapabilityCaller {
-            target: open.target,
-            verifier: open.verifier,
-        };
+        let caller = TargetGrant::lease(open.target, open.verifier);
         let channel = match open.action {
             Action::Discover => None,
             Action::Prepare { channel, operation } => {
@@ -664,7 +650,7 @@ impl<S: Store + 'static> Client<S> {
         }
     }
 
-    pub async fn discover(&self, caller: CapabilityCaller) -> Result<TargetAdvertisement> {
+    pub async fn discover(&self, caller: TargetGrant) -> Result<TargetAdvertisement> {
         match self.call(caller, Action::Discover).await? {
             Response::Route(mut route) => {
                 if !self.has_data_endpoint(caller.target.node) {
@@ -678,7 +664,7 @@ impl<S: Store + 'static> Client<S> {
 
     pub async fn prepare(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         channel: Uuid,
         operation: contract::Operation,
     ) -> Result<()> {
@@ -765,7 +751,7 @@ impl<S: Store + 'static> Client<S> {
             .map_err(|_| Refusal::TargetUnavailable)
     }
 
-    async fn call(&self, caller: CapabilityCaller, action: Action) -> Result<Response> {
+    async fn call(&self, caller: TargetGrant, action: Action) -> Result<Response> {
         let mut stream = self.connect(caller.target.node).await?;
         write_frame(
             &mut stream,
@@ -805,7 +791,7 @@ impl<S: Store + 'static> RoutingHop<S> {
 }
 
 impl<S: Store + 'static> CapabilityHop for RoutingHop<S> {
-    fn advertisement(&self, caller: CapabilityCaller) -> CapabilityFuture<'_, TargetAdvertisement> {
+    fn advertisement(&self, caller: TargetGrant) -> CapabilityFuture<'_, TargetAdvertisement> {
         Box::pin(async move {
             if self
                 .local
@@ -827,7 +813,7 @@ impl<S: Store + 'static> CapabilityHop for RoutingHop<S> {
 
     fn invoke(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         call: CapabilityCall,
     ) -> CapabilityFuture<'_, contract::Reply> {
         if let Some(remote) = self
@@ -841,7 +827,7 @@ impl<S: Store + 'static> CapabilityHop for RoutingHop<S> {
 
     fn open_network(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         channel: Uuid,
         operation: NetworkOperation,
     ) -> CapabilityFuture<'_, NetworkHandle> {
@@ -850,14 +836,14 @@ impl<S: Store + 'static> CapabilityHop for RoutingHop<S> {
 
     fn open_display(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         channel: Uuid,
         args: contract::DisplayFrames,
     ) -> CapabilityFuture<'_, DisplayStream> {
         self.local.open_display(caller, channel, args)
     }
 
-    fn channel_end(&self, caller: CapabilityCaller, channel: Uuid) -> CapabilityFuture<'_, ()> {
+    fn channel_end(&self, caller: TargetGrant, channel: Uuid) -> CapabilityFuture<'_, ()> {
         if self
             .remote_for(caller.target)
             .is_some_and(|remote| remote.has_data_endpoint(caller.target.node))
@@ -871,7 +857,7 @@ impl<S: Store + 'static> CapabilityHop for RoutingHop<S> {
 
     fn invoke_lifecycle(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         channel: Uuid,
         id: Option<Uuid>,
         operation: LifecycleOperation,

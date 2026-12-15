@@ -741,6 +741,46 @@ fn arguments_match_the_api() {
 
 /// A schema cannot count bytes or know the platform of a target. The server
 /// refuses these paths, which both path schemas accept.
+/// The schema gives every capability record as a JSON object. Rust used to
+/// decode a positional array into the same record; it now refuses one, at
+/// the top of the arguments and inside them.
+#[test]
+fn rust_refuses_positional_records_as_the_schema_does() {
+    for (name, call) in calls() {
+        let mut positional = call.clone();
+        let fields = call.arguments.as_object().unwrap().values().cloned();
+        positional.arguments = Value::Array(fields.collect());
+        assert_eq!(
+            positional.validate_arguments(),
+            Err(Error::InvalidRequest),
+            "{name}"
+        );
+    }
+    let (_, stat) = calls()
+        .into_iter()
+        .find(|(_, call)| call.operation == Operation::FilesStat)
+        .unwrap();
+    let mut positional = stat.clone();
+    positional.arguments = json!(["notes.txt"]);
+    // The array has the record's exact field order, which serde accepts.
+    assert!(serde_json::from_value::<Path>(positional.arguments.clone()).is_ok());
+    assert_eq!(positional.args::<Path>().err(), Some(Error::InvalidRequest));
+    assert_eq!(stat.args::<Path>().map(drop), Ok(()));
+
+    let (_, upload) = calls()
+        .into_iter()
+        .find(|(_, call)| {
+            call.operation == Operation::FilesUpload && call.arguments["step"] == "begin"
+        })
+        .unwrap();
+    assert_eq!(upload.validate_arguments(), Ok(()));
+    let mut nested = upload.clone();
+    let manifest = &upload.arguments["manifest"];
+    nested.arguments["manifest"] = json!([manifest["bytes"], manifest["sha256"]]);
+    assert!(nested.args::<Upload>().is_ok());
+    assert_eq!(nested.validate_arguments(), Err(Error::InvalidRequest));
+}
+
 #[test]
 fn rust_refuses_paths_the_schema_cannot() {
     let api = Api::load();

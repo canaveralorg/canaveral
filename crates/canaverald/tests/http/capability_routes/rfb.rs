@@ -537,6 +537,31 @@ async fn display_credit_controls_reads_and_input_reaches_only_the_bound_endpoint
         )
         .await
         .code(ErrorCode::UpgradeRequired);
+    // The schema gives a subscription no mutation, so the key is refused
+    // even when it is null, and a positional call is refused as well.
+    let open = json!(CapabilityCall {
+        channel: h.ad.channel,
+        request: cap::Request::new(
+            cap::Operation::DisplayFrames,
+            None,
+            cap::DisplayFrames {
+                view: view.view,
+                cursor: 0,
+                control: 1,
+            },
+        )
+        .unwrap(),
+    });
+    let mut with_null = open.clone();
+    with_null["request"]["mutation"] = Value::Null;
+    let positional = json!([open["channel"], open["request"]]);
+    for refused in [with_null, positional] {
+        let mut socket = ws_protocol(h.server, &h.base, &h.key, SUBPROTOCOL)
+            .await
+            .unwrap();
+        send_network(&mut socket, refused).await;
+        network_problem(&mut socket, ErrorCode::InvalidRequest, 4400).await;
+    }
     let mut socket = open_stream(&h, view.view, 0).await;
     assert_eq!(event(&mut socket).await, json!({"type":"open"}));
     let mut duplicate = open_stream(&h, view.view, 0).await;

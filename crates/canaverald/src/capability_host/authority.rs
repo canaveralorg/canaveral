@@ -2,19 +2,22 @@
 //! revoke a capability caller, and the clock progress they depend on.
 
 use super::{
-    CapabilityCaller, CapabilityFuture, CapabilityResult, LifecycleAuthority,
+    CapabilityFuture, CapabilityResult, LifecycleAuthority, TargetGrant, TargetKey,
     CAPABILITY_CONNECT_TIMEOUT, CAPABILITY_REVOCATION_POLL,
 };
 use crate::now;
 use canaveral_domain::{
-    Actor, ErrorCode, LeaseScope, LeaseTarget, NodeActor, Query, QueryKind, Store, Timestamp,
-    Verifier, View,
+    Actor, BulkLeaseRefusal, ErrorCode, LeaseScope, LeaseTarget, NodeActor, Query, QueryKind,
+    Store, Timestamp, Verifier, View,
 };
 use std::future::pending;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 use tokio::time::{interval, timeout, Instant, MissedTickBehavior};
+
+#[cfg(test)]
+pub(crate) mod fake;
 
 pub(super) const CLOCK_STALE: Duration = Duration::from_secs(5);
 
@@ -144,13 +147,124 @@ pub(crate) fn check_local(local: Option<NodeActor>, target: LeaseTarget) -> Capa
     }
 }
 
-pub(crate) async fn authorise(
-    store: &impl Store,
-    clock: &ClockProgress,
-    scope: LeaseScope,
-    verifier: Verifier,
-) -> CapabilityResult<LeaseTarget> {
-    authorise_target(store, clock, QueryKind::LeaseTarget { scope, verifier }).await
+/// The port every capability target check goes through: admission of a lease
+/// proof, its revalidation, the lifecycle fence, the clock progress the
+/// checks depend on, and the bulk-lease proof a control node relays.
+pub(crate) trait TargetAuthority: Send + Sync {
+    fn authorise(&self, scope: LeaseScope, verifier: Verifier)
+        -> CapabilityFuture<'_, TargetGrant>;
+
+    /// Another target or a missing lease ends the grant.
+    fn revalidate(&self, grant: TargetGrant) -> CapabilityFuture<'_, ()>;
+
+    /// The fence a lifecycle effect checks before and while it runs.
+    fn check_lifecycle(&self, grant: TargetGrant) -> CapabilityFuture<'_, ()>;
+
+    fn sample_clock(&self) -> CapabilityFuture<'_, ()>;
+
+    fn check_bulk(
+        &self,
+        control: NodeActor,
+        target: LeaseTarget,
+        verifier: Verifier,
+    ) -> CapabilityFuture<'_, Result<Timestamp, BulkLeaseRefusal>>;
+}
+
+/// The target authority backed by committed state.
+pub(crate) struct StoreTargetAuthority<S> {
+    store: Arc<S>,
+    clock: Arc<ClockProgress>,
+}
+
+impl<S> StoreTargetAuthority<S> {
+    pub(crate) fn new(store: Arc<S>, clock: Arc<ClockProgress>) -> Self {
+        Self { store, clock }
+    }
+}
+
+impl<S: Store> TargetAuthority for StoreTargetAuthority<S> {
+    fn authorise(
+        &self,
+        scope: LeaseScope,
+        verifier: Verifier,
+    ) -> CapabilityFuture<'_, TargetGrant> {
+        Box::pin(async move {
+            let kind = QueryKind::LeaseTarget { scope, verifier };
+            let target = authorise_target(&*self.store, &self.clock, kind).await?;
+            Ok(TargetGrant::lease(target, verifier))
+        })
+    }
+
+    fn revalidate(&self, grant: TargetGrant) -> CapabilityFuture<'_, ()> {
+        Box::pin(async move {
+            let TargetKey::Lease(scope) = grant.key;
+            let kind = QueryKind::LeaseTarget {
+                scope,
+                verifier: grant.verifier,
+            };
+            same_target(
+                authorise_target(&*self.store, &self.clock, kind).await,
+                grant,
+            )
+        })
+    }
+
+    fn check_lifecycle(&self, grant: TargetGrant) -> CapabilityFuture<'_, ()> {
+        Box::pin(async move {
+            let TargetKey::Lease(scope) = grant.key;
+            let kind = QueryKind::LifecycleLeaseTarget {
+                scope,
+                verifier: grant.verifier,
+            };
+            same_target(
+                authorise_target(&*self.store, &self.clock, kind).await,
+                grant,
+            )
+        })
+    }
+
+    fn sample_clock(&self) -> CapabilityFuture<'_, ()> {
+        Box::pin(self.clock.sample(&*self.store))
+    }
+
+    fn check_bulk(
+        &self,
+        control: NodeActor,
+        target: LeaseTarget,
+        verifier: Verifier,
+    ) -> CapabilityFuture<'_, Result<Timestamp, BulkLeaseRefusal>> {
+        Box::pin(async move {
+            self.clock.sample(&*self.store).await?;
+            let reply = timeout(
+                CAPABILITY_CONNECT_TIMEOUT,
+                self.store.read(Query {
+                    actor: Actor::Internal,
+                    at: now(),
+                    kind: QueryKind::BulkLease {
+                        control,
+                        target,
+                        verifier,
+                    },
+                }),
+            )
+            .await
+            .map_err(|_| ErrorCode::Unavailable)?
+            .map_err(|_| ErrorCode::Unavailable)?
+            .map_err(|_| ErrorCode::Unavailable)?;
+            match reply.value {
+                View::BulkLease(result) => Ok(result),
+                _ => Err(ErrorCode::Unavailable),
+            }
+        })
+    }
+}
+
+fn same_target(result: CapabilityResult<LeaseTarget>, grant: TargetGrant) -> CapabilityResult<()> {
+    match result {
+        Ok(target) if target == grant.target => Ok(()),
+        Ok(_) | Err(ErrorCode::NotFound) => Err(ErrorCode::CapabilityLeaseEnded),
+        Err(error) => Err(error),
+    }
 }
 
 async fn authorise_target(
@@ -177,22 +291,9 @@ async fn authorise_target(
     result.unwrap_or(Err(ErrorCode::Unavailable))
 }
 
-pub(crate) async fn revalidate(
-    store: &impl Store,
-    clock: &ClockProgress,
-    caller: CapabilityCaller,
-) -> CapabilityResult<()> {
-    match authorise(store, clock, caller.target.scope, caller.verifier).await {
-        Ok(target) if target == caller.target => Ok(()),
-        Ok(_) | Err(ErrorCode::NotFound) => Err(ErrorCode::CapabilityLeaseEnded),
-        Err(error) => Err(error),
-    }
-}
-
 pub(crate) async fn monitor(
-    store: &impl Store,
-    clock: &ClockProgress,
-    caller: CapabilityCaller,
+    authority: &dyn TargetAuthority,
+    grant: TargetGrant,
     mut changes: watch::Receiver<()>,
     mut shutdown: Option<watch::Receiver<()>>,
 ) -> ErrorCode {
@@ -211,31 +312,22 @@ pub(crate) async fn monitor(
             _ = changes.changed() => {}
             _ = tick.tick() => {}
         }
-        if let Err(error) = revalidate(store, clock, caller).await {
+        if let Err(error) = authority.revalidate(grant).await {
             return error;
         }
     }
 }
 
-pub(super) struct LeaseAuthority<'a, S> {
-    pub(super) store: &'a S,
-    pub(super) clock: &'a ClockProgress,
-    pub(super) caller: CapabilityCaller,
+/// The lifecycle fence of one session: its grant checked through the
+/// session's target authority.
+pub(super) struct LeaseAuthority<'a> {
+    pub(super) authority: &'a dyn TargetAuthority,
+    pub(super) caller: TargetGrant,
 }
 
-impl<S: Store> LifecycleAuthority for LeaseAuthority<'_, S> {
+impl LifecycleAuthority for LeaseAuthority<'_> {
     fn check(&self) -> CapabilityFuture<'_, ()> {
-        Box::pin(async move {
-            let kind = QueryKind::LifecycleLeaseTarget {
-                scope: self.caller.target.scope,
-                verifier: self.caller.verifier,
-            };
-            match authorise_target(self.store, self.clock, kind).await {
-                Ok(target) if target == self.caller.target => Ok(()),
-                Ok(_) | Err(ErrorCode::NotFound) => Err(ErrorCode::CapabilityLeaseEnded),
-                Err(error) => Err(error),
-            }
-        })
+        self.authority.check_lifecycle(self.caller)
     }
 }
 

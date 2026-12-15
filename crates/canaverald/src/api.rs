@@ -44,7 +44,8 @@ pub(crate) struct State<S> {
     pub diagnostics: Option<Diagnostics<S>>,
     pub capabilities: Arc<dyn crate::CapabilityHop>,
     pub capability_sockets: Arc<capabilities::SocketAdmission>,
-    pub capability_clock: Arc<crate::capability_host::ClockProgress>,
+    /// Every capability target check of the HTTP routes goes through here.
+    pub access_authority: Arc<dyn crate::capability_host::TargetAuthority>,
     pub capability_node: Option<NodeActor>,
     pub capability_remote_files: bool,
     pub archive_failure: std::sync::Mutex<Option<crate::control_membership::ArchiveFailure>>,
@@ -479,7 +480,7 @@ async fn build_state_with_connector<S: Store + 'static>(
             ))
         }
     };
-    let capability_clock = local.clock.clone();
+    let access_authority = local.authority.clone();
     let node = local.node;
     let capability_remote_files = remote
         .as_ref()
@@ -499,7 +500,7 @@ async fn build_state_with_connector<S: Store + 'static>(
         store,
         capabilities,
         capability_sockets: Arc::default(),
-        capability_clock,
+        access_authority,
         capability_node: node,
         capability_remote_files,
         diagnostics,
@@ -969,6 +970,12 @@ pub(crate) async fn body<T: DeserializeOwned>(request: Request) -> ApiResult<T> 
 }
 
 async fn bounded_body<T: DeserializeOwned>(request: Request, limit: usize) -> ApiResult<T> {
+    let bytes = bounded_bytes(request, limit).await?;
+    serde_json::from_slice(&bytes).map_err(|_| ErrorCode::InvalidRequest.into())
+}
+
+/// A JSON body within the limit and the body deadline, not yet decoded.
+async fn bounded_bytes(request: Request, limit: usize) -> ApiResult<axum::body::Bytes> {
     let kind = auth::single_header(
         request.headers(),
         header::CONTENT_TYPE.as_str(),
@@ -990,7 +997,7 @@ async fn bounded_body<T: DeserializeOwned>(request: Request, limit: usize) -> Ap
         .await
         .map_err(|_| ErrorCode::RequestTimeout)?
         .map_err(|_| ErrorCode::PayloadTooLarge)?;
-    serde_json::from_slice(&bytes).map_err(|_| ErrorCode::InvalidRequest.into())
+    Ok(bytes)
 }
 
 fn resource_response(status: StatusCode, resource: Resource) -> ApiResult<Response> {

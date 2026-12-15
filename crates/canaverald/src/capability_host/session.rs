@@ -4,13 +4,13 @@
 use super::authority::{monitor, monitor_lifecycle, LeaseAuthority};
 use super::dispatch::{run, Inputs};
 use super::{
-    lifecycle, network, ActiveProviders, CapabilityCaller, CapabilityResult, LifecycleAuthority,
-    LifecycleOperation, LifecycleProvider, LocalCapabilityHop, CAPABILITY_QUEUE_DEPTH,
+    lifecycle, network, ActiveProviders, CapabilityResult, LifecycleAuthority, LifecycleOperation,
+    LifecycleProvider, LocalCapabilityHop, TargetGrant, TargetKey, CAPABILITY_QUEUE_DEPTH,
     MAX_CAPABILITY_ADVERTISEMENTS_PER_LEASE, MAX_CAPABILITY_SESSIONS,
     MAX_CAPABILITY_SESSIONS_PER_ORGANISATION,
 };
 use canaveral_capability::{Reply, Request};
-use canaveral_domain::{ErrorCode, LeaseScope, Store, Verifier};
+use canaveral_domain::{ErrorCode, Store, Verifier};
 use std::collections::BTreeMap;
 use std::future::pending;
 use std::num::NonZeroU64;
@@ -86,36 +86,36 @@ impl Session {
     }
 }
 
-pub(super) type Sessions = Arc<Mutex<BTreeMap<LeaseScope, Session>>>;
+pub(super) type Sessions = Arc<Mutex<BTreeMap<TargetKey, Session>>>;
 
 #[derive(Default)]
-pub(super) struct AdvertisementAdmission(Mutex<BTreeMap<LeaseScope, usize>>);
+pub(super) struct AdvertisementAdmission(Mutex<BTreeMap<TargetKey, usize>>);
 
 impl AdvertisementAdmission {
-    pub(super) fn take(&self, scope: LeaseScope) -> CapabilityResult<AdvertisementPermit<'_>> {
+    pub(super) fn take(&self, key: TargetKey) -> CapabilityResult<AdvertisementPermit<'_>> {
         let mut pending = self.0.lock().map_err(|_| ErrorCode::Internal)?;
-        let count = pending.entry(scope).or_default();
+        let count = pending.entry(key).or_default();
         if *count >= MAX_CAPABILITY_ADVERTISEMENTS_PER_LEASE {
             return Err(ErrorCode::CapabilityBusy);
         }
         *count += 1;
         Ok(AdvertisementPermit {
             admission: self,
-            scope,
+            key,
         })
     }
 }
 
 pub(super) struct AdvertisementPermit<'a> {
     admission: &'a AdvertisementAdmission,
-    scope: LeaseScope,
+    key: TargetKey,
 }
 
 impl Drop for AdvertisementPermit<'_> {
     fn drop(&mut self) {
         use std::collections::btree_map::Entry;
         if let Ok(mut pending) = self.admission.0.lock() {
-            if let Entry::Occupied(mut count) = pending.entry(self.scope) {
+            if let Entry::Occupied(mut count) = pending.entry(self.key) {
                 if *count.get() == 1 {
                     count.remove();
                 } else {
@@ -129,12 +129,12 @@ impl Drop for AdvertisementPermit<'_> {
 impl<S: Store + 'static> LocalCapabilityHop<S> {
     pub(super) fn session(
         &self,
-        caller: CapabilityCaller,
+        caller: TargetGrant,
         channel: Option<Uuid>,
     ) -> CapabilityResult<Session> {
         let mut sessions = self.sessions.lock().map_err(|_| ErrorCode::Internal)?;
-        let scope = caller.target.scope;
-        if let Some(session) = sessions.get(&scope) {
+        let key = caller.key;
+        if let Some(session) = sessions.get(&key) {
             if channel.is_none_or(|id| id == session.channel) {
                 if session.verifier.matches(caller.verifier) {
                     return Ok(session.clone());
@@ -148,7 +148,7 @@ impl<S: Store + 'static> LocalCapabilityHop<S> {
         if sessions.len() >= MAX_CAPABILITY_SESSIONS
             || sessions
                 .keys()
-                .filter(|active| active.project.organisation_id == scope.project.organisation_id)
+                .filter(|active| active.organisation() == key.organisation())
                 .count()
                 >= MAX_CAPABILITY_SESSIONS_PER_ORGANISATION
         {
@@ -173,11 +173,11 @@ impl<S: Store + 'static> LocalCapabilityHop<S> {
             revoke: revoke.clone(),
             state,
         };
-        sessions.insert(scope, session.clone());
+        sessions.insert(key, session.clone());
         let registry = self.sessions.clone();
         let store = self.store.clone();
+        let authority = self.authority.clone();
         let connector = self.connector.clone();
-        let clock = self.clock.clone();
         let changes = self.changes.subscribe();
         let shutdown = self.shutdown.clone();
         tokio::spawn(async move {
@@ -187,12 +187,11 @@ impl<S: Store + 'static> LocalCapabilityHop<S> {
                 let lifecycle = connector.lifecycle(caller.target);
                 let bindings = connector.providers(caller.target);
                 let fence = LeaseAuthority {
-                    store: &*store,
-                    clock: &clock,
+                    authority: &*authority,
                     caller,
                 };
                 let lifecycle_changes = changes.clone();
-                let monitor = monitor(&*store, &clock, caller, changes, shutdown);
+                let monitor = monitor(&*authority, caller, changes, shutdown);
                 tokio::pin!(monitor);
                 let exit = tokio::select! {
                     biased;
@@ -227,7 +226,7 @@ impl<S: Store + 'static> LocalCapabilityHop<S> {
                 }
             };
             if let Ok(mut sessions) = registry.lock() {
-                sessions.remove(&scope);
+                sessions.remove(&key);
             }
             drop(store);
             drop(shutdown_guard);
@@ -235,7 +234,7 @@ impl<S: Store + 'static> LocalCapabilityHop<S> {
             if let Some((reply, result)) = completed {
                 let _ = reply.send(result);
             }
-            tracing::info!(lease_id = %scope.lease_id, %channel, code = error.code(), "capability session closed");
+            tracing::info!(lease_id = %caller.target.scope.lease_id, %channel, code = error.code(), "capability session closed");
         });
         Ok(session)
     }
@@ -247,7 +246,7 @@ enum SessionExit {
 }
 
 async fn next_lifecycle(
-    authority: &LeaseAuthority<'_, impl Store>,
+    authority: &LeaseAuthority<'_>,
     provider: Option<&Arc<LifecycleProvider>>,
     mut calls: mpsc::Receiver<LifecycleCall>,
 ) -> SessionExit {

@@ -47,6 +47,7 @@ coverage:
           - contracts::api::operations_match_the_api
           - contracts::api::arguments_match_the_api
           - contracts::api::rust_refuses_paths_the_schema_cannot
+          - contracts::api::rust_refuses_positional_records_as_the_schema_does
           - contracts::api::results_match_the_api
           - contracts::api::enums_and_bounds_match_the_api
       - job: core/capability-windows
@@ -54,6 +55,7 @@ coverage:
           - contracts::api::operations_match_the_api
           - contracts::api::arguments_match_the_api
           - contracts::api::rust_refuses_paths_the_schema_cannot
+          - contracts::api::rust_refuses_positional_records_as_the_schema_does
           - contracts::api::results_match_the_api
           - contracts::api::enums_and_bounds_match_the_api
   - capabilities:
@@ -4631,6 +4633,8 @@ coverage:
           - contracts::operation_and_error_goldens
           - agent_conformance::in_process_conformance
           - agent_conformance::child_process_conformance
+          - canaveral_agent::platform_tests::every_platform_advertises_a_subset_of_the_contract
+          - canaveral_agent::platform_tests::the_agent_advertises_its_platform_list
       - job: core/capability-windows
         tests:
           - contracts::operation_and_error_goldens
@@ -4954,6 +4958,8 @@ coverage:
       - job: core/capability-windows
         tests:
           - canaveral_agent::unsupported::tests::fallback_refuses_every_operation
+          - canaveral_agent::platform_tests::every_platform_advertises_a_subset_of_the_contract
+          - canaveral_agent::platform_tests::the_fallback_advertises_the_windows_list
   - capabilities:
       - node-deadline:request
       - node-deadline:cancellation_grace
@@ -5780,6 +5786,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::capability_host::lifecycle::tests::lifecycle_conformance_against_fake_driver
+          - canaverald::capability_host::target_tests::the_lifecycle_fence_answers_through_the_authority
           - http::capability_routes::lifecycle::lifecycle_conformance_against_child_driver
   - capabilities:
       - trait:LifecycleDriver.record_sequence
@@ -5967,6 +5974,8 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald::capability_host::tests::one_channel_per_lease_and_session_admission_is_bounded
+          - canaverald::capability_host::target_tests::a_grant_is_keyed_by_its_lease
+          - canaverald::capability_host::target_tests::an_ended_lease_refuses_every_hop_call_before_a_session_opens
           - http::capability_routes::hostile_peer_and_stalled_queue_are_isolated
   - capabilities:
       - error:capability_lease_ended
@@ -6012,6 +6021,8 @@ coverage:
         tests:
           - canaverald::capability_host::heartbeat_tests::poll_revalidates_exact_incarnation_without_a_change_notification
           - canaverald::capability_host::heartbeat_tests::clock_progress_expires_even_when_store_reports_availability
+          - canaverald::capability_host::target_tests::a_stale_clock_refuses_the_call_with_its_own_code
+          - canaverald::api::capabilities::tests::capability_routes_check_the_lease_through_the_injected_authority
           - durable::acknowledged_cli_writes_survive_sigkill
           - http::capability_routes::in_flight_streams_end_on_release_expiry_and_preemption
           - http::capability_routes::host_in_flight_streams_end_on_release_expiry_and_preemption
@@ -6080,6 +6091,7 @@ coverage:
       - job: core/foundation
         tests:
           - http::capability_routes::route_validation_precedes_dispatch_and_agent_errors_are_distinct
+          - canaverald::capability_host::target_tests::one_routing_decision_covers_every_route
   - capabilities:
       - query:Replay
       - feature:ephemeral-frozen-clock-replays-receipts
