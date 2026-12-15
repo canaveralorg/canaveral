@@ -113,6 +113,17 @@ and CLI before the HTTP tests run. The `validate` job has 15 minutes,
 including compilation of test binaries to list their names. The jobs run in
 parallel.
 
+To run the eight owner suites separately on Linux or macOS, build the test
+guest agent first. Two Access relay tests launch it from the debug output
+directory. A clean checkout has no such binary until the first command runs.
+
+```sh
+cargo build --locked -p canaveral-agent --features unverified-workspace --bin canaveral-agent-unverified-test
+for owner in access cluster compute container environment identity network storage; do
+  cargo test --locked -p "canaveral-domain-$owner" || exit 1
+done
+```
+
 Every generated output comes from one command. `npm run generate` runs
 `script/generate.mjs`, which writes the bundle and the Rust server bindings
 with `canaveral-api-gen`, then the SDK's generated code and the API reference

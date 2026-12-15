@@ -1,58 +1,10 @@
-use crate::{NodeActor, Object, PermanentSpec, PermanentWork, ServiceImages, Version};
+use crate::permanent::PermanentSpec;
+use canaveral_domain_cluster::{NodeActor, PermanentWork};
+use canaveral_domain_container::ServiceImages;
+pub use canaveral_domain_container::{PlacementTime, RemoteProgress, RemoteRefusal, RemoteResult};
+use canaveral_domain_foundation::{Object, ProjectScope, Version};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-/// A control node's suspend-counting boot clock. Only comparable within one boot.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlacementTime {
-    pub boot: Uuid,
-    pub elapsed_nanos: u64,
-}
-
-impl PlacementTime {
-    pub(crate) fn elapsed_since(self, before: Self) -> Option<u64> {
-        (self.boot == before.boot && !self.boot.is_nil())
-            .then(|| self.elapsed_nanos.checked_sub(before.elapsed_nanos))
-            .flatten()
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RemoteRefusal {
-    NoExecutor,
-    ExecutorRefused,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
-pub enum RemoteResult {
-    Accepted,
-    Started,
-    Probe {
-        sample: crate::ServiceProbeReport,
-    },
-    Exited {
-        container: u16,
-        exit_status: u32,
-    },
-    Refused {
-        reason: RemoteRefusal,
-    },
-    /// Stop, destroy and detach of this exact execution were each proven
-    /// after it may have started, without a natural exit.
-    Absent,
-    Unknown,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteProgress {
-    pub work: PermanentWork,
-    pub sequence: Version,
-    pub result: RemoteResult,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,7 +54,7 @@ pub enum RemotePlacement {
     Release { object: Object, replica: u16 },
     /// Acknowledge installation of the local routing and containment policy.
     ActivateNetwork {
-        project: crate::ProjectScope,
+        project: ProjectScope,
         node: NodeActor,
         generation: Version,
         range_base: std::net::Ipv4Addr,
@@ -110,14 +62,14 @@ pub enum RemotePlacement {
     },
     /// Acknowledge cleanup of a retired address in a still-owned slice.
     ReleaseNetworkAddress {
-        project: crate::ProjectScope,
+        project: ProjectScope,
         node: NodeActor,
         generation: Version,
         retirement: Version,
     },
     /// Acknowledge read-back of removal on the exact empty host slice.
     ReleaseNetwork {
-        project: crate::ProjectScope,
+        project: ProjectScope,
         node: NodeActor,
         generation: Version,
     },

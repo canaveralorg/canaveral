@@ -994,12 +994,12 @@ and its libraries under `crates/` (D74).
 
 The domain owners are crates named `canaveral-domain-<owner>`, in the order of
 D84: `canaveral-domain-access` above `canaveral-domain-environment`, above
+`canaveral-domain-compute` and `canaveral-domain-container`, above
 `canaveral-domain-network` and `canaveral-domain-storage`, above
 `canaveral-domain-cluster`, above `canaveral-domain-identity`, above
 `canaveral-domain-foundation`. Each links only owner crates below it, and CI
-refuses an upward, sibling or coordinator edge. Compute and Container are still
-modules of `canaveral-domain`, the transaction coordinator, which sits above
-every owner crate. The daemon, `canaverald`, composes the owner crates and the
+refuses an upward, sibling or coordinator edge. The transaction coordinator,
+`canaveral-domain`, sits above every owner crate. The daemon, `canaverald`, composes the owner crates and the
 coordinator and binds each owner's ports to its adapters.
 
 The foundations chosen so far:
@@ -1323,7 +1323,7 @@ the offered options.
 | D80 | Volume owner name (15 December 2026) | `canaveral-storage` is renamed `canaveral-volume`. Done on 15 December 2026: the host volume engine is `crates/canaveral-volume`. |
 | D81 | Pre-release compatibility code (15 December 2026) | Compatibility code written from 10 to 12 December 2026 for formats that no release tag contains is removed. The Apple VM helper speaks protocol version 2 only. |
 | D82 | Dependency updates (15 December 2026) | Renovate proposes dependency updates, with automerge off. |
-| D83 | Owner shape (15 December 2026) | Owners are modules now and become crates of their own as the last step of the restructuring. Updated 15 December 2026: the owner crates are named `canaveral-domain-<owner>`, and the lift is done for Foundation, Identity, Cluster, Network, Storage, Environment and Access; Compute and Container are still modules of `canaveral-domain` until their specs no longer need the coordinator's permanent validation (CVRL-97, CVRL-98). |
+| D83 | Owner shape (15 December 2026) | Owners are modules now and become crates of their own as the last step of the restructuring. Updated 15 December 2026: the owner crates are named `canaveral-domain-<owner>`. Compute and Container own their specs and policy. The coordinator keeps the atomic transaction adapters and record encoding. |
 | D84 | Owner tables and dependency order (15 December 2026) | The owner tables of [ownership](ownership.md) and [API ownership](api-ownership.md) are adopted and enforced in CI. The dependency order is Access > Environment > Compute and Container > Network and Storage > Cluster > Identity > Foundation. |
 | D85 | API contract fragments (15 December 2026) | OpenAPI fragments live under `api/`: `api/root.yaml` plus one `api/<owner>.yaml` per owner. See [clients and the API](#clients-and-the-api). |
 | D86 | Contract probe (15 December 2026) | `canaverald --openapi` is a daemon probe. It prints the contract of the build without configuration, credentials, state or services. This extends the implementation reading of D50. |

@@ -19,3 +19,6 @@ mod lease_scope;
 
 pub use environment::*;
 pub use lease_scope::*;
+
+#[cfg(test)]
+mod tests;

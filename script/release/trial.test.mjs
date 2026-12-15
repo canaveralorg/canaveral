@@ -38,10 +38,26 @@ function machine({ format = FORMAT, fail = {}, os = 'linux' } = {}) {
   const calls = [], requests = [];
   const host = { installed: null, running: false, accounts: new Map(), sessions: new Set(), setupUsed: false };
   const ok = stdout => ({ status: 0, stdout, stderr: '' });
+  const serviceUser = os === 'linux' ? 'canaveral-core' : '_canaveral_core';
+  const installedBinary = os === 'linux' ? '/usr/lib/canaveral-core/canaverald'
+    : '/Library/Application Support/Canaveral Core/canaverald';
   const formatLine = `schema=${format.schema} raft=${format.raft} snapshot=${format.snapshot}\n`;
   const exec = async (file, args) => {
     calls.push([file, ...args]);
-    const [program, ...rest] = file === 'sudo' ? args.slice(1) : [file, ...args];
+    const asService = file === 'sudo' && args[0] === '-n' && args[1] === '-u'
+      && args[2] === serviceUser && args[3] === '--';
+    const [program, ...rest] = file === 'sudo' ? args.slice(asService ? 4 : 1) : [file, ...args];
+    if (rest[0] === 'status' || rest[0] === 'setup-credential') {
+      if (!asService) {
+        const title = rest[0] === 'status' ? 'store directory must be owned by this user with mode 0700'
+          : 'pending setup credential is missing or is not owned by this user with mode 0600';
+        return { status: 2, stdout: '', stderr: JSON.stringify({ code: 'local_error', title }) };
+      }
+      assert.equal(program, installedBinary);
+      assert.deepEqual(rest.slice(1), rest[0] === 'status'
+        ? ['--local', '--system', '--output', 'json']
+        : ['--system', '--output', 'json']);
+    }
     if (fail[rest[0]]) return { status: 1, stdout: '', stderr: fail[rest[0]] };
     const name = program.split('/').pop();
     const own = /canaveral-(\d[^/]*)-(?:linux|macos)/.exec(program)?.[1];
@@ -107,9 +123,8 @@ test('the trial installs, signs in and uninstalls a candidate', async t => {
   assert.deepEqual(JSON.parse(readFileSync(evidence, 'utf8')), record);
   assert.equal(record.version, '0.10.0-rc.1');
   assert.equal(record.commit, COMMIT);
-  // Install, the setup credential and uninstall need root; the version probes do not.
-  const sudo = fake.calls.filter(call => call[0] === 'sudo').map(call => call[3]);
-  for (const command of ['install', 'setup-credential', 'uninstall', 'status', 'restart']) assert.ok(sudo.includes(command), command);
+  const rootCommands = fake.calls.filter(call => call[0] === 'sudo' && call[2] !== '-u').map(call => call[3]);
+  for (const command of ['install', 'uninstall', 'restart']) assert.ok(rootCommands.includes(command), command);
   assert.ok(fake.calls.some(call => call[0] === 'sudo' && call[2] === '/usr/bin/systemctl' && call[3] === 'restart'));
   // The evidence names the archive it trialled, so the candidate record can match it.
   const packaged = JSON.parse(readFileSync(join(assets, 'release.json'), 'utf8'));
@@ -119,6 +134,14 @@ test('the trial installs, signs in and uninstalls a candidate', async t => {
   assert.deepEqual(fake.requests.filter(request => request.method === 'PUT').map(request => request.url.slice(API.length).split('/').slice(0, 3).join('/')), ['/auth/setup', '/auth/sessions', '/auth/sessions']);
   assert.equal(fake.requests.find(request => request.url.includes('/auth/sessions/'))?.body.delivery, 'bearer');
   assert.equal(fake.host.installed, null);
+});
+
+test('a root caller still runs private probes as the service account', async t => {
+  const assets = release(t, '0.10.0-rc.1'), fake = machine();
+  const target = 'linux-arm64';
+  const record = await runTrial(options(assets, fake, { target, host: target, sudo: false }));
+  assert.equal(record.result, 'passed', JSON.stringify(record.steps));
+  assert.deepEqual(fake.calls.filter(call => call[0] === 'sudo').map(call => call[6]), ['status', 'setup-credential', 'status']);
 });
 
 test('the trial upgrades from a previous release and keeps its state', async t => {
@@ -136,6 +159,7 @@ test('the trial upgrades from a previous release and keeps its state', async t =
   assert.ok(installs.every(call => !call.includes('--allow-state-format-change')));
   // The account made before the upgrade signs in after the restart and the upgrade.
   assert.equal(fake.requests.filter(request => request.url.includes('/auth/sessions/')).length, 3);
+  assert.equal(fake.calls.filter(call => call[6] === 'status').length, 3);
 });
 
 test('the trial refuses a later previous release and another target', async t => {
@@ -162,6 +186,7 @@ test('a failed step still uninstalls and fails the trial', async t => {
   const stuck = machine({ fail: { status: 'starting' } });
   const waited = await runTrial(options(assets, stuck));
   assert.match(waited.steps.find(step => step.name === 'sign-in').error, /did not come up after 3 attempts/);
+  assert.equal(stuck.requests.some(request => request.method === 'PUT'), false);
   assert.equal(results(waited).uninstall, 'passed');
 });
 

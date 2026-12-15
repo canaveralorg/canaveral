@@ -17,3 +17,50 @@ impl PermanentKind {
         }
     }
 }
+
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageRef {
+    pub id: Uuid,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeRef {
+    pub id: Uuid,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretRef {
+    pub id: Uuid,
+}
+
+pub fn attachments(volumes: &[VolumeRef], secrets: &[SecretRef]) -> bool {
+    volumes.len() <= 8
+        && secrets.len() <= 8
+        && volumes.iter().all(|value| !value.id.is_nil())
+        && secrets.iter().all(|value| !value.id.is_nil())
+}
+
+pub fn architecture(value: &str) -> bool {
+    matches!(value, "aarch64" | "x86_64")
+}
+
+pub fn label(value: &str) -> bool {
+    (1..=63).contains(&value.len())
+        && !value.starts_with('-')
+        && !value.ends_with('-')
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermanentState {
+    Desired,
+    Deleting,
+}

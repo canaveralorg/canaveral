@@ -48,8 +48,8 @@ one itself.
 ## Startup names no policy
 
 `crates/canaverald/src/transport.rs`, `config.rs`, `config/compose.rs`,
-`main.rs` and `local_cli.rs` carry bytes and wire the pieces together. They
-may not name `authorise`, `Principal`, `Visibility`, `require_operator`,
+`config/compose/serve.rs`, `main.rs` and `local_cli.rs` carry bytes and wire
+the pieces together. They may not name `authorise`, `Principal`, `Visibility`, `require_operator`,
 `Action::`, `ProjectRole` or `OrganisationRole` outside test code and
 comments. The words are matched on word boundaries, so clap's
 `ArgAction::Set` passes. Who may do what is decided in the API and in the

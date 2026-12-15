@@ -17,6 +17,7 @@ coverage:
     checks:
       - job: core/foundation
         tests:
+          - canaverald::compose::substitution::composition_can_substitute_the_vm_driver
           - canaverald-bin::config::compose::tests::resolve_merges_flags_over_the_file_and_platform_defaults
           - canaverald-bin::config::compose::tests::resolve_reports_every_inconsistent_setting
           - canaverald-bin::config::compose::tests::resolve_defers_the_control_listener_checks
@@ -69,8 +70,16 @@ coverage:
       - feature:owner-crate-suites
     checks:
       - job: core/foundation-store
+        tests:
+          - canaveral_domain_compute::tests::a_protected_lease_binds_only_to_current_runnable_vm_facts
+          - canaveral_domain_container::tests::readiness_requires_fresh_running_and_threshold_probe_evidence
+          - canaveral_domain_container::tests::a_remote_replica_restart_accounts_for_each_member_policy
+          - canaveral_domain_environment::tests::project_policy_intersects_parent_grants_and_cannot_raise_limits
+          - canaveral_domain_environment::tests::capacity_releases_the_exact_charge_and_refuses_underflow
+          - canaveral_domain_storage::tests::engine_identity_is_scoped_to_the_project
+          - canaveral_domain_storage::tests::consumer_identity_changes_with_the_execution_permit
         commands:
-          - cargo test -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store --all-features --locked
+          - cargo test -p canaveral-domain -p canaveral-domain-cluster -p canaveral-domain-compute -p canaveral-domain-container -p canaveral-domain-environment -p canaveral-domain-foundation -p canaveral-domain-identity -p canaveral-domain-network -p canaveral-domain-storage -p canaveral-store --all-features --locked
       - job: core/foundation
         commands:
           - cargo test -p canaverald -p canaveral-domain-access -p canaveral-cli --locked
@@ -5266,6 +5275,16 @@ coverage:
           - release::pre-tag resolve pins a successful main candidate and its digest without reading a tag
           - release::the release workflow publishes a resolved candidate on its tag and dispatches only a pinned dry run
   - capabilities:
+      - feature:release-trial-service-account
+    checks:
+      - job: core/tools
+        tests:
+          - release::the trial installs, signs in and uninstalls a candidate
+          - release::a root caller still runs private probes as the service account
+          - release::on macOS the trial restarts through launchd and checks the macOS paths
+          - release::the trial upgrades from a previous release and keeps its state
+          - release::a failed step still uninstalls and fails the trial
+  - capabilities:
       - feature:release-record
     checks:
       - job: core/tools
@@ -8504,7 +8523,7 @@ coverage:
           - canaverald::reconcile::compute::tests::an_exit_restarts_in_place_only_when_the_domain_reports_it_due
       - job: core/foundation-store
         tests:
-          - canaveral_domain::apply::compute::compute_tests::a_vm_exit_restarts_unless_it_names_a_container
+          - canaveral_domain_compute::tests::a_vm_exit_restarts_unless_it_names_a_container
 
   - capabilities:
       - feature:container-service-owner-view
@@ -8564,7 +8583,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::compute::compute_tests::the_vm_view_stages_only_vm_records_as_compute
-          - canaveral_domain::apply::compute::compute_tests::a_vm_exit_restarts_unless_it_names_a_container
+          - canaveral_domain_compute::tests::a_vm_exit_restarts_unless_it_names_a_container
 
   - capabilities:
       - feature:compute-acceptance-boundary
@@ -10580,15 +10599,15 @@ coverage:
           - canaveral_container::registry::tests::resolved_images_convert_to_and_from_committed_pins_field_by_field
       - job: core/foundation-store
         tests:
-          - canaveral_domain::container::visit::tests::a_slot_outside_the_service_is_done
-          - canaveral_domain::container::visit::tests::a_withdrawn_slot_cleans_up_its_permit_then_releases
-          - canaveral_domain::container::visit::tests::an_older_generation_permit_is_cleaned_up_before_a_start
-          - canaveral_domain::container::visit::tests::an_unused_reservation_is_released
-          - canaveral_domain::container::visit::tests::unpinned_images_are_resolved_by_replica_zero_only
-          - canaveral_domain::container::visit::tests::pinned_images_reserve_a_host_then_offer_it
-          - canaveral_domain::container::visit::tests::a_scaled_down_slot_cleans_up_its_permit_then_releases
-          - canaveral_domain::container::visit::tests::a_blocked_restart_without_a_reservation_waits
-          - canaveral_domain::container::visit::tests::a_permit_is_cleanup_ready_only_when_its_execution_is_done
+          - canaveral_domain_container::visit::tests::a_slot_outside_the_service_is_done
+          - canaveral_domain_container::visit::tests::a_withdrawn_slot_cleans_up_its_permit_then_releases
+          - canaveral_domain_container::visit::tests::an_older_generation_permit_is_cleaned_up_before_a_start
+          - canaveral_domain_container::visit::tests::an_unused_reservation_is_released
+          - canaveral_domain_container::visit::tests::unpinned_images_are_resolved_by_replica_zero_only
+          - canaveral_domain_container::visit::tests::pinned_images_reserve_a_host_then_offer_it
+          - canaveral_domain_container::visit::tests::a_scaled_down_slot_cleans_up_its_permit_then_releases
+          - canaveral_domain_container::visit::tests::a_blocked_restart_without_a_reservation_waits
+          - canaveral_domain_container::visit::tests::a_permit_is_cleanup_ready_only_when_its_execution_is_done
           - command_roundtrip::command_roundtrip
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::pin_precedes_every_permit_and_resolution_failure_holds
           - canaveral_domain::apply::cluster_tests::permanent_tests::remote_service_tests::only_current_committed_qualified_host_is_chosen

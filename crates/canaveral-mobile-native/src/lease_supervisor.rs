@@ -2937,6 +2937,13 @@ esac
             let _ = release.send(());
         }
         assert_eq!(worker.join().unwrap(), 0);
+        // A timed-out handoff leaves the sampler finishing its last write.
+        // Only the inventory closure owns the sender. Wait for its last
+        // owner to exit before inspecting or removing the fixture.
+        assert_eq!(
+            waiting.recv_timeout(WATCHDOG),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
         let stopped = stand.stopped();
         let orphan_alive = process_alive(child);
         if orphan_alive {

@@ -272,8 +272,16 @@ async fn the_profile_in_use_is_not_removed_while_a_request_is_out(cx: &mut TestA
     fixture.save_profile("default", "http://localhost");
     fixture.api.hang("getMe");
     open(cx, fixture.connection()).await;
-    // The answer never comes, so this does not wait for it.
-    cx.run_until_parked();
+    // Connecting starts before the SDK has loaded the current profile.
+    // Wait for the request to leave, since its reply will never arrive.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while operations(&fixture).is_empty() {
+        cx.run_until_parked();
+        assert!(std::time::Instant::now() < deadline, "getMe never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(operations(&fixture), ["getMe"]);
+    assert_eq!(current(cx).as_deref(), Some("default"));
     assert_eq!(state(cx), model::Session::Connecting);
     let session = cx.update(|cx| Session::global(cx));
     session.update(cx, |session, cx| session.remove_profile("default", cx));

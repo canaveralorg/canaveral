@@ -60,7 +60,7 @@ impl Host {
     }
 
     fn controller(&self) -> Reconciler<VmDriver> {
-        Reconciler::new(
+        canaverald::compose::vm_reconciler(
             self.f.node,
             self.f.directory.path().join("journal"),
             self.driver(),

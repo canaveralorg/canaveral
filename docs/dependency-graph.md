@@ -32,6 +32,8 @@ flowchart LR
     canaveral_domain["canaveral-domain"]
     canaveral_domain_access["canaveral-domain-access"]
     canaveral_domain_cluster["canaveral-domain-cluster"]
+    canaveral_domain_compute["canaveral-domain-compute"]
+    canaveral_domain_container["canaveral-domain-container"]
     canaveral_domain_environment["canaveral-domain-environment"]
     canaveral_domain_foundation["canaveral-domain-foundation"]
     canaveral_domain_identity["canaveral-domain-identity"]
@@ -66,6 +68,8 @@ flowchart LR
   canaveral_contract_probe --> canaveral_api_gen
   canaveral_domain --> canaveral_api
   canaveral_domain --> canaveral_domain_cluster
+  canaveral_domain --> canaveral_domain_compute
+  canaveral_domain --> canaveral_domain_container
   canaveral_domain --> canaveral_domain_environment
   canaveral_domain --> canaveral_domain_foundation
   canaveral_domain --> canaveral_domain_identity
@@ -78,6 +82,10 @@ flowchart LR
   canaveral_domain_access --> canaveral_domain_foundation
   canaveral_domain_access --> canaveral_domain_identity
   canaveral_domain_cluster --> canaveral_domain_foundation
+  canaveral_domain_compute --> canaveral_domain_cluster
+  canaveral_domain_compute --> canaveral_domain_foundation
+  canaveral_domain_container --> canaveral_domain_cluster
+  canaveral_domain_container --> canaveral_domain_foundation
   canaveral_domain_environment --> canaveral_domain_cluster
   canaveral_domain_environment --> canaveral_domain_foundation
   canaveral_domain_identity --> canaveral_domain_foundation
@@ -117,11 +125,13 @@ flowchart LR
 | `canaveral-capability` | `crates/canaveral-capability/` | root |  | `canaveral-agent`, `canaveral-agent-protocol`, `canaveral-domain-access`, `canaverald` |
 | `canaveral-container` | `crates/canaveral-container/` | root | `canaveral-domain` | `canaverald` |
 | `canaveral-contract-probe` | `crates/canaveral-contract-probe/` | root | `canaveral-api`, `canaveral-api-gen` |  |
-| `canaveral-domain` | `crates/canaveral-domain/` | root | `canaveral-api`, `canaveral-domain-cluster`, `canaveral-domain-environment`, `canaveral-domain-foundation`, `canaveral-domain-identity`, `canaveral-domain-network`, `canaveral-domain-storage` | `canaveral-cli (dev)`, `canaveral-container`, `canaveral-store`, `canaverald`, `canaveral-sdk (dev)` |
+| `canaveral-domain` | `crates/canaveral-domain/` | root | `canaveral-api`, `canaveral-domain-cluster`, `canaveral-domain-compute`, `canaveral-domain-container`, `canaveral-domain-environment`, `canaveral-domain-foundation`, `canaveral-domain-identity`, `canaveral-domain-network`, `canaveral-domain-storage` | `canaveral-cli (dev)`, `canaveral-container`, `canaveral-store`, `canaverald`, `canaveral-sdk (dev)` |
 | `canaveral-domain-access` | `crates/canaveral-domain-access/` | root | `canaveral-agent-protocol`, `canaveral-capability`, `canaveral-domain-cluster`, `canaveral-domain-environment`, `canaveral-domain-foundation`, `canaveral-domain-identity` | `canaverald` |
-| `canaveral-domain-cluster` | `crates/canaveral-domain-cluster/` | root | `canaveral-domain-foundation` | `canaveral-domain`, `canaveral-domain-access`, `canaveral-domain-environment`, `canaveral-domain-storage` |
+| `canaveral-domain-cluster` | `crates/canaveral-domain-cluster/` | root | `canaveral-domain-foundation` | `canaveral-domain`, `canaveral-domain-access`, `canaveral-domain-compute`, `canaveral-domain-container`, `canaveral-domain-environment`, `canaveral-domain-storage` |
+| `canaveral-domain-compute` | `crates/canaveral-domain-compute/` | root | `canaveral-domain-cluster`, `canaveral-domain-foundation` | `canaveral-domain` |
+| `canaveral-domain-container` | `crates/canaveral-domain-container/` | root | `canaveral-domain-cluster`, `canaveral-domain-foundation` | `canaveral-domain` |
 | `canaveral-domain-environment` | `crates/canaveral-domain-environment/` | root | `canaveral-domain-cluster`, `canaveral-domain-foundation` | `canaveral-domain`, `canaveral-domain-access` |
-| `canaveral-domain-foundation` | `crates/canaveral-domain-foundation/` | root |  | `canaveral-domain`, `canaveral-domain-access`, `canaveral-domain-cluster`, `canaveral-domain-environment`, `canaveral-domain-identity`, `canaveral-domain-network`, `canaveral-domain-storage` |
+| `canaveral-domain-foundation` | `crates/canaveral-domain-foundation/` | root |  | `canaveral-domain`, `canaveral-domain-access`, `canaveral-domain-cluster`, `canaveral-domain-compute`, `canaveral-domain-container`, `canaveral-domain-environment`, `canaveral-domain-identity`, `canaveral-domain-network`, `canaveral-domain-storage` |
 | `canaveral-domain-identity` | `crates/canaveral-domain-identity/` | root | `canaveral-domain-foundation` | `canaveral-domain`, `canaveral-domain-access` |
 | `canaveral-domain-network` | `crates/canaveral-domain-network/` | root | `canaveral-domain-foundation` | `canaveral-domain` |
 | `canaveral-domain-storage` | `crates/canaveral-domain-storage/` | root | `canaveral-domain-cluster`, `canaveral-domain-foundation` | `canaveral-domain` |

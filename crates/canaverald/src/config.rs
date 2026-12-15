@@ -17,6 +17,7 @@ use std::{
     time::Instant,
 };
 
+#[path = "config/compose/serve.rs"]
 mod compose;
 
 const CORE: &str = "canaveral-core";
