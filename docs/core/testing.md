@@ -4,35 +4,27 @@ Every functional pull request adds or extends tests and the
 [coverage map](../../script/core/coverage.yaml). Add the smallest test that
 exercises the changed behavior and test across a boundary when the contract
 crosses one. Include authorization denials, retry and recovery paths where
-they apply. The test must run on each supported platform in full validation
-and on every pull request whose merge tree changes its inputs; most jobs run
-on every ready pull request (see [ready pull requests](#ready-pull-requests)).
+they apply. The test must run on each supported platform in full validation,
+which every merge queue candidate passes (see [the pipeline](#the-pipeline)).
 The foundation daemon and store currently target Linux and macOS.
 
-## Validation is suspended
+## The pipeline
 
-Since 2026-12-14 no workflow builds or tests this repository. The owner
-suspended validation so that release 0.9 can be removed and its kept parts
-ported to the new core without keeping a pipeline for both designs alive.
-Validation is then rebuilt for the new core only.
+Validation covers the new core only. It was suspended on 2026-12-14 while
+release 0.9 was removed, then rebuilt without the 0.9 jobs. Release 0.9 and
+its workflows stay readable at tag `v0.9.0`. No workflow runs on a schedule,
+and none releases or deploys.
 
-| Until validation is rebuilt | What it means |
-| --- | --- |
-| [Validate Canaveral](../../.github/workflows/validate.yaml) reports `ci-required` and nothing else | A green check proves nothing about the change. The merge queue still serialises merges. |
-| No scheduled, acceptance, soak, qualification, image or release workflow exists | Nothing runs nightly, and no release can be cut from `main`. Release 0.9 and its workflows stay readable at tag `v0.9.0`. |
-| The planner, gate, coverage checker and their tests stay in `script/core/` | Nothing runs them. They and the [coverage map](../../script/core/coverage.yaml) are the starting point for the rebuild and may be stale. |
-| Local checks are the only evidence | Run the focused checks in [CONTRIBUTING](../../CONTRIBUTING.md#checks) and write in the pull request what ran, what failed and what was not run. |
+| Stage | What runs | Reports |
+| --- | --- | --- |
+| Draft pull request | Lint, boundaries, the planner, gate and checker tests, and source coverage | `ci-draft` |
+| Ready pull request | The same checks, then a smoke test of the built CLI when a crate is affected | `ci-required`, which admits it to the queue |
+| Merge queue candidate | Every job, once for each candidate | `ci-required`, which merges it |
+| Push to `main` | A lookup of the queue result for the exact SHA. The jobs that save a shared cache also run when one of its keys changed. | Verification summary |
+| Manual | [Validate Canaveral](../../.github/workflows/validate.yaml) for a full run, [Canaveral core soak](../../.github/workflows/core-soak.yaml) for a full run with repeated and extended suites | The dispatched run |
 
-Tests may fail on `main` during the port. A pull request that leaves one
-failing names it, so the rebuild starts from a known list. The sections below
-describe the pipeline as it was on 2026-12-14. Read them as the design to
-rebuild from, not as what runs today.
-
-The web client and the TypeScript SDK were removed on 2026-12-15; a Rust and
-GPUI dashboard on the Rust SDK replaces them
-([D72 and D73](../architecture.md#decision-log)). The Vitest and Playwright
-evidence rules below describe code in `script/core/` that no longer has a suite
-to check.
+A missing, renamed, skipped or failed job fails the gate. See
+[required CI](#required-ci-and-draft-feedback) for the rules of each stage.
 
 ## Evidence by layer
 
@@ -61,17 +53,84 @@ and [Ubuntu 24.04 runner image](https://github.com/actions/runner-images/blob/ma
 The [Linux rehearsal lab](lab.md) runs privileged Linux suites in disposable
 Lima guests on Apple silicon, including nested KVM when available.
 
-## Required pull request jobs
+## Full validation jobs
 
 [Validate Canaveral](../../.github/workflows/validate.yaml) calls the
 [core workflow](../../.github/workflows/core.yaml) during full validation.
-For a merge group, `ci-required` requires both `validate` and the `core` caller to succeed.
+`ci-required` requires every job below on every listed runner. A full run
+uses 63 runners: 58 for the core jobs, one smoke test and four for
+`detect`, `validate`, `workflow-lint` and the gate.
+
+| Area | Jobs in `core.yaml` | Runners |
+| --- | --- | --- |
+| Domain, store, daemon and CLI | `foundation`, `foundation-store`, `mcp` | Linux, macOS |
+| Installer | `installer`, `installer-no-default` | Linux, macOS |
+| | `installer-windows` | Windows |
+| Capabilities and agent | `capability-agent` | Linux, macOS |
+| | `capability-windows` | Windows |
+| | `linux-agent` | ARM64 Linux |
+| Containers | `container` | Linux, macOS |
+| | `container-native`, `host-executor-native` | Linux |
+| Project network | `project-network` | Linux, macOS, Windows |
+| | `project-network-native` | Linux |
+| Storage and images | `storage-local`, `storage-image` | Linux, macOS |
+| Virtual machines | `vm-driver` | Linux, macOS, Windows |
+| | `vm-linux`, `vm-firecracker`, `linux-capabilities` | Linux |
+| | `apple-helper`, `swift-package` | macOS 26 |
+| | `host-supervisor`, `boot-bundle`, `apple-native` | Linux, macOS |
+| Rust SDK | `sdk` | Linux, macOS |
+| Mobile drivers | `mobile-native` | Linux, macOS |
+| Canaveral Console | `console` | macOS 26 |
+| Mesh | `mesh-control` | Linux, macOS, Windows |
+| | `linux-mesh-wire` | Linux |
+| | `macos-mesh-wire` | macOS |
+| Lease protocol | `lease-proofs`, `lease-projection`, `lease-mutations`, `lease-witnesses` | Linux |
+| Lab and tools | `lab-linux`, `tools` | Linux |
+| | `lab-macos` | macOS |
+
+Each crate's job runs Clippy with warnings denied and the crate's tests. The
+`validate` job checks the formatting of the whole workspace.
+
 On Linux and macOS, `core/foundation-store` tests the domain and store and
 checks licenses and advisories. `core/foundation` tests the default daemon
 and standalone CLI. It builds the test agent and CLI before the HTTP tests run.
 The Linux capability job is bounded to 5 minutes. The
 `validate` job has 15 minutes, including compilation of test binaries to
 list their names. The jobs run in parallel.
+
+`swift-package` builds the whole `VirtualMachines/` package and packages the
+guest app with an ad-hoc signature, which uses no identity or entitlement and
+proves packaging only. No hosted job boots a macOS guest or signs with a real
+identity. Swift tests run in CI only where they have already passed on hosted
+runners:
+
+| Swift suites | Hosted job |
+| --- | --- |
+| `ProtocolTests`, `SupervisorTests`, `WatchdogProcessTests` | `apple-helper` |
+| `DirectBootTests`, `DirectBootPumpTests`, `SerialConsoleTests`, `GuestAssignmentTests`, `GuestBootstrapTests`, `GuestTLSTests` | `swift-package` |
+| `CloudDiskTests`, `CommandTests`, `GuestAccessibilityTests`, `GuestDisplayInputTests`, `GuestDisplayStreamTests`, `GuestFilesTests`, `GuestInputStateJournalTests`, `GuestServiceLockTests`, `GuestShellsTests`, `LeaseExecutionTests`, `MachinesAndDesktopTests`, `MacOSRestoreTests`, `RestoreStreamingTests`, `ServerMachineTests`, `StorageLocationTests` | Not run in CI. Run `swift test --package-path VirtualMachines` on a Mac and say so in the pull request. |
+
+`tools` runs `npm run test:tools`, which includes the
+[release tooling](releasing.md) tests, then the guest builder tests and the
+Linux desktop helper tests.
+
+`linux-agent` runs the tests of the guest agent and its protocol on an ARM64
+runner, the architecture of the guests, then builds the shipped agent with
+`tools/linux-agent/build.sh` and runs the agent check of `tools/image-trial` on
+it. The check proves that the binary starts as an unprivileged user on its
+own mount and writes its generation. It builds and boots no image: an image build
+downloads a Debian disk and packages, and these runners have no KVM, so the
+boot would run under software emulation. Run `tools/image-trial/boot.sh` on a
+built image for that. `capability-agent` runs the same agent tests on x86-64
+Linux and macOS.
+
+`console` checks formatting, runs Clippy and runs the tests of
+[Canaveral Console](console.md) in its own workspace and on its own toolchain.
+The tests open no window. A change under `apps/console/` selects only this job,
+and no core change selects it, because the Console uses no core crate yet.
+It checks the Console's own licence and advisory policy with the same pinned
+`cargo-deny` as `foundation-store`. Linux and Windows builds are unverified;
+a Linux leg first needs the system packages named in the job.
 
 The lease protocol model runs proofs, projections, mutations and witnesses
 in four required Linux jobs, each with a 15-minute bound. Each job
@@ -84,15 +143,54 @@ mapping. The runner also rejects a configuration whose specification,
 invariants or properties differ from the list pinned in `check.sh`. Mutation and witness runs assert their expected TLC result in
 the runner.
 
-Add a bounded package job at the marker in `core.yaml`. Its only condition is
-the planner flag, `inputs.jobs == '' || fromJSON(inputs.jobs)['JOB'] == true`,
-and it needs a row in [`ci-areas.json`](../../script/core/ci-areas.json) that
-names the areas it reads.
-Use the supported runner matrix, pinned action commits and cache keys scoped
-to the job, runner and dependency lockfiles. Give the workflow read-only
-permissions and no secrets. Register its test command and targets in the
-[checker](../../script/core/check-coverage.mjs). Continue to use the one
-`ci-required` gate when adding jobs inside the reusable workflow.
+### Adding a crate or an app to validation
+
+Four files decide whether a crate is tested. The planner reads packages under
+`crates/`, `apps/` and `sdk/` from the Cargo graph, so a crate that other
+crates use selects their jobs without more configuration.
+
+| File | Edit |
+| --- | --- |
+| [`ci-areas.json`](../../script/core/ci-areas.json) | Put the package name in the `cargo` selector of an area, or add an area with its own selector. An existing prefix may already match: `canaveral-mobile`, `canaveral-mesh-` and `canaveral-vm-`. A new area also needs a row under `paths`, which may be empty, and each new job needs a row under `jobs` with the areas it reads. |
+| [`core.yaml`](../../.github/workflows/core.yaml) | Add `-p <package>` to the Clippy and test steps of the area's job, or add a job. |
+| A `*.coverage.mjs` file in `script/core/` | List the exact runners of a new job. Register its test command and targets if coverage rows name its tests. |
+| [`coverage.yaml`](../../script/core/coverage.yaml) | Map each capability to its tests, or to the `commands` a job must run. |
+
+Then follow the case that applies:
+
+- **A library.** The steps above are enough. When the directory is not the
+  package name, with or without `canaveral-`, also list the directory under
+  `paths`, as the `sdk` area does for `sdk/rust/`.
+- **A crate that moves.** Selectors use package names, so only literal paths
+  change: `sharedInputs` and `opaqueScripts` in the area map, paths in
+  `script/core/`, and the manifest globs in the next point.
+- **A root workspace member outside `crates/**`, `apps/cli/` and `sdk/*/`.**
+  Add its manifest to the two lists that form the compiled cache key:
+  `hashFiles` in [the cache action](../../.github/actions/cargo-cache/action.yaml)
+  and the `git diff` in [`main.yaml`](../../.github/workflows/main.yaml). A
+  test keeps them equal. Do not add `apps/console/`, which has its own key.
+- **An app with its own Cargo workspace.** Give it an area whose `paths` row is
+  its directory, such as `apps/<name>/`, and no `cargo` selector: the planner
+  reads only the root workspace graph. Add the areas of the root crates it
+  uses to its job. For the Console, that is one entry: add the area of
+  `sdk/rust/` to `core/console` when it depends on the SDK. Its job runs Cargo
+  from that directory, where it may omit `-p`, and must run its own format
+  check, because `validate` formats only the root workspace. `cargo deny` in
+  `foundation-store` does not read its lockfile either. A cache for it needs
+  its own key and its own refresh job in `main.yaml`. The `console` job is the
+  example.
+- **A crate that is removed.** Delete its rows. Until a `cargo` selector without a
+  package is gone, the planner selects every job, and the coverage checker
+  fails on a job row without a job.
+
+A job's only condition is the planner flag,
+`inputs.jobs == '' || fromJSON(inputs.jobs)['JOB'] == true`. Use pinned action
+commits, a `timeout-minutes`, read-only permissions, no secrets, and cache keys
+scoped to the job, runner and lockfiles. The gate takes its list of required
+core jobs from the area map, and the coverage checker rejects a job without a
+row and a row without a job. `ci-required` needs no change. Tests fail when a
+workspace member has no selector. A test that names the expected jobs of an
+area, in `ci-integration.test.mjs`, changes with a new job in that area.
 
 ## Coverage map
 
@@ -108,7 +206,7 @@ Daemon command IDs use `daemon:`, and API client command IDs use `cli:`. The job
 | `command:RefreshOperatorSetup` | `core/foundation-store` | `canaveral_store::tests::operator_setup_rotation_is_durable_and_single_use` |
 | `config-limit:watch_ping_seconds` | `core/foundation` | `durable::daemon_configuration_applies_transport_limits` |
 
-The checker derives API operations, SDK methods and error codes from OpenAPI and lifecycle
+The checker derives API operations and error codes from OpenAPI and lifecycle
 states from its state schemas. It reads command and query variants, adapter
 trait methods and limit fields from Rust declarations. CLI paths come from
 the compiled Clap command tree. Register each new driver's or adapter's
@@ -125,35 +223,8 @@ The checker builds the Rust test targets using the job's package and feature
 arguments and reads their libtest inventories. It runs the registered
 JavaScript tests and collects their names from Node's test events.
 
-Vitest and Playwright suites earn credit only from the required test step
-itself, on that runner, in that job run. The job's evidence step,
-`node script/core/web-evidence.mjs` with an `id`, creates a fresh directory
-under `$RUNNER_TEMP` and a random nonce. Each registered test step and the
-per-job check step receive both as `CANAVERAL_EVIDENCE_DIR` and
-`CANAVERAL_EVIDENCE_NONCE` from that step's outputs. The Vitest evidence
-reporter and the Playwright safe reporter write their results there with the
-nonce. Each suite runs once per nonce: before any test runs, the reporter
-records an attempt under a random invocation identity and creates the suite's
-start record exclusively, and it writes the result exclusively with the same
-identity. No record is ever replaced or removed, so a second invocation, such
-as `vitest run || vitest run` inside a package script, fails to start. The
-check rejects a suite with more than one attempt or whose result and start
-record name different invocations. The check reads those files and never runs
-the tests again. It rejects a file without the matching nonce, a directory
-inside the checkout and, on a hosted runner, one outside `$RUNNER_TEMP`. The
-registry check requires the evidence step before the test steps, the check
-step after them and the evidence wiring on each of them. A Playwright test
-target is named `browser-<project>`.
-
-Only an ordinary first-attempt pass earns credit. Vitest tests marked `fails`,
-skipped, todo, retried or repeated, and Playwright tests expected to fail or
-skip (`test.fail`, `test.fixme`) or with more than one attempt, are reported
-as skipped, which fails the check unless quarantined. The reporters record
-every attempt, and configured retries above zero for a suite or an acceptance
-project fail the check. A checker test also scans the web test sources for
-expected-failure markers and retry settings. Commands such as
-generated-client drift and asset smoke checks can also provide evidence
-through a check's `commands` when they run unconditionally in a mandatory job.
+A build or check without a test inventory provides evidence through a check's
+`commands`, which must run unconditionally in a mandatory job.
 
 Rust tests skipped by their registered command and
 skipped or TODO JavaScript tests cannot supply coverage. A
@@ -194,27 +265,27 @@ process crash scheduled relative to a real timer can still land in a
 different instruction, so PR tests also park the child at explicit write
 boundaries before killing it.
 
-The [scheduled workflow](../../.github/workflows/core-soak.yaml) has a
-30-minute limit per Linux or macOS runner. It repeats every store and daemon
-test binary three times, runs the extended crash and replication schedules,
-and runs the two ignored store measurements. The summary records each run's result and
+The [core soak](../../.github/workflows/core-soak.yaml) runs only when
+dispatched. Its repeat job has a 50-minute limit per Linux or macOS runner. It
+repeats every store and daemon test binary three times, runs the extended
+crash and replication schedules, and runs the two ignored store measurements. The summary records each run's result and
 seed. A measurement is diagnostic and has no shared-runner throughput gate.
 Reproduce with `CANAVERAL_TEST_SEED=1729 bash script/core/repeat-tests.sh`.
 
-The scheduled Linux lease job checks the repeated-carry safety invariant
+The soak's Linux lease job checks the repeated-carry safety invariant
 with every independent per-tick clock-rate choice of 1 or 2, within that
 model's bounds of two voters and one target. The required pull-request
 suite checks the same invariant with the host fixed at the slower rate
 and the controller and voters at the faster rate.
-Run the scheduled check locally with `models/lease/check.sh soak`.
+Run the soak check locally with `models/lease/check.sh soak`.
 
 Fix a flaky test by finding the missing synchronization or product defect.
 If a temporary quarantine is necessary, list the qualified test ID, owner,
 issue and expiry date in [quarantine.yaml](../../script/core/quarantine.yaml)
 and keep another passing proof for the capability. Validation prints the
 inventory and rejects undeclared skips, stale entries and expired quarantines. Track investigation and restoration on the
-existing issue. Scheduled measurements and intentionally longer soaks are
-listed in the schedule and provide additional evidence.
+existing issue. Measurements and intentionally longer soaks are listed under
+`extended` in that file and provide additional evidence.
 
 ### Foundation timing inventory
 
@@ -239,17 +310,10 @@ Register package-specific sources and suites in a file ending in
 after its tests. The central check verifies that the required job has both
 commands. The job inventories its own tests on each runner in its matrix.
 Register a command's checkout-relative `cwd` if it runs below the root.
-Register Vitest and Playwright suites as `webRuns` with a `format`, the
-`results` file their reporter writes, the `jobs` that run the command and
-`platformJob: true`, and list each job's exact runners in the file's
-`runners` export. Each listed job then inventories its own results on every
-runner in its matrix, so a test skipped on one platform is never credited
-there from another. The per-job check is the only source of credit for these
-suites. The central check verifies the job and its commands but credits
-nothing, and reports these capabilities separately, so a skipped or cancelled
-job earns no coverage. `foundation-web.coverage.mjs` also derives an
-`sdk-method` capability for every OpenAPI operation; nothing can cover those
-since the TypeScript SDK was removed.
+The per-job check is the only source of credit for such a suite, so a skipped
+or cancelled job earns no coverage and a test skipped on one platform is never
+credited there from another. The central check reports these capabilities
+separately. List a job's exact runners in the file's `runners` export.
 Custom Rust harnesses list their executed cases with `--list --format terse`
 and a `: test` suffix on each name.
 On macOS, the Apple helper job inventories the built XCTest package with
@@ -284,13 +348,12 @@ required GitHub Actions check and GitHub's merge queue.
 
 | Event | Checks | Result |
 | --- | --- | --- |
-| Draft push | Workflow and config lint, formatting, boundaries, CI tests, source coverage, affected type checks and fast unit tests | `ci-draft` |
-| Mark ready or update a ready PR | Repeat fast checks, then smoke-test affected builds in parallel | `ci-required` for queue admission |
-| Merge group | Full job set and compiled coverage inventory on the batch SHA, including an isolated container deployment | `ci-required` for this batch |
-| Push to main with a verified queue result in enforce mode | Verify the landed SHA and link to the queue run | Verification summary |
+| Draft push | Workflow and config lint, boundaries, the planner, gate and checker tests, source coverage | `ci-draft` |
+| Mark ready or update a ready PR | Repeat fast checks, then smoke-test the built CLI when a crate is affected | `ci-required` for queue admission |
+| Merge group | Full job set and compiled coverage inventory on the batch SHA | `ci-required` for this batch |
+| Push to main with a verified queue result in enforce mode | Verify the landed SHA, link to the queue run and [refresh changed caches](#queue-timing-and-caches) | Verification summary |
 | Push to main without reusable queue evidence, or in shadow mode | Report the verdict and run full validation | Full validation result |
-| Scheduled or forced | Full validation through the nightly soak, a manual dispatch, or `ci:full` on a PR | The gate for the triggering event |
-| Release | Full validation of the tagged revision, then release qualification | Release eligibility |
+| Forced | Full validation through a manual dispatch, the core soak, or `ci:full` on a PR | The gate for the triggering event |
 
 ### Ready pull requests
 
@@ -303,16 +366,15 @@ can skip all builds. Superseded pushes cancel earlier PR runs. Draft
 results cannot satisfy the ready gate.
 
 The [stage selector](../../script/core/ci-gate.mjs) supplies literal
-matrix entries. The gate checks the plan against the tested SHA, matrix
+matrix entries. Core jobs run on a pull request only with the `ci:full`
+label. The gate checks the plan against the tested SHA, matrix
 outputs, job results and coverage mode. Empty matrices must be skipped.
 The workflow summary lists selected checks and deferred suites. The
 `ci:full` label requests full validation, including on a draft. A draft
 still reports only `ci-draft`.
 
-| Smoke target | What runs on a GitHub-hosted Linux runner |
-| --- | --- |
-| Service | Built coordination CLI with a template fixture, disposable controller health and authenticated template listing |
-| Rust | Built Canaveral client binary with version and exit status assertions |
+The only smoke target, `rust`, builds the Canaveral client and asserts its
+version and exit status on a Linux runner.
 
 Title, body and ordinary label edits on a ready PR carry the outcome of
 the corresponding validation for that head and base. A separate concurrency
@@ -321,28 +383,18 @@ The gate reads live PR and branch data. If it cannot confirm the queue,
 a staged ready run fails. Use full validation and strict up-to-date branch
 protection before considering a serialized merge.
 
-### Queue and release
+### The merge queue
 
 GitHub creates a new merge group when the base or batch changes. Every
 required job must pass on that candidate. A failed batch must be split or
 fixed and validated again. The full audit compiles and enumerates tests
-and CLI surfaces that the fast `--sources` audit defers. The image job
-builds the controller and dashboard from the repository's [Compose file](../../compose.yaml).
-Each run gets a separate project, temporary TLS and fresh volumes. GitHub
-Actions starts the services and always tears down the project and volumes.
-The [Node tests](../../script/smoke/build.test.mjs) check health, access
-control, served JavaScript and the catalogue through both endpoints.
+and CLI surfaces that the fast `--sources` audit defers.
 
 Keep job dependencies, cancellation, matrices and cleanup in GitHub Actions.
-Use package commands, Git, Cargo, Node's test runner and Compose directly.
+Use package commands, Git, Cargo and Node's test runner directly.
 Keep custom code for Canaveral's dependency graph, gate rules and product
-assertions. To rerun a smoke test after building the relevant packages,
-run `node --test --test-name-pattern='^web ' script/smoke/build.test.mjs`
-with `web`, `service`, `library` or `foundation` as the prefix.
-
-Release validation runs again for the tagged revision. After qualification,
-the publishing job checks out that SHA. The publisher checks local and
-remote tag identity and membership in main before building release artifacts.
+assertions. To rerun the smoke test, run
+`cargo test --locked -p canaveral-cli --test client_binary`.
 
 ### Queue timing and caches
 
@@ -356,13 +408,14 @@ and CLI tests and the public CLI surfaces.
 | Foundation daemon and CLI (`foundation`), Foundation domain and store (`foundation-store`) | The daemon leg keeps the agent and CLI fixture builds, HTTP, seed, OpenSSH and Linux QEMU tests. The store leg runs domain/store with all features, formatting and the pinned dependency policy checks. Each writes its own compiled cache on main. |
 | Installer default daemon (`installer`), Installer feature-disabled daemon (`installer-no-default`) | Default installer fixtures use the daemon cache. The feature-disabled job builds its fixtures and saves a separate cache. Windows compatibility keeps both feature checks in its existing job and restores downloads. |
 | Linux mesh wire | Retains a compiled cache for its native feature set. |
-| Foundation browser, MCP, `validate` and soak repeat | Restore the default daemon cache. Cargo checks which artifacts match the current build. |
-| Rust execution, all four coordination shards, model/runner/Apple satellite conformance, VM driver/Linux VM/Firecracker/Apple helper, mesh control/macOS mesh wire, host supervisor, capability agent/Windows contracts, storage local/image | Restore shared Cargo downloads by runner OS and architecture. On a main cache miss, Rust execution fetches the full lockfile before saving. |
-| Coordination shards, model/runner/Apple satellite conformance, dashboard, Foundation web and browser | Restore npm downloads by Node major, OS, architecture and lockfile. Coordination shard 1, dashboard and Foundation web are the main writers. Every job still installs its locked dependencies. |
+| MCP, `validate` and soak repeat | Restore the default daemon cache. Cargo checks which artifacts match the current build. |
+| VM driver/Linux VM/Firecracker/Apple helper, mesh control/macOS mesh wire, host supervisor, capability agent/Windows contracts, storage local/image, boot bundle, Apple ownership helper, mobile drivers, Rust SDK | Restore shared Cargo downloads by runner OS and architecture. On a main cache miss, the VM driver job fetches the full lockfile before saving, on all three systems. |
 | All four lease jobs and lease soak | Use one TLC key for the pinned upstream revision and the checksum-verifying script. Lease proofs writes the cache on main. |
+| Canaveral Console | Uses a cache of its own, keyed on the lockfile, manifest and toolchain in `apps/console/`. It holds the Console's Cargo downloads and compiled dependencies, about 0.6 GB compressed. |
+| Container runtime, project network and the ARM64 guest agent | Use no cache. |
 
 Budget up to 3 GB for macOS compiled outputs, 3.5 GB for Linux compiled
-outputs, and 0.5 GB for Cargo/npm downloads and TLC, with 3 GB of headroom under
+outputs, and 0.5 GB for Cargo downloads and TLC, with 3 GB of headroom under
 the 10 GB repository limit. These are working-set targets for the current keys.
 The Cargo download cache keeps registry archives and Git object databases.
 The full-lockfile fetch fills it without compiling crates or archiving a build directory.
@@ -373,19 +426,38 @@ standalone binaries and test executables stay local.
 
 Compiled compatibility keys include the runner image label and architecture,
 the Cargo profile and debuginfo settings, the build's feature group,
-`rust-toolchain.toml`, `Cargo.toml`, `crates/**/Cargo.toml`,
-`.cargo/config`, and `.cargo/config.toml`. A compatible older lockfile cache
+`rust-toolchain.toml`, `Cargo.toml`, the manifests of the members under
+`crates/`, `apps/cli/` and `sdk/`, `.cargo/config`, and `.cargo/config.toml`. A compatible older lockfile cache
 can seed the new exact `Cargo.lock` key. Cargo always validates and rebuilds
 artifacts as needed. Build or cache layout changes also require updating the
 feature group or cache version when they make prior outputs incompatible.
 
-Writer jobs save misses on `refs/heads/main` after their tests pass. Full
-validation runs on main can come from the nightly core soak, a manual dispatch
-of `validate.yaml` on main, or a push to main that runs the full workflow.
-A candidate can run cold until one of these main runs
-repopulates a changed or evicted key. The sub-15-minute timing target was
-measured with cold caches in manual full runs. Candidates and pull requests
-only restore. Cache state never changes which checks run.
+Candidates and pull requests only restore. Writer jobs save misses on
+`refs/heads/main` after their tests pass, because GitHub shares a cache with
+every branch only when the default branch saved it. A verified push builds
+nothing on main, so the `refresh-caches` job in
+[Verify main validation](../../.github/workflows/main.yaml) fills that gap:
+
+- It runs when the push changed a file that forms a shared key: the Cargo
+  or toolchain manifests and lockfiles, `models/lease/check.sh`, the cache
+  action or `main.yaml` itself.
+- It calls `core.yaml` for exactly the jobs that save a cache. They run their
+  ordinary commands, so a refreshed cache always matches what those jobs
+  build, and no second list of build commands can drift. A test keeps the
+  selection equal to the jobs with a save step.
+- A push that needs full validation skips it, because that run contains the
+  same jobs.
+- `refresh-console-cache` does the same for the Console alone, when a file that
+  forms its key changed. A core lockfile change does not rebuild it, and a
+  Console lockfile change does not rebuild the core caches.
+
+A core refresh uses 11 runners and about 80 runner minutes, and a Console
+refresh uses one runner. GitHub evicts entries
+after seven days without access or to stay within the repository limit. After
+an eviction, or after a build label or profile changes in `core.yaml`,
+dispatch **Verify main validation** on `main`. Until then a candidate can run
+cold; the sub-15-minute timing target was measured with cold caches. Cache
+state never changes which checks run.
 
 ### What the required check establishes
 
@@ -446,19 +518,8 @@ summary records the fallback reason.
 
 To force a full run, dispatch **Validate Canaveral** on `main`. Set
 `MAIN_VALIDATION_MODE` to `shadow` in `main.yaml` to run the full suite
-on every push and report what `enforce` mode would have done. To restore
-the original push trigger, revert this change.
-
-Only jobs on `refs/heads/main` save validation caches that queue and
-PR runs can share across refs. These are the nightly `core-soak.yaml`
-validation, manual dispatches of `validate.yaml` on `main`, and full
-push runs during fallback or in shadow mode.
-Runtime qualification writes its npm cache independently. GitHub evicts
-entries after seven days without access or to stay within the 10 GB
-repository limit. A candidate may run cold until a main-scoped run
-repopulates a changed or evicted key.
-Dispatch **Validate Canaveral** on `main` to warm caches after changing
-their layout.
+on every push and report what `enforce` mode would have done.
+A newer push never cancels or replaces a run on `main`.
 
 ### Repository settings this depends on
 
@@ -469,7 +530,7 @@ their layout.
   `.github/actions/**`, `script/core/**` and the CODEOWNERS file itself.
   Include the root Cargo and npm manifests and lockfiles, toolchain pins, and
   license policy. [`.github/CODEOWNERS`](../../.github/CODEOWNERS) sets
-  owners for those paths and for the runtime qualification inputs. The file
+  owners for those paths and for the pinned container runtime assets. The file
   alone enforces nothing: GitHub requires these reviews only when the target
   branch's protection or ruleset turns on "Require review from Code Owners",
   and that setting is not enabled yet. Dismiss stale approvals when code
@@ -494,121 +555,25 @@ their layout.
 See [ruleset rules](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
 and [merge queue configuration](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
 
-### Historical ready pull request replay
+### Runner use
 
-Estimated runner use with the job set at `72bce151`, before and after extending
-selection to all mapped jobs. Each row uses the complete PR diff and the same
-per-job durations on both sides.
+The last full queue run before the rebuild used 257.9 runner minutes on 76
+runners, with every check of both designs
+([run 49378551677](https://github.com/seventwo-studio/canaveral/actions/runs/49378551677)).
+The new core figures are an estimate until the first full run replaces them.
 
-| Pull request | Runner jobs | Runner minutes |
+| Full validation | Runners | Runner minutes |
 | --- | ---: | ---: |
-| #261, ownership docs at `3f370093` | 59 → 4 | 250.1 → 12.5 |
-| #241, lease model runner and README | 63 → 9 | 268.7 → 32.2 |
-| #259, workspace manifest and Rust fixtures | 62 → 59 | 254.6 → 250.3 |
+| Last run with 0.9 | 76 | 257.9 |
+| Removed 0.9 jobs | −18 | −55.6 |
+| Added `boot-bundle`, `apple-native`, `mobile-native`, `swift-package` and `tools` | +8 | about +13 |
+| Removed web jobs: SDK and dashboard tests, browser acceptance and two smoke tests | −7 | −21.9 |
+| Added `linux-agent`, `console` and `sdk` | +4 | about +12 |
+| New core only | 63 | about 205 |
 
-To reproduce, classify each diff with the current checkout's Cargo graph and
-input readers. For the earlier policy, force every job except the browser
-image, native compile, container images and four lease suites. Keep remote
-TLS off for both plans. Sum each selected runner's elapsed seconds from
-[the full validation run](https://github.com/seventwo-studio/canaveral/actions/runs/48987017357)
-and divide by 60. Count each matrix entry separately and exclude the retired
-Foundation embedded job. These estimates include detection and the gate.
-Cache state, planning time and runner speed can change the observed totals.
-
-### Historical draft replay
-
-The replay figures in this section are a historical projection, measured once
-on 2026-12-06 and not re-run. The revisions were PR heads based on `main` at
-`f9b410bd`, and the job counts are those of the workflows in `b2239d96`, the
-commit that introduced draft scoping. The ready-event counts below also describe historical workflows.
-
-The sample uses PRs 181, 182, 185–212, in the same 30-PR set as the earlier
-replay. Read `Validate Canaveral` pull-request runs from 2026-12-06 00:00:00
-through 19:50:52 UTC. Group by PR head branch and PR association when
-available. Sort by run ID and keep the last record for each consecutive
-(head, base) pair. Use the same single-commit fallback for #202. That yields
-141 observed revisions plus one fallback.
-
-Compute each base/head merge tree with `git merge-tree --write-tree` and
-run the draft planner against that tree and base. Use the Cargo graphs and
-discovered readers from those revisions. Count both the detector and gate,
-each matrix runner and jobs carried forward. The on-demand TLS job is excluded.
-Treat the 17 unavailable snapshots as full runs. Historical job conclusions
-stand in for matching workflow job proofs. Cancelled or unobserved work adds
-no success proof. Browser image success is never inferred from an older green
-run because that job was optional. This replay models draft pushes and adds
-one ready event per PR as a separate projection.
-
-| Mode (2026-12-06 projection, workflows at `b2239d96`) | Runner jobs |
-| --- | ---: |
-| Unscoped across 142 revisions | 3,266 |
-| Scoped drafts across the same revisions | 2,457 |
-| Full validation added if all 30 PRs are marked ready once | 690 |
-
-In that projection draft scoping saved 809 jobs, about 25%, and reused one
-successful job proof. Most of the saving came from skipping jobs unaffected by
-the PR. A ready event added 23 runner jobs, the full count of the workflows at
-`b2239d96`, so 30 ready events added 690.
-
-A ready event uses no draft proof. With the workflows after `main` at
-`7d57a79a` it scheduled 39 runner jobs, counted the same way: each matrix
-runner and the jobs of each called workflow, with the detector and the gate,
-and without the on-demand TLS job. After `main` at `553cef13` the full set
-was 43 runner jobs (the table below plus Firecracker, two capability agent
-runners and capability contracts on Windows). A ready pull request whose merge
-tree touched no ready-scoped area ran 35 of them at that revision.
-
-| Jobs on a ready event | Runner jobs |
-| --- | ---: |
-| `detect`, `validate`, `workflow-lint`, `ci-required` | 4 |
-| Browser image build | 1 |
-| TypeScript shards (`coordination-shard.yaml`, 4 callers) | 4 |
-| Rust execution (Linux, macOS, Windows) | 3 |
-| Core foundation (Linux, macOS) | 2 |
-| Core VM driver and mesh control (3 platforms each) | 6 |
-| Core Linux capabilities, Linux VM, Linux mesh wire, macOS mesh wire, Apple helper | 5 |
-| Core host supervisor (Linux, macOS) | 2 |
-| Core lease proofs, projection, mutations and witnesses | 4 |
-| Legacy validation, dashboard, model, runner and Apple satellite conformance | 5 |
-| Native compile (Linux, macOS) | 2 |
-| Container images | 1 |
-| Total | 39 |
-
-The 16 runners beyond the projection are the core jobs that landed on `main`
-after it: VM driver, Linux VM, mesh control, Linux mesh wire, macOS mesh wire,
-Apple helper, host supervisor and the four lease model jobs.
-
-Median job durations from the 69 successful `Validate Canaveral` runs listed
-by the Actions API on 2026-12-10 (n is the number of successful runs of that
-job), for the jobs a ready pull request can omit:
-
-| Job | Runner | n | Median |
-| --- | --- | ---: | ---: |
-| Browser image build | `ubuntu-24.04-arm` | 4 | 201 s |
-| Native compile | `macos-26` | 69 | 184 s |
-| Native compile | `ubuntu-24.04` | 69 | 23 s |
-| Container images | `ubuntu-24.04` | 69 | 47 s |
-| Lease proofs | `ubuntu-24.04` | 45 | 402 s |
-| Lease projection | `ubuntu-24.04` | 45 | 301 s |
-| Lease mutations | `ubuntu-24.04` | 45 | 341 s |
-| Lease witnesses | `ubuntu-24.04` | 45 | 128 s |
-
-Omitting all eight saved about 27 runner minutes per ready event, three of them
-on macOS. None of them is on the critical path: the macOS foundation job has a
-median of 480 s. Planning a ready event adds checkout, the planner's npm
-install and the plan to `detect`, measured at a 30 s median on drafts, before
-the other jobs start.
-
-The `rust` job no longer builds or tests the three capability crates.
-`core/capability-agent` (Linux, macOS) and `core/capability-windows` ran the
-same `cargo clippy --all-targets` and `cargo test` commands for them on the
-same three runner images.
-
-The replay was computed before three later selection changes and has not been
-re-run: formatting moved to the always-run `validate` job, every `Cargo.lock`
-change selects the `cargo deny` job, and a change to the coverage checker
-selects the full suite. The last two can only add jobs, so the scoped total
-for the same revisions is at least 2,457. The replay script is not checked in.
+The longest jobs set the time to merge. In that run they were the Linux mesh
+wire fixture (782 s), the macOS daemon job (737 s) and the macOS
+feature-disabled installer (734 s).
 
 ### Hosted checklist
 
@@ -619,4 +584,5 @@ for the same revisions is at least 2,457. The replay script is not checked in.
 - [ ] Check that an ordinary label edit carries the current result.
 - [ ] Verify a failing merge group cannot land and that GitHub runs the full
   suite on a new SHA after changing the base or batch.
-- [ ] On a release, confirm the checkout, validated tag and published revision agree.
+- [ ] Merge a lockfile change and confirm that `refresh-caches` saves the new keys
+  and that the next candidate restores them.

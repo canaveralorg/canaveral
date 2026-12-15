@@ -7,10 +7,10 @@ Before your first commit in a clone, run `npm run hooks`, and follow [commits an
 Every core functional change extends the tests and the coverage map. See the
 [core testing guide](docs/core/testing.md).
 
-CI validation is suspended while release 0.9 is removed and its kept parts are
-ported (owner decision, 2026-12-14). The required `ci-required` check passes
-without building or testing anything, so run the focused checks for what you
-changed and state in the pull request what ran and what did not. Tests may be
-left failing during the port; list them in the pull request so they are fixed
-when validation is rebuilt. See [validation is
-suspended](docs/core/testing.md#validation-is-suspended).
+CI validates the new core only. A pull request gets fast checks and smoke
+tests; every core job runs once on the merge queue candidate, so run the
+focused checks for what you changed and state in the pull request what ran and
+what did not. A new or renamed job, crate or app also needs its rows in
+`script/core/`, and the coverage check must pass on every pull request. See
+[the pipeline](docs/core/testing.md#the-pipeline) and
+[adding a crate or an app](docs/core/testing.md#adding-a-crate-or-an-app-to-validation).

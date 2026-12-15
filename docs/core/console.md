@@ -117,7 +117,8 @@ names each exception and each ignored advisory. An ignored advisory says why and
 when to remove it. [The notices](../../apps/console/NOTICES.md) list what the
 application must ship beyond the generated licence list.
 
-[Validation](testing.md#validation-is-suspended) does not cover the Console yet.
+The [`console` job](testing.md#full-validation-jobs) runs all of these on macOS
+except `cargo run`.
 
 ## Plan
 

@@ -58,8 +58,9 @@ cargo test -p <crate> --locked
 npm run test:tools                # changes under script/
 ```
 
-CI validation is [suspended](docs/core/testing.md#validation-is-suspended), so run
-the checks for what you changed. Native experiments, signing and deployment need
+A pull request gets fast checks only, and the merge queue runs
+[full validation](docs/core/testing.md#the-pipeline), so run the checks for what you
+changed. Native experiments, signing and deployment need
 explicit operator authorization.
 
 ## License

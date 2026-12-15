@@ -7,15 +7,16 @@ import { join } from 'node:path';
 import test, { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { calledWorkflows, checkScopes } from './check-coverage.mjs';
+import { checkScopes } from './check-coverage.mjs';
 import { discoverInputs, repositoryInputs, undeclaredInputs } from './ci-discovery.mjs';
-import { smokeTargets, typeTargets, carryTitle, gateErrors, proofJobs, readyOmissions, readyScoped, requiredCoreJobs, requiredJobs, shards } from './ci-gate.mjs';
+import { smokeTargets, carryTitle, gateErrors, readyOmissions, readyScoped, requiredCoreJobs, requiredJobs } from './ci-gate.mjs';
 import {
   activeEvent, classify, classifyCheckout, condition, config, coreJobsInput, diffPaths, draftFeedback,
-  gateName, planEvent, planJobs, planReady, pullRequestPlan, rustAreas,
+  gateName, planEvent, planJobs, planReady, pullRequestPlan, rustAreas, scopedPath,
 } from './ci-plan.mjs';
 
 const selected = ({ validate }) => Object.keys(validate).filter(id => validate[id]).sort();
+const selectedCore = ({ core }) => Object.keys(core).filter(id => core[id]).sort();
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const workflow = file => parse(readFileSync(join(root, '.github/workflows', file + '.yaml'), 'utf8'));
 const workflows = { validate: workflow('validate'), core: workflow('core') };
@@ -49,9 +50,9 @@ function repo(t) {
 test('Git comparisons use the merge base and retain both sides of a rename', t => {
   const { cwd, commit } = repo(t);
   const old = 'unexpected-input.bin';
-  const after = 'dashboard/copied.ts';
+  const after = 'script/lab/copied.mjs';
   const start = commit({ [old]: 'same bytes' });
-  const base = commit({ [old]: 'same bytes', 'dashboard/only-on-base.ts': 'changed here only' }, start);
+  const base = commit({ [old]: 'same bytes', 'script/lab/only-on-base.mjs': 'changed here only' }, start);
   const head = commit({ [after]: 'same bytes' }, start);
   assert.deepEqual(diffPaths(cwd, base, head).sort(), [after, old].sort());
   assert.equal(classifyCheckout(cwd, base, head, cwd, workflows).reason, 'unknown input ' + old);
@@ -64,9 +65,9 @@ test('Git planner follows document readers and changed coverage rows, and any wo
     'docs/example.md': 'old',
     'crates/canaveral-store/src/lib.rs': '#![doc = include_str!("../README.md")]',
     'crates/canaveral-store/README.md': 'old',
-    'fixtures/model-execution/card.json': '"https://example.org/README.md"',
-    'coordination/test/read.test.ts': 'readFile("docs/example.md")',
-    '.github/workflows/coordination-shard.yaml': 'steps:\n  - uses: actions/checkout@' + 'a'.repeat(40),
+    'tools/card.json': '"https://example.org/README.md"',
+    'script/lab/read.test.mjs': 'readFile("docs/example.md")',
+    '.github/workflows/example.yaml': 'steps:\n  - uses: actions/checkout@' + 'a'.repeat(40),
     'script/core/coverage.yaml': 'coverage:\n  - capabilities: [feature:a]\n    checks: [{job: core/foundation, tests: [a]}]',
   };
   const start = commit(files);
@@ -76,12 +77,12 @@ test('Git planner follows document readers and changed coverage rows, and any wo
   assert.equal(docs.full, false);
   assert.deepEqual(selected(planJobs(docs, workflows.validate, workflows.core)), ['validate', 'workflow-lint']);
   assert.equal(compare({ 'crates/canaveral-store/README.md': 'new' }).areas.foundation, true);
-  assert.equal(compare({ 'docs/example.md': 'new' }).areas.typescript, true);
+  assert.equal(compare({ 'docs/example.md': 'new' }).areas.lab, true);
   assert.deepEqual(compare({ 'script/core/coverage.yaml': files['script/core/coverage.yaml'].replace('tests: [a]', 'tests: [b]') }).jobs, ['core/foundation']);
-  for (const change of [files['.github/workflows/coordination-shard.yaml'].replace(/a{40}/, 'b'.repeat(40)), 'steps: []']) {
-    const scope = compare({ '.github/workflows/coordination-shard.yaml': change });
+  for (const change of [files['.github/workflows/example.yaml'].replace(/a{40}/, 'b'.repeat(40)), 'steps: []']) {
+    const scope = compare({ '.github/workflows/example.yaml': change });
     assert.equal(scope.full, true);
-    assert.equal(scope.reason, 'global input .github/workflows/coordination-shard.yaml');
+    assert.equal(scope.reason, 'global input .github/workflows/example.yaml');
   }
   assert.equal(compare({ 'script/core/ci-areas.json': '{}' }).reason, 'global input script/core/ci-areas.json');
   const contract = classify(['api/openapi.yaml'], new Map());
@@ -89,15 +90,15 @@ test('Git planner follows document readers and changed coverage rows, and any wo
   assert.equal(contract.areas.foundation, true);
 });
 
-const roots = [...new Set(Object.values(config.cargo).filter(row => !row.optional).flatMap(row => row.packages ?? []))];
-function metadata(cwd, names = roots, modelDep = false) {
-  const packages = [...names, ...(modelDep ? ['retired-dependency'] : [])].map(name => ({
+const roots = [...new Set(Object.values(config.cargo).flatMap(row => row.packages))];
+function metadata(cwd, names = roots, retiredDep = false) {
+  const packages = [...names, ...(retiredDep ? ['retired-dependency'] : [])].map(name => ({
     id: name, name, targets: [{ kind: ['lib'] }], version: '1', source: null, manifest_path: join(cwd, 'crates', name, 'Cargo.toml'),
   }));
   return {
     packages, workspace_members: names,
     resolve: { nodes: packages.map(({ id }) => ({
-      id, dependencies: modelDep && id === 'canaveral-model-execution' ? ['retired-dependency'] : [],
+      id, dependencies: retiredDep && id === 'canaveral-mobile-native' ? ['retired-dependency'] : [],
     })) },
   };
 }
@@ -105,34 +106,36 @@ function metadata(cwd, names = roots, modelDep = false) {
 test('Git planner reads both lock and member graphs and widens on graph errors', t => {
   const { cwd, commit } = repo(t);
   const entry = name => '[[package]]\nname = "' + name + '"\nversion = "1"\n';
-  const file = (extra = '') => '[workspace]\nmembers = ["crates/first"' + extra + ']\n';
+  const file = (extra = '') => '[workspace]\nmembers = ["crates/canaveral-storage"' + extra + ']\n';
   const start = commit({ 'Cargo.lock': entry('kept') + entry('retired-dependency'), 'Cargo.toml': file(', "crates/retired-member"') });
   const lock = commit({ 'Cargo.lock': entry('kept'), 'Cargo.toml': file(', "crates/retired-member"') }, start);
   const member = commit({ 'Cargo.lock': entry('kept') + entry('retired-dependency'), 'Cargo.toml': file() }, start);
   const oldGraph = { directory: cwd, metadata: metadata(cwd, [...roots, 'retired-member'], true) };
   const newGraph = { directory: cwd, metadata: metadata(cwd) };
   const compare = (head, graph) => classifyCheckout(cwd, start, head, cwd, { ...workflows, oldGraph, newGraph: graph });
-  assert.equal(compare(lock, newGraph).areas.models, true);
+  assert.equal(compare(lock, newGraph).areas['mobile-native'], true);
+  assert.equal(compare(lock, newGraph).areas['apple-native'], false);
   // cargo deny reads the whole lock, so any lock change selects its job.
   assert.equal(compare(lock, newGraph).areas.foundation, true);
   const removed = compare(member, newGraph);
-  assert.equal(removed.areas.rust, true);
-  assert.equal(removed.areas.models, false);
-  assert.equal(compare(lock, { directory: cwd, metadata: {} }).areas.typescript, true);
-  assert.throws(() => rustAreas(metadata(cwd, roots.filter(root => root !== 'canaveral-model-execution')), cwd), /Missing Cargo root/);
+  assert.equal(removed.areas.foundation, true);
+  assert.equal(removed.areas['mobile-native'], false);
+  const unreadable = compare(lock, { directory: cwd, metadata: {} });
+  for (const area of Object.keys(config.cargo)) assert.equal(unreadable.areas[area], true, area);
+  assert.throws(() => rustAreas(metadata(cwd, roots.filter(root => root !== 'canaveral-mobile-native')), cwd), /Missing Cargo root/);
 });
 
 test('Git planner runs locked all-feature Cargo metadata', t => {
   const { cwd, commit } = repo(t);
-  const start = commit({ 'crates/my-test/src/lib.rs': 'old' });
-  const head = commit({ 'crates/my-test/src/lib.rs': 'new' }, start);
+  const start = commit({ 'crates/canaveral-mobile-test/src/lib.rs': 'old' });
+  const head = commit({ 'crates/canaveral-mobile-test/src/lib.rs': 'new' }, start);
   const cargo = join(cwd, 'cargo');
   writeFileSync(cargo, '#!/bin/sh\nprintf "%s\\n" "$@" > "' + join(cwd, 'args') + '"\ncat "' + join(cwd, 'graph') + '"\n', { mode: 0o700 });
-  writeFileSync(join(cwd, 'graph'), JSON.stringify(metadata(cwd, [...roots, 'my-test'])));
+  writeFileSync(join(cwd, 'graph'), JSON.stringify(metadata(cwd, [...roots, 'canaveral-mobile-test'])));
   const original = process.env.PATH;
   process.env.PATH = cwd + ':' + original;
   t.after(() => { process.env.PATH = original; });
-  assert.equal(classifyCheckout(cwd, start, head, cwd, workflows).areas.rust, true);
+  assert.equal(classifyCheckout(cwd, start, head, cwd, workflows).areas['mobile-native'], true);
   assert.equal(readFileSync(join(cwd, 'args'), 'utf8'), 'metadata\n--locked\n--all-features\n--format-version\n1\n');
 });
 
@@ -157,9 +160,9 @@ test('merge trees with symlinks widen PR checks', t => {
 
 test('input discovery requires explicit sharing for Rust, script, workflow and fixture reads', () => {
   const actual = repositoryInputs(root);
-  assert.ok(actual.get('coordination/src/providers/apple-native.rs').has('crates/apple-native/src/main.rs'));
-  assert.ok(actual.get('qualification/promotions.json').has('crates/model-execution/build.rs'));
-  assert.deepEqual(undeclaredInputs(actual, config.sharedInputs), []);
+  assert.ok(actual.get('crates/canaveral-vm/src/apple.rs').size);
+  assert.ok(actual.get('api/openapi.yaml').size);
+  assert.deepEqual(undeclaredInputs(actual, config.sharedInputs, scopedPath), []);
   const edges = discoverInputs(new Map([
     ['crates/a/src/main.rs', ['#[path = "../../../fixtures/module.rs"]',
       'include!("../../../fixtures/included.rs")', 'include_str!("../../../fixtures/text.txt")',
@@ -173,8 +176,16 @@ test('input discovery requires explicit sharing for Rust, script, workflow and f
     'fixtures/blob.bin', 'fixtures/build.txt', 'fixtures/included.rs', 'fixtures/module.rs', 'fixtures/shared.json', 'fixtures/text.txt', 'script/verify.mjs',
   ]);
   assert.equal(undeclaredInputs(edges, []).length, 7);
-  const plan = classify(['coordination/src/providers/apple-native.rs', 'qualification/promotions.json'], new Map());
-  assert.equal(plan.areas.rust && plan.areas.models, true);
+  // An input or reader that the area map does not place selects the full set by
+  // itself. A workflow selects its readers, so it must declare what it shares.
+  const shared = new Map([['tools/shared.json', new Set(['VirtualMachines/reader.swift', '.github/workflows/test.yaml', 'unplaced/reader.mjs'])],
+    ['unplaced/data.json', new Set(['tools/reader.mjs'])], ['crates/canaveral-vm/data.json', new Set(['crates/boot-bundle/src/lib.rs'])]]);
+  assert.deepEqual(undeclaredInputs(shared, [], scopedPath), [
+    '.github/workflows/test.yaml reads undeclared input tools/shared.json',
+    'VirtualMachines/reader.swift reads undeclared input tools/shared.json',
+    'crates/boot-bundle/src/lib.rs reads undeclared input crates/canaveral-vm/data.json',
+  ]);
+  for (const path of ['unplaced/reader.mjs', 'unplaced/data.json']) assert.equal(classify([path], new Map()).full, true, path);
 });
 
 test('checked-in validation separates draft feedback and cannot skip the required gate', () => {
@@ -184,7 +195,7 @@ test('checked-in validation separates draft feedback and cannot skip the require
   assert.deepEqual(validate.on.merge_group.types, ['checks_requested']);
   assert.equal(validate.on.pull_request.types.includes('unlabeled'), false);
   assert.equal(validate.concurrency['cancel-in-progress'], "$" + "{{ github.event_name == 'pull_request' }}");
-  assert.deepEqual(gate.needs.toSorted(), ['detect', 'typecheck', 'smoke', ...requiredJobs].sort());
+  assert.deepEqual(gate.needs.toSorted(), ['detect', 'smoke', ...requiredJobs].sort());
   assert.equal(gate.if, '$' + '{{ always() }}');
   assert.equal(gate.name, gateName);
   assert.equal(core.on.workflow_call.inputs.jobs.default, '');
@@ -201,10 +212,12 @@ test('checked-in validation separates draft feedback and cannot skip the require
 
   for (const change of [
     (v) => { v.jobs['ci-required'].if = false; },
-    (v) => { delete v.jobs.rust.needs; },
+    (v) => { delete v.jobs.core.needs; },
+    (v, c) => { delete c.jobs['mobile-native']; },
+    (v, c) => { c.jobs['storage-disk'] = c.jobs['storage-local']; delete c.jobs['storage-local']; },
     (v) => { v.jobs.core.with.jobs = ''; },
     (v) => { v.jobs['ci-required'].steps.at(-1).run = 'exit 0'; },
-    (v, c, scopes) => { scopes.jobs.unknown = ['rust']; },
+    (v, c, scopes) => { scopes.jobs.unknown = ['vm']; },
   ]) {
     const v = structuredClone(validate), c = structuredClone(core), scopes = structuredClone(config);
     change(v, c, scopes);
@@ -214,17 +227,15 @@ test('checked-in validation separates draft feedback and cannot skip the require
 
 test('the actual full gate ignores an undersized planner output and rejects skips', () => {
   const results = Object.fromEntries(['detect', ...requiredJobs].map(id => [id, { result: 'success', outputs: {} }]));
-  results.detect.outputs.plan = '{"validate":{"rust":false}}';
+  results.detect.outputs.plan = '{"validate":{"core":false}}';
   results.core.outputs.results = JSON.stringify(Object.fromEntries(requiredCoreJobs.map(id => [id, { result: 'success' }])));
   results.validate.outputs['core-coverage'] = 'true';
-  for (const id of proofJobs) results[id].outputs.completed = 'true';
-  results['remote-tls-acceptance'].result = 'skipped';
   const gate = overrides => spawnSync(process.execPath, ['script/core/ci-gate.mjs'], {
     cwd: root, env: { ...process.env, RESULTS: JSON.stringify({ ...results, ...overrides }), DRAFT_FEEDBACK: 'false' },
   }).status;
   assert.equal(gate(), 0);
   for (const result of ['skipped', 'failure', 'cancelled']) {
-    assert.equal(gate({ rust: { result } }), 1);
+    assert.equal(gate({ core: { result } }), 1);
     assert.equal(gate({ detect: { result } }), 1);
   }
   assert.equal(gate({ detect: undefined }), 1);
@@ -236,7 +247,7 @@ test('a shared include selects both consuming areas', t => {
   const files = {
     '.github/workflows/validate.yaml': 'jobs: {}',
     'api/openapi.yaml': 'old',
-    'crates/canaveral-model-execution/src/lib.rs': 'include_str!("../../../api/openapi.yaml");',
+    'crates/canaveral-mobile-native/src/lib.rs': 'include_str!("../../../api/openapi.yaml");',
   };
   const base = commit(files);
   const changed = { ...files, 'api/openapi.yaml': 'new' };
@@ -249,40 +260,12 @@ test('a shared include selects both consuming areas', t => {
   };
   const current = impact(changed, head);
   assert.equal(current.full, false);
-  assert.equal(current.validate.rust, true);
+  assert.equal(current.core['mobile-native'], true);
   assert.equal(current.core.foundation, true);
-  assert.equal(current.validate.dashboard, false);
-  const withoutReader = { ...files, 'crates/canaveral-model-execution/src/lib.rs': '' };
+  assert.equal(current.core['storage-local'], false);
+  const withoutReader = { ...files, 'crates/canaveral-mobile-native/src/lib.rs': '' };
   const removed = impact(withoutReader, commit(withoutReader, head));
-  assert.equal(removed.validate.rust, true);
-});
-
-test('a draft edit to a crate that a validation script tests selects that job', t => {
-  // legacy-validation runs fixtures/migration/verify_lease_guard.mjs, which runs
-  // `cargo test -p canaveral-execution-core`. An isolated edit to that crate
-  // once selected only the Rust job.
-  const { cwd, commit } = repo(t);
-  const files = {
-    '.github/workflows/validate.yaml': 'jobs: {}',
-    'crates/execution-core/src/lease_guard.rs': 'old',
-    'dashboard/src/feature.txt': 'old',
-  };
-  const base = commit(files);
-  const head = commit({ ...files, 'crates/execution-core/src/lease_guard.rs': 'new' }, base);
-  const graph = metadata(cwd);
-  graph.packages.find(pkg => pkg.name === 'canaveral-execution-core').manifest_path = join(cwd, 'crates/execution-core/Cargo.toml');
-  const plan = planJobs(classifyCheckout(cwd, base, head, cwd, {
-    ...workflows, newGraph: { directory: cwd, metadata: graph }, incremental: true,
-  }), workflows.validate, workflows.core);
-  assert.equal(plan.full, false);
-  assert.equal(plan.validate['legacy-validation'], true);
-  assert.equal(plan.validate.rust, true);
-  assert.equal(plan.validate.dashboard, false);
-  // The scope check finds the edge through the script, so the area cannot be dropped silently.
-  const scopes = structuredClone(config);
-  scopes.jobs['legacy-validation'] = scopes.jobs['legacy-validation'].filter(area => area !== 'lease-guard');
-  assert.ok(checkScopes(workflows.validate, workflows.core, scopes).includes('Job legacy-validation runs `cargo test` on '
-    + 'canaveral-execution-core outside its areas (through fixtures/migration/verify_lease_guard.mjs)'));
+  assert.equal(removed.core['mobile-native'], true);
 });
 
 test('ready and merge-group events read no draft proof', () => {
@@ -295,8 +278,6 @@ const fullResults = () => {
   const results = Object.fromEntries(['detect', ...requiredJobs].map(id => [id, { result: 'success', outputs: {} }]));
   results.core.outputs.results = JSON.stringify(Object.fromEntries(requiredCoreJobs.map(id => [id, { result: 'success' }])));
   results.validate.outputs['core-coverage'] = 'true';
-  for (const id of proofJobs) results[id].outputs.completed = 'true';
-  results['remote-tls-acceptance'].result = 'skipped';
   return results;
 };
 // The gate writes its proof file to its working directory.
@@ -350,10 +331,12 @@ test('the actual gate re-reads the pull request base on ready pull requests', as
   // commit. Push and merge group runs (no BASE_CHECK) omit nothing.
   const omitting = tree => {
     const results = fullResults();
-    results['native-compile'] = { result: 'skipped', outputs: {} };
+    const reported = JSON.parse(results.core.outputs.results);
+    reported['swift-package'] = { result: 'skipped' };
+    results.core.outputs.results = JSON.stringify(reported);
     results.detect.outputs.plan = JSON.stringify({
-      validate: Object.fromEntries(requiredJobs.map(id => [id, !['native-compile', 'remote-tls-acceptance'].includes(id)])),
-      core: Object.fromEntries(requiredCoreJobs.map(id => [id, true])), omitted: ['native-compile'], ready: { tree },
+      validate: Object.fromEntries(requiredJobs.map(id => [id, true])),
+      core: Object.fromEntries(requiredCoreJobs.map(id => [id, id !== 'swift-package'])), omitted: ['core/swift-package'], ready: { tree },
     });
     return JSON.stringify(results);
   };
@@ -471,7 +454,7 @@ test('unchanged-input events neither cancel the full run nor leave the head with
     assert.equal(group, context.github.event_name === 'pull_request' ? `validate-7-${active ? 'run' : 'unchanged'}` : 'validate-99', label);
     if (context.github.event.pull_request?.draft) continue;
     for (const [id, job] of Object.entries(validate.jobs)) {
-      if (['detect', 'typecheck', 'smoke', 'ci-required', 'remote-tls-acceptance'].includes(id)) continue;
+      if (['detect', 'smoke', 'ci-required'].includes(id)) continue;
       assert.equal(!!evaluate(job.if, context), active, `${label}: ${id}`);
     }
   }
@@ -542,33 +525,21 @@ test('unchanged-input events neither cancel the full run nor leave the head with
   assert.equal((await runGate({ ...env, UNCHANGED_INPUT: 'false' })).status, 1);
 });
 
-test('the workflow check rejects step skips, allowed failures and unproven reusable jobs', () => {
+test('the workflow check rejects step skips, allowed failures and other reusable workflows', () => {
   const { validate, core } = workflows;
-  const called = calledWorkflows(validate);
-  const shard = 'coordination-shard.yaml', browser = 'browser-image.yaml';
-  assert.deepEqual(Object.keys(called).sort(), [browser, shard]);
-  assert.deepEqual(checkScopes(validate, core, config, called), []);
   const step = (job, run) => job.steps.find(item => item.run?.startsWith(run));
   for (const [label, change, pattern] of [
-    ['step condition', v => { step(v.jobs.rust, 'cargo test').if = false; }, /Unsanctioned step condition in Job rust/],
-    ['step expression', v => { step(v.jobs.rust, 'cargo test').if = "${{ github.event_name == 'push' }}"; }, /Unsanctioned step condition/],
-    ['step allowed to fail', v => { step(v.jobs.rust, 'cargo test')['continue-on-error'] = true; }, /Job rust step .* is allowed to fail/],
-    ['failure condition outside an upload', v => { step(v.jobs.rust, 'cargo test').if = 'failure()'; }, /Unsanctioned step condition/],
+    ['step condition', (v, c) => { step(c.jobs.container, 'cargo test').if = false; }, /Unsanctioned step condition in Job core\/container/],
+    ['step expression', (v, c) => { step(c.jobs.container, 'cargo test').if = "${{ github.event_name == 'push' }}"; }, /Unsanctioned step condition/],
+    ['step allowed to fail', (v, c) => { step(c.jobs.container, 'cargo test')['continue-on-error'] = true; }, /Job core\/container step .* is allowed to fail/],
+    ['failure condition outside an upload', (v, c) => { step(c.jobs.container, 'cargo test').if = 'failure()'; }, /Unsanctioned step condition/],
     ['nested core step', (v, c) => { step(c.jobs.foundation, 'cargo test').if = 'false'; }, /Job core\/foundation/],
     ['nested core step failure', (v, c) => { step(c.jobs.foundation, 'cargo test')['continue-on-error'] = '${{ true }}'; }, /allowed to fail/],
-    ['job allowed to fail', v => { v.jobs.rust['continue-on-error'] = false; }, /Job rust is allowed to fail/],
-    ['workspace formatting in a scoped job', v => { v.jobs.rust.steps.push({ run: 'cargo fmt --all --check' }); }, /Job rust runs workspace-wide `cargo fmt`/],
+    ['job allowed to fail', v => { v.jobs.core['continue-on-error'] = false; }, /Job core is allowed to fail/],
+    ['workspace formatting in a scoped job', (v, c) => { c.jobs.container.steps.push({ run: 'cargo fmt --all --check' }); }, /Job core\/container runs workspace-wide `cargo fmt`/],
     ['workspace graph check outside its area', (v, c) => { c.jobs['mesh-control'].steps.push({ run: 'cargo deny --locked check' }); }, /Job core\/mesh-control runs cargo deny/],
-    ['reusable workflow command outside the area', (v, c, w) => { w[shard].jobs.test.steps.splice(1, 0, { run: 'cargo test -p canaveral-mesh' }); }, /Job typescript-parallel-1 runs `cargo test` on canaveral-mesh/],
-    ['inner job condition', (v, c, w) => { w[browser].jobs.build.if = "github.event_name == 'push'"; }, /condition for job browser-vm-image\/build/],
-    ['inner job failure', (v, c, w) => { w[shard].jobs.test['continue-on-error'] = true; }, /typescript-parallel-1\/test is allowed to fail/],
-    ['inner step condition', (v, c, w) => { step(w[shard].jobs.test, 'npm run build').if = "inputs.group == 'timed'"; }, /Unsanctioned step condition in Job typescript-timed-1\/test/],
-    ['inner step failure', (v, c, w) => { step(w[browser].jobs.build, 'sudo bash tools/browser-image/build.sh')['continue-on-error'] = true; }, /browser-vm-image\/build step .* is allowed to fail/],
-    ['browser proof removed', (v, c, w) => { w[browser].jobs.build.steps.pop(); }, /browser-vm-image must return the completion proof/],
-    ['browser proof output removed', (v, c, w) => { delete w[browser].on.workflow_call.outputs; }, /browser-vm-image must return the completion proof/],
-    ['proof step conditional', (v, c, w) => { w[shard].jobs.test.steps.at(-1).if = "runner.os == 'Linux'"; }, /typescript-parallel-1 must return the completion proof/],
-    ['second inner job', (v, c, w) => { w[browser].jobs.other = { steps: [] }; }, /browser-vm-image must return the completion proof/],
-    ['proof job inlined', v => { v.jobs['browser-vm-image'] = { needs: 'detect', if: condition('browser-vm-image'), steps: [] }; }, /must call a reusable workflow/],
+    ['another reusable workflow', v => { v.jobs.extra = { uses: './.github/workflows/core-soak.yaml' }; }, /Job extra must not call a reusable workflow/],
+    ['nested reusable workflow', (v, c) => { c.jobs.container = { if: condition('core/container'), uses: './.github/workflows/core-soak.yaml' }; }, /Job core\/container must not call a reusable workflow/],
     ['detect step condition', v => { v.jobs.detect.steps[0].if = 'false'; }, /Unsanctioned step condition in Job detect/],
     ['gate step allowed to fail', v => { v.jobs['ci-required'].steps[1]['continue-on-error'] = true; }, /ci-required must run the shared gate/],
     ['gate base check removed', v => { delete v.jobs['ci-required'].steps[1].env.BASE_CHECK; }, /ci-required must run the shared gate/],
@@ -583,9 +554,9 @@ test('the workflow check rejects step skips, allowed failures and unproven reusa
     ['edits cancel full runs', v => { v.concurrency.group = "validate-${{ github.event.pull_request.number || github.run_id }}"; }, /cancel only superseded runs/],
     ['always-on job skipped', v => { delete v.jobs.validate.if; }, /Unsanctioned condition for job validate/],
   ]) {
-    const v = structuredClone(validate), c = structuredClone(core), w = structuredClone(called);
-    change(v, c, w);
-    const issues = checkScopes(v, c, config, w);
+    const v = structuredClone(validate), c = structuredClone(core);
+    change(v, c);
+    const issues = checkScopes(v, c);
     assert.ok(issues.some(issue => pattern.test(issue)), `${label}: ${issues.join('; ')}`);
   }
 });
@@ -593,19 +564,18 @@ test('the workflow check rejects step skips, allowed failures and unproven reusa
 test('input discovery reads every tracked source kind', () => {
   const edges = discoverInputs(new Map([
     ['VirtualMachines/Tests/Reader.swift', 'let url = root.appendingPathComponent("fixtures/shared.json")'],
-    ['Dockerfile', 'COPY script/shared.mjs ./script/'],
-    ['coordination/package.json', '{"scripts": {"test": "node ../script/shared.mjs"}}'],
-    ['crates/runner-client/tests/reader.mjs', 'readFileSync("fixtures/other.json")'],
-    ['examples/reader.ts', 'import "../fixtures/third.json"'],
-    ['canaveral/web/app.js', 'fetch("fixtures/generated.json")'],
+    ['tools/example/package.json', '{"scripts": {"test": "node ../../script/shared.mjs"}}'],
+    ['crates/canaveral-vm/tests/reader.mjs', 'readFileSync("fixtures/other.json")'],
+    ['tools/reader.ts', 'import "../fixtures/third.json"'],
+    ['script/core/policy.mjs', 'read("fixtures/generated.json")'],
     ...['shared.json', 'other.json', 'third.json', 'generated.json'].map(path => ['fixtures/' + path, '']),
     ['script/shared.mjs', ''],
   ]));
   assert.deepEqual(Object.fromEntries([...edges].map(([target, sources]) => [target, [...sources].sort()])), {
     'fixtures/shared.json': ['VirtualMachines/Tests/Reader.swift'],
-    'script/shared.mjs': ['Dockerfile', 'coordination/package.json'],
-    'fixtures/other.json': ['crates/runner-client/tests/reader.mjs'],
-    'fixtures/third.json': ['examples/reader.ts'],
+    'script/shared.mjs': ['tools/example/package.json'],
+    'fixtures/other.json': ['crates/canaveral-vm/tests/reader.mjs'],
+    'fixtures/third.json': ['tools/reader.ts'],
   });
 });
 
@@ -615,17 +585,17 @@ test('a gate without an explicit draft flag applies the full rule', async () => 
   plan.validate.core = false;
   const results = fullResults();
   results.detect.outputs.plan = JSON.stringify(plan);
-  results.rust = { result: 'skipped' };
+  results.core = { result: 'skipped' };
   assert.equal((await runGate({ RESULTS: JSON.stringify(results), DRAFT_FEEDBACK: '' })).status, 1);
   assert.equal((await runGate({ RESULTS: JSON.stringify(fullResults()), DRAFT_FEEDBACK: '' })).status, 0);
 });
 
 test('every job in the checked-in workflows has inputs in the area map', () => {
   const { validate, core } = workflows;
-  const fixed = ['detect', 'typecheck', 'smoke', 'ci-required', 'core', 'validate', 'workflow-lint', 'remote-tls-acceptance'];
+  const fixed = ['detect', 'smoke', 'ci-required', 'core', 'validate', 'workflow-lint'];
   for (const id of Object.keys(validate.jobs).filter(id => !fixed.includes(id))) assert.ok(Object.hasOwn(config.jobs, id), id);
   for (const id of Object.keys(core.jobs)) assert.ok(Object.hasOwn(config.jobs, 'core/' + id), 'core/' + id);
-  for (const id of ['core/linux-mesh-wire', 'core/apple-helper', 'core/lease-proofs', 'core/lease-witnesses']) {
+  for (const id of ['core/linux-mesh-wire', 'core/apple-helper', 'core/lease-proofs', 'core/mobile-native']) {
     const scopes = structuredClone(config);
     delete scopes.jobs[id];
     assert.ok(checkScopes(validate, core, scopes).includes(`Job ${id} has no inputs in script/core/ci-areas.json`), id);
@@ -649,28 +619,29 @@ test('core jobs from main run only when their own inputs change', () => {
     ['crates/canaveral-supervisor/', new Set(['supervisor'])],
     ['crates/canaveral-capability/', new Set(['capability'])],
   ]);
-  const selectedCore = paths => {
+  const jobsFor = paths => {
     const plan = planJobs(classify(paths, cargo), validate, core);
     assert.equal(plan.full, false, paths.join());
-    return Object.keys(plan.core).filter(id => plan.core[id]).sort();
+    return selectedCore(plan);
   };
-  assert.deepEqual(selectedCore(['crates/canaveral-vm/src/lib.rs']), ['apple-helper', 'linux-capabilities', 'vm-driver', 'vm-firecracker', 'vm-linux']);
-  assert.deepEqual(selectedCore(['script/core/build-firecracker-fixture.sh']), ['vm-firecracker']);
-  assert.deepEqual(selectedCore(['crates/canaveral-capability/src/lib.rs']), ['capability-agent', 'capability-windows', 'foundation', 'foundation-store', 'installer', 'installer-no-default', 'linux-capabilities', 'mcp']);
-  assert.deepEqual(selectedCore(['crates/canaveral-mesh/src/relay.rs']), ['linux-capabilities', 'linux-mesh-wire', 'macos-mesh-wire', 'mesh-control']);
-  assert.deepEqual(selectedCore(['script/test_mesh_linux.sh']), ['linux-mesh-wire']);
-  assert.deepEqual(selectedCore(['script/core/linux-mesh-fixture.test.mjs']), ['linux-mesh-wire']);
-  assert.deepEqual(selectedCore(['crates/canaveral-supervisor/src/lib.rs']), ['host-supervisor', 'linux-capabilities']);
-  assert.deepEqual(selectedCore(['VirtualMachines/Sources/CanaveralVMHelper/Wire.swift']), ['apple-helper']);
-  assert.deepEqual(selectedCore(['models/lease/RaftLease.tla']), ['lease-mutations', 'lease-projection', 'lease-proofs', 'lease-witnesses']);
-  assert.deepEqual(selectedCore(['dashboard/src/app.tsx']), []);
-  const webJobs = ['foundation-browser', 'foundation-web', 'foundation-web-portable'];
-  assert.deepEqual(selectedCore(['sdk/typescript/src/client.ts']), webJobs);
-  assert.deepEqual(selectedCore(['dashboard/foundation/src/App.tsx']), webJobs);
+  assert.deepEqual(jobsFor(['crates/canaveral-vm/src/lib.rs']), ['apple-helper', 'linux-capabilities', 'vm-driver', 'vm-firecracker', 'vm-linux']);
+  assert.deepEqual(jobsFor(['script/core/build-firecracker-fixture.sh']), ['vm-firecracker']);
+  assert.deepEqual(jobsFor(['crates/canaveral-capability/src/lib.rs']), ['capability-agent', 'capability-windows', 'foundation', 'foundation-store', 'installer', 'installer-no-default', 'linux-agent', 'linux-capabilities', 'mcp']);
+  assert.deepEqual(jobsFor(['crates/canaveral-mesh/src/relay.rs']), ['linux-capabilities', 'linux-mesh-wire', 'macos-mesh-wire', 'mesh-control']);
+  assert.deepEqual(jobsFor(['script/test_mesh_linux.sh']), ['linux-mesh-wire']);
+  assert.deepEqual(jobsFor(['script/core/linux-mesh-fixture.test.mjs']), ['linux-mesh-wire']);
+  assert.deepEqual(jobsFor(['crates/canaveral-supervisor/src/lib.rs']), ['host-supervisor', 'linux-capabilities']);
+  assert.deepEqual(jobsFor(['VirtualMachines/Sources/CanaveralVMHelper/Wire.swift']), ['apple-helper', 'swift-package', 'tools']);
+  assert.deepEqual(jobsFor(['models/lease/RaftLease.tla']), ['lease-mutations', 'lease-projection', 'lease-proofs', 'lease-witnesses']);
+  assert.deepEqual(jobsFor(['script/lab/lab']), ['lab-linux', 'lab-macos']);
+  assert.deepEqual(jobsFor(['script/release/package.mjs']), ['tools']);
+  assert.deepEqual(jobsFor(['tools/image-trial/guest.sh']), ['linux-agent', 'tools']);
+  // The Console is another workspace: nothing in the core reads it.
+  assert.deepEqual(jobsFor(['apps/console/src/main.rs', 'apps/console/Cargo.lock', 'apps/console/Cargo.toml']), ['console']);
   // Quarantine entries are read by every inventory, including the platform jobs.
-  const quarantine = selectedCore(['script/core/quarantine.yaml']);
+  const quarantine = jobsFor(['script/core/quarantine.yaml']);
   for (const id of ['foundation', 'vm-driver', 'vm-linux', 'mesh-control', 'linux-mesh-wire', 'apple-helper']) assert.ok(quarantine.includes(id), id);
-  assert.deepEqual(selectedCore(['script/test_mesh_macos.sh']), ['macos-mesh-wire']);
+  assert.deepEqual(jobsFor(['script/test_mesh_macos.sh']), ['macos-mesh-wire']);
 });
 
 // A ready pull request runs every required job except the ready-scoped ones
@@ -679,12 +650,12 @@ const readyEvent = (base, head, extra = {}) => ({ action: 'synchronize', pull_re
   number: 7, draft: false, labels: [], base: { sha: base, ref: 'main', repo: { full_name: 'owner/repo' } },
   head: { sha: head, repo: { full_name: 'owner/repo' } }, ...extra,
 } });
-const omittedFlags = plan => [...Object.keys(plan.validate).filter(id => !['core', 'remote-tls-acceptance'].includes(id) && !plan.validate[id]),
+const omittedFlags = plan => [...Object.keys(plan.validate).filter(id => id !== 'core' && !plan.validate[id]),
   ...Object.keys(plan.core).filter(id => !plan.core[id]).map(id => 'core/' + id)].sort();
 
 function readyResults(plan) {
   const results = fullResults();
-  for (const id of Object.keys(plan.validate)) if (results[id] && !plan.validate[id] && id !== 'remote-tls-acceptance') results[id] = { result: 'skipped', outputs: {} };
+  for (const id of Object.keys(plan.validate)) if (results[id] && !plan.validate[id]) results[id] = { result: 'skipped', outputs: {} };
   if (plan.validate.core) results.core.outputs.results = JSON.stringify(Object.fromEntries(requiredCoreJobs.map(id => [id, { result: plan.core[id] === false ? 'skipped' : 'success' }])));
   results.detect.outputs.plan = JSON.stringify(plan);
   return results;
@@ -695,8 +666,8 @@ test('a ready pull request omits only ready-scoped jobs that its merge tree leav
   const files = {
     '.github/workflows/validate.yaml': 'jobs: {}',
     'models/lease/Spec.tla': 'old',
-    'dashboard/src/feature.txt': 'old',
-    'tools/browser-image/feature.txt': 'old',
+    'script/lab/feature.txt': 'old',
+    'tools/linux-guest-builder/feature.txt': 'old',
   };
   const base = commit(files);
   const merged = (changes, parents = []) => {
@@ -711,14 +682,13 @@ test('a ready pull request omits only ready-scoped jobs that its merge tree leav
   };
 
   // Unrelated input: every ready-scoped job whose areas are untouched is omitted.
-  const unrelated = ready({ 'dashboard/src/feature.txt': 'new' });
+  const unrelated = ready({ 'script/lab/feature.txt': 'new' });
   assert.equal(unrelated.plan.full, false, unrelated.plan.reason);
-  assert.deepEqual(selected(unrelated.plan), ['container-images', 'dashboard', 'legacy-validation', 'typescript-parallel-1', 'validate', 'workflow-lint']);
+  assert.deepEqual(selected(unrelated.plan), ['core', 'validate', 'workflow-lint']);
+  assert.deepEqual(selectedCore(unrelated.plan), ['lab-linux', 'lab-macos']);
   assert.deepEqual(omittedFlags(unrelated.plan), unrelated.plan.omitted.toSorted());
   assert.deepEqual(unrelated.plan.ready, { base, head: unrelated.head, tree: unrelated.tree });
   for (const key of ['reused', 'carried', 'fingerprints', 'checkpoint', 'unaffected']) assert.equal(Object.hasOwn(unrelated.plan, key), false, key);
-  assert.equal(unrelated.plan.validate.rust, false);
-  assert.equal(unrelated.plan.validate['remote-tls-acceptance'], false);
   assert.equal(unrelated.plan.core.foundation, false);
   assert.deepEqual(gateErrors(readyResults(unrelated.plan), false, { full: true, ready: { sha: unrelated.tree } }), []);
 
@@ -729,23 +699,23 @@ test('a ready pull request omits only ready-scoped jobs that its merge tree leav
   assert.deepEqual(gate(docs.plan), []);
   assert.deepEqual(gate({ ...docs.plan, omitted: docs.plan.omitted.filter(id => id !== 'core/vm-driver') }),
     ['core did not succeed (skipped).']);
-  const mixed = ready({ 'docs/guide.md': 'new', 'models/lease/Spec.tla': 'new', 'tools/browser-image/feature.txt': 'new' });
-  assert.equal(mixed.plan.validate['browser-vm-image'], true);
+  const mixed = ready({ 'docs/guide.md': 'new', 'models/lease/Spec.tla': 'new', 'tools/linux-guest-builder/feature.txt': 'new' });
+  assert.equal(mixed.plan.core.tools, true);
   assert.equal(mixed.plan.core['lease-proofs'], true);
   assert.equal(mixed.plan.core['vm-driver'], false);
   assert.deepEqual(gateErrors(readyResults(mixed.plan), false, { full: true, ready: { sha: mixed.tree } }), []);
 
-  const readme = ready({ 'dashboard/README.md': 'A documented class: bg-rose-900' }).plan;
+  const readme = ready({ 'script/lab/README.md': 'A documented command' }).plan;
   assert.equal(readme.full, false, readme.reason);
-  assert.equal(readme.validate['container-images'], true);
-  assert.ok(readme.omitted.includes('browser-vm-image'));
+  assert.equal(readme.core['lab-linux'], true);
+  assert.ok(readme.omitted.includes('core/tools'));
 
-  // Changed input: a lease model edit keeps the TLC suites, a browser image
-  // edit keeps the browser image.
+  // Changed input: a lease model edit keeps the TLC suites, a guest
+  // builder edit keeps the tool tests.
   const lease = ready({ 'models/lease/Spec.tla': 'new' }).plan;
   assert.deepEqual(lease.omitted.toSorted(), readyScoped.filter(id => !id.startsWith('core/lease-')).sort());
   for (const id of ['lease-proofs', 'lease-projection', 'lease-mutations', 'lease-witnesses']) assert.equal(lease.core[id], true, id);
-  assert.equal(ready({ 'tools/browser-image/feature.txt': 'new' }).plan.validate['browser-vm-image'], true);
+  assert.equal(ready({ 'tools/linux-guest-builder/feature.txt': 'new' }).plan.core.tools, true);
 
   // Fail closed: unknown inputs, workflow and CI policy changes, the full
   // label, forks, reruns and an unverified merge checkout run every job.
@@ -755,7 +725,7 @@ test('a ready pull request omits only ready-scoped jobs that its merge tree leav
     assert.deepEqual(omittedFlags(plan), []);
   };
   everything(ready({ 'unexpected.bin': 'new' }).plan);
-  const retargeted = ready({ 'dashboard/src/feature.txt': 'new' }, {
+  const retargeted = ready({ 'script/lab/feature.txt': 'new' }, {
     payload: { action: 'edited', changes: { base: { ref: { from: 'old-base' } } } },
   }).plan;
   everything(retargeted);
@@ -763,11 +733,11 @@ test('a ready pull request omits only ready-scoped jobs that its merge tree leav
   everything(ready({ '.github/workflows/validate.yaml': 'jobs: { changed: {} }' }).plan);
   everything(ready({ 'script/core/ci-areas.json': '{}' }).plan);
   everything(ready({ 'script/core/ci-gate.mjs': '' }).plan);
-  everything(ready({ 'dashboard/src/feature.txt': 'new' }, { event: { labels: [{ name: 'ci:full' }] } }).plan);
-  everything(ready({ 'dashboard/src/feature.txt': 'new' }, { event: { head: { sha: 'x', repo: { full_name: 'fork/repo' } } } }).plan);
-  everything(ready({ 'dashboard/src/feature.txt': 'new' }, { options: { attempt: 2 } }).plan);
-  everything(ready({ 'dashboard/src/feature.txt': 'new' }, { options: { sha: 'f'.repeat(40) } }).plan);
-  const { head, tree } = merged({ 'dashboard/src/feature.txt': 'new' });
+  everything(ready({ 'script/lab/feature.txt': 'new' }, { event: { labels: [{ name: 'ci:full' }] } }).plan);
+  everything(ready({ 'script/lab/feature.txt': 'new' }, { event: { head: { sha: 'x', repo: { full_name: 'fork/repo' } } } }).plan);
+  everything(ready({ 'script/lab/feature.txt': 'new' }, { options: { attempt: 2 } }).plan);
+  everything(ready({ 'script/lab/feature.txt': 'new' }, { options: { sha: 'f'.repeat(40) } }).plan);
+  const { head, tree } = merged({ 'script/lab/feature.txt': 'new' });
   everything(planReady(cwd, readyEvent(base, 'e'.repeat(40)), workflows.validate, workflows.core, { sha: tree }));
   // The scope is the merge commit against its first parent, even when the
   // event reports an older base, as GitHub does after remaking the merge.
@@ -782,46 +752,42 @@ test('a ready pull request omits only ready-scoped jobs that its merge tree leav
 test('the ready gate accepts only planned ready-scoped omissions for the tested merge commit', () => {
   const sha = 'a'.repeat(40);
   const plan = {
-    validate: Object.fromEntries(requiredJobs.map(id => [id, !['native-compile', 'validate', 'remote-tls-acceptance'].includes(id)])),
-    core: Object.fromEntries(requiredCoreJobs.map(id => [id, id !== 'lease-proofs'])),
-    omitted: ['native-compile', 'validate', 'core/lease-proofs', 'core/foundation'],
+    validate: Object.fromEntries(requiredJobs.map(id => [id, id !== 'validate'])),
+    core: Object.fromEntries(requiredCoreJobs.map(id => [id, !['lease-proofs', 'swift-package'].includes(id)])),
+    omitted: ['validate', 'core/swift-package', 'core/lease-proofs', 'core/foundation'],
     ready: { base: 'b'.repeat(40), head: 'c'.repeat(40), tree: sha },
   };
   // Only jobs on the ready-scoped list can be omitted, whatever the plan says.
-  assert.deepEqual(readyOmissions(plan, sha), ['native-compile', 'core/lease-proofs']);
+  assert.deepEqual(readyOmissions(plan, sha), ['core/swift-package', 'core/lease-proofs']);
   assert.deepEqual(readyOmissions(plan, 'd'.repeat(40)), []);
   assert.deepEqual(readyOmissions({ ...plan, checkpoint: { pr: 7 } }, sha), []);
   assert.deepEqual(readyOmissions({ ...plan, omitted: undefined }, sha), []);
-  assert.deepEqual(readyOmissions({ ...plan, validate: { ...plan.validate, 'native-compile': true } }, sha), ['core/lease-proofs']);
+  assert.deepEqual(readyOmissions({ ...plan, core: { ...plan.core, 'swift-package': true } }, sha), ['core/lease-proofs']);
 
   const results = fullResults();
   results.detect.outputs.plan = JSON.stringify(plan);
-  results['native-compile'] = { result: 'skipped', outputs: {} };
   const core = jobs => { results.core.outputs.results = JSON.stringify(Object.fromEntries(requiredCoreJobs.map(id => [id, { result: jobs[id] ?? 'success' }]))); };
-  core({ 'lease-proofs': 'skipped' });
+  core({ 'lease-proofs': 'skipped', 'swift-package': 'skipped' });
   assert.deepEqual(gateErrors(results, false, { full: true, ready: { sha } }), []);
-  // Push, merge group, nightly and release runs pass no ready commit: nothing may be omitted.
+  // Push, merge group and soak runs pass no ready commit: nothing may be omitted.
   assert.deepEqual(gateErrors(results, false, { full: true }),
-    ['native-compile did not succeed (skipped).', 'core/lease-proofs did not succeed (skipped).']);
+    ['core/lease-proofs did not succeed (skipped).', 'core/swift-package did not succeed (skipped).']);
   assert.deepEqual(gateErrors(results, false, { full: true, ready: { sha: 'd'.repeat(40) } }),
-    ['native-compile did not succeed (skipped).', 'core/lease-proofs did not succeed (skipped).']);
+    ['core/lease-proofs did not succeed (skipped).', 'core/swift-package did not succeed (skipped).']);
   // A selected job must run even when listed as omitted or covered by a draft proof.
-  core({ 'lease-proofs': 'skipped', foundation: 'skipped' });
+  core({ 'lease-proofs': 'skipped', 'swift-package': 'skipped', foundation: 'skipped' });
   assert.deepEqual(gateErrors(results, false, { full: true, ready: { sha } }), ['core/foundation did not succeed (skipped).']);
-  core({ 'lease-proofs': 'skipped' });
-  results.rust = { result: 'skipped', outputs: {} };
-  results.detect.outputs.plan = JSON.stringify({ ...plan, reused: { rust: 'a'.repeat(64) }, unaffected: ['rust'], fingerprints: { rust: 'a'.repeat(64) } });
-  assert.deepEqual(gateErrors(results, false, { full: true, ready: { sha } }), ['rust did not succeed (skipped).']);
-  results.rust = { result: 'success', outputs: {} };
+  results.detect.outputs.plan = JSON.stringify({ ...plan, reused: { foundation: 'a'.repeat(64) }, unaffected: ['foundation'], fingerprints: { foundation: 'a'.repeat(64) } });
+  assert.deepEqual(gateErrors(results, false, { full: true, ready: { sha } }), ['core/foundation did not succeed (skipped).']);
   // An omitted job that ran anyway must still succeed.
-  results['native-compile'] = { result: 'failure', outputs: {} };
-  assert.deepEqual(gateErrors(results, false, { full: true, ready: { sha } }), ['native-compile did not succeed (failure).']);
+  core({ 'lease-proofs': 'skipped', 'swift-package': 'failure' });
+  assert.deepEqual(gateErrors(results, false, { full: true, ready: { sha } }), ['core/swift-package did not succeed (failure).']);
 });
 
 test('ready-scoped jobs follow the plan on pull requests and always run on full events', () => {
   const { validate } = workflows;
   const plan = {
-    validate: Object.fromEntries(requiredJobs.map(id => [id, !['native-compile', 'rust'].includes(id)])),
+    validate: Object.fromEntries(requiredJobs.map(id => [id, true])),
     core: { foundation: true, 'lease-proofs': false },
   };
   const context = (event_name, draft, action = 'synchronize') => ({
@@ -829,12 +795,7 @@ test('ready-scoped jobs follow the plan on pull requests and always run on full 
     needs: { detect: { outputs: { plan: event_name === 'pull_request' ? JSON.stringify(plan) : '' } } },
   });
   const runs = (id, ctx) => !!evaluate(validate.jobs[id].if, ctx);
-  for (const id of readyScoped.filter(id => !id.startsWith('core/'))) {
-    assert.equal(validate.jobs[id].if, condition(id), id);
-    assert.equal(runs(id, context('pull_request', false)), plan.validate[id], `ready ${id}`);
-    assert.equal(runs(id, context('pull_request', true)), plan.validate[id], `draft ${id}`);
-    for (const event of ['push', 'merge_group', 'workflow_dispatch']) assert.equal(runs(id, context(event)), true, `${event} ${id}`);
-  }
+  for (const draft of [false, true]) assert.equal(runs('core', context('pull_request', draft)), true);
   plan.validate.core = false;
   for (const draft of [false, true]) assert.equal(runs('core', context('pull_request', draft)), false);
   for (const event of ['push', 'merge_group', 'workflow_dispatch']) assert.equal(runs('core', context(event)), true);
@@ -843,8 +804,11 @@ test('ready-scoped jobs follow the plan on pull requests and always run on full 
   assert.equal(render(coreJobsInput, context('push')), '');
   assert.equal(render(coreJobsInput, context('merge_group')), '');
   for (const draft of [false, true]) assert.deepEqual(JSON.parse(render(coreJobsInput, context('pull_request', draft))), plan.core);
-  for (const id of readyScoped.filter(id => id.startsWith('core/'))) {
-    assert.equal(workflows.core.jobs[id.slice(5)].if, condition(id), id);
+  for (const id of readyScoped) {
+    const { if: source } = workflows.core.jobs[id.slice(5)];
+    assert.equal(source, condition(id), id);
+    for (const flag of [true, false]) assert.equal(!!evaluate(source, { inputs: { jobs: JSON.stringify({ [id.slice(5)]: flag }) } }), flag, id);
+    assert.equal(!!evaluate(source, { inputs: { jobs: '' } }), true, id);
   }
 });
 
@@ -853,15 +817,14 @@ test('ready-scoped jobs read only inputs inside their areas', () => {
   const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
   const files = new Set(tracked);
   for (const id of readyScoped) {
-    assert.ok(Object.hasOwn(config.jobs, id), id);
-    assert.ok(id.startsWith('core/') ? core.jobs[id.slice(5)] : validate.jobs[id], id);
+    assert.ok(id.startsWith('core/') && core.jobs[id.slice(5)], id);
   }
   // A changed file selects the job, or makes the whole plan full. A README or
   // a docs page selects the jobs of the files that name it, like any document.
-  const selects = (id, path, { allowDocument = true } = {}) => {
-    if (allowDocument && (/(^|\/)README(?:\.[^/]+)?$/i.test(path) || /^docs\/.*\.md$/i.test(path))) return true;
+  const selects = (id, path) => {
+    if ((/(^|\/)README(?:\.[^/]+)?$/i.test(path) || /^docs\/.*\.md$/i.test(path))) return true;
     const plan = planJobs(classify([path], new Map()), validate, core);
-    return plan.full || (id.startsWith('core/') ? plan.core[id.slice(5)] : plan.validate[id]) === true;
+    return plan.full || plan.core[id.slice(5)];
   };
   // A Cargo binary name is not a directory. npm ci reads the package
   // manifests in its prefix, both of which force full validation here.
@@ -872,48 +835,11 @@ test('ready-scoped jobs read only inputs inside their areas', () => {
     if (files.has(path)) return [path];
     return path.length > 1 && path !== '.' && tracked.some(file => file.startsWith(path + '/')) ? tracked.filter(file => file.startsWith(path + '/')) : [];
   });
-  // Steps an operator requests on a dispatch never run on a pull request.
-  const dispatchOnly = step => /workflow_dispatch|verify_guest/.test(String(step.if ?? ''));
-  const called = calledWorkflows(validate);
   for (const id of readyScoped) {
-    const job = id.startsWith('core/') ? core.jobs[id.slice(5)] : validate.jobs[id];
-    const inner = job.uses ? Object.values(called[job.uses.split('/').at(-1)].jobs) : [job];
-    const steps = inner.flatMap(item => item.steps ?? []).filter(step => typeof step.run === 'string' && !dispatchOnly(step));
+    const steps = core.jobs[id.slice(5)].steps.filter(step => typeof step.run === 'string');
     assert.ok(steps.length, id);
     for (const step of steps) for (const path of named(step.run)) assert.ok(selects(id, path), `${id} reads ${path}`);
   }
-  // container-images builds the orchestrator and dashboard targets: every
-  // file those stages copy from the context selects the job.
-  const stages = new Map();
-  let current;
-  for (const line of readFileSync(join(root, 'Dockerfile'), 'utf8').split('\n')) {
-    const from = /^FROM\s+(\S+)(?:\s+AS\s+(\S+))?/i.exec(line);
-    if (from) { current = { name: from[2], parents: [from[1]], copies: [] }; stages.set(current.name, current); continue; }
-    const copy = /^COPY\s+(.*)$/i.exec(line);
-    if (!copy) continue;
-    const words = copy[1].split(/\s+/);
-    const source = words.find(word => word.startsWith('--from='));
-    if (source) current.parents.push(source.slice('--from='.length));
-    else current.copies.push(...words.filter(word => !word.startsWith('--')).slice(0, -1));
-  }
-  const compose = parse(readFileSync(join(root, 'compose.yaml'), 'utf8'));
-  const commands = validate.jobs['container-images'].steps.map(step => step.run).join('\n');
-  assert.match(commands, /docker compose --profile setup --profile dashboard build/);
-  assert.match(commands, /docker compose up --detach --no-build dashboard/);
-  assert.match(commands, /docker compose --profile '\*' down --volumes/);
-  const built = [...new Set(Object.values(compose.services).map(service => service.build.target))];
-  assert.deepEqual(built.sort(), ['dashboard', 'orchestrator']);
-  const reached = new Set(), pending = [...built];
-  while (pending.length) {
-    const stage = stages.get(pending.pop());
-    if (!stage || reached.has(stage.name)) continue;
-    reached.add(stage.name);
-    pending.push(...stage.parents);
-  }
-  assert.deepEqual([...reached].sort(), ['base', 'dashboard', 'node-build', 'orchestrator']);
-  const copied = [...reached].flatMap(name => stages.get(name).copies).flatMap(source => named(source));
-  assert.ok(copied.includes('qualification/promotions.json'));
-  for (const path of ['Dockerfile', '.dockerignore', ...copied]) assert.ok(selects('container-images', path, { allowDocument: false }), `container-images reads ${path}`);
   // The lease suites run only check.sh, which works inside models/lease/ and
   // verifies the pinned upstream source archive before building TLC.
   const check = readFileSync(join(root, 'models/lease/check.sh'), 'utf8');
@@ -937,10 +863,9 @@ test('ready-scoped jobs read only inputs inside their areas', () => {
 function stagedResults(plan) {
   const results = plan ? readyResults(plan) : fullResults();
   results.validate.outputs.inventory = plan ? 'sources' : 'full';
-  for (const [key, job, entries] of [['types', 'typecheck', plan?.types ?? []], ['smoke', 'smoke', plan?.smoke ?? smokeTargets]]) {
-    results[job] = { result: entries.length ? 'success' : 'skipped' };
-    if (entries.length) results.detect.outputs[key] = JSON.stringify(entries);
-  }
+  const products = plan?.smoke ?? smokeTargets;
+  results.smoke = { result: products.length ? 'success' : 'skipped' };
+  if (products.length) results.detect.outputs.smoke = JSON.stringify(products);
   return JSON.stringify(results);
 }
 
@@ -949,12 +874,10 @@ test('PR stages select affected builds and defer every expensive suite to the qu
     planJobs(classify(paths, new Map()), workflows.validate, workflows.core), '3'.repeat(40), draft);
   const docs = plan(['docs/overview.md']);
   assert.deepEqual(docs.smoke, []);
-  assert.deepEqual(docs.types, []);
   assert.deepEqual(selected(docs), ['validate', 'workflow-lint']);
-  assert.deepEqual(plan(['dashboard/src/app.ts']).smoke, ['web']);
-  assert.ok(plan(['sdk/typescript/src/index.ts']).smoke.includes('library'));
+  assert.deepEqual(plan(['script/release/package.mjs', 'VirtualMachines/Package.swift']).smoke, []);
+  assert.deepEqual(plan(['api/openapi.yaml']).smoke, ['rust']);
   assert.deepEqual(plan(null, true).smoke, []);
-  assert.deepEqual(plan(null, true).types, typeTargets);
   assert.deepEqual(plan(['.github/workflows/validate.yaml']).smoke, smokeTargets);
   assert.ok(workflows.validate.jobs.detect.outputs.smoke.includes(JSON.stringify(smokeTargets)));
 });
@@ -978,7 +901,7 @@ test('queue rejects incomplete results and cannot use a PR stage or a stale plan
     r => { r.smoke.result = 'skipped'; },
     r => { r.core.result = 'failure'; },
     r => { r.validate.outputs.inventory = 'sources'; },
-    r => { r.detect.outputs.smoke = '["service"]'; },
+    r => { r.detect.outputs.smoke = '["other"]'; },
   ]) {
     const results = JSON.parse(full);
     mutate(results);
@@ -986,12 +909,58 @@ test('queue rejects incomplete results and cannot use a PR stage or a stale plan
   }
 });
 
-test('release validates the tag revision and requires it on main before publishing', () => {
-  const { validation, qualification, release } = workflow('release').jobs;
-  assert.equal(validation.uses, './.github/workflows/validate.yaml');
-  assert.equal(qualification.needs, 'validation');
-  assert.equal(release.needs, 'qualification');
-  assert.equal(release.steps.find(step => step.uses?.startsWith('actions/checkout@')).with.ref, '${{ github.sha }}');
-  const source = readFileSync(join(root, 'script/publish_release.mjs'), 'utf8');
-  assert.match(source, /'merge-base','--is-ancestor',revision,'origin\/main'[\s\S]*releaseIdentity\(tag,configured,lock,revision,.*process.env.GITHUB_SHA/);
+// Three changes against the real tracked tree: what each runs on a pull
+// request, and what the area map selects for it in full validation.
+test('documents, one crate and shared inputs select their own checks', () => {
+  const cargo = new Map([['crates/canaveral-storage/', new Set(['storage'])]]);
+  const impact = paths => planJobs(classify(paths, cargo), workflows.validate, workflows.core);
+  const stage = (paths, draft) => pullRequestPlan(impact(paths), '3'.repeat(40), draft);
+  for (const draft of [true, false]) {
+    const docs = stage(['docs/architecture.md', 'CONTRIBUTING.md'], draft);
+    assert.deepEqual([selected(docs), docs.smoke], [['validate', 'workflow-lint'], []]);
+    assert.deepEqual(selectedCore(docs.impact), []);
+    const crate = stage(['crates/canaveral-storage/src/lib.rs'], draft);
+    assert.deepEqual([selected(crate), crate.smoke], [['validate', 'workflow-lint'], draft ? [] : ['rust']]);
+    assert.deepEqual(selectedCore(crate.impact), ['linux-capabilities', 'storage-local']);
+    for (const path of ['rust-toolchain.toml', '.github/workflows/core.yaml', 'script/core/ci-areas.json']) {
+      const shared = stage([path], draft);
+      assert.equal(shared.impact.full, true, path);
+      assert.deepEqual(shared.smoke, draft ? [] : smokeTargets, path);
+      assert.deepEqual(selectedCore(shared.impact), requiredCoreJobs.toSorted(), path);
+    }
+  }
+});
+
+test('a lockfile change selects the crates that use the changed package and the workspace checks', t => {
+  const { cwd, commit } = repo(t);
+  const entry = (name, version) => '[[package]]\nname = "' + name + '"\nversion = "' + version + '"\n';
+  const start = commit({ 'Cargo.lock': entry('retired-dependency', '1') });
+  const head = commit({ 'Cargo.lock': entry('retired-dependency', '2') }, start);
+  const graph = version => {
+    const built = metadata(cwd, roots, true);
+    built.packages.at(-1).version = version;
+    return { directory: cwd, metadata: built };
+  };
+  const scope = classifyCheckout(cwd, start, head, cwd, { ...workflows, oldGraph: graph('1'), newGraph: graph('2') });
+  assert.equal(scope.full, false, scope.reason);
+  const plan = planJobs(scope, workflows.validate, workflows.core);
+  assert.equal(plan.core['mobile-native'], true);
+  assert.equal(plan.core['foundation-store'], true, 'cargo deny reads the whole lockfile');
+  for (const id of ['apple-native', 'storage-local', 'container', 'swift-package']) assert.equal(plan.core[id], false, id);
+  assert.deepEqual(pullRequestPlan(plan, '3'.repeat(40), false).smoke, smokeTargets);
+});
+
+// Cargo builds a new member in no job until a selector names it.
+test('every workspace member belongs to an area that a job covers', () => {
+  const read = path => readFileSync(join(root, path), 'utf8');
+  const members = [.../^members\s*=\s*\[([^\]]*)\]/m.exec(read('Cargo.toml'))[1].matchAll(/"([^"]+)"/g)].map(match => match[1]);
+  assert.ok(members.length > 10);
+  const covered = new Set(Object.values(config.jobs).flat());
+  for (const directory of members) {
+    const name = /^\[package\]\s[^[]*?^name\s*=\s*"([^"]+)"/m.exec(read(directory + '/Cargo.toml'))?.[1];
+    assert.ok(name, directory);
+    const areas = Object.entries(config.cargo).filter(([, { packages, prefixes }]) => packages.includes(name)
+      || prefixes?.some(prefix => name.startsWith(prefix))).map(([area]) => area);
+    assert.ok(areas.some(area => covered.has(area)), directory + ' needs a row in script/core/ci-areas.json');
+  }
 });

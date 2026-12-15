@@ -4,14 +4,8 @@ import { resolve } from 'node:path';
 import { run } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { proofJobs, stepConditions, failureUpload } from './ci-gate.mjs';
+import { failureUpload, smokeTargets, stepConditions } from './ci-gate.mjs';
 import { activeEvent, commandScopeIssues, concurrencyGroup, condition, config, coreJobsInput, coreResultsOutput, draftFeedback, matrixJobs, gateEnv, gateName, gateTimeout, planEvent, proofUpload, runName } from './ci-plan.mjs';
-import { evidenceInventory, evidenceWiringIssues, readEvidence } from './web-evidence.mjs';
-
-// Web suites are credited only from evidence that the test ran and passed on each
-// registered runner of its job, recorded by the required step itself in that job run and
-// bound by the job's nonce, and the check step must run after those steps (web-evidence.mjs).
-// They are platform suites: only the per-job check credits them, never the central run.
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const read = path => readFileSync(resolve(root, path), 'utf8');
@@ -46,10 +40,11 @@ export const rustRuns = [
   },
   ...packages.flatMap(pkg => pkg.rustRuns ?? []),
 ];
+const scannerTests = 'node --test script/check_no_python.test.mjs script/check_boundaries.test.mjs';
 const nodeRuns = [
   {
-    job: 'legacy-validation',
-    command: 'npm run test:tools',
+    job: 'validate',
+    command: scannerTests,
     files: ['script/check_no_python.test.mjs'],
     target: 'interpreter-scanner',
   },
@@ -66,17 +61,14 @@ const nodeRuns = [
     target: 'ci-scoping',
   },
   {
-    job: 'legacy-validation',
-    command: 'npm run test:tools',
+    job: 'validate',
+    command: scannerTests,
     files: ['script/check_boundaries.test.mjs'],
     target: 'boundaries',
   },
   ...packages.flatMap(pkg => pkg.nodeRuns ?? []),
 ];
 const swiftRuns = packages.flatMap(pkg => pkg.swiftRuns ?? []);
-// A web run names every job that executes its command; each of those jobs inventories it.
-const webRuns = packages.flatMap(pkg => (pkg.webRuns ?? []).flatMap(({ jobs, ...run }) =>
-  jobs.map(job => ({ ...run, job }))));
 export const registeredRunners = Object.assign({
   [foundation]: ['ubuntu-24.04', 'macos-15'],
   [foundationStore]: ['ubuntu-24.04', 'macos-15'],
@@ -267,10 +259,11 @@ const expression = value => typeof value === 'string' ? value.trim().replace(/^\
 const fullCondition = "github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')";
 const detectStepConditions = [planEvent, draftFeedback + " && github.event.action != 'ready_for_review'", "github.event_name != 'pull_request'"];
 const gateStepConditions = ['always() && !cancelled() && ' + draftFeedback, proofUpload.if, 'cancelled()'];
-const proofStep = 'echo \'completed=true\' >> "$GITHUB_OUTPUT"';
 const cargoCache = './.github/actions/cargo-cache';
 const cacheSave = 'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830';
 
+// Fetching the whole lockfile before a save fills the download cache on main.
+// It reads no more than Cargo.lock, so it does not widen its job's inputs.
 function isMainCargoPrefetch(step, job) {
   const cwd = step['working-directory'] ?? job.defaults?.run?.['working-directory'];
   return (!cwd || cwd === '.') && step.run === 'cargo fetch --locked'
@@ -282,8 +275,7 @@ function isMainCacheSave(step, condition, previous) {
   const restore = previous.find(candidate => candidate.uses === cacheSave.replace('/save@', '/restore@')
     && candidate.id && step.with?.key === '${{ steps.' + candidate.id + '.outputs.cache-primary-key }}');
   if (!restore || restore.with?.path !== step.with?.path) return false;
-  const miss = "github.ref == 'refs/heads/main' && steps." + restore.id + ".outputs.cache-hit != 'true'";
-  return condition === miss || condition === miss + " && inputs.group == 'parallel' && startsWith(inputs.shard, '1/')";
+  return condition === "github.ref == 'refs/heads/main' && steps." + restore.id + ".outputs.cache-hit != 'true'";
 }
 
 // Every step of a required job either runs or carries a sanctioned condition,
@@ -296,9 +288,8 @@ function stepIssues(label, job, allowed = stepConditions) {
     if (step.if === undefined) continue;
     const test = expression(step.if);
     if (label === 'Job validate' && test === fullCondition && step.uses === cargoCache) continue;
-    if (label === 'Job rust' && isMainCargoPrefetch(step, job)) continue;
+    if (isMainCargoPrefetch(step, job)) continue;
     if (isMainCacheSave(step, test, job.steps.slice(0, index))) continue;
-    if (label === 'Job container-images' && test === 'always()' && step.run === "docker compose --profile '*' down --volumes --remove-orphans") continue;
     if (test === failureUpload && /^actions\/upload-artifact@/.test(step.uses ?? '')) continue;
     if (!allowed.includes(test)) issues.push(`Unsanctioned step condition in ${name}`);
   }
@@ -325,6 +316,7 @@ export function triggerIssues(workflows) {
     for (const event of events.filter(event => untrustedTriggers.includes(event))) {
       issues.push(`Workflow ${file} must not run on ${event}`);
     }
+    if (events.includes('schedule')) issues.push(`Workflow ${file} must not run on a schedule`);
     if (file === 'validate.yaml' && events.includes('push')) {
       issues.push('validate.yaml must receive main pushes through the verification workflow');
     }
@@ -332,64 +324,44 @@ export function triggerIssues(workflows) {
   return issues;
 }
 
-export function calledWorkflows(validate) {
-  const files = Object.values(validate?.jobs ?? {}).map(job => workflowFile(job.uses)).filter(file => file && file !== 'core.yaml');
-  return Object.fromEntries([...new Set(files)].map(file => [file, readYaml('.github/workflows/' + file)]));
-}
-
 // Jobs that run on every active event and therefore need no row in the area
 // map: change detection, the reusable core caller (each nested job has its own
-// row), the coverage and workflow checks, and the operator-requested TLS check.
-const fixedJobs = new Set([...matrixJobs, 'detect', 'core', 'validate', 'workflow-lint', 'remote-tls-acceptance']);
+// row), and the coverage and workflow checks.
+const fixedJobs = new Set([...matrixJobs, 'detect', 'core', 'validate', 'workflow-lint']);
 
 export function repositoryFiles() {
   return {
     tracked: execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean),
     scripts: JSON.parse(read('package.json')).scripts ?? {},
-    dockerfile: read('Dockerfile'),
     read,
   };
 }
 
-// The commands each job runs, with the jobs of the workflow it calls and the
-// Dockerfile it builds. A step with a working directory starts with `cd` into
-// it, so the scope check resolves the scripts and npm packages it runs from
-// there.
-export function jobCommands(validate, core, called, dockerfile = '') {
-  const runs = (job, id) => (job.steps ?? []).flatMap(step => {
-    if (typeof step.run !== 'string') return [];
-    // The full-lockfile prefetch runs only on main. It does not expand the
-    // Rust execution job's inputs for pull requests.
-    if (id === 'rust' && isMainCargoPrefetch(step, job)) return [];
+// The commands each job runs. A step with a working directory starts with `cd`
+// into it, so the scope check resolves the scripts and npm packages it runs
+// from there.
+export function jobCommands(validate, core) {
+  const runs = job => (job.steps ?? []).flatMap(step => {
+    if (typeof step.run !== 'string' || isMainCargoPrefetch(step, job)) return [];
     const directory = step['working-directory'] ?? job.defaults?.run?.['working-directory'];
-    const text = directory ? `cd ${directory}\n` + step.run : step.run;
-    return /\bdocker (?:(?:buildx )?build \.|compose .* build\b)/.test(text) ? [text, dockerfile] : [text];
+    return [directory ? `cd ${directory}\n` + step.run : step.run];
   });
-  const commands = {};
-  for (const [id, job] of Object.entries(validate.jobs)) {
-    const file = workflowFile(job.uses);
-    const inner = file && file !== 'core.yaml' ? Object.values(called[file]?.jobs ?? {}) : [];
-    commands[id] = [...runs(job, id), ...inner.flatMap(callee => runs(callee))];
-  }
-  for (const [id, job] of Object.entries(core.jobs)) commands['core/' + id] = runs(job);
-  return commands;
+  return Object.fromEntries([...Object.entries(validate.jobs).map(([id, job]) => [id, runs(job)]),
+    ...Object.entries(core.jobs).map(([id, job]) => ['core/' + id, runs(job)])]);
 }
 
-export function checkScopes(validate, core, scopes = config, called = calledWorkflows(validate), workflows = repositoryWorkflows(), files = repositoryFiles()) {
+export function checkScopes(validate, core, scopes = config, workflows = repositoryWorkflows(), files = repositoryFiles()) {
   const issues = triggerIssues(workflows);
-  // Jobs that run on every event, or only on operator request, need no area.
-  const always = [...matrixJobs, 'detect', 'core', 'ci-required', 'validate', 'workflow-lint', 'remote-tls-acceptance',
+  // Jobs that run on every event need no area.
+  const always = [...fixedJobs, 'ci-required',
     ...Object.entries(core.jobs).filter(([, job]) => job.if === undefined).map(([id]) => 'core/' + id)];
-  issues.push(...commandScopeIssues(jobCommands(validate, core, called, files.dockerfile), { scopes, always, ...files }));
+  issues.push(...commandScopeIssues(jobCommands(validate, core), { scopes, always, ...files }));
   const top = validate.jobs;
   const gate = top['ci-required'];
   const needs = new Set([gate?.needs ?? []].flat());
   const jobs = { ...top, ...Object.fromEntries(Object.entries(core.jobs).map(([id, job]) => [`core/${id}`, job])) };
-  const indirect = new Set(['core', 'remote-tls-acceptance']);
-  const optionalJobs = scopes.optionalJobs ?? {};
-  const scopedJobs = { ...optionalJobs, ...scopes.jobs };
-  for (const [id, areas] of Object.entries(scopedJobs)) {
-    if (!jobs[id] && Object.hasOwn(scopes.jobs, id)) issues.push(`Unknown area-scoped job ${id}`);
+  for (const [id, areas] of Object.entries(scopes.jobs)) {
+    if (!jobs[id]) issues.push(`Unknown area-scoped job ${id}`);
     if (!Array.isArray(areas) || !areas.length || areas.some(area => !Object.hasOwn(scopes.paths, area))) {
       issues.push(`Job ${id} must have a nonempty list of known areas`);
     }
@@ -398,13 +370,13 @@ export function checkScopes(validate, core, scopes = config, called = calledWork
     if (id === 'ci-required') continue;
     // A job the area map does not know would run on every draft push, and the
     // full gate would not know to require it. Fail here so it is registered.
-    if (!fixedJobs.has(id) && !Object.hasOwn(scopedJobs, id)) {
+    if (!fixedJobs.has(id) && !Object.hasOwn(scopes.jobs, id)) {
       issues.push(`Job ${id} has no inputs in script/core/ci-areas.json`);
     }
     if (Object.hasOwn(job, 'continue-on-error')) issues.push(`Job ${id} is allowed to fail`);
     const nested = id.startsWith('core/');
     if (!nested && !needs.has(id)) issues.push(`Job ${id} is missing from ci-required accounting`);
-    const scoped = Object.hasOwn(scopedJobs, id) || indirect.has(id);
+    const scoped = Object.hasOwn(scopes.jobs, id) || id === 'core';
     // A job without an area may skip only on an event that changes no input.
     const allowed = matrixJobs.includes(id) || scoped || ['validate', 'workflow-lint'].includes(id) ? [condition(id)]
       : nested || id === 'detect' ? [undefined] : [undefined, activeEvent];
@@ -414,44 +386,21 @@ export function checkScopes(validate, core, scopes = config, called = calledWork
     if (scoped && !nested && (job.needs !== 'detect' || !top.detect)) {
       issues.push(`Job ${id} must depend on change detection`);
     }
-    const allowedSteps = id === 'smoke' ? [
-      "matrix.product == 'service' || matrix.product == 'web'", "matrix.product == 'web'",
-      "matrix.product == 'library' || matrix.product == 'foundation'", "matrix.product == 'foundation'",
-      "matrix.product != 'rust'", "matrix.product == 'rust'",
-    ] : id === 'detect' ? detectStepConditions : stepConditions;
+    const allowedSteps = id === 'smoke' ? smokeTargets.map(target => `matrix.product == '${target}'`) : id === 'detect' ? detectStepConditions : stepConditions;
     issues.push(...stepIssues(`Job ${id}`, job, allowedSteps));
   }
   if (top.validate) {
-    for (const [id, key, field] of [['typecheck', 'package', 'types'], ['smoke', 'product', 'smoke']]) {
+    for (const [id, key, field] of [['smoke', 'product', 'smoke']]) {
       const job = top[id];
       if (!needs.has(id) || job?.strategy?.matrix?.[key] !== '${{ fromJSON(needs.detect.outputs.' + field + ') }}' ||
           Object.keys(job.strategy.matrix).length !== 1 || job.strategy['fail-fast'] !== false ||
           ![job.needs].flat().includes('detect')) issues.push('Invalid required matrix ' + id);
     }
   }
-  for (const [id, job] of Object.entries(top)) {
-    const file = workflowFile(job.uses);
-    if (!job.uses || file === 'core.yaml') continue;
-    const callee = called[file];
-    const inner = Object.entries(callee?.jobs ?? {});
-    for (const [innerId, innerJob] of inner) {
-      const label = `${id}/${innerId}`;
-      if (innerJob.if !== undefined) issues.push(`Unsanctioned condition for job ${label}`);
-      if (Object.hasOwn(innerJob, 'continue-on-error')) issues.push(`Job ${label} is allowed to fail`);
-      if (innerJob.uses) issues.push(`Job ${label} cannot call another workflow`);
-      issues.push(...stepIssues(`Job ${label}`, innerJob));
-    }
-    const [innerId, innerJob] = inner[0] ?? [];
-    const last = innerJob?.steps?.at(-1);
-    if (!proofJobs.includes(id) || inner.length !== 1
-        || callee.on?.workflow_call?.outputs?.completed?.value !== '${{ jobs.' + innerId + '.outputs.completed }}'
-        || innerJob.outputs?.completed !== '${{ steps.proof.outputs.completed }}'
-        || last?.id !== 'proof' || last.run?.trim() !== proofStep || last.if !== undefined) {
-      issues.push(`Job ${id} must return the completion proof of its called workflow`);
-    }
-  }
-  for (const id of proofJobs) {
-    if (top[id] && !top[id].uses) issues.push(`Proof job ${id} must call a reusable workflow`);
+  // The gate reads the results of every job in core.yaml. It could not see a
+  // skipped job inside any other called workflow.
+  for (const [id, job] of Object.entries(jobs)) {
+    if (job.uses && (id !== 'core' || workflowFile(job.uses) !== 'core.yaml')) issues.push(`Job ${id} must not call a reusable workflow`);
   }
   if (validate.concurrency?.group !== concurrencyGroup
       || validate.concurrency?.['cancel-in-progress'] !== "${{ github.event_name == 'pull_request' }}") {
@@ -498,12 +447,6 @@ export function checkRegistry({ map, sources, inventories, validate, core, selec
     if (inScope) expected.push({ command: check, cwd: '.' });
     if (!expected.every(({ command, cwd }) => runsIn(workflows[job], command, cwd))) {
       issues.push(`A test command is absent or conditional in hosted job ${job}`);
-    } else if (inScope && suite.evidence?.length) {
-      // The per-job check reads what the job's test steps recorded, so it runs after them.
-      issues.push(...evidenceWiringIssues({
-        job: workflows[job], label: job, commands: suite.evidence, check,
-        positions: (command, cwd) => stepPositions(workflows[job], command, cwd),
-      }));
     }
     if (inScope && suite.localCheck
         && stepPositions(workflows[job], check).at(-1) !== (workflows[job]?.steps?.length ?? 0) - 1) {
@@ -573,7 +516,7 @@ export function checkRegistry({ map, sources, inventories, validate, core, selec
         issues.push('Uncovered entries require a feature capability and a reason');
       }
     } else {
-      if (!/^(?:api|sdk-method):/.test(capability ?? '') || (!selectedJob && !known.has(capability))) {
+      if (!/^api:/.test(capability ?? '') || (!selectedJob && !known.has(capability))) {
         issues.push(`Unknown or non-API uncovered capability ${capability}`);
       }
       if (typeof owner !== 'string' || !owner.trim() || typeof reason !== 'string' || !reason.trim()) {
@@ -735,13 +678,6 @@ export function swiftTestNames(output, target, filter) {
   });
 }
 
-export { evidenceInventory as webInventory };
-
-// A web run is credited from the results its required step recorded in this job run.
-function webRunInventory({ target, format, results }) {
-  return evidenceInventory(readEvidence({ file: results, format, checkout: root }), format, target);
-}
-
 function swiftInventory({ command, target, cwd, env }) {
   const args = command.split(' ');
   const packagePath = args[args.indexOf('--package-path') + 1];
@@ -783,12 +719,11 @@ async function main() {
   const inventories = {};
   const skipped = new Set();
   const cli = { daemon: new Set(), commands: new Set(), installerFlags: new Set() };
-  for (const [runs, inventoryFor] of [[rustRuns, rustInventory], [nodeRuns, nodeInventory], [swiftRuns, swiftInventory], [webRuns, webRunInventory]]) {
+  for (const [runs, inventoryFor] of [[rustRuns, rustInventory], [nodeRuns, nodeInventory], [swiftRuns, swiftInventory]]) {
     for (const spec of runs) {
       const { job, command, cwd = '.', platformJob = false, localCheck = false } = spec;
       const suite = inventories[job] ??= { commands: [], tests: new Set(), deferred: platformJob, localCheck };
       suite.commands.push({ command, cwd });
-      if (spec.results) (suite.evidence ??= []).push({ command, cwd });
       if (sourceOnly) continue;
       if (selectedJob ? job !== selectedJob : platformJob) {
         suite.deferred = true;

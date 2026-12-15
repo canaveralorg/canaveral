@@ -5,6 +5,9 @@
 
 [advisories]
 unused-ignored-advisory = "deny"
+# The five ignored crates are transitive through GPUI; the default scope reports
+# only direct dependencies, so it would call every ignore below unused.
+unmaintained = "all"
 # These report that a package is unmaintained, not that it has a known
 # vulnerability. None is a dependency of ours, so each goes when GPUI or GPUI
 # Kit stops using it. A vulnerability gets an identifier of its own, so these

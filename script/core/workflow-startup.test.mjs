@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -90,7 +90,7 @@ function assertCargoCachePolicy(action) {
       prefix: ['cargo-build-v1', expression('inputs.platform'), expression('runner.arch'), expression('inputs.build'),
         'dev-test', expression("env.CARGO_PROFILE_DEV_DEBUG || 'default'"),
         expression("env.CARGO_PROFILE_TEST_DEBUG || 'default'"),
-        expression("hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/**/Cargo.toml', '.cargo/config', '.cargo/config.toml')"), ''].join('-'),
+        expression("hashFiles('rust-toolchain.toml', 'Cargo.toml', 'crates/**/Cargo.toml', 'apps/cli/Cargo.toml', 'sdk/*/Cargo.toml', '.cargo/config', '.cargo/config.toml')"), ''].join('-'),
     },
   ];
   assert.deepEqual(steps.map(({ name, ...step }) => step), [
@@ -150,9 +150,11 @@ test('required workflows reject an unchecked local action', () => {
   ]);
 });
 
-test('Rust execution fetches the complete lockfile before saving a main download miss', () => {
-  const workflow = parse(readFileSync(new URL('validate.yaml', directory), 'utf8'));
-  const steps = workflow.jobs.rust.steps;
+test('one core job fetches the complete lockfile before saving a main download miss', () => {
+  const { jobs } = parse(readFileSync(new URL('core.yaml', directory), 'utf8'));
+  const writers = Object.keys(jobs).filter(id => jobs[id].steps.some(step => step.uses === cargoCache && step.with?.['download-key']));
+  assert.deepEqual(writers, ['vm-driver']);
+  const { steps } = jobs['vm-driver'];
   const writer = steps.findIndex(step => step.uses === cargoCache && step.with?.['download-key']);
   assert.ok(writer > 0);
   const { name, ...fetch } = steps[writer - 1];
@@ -195,16 +197,18 @@ test('main validation calls the full workflow unless enforce mode has a positive
   const load = file => parse(readFileSync(new URL(file, directory), 'utf8'));
   const main = load('main.yaml');
   const validate = load('validate.yaml');
-  assert.deepEqual(main.on, { push: { branches: ['main'] } });
+  assert.deepEqual(main.on, { push: { branches: ['main'] }, workflow_dispatch: null });
+  assert.deepEqual(main.concurrency, { group: 'main-${{ github.run_id }}', 'cancel-in-progress': false });
   assert.equal(Object.hasOwn(validate.on, 'push'), false);
   for (const event of ['workflow_call', 'workflow_dispatch', 'pull_request', 'merge_group']) {
     assert.ok(Object.hasOwn(validate.on, event), event);
   }
-  assert.deepEqual(Object.keys(main.jobs), ['verify', 'full']);
+  assert.deepEqual(Object.keys(main.jobs), ['verify', 'full', 'refresh-caches', 'refresh-console-cache']);
   const { verify, full } = main.jobs;
+  assert.equal(verify.if, "github.ref == 'refs/heads/main'");
   assert.equal(full.needs, 'verify');
   assert.equal(full.uses, './.github/workflows/validate.yaml');
-  assert.equal(full.if, "${{ always() && (needs.verify.result != 'success' || needs.verify.outputs.mode != 'enforce' || needs.verify.outputs.verified != 'true') }}");
+  assert.equal(full.if, "${{ always() && github.ref == 'refs/heads/main' && (needs.verify.result != 'success' || needs.verify.outputs.mode != 'enforce' || needs.verify.outputs.verified != 'true') }}");
   const step = verify.steps.find(step => step.id === 'queue');
   assert.ok(['enforce', 'shadow'].includes(step.env.MAIN_VALIDATION_MODE));
   assert.equal(step.run, 'node script/core/ci-gate.mjs --verify-main');
@@ -215,7 +219,7 @@ test('main validation calls the full workflow unless enforce mode has a positive
     cwd: new URL('../../', import.meta.url), env: { GITHUB_OUTPUT: output, MAIN_VALIDATION_MODE: step.env.MAIN_VALIDATION_MODE },
   });
   const outputs = readFileSync(output, 'utf8').trimEnd().split('\n').map(line => line.split('=')[0]);
-  assert.deepEqual(outputs.sort(), Object.keys(verify.outputs).sort());
+  assert.deepEqual([...outputs, 'refresh-caches', 'refresh-console-cache'].sort(), Object.keys(verify.outputs).sort());
   for (const name of outputs) {
     const source = `steps.${step.id}.outputs.${name}`;
     const expression = name === 'reason' ? source + " || 'The verification job did not report a decision.'" : source;
@@ -224,15 +228,85 @@ test('main validation calls the full workflow unless enforce mode has a positive
 
   // Evaluate the tested expression with each verifier result and mode. It is
   // restricted to the literal shape above before being evaluated.
-  const shouldRun = new Function('needs', 'always', 'return ' + full.if.slice(3, -2));
+  const shouldRun = new Function('needs', 'github', 'always', 'return ' + full.if.slice(3, -2));
   for (const mode of ['enforce', 'shadow', '']) {
     for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
       for (const verified of ['true', 'false', '']) {
-        assert.equal(shouldRun({ verify: { result, outputs: { mode, verified } } }, () => true),
+        const needs = { verify: { result, outputs: { mode, verified } } };
+        assert.equal(shouldRun(needs, { ref: 'refs/heads/main' }, () => true),
           mode !== 'enforce' || result !== 'success' || verified !== 'true', JSON.stringify({ mode, result, verified }));
+        assert.equal(shouldRun(needs, { ref: 'refs/heads/topic' }, () => true), false, 'a dispatch on another branch runs nothing');
       }
     }
   }
+});
+
+// Only main can save a cache that every branch may restore, and a verified push
+// builds nothing there. These tests keep each refresh equal to the jobs that save.
+// The Console has a refresh of its own, because it has a lockfile of its own.
+test('a verified main push refreshes the shared caches when one of their keys changed', t => {
+  const load = file => parse(readFileSync(new URL(file, directory), 'utf8'));
+  const { verify, ...callers } = load('main.yaml').jobs;
+  const core = load('core.yaml');
+  const refreshes = { 'refresh-caches': 'refresh', 'refresh-console-cache': 'refresh-console' };
+  for (const [id, output] of Object.entries(refreshes)) {
+    assert.equal(callers[id].needs, 'verify');
+    assert.equal(callers[id].uses, './.github/workflows/core.yaml');
+    assert.equal(callers[id].if, ['mode == \'enforce\'', 'verified == \'true\'', id + ' == \'true\'']
+      .map(test => 'needs.verify.outputs.' + test).join(' && '));
+    assert.equal(verify.outputs[id], expression(`steps.caches.outputs.${output}`));
+  }
+  const saves = job => job.steps.some(({ uses, with: inputs }) => uses === 'actions/cache/save@' + cacheCommit
+    || uses === cargoCache && inputs?.mode === 'save');
+  const writers = Object.keys(core.jobs).filter(id => saves(core.jobs[id]));
+  assert.ok(writers.length > 1);
+  const selected = id => JSON.parse(callers[id].with.jobs);
+  assert.deepEqual(selected('refresh-console-cache'), { console: true });
+  assert.deepEqual({ ...selected('refresh-caches'), console: true }, Object.fromEntries(writers.map(id => [id, true])));
+  assert.equal(Object.hasOwn(selected('refresh-caches'), 'console'), false);
+
+  const step = verify.steps.find(step => step.id === 'caches');
+  assert.deepEqual(step.env, { BEFORE: expression('github.event.before') });
+  assert.equal(verify.steps[0].with['fetch-depth'], 0, 'the comparison needs the previous main commit');
+  const { console: consoleJob, ...others } = core.jobs;
+  const hashed = (...texts) => [...new Set(texts.flatMap(text => [...text.matchAll(/hashFiles\(([^)]*)\)/g)].flatMap(match => [...match[1].matchAll(/'([^']+)'/g)].map(match => match[1]))))];
+  const keyFiles = hashed(JSON.stringify(others), readFileSync(new URL('../actions/cargo-cache/action.yaml', directory), 'utf8'));
+  const consoleFiles = hashed(JSON.stringify(consoleJob));
+  assert.deepEqual(consoleFiles.sort(), ['Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml'].map(file => 'apps/console/' + file));
+  assert.ok(keyFiles.includes('Cargo.lock') && keyFiles.includes('models/lease/check.sh'));
+
+  const cwd = mkdtempSync(join(tmpdir(), 'canaveral-cache-keys-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=CI', '-c', 'user.email=ci@example.test', '-c', 'commit.gpgsign=false',
+    '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' }).trim();
+  const commit = path => {
+    mkdirSync(join(cwd, path, '..'), { recursive: true });
+    writeFileSync(join(cwd, path), String(Math.random()));
+    git('add', '--all');
+    git('commit', '--quiet', '--message', path);
+    return git('rev-parse', 'HEAD');
+  };
+  const decision = (before, head) => {
+    const output = join(cwd, '.git', 'output');
+    writeFileSync(output, '');
+    const { status, stderr } = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run],
+      { cwd, env: { ...process.env, BEFORE: before, GITHUB_SHA: head, GITHUB_OUTPUT: output }, encoding: 'utf8' });
+    assert.equal(status, 0, stderr);
+    return readFileSync(output, 'utf8').trim();
+  };
+  git('init', '--quiet');
+  let before = commit('README.md');
+  const decided = (shared, app) => `refresh=${shared}\nrefresh-console=${app}`;
+  for (const [path, shared, app] of [['docs/note.md', false, false], ['crates/example/src/lib.rs', false, false],
+    ['apps/console/src/main.rs', false, false], ['.github/workflows/main.yaml', true, true],
+    ...[...keyFiles, '.github/actions/cargo-cache/action.yaml'].map(path => [path.replace('**', 'example'), true, false]),
+    ...consoleFiles.map(path => [path, false, true])]) {
+    const head = commit(path);
+    assert.equal(decision(before, head), decided(shared, app), path);
+    before = head;
+  }
+  assert.equal(decision('', before), decided(true, true), 'a dispatch has no earlier revision');
+  assert.equal(decision('0'.repeat(40), before), decided(true, true), 'an unknown revision counts as a change');
 });
 
 // A called workflow may request only permissions its caller grants; GitHub
@@ -303,14 +377,14 @@ test('every caller grants each permission its called workflows request', () => {
   const files = readdirSync(directory).filter(file => /\.ya?ml$/.test(file));
   const workflows = Object.fromEntries(files.map(file => [file, parse(readFileSync(new URL(file, directory), 'utf8'))]));
   assert.deepEqual(permissionErrors(workflows), []);
-  // Nightly, main fallback and release runs call the full validation workflow.
+  // The dispatched soak and the main fallback call the full validation workflow.
   const callers = Object.entries(workflows).flatMap(([file, workflow]) => Object.entries(workflow.jobs ?? {})
     .filter(([, job]) => job.uses === './.github/workflows/validate.yaml').map(([id]) => `${file}/${id}`));
-  assert.deepEqual(callers.sort(), ['core-soak.yaml/validation', 'main.yaml/full', 'release.yaml/validation']);
+  assert.deepEqual(callers.sort(), ['core-soak.yaml/validation', 'main.yaml/full']);
 });
 
 test('the permission check rejects a callee that exceeds any caller, at any depth', () => {
-  const caller = { on: { schedule: [] }, permissions: { contents: 'write' },
+  const caller = { on: { workflow_dispatch: null }, permissions: { contents: 'write' },
     jobs: { call: { uses: './.github/workflows/middle.yaml', permissions: { contents: 'read', actions: 'read' } } } };
   const middle = { on: { workflow_call: {} }, permissions: { contents: 'read' },
     jobs: { detect: { permissions: { actions: 'read' } }, inner: { uses: './.github/workflows/leaf.yaml' } } };

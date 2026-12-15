@@ -9,7 +9,7 @@
   },
   "scripts": {
     "hooks": "git config core.hooksPath .githooks",
-    "test:tools": "node --test script/*.test.mjs",
+    "test:tools": "node --test script/*.test.mjs script/release/*.test.mjs",
     "check:no-python": "node script/check_no_python.mjs",
     "check:boundaries": "node script/check_boundaries.mjs"
   },
