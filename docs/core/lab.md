@@ -481,20 +481,20 @@ and macOS restore rehearsals above have no recorded result here; their row is
 
 | Record | Revision | Evidence rows |
 | --- | --- | --- |
-| [Result at 021928ad](../../script/lab/cluster.md#result-at-021928ad-single-machine-rehearsal) | `021928ad` | `cluster`, `container`, `project-network` |
-| [Result at e9c6a447](../../script/lab/cluster.md#result-at-e9c6a447-single-machine-rehearsal), **cited** | `e9c6a447` | `cluster`, `container`, `project-network` |
-| [Result at f66dacc4](../../script/lab/cluster.md#result-at-f66dacc4-single-machine-rehearsal) | `f66dacc4` | `cluster`, `container`, `project-network` |
-| [Result at f38e30e4](../../script/lab/cluster.md#result-at-f38e30e4-single-machine-rehearsal) | `f38e30e4` | `mesh`, `container` |
-| [Result at 1b42a89b](../../script/lab/cluster.md#result-at-1b42a89b-single-machine-rehearsal) | `1b42a89b` | `container`, `project-network`, `mesh` |
-| [Result at e48b202e](../../script/lab/cluster.md#result-at-e48b202e-single-machine-rehearsal), **cited** | `e48b202e` | `container`, `mesh`, `linux-mesh` |
-| [Result at 8d4053b0](../../script/lab/cluster.md#result-at-8d4053b0-single-machine-rehearsal), **cited** | `8d4053b0` | `daemon`, `cluster`, `project-network` |
-| [Mesh and container rehearsal at 28c086b9](../../script/lab/cluster.md#historical-mesh-and-container-rehearsal-at-28c086b9), **cited** | `28c086b9` | `mesh`, `linux-mesh`, `project-network` |
-| [Mesh and executor follow-up](../../script/lab/cluster.md#historical-mesh-and-executor-follow-up) | `9e87f027`, with checks at the heads they name | `container` |
-| [Local names at 7fed6382](../../script/lab/cluster.md#local-names-at-7fed6382-single-machine-rehearsal), **cited** | `7fed6382` | `project-network`, `mesh` |
-| [Ingress native fixture at e646bcf2](../../script/lab/cluster.md#ingress-native-fixture-at-e646bcf2-single-machine-rehearsal) | `e646bcf2` | `ingress` |
-| [Ingress native fixture at 4d90c57c](../../script/lab/cluster.md#ingress-native-fixture-at-4d90c57c-single-machine-rehearsal) | `4d90c57c` | `ingress` |
-| [Ingress native case at f4c48ed0](../../script/lab/cluster.md#ingress-native-case-at-f4c48ed0-single-machine-rehearsal) | `f4c48ed0` | `ingress` |
-| [Ingress native case at 993d5a48](../../script/lab/cluster.md#ingress-native-case-at-993d5a48-single-machine-rehearsal), **cited** | `993d5a48` | `ingress` |
-| [Control cut at ce1c50a2](../../script/lab/cluster.md#control-cut-and-journal-volume-at-ce1c50a2-single-machine-rehearsal), **cited** | `ce1c50a2` | `lease`, `project-network` |
-| [Control cut, executor stop and a crash at 5cef7ae0](../../script/lab/cluster.md#control-cut-executor-stop-and-a-crash-at-5cef7ae0-single-machine-rehearsal) | `5cef7ae0` | `lease`, `container` |
-| [Control cuts at 27215d3d](../../script/lab/cluster.md#control-cuts-at-27215d3d-and-regressions-at-2a53105c-and-6f726bf9-single-machine-rehearsal) | `27215d3d` | `lease`, `project-network`, `ingress`, `container` |
+| [Result at 021928ad](../../script/lab/cluster-results.md#result-at-021928ad-single-machine-rehearsal) | `021928ad` | `cluster`, `container`, `project-network` |
+| [Result at e9c6a447](../../script/lab/cluster-results.md#result-at-e9c6a447-single-machine-rehearsal), **cited** | `e9c6a447` | `cluster`, `container`, `project-network` |
+| [Result at f66dacc4](../../script/lab/cluster-results.md#result-at-f66dacc4-single-machine-rehearsal) | `f66dacc4` | `cluster`, `container`, `project-network` |
+| [Result at f38e30e4](../../script/lab/cluster-results.md#result-at-f38e30e4-single-machine-rehearsal) | `f38e30e4` | `mesh`, `container` |
+| [Result at 1b42a89b](../../script/lab/cluster-results.md#result-at-1b42a89b-single-machine-rehearsal) | `1b42a89b` | `container`, `project-network`, `mesh` |
+| [Result at e48b202e](../../script/lab/cluster-results.md#result-at-e48b202e-single-machine-rehearsal), **cited** | `e48b202e` | `container`, `mesh`, `linux-mesh` |
+| [Result at 8d4053b0](../../script/lab/cluster-results.md#result-at-8d4053b0-single-machine-rehearsal), **cited** | `8d4053b0` | `daemon`, `cluster`, `project-network` |
+| [Mesh and container rehearsal at 28c086b9](../../script/lab/cluster-results.md#historical-mesh-and-container-rehearsal-at-28c086b9), **cited** | `28c086b9` | `mesh`, `linux-mesh`, `project-network` |
+| [Mesh and executor follow-up](../../script/lab/cluster-results.md#historical-mesh-and-executor-follow-up) | `9e87f027`, with checks at the heads they name | `container` |
+| [Local names at 7fed6382](../../script/lab/cluster-results.md#local-names-at-7fed6382-single-machine-rehearsal), **cited** | `7fed6382` | `project-network`, `mesh` |
+| [Ingress native fixture at e646bcf2](../../script/lab/cluster-results.md#ingress-native-fixture-at-e646bcf2-single-machine-rehearsal) | `e646bcf2` | `ingress` |
+| [Ingress native fixture at 4d90c57c](../../script/lab/cluster-results.md#ingress-native-fixture-at-4d90c57c-single-machine-rehearsal) | `4d90c57c` | `ingress` |
+| [Ingress native case at f4c48ed0](../../script/lab/cluster-results.md#ingress-native-case-at-f4c48ed0-single-machine-rehearsal) | `f4c48ed0` | `ingress` |
+| [Ingress native case at 993d5a48](../../script/lab/cluster-results.md#ingress-native-case-at-993d5a48-single-machine-rehearsal), **cited** | `993d5a48` | `ingress` |
+| [Control cut at ce1c50a2](../../script/lab/cluster-results.md#control-cut-and-journal-volume-at-ce1c50a2-single-machine-rehearsal), **cited** | `ce1c50a2` | `lease`, `project-network` |
+| [Control cut, executor stop and a crash at 5cef7ae0](../../script/lab/cluster-results.md#control-cut-executor-stop-and-a-crash-at-5cef7ae0-single-machine-rehearsal) | `5cef7ae0` | `lease`, `container` |
+| [Control cuts at 27215d3d](../../script/lab/cluster-results.md#control-cuts-at-27215d3d-and-regressions-at-2a53105c-and-6f726bf9-single-machine-rehearsal) | `27215d3d` | `lease`, `project-network`, `ingress`, `container` |
