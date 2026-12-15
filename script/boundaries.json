@@ -98,6 +98,7 @@
     "canaverald::capability_host::rfb": "access converted",
     "canaverald::capability_host::session": "access converted",
     "canaverald::capability_host::ssh": "access converted",
+    "canaverald::compute": "compute converted",
     "canaverald::container_output": "container converted",
     "canaverald::control_features": "cluster converted",
     "canaverald::control_membership": "cluster converted",

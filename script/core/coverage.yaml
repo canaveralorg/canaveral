@@ -7850,6 +7850,56 @@ coverage:
           - canaverald::reconcile::compute::tests::an_exit_restarts_in_place_only_when_the_domain_reports_it_due
 
   - capabilities:
+      - feature:compute-vm-spec-translation
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::compute::spec::tests::cpu_rounds_up_to_whole_cpus
+          - canaverald::compute::spec::tests::a_linux_spec_translates_with_an_agent_channel_and_no_serial_log
+          - canaverald::compute::spec::tests::memory_that_is_not_a_whole_mib_is_refused
+          - canaverald::compute::spec::tests::an_unknown_architecture_is_refused
+          - canaverald::compute::spec::tests::a_macos_boot_needs_aarch64
+          - canaverald::compute::spec::tests::windows_shapes_are_checked
+          - canaverald::compute::spec::tests::attached_volumes_or_secrets_are_refused
+          - canaverald::compute::spec::tests::gpu_memory_is_refused
+          - canaverald::compute::spec::tests::the_launch_digest_is_stable_and_follows_the_boot
+          - canaverald::compute::media::tests::refusal_codes_are_stable_and_distinct
+          - canaverald::compute::media::tests::media_resolves_only_for_its_own_project_and_digest
+          - canaverald::compute::media::tests::a_macos_boot_on_x86_64_is_refused_by_the_media_port
+
+  - capabilities:
+      - feature:compute-vm-workload-driver
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::compute::vm_driver::tests::observations_map_to_driver_states
+          - canaverald::compute::vm_driver::tests::an_exit_is_reported_only_after_it_is_acknowledged
+          - canaverald::compute::vm_driver::tests::a_changed_spec_under_a_replayed_create_is_refused
+          - canaverald::compute::vm_driver::tests::refused_media_prepares_nothing_and_the_create_is_not_applied
+          - canaverald::compute::vm_driver::tests::protected_work_is_refused_before_the_driver_starts_it
+          - http::compute_vm_cases::an_uncertain_start_holds_until_a_fresh_observation_resolves_it
+          - http::compute_vm_cases::a_stale_permit_never_boots_a_second_instance
+          - http::compute_vm_cases::a_confirmed_exit_restarts_the_same_instance_with_a_new_run
+          - http::compute_vm_cases::a_repeated_stop_succeeds_only_on_a_confirmed_stop
+          - http::compute_vm_cases::an_interrupted_launch_holds_until_recovery_reports_its_exit
+          - http::compute_vm_cases::a_daemon_restart_reloads_the_journal_without_a_second_prepare
+          - http::compute_vm_cases::an_interrupted_destroy_is_finished_through_pending_removals
+
+  - capabilities:
+      - feature:compute-protected-vm-launch
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald::compute::protected::tests::a_launch_runs_under_the_supervisor_and_refuses_unowned_kills
+          - canaverald::compute::protected::tests::an_expired_watchdog_deadline_stops_the_run_and_nothing_resumes_it
+          - canaverald::compute::protected::tests::a_stale_deadline_epoch_is_refused
+          - canaverald::compute::protected::tests::a_placed_execution_never_boots_twice
+          - canaverald::compute::protected::tests::a_repeated_stop_of_an_expired_run_stays_stopped
+          - canaverald::compute::protected::tests::a_reloaded_supervisor_record_relaunches_only_with_fresh_authority
+          - canaverald::compute::protected::tests::a_refused_record_may_only_stop_a_surviving_run
+          - canaverald::compute::protected::tests::an_admission_for_another_execution_is_refused
+
+  - capabilities:
       - trait:WorkloadDriver.observe
       - trait:WorkloadDriver.create
       - trait:WorkloadDriver.start

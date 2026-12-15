@@ -27,6 +27,7 @@ canaveral-store = { path = "../canaveral-store" }
 curve25519-dalek = { version = "5.1.0", default-features = false }
 futures-util = "0.3"
 canaveral-supervisor = { path = "../canaveral-supervisor" }
+canaveral-vm = { path = "../canaveral-vm" }
 getrandom = "0.4"
 libc = "0.2"
 httpdate = "1"
@@ -57,7 +58,6 @@ zeroize = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 canaveral-network = { path = "../canaveral-network" }
-canaveral-vm = { path = "../canaveral-vm" }
 rustix = { version = "1", features = ["mount", "thread"] }
 socket2 = { version = "0.6", features = ["all"] }
 
@@ -68,6 +68,7 @@ canaveral-install = { path = "../canaveral-install", features = ["testing"] }
 # The executor's portable fence-floor tests use the real resolver snapshot.
 canaveral-network = { path = "../canaveral-network" }
 canaveral-store = { path = "../canaveral-store", features = ["test-bootstrap-crash"] }
+canaveral-vm = { path = "../canaveral-vm", features = ["testing"] }
 jsonschema = { version = "0.46", default-features = false }
 serde_yaml_ng = "0.10"
 tokio = { version = "1", features = ["io-util", "process", "test-util"] }

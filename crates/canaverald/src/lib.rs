@@ -7,6 +7,7 @@ pub mod acme;
 mod api;
 mod auth;
 mod capability_host;
+pub mod compute;
 #[doc(hidden)]
 pub mod container_output;
 pub mod control_features;

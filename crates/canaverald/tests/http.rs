@@ -5847,6 +5847,8 @@ async fn service_command_and_arguments_are_bounded_and_merge_patched() {
     server.stop().await;
 }
 
+#[path = "http/compute_vm.rs"]
+mod compute_vm_cases;
 #[path = "http/reconcile.rs"]
 mod reconcile_cases;
 #[path = "http/reconcile_dispatch.rs"]
