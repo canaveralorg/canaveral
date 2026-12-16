@@ -141,7 +141,7 @@ test('the checked-in evidence matrix matches the coverage map', () => {
   const blockers = [];
   assert.deepEqual(checkEvidence(read('docs/evidence.md'), coverage, { exists: path => tracked.has(path), jobs, blockers }), []);
   // Unmet mandatory proofs are release blockers, never pull request failures.
-  for (const blocker of blockers) assert.match(blocker, /^Mandatory proof for installer on (linux-x86_64|linux-arm64|macos-arm64) has no `trial record`/);
+  for (const blocker of blockers) assert.match(blocker, /^Mandatory proof for installer on (linux-x86_64|macos-arm64) has no `trial record`/);
 });
 
 const singleNode = '| `daemon` | `linux-x86_64` | A single-node install |\n| `daemon` | `linux-arm64` | The same | `builds, not trialled` |\n';
