@@ -1,0 +1,90 @@
+name: Delayed quorum renewal repetitions
+on:
+  push:
+    branches: [chore/update-linear-projects]
+    paths: [.github/workflows/renewal-repetitions.yaml]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: Delayed quorum renewal (200 repetitions)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: '4'
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/cargo-cache
+        with:
+          platform: ubuntu-24.04
+          build: daemon-default
+      - name: Run the exact daemon test in independent processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          test_name=node_enrolment::control::renewal_replication_tests::delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer
+          dir=$(mktemp -d)
+          cargo test --locked -p canaverald --bin canaverald --no-run --message-format=json > "$dir/build.jsonl"
+          binary=$(jq -ers '
+            [.[] | select(.reason == "compiler-artifact" and .profile.test == true
+              and .target.kind == ["bin"] and .target.name == "canaverald") | .executable]
+            | select(length == 1) | .[0]' "$dir/build.jsonl")
+          "$binary" --list --exact "$test_name" | grep -Fx "$test_name: test"
+          echo "Head $GITHUB_SHA, attempt $GITHUB_RUN_ATTEMPT, CPUs $(nproc), seed 9077"
+          sha256sum "$binary"
+          passed=0
+          load_pid=
+          finish() {
+            if [[ -n "$load_pid" ]]; then
+              kill "$load_pid" 2>/dev/null || true
+              wait "$load_pid" || true
+            fi
+            echo "$passed/200 passed in ${SECONDS}s on $GITHUB_SHA, attempt $GITHUB_RUN_ATTEMPT" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          trap finish EXIT
+          run_one() {
+            local log="$dir/$1.log"
+            if timeout -k 5s 90s "$binary" --exact "$test_name" --test-threads=1 > "$log" 2>&1 &&
+              grep -Fxq "test $test_name ... ok" "$log" &&
+              grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$log"; then
+              echo "Passed $1: $(grep '^test result:' "$log")"
+            else
+              echo "Failed repetition $1"
+              cat "$log"
+              return 1
+            fi
+          }
+          check_load() {
+            if [[ -n "$load_pid" ]] && ! ps --ppid "$load_pid" -o comm,etime,time,pcpu; then
+              echo "CPU worker exited $1 repetition pair $i and $((i+1))"
+              return 1
+            fi
+          }
+          for ((i=1; i<=200; i+=2)); do
+            if (( i == 191 )); then
+              echo 'Adding one bounded CPU worker for repetitions 191–200'
+              timeout 240s sha256sum /dev/zero >/dev/null &
+              load_pid=$!
+              sleep 1
+            fi
+            check_load before
+            run_one "$i" &
+            first=$!
+            run_one "$((i+1))" &
+            second=$!
+            failed=0
+            for pid in "$first" "$second"; do
+              if wait "$pid"; then
+                passed=$((passed+1))
+              else
+                failed=1
+              fi
+            done
+            check_load after
+            if (( failed )); then exit 1; fi
+          done
+          test "$passed" -eq 200
