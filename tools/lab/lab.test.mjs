@@ -1001,6 +1001,87 @@ function probeFixture(t) {
   return { lab, args, env, kernel, busybox, guest };
 }
 
+function moveFixture(t) {
+  const { lab, args, env } = probeFixture(t);
+  const files = supervisedNames.map(phase1Elf);
+  const manifest = stageJson(phase1Build(files));
+  const pin = stageHash(manifest);
+  const control = 'cnv-lab-c1';
+  const record = join(lab.root, 'phase1.json');
+  writeFileSync(record, manifest);
+  for (const guest of [control, 'cnv-lab-h2']) {
+    const created = lab.run(['create', guest], phase1Env);
+    assert.equal(created.status, 0, created.stderr);
+  }
+  for (const guest of [control, 'cnv-lab-h1', 'cnv-lab-h2']) {
+    const dir = lab.path(guest, 'runtimes', pin);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, 'phase1.json'), manifest);
+    files.forEach((bytes, i) => writeFileSync(join(dir, supervisedNames[i]), bytes));
+  }
+  const command = ['move-probe', control, pin, ...args.slice(3), record];
+  env.LAB_TEST_MOVE = fileURLToPath(new URL('./move.stub.mjs', import.meta.url));
+  const output = name => join(lab.root, name);
+  return { lab, command, env, output, run: name => lab.run([...command, output(name)], { ...env, LAB_TEST_MOVE_CASE: name }) };
+}
+
+test('phase1 move probe relays half-closes and binds all three receipts', t => {
+  const { lab, run, output } = moveFixture(t);
+  const result = run('complete');
+  assert.equal(result.status, 0, result.stderr);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.commit, stageCommit);
+  assert.equal(receipt.evidence.control.run, receipt.run);
+  assert.deepEqual(receipt, JSON.parse(read(join(output('complete'), 'move.json'))));
+  assert.deepEqual(receipt.guests, { control: 'cnv-lab-c1', source: 'cnv-lab-h1', destination: 'cnv-lab-h2' });
+  assert.equal(receipt.evidence.source.first_sent_ns, '10000000000000001');
+  assert.equal(receipt.evidence.destination.first_sent_ns, '900');
+  assert.equal(receipt.evidence.control.after_source_retirement.index, 67);
+  assert.equal(receipt.evidence.destination.permit, '2');
+  for (const [role, guest] of Object.entries(receipt.guests)) {
+    assert.ok(existsSync(join(output('complete'), role + '.json')));
+    assert.ok(!readdirSync(lab.path(guest)).some(name => name.startsWith('.move-')));
+  }
+  assert.notEqual(run('complete').status, 0);
+  assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
+});
+
+test('phase1 move probe checks all slots and inputs before dispatch', t => {
+  const { lab, command, env, output, run } = moveFixture(t);
+  assert.match(lab.run([...command, output('other')], {}).stderr, /control slot/);
+  assert.match(lab.run(['move-probe', 'cnv-lab-h1', ...command.slice(2), output('host')], env).stderr, /control slot/);
+  assert.match(lab.run([...command, output('bad-pin')].map((s, i) => i === 2 ? '0'.repeat(64) : s), env).stderr, /builder pin/);
+  for (const guest of [command[1], 'cnv-lab-h1', 'cnv-lab-h2']) {
+    const patch = lab.path(guest, '.test-patch');
+    writeFileSync(patch, '.sshAddress = "192.0.2.1"');
+    assert.match(run('ssh').stderr, /loopback SSH/);
+    writeFileSync(patch, '.cpus = 9');
+    assert.match(run('altered').stderr, /altered guest/);
+    unlinkSync(patch);
+  }
+  unlinkSync(lab.path('cnv-lab-h2', '.canaveral-lab-owner'));
+  assert.match(run('unowned').stderr, /not owned/);
+  assert.ok(!lab.calls().includes('/usr/bin/node'));
+});
+
+test('phase1 move probe rejects invalid ordering, identity, media, timing and failed guests', async t => {
+  const { lab, command, env, output, run } = moveFixture(t);
+  for (const name of ['crossed', 'order', 'media', 'late', 'failure', 'missing', 'old']) {
+    const result = run(name);
+    assert.notEqual(result.status, 0);
+    if (name === 'old') assert.match(result.stderr, /cnv-lab-h2 failed preflight/);
+    else assert.match(result.stderr, ['failure', 'missing'].includes(name) ? /failed|refused/ : /Invalid move evidence/);
+    assert.equal(result.stdout, '');
+    assert.ok(!existsSync(join(output(name), 'move.json')));
+    assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
+  }
+  const result = await lab.interrupt([...command, output('abort')], { ...env, LAB_TEST_MOVE_CASE: 'interrupt' });
+  assert.notEqual(result.status, 0);
+  assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
+  assert.ok(!existsSync(join(output('abort'), 'move.json')));
+  assert.match(read(lab.path('cnv-lab-c1', 'stop-request')), /^canaveral-lab-move-[-0-9a-f]{36}\.service$/);
+});
+
 test('phase1 boot probe binds both host slots to the staged runtime and identical media', t => {
   const { lab, args, env, kernel, busybox } = probeFixture(t);
   const { initrd, marker } = bootMedia(kernel, busybox);
@@ -1299,7 +1380,7 @@ test('phase1 provisions a runtime without downloading build tools', t => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /runtime tools ready/);
   const commands = read(calls);
-  for (const name of ['qemu-system-arm', 'qemu-utils', 'jq', 'nftables', 'iproute2', 'kmod']) {
+  for (const name of ['qemu-system-arm', 'qemu-utils', 'jq', 'nftables', 'iproute2', 'kmod', 'nodejs']) {
     assert.ok(commands.split(/\s+/).includes(name));
   }
   assert.doesNotMatch(commands, /build-essential|pkg-config|git|sysctl/);

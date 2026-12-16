@@ -205,8 +205,14 @@ On a revision that also includes the separate-process supervisor test,
 build with `--supervised` and stage the resulting five-file runtime.
 With approval for the native rehearsal, run
 [`lab renewal-probe`](../tools/lab/cluster.md#check-renewal-and-watchdog-expiry-on-both-hosts)
-on each host. Each run uses its own single-voter fixture. Cluster placement
-and failover require separate evidence.
+on each host. Each run uses its own single-voter fixture.
+
+With the supervised move test in the same build,
+[`lab move-probe`](../tools/lab/cluster.md#move-the-stateless-vm-between-workers)
+coordinates a planned restart from h1 to h2. One control guest runs all
+four SQLite voters. The source must confirm its stop before the destination
+can start. Independent voter guests and host-loss failover still require
+separate runs.
 
 ### Recovery states
 
