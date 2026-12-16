@@ -259,6 +259,7 @@ coverage:
       - feature:lab_apple_lifecycle_evidence
       - feature:lab_linux_cluster_profile
       - feature:lab_linux_phase1_profile
+      - feature:lab_linux_phase1_runtime_staging
       - feature:lab_linux_phase1_nested_capacity
       - feature:lab_linux_phase1_inventory_integrity
       - feature:lab_linux_cluster_guest_provisioning
@@ -301,6 +302,11 @@ coverage:
           - "lab::macOS slot provisioning keeps the full supplied root inventory"
           - "lab::Apple evidence keeps only helper lifecycle events for the requested PID"
           - "lab::cluster profile sizes three guests and reserves host resources"
+          - "lab::phase1 stage sends only a pinned build to a running owned slot and verifies the receipt"
+          - "lab::phase1 stage interruption releases the lock and leaves a running guest ready"
+          - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
+          - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
+          - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
           - "lab::phase1 reserves the full six guests from the first create"
@@ -346,6 +352,11 @@ coverage:
           - "lab::macOS slot provisioning keeps the full supplied root inventory"
           - "lab::Apple evidence keeps only helper lifecycle events for the requested PID"
           - "lab::cluster profile sizes three guests and reserves host resources"
+          - "lab::phase1 stage sends only a pinned build to a running owned slot and verifies the receipt"
+          - "lab::phase1 stage interruption releases the lock and leaves a running guest ready"
+          - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
+          - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
+          - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
           - "lab::phase1 reserves the full six guests from the first create"

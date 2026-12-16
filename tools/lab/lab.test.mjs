@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync,
+  chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync,
   rmSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -652,6 +652,224 @@ const phase1Env = {
   CANAVERAL_LAB_PROFILE: 'phase1',
   LAB_TEST_FREE_KIB: String(146 * KiBPerGiB),
 };
+
+const stageCommit = 'a'.repeat(40);
+const stageNames = ['canaverald', 'canaveral', 'qemu-helper', 'qemu-native'];
+const stageHash = bytes => createHash('sha256').update(bytes).digest('hex');
+const stageJson = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
+function phase1Build(files) {
+  const binaries = files.map((bytes, i) => ({ name: stageNames[i], sha256: stageHash(bytes), size: bytes.length }));
+  return {
+    target: 'linux-arm64', commit: stageCommit, versions: { canaverald: '0.10.0', canaveral: '0.10.0' },
+    binaries, state_format: { schema: 3, raft: 2, snapshot: 'S1' }, openapi_sha256: stageHash('api\n'),
+  };
+}
+
+// Minimal ELF headers with a null section. These fixtures never execute on the host.
+function phase1Elf(name) {
+  const bytes = Buffer.alloc(128);
+  bytes.write('\x7fELF\x02\x01\x01', 'latin1');
+  bytes.writeUInt16LE(183, 18);
+  bytes.writeBigUInt64LE(64n, 40);
+  bytes.writeUInt16LE(64, 58);
+  bytes.writeUInt16LE(1, 60);
+  return Buffer.concat([bytes, Buffer.from(name)]);
+}
+
+function stageFixture(t) {
+  const lab = fixture(t, { freshHome: true });
+  const guest = 'cnv-lab-h1';
+  const create = lab.run(['create', guest], phase1Env);
+  assert.equal(create.status, 0, create.stderr);
+  const dir = join(lab.root, 'build with spaces');
+  mkdirSync(dir);
+  const files = stageNames.map(phase1Elf);
+  files.forEach((bytes, i) => writeFileSync(join(dir, stageNames[i]), bytes));
+  const manifest = stageJson(phase1Build(files));
+  const stage = (env = {}, record = manifest, pin = stageHash(record), ref = stageCommit) => {
+    writeFileSync(join(dir, 'phase1.json'), record);
+    return lab.run(['stage', guest, dir, ref, pin], {
+      ...phase1Env, LAB_TEST_INSTANCE_STATUS: 'Running', ...env,
+    });
+  };
+  return { lab, guest, dir, files, manifest, stage };
+}
+
+test('phase1 stage sends only a pinned build to a running owned slot and verifies the receipt', t => {
+  const { lab, stage, guest, manifest, files } = stageFixture(t);
+  const before = lab.calls().filter(c => c === 'shell').length;
+  assert.match(stage({ CANAVERAL_LAB_PROFILE: 'default' }).stderr, /requires the phase1 profile/);
+  assert.match(stage({ LAB_TEST_INSTANCE_STATUS: 'Stopped' }).stderr, /running guest/);
+  const patch = lab.path(guest, '.test-patch');
+  writeFileSync(patch, '.sshAddress = "0.0.0.0"');
+  assert.match(stage().stderr, /loopback SSH/);
+  writeFileSync(patch, '.config.mounts = [{location:"~"}]');
+  assert.match(stage().stderr, /altered guest/);
+  unlinkSync(patch);
+  assert.equal(lab.calls().filter(c => c === 'shell').length, before);
+  const result = stage();
+  assert.equal(result.status, 0, result.stderr);
+  const pin = stageHash(manifest);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    guest, commit: stageCommit, build_sha256: pin, version: '0.10.0', target: 'linux-arm64',
+    directory: '/opt/canaveral-lab/runtimes/' + pin,
+  });
+  assert.deepEqual(readFileSync(lab.archive), Buffer.concat([manifest, ...files]));
+  assert.match(stage({ LAB_TEST_STAGE_REPLY: '{}' }).stderr, /did not confirm/);
+  assert.match(stage({ LAB_TEST_FAIL: 'stage' }).stderr, /transfer or verification failed/);
+  assert.equal(existsSync(lab.path('.canaveral-lab-lock')), false);
+  unlinkSync(lab.path(guest, '.canaveral-lab-provisioned'));
+  assert.match(stage().stderr, /provisioned/);
+  unlinkSync(lab.path(guest, '.canaveral-lab-owner'));
+  assert.match(stage().stderr, /not owned/);
+});
+
+test('phase1 stage interruption releases the lock and leaves a running guest ready', async t => {
+  const { lab, dir, guest, manifest } = stageFixture(t);
+  writeFileSync(join(dir, 'phase1.json'), manifest);
+  const result = await lab.interrupt(['stage', guest, dir, stageCommit, stageHash(manifest)], {
+    ...phase1Env, LAB_TEST_INSTANCE_STATUS: 'Running', LAB_TEST_HANG: 'stage',
+  });
+  assert.equal(result.status, 143, result.stderr);
+  assert.equal(stateOf(lab.path(guest)), 'state ready');
+  assert.equal(existsSync(lab.path('.canaveral-lab-lock')), false);
+  assert.ok(!lab.calls().includes('stop'));
+});
+
+test('phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer', t => {
+  const { lab, dir, files, manifest, stage } = stageFixture(t);
+  const before = lab.calls().filter(c => c === 'shell').length;
+  assert.match(stage({}, manifest, 'b'.repeat(64)).stderr, /digest/);
+  assert.match(stage({}, manifest, undefined, 'b'.repeat(40)).stderr, /Wrong phase 1/);
+  assert.match(stage({}, Buffer.concat([manifest, Buffer.from('\n')])).stderr, /record/);
+  for (const patch of [{ target: 'linux-x86_64' }, { test_data: true }, { binaries: [] },
+    { versions: { canaverald: '1.0.0', canaveral: '1.1.0' } }]) {
+    assert.notEqual(stage({}, stageJson({ ...phase1Build(files), ...patch })).status, 0);
+  }
+  const helper = join(dir, 'qemu-helper');
+  files[2].writeUInt16LE(62, 18);
+  writeFileSync(helper, files[2]);
+  assert.match(stage().stderr, /differs from the build record/);
+  assert.match(stage({}, stageJson(phase1Build(files))).stderr, /executable for linux-arm64/);
+  unlinkSync(helper);
+  symlinkSync(join(dir, 'canaveral'), helper);
+  assert.notEqual(stage().status, 0);
+  assert.equal(lab.calls().filter(c => c === 'shell').length, before);
+});
+
+// The Linux job uses the GNU tools in the guest. Adapt the differing BSD
+// command options on macOS, keeping the real byte streams and digests.
+function linuxStageTools(lab) {
+  lab.executable('uname', '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac\n');
+  if (process.platform !== 'darwin') return;
+  lab.executable('sha256sum', '#!/bin/sh\nexec shasum -a 256 "$@"\n');
+  lab.executable('stat', '#!/bin/bash\ncase "$2" in %s) statfmt=%z ;; %a) statfmt=%Lp ;; esac\nexec /usr/bin/stat -f "$statfmt" "${!#}"\n');
+  lab.executable('dd', `#!/bin/bash
+for arg do
+  case $arg in count=*) exec /bin/dd bs=1 count="\${arg#count=}" 2>/dev/null ;; esac
+done
+exit 2
+`);
+  lab.executable('mv', '#!/bin/bash\n[[ $1 == -nT && $2 == -- ]] || exit 2\n[[ -e $4 || -L $4 ]] || exec /bin/mv "$3" "$4"\n');
+  lab.executable('timeout', '#!/bin/sh\nshift 3\nexec "$@"\n');
+}
+
+function stageScripts() {
+  return [
+    '#!/bin/sh\ncase "$1" in --version) echo canaverald 0.10.0 ;; --state-format-version) echo schema=3 raft=2 snapshot=S1 ;; --openapi) echo api ;; *) exit 2 ;; esac\n',
+    '#!/bin/sh\necho canaveral 0.10.0\n',
+    '#!/bin/sh\nexit 2\n',
+    '#!/bin/sh\ntest "$1" = --list && echo "real_qemu_kvm_boot: test"\n',
+  ].map(text => Buffer.from(text));
+}
+
+test('phase1 builder pins all four artifacts and refuses a different source or missing probe', t => {
+  const lab = fixture(t);
+  linuxStageTools(lab);
+  const scripts = stageScripts();
+  const build = phase1Build(scripts);
+  const source = join(lab.root, 'checkout');
+  mkdirSync(join(source, 'src/core/api'), { recursive: true });
+  mkdirSync(join(source, 'tools/lab'), { recursive: true });
+  const builder = join(source, 'tools/lab/build-phase1.sh');
+  copyFileSync(new URL('./build-phase1.sh', import.meta.url), builder);
+  writeFileSync(join(source, 'src/core/api/openapi.json'), 'api\n');
+  scripts.forEach((bytes, i) => writeFileSync(join(source, stageNames[i]), bytes, { mode: 0o755 }));
+  const { openapi_sha256, ...release } = build;
+  writeFileSync(join(source, 'release-build.json'), stageJson({ ...release, binaries: build.binaries.slice(0, 2) }));
+  lab.executable('git', '#!/bin/sh\ncase "$1" in rev-parse) echo ' + stageCommit + ' ;; status) exit 0 ;; *) exit 2 ;; esac\n');
+  // Write a local fixture file. This test never invokes the real Cargo toolchain.
+  writeFileSync(join(lab.root, 'bin', 'cargo'), `#!/bin/bash
+set -eu
+out="$CARGO_TARGET_DIR/release"
+mkdir -p "$out/examples"
+case "$1" in
+  build)
+    cp canaverald canaveral "$out"
+    cp qemu-helper "$out/examples" ;;
+  test)
+    [[ " $* " == *' --no-run '* ]] || exit 2
+    cp qemu-native "$out"
+    jq -cn --arg exe "$out/qemu-native" '{reason:"compiler-artifact",target:{name:"native",kind:["test"]},executable:$exe}' ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+  lab.executable('node', `#!/bin/bash
+[[ $1 == tools/release/cli.mjs && $2 == describe && $3 == --build && $5 == --target && $6 == linux-arm64 ]] || exit 2
+cp release-build.json "$4/build.json"
+`);
+  const run = ref => spawnSync('bash', [builder, ref], {
+    cwd: lab.root, encoding: 'utf8', env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH },
+  });
+  assert.match(run('b'.repeat(40)).stderr, /clean checkout/);
+  const result = run(stageCommit);
+  assert.equal(result.status, 0, result.stderr);
+  const dir = /^directory=(.*)$/m.exec(result.stdout)[1];
+  const bytes = readFileSync(join(dir, 'phase1.json'));
+  assert.deepEqual(bytes, stageJson(build));
+  assert.ok(result.stdout.includes(stageHash(bytes)));
+  writeFileSync(join(source, 'qemu-native'), '#!/bin/sh\necho other: test\n');
+  assert.notEqual(run(stageCommit).status, 0);
+  writeFileSync(join(source, 'qemu-helper'), source);
+  assert.match(run(stageCommit).stderr, /builder path/);
+});
+
+test('phase1 guest verifies all bytes before probing and publishes only a complete runtime', t => {
+  const lab = fixture(t);
+  linuxStageTools(lab);
+  const receiver = readFileSync(new URL('./stage-guest.sh', import.meta.url), 'utf8');
+  const files = stageScripts();
+  const build = phase1Build(files);
+  const runtimes = join(lab.root, 'runtimes');
+  function run(record = build, change = bytes => bytes) {
+    const manifest = stageJson(record);
+    const parts = [manifest, ...files];
+    return spawnSync('bash', ['-c', receiver, 'stage-guest', stageCommit, stageHash(manifest),
+      ...parts.map(p => String(p.length))], {
+      env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH },
+      cwd: lab.root, input: change(Buffer.concat(parts)), encoding: 'utf8',
+    });
+  }
+  assert.notEqual(run(build, bytes => bytes.subarray(0, -1)).status, 0);
+  assert.notEqual(run(build, bytes => Buffer.concat([bytes, Buffer.from([0])])).status, 0);
+  assert.match(run(build, bytes => { bytes[bytes.length - 1] ^= 1; return bytes; }).stderr, /SHA-256 mismatch for qemu-native/);
+  assert.match(run({ ...build, openapi_sha256: 'b'.repeat(64) }).stderr, /SHA-256 mismatch/);
+  assert.match(run({ ...build, state_format: { ...build.state_format, raft: 3 } }).stderr, /state-format-version/);
+  assert.deepEqual(readdirSync(runtimes), []);
+  const pin = stageHash(stageJson(build));
+  for (let i = 0; i < 2; i++) {
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).build_sha256, pin);
+    assert.deepEqual(readdirSync(runtimes), [pin]);
+  }
+  const binary = join(runtimes, pin, 'canaverald');
+  writeFileSync(binary, 'different');
+  assert.match(run().stderr, /published runtime differs/);
+  assert.equal(read(binary), 'different');
+  assert.deepEqual(readdirSync(runtimes), [pin]);
+});
+
 const hostAgent = (pid, dir) => `${pid} /opt/homebrew/bin/limactl hostagent --pidfile ${dir}/ha.pid`;
 
 test('phase1 is opt-in and creates only its six nested role slots', t => {

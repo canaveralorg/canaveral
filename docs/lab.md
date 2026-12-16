@@ -193,7 +193,11 @@ inconsistent or unreadable inventory refuses the boot. These are checks
 at create or start time, so avoid starting other VMs during setup.
 
 See the [phase 1 setup](../tools/lab/cluster.md#phase-1-capacity-preflight)
-for commands and the limits of the rehearsal evidence.
+for commands and the limits of the rehearsal evidence. Use
+[`lab stage`](../tools/lab/cluster.md#stage-the-phase-1-runtime) to deliver
+the same pinned Linux ARM64 runtime to every slot without a native build
+in a guest. It verifies the daemon, CLI, QEMU helper and native boot
+test. Running the boot test requires separate operator approval.
 
 ### Recovery states
 

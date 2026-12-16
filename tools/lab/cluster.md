@@ -36,13 +36,80 @@ with the same profile and home for a retained guest. Use `lab stop NAME`
 to shut it down and retain its disk. The three-guest build recipe below
 uses the `cluster` profile and its own dedicated home.
 
-Plan to supply prebuilt Linux ARM64 binaries with a recorded ref and
-verified checksums. The phase1 profile covers slot sizing, preflight and
-guest lifecycle. Transfer and verification of prebuilt binaries, runtime
-orchestration, real nested I/O and failover still require separate
-verification. Opening `/dev/kvm` checks device access. D106's workload
-and fault evidence requires the running workload and timestamps from both
-sides. D104 still governs release trials.
+## Stage the phase 1 runtime
+
+Use a separate, trusted Linux ARM64 builder at the intended commit. Use
+the [release build environment](../../.github/workflows/release-candidate.yaml)
+with Debian 12, the pinned Rust toolchain, Node 24, jq and Git. From a
+clean checkout, set `COMMIT` to the reviewed full Git SHA and run
+
+```bash
+bash tools/lab/build-phase1.sh "$COMMIT"
+```
+
+The builder uses two Cargo jobs. It builds the release daemon and CLI, the
+QEMU watchdog helper and the existing [native KVM boot test](../../src/core/compute/backends/vm/tests/native.rs).
+It lists the test without booting a VM. The daemon must return the exact
+OpenAPI document from the checkout. The builder writes a lab-only
+`phase1.json` alongside the release tool's two-binary `build.json`.
+Keep the commit and the printed SHA-256 of `phase1.json` with the build
+evidence. The digest identifies trusted output. It cannot authenticate
+an unknown builder.
+
+Copy the printed runtime directory to the Mac. Use the commit and digest
+from the trusted build log as `COMMIT` and `PIN`. Set `BUILD_DIR` to the
+local directory. Reuse the profile, home and running guests from the
+[capacity preflight](#phase-1-capacity-preflight). Add `cnv-lab-c4` to
+the list for the four-voter case. Store the receipts in a new directory.
+
+```bash
+set -euo pipefail
+lab=tools/lab/lab
+evidence=$(mktemp -d "$HOME/phase1-runtime.XXXXXXXX")
+printf 'Runtime receipts in %s\n' "$evidence"
+for guest in cnv-lab-c1 cnv-lab-c2 cnv-lab-c3 cnv-lab-h1 cnv-lab-h2; do
+  "$lab" stage "$guest" "$BUILD_DIR" "$COMMIT" "$PIN" > "$evidence/$guest.json"
+done
+runtime="/opt/canaveral-lab/runtimes/$PIN"
+binary="$runtime/canaverald"
+"$lab" run cnv-lab-h1 -- "$binary" --state-format-version
+```
+
+Staging requires a running, owned, provisioned slot with its recorded
+role and effective configuration. The Mac checks the pinned record, all
+four file sizes and digests, Linux ARM64 headers and the glibc 2.36
+floor. The record is limited to 64 KiB and the four executables together
+to 256 MiB. The guest verifies all bytes before running version, state
+format, OpenAPI and test inventory probes as the lab user. It publishes
+the directory only after every check passes. A replay verifies the
+existing copy. A different build gets a separate directory and leaves
+running daemons alone. An interrupted connection may lose the receipt
+after publication. Repeat the same command to verify the result. A guest
+crash can leave an unused `.incoming.*` directory. Account for that space
+before another run or recreate the disposable slot.
+
+On an operator-approved Linux guest with the boot media already present,
+use the [native test inputs](../../src/core/compute/backends/vm/README.md#linux-qemu)
+and the intended worker identity. Set the paths below to absolute paths
+**inside the guest**. Supply `CNV_QEMU_INITRD` or `CNV_QEMU_CGROUP` when
+the boot configuration requires one.
+
+```bash
+"$lab" run cnv-lab-h1 -- env \
+  CNV_QEMU_HELPER="$runtime/qemu-helper" \
+  CNV_QEMU_SYSTEM=/usr/bin/qemu-system-aarch64 CNV_QEMU_IMG=/usr/bin/qemu-img \
+  CNV_QEMU_BASE="$BASE" CNV_QEMU_BASE_SHA256="$BASE_SHA256" \
+  CNV_QEMU_KERNEL="$KERNEL" CNV_QEMU_CMDLINE="$CMDLINE" \
+  CNV_QEMU_SERIAL_MARKER="$MARKER" \
+  "$runtime/qemu-native" --ignored --exact real_qemu_kvm_boot --nocapture
+```
+
+Require one passing test on every intended workload host. A passing
+probe verifies the local driver can boot, observe the serial marker,
+pause, resume and stop a VM. The daemon [leaves the VM reconciler inactive](../../src/apps/daemon/src/config/compose.rs).
+Staging does not enrol a guest, activate remote VM execution or prove
+placement, migration or failover. D106 also requires fault evidence and
+timestamps from both sides. D104 still governs release trials.
 
 ## Provision and build
 

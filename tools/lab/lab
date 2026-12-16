@@ -54,6 +54,7 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab destroy NAME
        tools/lab/lab list
        tools/lab/lab clean NAME
+       tools/lab/lab stage NAME BUILD_DIR COMMIT SHA256
        tools/lab/lab sync NAME WORKTREE [REF]
        tools/lab/lab run NAME [--root] -- COMMAND [ARG...]
        tools/lab/lab forward NAME HOST_PORT GUEST_PORT
@@ -68,6 +69,8 @@ NAME is cnv-lab- followed by 1–24 lowercase letters, digits or hyphens
 (beginning and ending with a letter or digit). Create boots and provisions
 a new instance. Start retries any unfinished provisioning. Sync replaces
 the guest source snapshot, keeping the guest-local Cargo target directory.
+Stage verifies a phase1 build and streams it to a running phase1 guest.
+COMMIT is the full Git SHA and SHA256 pins the builder's phase1.json.
 Run streams guest output and returns the command's status.
 List shows lab guests, their recovery state and interrupted creates.
 Clean removes an interrupted create, or a lab guest that never became
@@ -109,6 +112,7 @@ fi
 case "$verb" in
   create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native)
     if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
+  stage) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
   *) bad_usage "unknown verb: $verb" ;;
 esac
 create_options=(--nested-virt=true)
@@ -124,6 +128,11 @@ case "$verb" in
     ;;
   list) [[ $# == 1 ]] || bad_usage 'list takes no arguments' ;;
   start|stop|destroy|clean|container-runtime) [[ $# == 2 ]] || bad_usage "$verb requires NAME" ;;
+  stage)
+    [[ $# == 5 && -d $3 && $4 =~ ^[0-9a-f]{40}$ && $5 =~ ^[0-9a-f]{64}$ ]] ||
+      bad_usage 'stage requires NAME BUILD_DIR COMMIT SHA256'
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'stage requires the phase1 profile'
+    ;;
   sync) [[ $# == 3 || $# == 4 ]] || bad_usage 'sync requires NAME WORKTREE [REF]' ;;
   networks-native|mesh-native|executor-native) [[ $# == 4 && -n $4 ]] || bad_usage "$verb requires NAME WORKTREE REF" ;;
   run) [[ $# -ge 4 ]] || bad_usage 'run requires NAME [--root] -- COMMAND [ARG...]' ;;
@@ -517,12 +526,17 @@ validate_effective() {
     description=$(jq -ce -s --arg name "$name" --arg dir "$instance" '
       select(length == 1) | .[0] | select(.name == $name and .dir == $dir)
     ' <<< "$description") || die "cannot verify the effective Lima configuration of $name"
+    if [[ $verb == stage ]]; then
+      jq -e '.status == "Running" and .sshAddress == "127.0.0.1"' <<< "$description" >/dev/null ||
+        die "stage requires a running guest with loopback SSH: $name"
+    fi
   fi
   expected=$(shape_json "$(field profile "$owner")" "$(field nested "$owner")") ||
     die "cannot read the recorded shape of $name"
   violations=$(effective_violations "$expected" <<< "$description") ||
     die "cannot read the effective Lima configuration of $name"
   if [[ -n $violations ]]; then
+    if [[ $verb == stage ]]; then die "stage refuses an altered guest configuration: $name"; fi
     write_state config-refused
     die "refusing to boot $name: its effective Lima configuration differs from the lab template in: ${violations//$'\n'/, }"
   fi
@@ -887,6 +901,14 @@ case "$verb" in
       fi
       printf '%s\tpending\t%s\tclean with lab clean %s\n' "$other_name" "$(field state "$record")" "$other_name"
     done
+    ;;
+  stage)
+    lock_lifecycle
+    check_owner
+    [[ $(state_of "$instance") == ready && -f $instance/$provisioned_name && ! -L $instance/$provisioned_name ]] ||
+      die "stage requires a provisioned, ready guest: $name"
+    validate_effective
+    supervise node "$script_dir/stage-phase1.mjs" "$name" "$@"
     ;;
   sync)
     worktree=$(cd "$1" && pwd -P) || die 'cannot open worktree'

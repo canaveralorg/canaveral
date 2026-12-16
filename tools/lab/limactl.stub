@@ -104,6 +104,16 @@ case $verb in
       printf 'guest stderr\n' >&2
       exit "$LAB_TEST_COMMAND_STATUS"
     fi
+    if [[ $1 == --start=false && $2 == --reconnect=false && $3 == --workdir && $4 == /opt/canaveral-lab ]]; then
+      [[ $6 == /bin/bash && $7 == -c && $9 == stage-guest && $# == 16 ]] || exit 2
+      cat > "$LAB_TEST_ARCHIVE"
+      hang stage
+      fail stage
+      if [[ -n ${LAB_TEST_STAGE_REPLY:-} ]]; then printf '%s\n' "$LAB_TEST_STAGE_REPLY"; exit; fi
+      head -c "${12}" "$LAB_TEST_ARCHIVE" |
+        jq -c --arg pin "${11}" '{commit,target,version:.versions.canaverald,build_sha256:$pin}'
+      exit
+    fi
     if [[ $2 == /opt/canaveral-lab ]]; then
       cat > "$LAB_TEST_ARCHIVE"
     fi
