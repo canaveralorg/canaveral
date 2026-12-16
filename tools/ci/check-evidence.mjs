@@ -56,13 +56,15 @@ function splitRow(line) {
 
 const codes = text => [...text.matchAll(/`([^`]+)`/g)].map(match => match[1]);
 
-// D107 applies only to the macOS installer. The linked report is still
-// reviewed for what happened inside the guest.
+// D107 and D108 apply only to the named installer platforms.
+const installerVMs = new Map([['macos-arm64', 'macos-vm'], ['linux-x86_64', 'linux-vm']]);
+
 function installerEnvironment(fields, platform) {
-  const environments = fields.filter(field => field === 'physical' || field === 'macos-vm');
+  const environments = fields.filter(field => field === 'physical' || field.endsWith('-vm'));
   if (environments.length !== 1) return 'requires one installer environment';
   if (environments[0] === 'physical') return;
-  if (platform !== 'macos-arm64') return 'requires a physical machine';
+  if (!installerVMs.has(platform)) return 'requires a physical machine';
+  if (environments[0] !== installerVMs.get(platform)) return 'does not match the installer VM platform';
   const boot = key => {
     const values = fields.filter(field => field.startsWith(key + '='));
     if (values.length !== 1) return;

@@ -146,8 +146,9 @@ code. `node tools/ci/check-evidence.mjs` compares the
 [evidence matrix](evidence.md) with the coverage map: every capability has a
 family, every family has a capability and an owned job, every cell uses the
 matrix vocabulary and every `trial record` links a tracked record and a
-revision. Installer trials declare their environment. The macOS VM exception
-requires two increasing guest boot times. The checker reports unmet
+revision. Installer trials declare their environment. Linux x86-64 and
+macOS arm64 VM records require the matching platform label and two
+increasing guest boot times. The checker reports unmet
 [mandatory proofs](evidence.md#mandatory-proof) and blocks final releases
 until each has a trial record or the alternative listed for its platform.
 `node tools/ci/dependency-graph.mjs --check` regenerates the

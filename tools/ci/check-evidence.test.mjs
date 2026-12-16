@@ -132,7 +132,7 @@ test('(e) a mandatory proof needs a trial record in its cell', () => {
   ]);
 });
 
-test('only the macOS installer accepts a VM trial with a recorded guest reboot', () => {
+test('installer VM trials require the matching platform and a recorded guest reboot', () => {
   const check = (index, fields) => {
     const cells = Array(3).fill('`not claimed`');
     cells[index] = '`trial record` ([record](../records/run.md), `0123abcd`, ' + fields + ')';
@@ -140,16 +140,20 @@ test('only the macOS installer accepts a VM trial with a recorded guest reboot',
       .replace(/^\| `installer` \| `hosted CI job` .*$/m, '| `installer` | ' + cells.join(' | ') + ' |');
     return checkEvidence(markdown, map, { exists });
   };
-  const guest = '`macos-vm`, `boot-before=100`, `boot-after=200`';
   for (const index of [0, 1, 2]) assert.deepEqual(check(index, '`physical`'), []);
-  for (const index of [0, 1]) assert.match(check(index, guest)[0], /requires a physical machine/);
-  assert.deepEqual(check(2, guest), []);
-  for (const fields of ['unknown', guest + ', `physical`']) {
-    assert.match(check(2, fields)[0], /requires one installer environment/);
-  }
-  for (const fields of ['`macos-vm`', guest.replace('200', '100'), guest.replace('200', '99'),
-    guest.replace('200', 'bad'), guest + ', `boot-after=300`']) {
-    assert.match(check(2, fields)[0], /requires increasing guest boot times/);
+  for (const [index, vm] of [[0, '`linux-vm`'], [2, '`macos-vm`']]) {
+    const guest = vm + ', `boot-before=100`, `boot-after=200`';
+    assert.deepEqual(check(index, guest), []);
+    assert.match(check(1, guest)[0], /requires a physical machine/);
+    assert.match(check(2 - index, guest)[0], /does not match/);
+    assert.match(check(index, guest.replace(vm, '`other-vm`'))[0], /does not match/);
+    for (const fields of ['unknown', guest + ', `physical`', guest + ', ' + vm, '`macos-vm`, `linux-vm`']) {
+      assert.match(check(index, fields)[0], /requires one installer environment/);
+    }
+    for (const fields of [vm, guest.replace('200', '100'), guest.replace('200', '99'),
+      guest.replace('200', 'bad'), guest + ', `boot-after=300`', guest + ', `boot-before=50`']) {
+      assert.match(check(index, fields)[0], /requires increasing guest boot times/);
+    }
   }
 });
 
@@ -225,4 +229,5 @@ test('the command reports blockers to the job summary and fails only a final rel
   assert.throws(() => run('--release', 'v0.10.0'), /is not X\.Y\.Z or X\.Y\.Z-rc\.N/);
   assert.throws(() => run('--final'), /Usage/);
   if (/Release blockers/.test(report)) assert.throws(() => run('--release', '0.10.0'), error => /refuse final release 0\.10\.0/.test(error.stdout) && error.status === 1);
+  else assert.match(run('--release', '0.10.0'), /No release blockers/);
 });
