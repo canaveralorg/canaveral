@@ -422,6 +422,24 @@ This rehearsal exercises framework lifecycle observations on one Mac.
 Guest-side readiness, vsock listener provisioning and unattended
 first-boot setup are out of scope.
 
+## Check a planned VM move locally
+
+With the Rust dependencies cached, run the placement tests from the
+repository root. They need loopback sockets and start no lab guests.
+
+```sh
+cargo test --locked --offline -p canaverald --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests -- --test-threads=1
+```
+
+The move test enrols two host identities with one control voter. It starts
+and renews a VM on the first host, commits a drain and lets the lease
+expire. Control refuses to release the reservation until it receives the
+matching stop report. The test then starts the same workload with a fresh
+permit and run UUID on the second host and retries the first report.
+The driver and its clock are simulated. Nested KVM, a multi-voter cluster,
+host loss and failover timing still require separate rehearsals.
+
 ## Rehearsal map
 
 In the two-guest topology, one guest can run several daemons on separate

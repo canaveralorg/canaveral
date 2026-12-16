@@ -48,6 +48,261 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
     };
     let (stop, server) =
         serve_renewal_listener(listener, store.clone(), directory.path().to_owned(), lane);
+    let client = VmClient {
+        state,
+        key,
+        subject,
+    };
+    let (terminal, next, admission, retry) =
+        supervise(&store, &client, &checkpoint, work, false).await;
+    let generation = terminal.execution.execution_generation;
+    let report = terminal.report;
+    // Exercise the local node command and its durable retirement. The
+    // two-host test below sends the report over the placement connection.
+    let authority = store.leader_command_authority().await.unwrap();
+    let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let command = renewal::prepare(next, &roster, admission, authority).unwrap();
+    let receipt = store
+        .lookup_renewal_confirmation(authority.term, &command)
+        .await
+        .unwrap();
+    assert!(store
+        .renewal_commit_evidence(receipt.applied)
+        .await
+        .unwrap()
+        .is_some());
+    let cutoff = store.renewal_cutoff().await.unwrap().unwrap();
+    let submit = |report| {
+        let id = Uuid::new_v4();
+        Command::V2(CommandV2 {
+            actor: Actor::Node(subject.actor()),
+            at: now(),
+            operation: Some(Operation {
+                id,
+                fingerprint: Fingerprint::of(id.as_bytes()),
+            }),
+            if_match: None,
+            mutation: Mutation::ReportPermanent { object, report },
+        })
+    };
+    let mut stale = report.clone();
+    stale.generation += 1;
+    assert_eq!(
+        settle(&store, submit(stale)).await,
+        Applied::Rejected(ErrorCode::PermanentReportStale)
+    );
+    store.sign_renewal(&receipt, |_, _| ()).await.unwrap();
+    let stop_command = submit(report.clone());
+    let result = settle(&store, stop_command.clone()).await;
+    assert!(matches!(result, Applied::Recorded { .. }), "{result:?}");
+    assert_eq!(settle(&store, stop_command).await, result);
+    assert_eq!(settle(&store, submit(report)).await, result);
+    use canaveral_store::replication::RenewalError::ConfirmationUnavailable;
+    assert_eq!(
+        store
+            .sign_renewal(&receipt, |_, _| panic!("retired VM reached signing"))
+            .await,
+        Err::<(), _>(ConfirmationUnavailable)
+    );
+    assert!(client.authorize(retry).await.is_err());
+    let check_retired = async |db: &SqliteStore| {
+        assert!(matches!(
+            db.lookup_renewal_confirmation(authority.term, &command)
+                .await,
+            Err(ConfirmationUnavailable)
+        ));
+        assert_eq!(
+            db.renewal_commit_evidence(receipt.applied).await.unwrap(),
+            None
+        );
+        assert_eq!(db.renewal_cutoff().await.unwrap(), Some(cutoff));
+        let view = db
+            .read(Query {
+                actor: Actor::Internal,
+                at: 0,
+                kind: QueryKind::LeaseAdmission {
+                    execution_generation: generation,
+                },
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(view.value, View::LeaseAdmission(None)));
+    };
+    check_retired(&store).await;
+    let marker = store.marker();
+    stop.send(()).unwrap();
+    server.await.unwrap();
+    Arc::try_unwrap(store)
+        .ok()
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
+
+    let mut options = ReplicationOptions::new(peers);
+    options.gate = Arc::new(ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch));
+    options.membership_domain_effect = Some(Arc::new(ControlDomainEffect));
+    let reopened =
+        SqliteStore::open_replicated(directory.path().join("store.sqlite3"), marker, options)
+            .await
+            .unwrap();
+    check_retired(&reopened).await;
+    reopened.shutdown().await.unwrap();
+}
+
+struct VmClient {
+    state: MemberState,
+    key: KeyPair,
+    subject: SubjectId,
+}
+
+impl VmClient {
+    async fn exchange(&self, request: placement::Request) -> Result<placement::Reply, Failure> {
+        let (probe, _unused) = mesh::probe_channel();
+        member::contact_placement(&self.state, &self.key, request, probe).await
+    }
+    async fn authorize(&self, claim: VmClaim) -> Result<placement::Reply, Failure> {
+        self.exchange(placement::Request::AuthorizeVm {
+            claim: Box::new(claim),
+        })
+        .await
+    }
+    async fn report(&self, stop: &placement::VmStop) -> Result<(), Failure> {
+        let nonce = Uuid::new_v4();
+        let reply = self
+            .exchange(placement::Request::ReportVmStop {
+                nonce,
+                stop: Box::new(stop.clone()),
+            })
+            .await?;
+        assert!(matches!(
+            reply,
+            placement::Reply::VmStopped { nonce: echo, recipient, stop: reported, .. }
+                if echo == nonce && recipient == self.subject && *reported == *stop
+        ));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn vm_stop_acknowledgment_binds_the_host_request_and_controller() {
+    let HeartbeatTls {
+        listener,
+        acceptor,
+        checkpoint,
+        key,
+        issued,
+        heartbeat,
+        ..
+    } = heartbeat_tls().await;
+    let subject = issued.subject;
+    let ca = checkpoint.authorities.values().next().unwrap().clone();
+    let state = MemberState::placement_fixture(listener.local_addr().unwrap(), ca, issued)
+        .with_placement_checkpoint(checkpoint);
+    let client = VmClient {
+        state,
+        key,
+        subject,
+    };
+    let stop = placement::VmStop {
+        work: PermanentWork {
+            object: host_vm(subject, 0),
+            replica: 0,
+            permit: ReportPermit {
+                id: 1,
+                node: subject.actor(),
+                generation: VM_GENERATION,
+                reservation_revision: Some(2),
+                protection: PermanentProtection::Local,
+            },
+        },
+        execution: renewal::execution(heartbeat),
+        report: ReplicaReport {
+            replica: 0,
+            permit_id: 1,
+            generation: VM_GENERATION,
+            sequence: 1,
+            state: ReplicaState::Stopped,
+            exits: 0,
+            restarts: 0,
+            stop_evidence: Some(StopEvidence::ExitConfirmed),
+        },
+    };
+    for case in [
+        "exact",
+        "nonce",
+        "voter",
+        "recipient",
+        "run",
+        "permit",
+        "report",
+        "kind",
+    ] {
+        let server = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream = acceptor.accept(socket).await.unwrap();
+            let Request::PlacementV1 {
+                request:
+                    placement::Request::ReportVmStop {
+                        mut nonce,
+                        mut stop,
+                    },
+            } = read_frame(&mut stream, REQUEST_LIMIT).await.unwrap()
+            else {
+                panic!("expected a VM stop")
+            };
+            let mut controller = subject.actor();
+            let mut recipient = subject;
+            match case {
+                "nonce" => nonce = Uuid::new_v4(),
+                "voter" => controller.incarnation += 1,
+                "recipient" => recipient.incarnation += 1,
+                "run" => stop.execution.execution_generation = Uuid::new_v4(),
+                "permit" => stop.work.permit.reservation_revision = Some(3),
+                "report" => stop.report.sequence += 1,
+                "exact" | "kind" => {}
+                _ => unreachable!(),
+            }
+            let reply = if case == "kind" {
+                placement::Reply::SharedContainerHost { nonce }
+            } else {
+                placement::Reply::VmStopped {
+                    nonce,
+                    controller,
+                    recipient,
+                    stop,
+                }
+            };
+            write_frame(
+                &mut stream,
+                &Reply::PlacementV1 { reply },
+                placement::REPLY_BYTES,
+            )
+            .await
+            .unwrap();
+        };
+        let request = placement::Request::ReportVmStop {
+            nonce: Uuid::new_v4(),
+            stop: Box::new(stop.clone()),
+        };
+        let ((), result) = tokio::join!(server, client.exchange(request));
+        assert_eq!(result.is_ok(), case == "exact", "{case}");
+    }
+}
+
+async fn supervise(
+    store: &SqliteStore,
+    client: &VmClient,
+    checkpoint: &Checkpoint,
+    work: PermanentWork,
+    drain: bool,
+) -> (placement::VmStop, Heartbeat, LeaseAdmission, VmClaim) {
+    let directory = tempfile::tempdir().unwrap();
+    let subject = client.subject;
+    let state = &client.state;
+    let key = &client.key;
+    let controller = store_controller(store).await;
     let clock = BootClock::open().unwrap();
     let (boot, initial) = clock.sample().unwrap();
     let timing = Timing::new(TimingLimits {
@@ -70,7 +325,7 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         )
         .unwrap(),
     );
-    let trust = HostRenewalTrust::from_verified_checkpoint(&checkpoint).unwrap();
+    let trust = HostRenewalTrust::from_verified_checkpoint(checkpoint).unwrap();
     let driver = Arc::new(MemoryDriver::new(subject.installation_id));
     driver.advance(Duration::from_nanos(initial.0));
     let spec = VmSpec {
@@ -120,18 +375,7 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         heartbeat,
         retry: false,
     };
-    let contact = async |claim: VmClaim| {
-        let (probe, _unused) = mesh::probe_channel();
-        member::contact_placement(
-            &state,
-            &key,
-            placement::Request::AuthorizeVm {
-                claim: Box::new(claim),
-            },
-            probe,
-        )
-        .await
-    };
+    let contact = async |claim: VmClaim| client.authorize(claim).await;
     let mut missing_boot = claim;
     missing_boot.heartbeat.request.origin.boot = Uuid::nil();
     let mut missing_supervisor = claim;
@@ -150,12 +394,12 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         panic!("no VM authority")
     };
     let (admission, verified) = grant
-        .verified_vm(claim, subject, subject.actor(), &checkpoint)
+        .verified_vm(claim, subject, controller, checkpoint)
         .unwrap();
-    let mut issuer = subject.actor();
+    let mut issuer = controller;
     issuer.node_id = Uuid::new_v4();
     assert!(grant
-        .verified_vm(claim, subject, issuer, &checkpoint)
+        .verified_vm(claim, subject, issuer, checkpoint)
         .is_err());
     let retry = VmClaim {
         nonce: Uuid::new_v4(),
@@ -167,13 +411,13 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
     };
     assert_eq!(
         second
-            .verified_vm(retry, subject, subject.actor(), &checkpoint)
+            .verified_vm(retry, subject, controller, checkpoint)
             .unwrap()
             .0,
         admission
     );
     assert!(second
-        .verified_vm(claim, subject, subject.actor(), &checkpoint)
+        .verified_vm(claim, subject, controller, checkpoint)
         .is_err());
     let generation = heartbeat.execution.generation;
     let View::LeaseAdmission(recorded) = store
@@ -200,7 +444,7 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
     let mut other = claim;
     other.heartbeat.execution.generation = Uuid::new_v4();
     assert!(grant
-        .verified_vm(other, subject, subject.actor(), &checkpoint)
+        .verified_vm(other, subject, controller, checkpoint)
         .is_err());
     assert!(contact(other).await.is_err());
     release.send((admission, verified)).unwrap();
@@ -222,8 +466,8 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         driver.advance(Duration::from_nanos(advance));
         let next = transport.record_request(None).await.unwrap().unwrap();
         let reply = member::submit_heartbeat(
-            &state,
-            &key,
+            state,
+            key,
             next,
             Some(&clock),
             &mut member::HeartbeatWorker::default(),
@@ -241,6 +485,29 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         // Only the owning binding can see Running and issue another request.
         let renewed = transport.record_request(None).await.unwrap().unwrap();
         assert_eq!(renewed.execution, heartbeat.execution);
+        if drain {
+            let held = control_command(
+                store,
+                controller,
+                Mutation::SetPlacementHold {
+                    node: subject.actor(),
+                    expected_revision: vm_host_revision(store, subject).await,
+                    hold: PlacementHold {
+                        draining: true,
+                        fenced: false,
+                    },
+                },
+            )
+            .await;
+            assert!(matches!(held, Applied::Resource(_)), "{held:?}");
+            assert_eq!(
+                unassign(store, controller, subject, work).await,
+                Applied::Rejected(ErrorCode::PermanentBusy)
+            );
+            assert!(contact(retry).await.is_err());
+            // The owner continues to hold this execution until expiry.
+            transport.record_request(None).await.unwrap().unwrap();
+        }
         drop(transport);
         driver.advance(Duration::from_nanos(advance));
         (completion.await.unwrap(), next)
@@ -263,11 +530,122 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
     assert_eq!(expiry.execution, generation);
     assert_eq!(expiry.due.0, next.request.sent.0 + LEASE_DURATION_NS);
 
-    // Exercise the existing authenticated node command locally. Transport
-    // of VM reports from a remote host is a separate integration.
+    let report = stopped.expect("the supervisor must confirm this generation's halt");
+    (
+        placement::VmStop {
+            work,
+            execution: admission.execution,
+            report,
+        },
+        next,
+        admission,
+        retry,
+    )
+}
+
+async fn control_command(
+    store: &SqliteStore,
+    controller: NodeActor,
+    mutation: Mutation,
+) -> Applied {
+    let id = Uuid::new_v4();
+    settle(
+        store,
+        Command::V2(CommandV2 {
+            actor: Actor::Node(controller),
+            at: now(),
+            if_match: None,
+            operation: Some(Operation {
+                id,
+                fingerprint: Fingerprint::of(id.as_bytes()),
+            }),
+            mutation,
+        }),
+    )
+    .await
+}
+
+async fn unassign(
+    store: &SqliteStore,
+    controller: NodeActor,
+    host: SubjectId,
+    work: PermanentWork,
+) -> Applied {
+    control_command(
+        store,
+        controller,
+        Mutation::Unassign {
+            node: host.actor(),
+            expected_revision: vm_host_revision(store, host).await,
+            workload_id: permanent_assignment(work.object, work.replica),
+        },
+    )
+    .await
+}
+
+async fn admission_for_run(
+    store: &SqliteStore,
+    stop: &placement::VmStop,
+) -> Option<LeaseAdmission> {
+    let View::LeaseAdmission(value) = store
+        .read(Query {
+            actor: Actor::Internal,
+            at: 0,
+            kind: QueryKind::LeaseAdmission {
+                execution_generation: stop.execution.execution_generation,
+            },
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .value
+    else {
+        panic!("missing admission view")
+    };
+    value
+}
+
+#[tokio::test]
+async fn drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_stop() {
+    let RenewalFixture {
+        directory,
+        store,
+        listener,
+        authority,
+        operator,
+        checkpoint,
+        subject: control,
+        ..
+    } = RenewalFixture::start_with(CompactionOptions::default(), None, false).await;
+    let endpoint = listener.local_addr().unwrap();
+    let controller = control.actor();
+    let hosts = enrol_vm_hosts(&store, operator, &authority, directory.path(), 2).await;
+    let mut clients = hosts.into_iter().map(|(key, issued)| VmClient {
+        key,
+        subject: issued.subject,
+        state: MemberState::placement_fixture(endpoint, authority.certificate.clone(), issued)
+            .with_placement_checkpoint(checkpoint.clone()),
+    });
+    let source = clients.next().unwrap();
+    let destination = clients.next().unwrap();
+    assert_ne!(source.subject, destination.subject);
+    for peer in [&source, &destination] {
+        assert_ne!(peer.subject, control);
+        let node = fixture_node(&store, peer.subject.node_id).await;
+        assert!(!node.cluster.roles.control && node.cluster.roles.host.contains(&HostRole::Vm));
+    }
+    let work = place_host_vm(&store, operator, source.subject, 0)
+        .await
+        .work();
+    let destination_revision = ensure_vm_capacity(&store, operator, destination.subject).await;
+    let lane = Arc::new(renewal::Lane::for_single_voter(&store).await.unwrap());
+    let (stop, server) =
+        serve_renewal_listener(listener, store.clone(), directory.path().to_owned(), lane);
+    let (first, renewed, admitted, first_claim) =
+        supervise(&store, &source, &checkpoint, work, true).await;
     let authority = store.leader_command_authority().await.unwrap();
     let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
-    let command = renewal::prepare(next, &roster, admission, authority).unwrap();
+    let command = renewal::prepare(renewed, &roster, admitted, authority).unwrap();
     let receipt = store
         .lookup_renewal_confirmation(authority.term, &command)
         .await
@@ -278,66 +656,133 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         .unwrap()
         .is_some());
     let cutoff = store.renewal_cutoff().await.unwrap().unwrap();
-    let report = stopped.expect("the supervisor must confirm this generation's halt");
-    let submit = |report| {
-        let id = Uuid::new_v4();
-        Command::V2(CommandV2 {
-            actor: Actor::Node(subject.actor()),
-            at: now(),
-            operation: Some(Operation {
-                id,
-                fingerprint: Fingerprint::of(id.as_bytes()),
-            }),
-            if_match: None,
-            mutation: Mutation::ReportPermanent { object, report },
-        })
+    let assign = || Mutation::AssignPermanent {
+        object: work.object,
+        replica: work.replica,
+        generation: work.generation(),
+        node: destination.subject.actor(),
+        expected_revision: destination_revision,
     };
-    let mut stale = report.clone();
-    stale.generation += 1;
+    // Even physical stop at the owner is insufficient until Control
+    // receives the matching evidence.
     assert_eq!(
-        settle(&store, submit(stale)).await,
-        Applied::Rejected(ErrorCode::PermanentReportStale)
+        unassign(&store, controller, source.subject, work).await,
+        Applied::Rejected(ErrorCode::PermanentBusy)
     );
-    store.sign_renewal(&receipt, |_, _| ()).await.unwrap();
-    let stop_command = submit(report.clone());
-    let result = settle(&store, stop_command.clone()).await;
-    assert!(matches!(result, Applied::Recorded { .. }), "{result:?}");
-    assert_eq!(settle(&store, stop_command).await, result);
-    assert_eq!(settle(&store, submit(report)).await, result);
+    assert_eq!(
+        control_command(&store, controller, assign()).await,
+        Applied::Rejected(ErrorCode::AssignmentAlreadyReserved)
+    );
+    // Both the client and the committed admission check must reject a
+    // different owner, even when it supplies its own identity in both fields.
+    assert!(matches!(
+        destination.report(&first).await,
+        Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+    ));
+    let mut wrong_host = first.clone();
+    wrong_host.work.permit.node = destination.subject.actor();
+    wrong_host.execution.node = destination.subject.actor();
+    assert!(matches!(
+        destination.report(&wrong_host).await,
+        Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+    ));
+    let mut wrong_run = first.clone();
+    wrong_run.execution.execution_generation = Uuid::new_v4();
+    let mut wrong_origin = first.clone();
+    wrong_origin.execution.supervisor_origin += 1;
+    let mut wrong_revision = first.clone();
+    wrong_revision.work.permit.reservation_revision =
+        Some(work.permit.reservation_revision.unwrap() + 1);
+    let mut uncertain = first.clone();
+    uncertain.report.state = ReplicaState::Uncertain;
+    let mut absent = first.clone();
+    absent.report.stop_evidence = Some(StopEvidence::AbsenceConfirmed);
+    for invalid in [wrong_run, wrong_origin, wrong_revision, uncertain, absent] {
+        assert!(matches!(
+            source.report(&invalid).await,
+            Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+        ));
+    }
+    assert_eq!(admission_for_run(&store, &first).await, Some(admitted));
+    // Concurrent retransmission, then a later retry after reassignment.
+    let (a, b) = tokio::join!(source.report(&first), source.report(&first));
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(admission_for_run(&store, &first).await, None);
     use canaveral_store::replication::RenewalError::ConfirmationUnavailable;
     assert_eq!(
         store
-            .sign_renewal(&receipt, |_, _| panic!("retired VM reached signing"))
+            .sign_renewal(&receipt, |_, _| panic!("retired source reached signing"))
             .await,
         Err::<(), _>(ConfirmationUnavailable)
     );
-    assert!(contact(retry).await.is_err());
-    let check_retired = async |db: &SqliteStore| {
-        assert!(matches!(
-            db.lookup_renewal_confirmation(authority.term, &command)
-                .await,
-            Err(ConfirmationUnavailable)
-        ));
-        assert_eq!(
-            db.renewal_commit_evidence(receipt.applied).await.unwrap(),
-            None
-        );
-        assert_eq!(db.renewal_cutoff().await.unwrap(), Some(cutoff));
-        let view = db
-            .read(Query {
-                actor: Actor::Internal,
-                at: 0,
-                kind: QueryKind::LeaseAdmission {
-                    execution_generation: generation,
-                },
-            })
+    assert!(matches!(
+        store
+            .lookup_renewal_confirmation(authority.term, &command)
+            .await,
+        Err(canaveral_store::replication::RenewalError::ConfirmationUnavailable)
+    ));
+    assert_eq!(
+        store
+            .renewal_commit_evidence(receipt.applied)
             .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(view.value, View::LeaseAdmission(None)));
+            .unwrap(),
+        None
+    );
+    assert_eq!(store.renewal_cutoff().await.unwrap(), Some(cutoff));
+    assert!(source.authorize(first_claim).await.is_err());
+    let released = unassign(&store, controller, source.subject, work).await;
+    assert!(matches!(released, Applied::Recorded { .. }), "{released:?}");
+    let assigned = control_command(&store, controller, assign()).await;
+    assert!(matches!(assigned, Applied::Resource(_)), "{assigned:?}");
+    let result = control_command(
+        &store,
+        controller,
+        Mutation::PermitPermanentReport {
+            object: work.object,
+            replica: work.replica,
+            generation: work.generation(),
+            node: destination.subject.actor(),
+        },
+    )
+    .await;
+    let Applied::PermanentPermit(permit) = result else {
+        panic!("no replacement permit: {result:?}")
     };
-    check_retired(&store).await;
-    let marker = store.marker();
+    assert_ne!(work.permit.id, permit.id);
+    assert_eq!(permit.node, destination.subject.actor());
+    // Both independent host ledgers assigned the same local revision.
+    assert_eq!(
+        work.permit.reservation_revision,
+        permit.reservation_revision
+    );
+    let replacement = PermanentWork { permit, ..work };
+    let (second, renewed, current, _) =
+        supervise(&store, &destination, &checkpoint, replacement, false).await;
+    let authority = store.leader_command_authority().await.unwrap();
+    let command = renewal::prepare(renewed, &roster, current, authority).unwrap();
+    let destination_receipt = store
+        .lookup_renewal_confirmation(authority.term, &command)
+        .await
+        .unwrap();
+    assert_eq!(first.execution.workload_id, second.execution.workload_id);
+    assert_ne!(
+        first.execution.execution_generation,
+        second.execution.execution_generation
+    );
+    let applied = store.health().await.unwrap().last_applied;
+    source.report(&first).await.unwrap();
+    assert_eq!(store.health().await.unwrap().last_applied, applied);
+    let mut changed = first.clone();
+    changed.report.sequence += 1;
+    assert!(source.report(&changed).await.is_err());
+    assert_eq!(admission_for_run(&store, &second).await, Some(current));
+    store
+        .sign_renewal(&destination_receipt, |_, _| ())
+        .await
+        .unwrap();
+    destination.report(&second).await.unwrap();
+    assert_eq!(admission_for_run(&store, &second).await, None);
     stop.send(()).unwrap();
     server.await.unwrap();
     Arc::try_unwrap(store)
@@ -346,14 +791,4 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         .shutdown()
         .await
         .unwrap();
-
-    let mut options = ReplicationOptions::new(peers);
-    options.gate = Arc::new(ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch));
-    options.membership_domain_effect = Some(Arc::new(ControlDomainEffect));
-    let reopened =
-        SqliteStore::open_replicated(directory.path().join("store.sqlite3"), marker, options)
-            .await
-            .unwrap();
-    check_retired(&reopened).await;
-    reopened.shutdown().await.unwrap();
 }

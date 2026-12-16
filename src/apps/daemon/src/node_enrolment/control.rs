@@ -31,6 +31,8 @@ mod endpoints_control;
 mod ingress_control;
 #[path = "replica.rs"]
 pub(super) mod replica;
+#[cfg(any(test, feature = "native-host-fixture"))]
+mod vm_stop;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1653,6 +1655,26 @@ async fn placement_reply(
                 nonce,
                 recipient: subject,
                 progress,
+            }
+        }
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        placement::Request::ReportVmStop { nonce, stop } => {
+            if !services.replicated || !services.renewal.enabled() {
+                return Err(Failure::Api(ErrorCode::Unavailable));
+            }
+            if nonce.is_nil() {
+                return Err(Failure::Api(ErrorCode::InvalidRequest));
+            }
+            let checkpoint = current
+                .checkpoint
+                .as_ref()
+                .ok_or(Failure::Api(ErrorCode::Unavailable))?;
+            vm_stop::accept(&services, checkpoint, subject, &stop).await?;
+            placement::Reply::VmStopped {
+                nonce,
+                controller,
+                recipient: subject,
+                stop,
             }
         }
         #[cfg(any(test, feature = "native-host-fixture"))]

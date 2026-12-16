@@ -1507,6 +1507,20 @@ pub(super) async fn contact_placement(
             placement::Request::AuthorizeVm { claim } => Some(**claim),
             _ => None,
         };
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        let vm_stop = match &request {
+            placement::Request::ReportVmStop { nonce, stop } => {
+                if state.checkpoint.is_none()
+                    || nonce.is_nil()
+                    || stop.work.node() != certificate.subject.actor()
+                {
+                    return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
+                }
+                Some((*nonce, stop.clone()))
+            }
+            _ => None,
+        };
+        let report = matches!(&request, placement::Request::Report { .. });
         let floor = match &request {
             placement::Request::FenceFloor { nonce, executions } => {
                 Some((*nonce, executions.clone()))
@@ -1589,12 +1603,35 @@ pub(super) async fn contact_placement(
             placement::REPLY_BYTES
         };
         match read_frame(&mut stream, reply_limit).await? {
+            #[cfg(any(test, feature = "native-host-fixture"))]
             Reply::PlacementV1 {
                 reply:
-                    placement::Reply::Dispatch {
+                    placement::Reply::VmStopped {
+                        nonce,
+                        controller,
+                        recipient,
+                        stop,
+                    },
+            } => {
+                if controller != serving
+                    || recipient != certificate.subject
+                    || !vm_stop.is_some_and(|(expected, sent)| nonce == expected && stop == sent)
+                {
+                    return Err(crypto_error());
+                }
+                Ok(placement::Reply::VmStopped {
+                    nonce,
+                    controller,
+                    recipient,
+                    stop,
+                })
+            }
+            Reply::PlacementV1 {
+                reply:
+                    reply @ placement::Reply::Dispatch {
                         controller: member, ..
                     },
-            } if controller != Some(member) => Err(crypto_error()),
+            } if controller == Some(member) => Ok(reply),
             Reply::PlacementV1 {
                 reply: placement::Reply::Authority { grant },
             } => {
@@ -1713,15 +1750,9 @@ pub(super) async fn contact_placement(
                     snapshot,
                 })
             }
-            Reply::PlacementV1 { reply }
-                if claim.is_none()
-                    && floor.is_none()
-                    && endpoints.is_none()
-                    && project_endpoints.is_none()
-                    && network_sync.is_none() =>
-            {
-                Ok(reply)
-            }
+            Reply::PlacementV1 {
+                reply: reply @ placement::Reply::Reported { .. },
+            } if report => Ok(reply),
             Reply::Rejected { code } => Err(Failure::Api(code)),
             _ => Err(crypto_error()),
         }
