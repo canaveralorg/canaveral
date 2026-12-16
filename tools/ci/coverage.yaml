@@ -8500,6 +8500,9 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::deposed_leader_refuses_a_live_vm_heartbeat_and_the_host_stops_at_the_last_grant
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::one_way_raft_cut_deposes_the_old_leader_before_the_live_vm_moves
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::live_vm_renews_between_two_elections_and_moves_only_after_the_second_deadline
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::endpoints::move_endpoints_require_private_distinct_sockets
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
           - canaverald::compute::protected::tests::renewal::a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge
@@ -10496,6 +10499,9 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::deposed_leader_refuses_a_live_vm_heartbeat_and_the_host_stops_at_the_last_grant
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::one_way_raft_cut_deposes_the_old_leader_before_the_live_vm_moves
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::live_vm_renews_between_two_elections_and_moves_only_after_the_second_deadline
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::endpoints::move_endpoints_require_private_distinct_sockets
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
       - job: core/foundation-store
@@ -12513,6 +12519,8 @@ unhosted:
     reason: Requires a single Linux voter to prove self-admission with the real Linux clock and mesh worker kernel gate, then rehearse complete daemon and supervisor process restarts and control loss during a running workload.
   - capability: vm-native-kvm-boot
     reason: Requires approved Linux KVM hardware and pinned native QEMU and boot inputs
+  - capability: vm-native-kvm-supervised-move
+    reason: The real_kvm_move_between_supervisors test requires two approved KVM workers, private management relays and pinned stateless guest media
   - capability: vm-native-kvm-supervised-renewal
     reason: The separate_supervisor_confirms_real_kvm_watchdog_halt test requires an approved KVM worker and pinned stateless guest media
   - capability: vm-native-firmware-tap-cgroup
