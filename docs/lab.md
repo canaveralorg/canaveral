@@ -3,10 +3,11 @@
 Use the lab to run privileged Linux tests on an Apple silicon Mac. Each
 result is a **single-machine rehearsal**, except that phase 1 items 1, 2
 and 4 to 10 may be shown here with Linux guests (D106; see
-[what phase 1 must prove](architecture.md#what-phase-1-must-prove)). Phase 0
-release trials, the remaining phase 1 items and every Mac-host run require
-separate real machines, and phase 2 requires leasing each environment kind on
-real hardware.
+[what phase 1 must prove](architecture.md#what-phase-1-must-prove)). The
+[phase 0 macOS installer trial](#phase-0-macos-installer-trial) may use a
+clean macOS VM (D107). Linux x86-64 release trials, the remaining phase 1
+items and Mac-host workload runs still require real machines. Phase 2
+requires leasing each environment kind on real hardware.
 
 ## Harness invariants
 
@@ -270,6 +271,65 @@ the placement of QEMU and its watchdog. The installer uses a fresh
 systemd guest and the commands in `src/apps/daemon/install/TRIAL.md`
 on the installer ref.
 
+## Phase 0 macOS installer trial
+
+Use one disposable macOS 15 or later VM on Apple silicon for the 0.10.0
+single-node installer proof (D107). The guest has its own system accounts,
+launchd and persistent disk. Run every installation, reboot and removal
+step inside that guest. Keep the host and other guests untouched.
+
+On the host, check the budget immediately before provisioning the VM.
+Supply a trusted read-only restore image on an external disk.
+
+```sh
+tools/lab/apple-host installer-plan "$IPSW"
+```
+
+This read-only command reports the following limits. It neither reserves
+resources nor starts a VM. If it fails, or if the runner needs more than
+the planned allocation, defer the trial and reassess capacity.
+
+| Resource | Required headroom |
+| --- | --- |
+| CPU | Count active Lima vCPUs, add 4 for the guest and leave 4 logical CPUs for the host. Resolve unknown VMs first. |
+| Memory and load | Normal memory pressure, at least 40% projected free after allocating 8 GiB, and one-minute load below 12. |
+| Internal disk | Allow for a full IPSW copy, a 40 GiB guest disk and 1 GiB of work space under `/private/tmp`, leaving 25 GiB free. |
+| External disk | Leave 100 GiB free after allowing 40 GiB for a stopped disk and 1 GiB of work space. |
+
+1. Use a macOS VM runner with a private console for Setup Assistant and
+   access after reboot. Check restore compatibility, use a fresh disk,
+   guest-only administrator credentials and outbound NAT without host
+   mounts. The `tools/lab/apple` lifecycle rehearsal lacks the interactive
+   guest access this trial requires.
+2. In the guest, install cosign and [verify the published download](releasing.md#verify-a-download)
+   using the exact RC tag, for example `v0.10.0-rc.1`. Check the archive
+   digest and compare `install.sh` with the script at the tagged revision.
+   Keep both verified executables from the macOS arm64 archive outside
+   the installation directory.
+3. Follow [Install and inspect](../src/apps/daemon/install/TRIAL.md#install-and-inspect).
+   For the first install use `sh install.sh --version 0.10.0-rc.1` for RC1
+   with signature verification enabled. Compare the installed daemon with
+   the verified copy. Check account ownership, API and service status and
+   the unchanged PID on reinstall. Record `sysctl -n kern.boottime` before
+   and after rebooting **the guest**. Require a changed boot time, automatic
+   service startup and the original setup file before redeeming it once.
+   Verify CLI sign-in and status. A service restart alone cannot prove this.
+4. Follow [Remove](../src/apps/daemon/install/TRIAL.md#remove) with the
+   external `./canaverald` for the tested version. Verify reinstall retains
+   the installation ID, then purge and confirm removal. Shut down the guest.
+5. Write a Markdown trial record under `docs/`. Include the runner, host
+   and guest OS versions, allocation, redacted `installer-plan` output,
+   UTC times, release tag, revision, archive digest and cosign result.
+   Record both guest `kern.boottime` readings, the PID before and after the
+   first reinstall, the installation ID comparison after removal and
+   reinstall, and the result of every lifecycle check. Omit credentials and
+   private host identifiers. After success, link the record and revision
+   from the `installer` / `macos-arm64` [matrix cell](evidence.md#matrix)
+   as a `trial record`. Include `macos-vm` and both `sec` values in the
+   [required format](evidence.md#how-it-is-checked).
+   Run `node tools/ci/check-evidence.mjs --release 0.10.0`
+   to check the remaining independent requirements.
+
 ## Rehearse Apple virtualisation
 
 The rehearsal builds against the `SupervisorToken` type in `canaveral-vm`.
@@ -442,7 +502,7 @@ the exact workload and timing requirements.
 
 | Proof | Lab | Components | Topology and remaining gap | Evidence row |
 | --- | --- | --- | --- | --- |
-| 0. Single-node install | Partly | `canaveral-install` | A fresh Linux guest runs both roles under systemd. The guest CLI creates an organisation, project and key and checks them after a cold boot. The macOS half needs a separate Mac or a provisioned macOS guest for rehearsal. | [`installer`](evidence.md#matrix), [`daemon`](evidence.md#matrix) |
+| 0. Single-node install | Partly | `canaveral-install` | A fresh Linux guest runs both roles under systemd. The guest CLI creates an organisation, project and key and checks them after a cold boot. Linux x86-64 release evidence requires a physical machine. For macOS use the [clean VM trial](#phase-0-macos-installer-trial). | [`installer`](evidence.md#matrix), [`daemon`](evidence.md#matrix) |
 | 1.1 Three voters, host power loss | Partly | `canaveral-store`, `canaveral-domain` scheduler, `canaverald` heartbeats, `canaveral-vm` | Guest A holds three separate voter processes and a replacement host, guest B the original KVM VM. Stop B abruptly. Voters share a physical failure domain. | [`cluster`](evidence.md#matrix), [`vm-qemu`](evidence.md#matrix) |
 | 1.2 Live partition, then paused and killed daemon | Partly | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon stopped by SIGSTOP and SIGKILL. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
 | 1.3 Sleep past deadline and wake | Partly | `canaveral-supervisor`, `canaveral-vm`, `canaveral-mesh` | Guest A holds control, B the VM. Exercise overdue resume with B's workload frozen and authority withdrawn. Real sleep, pre-sleep pause hooks, elapsed-time semantics and mesh re-admission need native suspend and integrated wiring. | [`lease`](evidence.md#matrix) |

@@ -1,5 +1,9 @@
 # Native service installation trial
 
+For the 0.10.0 macOS installer proof, a [clean macOS VM on Apple silicon](../../../../docs/lab.md#phase-0-macos-installer-trial)
+qualifies. Follow that guide for the resource check, versioned first install,
+guest reboot and removal with the same verified release.
+
 Run this trial on an Apple silicon Mac or a Linux machine booted with systemd. Use a disposable machine or snapshot. The final purge permanently deletes this installation's database and configuration. Keep a verified copy of the release executable outside the installed directory so the command is still available after uninstall. Run commands from a terminal and keep the setup credential file private.
 
 Before starting, record the OS version, architecture and candidate release version. Use an unused loopback port 8080. If the machine already runs release 0.9, record its service status and configuration checksum before the trial and compare them afterward.

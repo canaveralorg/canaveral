@@ -232,8 +232,9 @@ carries that `signature` for each macOS target and never for a Linux one; the
 
 A final version is also refused while a
 [mandatory proof](evidence.md#mandatory-proof) is unmet. For 0.10.0, Linux
-x86-64 and macOS on Apple silicon require a single-node install trial on real
-hardware. Linux arm64 accepts that proof or a recorded build listed as
+x86-64 requires a physical machine. For macOS on Apple silicon, the full
+single-node trial may run in a [clean macOS VM](lab.md#phase-0-macos-installer-trial)
+(D107). Linux arm64 accepts a physical trial or a recorded build listed as
 `builds, not trialled`. The `verify` job of the release workflow runs
 `node tools/ci/check-evidence.mjs --release "$VERSION"` before anything is
 signed or published. For a candidate the command only lists the blockers.
@@ -310,6 +311,11 @@ git push origin v0.10.0-rc.1
 ```
 
 ### The install trial
+
+For the [mandatory installer proof](evidence.md#mandatory-proof), use the
+published RC and the [native service trial](../src/apps/daemon/install/TRIAL.md).
+The hosted candidate check below restarts the service. The macOS VM proof
+also requires a guest reboot before consuming the setup credential.
 
 [`trial.mjs`](../tools/release/trial.mjs) installs a candidate on the
 machine it runs on and removes it again. It needs `sudo -n` and changes the
@@ -680,7 +686,7 @@ ran on 15 December 2026 at `5ea4e998` for `0.10.0-rc.1`. The candidate built and
 packaged archives for Linux x86-64, Linux arm64 and macOS arm64. GitHub-hosted
 smoke runs installed the archives, reported versions, signed in, restarted and
 uninstalled. All three smoke records matched the digests in the candidate
-record. These runs establish the Linux arm64 build for D91. Real-machine
+record. These runs establish the Linux arm64 build for D91. Mandatory
 installer trials are tracked separately in the [evidence matrix](evidence.md#mandatory-proof).
 
 The dry run checked provenance for each candidate file, accepted the pinned
