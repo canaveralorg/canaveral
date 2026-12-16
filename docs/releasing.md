@@ -7,41 +7,43 @@ records a candidate and keeps it as workflow artifacts. An administrator's
 annotated tag starts the [release workflow](#promote-and-publish-a-candidate),
 which resolves the tag to that candidate, verifies it, signs its `SHA256SUMS`,
 publishes it as a GitHub release and installs it again with the
-[install script](#the-install-script). For the first core release, start with
-the [owner checklist](#first-release-owner-checklist).
+[install script](#the-install-script). [0.10.0-rc.1](https://github.com/seventwo-studio/canaveral/releases/tag/v0.10.0-rc.1)
+was published on 16 December 2026. Its [release workflow](https://github.com/seventwo-studio/canaveral/actions/runs/49805172999)
+passed the installation checks on all three platforms. For this prerelease,
+pass `--version 0.10.0-rc.1` to the installer. The
+[runbook](#runbook-publish-a-candidate) lists the steps for another candidate. For the owner's remaining steps toward `0.10.0`, see the
+[owner checklist](#first-release-owner-checklist).
 
 ## First release owner checklist
 
-**For `0.10.0-rc.1`**, an administrator decides when to publish. D92 permits
-ad-hoc macOS signatures for an RC. The Sigstore signature on the checksums
-does not establish Developer ID signing of the binaries.
+**`0.10.0-rc.1` is done.** It was published as a prerelease on 16 December
+2026 from `620fd775`, and its tag workflow passed `postcheck` on all three
+platforms. Do not create or move that tag. The RC carries ad-hoc macOS
+signatures (D92), and the Sigstore signature on the checksums does not
+establish Developer ID signing of the binaries. A fix needs a new `-rc.N`.
 
-1. Review the [trial results](evidence.md#mandatory-proof) and select the
-   validated commit on `main`. Check that `git ls-remote --tags origin
-   refs/tags/v0.10.0-rc.1` succeeds with no matches.
-2. Follow the [candidate runbook](#runbook-publish-a-candidate). Reuse a
-   [rehearsal](#hosted-rehearsal) only if its commit and signing mode are
-   the ones you want and its artifacts are still available. Otherwise build
-   a fresh candidate. Run the [pre-tag dry run](#promote-and-publish-a-candidate)
-   with that candidate's run ID and digest. Stop if any trial or dry-run job
-   fails.
-3. **Pushing the tag publishes immediately.** Only after approval, use the
-   annotated tag command from that same run's summary. Check the release
-   assets and every tag-run `postcheck` as described in the runbook.
-
-**Before final `0.10.0`**, complete all three checks below. Do not push a
-final tag while any is outstanding.
+**Before final `0.10.0`**, complete all four checks. Do not push a final tag
+while any is outstanding.
 
 1. Set up [macOS signing](#macos-signing-and-final-releases) and verify it
-   on a fresh candidate before publication.
-2. Record the installer evidence in the [mandatory proof](evidence.md#mandatory-proof)
-   rows. Run `node tools/ci/check-evidence.mjs --release 0.10.0` and require
-   exit code zero. A hosted rehearsal alone does not update those rows.
-3. Have the maintainers implement and test final promotion.
-   In [candidate.mjs](../tools/release/candidate.mjs), `resolveArtifacts`
-   rejects final versions during pre-tag dry runs and `resolveRelease`
-   rejects final tags. Verify a final-version dry run
-   with the workspace at `0.10.0` before authorising publication.
+   on a fresh candidate: a successful `sign-macos` job, accepted notarisation
+   and `developer-id` in `release.json`.
+2. Meet every [mandatory proof](evidence.md#mandatory-proof) row. Clean VM
+   trials qualify for Linux x86-64 (D108) and macOS on Apple silicon (D107),
+   and the RC1 records for both are in the matrix. Linux arm64 reads
+   `builds, not trialled`, which the matrix accepts until a trial record
+   replaces it. Run
+   `node tools/ci/check-evidence.mjs --release 0.10.0` and require exit code
+   zero. A hosted rehearsal alone does not update those rows.
+3. Build a candidate for the final version with the workspace at `0.10.0`
+   and the variable enabled. Release resolution accepts final versions on
+   the same [workflow path](#promote-and-publish-a-candidate) as an RC.
+   Run the pre-tag dry run with that candidate's run ID and digest, and
+   require `resolve`, `verify`, `sign` and `publish-dry-run` to pass. Rehearse
+   the exact signed build you intend to tag.
+4. **Pushing the tag publishes immediately.** Only after approval, use the
+   annotated tag command from that candidate's run summary, then check the
+   release assets and every tag-run `postcheck`.
 
 ### Other owner actions
 
@@ -274,10 +276,12 @@ carries that `signature` for each macOS target and never for a Linux one; the
 | `cli.mjs verify` | The same, so `publish.mjs` and the release workflow refuse it too |
 
 A final version is also refused while a
-[mandatory proof](evidence.md#mandatory-proof) lacks a trial record: for
-0.10.0, a single-node install on Linux x86-64 and macOS on Apple silicon, and
-on Linux arm64 a trial or a build that is listed as not trialled. The `verify`
-job of the release workflow runs
+[mandatory proof](evidence.md#mandatory-proof) is unmet. For 0.10.0, the
+single-node trial may run on physical hardware or in a clean VM for
+[Linux x86-64](lab.md#phase-0-linux-x86-64-installer-trial) (D108) and
+[macOS on Apple silicon](lab.md#phase-0-macos-installer-trial) (D107).
+Linux arm64 accepts a physical trial or a recorded build listed as
+`builds, not trialled`. The `verify` job of the release workflow runs
 `node tools/ci/check-evidence.mjs --release "$VERSION"` before anything is
 signed or published. For a candidate the command only lists the blockers.
 
@@ -358,6 +362,11 @@ git push origin v0.10.0-rc.1
 
 ### The install trial
 
+For the [mandatory installer proof](evidence.md#mandatory-proof), use the
+published RC and the [native service trial](../src/apps/daemon/install/TRIAL.md).
+The hosted candidate check below restarts the service. Both VM proofs
+require a guest reboot before consuming the setup credential.
+
 [`trial.mjs`](../tools/release/trial.mjs) installs a candidate on the
 machine it runs on and removes it again. It needs `sudo -n` and changes the
 machine, so run it on a disposable runner or virtual machine only.
@@ -405,8 +414,9 @@ unless every step passed or was skipped.
 The [Release](../.github/workflows/release.yaml) workflow runs on two events.
 Pushing an annotated `v*` tag publishes the release. The repository's tag
 ruleset lets only administrators create `v*` tags, so that tag is the only
-publish approval. A manual dispatch requires `dry_run` to be true, its
-default. A dispatch on `main` signs as `release.yaml@refs/heads/main`.
+publish approval. A manual dispatch requires `main` and `dry_run` set to true,
+including when rehearsing an annotated tag. It signs as
+`release.yaml@refs/heads/main`.
 The install script requires the identity at the release tag. Sigstore records
 the signing event publicly even during a rehearsal. Dispatches and tag pushes
 queue separately so a rehearsal cannot displace a pending publication.
@@ -441,10 +451,10 @@ gh workflow run release.yaml --ref main -f tag=v0.10.0-rc.1   # a dry run of a p
 
 | Job | Runs on | Does |
 | --- | --- | --- |
-| `resolve` | both | For a tag, checks out the annotated tag and resolves its `Candidate-Run` and `Candidate-Digest` trailers against the tagged commit and workspace version. Before tagging, takes the explicit run ID and digest and resolves the version and commit from a successful Release candidate dispatch on this repository's `main`. Both paths require an RC, unexpired `canaveral-<version>-candidate` and `candidate-record` artifacts, and an attestation for the `SHA256SUMS` digest |
-| `verify` | both | Runs `check-evidence.mjs --release <version>`, which refuses a final version with an unmet mandatory proof. Downloads both candidate artifacts and verifies the files and record against the resolved commit, version and digest. Before tagging, also checks the candidate commit's workspace version and the run ID in the record. Checks every file's provenance against the Release candidate workflow and candidate commit, and for a pre-tag run requires the provenance source ref to be `refs/heads/main`. Writes the [release notes](#write-the-release-notes) from the previous `v*` tag, runs the compatibility gate when that release published a `release.json`, and uploads the candidate, record and notes as `release-inputs` |
-| `sign` | both | Downloads the candidate, installs cosign with `sigstore/cosign-installer`, runs `cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS`, checks the bundle with `cosign verify-blob` against the identity `https://github.com/<repository>/.github/workflows/release.yaml@<ref>` and the issuer `https://token.actions.githubusercontent.com`, and uploads it as `release-signature` |
-| `publish-dry-run` | dispatch | Checks the record again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination dir` with the notes into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
+| `resolve` | both | Accepts `X.Y.Z-rc.N` and `X.Y.Z`. A tag must be annotated and match the workspace version and commit. Its `Candidate-Run` and `Candidate-Digest` trailers supply the inputs that a pre-tag rehearsal provides explicitly. Both paths require a successful Release candidate dispatch on this repository's `main`, one unexpired `canaveral-<version>-candidate` artifact and one unexpired `candidate-record`, and an attestation for the `SHA256SUMS` digest |
+| `verify` | both | Runs `check-evidence.mjs --release <version>`, which refuses a final version with an unmet mandatory proof. Downloads both candidate artifacts and verifies the files and record against the resolved commit, version and digest. Checks the candidate commit's workspace version and the run ID in the record. Verifies each file's provenance against the Release candidate workflow, the candidate commit and `refs/heads/main`. Writes the [release notes](#write-the-release-notes) from the previous published release, skipping drafts and unpublished tags. Requires its `release.json` for the compatibility gate. Uploads the candidate, record and notes as `release-inputs` |
+| `sign` | both | Downloads the verified `release-inputs` and checks the `SHA256SUMS` digest against the resolved digest. Installs cosign with `sigstore/cosign-installer`, runs `cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS`, checks the bundle with `cosign verify-blob` against the identity `https://github.com/<repository>/.github/workflows/release.yaml@<ref>` and the issuer `https://token.actions.githubusercontent.com`, and uploads it as `release-signature` |
+| `publish-dry-run` | dispatch | Downloads the same `release-inputs` used for signing, checks the record again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination dir` with the notes into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
 | `publish` | tag push | Downloads `release-inputs` and `release-signature` from the same run, checks the record against the tag's digest again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination github` with the notes. The [publisher](#publish-a-release) marks a candidate as a prerelease; GitHub marks only a final release as the latest |
 | `postcheck` | tag push | On `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`: installs cosign, downloads the published `install.sh` without a token, runs `sh install.sh --version <version>`, checks that the installed `canaverald --version` and the archive's `canaveral --version` print the version, then runs `canaverald uninstall --purge-all-state-without-confirmation` |
 
@@ -491,8 +501,8 @@ When a job refuses:
 | Refusal | Meaning | Recovery |
 | --- | --- | --- |
 | `resolve`: not an annotated tag, or a trailer missing | The tag is lightweight or its message lost the trailers | Delete the tag (an administrator) before anything was published, and push an annotated tag with the printed trailers |
-| `resolve`: final version | Tag resolution accepts RCs only | Stop and check the [final release prerequisites](#first-release-owner-checklist). Enabling signing alone cannot unblock this. |
-| `resolve`: version or commit mismatch, run not a success, artifact expired | The tag names another version or commit than the candidate, or the candidate run is unusable | Dispatch a new candidate and tag its commit with a new `-rc.N` |
+| `plan` or `verify` refuses a final version | Signing is disabled, the macOS binaries lack Developer ID signatures, or mandatory proof is missing | Complete [macOS signing and the installer trials](#macos-signing-and-final-releases), then build and rehearse a new candidate |
+| `resolve` refuses the version, commit, run or artifacts | The tag names another version or commit than the candidate, or the candidate run is unusable | Build and rehearse a new candidate. Use the next `-rc.N` for an RC or a new patch version for a final release if the old tag already exists |
 | `verify`: evidence, record, digest or attestation | The bytes are not the attested, trialled candidate | Do not publish. Dispatch a new candidate |
 | `verify`: gate | The notes do not describe a state format change since the previous release | Add the printed `State format:` line to the pull request's compatibility section, which needs a new commit and a new candidate |
 | `publish`: tag points at another commit, a draft targets another commit, a differing asset | A release or draft for the tag already holds other bytes | Delete the draft release by hand if nothing was published, then rerun the workflow |
@@ -594,11 +604,12 @@ Two sections follow the commit sections:
 - **Support** lists each target of
   [`support.json`](../tools/release/support.json). A target in
   `supported` is supported for a single-node install. A target in
-  `trial_once`, Linux arm64, is "supported (one trial run)" when the
-  candidate record holds a passed trial of it, and otherwise "builds, not
-  trialled". Clustering, joining machines, Canaveral OS, virtual machines,
-  containers, the mesh and capabilities are "preview: fixture evidence only",
-  with a link to the [evidence](evidence.md) at the release tag.
+  `trial_once`, Linux arm64, is "supported (one trial run)" when its installer
+  cell in the evidence matrix holds a `trial record` on real hardware.
+  A hosted smoke pass alone leaves the status at "builds, not trialled".
+  Clustering, joining machines, Canaveral OS, virtual machines, containers,
+  the mesh and capabilities are "preview: fixture evidence only", with a
+  link to the [evidence](evidence.md) at the release tag.
 - **Verify this release** gives the exact `cosign verify-blob` command for
   tag `v<version>` and the [checksum commands](#verify-a-download).
 
@@ -631,7 +642,10 @@ Set `previous` to the tag that supplied the downloaded manifest. The
 describes images and deployment. It has no core state formats. Only for
 `v0.9.0` to `0.10.0-rc.1`, the gate checks that manifest against its pinned
 SHA-256 and validates the new release record. An altered image manifest fails.
-Every other pair goes through the normal state format comparison.
+Every other pair goes through the normal state format comparison. If the
+`v0.10.0-rc.1` tag exists but its publication failed, finish that publication
+before advancing to another version. An unpublished tag cannot establish
+the first core compatibility baseline.
 
 When the previous release is `0.10.0-rc.1` or later, the gate also requires
 every `State format:` line of a changed format to contain the sentence "The
@@ -718,10 +732,12 @@ archives, but it does not check the signature either.
 
 The [candidate](https://github.com/seventwo-studio/canaveral/actions/runs/49635020083)
 and [pre-tag dry run](https://github.com/seventwo-studio/canaveral/actions/runs/49637704521)
-ran on 15 December 2026 at `5ea4e998` for `0.10.0-rc.1`. The candidate
-installed, reported versions, signed in, restarted and uninstalled on Linux
-x86-64, Linux arm64 and macOS arm64. All three trial records matched the
-digests in the candidate record.
+ran on 15 December 2026 at `5ea4e998` for `0.10.0-rc.1`. The candidate built and
+packaged archives for Linux x86-64, Linux arm64 and macOS arm64. GitHub-hosted
+smoke runs installed the archives, reported versions, signed in, restarted and
+uninstalled. All three smoke records matched the digests in the candidate
+record. These runs establish the Linux arm64 build for D91. Mandatory
+installer trials are tracked separately in the [evidence matrix](evidence.md#mandatory-proof).
 
 The dry run checked provenance for each candidate file, accepted the pinned
 v0.9.0 image manifest and verified the keyless signature on `SHA256SUMS`

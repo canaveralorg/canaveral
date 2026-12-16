@@ -145,8 +145,12 @@ On every event, `validate` also runs two checks that keep documents true to the
 code. `node tools/ci/check-evidence.mjs` compares the
 [evidence matrix](evidence.md) with the coverage map: every capability has a
 family, every family has a capability and an owned job, every cell uses the
-matrix vocabulary, every `trial record` links a tracked record and a revision,
-and every row of its mandatory proof list is met by a `trial record`.
+matrix vocabulary and every `trial record` links a tracked record and a
+revision. Installer trials declare their environment. Linux x86-64 and
+macOS arm64 VM records require the matching platform label and two
+increasing guest boot times. The checker reports unmet
+[mandatory proofs](evidence.md#mandatory-proof) and blocks final releases
+until each has a trial record or the alternative listed for its platform.
 `node tools/ci/dependency-graph.mjs --check` regenerates the
 [crate dependency graph](dependency-graph.md) from `cargo metadata --locked`
 for the root workspace and `src/apps/console/` and fails when the page differs. Run
