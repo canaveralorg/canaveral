@@ -438,10 +438,10 @@ expire. Control refuses to release the reservation until it receives the
 matching stop report. The test then starts the same workload with a fresh
 permit and run UUID on the second host and retries the first report.
 
-The four-voter test repeats the planned move with four SQLite stores and
-two host identities. Each voter pins the same stable membership before
-launch. After the source halts, the test opens an mTLS connection to the
-leader, then splits the Raft transport two against two. The leader fails
+The four-voter tests use four SQLite stores and two host identities.
+Each voter pins the same stable membership before launch. In the planned
+move, the test waits for the source to halt, opens an mTLS connection to
+the leader, then splits the Raft transport two against two. The leader fails
 a quorum read and must answer the stop request with `Unavailable`. Every
 replica retains the log position at which it confirmed the source admission.
 The other three voters elect a successor while the old leader remains
@@ -449,11 +449,37 @@ isolated. The successor still requires the source stop before reassignment.
 After the destination renews, the old leader reconnects and the test checks
 both admissions on every replica.
 
-The test selects the elected endpoint for each host. Enrolment traffic
+Two more tests partition the original leader while the source VM is still
+running. Add `--nocapture` after `--test-threads=1` to see voter indices,
+terms and simulated nanoseconds from each run's last granted heartbeat.
+The host clocks are independent. Compare the send and halt for the same
+run UUID.
+
+| Raft traffic cut | Expected observation |
+| --- | --- |
+| Both directions between the leader and all three peers | The old voter still considers itself leader. The other three elect a new leader in a higher term. |
+| Only traffic from the leader to its peers | The three peers elect a successor and the old voter steps down before the next heartbeat. |
+
+In both cases the host keeps an mTLS connection open to the old leader.
+The test allows four seconds for election and role checks so the heartbeat
+exchange fits in the six-second session. The supervisor then records a
+new challenge. The old leader
+must reply with a renewal refusal. The listener can refuse while loading
+its snapshot, so the test also sends the same challenge directly through
+the renewal handler with the pinned checkpoint. It checks that a quorum
+read fails, the signer stays idle and the grant cutoff is unchanged.
+
+The test delivers the last successful grant one simulated second after
+the host sent its request. The supervisor still answers one nanosecond
+before the 90-second deadline measured from that send. It confirms the
+exact generation stopped at the deadline. The majority requires the stop
+report before releasing the reservation to move the VM.
+
+The tests select the elected endpoint for each host. Enrolment traffic
 uses loopback mTLS. Raft uses an in-memory transport, and the VM driver
-and its clock are simulated. This exercises an election after a planned
-halt. Real guest placement, host loss during execution, nested KVM and
-failover timing still require separate rehearsals.
+and its clock are simulated. The source remains available to report its
+halt. Real guest placement, host loss, nested KVM and failover timing
+still require separate rehearsals under D106.
 
 ## Rehearsal map
 
