@@ -61,6 +61,8 @@ mod control;
 mod diagnostics;
 mod leader_command;
 pub(crate) mod loss_history;
+mod loss_inventory;
+pub use loss_inventory::LossTiming;
 pub(crate) mod loss_retention;
 pub(crate) use leader_command::{
     confirmed, pending, pending_survives, rejected as rejected_leader_command, save_pending, stage,
@@ -297,8 +299,19 @@ pub trait ConsensusGate: Send + Sync {
         Ok(GateDecision::Refuse)
     }
 
-    /// Validate the complete protected inventory and elapsed bound at the
-    /// originating leader's exact assigned append. Called again at flush.
+    /// Supply qualified timing limits for this exact admission, including
+    /// retired executions on the target incarnation. Unknown limits refuse
+    /// fresh loss. Called in the same writer transaction as the timed check.
+    fn loss_timing(
+        &self,
+        _command: &Command,
+        _admission: &canaveral_domain::LeaseAdmission,
+    ) -> Option<LossTiming> {
+        None
+    }
+
+    /// Apply additional policy after the store checks the protected inventory
+    /// and elapsed bounds at the originating leader. Called again at flush.
     fn authorize_timed_loss(
         &self,
         _admission: &LossAdmission<'_>,

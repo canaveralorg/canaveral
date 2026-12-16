@@ -1040,9 +1040,38 @@ untouched. If the check changes after Raft accepts the append and before
 SQLite flushes it, Openraft 0.10.2 treats the storage refusal as fatal. Restart
 the replica and obtain a fresh barrier and full local wait.
 
-Supply `authorize_timed_loss` to validate the full protected inventory and
-wait from the later applicable local installation and grant anchors. Use a
-suspend-counting clock that reports uncertainty and changes origin whenever
+For each classified loss, the originating store walks the lease keys in
+the applied predecessor in the same writer transaction as the timed check.
+It checks both directions of the admission and permit index. A list supplied
+by the proposer cannot omit an execution. Supply `loss_timing` for every
+admission on the target incarnation, including retired rows. The default
+refuses. Ordinary placements without an admission do not require a bound.
+Supply `authorize_timed_loss` for any additional policy checks. Both checks
+run at preflight and durable append for both intent and confirmation.
+
+Each execution must pass its own wait from the later of leader installation
+and its last locally applied grant. The store rounds up once after applying
+the host and controller clock rates, stop bound, clock loss, initiation delay
+and controller error in the [loss contract](../models/lease/refinement.md).
+Missing limits and arithmetic overflow refuse the proposal. No production
+timing profile or daemon loss proposal is enabled here.
+
+The SQLite writer keeps local samples for grants applied since installation
+in a temporary table. Each sample commits or rolls back with its grant.
+Retirement clears signing evidence and retains the sample for the stop tail.
+An unrelated renewal changes the replica-wide revision without moving the
+target's deadline. A new leader, restart or snapshot installation requires
+a fresh barrier and full wait, which covers all grants before that barrier.
+This lets the receiver discard earlier samples without copying clock values
+between machines. Snapshot installation checks each active protected grant
+against its restored admission, last renewal and permit binding. A writer
+that restarts below the durable grant reading in the same clock origin must
+catch up before it can establish the new barrier. If the next grant applies
+without a clock reading, the optional local `pending_watermark` field keeps
+the previous reading across restart. It cannot authorize signing or supply
+the missing cutoff. Recovery must sample and persist a new cutoff.
+
+Use a suspend-counting clock that reports uncertainty and changes origin whenever
 elapsed continuity is lost. Each replica persists its own cutoff and revision
 with newly applied renewal authority. Startup, a failed quorum barrier or
 observed clock uncertainty invalidates the local loss anchor. A cutoff read

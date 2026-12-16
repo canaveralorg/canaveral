@@ -1441,6 +1441,19 @@ coverage:
           - canaveral_store::replication::tests::fresh_loss_waits_from_each_new_leaders_installation
           - canaveral_store::replication::tests::a_regaining_leader_restarts_the_loss_wait_without_a_clock_restart
   - capabilities:
+      - trait:ConsensusGate.loss_timing
+      - feature:loss-protected-execution-inventory
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::cluster_records::protected::tests::lease_inventory_checks_both_keys_and_retains_retired_rows
+          - canaveral_store::replication::tests::loss_inventory::loss_wait_rounds_once_and_rejects_unqualified_limits
+          - canaveral_store::replication::tests::loss_inventory::loss_checks_every_protected_admission_on_one_host
+          - canaveral_store::replication::tests::loss_inventory::loss_keeps_the_retired_grant_tail_and_the_unrenewed_admission
+          - canaveral_store::replication::tests::loss_inventory::loss_after_writer_restart_requires_a_full_wait_for_the_same_admissions
+          - canaveral_store::replication::tests::loss_inventory::snapshot_refuses_a_protected_grant_without_its_inventory
+          - canaveral_store::replication::tests::loss_inventory::loss_flush_rechecks_the_bounds_after_confirmation_preflight
+  - capabilities:
       - feature:loss-wait-after-grant-recovery
     checks:
       - job: core/foundation-store
