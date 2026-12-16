@@ -1045,8 +1045,26 @@ wait from the later applicable local installation and grant anchors. Use a
 suspend-counting clock that reports uncertainty and changes origin whenever
 elapsed continuity is lost. Each replica persists its own cutoff and revision
 with newly applied renewal authority. Startup, a failed quorum barrier or
-observed clock uncertainty clears the local loss anchor. Snapshot install
-charges a new cutoff from the receiver's clock. Supply deterministic
+observed clock uncertainty invalidates the local loss anchor. A cutoff read
+or signing check can be the only observer of a missing or regressing
+sample between loss proposals. It invalidates the old wait while keeping
+the durable grant floor. The store orders samples from the same database
+and records each break in continuity before returning to the caller.
+Signing requires the same uninterrupted interval before ReadIndex, during
+SQLite validation and at the final Raft check. A failed clock-progress
+check also invalidates the interval. Cancelling the caller cannot hide a
+break already observed by the store. The short synchronous signer holds
+the clock lock through invocation and must never reenter the store.
+
+The next fresh loss proposal needs a new barrier and a full wait after
+a discontinuity. The clock must remain continuous across that barrier.
+The store keeps the last good reading through missing or lower readings
+from the same origin, so catching up earns no elapsed time.
+A valid read advances the clock watermark without moving
+the installation time. These observations stay in memory because startup
+discards the loss anchor. Snapshot install charges a new cutoff from the
+receiver's clock.
+Supply deterministic
 `validate_loss_target` for the
 transactional host-only, placement and authority checks at append and apply.
 The store applies the classified domain command through the usual transaction.
@@ -1209,6 +1227,16 @@ cutoff and a full wait in that origin. An absent sample or a same-boot sample
 below the durable cutoff makes `renewal_cutoff` unavailable. A restart
 preserves that cutoff until the clock catches up. The caller must enforce
 the model's full wait from the returned cutoff.
+
+The [grant recovery tests](src/replication/tests/grant_recovery.rs) interrupt
+a three-voter test process on either side of the follower's SQLite apply
+commit. They read the applied position and local cutoff before Raft can
+replay the log, then elect that follower. A committed grant keeps its
+receiver-local sample on the same clock origin. Replay of a pending grant
+or a new clock origin charges the receiver from its own new sample. The
+fixture checks the exact cutoff passed to loss admission, refusal one
+tick before the bound and application at the bound. Production loss
+proposals and physical stop validation remain outside this fixture.
 
 `sign_renewal_with_check` gives the daemon a bounded local check after the
 quorum read and confirmation validation. The store rechecks leadership,
