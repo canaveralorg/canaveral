@@ -233,10 +233,11 @@ carries that `signature` for each macOS target and never for a Linux one; the
 | `cli.mjs verify` | The same, so `publish.mjs` and the release workflow refuse it too |
 
 A final version is also refused while a
-[mandatory proof](evidence.md#mandatory-proof) is unmet. For 0.10.0, Linux
-x86-64 requires a physical machine. For macOS on Apple silicon, the full
-single-node trial may run in a [clean macOS VM](lab.md#phase-0-macos-installer-trial)
-(D107). Linux arm64 accepts a physical trial or a recorded build listed as
+[mandatory proof](evidence.md#mandatory-proof) is unmet. For 0.10.0, the
+single-node trial may run on physical hardware or in a clean VM for
+[Linux x86-64](lab.md#phase-0-linux-x86-64-installer-trial) (D108) and
+[macOS on Apple silicon](lab.md#phase-0-macos-installer-trial) (D107).
+Linux arm64 accepts a physical trial or a recorded build listed as
 `builds, not trialled`. The `verify` job of the release workflow runs
 `node tools/ci/check-evidence.mjs --release "$VERSION"` before anything is
 signed or published. For a candidate the command only lists the blockers.
@@ -316,8 +317,8 @@ git push origin v0.10.0-rc.1
 
 For the [mandatory installer proof](evidence.md#mandatory-proof), use the
 published RC and the [native service trial](../src/apps/daemon/install/TRIAL.md).
-The hosted candidate check below restarts the service. The macOS VM proof
-also requires a guest reboot before consuming the setup credential.
+The hosted candidate check below restarts the service. Both VM proofs
+require a guest reboot before consuming the setup credential.
 
 [`trial.mjs`](../tools/release/trial.mjs) installs a candidate on the
 machine it runs on and removes it again. It needs `sudo -n` and changes the

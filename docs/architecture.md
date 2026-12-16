@@ -69,8 +69,9 @@ strangers to depend on once they are declared stable.
    hostile, and organisations sharing an installation must not be able to see
    or affect each other (D11).
 8. **Real hardware is the bar.** Support requires a recorded run on real
-   hardware (D18). For the first release (D91), a clean macOS VM on Apple
-   silicon can prove the single-node macOS installer only (D107).
+   hardware (D18). For the first release (D91), clean VMs can prove the
+   single-node installer on macOS on Apple silicon (D107) and Linux x86-64
+   (D108). Each trial includes a guest reboot before setup.
 
 ### Not goals
 
@@ -1092,7 +1093,7 @@ order of the later phases is derived and may change.
 
 | Phase | Result | Proven by |
 | --- | --- | --- |
-| 0. Foundation | The Rust daemon with both roles on one node, the API, organisations, projects and keys, the dashboard on the API, the install command | Complete the single-node release trial on physical Linux x86-64 and on macOS on Apple silicon, where a clean macOS VM qualifies (D91, D107). See the [evidence matrix](evidence.md). |
+| 0. Foundation | The Rust daemon with both roles on one node, the API, organisations, projects and keys, the dashboard on the API, the install command | Complete the single-node release trial on Linux x86-64 and macOS on Apple silicon. Clean VMs qualify on both platforms (D91, D107, D108). See the [evidence matrix](evidence.md). |
 | 1. Cluster | The checked lease model and its recovery-epoch extension, then joining, replicated state, the mesh, roles and budgets, the scheduler, node loss detection, fencing and failover decisions including two-node approval | One simple workload kind (a stateless Linux VM, under QEMU on Linux and Apple virtualisation on Macs) placed, moved and failed over, passing every item in [what phase 1 must prove](#what-phase-1-must-prove) |
 | 2. Ephemeral | The queue, quotas, leases, preemption, the guest agent and capabilities; sandboxes, mobile devices, desktops, browsers | Each kind leased by an agent on real hardware |
 | 3. Permanent | macOS and Windows VMs, containers and services, stack files, workload networks, ingress and tunnel providers | A multi-container service reachable at a public hostname |
@@ -1349,9 +1350,10 @@ the offered options.
 | D101 | Where bindings belong (15 December 2026, taken by the lead, awaiting owner confirmation) | Binding the mobile drivers belongs with the Environment work, and binding the Identity operations to their contract with the daemon composition work. |
 | D102 | Capability targets (15 December 2026, taken by the lead, awaiting owner confirmation) | Capability targets are lease-only for 0.10. See [reaching into a target](#reaching-into-a-target). |
 | D103 | First-release scope (15 December 2026, taken by the lead, awaiting owner confirmation) | No Windows client in the first release. The Apple ownership helper (`src/core/compute/backends/vm/providers/apple/ownership`) stays until a real-hardware Apple trial. The daemon's `dashboard_config_removed` error is dropped. The workspace carries one shared version. |
-| D104 | Platform floors and trial evidence (15 December 2026, taken by the lead, awaiting owner confirmation) | The platform floors for 0.10.0 are glibc 2.36 (Debian 12) and macOS 15.0. The SBOM references the Rust standard library notices by file name and SHA-256. Local VM rehearsals do not qualify as trial records except for the macOS installer trial in D107. See the [mandatory proof](evidence.md#mandatory-proof) for each platform. |
+| D104 | Platform floors and trial evidence (15 December 2026, taken by the lead, awaiting owner confirmation) | The platform floors for 0.10.0 are glibc 2.36 (Debian 12) and macOS 15.0. The SBOM references the Rust standard library notices by file name and SHA-256. D107 and D108 allow clean VMs for the two specified single-node installer trials. Other local VM rehearsals do not qualify as trial records. See the [mandatory proof](evidence.md#mandatory-proof) for each platform. |
 | D105 | Product-area repository layout (15 December 2026) | Group product source under `src/`: applications in `src/apps/`, core crates by area in `src/core/`, Canaveral OS in `src/os/` and the Rust SDK in `src/sdk/rust/`. Keep VM provider helpers with the provider and the guest agent with the VM backend. Keep owner API fragments and guides beside their code, the assembled contract in `src/core/api/` and cross-area guides in `docs/`. Group build, CI, lab and release tooling under `tools/`. This supersedes the path clauses of D72, D74, D78, D79 and D85. Package names, binaries and API ownership are preserved. |
 | D106 | Virtual machines as phase 1 evidence (16 December 2026) | Phase 1 items 1, 2 and 4 to 10 may be shown with Linux hosts and control nodes in virtual machines on one Mac, each running the workload VM under nested KVM, with faults injected inside the guests and timestamps from both sides. Real machines remain required for item 3 on a Mac (real macOS sleep), item 11 (the home-network soak) and every item with a Mac host running Apple virtualisation. D104 still applies to release trials. See [what phase 1 must prove](#what-phase-1-must-prove). |
-| D107 | Phase 0 macOS installer trial (16 December 2026, owner decision) | A clean macOS 15 or later VM on Apple silicon can run the full 0.10.0 single-node [installer trial](lab.md#phase-0-macos-installer-trial). A dedicated second Mac is unnecessary because the guest runs its own launchd, account database and persistent state across a guest reboot. Record the virtual environment explicitly. This amends D18 and D104 for this installer proof only. Linux and phase 1 hardware requirements are unchanged. |
+| D107 | Phase 0 macOS installer trial (16 December 2026, owner decision) | A clean macOS 15 or later VM on Apple silicon can run the full 0.10.0 single-node [installer trial](lab.md#phase-0-macos-installer-trial). A dedicated second Mac is unnecessary because the guest runs its own launchd, account database and persistent state across a guest reboot. Record the virtual environment explicitly. This amends D18 and D104 for this installer proof only. See D108 for Linux x86-64. |
+| D108 | Phase 0 Linux x86-64 installer trial (16 December 2026, owner decision) | A clean Linux x86-64 VM can run the full 0.10.0 single-node [installer trial](lab.md#phase-0-linux-x86-64-installer-trial). The guest exercises its own systemd, accounts and persistent store across a reboot before setup. Record the virtual environment and any CPU emulation. This amends D18 and D104 only for this installer proof. Linux arm64 and phase 1 requirements are unchanged. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.

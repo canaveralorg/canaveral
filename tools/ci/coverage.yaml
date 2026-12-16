@@ -5339,7 +5339,7 @@ coverage:
     checks:
       - job: validate
         tests:
-          - coverage-checker::only the macOS installer accepts a VM trial with a recorded guest reboot
+          - coverage-checker::installer VM trials require the matching platform and a recorded guest reboot
   - capabilities:
       - feature:ci-current-base-gate
       - feature:ci-merge-queue-base-freshness
