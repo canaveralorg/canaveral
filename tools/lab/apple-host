@@ -2,14 +2,14 @@
 set -euo pipefail
 
 budget() {
-  awk -v bytes="$1" -v free="$2" -v average="$3" -v guests="$4" '
+  awk -v bytes="$1" -v free="$2" -v average="$3" -v guests="$4" -v gib="${5:-8}" '
     BEGIN {
       if (bytes !~ /^[0-9]+$/ || bytes <= 0 || free !~ /^[0-9]+$/ ||
           free > 100 || average !~ /^[0-9]+([.][0-9]+)?$/ || guests !~ /^[12]$/)
         exit 2
-      projected = free - 100 * guests * 8589934592 / bytes
-      printf "Free memory: %s%%. Projected after %s guest(s) at 8 GiB: %.2f%%. One-minute load: %s.\n",
-        free, guests, projected, average
+      projected = free - 100 * guests * gib * 1073741824 / bytes
+      printf "Free memory: %s%%. Projected after %s guest(s) at %s GiB: %.2f%%. One-minute load: %s.\n",
+        free, guests, gib, projected, average
       exit !(projected >= 40 && average < 12)
     }'
 }
@@ -19,7 +19,7 @@ sample() {
   bytes=$(sysctl -n hw.memsize) || return 2
   free=$(memory_pressure -Q | awk '/System-wide memory free percentage:/ { sub(/%$/, "", $NF); print $NF }') || return 2
   load=$(sysctl -n vm.loadavg | awk '{ print $2 }') || return 2
-  budget "$bytes" "$free" "$load" "$1"
+  budget "$bytes" "$free" "$load" "$1" "${2:-8}"
 }
 
 inventory() {
@@ -70,11 +70,11 @@ installer_cpu_budget() {
   logical=$(sysctl -n hw.logicalcpu) || logical=''
   if ! guests=$(inventory); then
     [[ -z $guests ]] || printf '%s\n' "$guests"
-    printf 'CPU budget unavailable: cannot account for active VMs. Logical CPUs: %s. Guest: 4 vCPUs. Host reserve: 4.\n' "${logical:-unknown}" >&2
+    printf 'CPU budget unavailable: cannot account for active VMs. Logical CPUs: %s. Guest: %s vCPUs. Host reserve: 4.\n' "${logical:-unknown}" "$1" >&2
     return 1
   fi
   printf '%s\n' "$guests"
-  awk -F '\t' -v logical="$logical" '
+  awk -F '\t' -v logical="$logical" -v cpus="$1" '
     /^Active Lima guest / {
       if ($2 !~ /^[1-9][0-9]*$/ || length($2) > 9) invalid = 1
       active += $2
@@ -84,9 +84,9 @@ installer_cpu_budget() {
         print "CPU budget unavailable: invalid host or Lima CPU count."
         exit 1
       }
-      printf "CPU budget: %s logical CPUs, %.0f active Lima vCPUs, 4 guest vCPUs, 4 reserved for the host (%.0f required).\n",
-        logical, active, active + 8
-      exit !(active + 8 <= logical)
+      printf "CPU budget: %s logical CPUs, %.0f active Lima vCPUs, %s guest vCPUs, 4 reserved for the host (%.0f required).\n",
+        logical, active, cpus, active + cpus + 4
+      exit !(active + cpus + 4 <= logical)
     }' <<< "$guests"
 }
 
@@ -140,7 +140,11 @@ installer_disk_budget() {
 }
 
 installer_plan() {
-  local status=0 system arch hv pressure
+  local status=0 system arch hv pressure cpus=4 gib=8
+  if [[ ${2:-} == --compact ]]; then
+    cpus=2
+    gib=4
+  fi
   if ! system=$(uname -s) || ! arch=$(uname -m) || [[ $system != Darwin || $arch != arm64 ]]; then
     printf '%s\n' 'The installer plan requires Darwin arm64.' >&2
     return 1
@@ -156,11 +160,11 @@ installer_plan() {
     printf 'Memory pressure must be normal (observed level: %s).\n' "${pressure:-unknown}" >&2
     status=1
   fi
-  if ! sample 1; then
-    printf '%s\n' 'The memory and load budget for one 8 GiB guest did not pass.' >&2
+  if ! sample 1 "$gib"; then
+    printf '%s\n' "The memory and load budget for one $gib GiB guest did not pass." >&2
     status=1
   fi
-  if ! installer_cpu_budget; then
+  if ! installer_cpu_budget "$cpus"; then
     printf '%s\n' 'The CPU budget must leave four logical CPUs for the host.' >&2
     status=1
   fi
@@ -173,11 +177,11 @@ case ${1:-} in
   sample) sample "$2" ;;
   inventory) inventory ;;
   installer-plan)
-    if [[ $# != 2 || -z $2 ]]; then
-      printf '%s\n' 'Usage: tools/lab/apple-host installer-plan IPSW' >&2
+    if [[ -z ${2:-} || ( $# != 2 && ( $# != 3 || ${3:-} != --compact ) ) ]]; then
+      printf '%s\n' 'Usage: tools/lab/apple-host installer-plan IPSW [--compact]' >&2
       exit 2
     fi
-    installer_plan "$2"
+    installer_plan "$2" "${3:-}"
     ;;
   *) exit 2 ;;
 esac

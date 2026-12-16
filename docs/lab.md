@@ -285,18 +285,21 @@ Supply a trusted read-only restore image on an external disk.
 tools/lab/apple-host installer-plan "$IPSW"
 ```
 
-This read-only command reports the following limits. It neither reserves
-resources nor starts a VM. If it fails, or if the runner needs more than
-the planned allocation, defer the trial and reassess capacity.
+The default plans for 4 vCPUs and 8 GiB. If the restore image and runner
+both support 2 vCPUs and 4 GiB, configure that exact size and run
+`tools/lab/apple-host installer-plan "$IPSW" --compact` instead. Both plans
+are read-only. Require a passing check for the size you will actually boot.
+Keep the same host and disk reserves for either size.
 
 | Resource | Required headroom |
 | --- | --- |
-| CPU | Count active Lima vCPUs, add 4 for the guest and leave 4 logical CPUs for the host. Resolve unknown VMs first. |
-| Memory and load | Normal memory pressure, at least 40% projected free after allocating 8 GiB, and one-minute load below 12. |
+| CPU | Count active Lima vCPUs, add the selected guest vCPUs and leave 4 logical CPUs for the host. Resolve unknown VMs first. |
+| Memory and load | Normal memory pressure, at least 40% projected free after allocating the selected guest memory, and one-minute load below 12. |
 | Internal disk | Allow for a full IPSW copy, a 40 GiB guest disk and 1 GiB of work space under `/private/tmp`, leaving 25 GiB free. |
 | External disk | Leave 100 GiB free after allowing 40 GiB for a stopped disk and 1 GiB of work space. |
 
-1. Use a macOS VM runner with a private console for Setup Assistant and
+1. Use a private console or, on macOS 27 or later with a compatible runner,
+   Apple Virtualization first-boot provisioning with guest SSH. Verify
    access after reboot. Check restore compatibility, use a fresh disk,
    guest-only administrator credentials and outbound NAT without host
    mounts. The `tools/lab/apple` lifecycle rehearsal lacks the interactive
