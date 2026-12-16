@@ -12,7 +12,6 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 export const evidencePath = 'docs/evidence.md';
@@ -258,7 +257,7 @@ export function evaluate(markdown, map, options = {}, release) {
   return { issues, blockers, fails: issues.length > 0 || (blockersFail(release) && blockers.length > 0) };
 }
 
-function main() {
+function main(parse) {
   const args = process.argv.slice(2);
   if (args.length && (args.length !== 2 || args[0] !== '--release')) {
     console.error('Usage: node tools/ci/check-evidence.mjs [--release <version>]');
@@ -285,4 +284,8 @@ function main() {
   console.log(`${evidencePath} matches ${coveragePath}`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  // The release notes reuse the Markdown readers without the CI dependencies.
+  const { parse } = await import('yaml');
+  main(parse);
+}
