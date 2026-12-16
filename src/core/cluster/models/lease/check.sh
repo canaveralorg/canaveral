@@ -121,6 +121,7 @@ LossDrainTurnover inv:Guarantee spec:Spec
 LossDrainTurnoverWake inv:Guarantee spec:Spec
 LossDrainWake inv:Guarantee spec:Spec
 LossPhases inv:Assigned inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:PhasedSpec
+LossTurnover inv:Assigned inv:ExactCommit inv:ExactCredits inv:FreshRequiresContact inv:GrantRequestExact inv:Guarantee inv:InstallationWait inv:LocalCutoffWait inv:OriginalDeadline inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:TurnoverSpec
 LossSample inv:Bound inv:Eligible inv:Stopped spec:Spec
 LossSampleStop inv:Stopped spec:Spec
 MaintenanceInstall inv:Guarantee inv:LeaseUnchanged inv:SafePlannedShutdown spec:Spec
@@ -297,6 +298,16 @@ proofs() {
     done
     for target in NoDeferredIntent NoConfirmedRetry; do
         check LossPhases LossPhases none "$target" "$target"
+    done
+    check LossTurnover LossTurnover none pass
+    check LossTurnover LossTurnover stale-sign FreshRequiresContact
+    check LossTurnover LossTurnover accept-stale-grant GrantRequestExact
+    check LossTurnover LossTurnover receipt-deadline OriginalDeadline
+    check LossTurnover LossTurnover skip-install-wait InstallationWait
+    check LossTurnover LossTurnover ignore-grant-cutoff LocalCutoffWait
+    check LossTurnover LossTurnover confirm-before-apply Assigned
+    for target in NoInstallationBoundTurnover NoCutoffBoundTurnover; do
+        check LossTurnover LossTurnover none "$target" "$target"
     done
     check LossSample LossSample none pass
     for mutation in first-run partial-inventory skip-install old-cutoff revision; do

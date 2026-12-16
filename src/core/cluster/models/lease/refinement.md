@@ -390,9 +390,13 @@ durable majority through six ticks in one term with voters 1 and 2 active.
 Three fixed schedules cover inheritance, conflict and retry, and delayed
 renewal across one election. [LossPhases](LossPhases.tla) exercises the
 applied-predecessor gate on one two-phase retry without a renewal.
+[LossTurnover](LossTurnover.tla) combines two renewals, two successive
+elections and two-phase loss in four scheduled orders. It checks both
+orders of the final leader's installation and last local grant application.
 [LossSample](LossSample.tla) models the intent and confirmation checks
-locally. The combined check with repeated renewals, successive elections
-and recovery remains open. This section describes the restricted build.
+locally. Recovery across these transitions, asynchronous contact rounds
+and the complete store refinement remain open. This section describes
+the restricted build.
 
 **Intended scope once cleared.** Record an inert loss for a host-only
 incarnation in a fixed roster and epoch. Refuse a target that holds a

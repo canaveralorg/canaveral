@@ -12,7 +12,8 @@ vars == <<s,step>>
 Voters == 1..3
 Host == 4
 Epoch == 1
-MaxEntries == CASE Scenario = "phased" -> 5
+MaxEntries == CASE Scenario = "turnover" -> 7
+                [] Scenario = "phased" -> 5
                 [] Scenario = "renewed" -> 4
                 [] OTHER -> 3
 NoSend == -1
@@ -114,7 +115,9 @@ AppendLeader(entry) ==
 
 AppendRenewal ==
     /\ FreshPredecessor /\ s.send # NoSend
-    /\ ~HasKind(LeaderLog,"renewal") /\ ~HasKind(LeaderLog,"loss")
+    /\ ~HasKind(LeaderLog,"loss")
+    /\ (~HasKind(LeaderLog,"renewal") \/
+        (Scenario = "turnover" /\ Frontier = 2 /\ Last(LeaderLog).send < s.send))
     /\ AppendLeader(Entry("renewal",s.term,Host,s.send))
 
 AppendLoss ==
@@ -133,14 +136,15 @@ AtLeastAsFresh(candidate,voter) ==
     IN Last(mine).term > Last(theirs).term \/
        (Last(mine).term = Last(theirs).term /\ Len(mine) >= Len(theirs))
 
-(* One atomic election in the scheduled cases. It uses a majority
+(* Each scheduled election is atomic. It uses a majority
    satisfying Raft's log freshness rule and persists that term at those
    voters. Elections, active leadership and pre-election traffic are
    serialized. In-flight reports survive. No committed-prefix oracle
    is used to qualify the candidate. *)
 Elect(candidate,other) ==
     LET votes == {candidate,other} IN
-    /\ s.term = 1 /\ candidate # s.leader
+    /\ (s.term = 1 \/ (Scenario = "turnover" /\ s.term = 2))
+    /\ candidate # s.leader
     /\ MajorityOf(votes,Voters)
     /\ \A v \in votes: AtLeastAsFresh(candidate,v)
     /\ s' = [s EXCEPT !.leader = candidate, !.term = @+1,

@@ -3129,6 +3129,30 @@ coverage:
           - lease-model::witnesses/LossPhases/none/NoDeferredIntent/NoDeferredIntent
           - lease-model::witnesses/LossPhases/none/NoConfirmedRetry/NoConfirmedRetry
   - capabilities:
+      - feature:lease-model-scheduled-two-phase-turnover
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/LossTurnover/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-two-phase-turnover
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossTurnover/stale-sign/FreshRequiresContact
+          - lease-model::mutations/LossTurnover/accept-stale-grant/GrantRequestExact
+          - lease-model::mutations/LossTurnover/receipt-deadline/OriginalDeadline
+          - lease-model::mutations/LossTurnover/skip-install-wait/InstallationWait
+          - lease-model::mutations/LossTurnover/ignore-grant-cutoff/LocalCutoffWait
+          - lease-model::mutations/LossTurnover/confirm-before-apply/Assigned
+  - capabilities:
+      - feature:lease-model-witness-two-phase-turnover
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossTurnover/none/NoInstallationBoundTurnover/NoInstallationBoundTurnover
+          - lease-model::witnesses/LossTurnover/none/NoCutoffBoundTurnover/NoCutoffBoundTurnover
+  - capabilities:
       - feature:lease-model-proof-three-position-application
     checks:
       - job: core/lease-proofs
@@ -12608,7 +12632,7 @@ unhosted:
 uncovered:
   # These packages remain gated in the lease acceptance table.
   - capability: feature:lease-declare-loss
-    reason: LossCommit checks timed quorum commitment and independent pin retirement in a bounded log. LossSample assumes commitment for both phases. LossPhases covers a single two-phase retry schedule. The two-phase store refinement under leadership changes and recovery, native fencing and safe readmission remain open.
+    reason: LossCommit checks timed quorum commitment and independent pin retirement in a bounded log. LossSample assumes commitment for both phases. LossPhases covers a two-phase retry. LossTurnover checks four orders of two renewals and two elections. Store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority
