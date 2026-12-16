@@ -1,7 +1,7 @@
 # RC1 installer trial on Linux x86-64
 
 The [published 0.10.0-rc.1](https://github.com/seventwo-studio/canaveral/releases/tag/v0.10.0-rc.1)
-passed the [single-node installer trial](lab.md#phase-0-linux-x86-64-installer-trial)
+passed the [single-node installer trial](lab.md#phase-0-linux-installer-trial)
 in a clean Debian 12 VM on 16 December 2026. All times are UTC. This record
 covers the Linux x86-64 installer under [D108](architecture.md#decision-log).
 It makes no claim about native CPU performance or workload virtualisation.

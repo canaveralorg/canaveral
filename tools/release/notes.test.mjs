@@ -182,11 +182,13 @@ test('hosted smoke results do not establish Linux arm64 support', () => {
   }
 });
 
-test('a real-machine installer trial establishes Linux arm64 support', () => {
-  const evidence = installerEvidence(trial);
-  assert.match(renderSupport({ version: '0.10.0', support: SUPPORT, candidate: hostedFailure, evidence }), arm64Build);
-  for (const candidate of [hostedPass, undefined]) {
-    assert.match(renderSupport({ version: '0.10.0', support: SUPPORT, candidate, evidence }), /^- Linux arm64 \(`linux-arm64`\): supported \(one trial run\)$/m);
+test('a recorded installer trial establishes Linux arm64 support', () => {
+  for (const detail of ['`physical`', '`linux-arm64-vm`, `boot-before=100`, `boot-after=200`']) {
+    const evidence = installerEvidence(trial.slice(0, -1) + ', ' + detail + ')');
+    assert.match(renderSupport({ version: '0.10.0', support: SUPPORT, candidate: hostedFailure, evidence }), arm64Build);
+    for (const candidate of [hostedPass, undefined]) {
+      assert.match(renderSupport({ version: '0.10.0', support: SUPPORT, candidate, evidence }), /^- Linux arm64 \(`linux-arm64`\): supported \(one trial run\)$/m);
+    }
   }
 });
 

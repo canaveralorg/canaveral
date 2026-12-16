@@ -141,13 +141,14 @@ test('installer VM trials require the matching platform and a recorded guest reb
     return checkEvidence(markdown, map, { exists });
   };
   for (const index of [0, 1, 2]) assert.deepEqual(check(index, '`physical`'), []);
-  for (const [index, vm] of [[0, '`linux-vm`'], [2, '`macos-vm`']]) {
+  for (const [index, vm] of ['`linux-x86_64-vm`', '`linux-arm64-vm`', '`macos-vm`'].entries()) {
     const guest = vm + ', `boot-before=100`, `boot-after=200`';
     assert.deepEqual(check(index, guest), []);
-    assert.match(check(1, guest)[0], /requires a physical machine/);
-    assert.match(check(2 - index, guest)[0], /does not match/);
+    for (const other of [0, 1, 2]) {
+      if (other !== index) assert.match(check(other, guest)[0], /does not match/);
+    }
     assert.match(check(index, guest.replace(vm, '`other-vm`'))[0], /does not match/);
-    for (const fields of ['unknown', guest + ', `physical`', guest + ', ' + vm, '`macos-vm`, `linux-vm`']) {
+    for (const fields of ['unknown', guest + ', `physical`', guest + ', ' + vm, '`macos-vm`, `linux-arm64-vm`']) {
       assert.match(check(index, fields)[0], /requires one installer environment/);
     }
     for (const fields of [vm, guest.replace('200', '100'), guest.replace('200', '99'),
