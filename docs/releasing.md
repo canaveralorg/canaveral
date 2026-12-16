@@ -7,9 +7,52 @@ records a candidate and keeps it as workflow artifacts. An administrator's
 annotated tag starts the [release workflow](#promote-and-publish-a-candidate),
 which resolves the tag to that candidate, verifies it, signs its `SHA256SUMS`,
 publishes it as a GitHub release and installs it again with the
-[install script](#the-install-script). No release has been published yet: the
-first is `0.10.0-rc.1`, and the [runbook](#runbook-publish-a-candidate) lists
-the owner's steps.
+[install script](#the-install-script). For the first core release, start with
+the [owner checklist](#first-release-owner-checklist).
+
+## First release owner checklist
+
+**For `0.10.0-rc.1`**, an administrator decides when to publish. D92 permits
+ad-hoc macOS signatures for an RC. The Sigstore signature on the checksums
+does not establish Developer ID signing of the binaries.
+
+1. Review the [trial results](evidence.md#mandatory-proof) and select the
+   validated commit on `main`. Check that `git ls-remote --tags origin
+   refs/tags/v0.10.0-rc.1` succeeds with no matches.
+2. Follow the [candidate runbook](#runbook-publish-a-candidate). Reuse a
+   [rehearsal](#hosted-rehearsal) only if its commit and signing mode are
+   the ones you want and its artifacts are still available. Otherwise build
+   a fresh candidate. Run the [pre-tag dry run](#promote-and-publish-a-candidate)
+   with that candidate's run ID and digest. Stop if any trial or dry-run job
+   fails.
+3. **Pushing the tag publishes immediately.** Only after approval, use the
+   annotated tag command from that same run's summary. Check the release
+   assets and every tag-run `postcheck` as described in the runbook.
+
+**Before final `0.10.0`**, complete all three checks below. Do not push a
+final tag while any is outstanding.
+
+1. Set up [macOS signing](#macos-signing-and-final-releases) and verify it
+   on a fresh candidate before publication.
+2. Record the installer evidence in the [mandatory proof](evidence.md#mandatory-proof)
+   rows. Run `node tools/ci/check-evidence.mjs --release 0.10.0` and require
+   exit code zero. A hosted rehearsal alone does not update those rows.
+3. Have the maintainers implement and test final promotion.
+   In [candidate.mjs](../tools/release/candidate.mjs), `resolveArtifacts`
+   rejects final versions during pre-tag dry runs and `resolveRelease`
+   rejects final tags. Verify a final-version dry run
+   with the workspace at `0.10.0` before authorising publication.
+
+### Other owner actions
+
+These are separate from the tag workflow.
+
+| Who | Steps | Completion check |
+| --- | --- | --- |
+| Dependency maintainer | Check [Renovate access and its latest run](testing.md#dependency-updates). | The configuration loads and updates require review. |
+| Organisation owner | Inventory external `uses:` entries across affected repositories, including composite actions and called workflows. In organisation Settings → Actions → General, compare the selected actions and reusable workflows with that inventory. Remove only unused grants and keep SHA pinning. | Confirm candidate, release and validation dependencies remain allowed, including `sigstore/cosign-installer`. Check affected workflows for policy refusals on their next runs. |
+| Enterprise owner | Review the enterprise policy for secret scanning and push protection. Permit both for the organisation, then have an administrator enable scanning and push protection in the repository's security settings or its assigned security configuration. | Confirm both settings show enabled on this repository. |
+| Product owner | Review D61–D66 and D97–D104 in the [decision log](architecture.md#decision-log). Confirm or revise each, then accept, replace or defer each unresolved [open decision](architecture.md#open-decisions). Skip dashboard deployment, closed by D73. | Record accepted answers in the architecture with their rationale. Keep deferred questions open. |
 
 ## What a release contains
 
@@ -259,8 +302,10 @@ The job then runs `describe`, which records `developer-id`, and uploads
 binaries cannot be stapled, so Gatekeeper checks the notarisation online the
 first time a binary runs. The script prints no secret.
 
-Before the first final release the owner adds, in a `release-signing`
-environment of the repository:
+1. In repository Settings → Environments, create or select `release-signing`.
+   Restrict deployments to the `main` branch used by the candidate workflow.
+2. Add the five environment secrets below through GitHub's secret fields.
+   Keep the values out of issues, logs and commits.
 
 | Secret | Content |
 | --- | --- |
@@ -270,10 +315,12 @@ environment of the repository:
 | `NOTARY_KEY_ID` | That key's id |
 | `NOTARY_ISSUER` | Its issuer id |
 
-and then sets the repository variable `CANAVERAL_MACOS_SIGNING` to `enabled`.
-With the variable unset the candidate workflow runs as before: `sign-macos` is
-skipped and the macOS build describes its own ad-hoc signed binaries. The job
-has never run: no credentials exist yet.
+3. In repository Settings → Secrets and variables → Actions → Variables,
+   set the repository variable `CANAVERAL_MACOS_SIGNING` to `enabled`.
+4. [Build a new candidate](#build-a-candidate). Require a successful
+   `sign-macos` job, accepted notarisation and `developer-id` for macOS in
+   `release.json`. With the variable unset the job is skipped and the
+   binaries retain their ad-hoc signatures.
 
 ### The candidate record
 
@@ -444,7 +491,7 @@ When a job refuses:
 | Refusal | Meaning | Recovery |
 | --- | --- | --- |
 | `resolve`: not an annotated tag, or a trailer missing | The tag is lightweight or its message lost the trailers | Delete the tag (an administrator) before anything was published, and push an annotated tag with the printed trailers |
-| `resolve`: final version | A final release waits for Developer ID signing | None until [macOS signing](#macos-signing-and-final-releases) is enabled |
+| `resolve`: final version | Tag resolution accepts RCs only | Stop and check the [final release prerequisites](#first-release-owner-checklist). Enabling signing alone cannot unblock this. |
 | `resolve`: version or commit mismatch, run not a success, artifact expired | The tag names another version or commit than the candidate, or the candidate run is unusable | Dispatch a new candidate and tag its commit with a new `-rc.N` |
 | `verify`: evidence, record, digest or attestation | The bytes are not the attested, trialled candidate | Do not publish. Dispatch a new candidate |
 | `verify`: gate | The notes do not describe a state format change since the previous release | Add the printed `State format:` line to the pull request's compatibility section, which needs a new commit and a new candidate |
