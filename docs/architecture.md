@@ -1338,7 +1338,7 @@ the offered options.
 | D89 | Shared quota (15 December 2026) | Environment keeps the shared quota. Composition passes a read-only quota fact to the owners of permanent compute. |
 | D90 | State migration promise (15 December 2026) | Forward state migration is promised from 0.10.0. The state goldens are frozen at the `0.10.0-rc.1` tag. |
 | D91 | Supported in 0.10.0 (15 December 2026) | "Supported" in 0.10.0 means a single-node install on Linux x86-64 and on macOS on Apple silicon that passed the release trial. Linux arm64 gets one trial run or is listed as "builds, not trialled". Everything else is "preview: fixture evidence only". See principle 8 and [releasing](releasing.md). |
-| D92 | macOS signing of candidates (15 December 2026) | Release candidates may carry ad-hoc signed macOS binaries. A final release is refused until Developer ID signing is in place. This amends D69. |
+| D92 | macOS signing of candidates (15 December 2026) | Release candidates may carry ad-hoc signed macOS binaries. A final release is refused until Developer ID signing is in place. This amends D69. On 16 December 2026 the owner moved Developer ID signing and notarisation to a local release Mac to keep Apple credentials off GitHub. Hosted jobs verify the signed binaries before packaging. The release workflow still signs checksums with Sigstore. |
 | D93 | Publish approval (15 December 2026) | An administrator's annotated release tag is the only approval to publish. |
 | D94 | Quarantine at release (15 December 2026) | The quarantine list must be empty for first-release acceptance. |
 | D95 | Code-owner review (15 December 2026) | Code-owner review stays advisory for now. |

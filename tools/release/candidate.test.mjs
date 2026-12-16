@@ -114,10 +114,8 @@ test('a final version is planned only once Developer ID signing is enabled', asy
   // Candidates keep their ad-hoc signature whatever the variable says.
   const candidate = workspace(t, '0.10.1-rc.1');
   for (const value of [undefined, 'enabled']) assert.equal((await plan(value, { version: '0.10.1-rc.1', root: candidate })).tag, 'v0.10.1-rc.1');
-  // The workflow passes the repository variable through the environment, never inline.
-  assert.ok(WORKFLOW.includes('MACOS_SIGNING: ${{ vars.CANAVERAL_MACOS_SIGNING }}'));
-  assert.ok(WORKFLOW.includes('--macos-signing "$MACOS_SIGNING"'));
-  assert.doesNotMatch(WORKFLOW, /--macos-signing "?\$\{\{/);
+  assert.doesNotMatch(WORKFLOW, /CANAVERAL_MACOS_SIGNING/);
+
 });
 
 function temporary(t) {
@@ -352,11 +350,12 @@ test('the candidate workflow is dispatched, pinned and publishes nothing', () =>
   const uses = [...WORKFLOW.matchAll(/^\s*(?:- )?uses: (.*)$/gm)].map(match => match[1]);
   assert.ok(uses.length > 0);
   for (const value of uses) assert.match(value, /^[\w.-]+\/[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/, value);
-  // No step may write to the repository, its releases or a registry. Only
-  // sign-macos reads secrets, through its environment.
-  const signMacos = /^ {2}sign-macos:\n([\s\S]*?)(?=^ {2}\S)/m.exec(WORKFLOW)[1];
+  // Apple signing credentials and the signing command stay on the release Mac.
   assert.doesNotMatch(WORKFLOW, /contents: write|packages: write|gh release/);
-  assert.doesNotMatch(WORKFLOW.replace(signMacos, ''), /secrets\./);
+  for (const workflow of [WORKFLOW, RELEASE_WORKFLOW]) {
+    assert.doesNotMatch(workflow, /release-signing|sign-macos\.sh|notarytool|MACOS_DEVELOPER_ID|NOTARY_KEY/);
+  }
+  assert.doesNotMatch(WORKFLOW, /secrets\./);
   assert.match(WORKFLOW, /cargo build --release --locked -p canaverald -p canaveral-cli/);
   for (const command of ['cli.mjs version "\$VERSION" --matches-workspace', 'candidate.mjs plan', '--ref "$GITHUB_REF"', 'cli.mjs describe', 'cli.mjs package', 'cli.mjs verify', 'trial.mjs', 'attest-build-provenance', 'candidate.mjs record', '--summary "$GITHUB_STEP_SUMMARY"']) {
     assert.ok(WORKFLOW.includes(command), command);
@@ -367,7 +366,7 @@ test('the candidate workflow is dispatched, pinned and publishes nothing', () =>
   // The record is written once every trial passed and the candidate is attested.
   assert.match(WORKFLOW, /^ {2}record:\n {4}needs: \[plan, attest\]$/m);
   assert.match(WORKFLOW, /name: candidate-record\n/);
-  // The skipped optional signing job must not suppress the required stages.
+  // Build failures must suppress the required stages.
   for (const [stage, first, second] of [
     ['trial', 'plan', 'package'],
     ['attest', 'package', 'trial'],
@@ -377,26 +376,6 @@ test('the candidate workflow is dispatched, pinned and publishes nothing', () =>
     assert.ok(body.includes(`    needs: [${first}, ${second}]\n`), stage);
     assert.ok(body.includes(`    if: \${{ !cancelled() && needs.${first}.result == 'success' && needs.${second}.result == 'success' }}\n`), stage);
   }
-});
-
-test('Developer ID signing runs only once the repository variable enables it', () => {
-  const job = name => new RegExp(`^ {2}${name}:\\n([\\s\\S]*?)(?=^ {2}\\S|(?![\\s\\S]))`, 'm').exec(WORKFLOW)[1];
-  const sign = job('sign-macos'), build = job('build'), pack = job('package');
-  assert.match(sign, /^ {4}needs: build\n {4}if: vars\.CANAVERAL_MACOS_SIGNING == 'enabled'\n {4}runs-on: macos-15\n {4}environment: release-signing\n/);
-  assert.match(sign, /^ {4}permissions:\n {6}contents: read\n {4}\S/m);
-  // Secrets reach the script through env only, never inline in a command.
-  const secrets = [...sign.matchAll(/^ {10}(\w+): \$\{\{ secrets\.(\w+) \}\}$/gm)].map(match => [match[1], match[2]]);
-  assert.deepEqual(secrets.map(([variable]) => variable), ['MACOS_DEVELOPER_ID_P12', 'MACOS_DEVELOPER_ID_PASSWORD', 'NOTARY_KEY_P8', 'NOTARY_KEY_ID', 'NOTARY_ISSUER']);
-  for (const [variable, secret] of secrets) assert.equal(variable, secret);
-  assert.equal(sign.match(/secrets\./g).length, secrets.length);
-  assert.ok(sign.indexOf('name: unsigned-macos-arm64') < sign.indexOf('tools/release/sign-macos.sh'));
-  assert.ok(sign.indexOf('tools/release/sign-macos.sh') < sign.indexOf('cli.mjs describe --build target/builds/macos-arm64 --target macos-arm64'));
-  assert.ok(sign.includes('name: build-macos-arm64'));
-  // With signing enabled the macOS build hands over undescribed binaries; otherwise it describes them itself, as before.
-  const enabled = "vars.CANAVERAL_MACOS_SIGNING == 'enabled' && matrix.target == 'macos-arm64'";
-  assert.equal(build.split('if: ${{ !(' + enabled + ') }}').length - 1, 2);
-  assert.ok(build.includes('if: ${{ ' + enabled + ' }}\n        with:\n          name: unsigned-${{ matrix.target }}'));
-  assert.match(pack, /^ {4}needs: \[build, sign-macos\]\n(?: {4}#.*\n)? {4}if: \$\{\{ !cancelled\(\) && needs\.build\.result == 'success' && needs\.sign-macos\.result != 'failure' \}\}\n/);
 });
 
 // Run the checked-in shell with only the inputs the step receives.

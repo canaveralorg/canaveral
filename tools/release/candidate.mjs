@@ -68,13 +68,13 @@ export function checkFrozenGoldens(version, root = ROOT) {
   if (untagged.length && compareVersions(version, versionFromTag(manifest.frozen_at)) > 0) throw new Error(`Version ${version} is above ${manifest.frozen_at}, but that tag is not in the checkout, so the frozen goldens cannot be compared with it. Fetch the tags.`);
 }
 
-/** The value of the repository variable CANAVERAL_MACOS_SIGNING once Developer ID signing is set up. */
+/** Explicit planning flag for a locally signed macOS build. */
 export const MACOS_SIGNING_ENABLED = 'enabled';
 
 /**
  * Check that `version` is the version the workspace carries, and return the
- * plan of the run. A final version, without -rc.N, needs `macosSigning`, the
- * value of CANAVERAL_MACOS_SIGNING, to be 'enabled': candidates may ship
+ * plan of the run. A final version, without -rc.N, needs `macosSigning`
+ * to be 'enabled': candidates may ship
  * ad-hoc signed macOS binaries, a final release may not.
  */
 export function planCandidate({ version, root = ROOT, macosSigning }) {
@@ -340,7 +340,7 @@ function remoteTags(root) {
 }
 
 const USAGE = `Usage: node tools/release/candidate.mjs <command>
-  plan --version <X.Y.Z[-rc.N]> --ref <ref> --commit <sha> --repository <owner/name> [--macos-signing <value of CANAVERAL_MACOS_SIGNING>] [--github-output <file>]
+  plan --version <X.Y.Z[-rc.N]> --ref <ref> --commit <sha> --repository <owner/name> [--macos-signing <enabled>] [--github-output <file>]
   record --assets <directory> --trials <directory> --candidate-run <run id> --validation-run <url> --output <file> [--summary <file>] [--allow-test-data]
   resolve --tag <vX.Y.Z[-rc.N]> [--candidate-run <run id>] --repository <owner/name> [--github-output <file>]
   resolve-pre-tag --candidate-run <run id> --candidate-digest <sha256:digest> --repository <owner/name> [--github-output <file>]

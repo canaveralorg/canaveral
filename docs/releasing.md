@@ -26,7 +26,7 @@ establish Developer ID signing of the binaries. A fix needs a new `-rc.N`.
 while any is outstanding.
 
 1. Set up [macOS signing](#macos-signing-and-final-releases) and verify it
-   on a fresh candidate: a successful `sign-macos` job, accepted notarisation
+   on the release Mac. Require accepted notarisation
    and `developer-id` in `release.json`.
 2. Meet every [mandatory proof](evidence.md#mandatory-proof) row. For each
    installer platform, open the `trial record` its matrix cell links and
@@ -37,7 +37,7 @@ while any is outstanding.
    and require exit code zero. A hosted rehearsal alone does not update
    those rows.
 3. Build a candidate for the final version with the workspace at `0.10.0`
-   and the variable enabled. Release resolution accepts final versions on
+   and locally signed macOS binaries. Release resolution accepts final versions on
    the same [workflow path](#promote-and-publish-a-candidate) as an RC.
    Run the pre-tag dry run with that candidate's run ID and digest, and
    require `resolve`, `verify`, `sign` and `publish-dry-run` to pass. Rehearse
@@ -54,7 +54,6 @@ These are separate from the tag workflow.
 | --- | --- | --- |
 | Dependency maintainer | Check [Renovate access and its latest run](testing.md#dependency-updates). | The configuration loads and updates require review. |
 | Organisation owner | Inventory external `uses:` entries across affected repositories, including composite actions and called workflows. In organisation Settings → Actions → General, compare the selected actions and reusable workflows with that inventory. Remove only unused grants and keep SHA pinning. | Confirm candidate, release and validation dependencies remain allowed, including `sigstore/cosign-installer`. Check affected workflows for policy refusals on their next runs. |
-| Enterprise owner | Review the enterprise policy for secret scanning and push protection. Permit both for the organisation, then have an administrator enable scanning and push protection in the repository's security settings or its assigned security configuration. | Confirm both settings show enabled on this repository. |
 | Product owner | Review D61–D66 and D97–D104 in the [decision log](architecture.md#decision-log). Confirm or revise each, then accept, replace or defer each unresolved [open decision](architecture.md#open-decisions). Skip dashboard deployment, closed by D73. | Record accepted answers in the architecture with their rationale. Keep deferred questions open. |
 
 ## What a release contains
@@ -234,25 +233,20 @@ gh workflow run release-candidate.yaml --ref main -f version=0.10.0-rc.1
 
 | Job | Does |
 | --- | --- |
-| `plan` | `cli.mjs version <version> --matches-workspace`, then [`candidate.mjs plan`](../tools/release/candidate.mjs). It refuses a version other than the workspace version, a final version (without `-rc.N`) unless `CANAVERAL_MACOS_SIGNING` is `enabled`, a version at or above `0.10.0-rc.1` unless the [state goldens](#state-compatibility-from-0100) are frozen and match, a ref other than `refs/heads/main`, a version whose tag exists or that is not above every `v*` tag on `origin`, and a commit whose latest `Verify main validation` run for a push to `main` did not conclude `success`. It names the runner of each build and trial and the validation run. |
+| `plan` | `cli.mjs version <version> --matches-workspace`, then [`candidate.mjs plan`](../tools/release/candidate.mjs). It refuses a version other than the workspace version, a final version without a local signing handoff, a version at or above `0.10.0-rc.1` unless the [state goldens](#state-compatibility-from-0100) are frozen and match, a ref other than `refs/heads/main`, a version whose tag exists or that is not above every `v*` tag on `origin`, and a commit whose latest `Verify main validation` run for a push to `main` did not conclude `success`. It names the runner of each build and trial and the validation run. |
 | `build` | One job per target on GitHub-hosted runners: `cargo build --release --locked` with the path remapping above, then `describe` on the same machine. Linux builds run in a `debian:12` container so the binaries need glibc 2.36 at most; `macos-arm64` builds on `macos-15` with `MACOSX_DEPLOYMENT_TARGET=15.0`. With signing enabled, the macOS build skips `describe` and uploads `unsigned-macos-arm64` instead. |
-| `sign-macos` | Only when `CANAVERAL_MACOS_SIGNING` is `enabled`: [Developer ID signing](#macos-signing-and-final-releases) and notarisation of the macOS binaries, then `describe` on `macos-15`, uploading `build-macos-arm64` |
-| `package` | `package` and `verify` over the three builds, at the dispatched commit. It runs when every build passed and `sign-macos` passed or was skipped. |
+| `package` | `package` and `verify` over the three builds, at the dispatched commit. It runs after every build passes. |
 | `trial` | The [install trial](#the-install-trial) on `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`, each uploading its evidence as `trial-<target>` |
 | `attest` | Verifies the packaged bytes again, records GitHub build provenance for every file and uploads them as the artifact `canaveral-<version>-candidate` |
 | `record` | Writes [`candidate.json`](#the-candidate-record) from the assets and the trial evidence, uploads it as `candidate-record` and puts the tag command in the job summary |
 
 The jobs pass the bytes on as workflow artifacts, so the trial installs the
-packaged archives and the attested files are the trialled ones. Even when
-optional signing is skipped, a successful package must go through all three
+packaged archives and the attested files are the trialled ones. A successful package must go through all three
 trials. Attestation requires all trials to pass, and the record requires
 successful attestation. Check those jobs before using the candidate.
 
 For each version, a new dispatch leaves the running job alone but replaces
 any pending run. Every action is pinned to a full commit SHA. Builds use no cache.
-
-Until `CANAVERAL_MACOS_SIGNING` is `enabled`, macOS binaries keep the ad-hoc
-signature the linker gives them, and a final release is refused.
 
 ### macOS signing and final releases
 
@@ -272,7 +266,7 @@ carries that `signature` for each macOS target and never for a Linux one; the
 
 | Where | Refuses |
 | --- | --- |
-| `candidate.mjs plan` | A final version unless the repository variable `CANAVERAL_MACOS_SIGNING` is `enabled`, which the workflow passes as `--macos-signing` through the environment |
+| `candidate.mjs plan` | A final version without an explicit signing plan. The hosted workflow currently refuses final versions until it can import the signed build. |
 | `cli.mjs package` | A final release whose macOS target records `adhoc` |
 | `cli.mjs verify` | The same, so `publish.mjs` and the release workflow refuse it too |
 
@@ -286,46 +280,19 @@ Linux arm64 accepts a physical trial or a recorded build listed as
 `node tools/ci/check-evidence.mjs --release "$VERSION"` before anything is
 signed or published. For a candidate the command only lists the blockers.
 
-The `sign-macos` job of the candidate workflow signs and notarises. It runs on
-`macos-15` in the `release-signing` environment, only when the variable is
-`enabled`. The macOS build then uploads its binaries undescribed as
-`unsigned-macos-arm64`, and
-[`sign-macos.sh`](../tools/release/sign-macos.sh):
+Apple signing and notarisation run on the release Mac. Use a Developer ID
+Application identity in the local Keychain and a stored notarytool profile.
+Never export Apple credentials to GitHub. The release workflow continues to
+sign the checksums with Sigstore after it verifies the candidate.
 
-1. checks every credential first and stops, naming the missing ones, before
-   it calls any tool;
-2. imports the certificate into a temporary keychain with a random password,
-   which a trap deletes however the script ends;
-3. runs `codesign --force --options runtime --timestamp` with the
-   `Developer ID Application` identity on both binaries, then
-   `codesign --verify --strict --verbose=2`;
-4. zips the binaries with `ditto -c -k`, submits them with
-   `xcrun notarytool submit --wait` and requires the status `Accepted`.
+Run [the local signer](../tools/release/sign-macos.sh) on both binaries
+from the same validated revision. Verify both Developer ID signatures and
+require Apple to accept the submission. Bare Mach-O binaries cannot be
+stapled. Gatekeeper checks notarisation online at first launch.
 
-The job then runs `describe`, which records `developer-id`, and uploads
-`build-macos-arm64`. `package` takes it like any other build. Bare Mach-O
-binaries cannot be stapled, so Gatekeeper checks the notarisation online the
-first time a binary runs. The script prints no secret.
-
-1. In repository Settings → Environments, create or select `release-signing`.
-   Restrict deployments to the `main` branch used by the candidate workflow.
-2. Add the five environment secrets below through GitHub's secret fields.
-   Keep the values out of issues, logs and commits.
-
-| Secret | Content |
-| --- | --- |
-| `MACOS_DEVELOPER_ID_P12` | The Developer ID Application certificate and its private key, PKCS#12, base64 |
-| `MACOS_DEVELOPER_ID_PASSWORD` | The password of that PKCS#12 file |
-| `NOTARY_KEY_P8` | An App Store Connect API key for notarisation, the text of its `.p8` file |
-| `NOTARY_KEY_ID` | That key's id |
-| `NOTARY_ISSUER` | Its issuer id |
-
-3. In repository Settings → Secrets and variables → Actions → Variables,
-   set the repository variable `CANAVERAL_MACOS_SIGNING` to `enabled`.
-4. [Build a new candidate](#build-a-candidate). Require a successful
-   `sign-macos` job, accepted notarisation and `developer-id` for macOS in
-   `release.json`. With the variable unset the job is skipped and the
-   binaries retain their ad-hoc signatures.
+The hosted workflow currently accepts only prereleases. Final publication
+requires a verified handoff of the signed binaries before packaging, trials
+and attestation. Do not tag an ad-hoc candidate as a final release.
 
 ### The candidate record
 
@@ -502,7 +469,7 @@ When a job refuses:
 | Refusal | Meaning | Recovery |
 | --- | --- | --- |
 | `resolve`: not an annotated tag, or a trailer missing | The tag is lightweight or its message lost the trailers | Delete the tag (an administrator) before anything was published, and push an annotated tag with the printed trailers |
-| `plan` or `verify` refuses a final version | Signing is disabled, the macOS binaries lack Developer ID signatures, or mandatory proof is missing | Complete [macOS signing and the installer trials](#macos-signing-and-final-releases), then build and rehearse a new candidate |
+| `plan` or `verify` refuses a final version | The signed build is missing, the macOS binaries lack Developer ID signatures, or mandatory proof is missing | Complete [macOS signing and the installer trials](#macos-signing-and-final-releases), then build and rehearse a new candidate |
 | `resolve` refuses the version, commit, run or artifacts | The tag names another version or commit than the candidate, or the candidate run is unusable | Build and rehearse a new candidate. Use the next `-rc.N` for an RC or a new patch version for a final release if the old tag already exists |
 | `verify`: evidence, record, digest or attestation | The bytes are not the attested, trialled candidate | Do not publish. Dispatch a new candidate |
 | `verify`: gate | The notes do not describe a state format change since the previous release | Add the printed `State format:` line to the pull request's compatibility section, which needs a new commit and a new candidate |
@@ -758,8 +725,7 @@ the candidate digest
   for `canaverald`, `sudo` and `cosign`.
 - No binary has been started on Debian 12 or macOS 15.0. Packaging checks the
   glibc and macOS versions the binaries declare, not that they run there.
-- No macOS binary has been signed with a Developer ID or notarised. The
-  `sign-macos` job has never run, and `sign-macos.sh` has run only with stubs
-  for `security`, `codesign`, `ditto` and `xcrun`. The Developer ID branch of
+- The local signer has been tested with stand-ins for Apple tools only.
+  The Developer ID branch of
   `describe` has run only with a fake `codesign` and synthetic Mach-O
   signatures; the ad-hoc branch has also read binaries the linker signed.
