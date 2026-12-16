@@ -285,9 +285,16 @@ Application identity in the local Keychain and a stored notarytool profile.
 Never export Apple credentials to GitHub. The release workflow continues to
 sign the checksums with Sigstore after it verifies the candidate.
 
-Run [the local signer](../tools/release/sign-macos.sh) on both binaries
-from the same validated revision. Verify both Developer ID signatures and
-require Apple to accept the submission. Bare Mach-O binaries cannot be
+Set `MACOS_SIGNING_IDENTITY` to the Developer ID Application certificate’s
+SHA-1 fingerprint and `MACOS_NOTARY_PROFILE` to the stored profile name.
+Run [the local signer](../tools/release/sign-macos.sh) on staged copies from
+the same validated revision. The script updates both files in place.
+
+```sh
+tools/release/sign-macos.sh target/builds/macos-arm64/canaverald target/builds/macos-arm64/canaveral
+```
+
+Require both Developer ID signatures and an accepted submission. Bare Mach-O binaries cannot be
 stapled. Gatekeeper checks notarisation online at first launch.
 
 The hosted workflow currently accepts only prereleases. Final publication
