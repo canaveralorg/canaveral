@@ -274,9 +274,9 @@ carries that `signature` for each macOS target and never for a Linux one; the
 A final version is also refused while a
 [mandatory proof](evidence.md#mandatory-proof) is unmet. For 0.10.0, the
 single-node trial may run on physical hardware or in a clean VM for
-[Linux x86-64](lab.md#phase-0-linux-x86-64-installer-trial) (D108) and
+[Linux x86-64 and arm64](lab.md#phase-0-linux-installer-trial) (D108) and
 [macOS on Apple silicon](lab.md#phase-0-macos-installer-trial) (D107).
-Linux arm64 accepts a physical trial or a recorded build listed as
+Without a trial, Linux arm64 can still ship as
 `builds, not trialled`. The `verify` job of the release workflow runs
 `node tools/ci/check-evidence.mjs --release "$VERSION"` before anything is
 signed or published. For a candidate the command only lists the blockers.
@@ -340,7 +340,7 @@ git push origin v0.10.0-rc.1
 
 For the [mandatory installer proof](evidence.md#mandatory-proof), use the
 published RC and the [native service trial](../src/apps/daemon/install/TRIAL.md).
-The hosted candidate check below restarts the service. Both VM proofs
+The hosted candidate check below restarts the service. All VM proofs
 require a guest reboot before consuming the setup credential.
 
 [`trial.mjs`](../tools/release/trial.mjs) installs a candidate on the
@@ -581,7 +581,7 @@ Two sections follow the commit sections:
   [`support.json`](../tools/release/support.json). A target in
   `supported` is supported for a single-node install. A target in
   `trial_once`, Linux arm64, is "supported (one trial run)" when its installer
-  cell in the evidence matrix holds a `trial record` on real hardware.
+  cell in the evidence matrix holds a `trial record` from a physical or virtual machine.
   A hosted smoke pass alone leaves the status at "builds, not trialled".
   Clustering, joining machines, Canaveral OS, virtual machines, containers,
   the mesh and capabilities are "preview: fixture evidence only", with a
@@ -723,16 +723,19 @@ installer and release record passed verification. The checksum file matched
 the candidate digest
 `63e49e3b38c4021f008586d93902fb6c2ed3c07c3d666c623a93aaaa697a4d48`.
 
+## Published RC1
+
+The [tag workflow](https://github.com/seventwo-studio/canaveral/actions/runs/49805172999)
+published RC1 from `620fd775` and passed all three postchecks. The public
+installer subsequently passed the full VM trials on Debian 12
+([x86-64](rc1-linux-installer.md) and [arm64](rc1-linux-arm64-installer.md))
+and [macOS 27.2.1 on Apple silicon](rc1-macos-installer.md). The Linux
+arm64 trial followed publication, so it informs future release notes.
+
 ## Not verified
 
 - The upgrade trial needs an earlier core release.
-- The owner controls tagging and publication. The dry run skipped
-  `publish` and `postcheck`.
-- The publisher has run against a directory and a fake of the GitHub API only.
-- The install script has run against a local fixture server, with stand-ins
-  for `canaverald`, `sudo` and `cosign`.
-- No binary has been started on Debian 12 or macOS 15.0. Packaging checks the
-  glibc and macOS versions the binaries declare, not that they run there.
+- The full installer trial on the exact macOS 15.0 floor remains unverified.
 - The local signer has been tested with stand-ins for Apple tools only.
   The Developer ID branch of
   `describe` has run only with a fake `codesign` and synthetic Mach-O

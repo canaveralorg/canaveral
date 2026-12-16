@@ -57,13 +57,16 @@ function splitRow(line) {
 const codes = text => [...text.matchAll(/`([^`]+)`/g)].map(match => match[1]);
 
 // D107 and D108 apply only to the named installer platforms.
-const installerVMs = new Map([['macos-arm64', 'macos-vm'], ['linux-x86_64', 'linux-vm']]);
+const installerVMs = new Map([
+  ['linux-x86_64', 'linux-x86_64-vm'],
+  ['linux-arm64', 'linux-arm64-vm'],
+  ['macos-arm64', 'macos-vm'],
+]);
 
 function installerEnvironment(fields, platform) {
   const environments = fields.filter(field => field === 'physical' || field.endsWith('-vm'));
   if (environments.length !== 1) return 'requires one installer environment';
   if (environments[0] === 'physical') return;
-  if (!installerVMs.has(platform)) return 'requires a physical machine';
   if (environments[0] !== installerVMs.get(platform)) return 'does not match the installer VM platform';
   const boot = key => {
     const values = fields.filter(field => field.startsWith(key + '='));

@@ -17,7 +17,7 @@ const PREVIEW = 'Clustering, joining machines, Canaveral OS, virtual machines, c
 
 /**
  * Read and check support.json: `supported` targets need a passed trial for
- * every candidate. `trial_once` targets need a real-machine installer trial
+ * every candidate. `trial_once` targets need a recorded installer trial
  * in the evidence matrix to be listed as supported.
  */
 export function readSupport(text = readFileSync(SUPPORT_FILE, 'utf8')) {
@@ -84,7 +84,7 @@ export function renderNotes(messages) {
 
 /**
  * The support section uses the installer evidence for `trial_once` targets.
- * A candidate's hosted smoke result cannot establish real-machine support.
+ * A candidate's hosted smoke result alone cannot establish support.
  */
 export function renderSupport({ version, candidate, support, evidence = readFileSync(EVIDENCE_FILE, 'utf8') }) {
   const tag = `v${parseVersion(version).version}`;
@@ -94,9 +94,9 @@ export function renderSupport({ version, candidate, support, evidence = readFile
     let state = 'supported';
     if (support.trial_once.includes(target)) {
       const cell = installer?.[matrix.header.indexOf(target)] ?? '';
-      const realTrial = cellTerms(cell).terms.some(({ term }) => term === trialTerm);
+      const recordedTrial = cellTerms(cell).terms.some(({ term }) => term === trialTerm);
       const smokeFailed = candidate?.trials?.[target]?.ok === false;
-      state = realTrial && !smokeFailed ? 'supported (one trial run)' : 'builds, not trialled';
+      state = recordedTrial && !smokeFailed ? 'supported (one trial run)' : 'builds, not trialled';
     }
     return `- ${TARGET_NAMES[target]} (\`${target}\`): ${state}`;
   });
