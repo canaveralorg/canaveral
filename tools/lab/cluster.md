@@ -9,6 +9,41 @@ syncing when one is missing. The other steps below do not check the ref
 first; check it yourself before running them. Earlier runs are in the
 [results log](cluster-results.md).
 
+## Phase 1 capacity preflight
+
+Use the separate [phase1 profile](../../docs/lab.md#phase-1-nested-kvm-profile)
+for the nested KVM rehearsals allowed by D106. Use an Apple silicon Mac
+with nested virtualisation support and a new private Lima home. From the
+repository root in Bash, set the profile and home, then create the three
+control slots and two host-only slots. Include `cnv-lab-c4` in the loop
+when the scenario needs four voters.
+
+```bash
+set -euo pipefail
+export CANAVERAL_LAB_PROFILE=phase1
+export CANAVERAL_LAB_HOME="$HOME/.lima-cnv-p1"
+lab=tools/lab/lab
+for guest in cnv-lab-c1 cnv-lab-c2 cnv-lab-c3 cnv-lab-h1 cnv-lab-h2; do
+  "$lab" create "$guest"
+  "$lab" run "$guest" --root -- sh -ec 'test -c /dev/kvm; exec 3<>/dev/kvm'
+done
+"$lab" list
+```
+
+The first create checks the full six-slot layout and host reserves.
+Fix any capacity refusal before creating more guests. Use `lab start NAME`
+with the same profile and home for a retained guest. Use `lab stop NAME`
+to shut it down and retain its disk. The three-guest build recipe below
+uses the `cluster` profile and its own dedicated home.
+
+Plan to supply prebuilt Linux ARM64 binaries with a recorded ref and
+verified checksums. The phase1 profile covers slot sizing, preflight and
+guest lifecycle. Transfer and verification of prebuilt binaries, runtime
+orchestration, real nested I/O and failover still require separate
+verification. Opening `/dev/kvm` checks device access. D106's workload
+and fault evidence requires the running workload and timestamps from both
+sides. D104 still governs release trials.
+
 ## Provision and build
 
 Set `CANAVERAL_LAB_PROFILE=cluster` and set `CANAVERAL_LAB_HOME` to a

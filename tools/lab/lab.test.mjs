@@ -18,7 +18,7 @@ const provisionScript = fileURLToPath(new URL('./provision.sh', import.meta.url)
 const GiB = 1024 ** 3;
 const token = 'ab'.repeat(16);
 
-function fixture(t) {
+function fixture(t, { freshHome = false } = {}) {
   // Lima's socket path budget applies even with the fake backend.
   const prefix = process.env.CANAVERAL_LAB_TEST_TMPDIR;
   const root = mkdtempSync(prefix ? `${prefix}/` : '/tmp/cnv-lab-test.');
@@ -26,8 +26,10 @@ function fixture(t) {
   const bin = join(root, 'bin');
   mkdirSync(bin);
   const limaHome = join(root, 'h');
-  mkdirSync(limaHome, { mode: 0o700 });
-  writeFileSync(join(limaHome, '.canaveral-lab-home'), '');
+  if (!freshHome) {
+    mkdirSync(limaHome, { mode: 0o700 });
+    writeFileSync(join(limaHome, '.canaveral-lab-home'), '');
+  }
   const log = join(root, 'calls');
   const executable = (name, body) => writeFileSync(join(bin, name), body, { mode: 0o755 });
   copyFileSync(stub, join(bin, 'limactl'));
@@ -39,8 +41,8 @@ case "$1" in
 esac
 `);
   executable('memory_pressure', '#!/bin/sh\nprintf "System-wide memory free percentage: %s%%\\n" "${LAB_TEST_MEMORY_FREE:-91}"\n');
-  executable('sysctl', '#!/bin/sh\ncase "$2" in hw.logicalcpu) echo "${LAB_TEST_CPUS:-14}" ;; hw.memsize) echo 38654705664 ;; vm.loadavg) echo "{ ${LAB_TEST_LOAD:-5.32} 5.50 5.47 }" ;; esac\n');
-  executable('ps', '#!/bin/sh\nexit 0\n');
+  executable('sysctl', '#!/bin/sh\ncase "$2" in hw.logicalcpu) echo "${LAB_TEST_CPUS:-14}" ;; hw.memsize) echo "${LAB_TEST_MEMORY_BYTES:-38654705664}" ;; vm.loadavg) echo "{ ${LAB_TEST_LOAD:-5.32} 5.50 5.47 }" ;; esac\n');
+  executable('ps', '#!/bin/sh\nprintf "%s\\n" "${LAB_TEST_PS:-}"\nexit "${LAB_TEST_PS_STATUS:-0}"\n');
   executable('df', `#!/bin/bash
 echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
 echo "disk 100000000 10000000 \${LAB_TEST_FREE_KIB:-90000000} 1% /"
@@ -643,6 +645,193 @@ test('cluster profile sizes three guests and reserves host resources', t => {
   lab.instance('cnv-lab-legacy');
   assert.match(lab.run(['start', 'cnv-lab-legacy'], profile).stderr, /created without the cluster profile/);
   assert.match(create('cnv-lab-c5').stderr, /dedicated Lima home/);
+});
+
+const KiBPerGiB = GiB / 1024;
+const phase1Env = {
+  CANAVERAL_LAB_PROFILE: 'phase1',
+  LAB_TEST_FREE_KIB: String(146 * KiBPerGiB),
+};
+const hostAgent = (pid, dir) => `${pid} /opt/homebrew/bin/limactl hostagent --pidfile ${dir}/ha.pid`;
+
+test('phase1 is opt-in and creates only its six nested role slots', t => {
+  const lab = fixture(t, { freshHome: true });
+  const create = (name, env = {}, flags = []) => lab.run(['create', name, ...flags], { ...phase1Env, ...env });
+  assert.match(create('cnv-lab-c1', { CANAVERAL_LAB_HOME: '' }).stderr, /explicit dedicated/);
+  assert.match(create('cnv-lab-c1', {}, ['--no-nested']).stderr, /requires nested/);
+  for (const name of ['cnv-lab-c0', 'cnv-lab-c5', 'cnv-lab-h3', 'cnv-lab-other']) {
+    assert.match(create(name).stderr, /only cnv-lab-c1/);
+  }
+  assert.match(lab.run(['executor-native', 'cnv-lab-c1', '/unused', 'HEAD'], phase1Env).stderr, /prebuilt binaries/);
+  assert.deepEqual(lab.calls(), []);
+  assert.equal(existsSync(lab.home), false);
+  for (const name of ['c1', 'c2', 'c3', 'h1', 'h2', 'c4']) {
+    const guest = `cnv-lab-${name}`;
+    const result = create(guest);
+    assert.equal(result.status, 0, result.stderr);
+    const cpus = name.startsWith('c') ? 1 : 2;
+    assert.deepEqual(JSON.parse(read(lab.path(guest, '.test-shape'))), {
+      cpus, memory: cpus * 2 * GiB, disk: 16 * GiB, nested: true,
+    });
+    const role = name.startsWith('c') ? 'control' : 'host';
+    assert.ok(read(lab.path(guest, '.canaveral-lab-owner')).endsWith(`profile phase1\nnested true\nrole ${role}\n`));
+    assert.equal(stateOf(lab.path(guest)), 'state ready');
+  }
+  assert.equal(read(lab.path('.canaveral-lab-home')), 'phase1\n');
+  assert.equal(statSync(lab.home).mode & 0o777, 0o700);
+  assert.equal(lab.calls().filter(call => call === '--nested-virt=true').length, 6);
+  assert.equal(lab.calls().join(' ').match(/bash -s -- phase1/g)?.length, 6);
+});
+
+test('phase1 provisions a runtime without downloading build tools', t => {
+  const lab = fixture(t);
+  const calls = join(lab.root, 'runtime');
+  lab.executable('sudo', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_TEST_PROVISION"\n');
+  lab.executable('mkdir', '#!/bin/sh\nexit 0\n');
+  lab.executable('curl', '#!/bin/sh\nexit 47\n');
+  const result = spawnSync('bash', [provisionScript, 'phase1'], {
+    env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_TEST_PROVISION: calls },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /runtime tools ready/);
+  const commands = read(calls);
+  for (const name of ['qemu-system-arm', 'qemu-utils', 'jq', 'nftables', 'iproute2', 'kmod']) {
+    assert.ok(commands.split(/\s+/).includes(name));
+  }
+  assert.doesNotMatch(commands, /build-essential|pkg-config|git|sysctl/);
+  assert.match(commands, /install -m 0600 \/dev\/null \/etc\/canaveral-lab-guest/);
+});
+
+test('phase1 reserves the full six guests from the first create', t => {
+  const lab = fixture(t, { freshHome: true });
+  const create = env => lab.run(['create', 'cnv-lab-c1'], { ...phase1Env, ...env });
+  assert.match(create({ LAB_TEST_CPUS: '11' }).stderr, /four logical CPUs/);
+  assert.match(create({ LAB_TEST_CPUS: 'unknown' }).stderr, /cannot read the host logical CPU count/);
+  assert.match(create({ LAB_TEST_MEMORY_BYTES: String(32 * GiB), LAB_TEST_MEMORY_FREE: '74' }).stderr, /need 24 GiB of free memory/);
+  assert.match(create({ LAB_TEST_LOAD: '12' }).stderr, /load below 12/);
+  assert.match(create({ LAB_TEST_FREE_KIB: String(146 * KiBPerGiB - 1) }).stderr, /146 GiB free/);
+  assert.ok(!lab.calls().includes('create'));
+  const result = create({ LAB_TEST_CPUS: '12', LAB_TEST_MEMORY_BYTES: String(32 * GiB), LAB_TEST_MEMORY_FREE: '75', LAB_TEST_LOAD: '11.99' });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('phase1 accounts for active role sizes and other Lima homes', t => {
+  const lab = fixture(t, { freshHome: true });
+  const control = 'cnv-lab-c1';
+  const host = 'cnv-lab-h1';
+  const create = (name, env = {}) => lab.run(['create', name], { ...phase1Env, ...env });
+  for (const name of [control, host]) {
+    const result = create(name);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  for (const name of [control, host]) {
+    writeFileSync(lab.path(name, '.test-status'), 'Running');
+  }
+  const other = join(realpathSync(lab.root), 'other home', control);
+  mkdirSync(other, { recursive: true, mode: 0o700 });
+  writeFileSync(join(other, 'lima.yaml'), template);
+  writeFileSync(join(other, '.test-status'), 'Running');
+  copyFileSync(lab.path(control, '.test-shape'), join(other, '.test-shape'));
+  const active = [
+    hostAgent(51, realpathSync(lab.path(control))),
+    hostAgent(52, realpathSync(lab.path(host))),
+    hostAgent(53, other),
+  ];
+  const env = { LAB_TEST_PS: active.join('\n'), LAB_TEST_MEMORY_FREE: '50', LAB_TEST_CPUS: '13' };
+  assert.match(create('cnv-lab-h2', { ...env, LAB_TEST_CPUS: '12' }).stderr, /four logical CPUs/);
+  assert.match(create('cnv-lab-h2', { ...env, LAB_TEST_MEMORY_FREE: '49' }).stderr, /need 18 GiB of free memory/);
+  const running = lab.calls().filter(call => call === 'start').length;
+  const restart = lab.run(['start', host], { ...phase1Env, ...env });
+  assert.equal(restart.status, 0, restart.stderr);
+  assert.equal(lab.calls().filter(call => call === 'start').length, running);
+  const result = create('cnv-lab-h2', env);
+  assert.equal(result.status, 0, result.stderr);
+
+  assert.match(create('cnv-lab-c2', { ...env, LAB_TEST_PS: active.slice(1).join('\n') }).stderr, /cannot verify the active phase1 Lima inventory/);
+  assert.match(create('cnv-lab-c2', { ...env, LAB_TEST_PS: [...active, hostAgent(54, other)].join('\n') }).stderr, /cannot verify the active phase1 Lima inventory/);
+  for (const patch of ['.memory = null', '.dir = "/wrong"', 'empty', '., .', '.cpus = -1', '.status = "Stopped"']) {
+    writeFileSync(join(other, '.test-patch'), patch);
+    assert.match(create('cnv-lab-c2', env).stderr, /cannot account for active host virtual machines/, patch);
+  }
+});
+
+test('phase1 credits allocated disk blocks and refuses unreadable inventories', t => {
+  const lab = fixture(t, { freshHome: true });
+  const first = lab.run(['create', 'cnv-lab-c1'], phase1Env);
+  assert.equal(first.status, 0, first.stderr);
+  const create = env => lab.run(['create', 'cnv-lab-c2'], { ...phase1Env, ...env });
+  for (const patch of [
+    'empty', '., .', 'del(.cpus)', '.memory = 2', '.disk = 16',
+    '.status = "Unknown"', '.dir = "/wrong"', 'del(.config.nestedVirtualization)',
+  ]) {
+    assert.match(create({ LAB_TEST_INVENTORY_PATCH: patch }).stderr, /phase1 Lima inventory/, patch);
+  }
+  assert.match(create({ LAB_TEST_FAIL: 'list' }).stderr, /cannot list Lima instances/);
+  assert.match(create({ LAB_TEST_PS_STATUS: '2' }).stderr, /cannot account for active host virtual machines/);
+  assert.match(create({ LAB_TEST_PS: '51 /tmp/CanaveralVMHelper' }).stderr, /cannot account for active host virtual machines/);
+  const disk = lab.path('cnv-lab-c1', 'diffdisk');
+  symlinkSync(lab.path('cnv-lab-c1', 'lima.yaml'), disk);
+  assert.match(create().stderr, /cannot size the phase1 disk/);
+  unlinkSync(disk);
+  writeFileSync(disk, '');
+  const secondLink = join(lab.root, 'linked-disk');
+  linkSync(disk, secondLink);
+  assert.match(create().stderr, /cannot size the phase1 disk/);
+  unlinkSync(secondLink);
+  lab.executable('du', `#!/bin/sh
+[ -z "\${LAB_TEST_DU_FAILURE:-}" ] || exit 2
+printf '%s\\t%s\\n' ${KiBPerGiB} "$2"
+`);
+  assert.match(create({ LAB_TEST_DU_FAILURE: '1' }).stderr, /cannot size the phase1 disk/);
+  assert.match(create({ LAB_TEST_FREE_KIB: String(145 * KiBPerGiB - 1) }).stderr, /145 GiB free/);
+  const result = create({ LAB_TEST_FREE_KIB: String(145 * KiBPerGiB) });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('phase1 keeps profiles separate and validates stored roles on restart', async t => {
+  const legacy = fixture(t);
+  for (const profile of ['default', 'cluster']) {
+    const create = legacy.run(['create', 'cnv-lab-c1'], { CANAVERAL_LAB_PROFILE: profile });
+    assert.equal(create.status, 0, create.stderr);
+    const before = legacy.calls().length;
+    assert.match(legacy.run(['create', 'cnv-lab-h1'], phase1Env).stderr, /fresh dedicated/);
+    assert.equal(legacy.calls().length, before);
+    assert.equal(legacy.run(['destroy', 'cnv-lab-c1'], { CANAVERAL_LAB_PROFILE: profile }).status, 0);
+  }
+  const lab = fixture(t, { freshHome: true });
+  const name = 'cnv-lab-h1';
+  const interrupted = await lab.interrupt(['create', name], { ...phase1Env, LAB_TEST_HANG: 'create' });
+  assert.equal(interrupted.status, 143, interrupted.stderr);
+  assert.match(read(lab.path('.canaveral-lab-pending', name)), /profile phase1\nnested true\nrole host\nstate interrupted/);
+  const before = lab.calls().length;
+  for (const profile of ['default', 'cluster']) {
+    const env = { CANAVERAL_LAB_PROFILE: profile };
+    for (const [verb, guest] of [['create', 'cnv-lab-c1'], ['start', name], ['clean', name]]) {
+      assert.match(lab.run([verb, guest], env).stderr, /dedicated capacity profile/);
+    }
+  }
+  assert.equal(lab.calls().length, before);
+  const cleaned = lab.run(['clean', name], phase1Env);
+  assert.equal(cleaned.status, 0, cleaned.stderr);
+  const created = lab.run(['create', name], phase1Env);
+  assert.equal(created.status, 0, created.stderr);
+  const owner = lab.path(name, '.canaveral-lab-owner');
+  const stamp = read(owner);
+  for (const edited of [stamp.replace('role host', 'role control'), stamp.replace('phase1', 'default'), stamp.replace('nested true', 'nested false')]) {
+    writeFileSync(owner, edited);
+    assert.match(lab.run(['start', name], phase1Env).stderr, /invalid phase1 profile, role or ownership/);
+    assert.match(lab.run(['create', 'cnv-lab-c1'], phase1Env).stderr, /invalid phase1 profile, role or ownership/);
+  }
+  writeFileSync(owner, stamp);
+  writeFileSync(lab.path(name, '.test-patch'), '.config.nestedVirtualization = false');
+  assert.match(lab.run(['start', name], phase1Env).stderr, /nested virtualisation/);
+  assert.equal(stateOf(lab.path(name)), 'state config-refused');
+  unlinkSync(lab.path(name, '.test-patch'));
+  for (const verb of ['start', 'stop', 'destroy']) {
+    const result = lab.run([verb, name], phase1Env);
+    assert.equal(result.status, 0, result.stderr);
+  }
 });
 
 test('cluster provisioning supplies network tools and persists IPv4 forwarding', t => {

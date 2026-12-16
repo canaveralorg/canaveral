@@ -73,14 +73,17 @@ case $verb in
     if [[ ${LAB_TEST_FAIL:-} == create ]]; then rm -rf -- "${LIMA_HOME:?}/$name"; exit 9; fi
     ;;
   list)
+    fail list
     [[ ${1:-} == --json ]] || exit 2
     if (( $# == 2 )); then
       [[ -f $LIMA_HOME/$2/lima.yaml ]] || { echo "instance $2 not found" >&2; exit 1; }
       describe "$LIMA_HOME/$2"
     else
-      for dir in "$LIMA_HOME"/*/; do
-        if [[ -f $dir/lima.yaml ]]; then describe "${dir%/}"; fi
-      done
+      {
+        for dir in "$LIMA_HOME"/*/; do
+          if [[ -f $dir/lima.yaml ]]; then describe "${dir%/}"; fi
+        done
+      } | jq -c "${LAB_TEST_INVENTORY_PATCH:-.}"
     fi
     ;;
   start) hang start; fail start ;;
