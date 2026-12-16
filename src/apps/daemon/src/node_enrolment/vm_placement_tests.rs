@@ -342,6 +342,16 @@ async fn supervise(
         agent_channel: true,
         additional_devices: vec![],
     };
+    let trust = if trust.configuration().roster.keys.len() == 4 {
+        // The ordinary setup must still reject even a valid four-voter checkpoint.
+        assert!(host
+            .prepare_for_renewal(&*driver, work, &spec, &trust)
+            .is_err());
+        assert!(driver.list().unwrap().is_empty());
+        HostRenewalTrust::for_vm_lab(checkpoint).unwrap()
+    } else {
+        trust
+    };
     host.prepare_for_renewal(&*driver, work, &spec, &trust)
         .unwrap();
     let instance = driver.list().unwrap().pop().unwrap().instance;
@@ -384,11 +394,20 @@ async fn supervise(
     invalid_replica.work.replica = 1;
     let mut stale = claim;
     stale.work.permit.reservation_revision = Some(work.permit.reservation_revision.unwrap() + 1);
-    for invalid in [missing_boot, missing_supervisor, invalid_replica, stale] {
-        assert!(matches!(
-            contact(invalid).await,
-            Err(Failure::Api(ErrorCode::PermanentReportAuthority))
-        ));
+    for (field, invalid) in [
+        ("boot", missing_boot),
+        ("supervisor", missing_supervisor),
+        ("replica", invalid_replica),
+        ("reservation", stale),
+    ] {
+        let error = contact(invalid).await.err();
+        assert!(
+            matches!(
+                error,
+                Some(Failure::Api(ErrorCode::PermanentReportAuthority))
+            ),
+            "invalid {field}, refusal {error:?}"
+        );
     }
     let placement::Reply::Authority { grant } = contact(claim).await.unwrap() else {
         panic!("no VM authority")
@@ -731,32 +750,7 @@ async fn drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_sto
     );
     assert_eq!(store.renewal_cutoff().await.unwrap(), Some(cutoff));
     assert!(source.authorize(first_claim).await.is_err());
-    let released = unassign(&store, controller, source.subject, work).await;
-    assert!(matches!(released, Applied::Recorded { .. }), "{released:?}");
-    let assigned = control_command(&store, controller, assign()).await;
-    assert!(matches!(assigned, Applied::Resource(_)), "{assigned:?}");
-    let result = control_command(
-        &store,
-        controller,
-        Mutation::PermitPermanentReport {
-            object: work.object,
-            replica: work.replica,
-            generation: work.generation(),
-            node: destination.subject.actor(),
-        },
-    )
-    .await;
-    let Applied::PermanentPermit(permit) = result else {
-        panic!("no replacement permit: {result:?}")
-    };
-    assert_ne!(work.permit.id, permit.id);
-    assert_eq!(permit.node, destination.subject.actor());
-    // Both independent host ledgers assigned the same local revision.
-    assert_eq!(
-        work.permit.reservation_revision,
-        permit.reservation_revision
-    );
-    let replacement = PermanentWork { permit, ..work };
+    let replacement = move_stopped(&store, &source, &destination, work, destination_revision).await;
     let (second, renewed, current, _) =
         supervise(&store, &destination, &checkpoint, replacement, false).await;
     let authority = store.leader_command_authority().await.unwrap();
@@ -791,4 +785,325 @@ async fn drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_sto
         .shutdown()
         .await
         .unwrap();
+}
+
+async fn move_stopped(
+    store: &SqliteStore,
+    source: &VmClient,
+    destination: &VmClient,
+    work: PermanentWork,
+    expected_revision: Version,
+) -> PermanentWork {
+    let controller = store_controller(store).await;
+    let released = unassign(store, controller, source.subject, work).await;
+    assert!(matches!(released, Applied::Recorded { .. }), "{released:?}");
+    let node = destination.subject.actor();
+    let assigned = control_command(
+        store,
+        controller,
+        Mutation::AssignPermanent {
+            object: work.object,
+            replica: work.replica,
+            generation: work.generation(),
+            node,
+            expected_revision,
+        },
+    )
+    .await;
+    assert!(matches!(assigned, Applied::Resource(_)), "{assigned:?}");
+    let result = control_command(
+        store,
+        controller,
+        Mutation::PermitPermanentReport {
+            object: work.object,
+            replica: work.replica,
+            generation: work.generation(),
+            node,
+        },
+    )
+    .await;
+    let Applied::PermanentPermit(permit) = result else {
+        panic!("no replacement permit: {result:?}")
+    };
+    assert_ne!(work.permit.id, permit.id);
+    assert_eq!(permit.node, node);
+    // Both independent host ledgers assigned the same local revision.
+    assert_eq!(
+        work.permit.reservation_revision,
+        permit.reservation_revision
+    );
+    PermanentWork { permit, ..work }
+}
+
+#[tokio::test]
+async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader() {
+    use super::super::renewal_replication_tests::{
+        connect_heartbeat, elected, four_vm_voters, CLUSTER,
+    };
+    let _cluster = CLUSTER.lock().await;
+    let (mut voters, stores, network, operator) = four_vm_voters().await;
+    let old = elected(&voters, &stores, None).await;
+    let checkpoint = control_proof::current(&stores[old]).await.unwrap();
+    let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let store = &stores[old];
+    let mut changed =
+        std::array::from_fn::<_, 6, _>(|_| roster_from_verified_checkpoint(&checkpoint).unwrap());
+    changed[0].keys.values_mut().next().unwrap()[1] ^= 1;
+    changed[1].id.index += 1;
+    changed[2].id.term += 1;
+    changed[3].id.leader = Uuid::new_v4();
+    changed[4].installation = Uuid::new_v4();
+    changed[5].epoch += 1;
+    let ordinary = renewal::Lane::for_integration_test(OrdinaryRenewal::FixedEpoch);
+    assert!(!ordinary.permits_placement(&roster, LeaseBinding::Vm));
+    // The listener's first TLS snapshot must already include both hosts.
+    let mut peers = enrol_vm_hosts(
+        store,
+        operator,
+        // The bootstrap authority is already published before listener startup.
+        &voters[0].ca,
+        voters[old].directory.path(),
+        2,
+    )
+    .await
+    .into_iter();
+    let (key, issued) = peers.next().unwrap();
+    let work = place_host_vm(store, operator, issued.subject, 0)
+        .await
+        .work();
+    let (other_key, other) = peers.next().unwrap();
+    let revision = ensure_vm_capacity(store, operator, other.subject).await;
+    let mut listeners = Vec::new();
+    let mut addresses = Vec::new();
+    for (store, voter) in stores.iter().zip(&mut voters) {
+        assert!(matches!(
+            renewal::Lane::for_single_voter(store).await,
+            Err(renewal::StartupRefusal::RequiresSingleVoter)
+        ));
+        let lane = renewal::Lane::for_vm_lab(store).await.unwrap();
+        assert!(lane.permits_placement(&roster, LeaseBinding::Vm));
+        for different in &changed {
+            assert!(!lane.permits_placement(different, LeaseBinding::Vm));
+        }
+        assert!(!lane.permits_placement(
+            &roster,
+            LeaseBinding::Container {
+                work,
+                launch: Fingerprint::of(b"container"),
+            }
+        ));
+        let listener = voter.listener.take().unwrap();
+        addresses.push(listener.local_addr().unwrap());
+        listeners.push(serve_renewal_listener(
+            listener,
+            store.clone(),
+            voter.directory.path().to_owned(),
+            Arc::new(lane),
+        ));
+    }
+    let mut source = VmClient {
+        key,
+        subject: issued.subject,
+        state: MemberState::vm_lab(addresses[old], issued.clone(), &checkpoint),
+    };
+    // Let every listener finish its identity setup before measuring any
+    // changes to the applied log. All four must accept this host over TLS.
+    for (address, voter) in addresses.iter().zip(&voters) {
+        drop(connect_heartbeat(*address, &voter.ca.certificate, (&source.key, &issued)).await);
+    }
+    let (first, renewed, admitted, first_claim) =
+        supervise(store, &source, &checkpoint, work, true).await;
+    let authority = store.leader_command_authority().await.unwrap();
+    let command = renewal::prepare(renewed, &roster, admitted, authority).unwrap();
+    let receipt = store
+        .lookup_renewal_confirmation(authority.term, &command)
+        .await
+        .unwrap();
+    let evidence = store
+        .renewal_commit_evidence(receipt.applied)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(evidence.membership, authority.membership);
+    assert_eq!(evidence.issuer, voters[old].subject.replication_identity());
+
+    // A confirmed halt is local evidence only. Two voters cannot commit
+    // the report. Keep both host connections outside the Raft partition.
+    let pair = (old + 1) % stores.len();
+    let split = |left: &[usize]| {
+        for (i, a) in voters.iter().enumerate() {
+            for (j, b) in voters.iter().enumerate() {
+                if i != j {
+                    network.cut(
+                        a.subject.node_id,
+                        b.subject.node_id,
+                        left.contains(&i) != left.contains(&j),
+                    );
+                }
+            }
+        }
+    };
+    let before = store.leader_barrier().await.unwrap().through.index;
+    for replica in &stores {
+        assert_eq!(admission_for_run(replica, &first).await, Some(admitted));
+        assert_eq!(replica.health().await.unwrap().last_applied, Some(before));
+    }
+    // A partition can prevent a new handshake as the listener refreshes
+    // its TLS snapshot. Require a reply to the frame on an existing stream.
+    let mut stream = connect_heartbeat(
+        addresses[old],
+        &voters[old].ca.certificate,
+        (&source.key, &issued),
+    )
+    .await;
+    eprintln!("four-voter split: original leader {old}, partner {pair}");
+    split(&[old, pair]);
+    let send_stop = async {
+        write_frame(
+            &mut stream,
+            &Request::PlacementV1 {
+                request: placement::Request::ReportVmStop {
+                    nonce: Uuid::new_v4(),
+                    stop: Box::new(first.clone()),
+                },
+            },
+            REQUEST_LIMIT,
+        )
+        .await
+        .unwrap();
+        read_frame::<Reply>(&mut stream, REPLY_LIMIT).await.unwrap()
+    };
+    let (report, barrier) = tokio::join!(
+        tokio::time::timeout(DEADLINE, send_stop),
+        store.leader_barrier()
+    );
+    let report = report.expect("no reply to the stop during the split");
+    assert!(matches!(
+        barrier,
+        Err(canaveral_store::replication::LeaderBarrierError::QuorumUnavailable)
+    ));
+    assert!(
+        matches!(
+            report,
+            Reply::Rejected {
+                code: ErrorCode::Unavailable
+            }
+        ),
+        "expected the isolated pair to refuse the stop as unavailable"
+    );
+    // Linearizable admission queries cannot complete without a majority.
+    // No replica has applied anything since it confirmed the admission.
+    for replica in &stores {
+        assert_eq!(replica.health().await.unwrap().last_applied, Some(before));
+    }
+
+    // The other three can elect a successor and process the exact same
+    // terminal report. The former leader remains disconnected.
+    split(&[old]);
+    let new = elected(&voters, &stores, Some(old)).await;
+    eprintln!("four-voter successor {new} replaces {old}");
+    assert_ne!(new, old);
+    let successor = &stores[new];
+    let elected = successor.leader_command_authority().await.unwrap();
+    assert!(elected.term > authority.term);
+    assert_eq!(elected.membership, authority.membership);
+    assert!(store
+        .sign_renewal(&receipt, |_, _| panic!("isolated leader reached signing"))
+        .await
+        .is_err());
+    assert_eq!(admission_for_run(successor, &first).await, Some(admitted));
+    assert_eq!(
+        unassign(successor, voters[new].subject.actor(), source.subject, work).await,
+        Applied::Rejected(ErrorCode::PermanentBusy)
+    );
+    // A listener drops its TLS snapshot when a partition prevents a
+    // linearizable read. Wait for its refresh before sending the retry.
+    drop(
+        connect_heartbeat(
+            addresses[new],
+            &voters[new].ca.certificate,
+            (&source.key, &issued),
+        )
+        .await,
+    );
+    source.state = MemberState::vm_lab(addresses[new], issued, &checkpoint);
+    source.report(&first).await.unwrap();
+    assert_eq!(admission_for_run(successor, &first).await, None);
+    let destination = VmClient {
+        key: other_key,
+        subject: other.subject,
+        state: MemberState::vm_lab(addresses[new], other, &checkpoint),
+    };
+    let replacement = move_stopped(successor, &source, &destination, work, revision).await;
+    let (second, next, current, _) =
+        supervise(successor, &destination, &checkpoint, replacement, false).await;
+    assert_eq!(first.execution.workload_id, second.execution.workload_id);
+    assert_ne!(
+        first.execution.execution_generation,
+        second.execution.execution_generation
+    );
+    let command = renewal::prepare(next, &roster, current, elected).unwrap();
+    let confirmed = successor
+        .lookup_renewal_confirmation(elected.term, &command)
+        .await
+        .unwrap();
+    let evidence = successor
+        .renewal_commit_evidence(confirmed.applied)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(evidence.membership, authority.membership);
+    assert_eq!(evidence.issuer, voters[new].subject.replication_identity());
+    assert!(confirmed.applied.index > receipt.applied.index);
+    assert!(store.health().await.unwrap().last_applied.unwrap() < confirmed.applied.index);
+    source.report(&first).await.unwrap();
+    assert!(source.authorize(first_claim).await.is_err());
+    assert_eq!(admission_for_run(successor, &first).await, None);
+    assert_eq!(admission_for_run(successor, &second).await, Some(current));
+    assert_eq!(
+        successor
+            .renewal_commit_evidence(confirmed.applied)
+            .await
+            .unwrap(),
+        Some(evidence)
+    );
+    successor.sign_renewal(&confirmed, |_, _| ()).await.unwrap();
+
+    split(&[]);
+    tokio::time::timeout(2 * DEADLINE, async {
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        while store.health().await.unwrap().last_applied.unwrap() < confirmed.applied.index {
+            tick.tick().await;
+        }
+    })
+    .await
+    .expect("former leader did not apply the replacement renewal");
+    for replica in &stores {
+        assert_eq!(admission_for_run(replica, &first).await, None);
+        assert_eq!(admission_for_run(replica, &second).await, Some(current));
+        assert_eq!(control_proof::current(replica).await.unwrap(), checkpoint);
+    }
+    assert_eq!(
+        store
+            .renewal_commit_evidence(receipt.applied)
+            .await
+            .unwrap(),
+        None
+    );
+    destination.report(&second).await.unwrap();
+    for replica in &stores {
+        assert_eq!(admission_for_run(replica, &second).await, None);
+    }
+    for (stop, server) in listeners {
+        stop.send(()).unwrap();
+        server.await.unwrap();
+    }
+    for store in stores {
+        Arc::try_unwrap(store)
+            .ok()
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    }
 }

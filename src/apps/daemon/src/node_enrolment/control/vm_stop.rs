@@ -138,7 +138,9 @@ pub(super) async fn accept(
         .map_err(|_| unavailable())?;
     let roster = canaverald::control_renewal::roster_from_verified_checkpoint(checkpoint)
         .ok_or_else(unavailable)?;
-    if roster.keys.len() != 1
+    if !services
+        .renewal_lane
+        .permits_placement(&roster, LeaseBinding::Vm)
         || !roster.keys.contains_key(&authority.leader.node_id)
         || roster.id.index != authority.membership.index
         || roster.id.term != authority.membership.term

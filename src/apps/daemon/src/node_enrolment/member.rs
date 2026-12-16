@@ -108,6 +108,20 @@ impl MemberState {
         self
     }
 
+    #[cfg(test)]
+    pub(super) fn vm_lab(
+        endpoint: SocketAddr,
+        certificate: Issued,
+        checkpoint: &Checkpoint,
+    ) -> Self {
+        let (endpoints, pins) = checkpoint.enrolment_material();
+        assert!(endpoints.contains(&endpoint));
+        assert_eq!(pins.len(), 4);
+        let mut state = Self::placement_fixture(endpoint, pins[0].clone(), certificate);
+        state.authorities = pins;
+        state.with_placement_checkpoint(checkpoint.clone())
+    }
+
     pub fn read(directory: &Path) -> Result<Option<Self>, Failure> {
         load(&directory.join(FILE))
     }
@@ -1333,6 +1347,16 @@ pub(super) fn placement_server(
     authorities: &[PublicControlCa],
     checkpoint: Option<&Checkpoint>,
 ) -> Result<NodeActor, Failure> {
+    placement_voter(stream, installation, authorities, checkpoint, 1)
+}
+
+fn placement_voter(
+    stream: &Connection,
+    installation: Uuid,
+    authorities: &[PublicControlCa],
+    checkpoint: Option<&Checkpoint>,
+    expected: usize,
+) -> Result<NodeActor, Failure> {
     use rustls::client::{danger::ServerCertVerifier, WebPkiServerVerifier};
     use x509_parser::{extensions::GeneralName, parse_x509_certificate};
 
@@ -1356,7 +1380,7 @@ pub(super) fn placement_server(
         return Err(crypto_error());
     }
     let authority = if let Some(checkpoint) = checkpoint {
-        if !matches!(checkpoint.voter_sets.as_slice(), [sole] if sole.len() == 1 && sole.contains(&subject.node_id))
+        if !matches!(checkpoint.voter_sets.as_slice(), [voters] if voters.len() == expected && voters.contains(&subject.node_id))
         {
             return Err(Failure::Api(ErrorCode::Unavailable));
         }
@@ -1492,11 +1516,25 @@ pub(super) async fn contact_placement(
             }
             other => other,
         })?;
-        let serving = placement_server(
+        let expected = 1;
+        #[cfg(test)]
+        let expected = if matches!(
+            &request,
+            placement::Request::AuthorizeVm { .. } | placement::Request::ReportVmStop { .. }
+        ) && state.authorities.len() == 4
+            && state.checkpoint.as_ref().is_some_and(|checkpoint| {
+                checkpoint.validates_pins(state.installation_id, &state.authorities)
+            }) {
+            4
+        } else {
+            expected
+        };
+        let serving = placement_voter(
             &stream,
             state.installation_id,
             &state.authorities,
             state.checkpoint.as_ref(),
+            expected,
         )?;
         let claim = match &request {
             placement::Request::Authorize { claim } => Some(**claim),

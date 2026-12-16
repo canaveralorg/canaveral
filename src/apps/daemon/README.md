@@ -780,7 +780,13 @@ it refuses the request.
 The [local VM tests](../../../docs/lab.md#check-a-planned-vm-move-locally)
 use an in-memory driver, the SQLite control store and enrolment mTLS. One
 checks that signing evidence stays retired across a database reopen.
-Another moves a VM between enrolled hosts after a confirmed stop.
+Planned moves run with one voter and in a test-only four-voter group.
+The latter pins the applied configuration on each store, checks the
+checkpoint digest on VM requests and retries a stop after a split and
+leader change. The ordinary listener and the `native-host-fixture`
+build still require a single voter. The four-voter test selects the
+new leader explicitly.
+
 Production still needs a VM executor wired to reporting, a separate
 supervisor process and platform timing evidence. The VM runner remains
 disconnected from `serve`.

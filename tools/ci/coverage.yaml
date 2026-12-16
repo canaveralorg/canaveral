@@ -8495,6 +8495,7 @@ coverage:
           - canaverald::compute::protected::tests::an_admission_for_another_execution_is_refused
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_stop
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
           - canaverald::compute::protected::tests::renewal::a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge
           - canaverald::compute::protected::tests::renewal::interrupted_prepare_cannot_change_or_drop_the_renewal_pin
@@ -10485,6 +10486,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::signing_rechecks_retired_admission_after_confirmation
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_stop
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
       - job: core/foundation-store
         tests:

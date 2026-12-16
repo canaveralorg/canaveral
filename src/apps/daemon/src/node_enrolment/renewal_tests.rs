@@ -1602,7 +1602,9 @@ async fn enrol_vm_hosts(
                 panic!("host {index} enrolment operation {sequence} did not settle")
             })
             .unwrap();
-            assert!(!matches!(outcome, Outcome::V1(Applied::Rejected(_))));
+            if let Outcome::V1(Applied::Rejected(code)) = outcome {
+                panic!("host {index} enrolment operation {sequence} refused: {code:?}");
+            }
         }
         let issued = issuer.issue(subject, &client_key, 600).unwrap();
         hosts.push((client_key, issued));
