@@ -4221,6 +4221,34 @@ fn scheduler_quota_is_separate_from_node_actions() {
     ));
 }
 
+#[test]
+fn custom_internal_receipt_uses_its_budget_once() {
+    let mut tx = MemoryTransaction::default();
+    let budget = ReceiptBudget::Ordinary(ReceiptPrincipal::Internal);
+    let put = |tx: &mut MemoryTransaction, principal, operation_id| {
+        record_fixture_receipt(
+            tx,
+            ReceiptKey {
+                principal,
+                method: "INTERNAL".into(),
+                path: "custom-apply".into(),
+                operation_id,
+            },
+            AT,
+            Fingerprint::of(b"custom-apply"),
+            Applied::Empty.into(),
+        )
+    };
+    assert!(put(&mut tx, ReceiptPrincipal::Node(HOST), id(1)).is_err());
+    put(&mut tx, ReceiptPrincipal::Internal, id(1)).unwrap();
+    assert!(put(&mut tx, ReceiptPrincipal::Internal, id(1)).is_err());
+    assert_eq!(maintenance::count(&tx, budget).unwrap(), 1);
+    maintenance::check_receipts(&tx).unwrap();
+    fill_budget(&mut tx, budget, AT);
+    assert!(put(&mut tx, ReceiptPrincipal::Internal, id(2)).is_err());
+    maintenance::check_receipts(&tx).unwrap();
+}
+
 /// Fills `budget` to its quota with real receipts recorded at `at`, so
 /// admission and the receipt invariants both see a full budget.
 fn fill_budget(tx: &mut MemoryTransaction, budget: ReceiptBudget, at: Timestamp) {

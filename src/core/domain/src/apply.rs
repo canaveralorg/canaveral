@@ -651,6 +651,35 @@ fn project_object(project: ProjectScope) -> Object {
     )
 }
 
+/// Record one custom fixture outcome through the ordinary internal budget.
+/// A custom apply hook bypasses the command planner and its receipt queue.
+#[cfg(any(test, feature = "testing"))]
+pub fn record_fixture_receipt(
+    tx: &mut dyn Transaction,
+    key: ReceiptKey,
+    at: Timestamp,
+    fingerprint: Fingerprint,
+    outcome: Outcome,
+) -> StorageResult<()> {
+    let budget = ReceiptBudget::Ordinary(ReceiptPrincipal::Internal);
+    if key.principal != ReceiptPrincipal::Internal
+        || tx.get(&RecordKey::Receipt(key.clone()))?.is_some()
+        || !maintenance::admit(tx, budget, at)?
+    {
+        return Err(StoreError::Corrupt);
+    }
+    tx.put(
+        RecordKey::Receipt(key.clone()),
+        Record::Receipt {
+            at,
+            fingerprint,
+            outcome,
+        },
+    )?;
+    let visit = maintenance::record(tx, key, budget, at)?;
+    maintenance::schedule(tx, visit.into_iter().collect(), at)
+}
+
 /// Panics if the ephemeral, permanent or receipt state breaks one of its
 /// invariants. Test and fixture stores run it after every command they apply.
 #[cfg(any(test, feature = "testing"))]

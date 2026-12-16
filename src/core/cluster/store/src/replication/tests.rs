@@ -388,13 +388,12 @@ impl ConsensusGate for TestGate {
             RecordKey::SessionId(account_id, session_id),
             Record::Tombstone,
         )?;
-        rows.put(
-            loss_fixture_key(evidence.operation_id),
-            Record::Receipt {
-                at: body.at,
-                fingerprint: loss_fixture_fingerprint(evidence, body.at)?,
-                outcome: outcome.clone(),
-            },
+        canaveral_domain::testing::record_fixture_receipt(
+            rows,
+            loss_receipt_key(evidence.operation_id),
+            body.at,
+            loss_fixture_fingerprint(evidence, body.at)?,
+            outcome.clone(),
         )?;
         Ok(Some(outcome))
     }
@@ -967,6 +966,16 @@ impl Group {
         index: usize,
         effect: Option<Arc<dyn MembershipDomainEffect>>,
     ) {
+        let mut options = self.restart_options(index).await;
+        options.membership_domain_effect = effect;
+        self.nodes[index] = Some(
+            SqliteStore::open_replicated(self.path(index), self.marker(index), options)
+                .await
+                .unwrap_or_else(|error| panic!("seed {}: restart {index}: {error}", self.seed)),
+        );
+    }
+
+    async fn restart_options(&self, index: usize) -> ReplicationOptions {
         let transport = {
             let seed = self.seed;
             // A task of the stopped store can hold its transport in a timed
@@ -985,13 +994,7 @@ impl Group {
             .await
             .unwrap_or_else(|_| panic!("seed {seed}: transport of {index} did not close"))
         };
-        let mut options = self.options_for_transport(index, transport);
-        options.membership_domain_effect = effect;
-        self.nodes[index] = Some(
-            SqliteStore::open_replicated(self.path(index), self.marker(index), options)
-                .await
-                .unwrap_or_else(|error| panic!("seed {}: restart {index}: {error}", self.seed)),
-        );
+        self.options_for_transport(index, transport)
     }
 
     async fn applied(&self, index: usize, position: u64) {
@@ -9886,13 +9889,17 @@ async fn append_gate_screens_only_new_entries_and_refuses_applied_conflicts() {
 }
 
 fn loss_fixture_key(operation_id: Uuid) -> canaveral_domain::persistence::RecordKey {
-    use canaveral_domain::persistence::{ReceiptKey, ReceiptPrincipal, RecordKey};
-    RecordKey::Receipt(ReceiptKey {
+    canaveral_domain::persistence::RecordKey::Receipt(loss_receipt_key(operation_id))
+}
+
+fn loss_receipt_key(operation_id: Uuid) -> canaveral_domain::persistence::ReceiptKey {
+    use canaveral_domain::persistence::{ReceiptKey, ReceiptPrincipal};
+    ReceiptKey {
         principal: ReceiptPrincipal::Internal,
         method: "INTERNAL".to_owned(),
         path: "loss-fixture".to_owned(),
         operation_id,
-    })
+    }
 }
 
 fn loss_fixture_fingerprint(
@@ -10459,6 +10466,26 @@ async fn loss_deferral_keeps_prefix_probes_independent_and_requires_durable_retr
     group.close().await;
 }
 
+async fn assert_uncommitted_pin(group: &Group, exact: EntryIdentity) {
+    let writer = group.node(0);
+    let index = exact.position.index;
+    let pins = writer.historical_loss_pins(index).await.unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].assigned.entry, exact);
+    assert_eq!(
+        Some(pins[0].subject),
+        *group.gates[0].loss_subject.lock().unwrap()
+    );
+    assert_eq!(writer.health().await.unwrap().last_applied, Some(index - 1));
+    let committed = writer
+        .database
+        .run(|handle| loss_history::recover_committed(&handle.connection))
+        .await
+        .unwrap();
+    assert!(committed.is_none_or(|id| id.index < index));
+    assert_eq!(writer.loss_commit_evidence(exact).await.unwrap(), None);
+}
+
 async fn leave_loss_for_successor(
     group: &mut Group,
     authority: LeaderCommandAuthority,
@@ -10493,6 +10520,7 @@ async fn leave_loss_for_successor(
         group.node(1).loss_commit_evidence(exact).await.unwrap(),
         None
     );
+    assert_uncommitted_pin(group, exact).await;
     group.stop(0).await;
     pause.resume.notify_one();
     assert!(original.await.unwrap().is_err());

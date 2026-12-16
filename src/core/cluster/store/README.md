@@ -1144,6 +1144,25 @@ crosses the hold. A newer intent outside the proven range keeps the hold in
 place. If a replacement wins the slot, its committed apply resolves the old
 pin. A successor can verify release again using its own term.
 
+The [protected loss replay tests](src/replication/tests/loss_inventory/replay.rs)
+exercise three SQLite voters, two protected grants and an ordinary VM
+placement on the same host. The next leader reopens below its local grant
+clock. With and without a sample for the second grant, the leader must
+catch up and wait the full bound. Omitting either protected execution's
+timing information still prevents a fresh decision.
+
+| Confirmation when the writer stops | Required recovery |
+| --- | --- |
+| The successor stored it but its reply was delayed | Commit the inherited entry under the successor's term even while the clock is unavailable. |
+| Only the writer stored it | Apply a conflicting barrier at the old index, clear that pin without a decision, then wait and retry both phases at new positions. |
+
+Both tests inspect the writer's exact pin before reconnecting it. Once
+every voter releases the prefix, the tests force snapshot transfer and
+reopen the receiver. Its new leadership requires a fresh wait, and replay
+preserves the original decision receipt. The tests use a fixture loss
+command, simulated clocks and in-memory Raft transport. They exercise
+neither workload shutdown nor replacement.
+
 The current implementation uses a 256 MiB held log budget and warns at
 192 MiB. Configure these through `ReplicationOptions::loss_retention` at
 startup, with a positive warning threshold below the maximum. Health

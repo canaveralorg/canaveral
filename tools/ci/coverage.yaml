@@ -1454,6 +1454,14 @@ coverage:
           - canaveral_store::replication::tests::loss_inventory::snapshot_refuses_a_protected_grant_without_its_inventory
           - canaveral_store::replication::tests::loss_inventory::loss_flush_rechecks_the_bounds_after_confirmation_preflight
   - capabilities:
+      - feature:loss-protected-replay
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::custom_internal_receipt_uses_its_budget_once
+          - canaveral_store::replication::tests::loss_inventory::replay::protected_loss_inherits_the_exact_confirmation_after_restart
+          - canaveral_store::replication::tests::loss_inventory::replay::protected_loss_overwrites_then_retries_after_restart
+  - capabilities:
       - feature:loss-wait-after-grant-recovery
     checks:
       - job: core/foundation-store

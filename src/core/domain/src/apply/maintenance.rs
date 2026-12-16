@@ -89,7 +89,7 @@ pub(super) fn clock(reader: &impl Reader) -> StorageResult<Maintenance> {
 }
 
 pub(super) fn receipt_queue(
-    reader: &impl Reader,
+    reader: &(impl Reader + ?Sized),
     budget: ReceiptBudget,
 ) -> StorageResult<ReceiptQueue> {
     match reader.get(&RecordKey::ReceiptQueue(budget))? {
@@ -100,12 +100,12 @@ pub(super) fn receipt_queue(
 }
 
 /// The receipts `budget` holds, pruned or not yet.
-pub(super) fn count(reader: &impl Reader, budget: ReceiptBudget) -> StorageResult<u64> {
+pub(super) fn count(reader: &(impl Reader + ?Sized), budget: ReceiptBudget) -> StorageResult<u64> {
     Ok(receipt_queue(reader, budget)?.len())
 }
 
 fn put_queue(
-    tx: &mut impl Transaction,
+    tx: &mut (impl Transaction + ?Sized),
     budget: ReceiptBudget,
     queue: ReceiptQueue,
 ) -> StorageResult<()> {
@@ -121,7 +121,7 @@ fn put_queue(
 /// oldest first. Returns how many it pruned and whether another expired
 /// receipt is left for a later call.
 fn drain(
-    tx: &mut impl Transaction,
+    tx: &mut (impl Transaction + ?Sized),
     budget: ReceiptBudget,
     at: Timestamp,
     limit: usize,
@@ -158,7 +158,7 @@ fn drain(
 /// admission depends only on its own receipts' ages, never on how far the
 /// shared queue has got with other budgets.
 pub(super) fn admit(
-    tx: &mut impl Transaction,
+    tx: &mut (impl Transaction + ?Sized),
     budget: ReceiptBudget,
     at: Timestamp,
 ) -> StorageResult<bool> {
@@ -175,7 +175,7 @@ pub(super) fn admit(
 /// [`RECORD_PRUNE_LIMIT`] of the budget's expired receipts, appends this one
 /// and returns a visit for the shared queue if the budget is not listed yet.
 pub(super) fn record(
-    tx: &mut impl Transaction,
+    tx: &mut (impl Transaction + ?Sized),
     key: ReceiptKey,
     budget: ReceiptBudget,
     at: Timestamp,
@@ -223,7 +223,7 @@ pub(super) fn advance(tx: &mut impl Transaction, timestamp: Timestamp) -> Storag
     Ok(at)
 }
 
-fn queue_state(reader: &impl Reader, key: &RecordKey) -> StorageResult<Maintenance> {
+fn queue_state(reader: &(impl Reader + ?Sized), key: &RecordKey) -> StorageResult<Maintenance> {
     match reader.get(key)? {
         None => Ok(Maintenance::default()),
         Some(Record::Maintenance(state)) => Ok(state),
@@ -319,7 +319,7 @@ fn advance_queue(
 }
 
 pub(super) fn schedule(
-    tx: &mut impl Transaction,
+    tx: &mut (impl Transaction + ?Sized),
     targets: Vec<PruneTarget>,
     at: Timestamp,
 ) -> StorageResult<()> {
