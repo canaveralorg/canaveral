@@ -255,6 +255,7 @@ coverage:
       - feature:lab_macos_split_budget
       - feature:lab_macos_split_disk_guard
       - feature:lab_macos_host_capacity
+      - feature:lab_macos_installer_plan
       - feature:lab_macos_slot_root_inventory
       - feature:lab_apple_lifecycle_evidence
       - feature:lab_linux_cluster_profile
@@ -295,6 +296,8 @@ coverage:
           - "lab::macOS split budget reserves the internal IPSW copy and the external floor"
           - "lab::macOS split disk guard checks both volumes even when the internal check fails"
           - "lab::macOS host budget reserves each guest and enforces the load bound"
+          - "lab::macOS installer plan accounts for active Lima CPUs and checks the exact headroom boundary"
+          - "lab::macOS installer plan fails closed when host inventory cannot be collected"
           - "lab::macOS slot provisioning keeps the full supplied root inventory"
           - "lab::Apple evidence keeps only helper lifecycle events for the requested PID"
           - "lab::cluster profile sizes three guests and reserves host resources"
@@ -334,6 +337,8 @@ coverage:
           - "lab::macOS split budget reserves the internal IPSW copy and the external floor"
           - "lab::macOS split disk guard checks both volumes even when the internal check fails"
           - "lab::macOS host budget reserves each guest and enforces the load bound"
+          - "lab::macOS installer plan accounts for active Lima CPUs and checks the exact headroom boundary"
+          - "lab::macOS installer plan fails closed when host inventory cannot be collected"
           - "lab::macOS slot provisioning keeps the full supplied root inventory"
           - "lab::Apple evidence keeps only helper lifecycle events for the requested PID"
           - "lab::cluster profile sizes three guests and reserves host resources"
@@ -5325,6 +5330,12 @@ coverage:
           - release::reads first-parent commits between two revisions
           - release::the compatibility gate wants every format change explained
           - release::only the published image manifest precedes the first core state format
+  - capabilities:
+      - feature:ci-installer-trial-environment
+    checks:
+      - job: validate
+        tests:
+          - coverage-checker::only the macOS installer accepts a VM trial with a recorded guest reboot
   - capabilities:
       - feature:ci-current-base-gate
       - feature:ci-merge-queue-base-freshness

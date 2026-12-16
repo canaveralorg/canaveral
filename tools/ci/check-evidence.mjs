@@ -56,6 +56,22 @@ function splitRow(line) {
 
 const codes = text => [...text.matchAll(/`([^`]+)`/g)].map(match => match[1]);
 
+// D107 applies only to the macOS installer. The linked report is still
+// reviewed for what happened inside the guest.
+function installerEnvironment(fields, platform) {
+  const environments = fields.filter(field => field === 'physical' || field === 'macos-vm');
+  if (environments.length !== 1) return 'requires one installer environment';
+  if (environments[0] === 'physical') return;
+  if (platform !== 'macos-arm64') return 'requires a physical machine';
+  const boot = key => {
+    const values = fields.filter(field => field.startsWith(key + '='));
+    if (values.length !== 1) return;
+    const seconds = values[0].slice(key.length + 1);
+    if (/^[1-9]\d{0,9}$/.test(seconds)) return Number(seconds);
+  };
+  if (!(boot('boot-before') < boot('boot-after'))) return 'requires increasing guest boot times';
+}
+
 // A cell is `term` (detail), optionally followed by `; ` and another term.
 // Code spans inside a detail are not terms.
 export function cellTerms(cell) {
@@ -196,7 +212,12 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs, blocke
           const path = posix.normalize(posix.join(posix.dirname(evidencePath), link));
           if (!exists(path)) issues.push(`Trial record ${where} links ${link}, which is not a tracked file`);
         }
-        if (!codes(detail).some(code => /^[\da-f]{7,40}$/.test(code))) {
+        const fields = codes(detail);
+        if (name === 'installer') {
+          const issue = installerEnvironment(fields, columns[index]);
+          if (issue) issues.push(`Trial record ${where} ${issue}`);
+        }
+        if (!fields.some(code => /^[\da-f]{7,40}$/.test(code))) {
           issues.push(`Trial record ${where} gives no revision of 7 to 40 hexadecimal digits`);
         }
       }

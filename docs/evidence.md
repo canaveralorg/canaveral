@@ -5,11 +5,11 @@ families of the [coverage map](../tools/ci/coverage.yaml). Columns are
 the three platforms of the first release (D69): Linux x86-64, Linux arm64 and
 macOS on Apple silicon.
 
-A platform or engine is called supported only after a recorded run on real
-hardware; passing fixtures show that a contract holds, not that the feature
-works ([principle 8](architecture.md#principles)). **Nothing in this matrix
-is marked supported.** A `trial record` cell says that a recorded run on real
-hardware exists and what it showed. No cell holds one for the new core yet.
+Support requires a recorded run on real hardware, with one exception for
+the macOS installer in a clean VM ([principle 8](architecture.md#principles),
+D107). **Nothing in this matrix is marked supported.** A `trial record` cell
+identifies the run, its environment and what it showed. No cell holds one
+for the new core yet.
 The [mandatory proof](#mandatory-proof) list defines what support requires for
 0.10.0, which covers single-node installs only.
 
@@ -20,7 +20,13 @@ the coverage map in the `validate` job. It fails when a coverage capability
 matches no family, a family matches no capability, a hosted job has no owning
 family, a cell uses a word outside the vocabulary, or a `trial record` cell
 links no tracked record file or gives no revision of 7 to 40 hexadecimal
-digits. A [mandatory proof](#mandatory-proof) row whose cell has neither a
+digits. Each installer trial detail must also include exactly one environment
+label in a code span. Use `physical` for a physical machine. Only the macOS
+installer accepts `macos-vm`, with the two guest boot times in seconds as
+`boot-before=N` and `boot-after=N`. The latter must be later. Check the
+observations against the linked record during review.
+
+A [mandatory proof](#mandatory-proof) row whose cell has neither a
 `trial record` nor the alternative the row names is a release blocker: the
 checker lists it, also in the job summary, and passes. With
 `--release <version>` it refuses a final version while any blocker is left; for
@@ -39,7 +45,7 @@ parentheses. No other words appear as terms.
 | --- | --- |
 | `hosted CI job` | The family's coverage rows run in a required job of [`core.yaml`](../.github/workflows/core.yaml) on a hosted runner of this platform. The detail names the jobs. These jobs use fixtures, stand-ins and the runner's own kernel; they prove contracts, not hardware behaviour. |
 | `fixture only` | Tests, fixtures or single-machine rehearsals for this platform exist, but no required job runs them on it and no run on real hardware of this platform is recorded. The detail says where they run; for a rehearsal it links the record and gives the revision it ran. |
-| `trial record` | A recorded run on real hardware of this platform: separate physical machines of that platform, not virtual machines sharing one host. The detail links the record and gives the revision it ran. A single-machine rehearsal, such as a run in the guests of the [Linux lab](lab.md), is never a trial record. |
+| `trial record` | A recorded run on physical hardware of this platform, with separate physical machines for multi-host trials. Only the 0.10.0 macOS installer can use the [clean macOS VM trial](lab.md#phase-0-macos-installer-trial) instead. The detail links the record, identifies the environment and gives the revision it ran. |
 | `not claimed` | Nothing on this platform shows the family works. The detail gives the reason when there is one, such as a family that applies to another platform only. |
 | `builds, not trialled` | The release builds and packages the family for this platform, and no trial on real hardware is recorded. It meets a [mandatory proof](#mandatory-proof) only where that row names it as the alternative. The detail names the build. |
 | `preview: fixture evidence only` | A release calls the family a preview on this platform: whatever else the cell says, no support is claimed. Every family without a mandatory proof row ships as this. |
@@ -197,14 +203,14 @@ that also meets it. Every other family, and every other platform of these
 families, ships as `preview: fixture evidence only`.
 
 Only a `trial record` cell, or the alternative its row names, meets a required
-proof. A `fixture only` cell never does, and neither does a single-machine
-rehearsal, whatever it showed. An unmet row blocks a final release, not a pull
-request; see [how it is checked](#how-it-is-checked).
+proof. A fixture, hosted smoke test or guest boot alone cannot meet it.
+No VM rehearsal qualifies as a Linux installer trial.
+An unmet row blocks a final release. See [how it is checked](#how-it-is-checked).
 
 | Family | Platform | Required proof | Also met by |
 | --- | --- | --- | --- |
 | `installer` | `linux-x86_64` | A single-node install on a real machine: the [installer trial](../src/apps/daemon/install/TRIAL.md) installs the daemon, signs in with the CLI and uninstalls | |
-| `installer` | `macos-arm64` | The same single-node install trial on a real Mac with Apple silicon | |
+| `installer` | `macos-arm64` | The same single-node trial on Apple silicon, including a [clean macOS 15+ VM](lab.md#phase-0-macos-installer-trial) with a guest reboot (D107) | |
 | `installer` | `linux-arm64` | The same single-node install trial on a real Linux arm64 machine | `builds, not trialled` |
 
 ## First-release acceptance
@@ -408,7 +414,7 @@ for its tree. It ran on one Apple M4 Max (14 cores, 36 GiB) under macOS
 27.2.1, with Rust 1.99.1 for the workspace and 1.100.1 for the Console, Node
 26.13.0, Swift 6.4.2, ShellCheck 0.12.0 and actionlint 1.7.12. Cargo ran with
 `--locked -j 3` on a warm build folder, so compile times are not cold-build
-times. A single-machine run is never a trial record.
+times. These local checks supplied no installer trial record.
 
 | Command | Result | Duration |
 | --- | --- | --- |
