@@ -95,29 +95,29 @@ disk_space() {
 }
 
 installer_disk_budget() {
-  local restore=$1 internal=/private/tmp internal_id metadata restore_id permissions restore_bytes
+  local restore=$1 plan=$2 internal=/private/tmp internal_id metadata restore_id permissions restore_bytes
   local internal_space external_space internal_disk external_disk internal_free external_free script_dir
   local internal_flag external_flag disk_device='^/dev/disk[0-9]+(s[0-9]+)*$'
   local status=0
   [[ $restore == /* ]] || restore="./$restore"
   if [[ ! -f $restore || -L $restore || ! -s $restore || ! -r $restore ]]; then
-    printf '%s\n' 'Disk budget unavailable: supply a readable, regular, nonempty IPSW.' >&2
+    printf '%s\n' 'Disk budget unavailable: supply a readable, regular, nonempty image.' >&2
     return 1
   fi
   if ! metadata=$(stat -f '%d %Lp %z' "$restore") ||
     [[ ! $metadata =~ ^([0-9]+)\ ([0-7]{1,4})\ ([1-9][0-9]{0,13})$ ]]; then
-    printf '%s\n' 'Disk budget unavailable: cannot read IPSW metadata.' >&2
+    printf '%s\n' 'Disk budget unavailable: cannot read image metadata.' >&2
     return 1
   fi
   restore_id=${BASH_REMATCH[1]}
   permissions=${BASH_REMATCH[2]}
   restore_bytes=${BASH_REMATCH[3]}
   if (( (8#$permissions & 0222) != 0 )); then
-    printf '%s\n' 'The restore IPSW must be read-only.' >&2
+    printf '%s\n' 'The source image must be read-only.' >&2
     status=1
   fi
   if ! internal_id=$(stat -f %d "$internal") || [[ ! $internal_id =~ ^[0-9]+$ || $internal_id == "$restore_id" ]]; then
-    printf '%s\n' 'Disk budget unavailable: the IPSW must be on a separate filesystem from /private/tmp.' >&2
+    printf '%s\n' 'Disk budget unavailable: the source image must be on a separate filesystem from /private/tmp.' >&2
     return 1
   fi
   if ! internal_space=$(disk_space "$internal") || ! external_space=$(disk_space "$restore"); then
@@ -130,12 +130,16 @@ installer_disk_budget() {
     ! internal_flag=$(diskutil info -plist "$internal_disk" | plutil -extract Internal raw -expect bool -) ||
     ! external_flag=$(diskutil info -plist "$external_disk" | plutil -extract Internal raw -expect bool -) ||
     [[ $internal_flag != true || $external_flag != false ]]; then
-    printf '%s\n' 'The plan requires /private/tmp on an internal disk and the restore IPSW on an external disk.' >&2
+    printf '%s\n' 'The plan requires /private/tmp on an internal disk and the source image on an external disk.' >&2
     status=1
   fi
   script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 1
-  printf 'Restore image: %s bytes.\n' "$restore_bytes"
-  "$script_dir/apple" macos-split-plan "$internal_free" "$external_free" "$restore_bytes" || status=1
+  if [[ $plan == macos-copy-plan ]]; then
+    printf 'Restored disk: %s bytes. No IPSW staging.\n' "$restore_bytes"
+  else
+    printf 'Restore image: %s bytes.\n' "$restore_bytes"
+  fi
+  "$script_dir/apple" "$plan" "$internal_free" "$external_free" "$restore_bytes" || status=1
   return "$status"
 }
 
@@ -168,7 +172,7 @@ installer_plan() {
     printf '%s\n' 'The CPU budget must leave four logical CPUs for the host.' >&2
     status=1
   fi
-  installer_disk_budget "$1" || status=1
+  installer_disk_budget "$1" "$3" || status=1
   return "$status"
 }
 
@@ -177,11 +181,17 @@ case ${1:-} in
   sample) sample "$2" ;;
   inventory) inventory ;;
   installer-plan)
-    if [[ -z ${2:-} || ( $# != 2 && ( $# != 3 || ${3:-} != --compact ) ) ]]; then
-      printf '%s\n' 'Usage: tools/lab/apple-host installer-plan IPSW [--compact]' >&2
+    shift
+    plan=macos-split-plan
+    if [[ ${1:-} == --from-disk ]]; then
+      plan=macos-copy-plan
+      shift
+    fi
+    if [[ -z ${1:-} || $1 == --* || $# -gt 2 || ( $# == 2 && $2 != --compact ) ]]; then
+      printf '%s\n' 'Usage: tools/lab/apple-host installer-plan (IPSW | --from-disk RAW_DISK) [--compact]' >&2
       exit 2
     fi
-    installer_plan "$2" "${3:-}"
+    installer_plan "$1" "${2:-}" "$plan"
     ;;
   *) exit 2 ;;
 esac

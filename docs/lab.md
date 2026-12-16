@@ -291,11 +291,25 @@ both support 2 vCPUs and 4 GiB, configure that exact size and run
 are read-only. Require a passing check for the size you will actually boot.
 Keep the same host and disk reserves for either size.
 
+For a new working copy of a clean, stopped VM that has already been
+restored, check its read-only external 40 GiB raw disk before copying it.
+For example, for the smaller allocation run
+
+```sh
+tools/lab/apple-host installer-plan --from-disk "$BASE/disk.raw" --compact
+```
+
+This checks capacity only. Verify the base's provenance and that it has
+never run the trial. Copy the disk and matching VM metadata into a fresh
+private directory under `/private/tmp`, compare them with the stopped
+base and boot only the working copy. Never run two copies of the same
+VM identity together. If the run stages an IPSW, use the restore plan.
+
 | Resource | Required headroom |
 | --- | --- |
 | CPU | Count active Lima vCPUs, add the selected guest vCPUs and leave 4 logical CPUs for the host. Resolve unknown VMs first. |
 | Memory and load | Normal memory pressure, at least 40% projected free after allocating the selected guest memory, and one-minute load below 12. |
-| Internal disk | Allow for a full IPSW copy, a 40 GiB guest disk and 1 GiB of work space under `/private/tmp`, leaving 25 GiB free. |
+| Internal disk | Allow 40 GiB for the guest disk, 1 GiB for work space under `/private/tmp` and 25 GiB free. A restore also needs room for a full IPSW copy. |
 | External disk | Leave 100 GiB free after allowing 40 GiB for a stopped disk and 1 GiB of work space. |
 
 1. Use a private console or, on macOS 27 or later with a compatible runner,
@@ -399,6 +413,7 @@ verification.
 ```sh
 tools/lab/apple macos-plan FREE_KIB IPSW_BYTES
 tools/lab/apple macos-split-plan INTERNAL_FREE_KIB EXTERNAL_FREE_KIB IPSW_BYTES
+tools/lab/apple macos-copy-plan INTERNAL_FREE_KIB EXTERNAL_FREE_KIB DISK_BYTES
 tools/lab/apple macos-fetch /path/to/private-fetch-evidence
 tools/lab/apple /path/to/worktree REF /path/to/private-run-evidence macos RESTORE_IPSW SHA256
 ```

@@ -1144,7 +1144,7 @@ test('macOS host budget reserves each guest and enforces the load bound', () => 
   assert.equal(budget('90', 'unknown', '2').status, 2);
 });
 
-function installerPlanFixture(t) {
+function installerPlanFixture(t, fromDisk = false) {
   const lab = fixture(t);
   const host = fileURLToPath(new URL('./apple-host', import.meta.url));
   const image = join(lab.root, 'restore image.ipsw');
@@ -1178,7 +1178,7 @@ printf '{"name":"%s","cpus":%s,"memory":2147483648,"vmType":"vz"}\\n' "\${PLAN_N
   lab.executable('stat', `#!/bin/sh
 case "$2:$3" in
   '%d:/private/tmp') echo 1 ;;
-  '%d %Lp %z:'*) echo "\${PLAN_DEVICE:-2} \${PLAN_MODE:-444} 7" ;;
+  '%d %Lp %z:'*) echo "\${PLAN_DEVICE:-2} \${PLAN_MODE:-444} \${PLAN_BYTES:-7}" ;;
   *) exit 2 ;;
 esac
 `);
@@ -1186,7 +1186,7 @@ esac
 echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
 case "$2" in
   /private/tmp) echo "/dev/disk1s1 100000000 10000000 \${PLAN_INTERNAL_KIB:-69206017} 30% /System/Volumes/Data" ;;
-  *) echo '/dev/disk2s1 200000000 10000000 147849216 20% /Volumes/External' ;;
+  *) echo "/dev/disk2s1 200000000 10000000 \${PLAN_EXTERNAL_KIB:-147849216} 20% /Volumes/External" ;;
 esac
 `);
   lab.executable('diskutil', `#!/bin/sh
@@ -1197,7 +1197,8 @@ case "$3" in
 esac
 `);
   lab.executable('plutil', '#!/bin/sh\ncat\n');
-  return (overrides, ...args) => spawnSync(host, ['installer-plan', image, ...args], {
+  const source = fromDisk ? ['--from-disk', image] : [image];
+  return (overrides, ...args) => spawnSync(host, ['installer-plan', ...source, ...args], {
     env: { ...process.env, PATH: `${join(lab.root, 'bin')}:${process.env.PATH}`, PLAN_HOME: lab.home, ...overrides },
     encoding: 'utf8',
   });
@@ -1240,6 +1241,27 @@ test('macOS installer compact plan preserves host reserves for a 2 CPU 4 GiB gue
   assert.equal(compact({ PLAN_INVENTORY: 'fail' }).status, 1);
   assert.equal(plan({}, '--small').status, 2);
   assert.equal(plan({}, '--compact', '--compact').status, 2);
+});
+
+test('macOS installer disk copy reserves a full guest disk without staging another IPSW', (t) => {
+  const plan = installerPlanFixture(t, true);
+  const limits = { PLAN_BYTES: String(40 * GiB), PLAN_INTERNAL_KIB: '69206016' };
+  const copy = overrides => plan({ ...limits, ...overrides }, '--compact');
+  const fit = copy({});
+  assert.equal(fit.status, 0, fit.stderr);
+  assert.match(fit.stdout, /Restored disk: 42949672960 bytes. No IPSW staging/);
+  assert.match(fit.stdout, /69206016 required.*147849216 required/);
+  assert.equal(plan(limits).status, 0);
+  assert.equal(installerPlanFixture(t)({ ...limits, PLAN_BYTES: '1' }).status, 1);
+  assert.equal(copy({ PLAN_INTERNAL_KIB: '69206015' }).status, 1);
+  assert.equal(copy({ PLAN_EXTERNAL_KIB: '147849215' }).status, 1);
+  assert.equal(copy({ PLAN_BYTES: String(40 * GiB - 1) }).status, 1);
+  assert.equal(copy({ PLAN_BYTES: String(40 * GiB + 1) }).status, 1);
+  assert.equal(copy({ PLAN_MODE: '600' }).status, 1);
+  assert.equal(copy({ PLAN_DEVICE: '1' }).status, 1);
+  assert.equal(copy({ PLAN_INVENTORY: 'fail' }).status, 1);
+  assert.equal(copy({ PLAN_CPUS: '10' }).status, 1);
+  assert.equal(copy({ LAB_TEST_MEMORY_FREE: '52' }).status, 1);
 });
 
 test('macOS installer plan fails closed when host inventory cannot be collected', (t) => {
