@@ -11,7 +11,51 @@ publishes it as a GitHub release and installs it again with the
 was published on 16 December 2026. Its [release workflow](https://github.com/seventwo-studio/canaveral/actions/runs/49805172999)
 passed the installation checks on all three platforms. For this prerelease,
 pass `--version 0.10.0-rc.1` to the installer. The
-[runbook](#runbook-publish-a-candidate) lists the owner’s steps for promotion.
+[runbook](#runbook-publish-a-candidate) lists the steps for another candidate. For the owner's remaining steps toward `0.10.0`, see the
+[owner checklist](#first-release-owner-checklist).
+
+## First release owner checklist
+
+**`0.10.0-rc.1` is done.** It was published as a prerelease on 16 December
+2026 from `620fd775`, and its tag workflow passed `postcheck` on all three
+platforms. Do not create or move that tag. The RC carries ad-hoc macOS
+signatures (D92), and the Sigstore signature on the checksums does not
+establish Developer ID signing of the binaries. A fix needs a new `-rc.N`.
+
+**Before final `0.10.0`**, complete all four checks. Do not push a final tag
+while any is outstanding.
+
+1. Set up [macOS signing](#macos-signing-and-final-releases) and verify it
+   on a fresh candidate: a successful `sign-macos` job, accepted notarisation
+   and `developer-id` in `release.json`.
+2. Meet every [mandatory proof](evidence.md#mandatory-proof) row. For each
+   installer platform, open the `trial record` its matrix cell links and
+   check that the record names the published RC, the environment label and,
+   for a VM, a guest reboot with increasing boot times. Where the row names
+   `builds, not trialled` as an alternative, check that the cell names the
+   build instead. Run `node tools/ci/check-evidence.mjs --release 0.10.0`
+   and require exit code zero. A hosted rehearsal alone does not update
+   those rows.
+3. Build a candidate for the final version with the workspace at `0.10.0`
+   and the variable enabled. Release resolution accepts final versions on
+   the same [workflow path](#promote-and-publish-a-candidate) as an RC.
+   Run the pre-tag dry run with that candidate's run ID and digest, and
+   require `resolve`, `verify`, `sign` and `publish-dry-run` to pass. Rehearse
+   the exact signed build you intend to tag.
+4. **Pushing the tag publishes immediately.** Only after approval, use the
+   annotated tag command from that candidate's run summary, then check the
+   release assets and every tag-run `postcheck`.
+
+### Other owner actions
+
+These are separate from the tag workflow.
+
+| Who | Steps | Completion check |
+| --- | --- | --- |
+| Dependency maintainer | Check [Renovate access and its latest run](testing.md#dependency-updates). | The configuration loads and updates require review. |
+| Organisation owner | Inventory external `uses:` entries across affected repositories, including composite actions and called workflows. In organisation Settings → Actions → General, compare the selected actions and reusable workflows with that inventory. Remove only unused grants and keep SHA pinning. | Confirm candidate, release and validation dependencies remain allowed, including `sigstore/cosign-installer`. Check affected workflows for policy refusals on their next runs. |
+| Enterprise owner | Review the enterprise policy for secret scanning and push protection. Permit both for the organisation, then have an administrator enable scanning and push protection in the repository's security settings or its assigned security configuration. | Confirm both settings show enabled on this repository. |
+| Product owner | Review D61–D66 and D97–D104 in the [decision log](architecture.md#decision-log). Confirm or revise each, then accept, replace or defer each unresolved [open decision](architecture.md#open-decisions). Skip dashboard deployment, closed by D73. | Record accepted answers in the architecture with their rationale. Keep deferred questions open. |
 
 ## What a release contains
 
@@ -263,8 +307,10 @@ The job then runs `describe`, which records `developer-id`, and uploads
 binaries cannot be stapled, so Gatekeeper checks the notarisation online the
 first time a binary runs. The script prints no secret.
 
-Before the first final release the owner adds, in a `release-signing`
-environment of the repository:
+1. In repository Settings → Environments, create or select `release-signing`.
+   Restrict deployments to the `main` branch used by the candidate workflow.
+2. Add the five environment secrets below through GitHub's secret fields.
+   Keep the values out of issues, logs and commits.
 
 | Secret | Content |
 | --- | --- |
@@ -274,10 +320,12 @@ environment of the repository:
 | `NOTARY_KEY_ID` | That key's id |
 | `NOTARY_ISSUER` | Its issuer id |
 
-and then sets the repository variable `CANAVERAL_MACOS_SIGNING` to `enabled`.
-With the variable unset the candidate workflow runs as before: `sign-macos` is
-skipped and the macOS build describes its own ad-hoc signed binaries. The job
-has never run: no credentials exist yet.
+3. In repository Settings → Secrets and variables → Actions → Variables,
+   set the repository variable `CANAVERAL_MACOS_SIGNING` to `enabled`.
+4. [Build a new candidate](#build-a-candidate). Require a successful
+   `sign-macos` job, accepted notarisation and `developer-id` for macOS in
+   `release.json`. With the variable unset the job is skipped and the
+   binaries retain their ad-hoc signatures.
 
 ### The candidate record
 

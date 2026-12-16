@@ -658,8 +658,16 @@ npm and Cargo dependencies from `renovate.json` at the repository root, which
 extends the organisation preset. Automerge is off: every update arrives as a
 pull request that goes through the same checks and review as any other change.
 The file sits in the `tooling` area, so a change to it runs `core/tools` and
-the always-on checks rather than the full suite. Installing the Renovate app on
-the repository is the owner's step.
+the always-on checks rather than the full suite.
+
+1. In the organisation's installed GitHub Apps, open Renovate → Configure.
+   If access already covers all repositories or includes Canaveral, leave
+   it in place. Otherwise grant access to Canaveral.
+2. In the Renovate job log for this repository, check that the latest run
+   loaded the shared preset and finished without configuration errors.
+   A Dependency Dashboard issue requires GitHub Issues to be enabled.
+3. Check the first update against the [hosted checklist](#hosted-checklist).
+   Leave automerge off.
 
 Some updates stay manual, because a bump needs more than the manifest
 change. `actions/cache` is pinned by its commit in `workflow-startup.test.mjs`
@@ -785,7 +793,7 @@ and cache refreshes.
 - [x] The [manual soak](https://github.com/seventwo-studio/canaveral/actions/runs/49595349488)
   passed on Ubuntu in 32:41 and macOS in 35:32, both under 50 minutes.
   The lease soak passed in 1:03, under 15 minutes.
-- [ ] The Renovate onboarding or Dependency Dashboard shows no config error.
+- [ ] The Renovate job log, onboarding or Dependency Dashboard shows no config error.
 - [ ] The first grouped Actions pull request updates the SHA and the version
   comment together and does not automerge.
 - [ ] No Renovate pull request touches `actions/cache`, the PR-message caller,
