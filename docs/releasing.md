@@ -36,7 +36,8 @@ while any is outstanding.
    build instead. Run `node tools/ci/check-evidence.mjs --release 0.10.0`
    and require exit code zero. A hosted rehearsal alone does not update
    those rows.
-3. Build a candidate for the final version with the workspace at `0.10.0`
+3. **Blocked until the workflow can import and verify the signed binaries.**
+   Once available, build a candidate for the final version with the workspace at `0.10.0`
    and locally signed macOS binaries. Release resolution accepts final versions on
    the same [workflow path](#promote-and-publish-a-candidate) as an RC.
    Run the pre-tag dry run with that candidate's run ID and digest, and
@@ -234,7 +235,7 @@ gh workflow run release-candidate.yaml --ref main -f version=0.10.0-rc.1
 | Job | Does |
 | --- | --- |
 | `plan` | `cli.mjs version <version> --matches-workspace`, then [`candidate.mjs plan`](../tools/release/candidate.mjs). It refuses a version other than the workspace version, a final version without a local signing handoff, a version at or above `0.10.0-rc.1` unless the [state goldens](#state-compatibility-from-0100) are frozen and match, a ref other than `refs/heads/main`, a version whose tag exists or that is not above every `v*` tag on `origin`, and a commit whose latest `Verify main validation` run for a push to `main` did not conclude `success`. It names the runner of each build and trial and the validation run. |
-| `build` | One job per target on GitHub-hosted runners: `cargo build --release --locked` with the path remapping above, then `describe` on the same machine. Linux builds run in a `debian:12` container so the binaries need glibc 2.36 at most; `macos-arm64` builds on `macos-15` with `MACOSX_DEPLOYMENT_TARGET=15.0`. With signing enabled, the macOS build skips `describe` and uploads `unsigned-macos-arm64` instead. |
+| `build` | One job per target on GitHub-hosted runners: `cargo build --release --locked` with the path remapping above, then `describe` on the same machine. Linux builds run in a `debian:12` container so the binaries need glibc 2.36 at most; `macos-arm64` builds on `macos-15` with `MACOSX_DEPLOYMENT_TARGET=15.0`. |
 | `package` | `package` and `verify` over the three builds, at the dispatched commit. It runs after every build passes. |
 | `trial` | The [install trial](#the-install-trial) on `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`, each uploading its evidence as `trial-<target>` |
 | `attest` | Verifies the packaged bytes again, records GitHub build provenance for every file and uploads them as the artifact `canaveral-<version>-candidate` |
@@ -294,7 +295,7 @@ the same validated revision. The script updates both files in place.
 tools/release/sign-macos.sh target/builds/macos-arm64/canaverald target/builds/macos-arm64/canaveral
 ```
 
-Require both Developer ID signatures and an accepted submission. Bare Mach-O binaries cannot be
+Record the accepted submission ID with the candidate revision and binary digests. Bare Mach-O binaries cannot be
 stapled. Gatekeeper checks notarisation online at first launch.
 
 The hosted workflow currently accepts only prereleases. Final publication

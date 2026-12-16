@@ -74,7 +74,7 @@ if [ -n "${MACOS_NOTARY_KEYCHAIN:-}" ]; then
 fi
 "$XCRUN_BIN" "${notary[@]}" > "$work/notary.json" ||
   fail 'notarytool submit failed.'
-node -e 'const { status } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.exitCode = status === "Accepted" ? 0 : 1;' \
+node -e 'const { status, id } = JSON.parse(require("node:fs").readFileSync(0, "utf8")); if (status !== "Accepted" || typeof id !== "string" || !/^[a-zA-Z0-9-]+$/.test(id)) process.exit(1); console.log("Accepted submission ID", id);' \
   < "$work/notary.json" 2>/dev/null ||
-  fail 'Notarisation did not report an Accepted status.'
+  fail 'Notarisation did not report an Accepted status with a submission ID.'
 printf 'Signed with Developer ID and notarised both release binaries.\n'

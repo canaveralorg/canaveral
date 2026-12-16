@@ -102,7 +102,7 @@ test('the plan refuses another branch, an existing or lower tag and a failed mai
   await assert.rejects(plan({ version: '0.10.0-rc.1' }), /does not match the workspace version/);
 });
 
-test('a final version is planned only once Developer ID signing is enabled', async t => {
+test('planning a final version requires explicit Developer ID signing', async t => {
   const root = workspace(t, '0.10.0');
   const plan = (macosSigning, overrides = {}) => checkPlan({ version: '0.10.0', ref: 'refs/heads/main', commit: COMMIT, root, macosSigning, goldens: () => {}, listTags: async () => ['v0.10.0-rc.2'], readVerification: async () => ({ url: 'https://example.invalid/run/1' }), ...overrides });
   for (const value of [undefined, '', 'disabled', 'Enabled']) {
@@ -114,8 +114,7 @@ test('a final version is planned only once Developer ID signing is enabled', asy
   // Candidates keep their ad-hoc signature whatever the variable says.
   const candidate = workspace(t, '0.10.1-rc.1');
   for (const value of [undefined, 'enabled']) assert.equal((await plan(value, { version: '0.10.1-rc.1', root: candidate })).tag, 'v0.10.1-rc.1');
-  assert.doesNotMatch(WORKFLOW, /CANAVERAL_MACOS_SIGNING/);
-
+  assert.doesNotMatch(WORKFLOW, /CANAVERAL_MACOS_SIGNING|--macos-signing/);
 });
 
 function temporary(t) {

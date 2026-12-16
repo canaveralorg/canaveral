@@ -83,6 +83,7 @@ switch (tool) {
 test('signs and strictly verifies both binaries before submitting them using a Keychain profile', { skip }, async t => {
   const { sign, binaries, calls, work } = fixture(t);
   const { stdout } = await sign();
+  assert.match(stdout, /Accepted submission ID submission/);
   assert.match(stdout, /notarised both release binaries/);
   const made = calls();
   assert.deepEqual(made.slice(0, 4), [
@@ -135,6 +136,7 @@ test('does not archive or submit if either strict signature verification fails',
 
 test('requires a successful notarytool exit and a top-level Accepted status', { skip }, async t => {
   const { sign, work } = fixture(t);
+  await assert.rejects(sign({ MOCK_NOTARY: '{"status":"Accepted"}' }), /submission ID/);
   await assert.rejects(sign({ MOCK_NOTARY_EXIT: '1' }), /notarytool submit failed/);
   await assert.rejects(sign({ MOCK_NOTARY: '{"status":"Invalid","nested":{"status":"Accepted"}}' }), /did not report an Accepted status/);
   await assert.rejects(sign({ MOCK_NOTARY: 'not JSON' }), /did not report an Accepted status/);
