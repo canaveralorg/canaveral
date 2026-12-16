@@ -90,6 +90,39 @@ case $verb in
     rm -rf -- "${LIMA_HOME:?}/$1"
     ;;
   shell)
+    if [[ $1 == --start=false && $2 == --reconnect=false && $3 == --workdir && $4 == / ]]; then
+      guest=$5
+      shift 9
+      cat >/dev/null
+      fail "fault-$1"
+      case $1 in
+        address)
+          case $guest in
+            cnv-lab-a) echo 192.168.104.10 ;;
+            *) echo "${LAB_TEST_FAULT_PEER_IP:-192.168.104.11}" ;;
+          esac
+          ;;
+        route) ;;
+        mark)
+          fail "fault-$3"
+          printf '2026-12-16T10:00:00.000000000Z uptime=60.00 id=%s %s\n' "$2" "$3"
+          ;;
+        apply)
+          printf '2026-12-16T10:00:01.000000000Z uptime=90.00 id=%s request\n' "$2"
+          fail "fault-$3"
+          if [[ $3 == guest-power-off ]]; then
+            printf '2026-12-16T10:00:02.000000000Z uptime=91.00 id=%s poweroff_scheduled\n' "$2"
+            if [[ ${LAB_TEST_FAULT_KEEP_RUNNING:-} != 1 ]]; then echo Stopped > "$LIMA_HOME/$guest/.test-status"; fi
+          else
+            printf '2026-12-16T10:00:02.000000000Z uptime=91.00 id=%s applied\n' "$2"
+            fail fault-cleanup
+            printf '2026-12-16T10:00:03.000000000Z uptime=92.00 id=%s cleanup_finished\n' "$2"
+          fi
+          ;;
+        *) exit 2 ;;
+      esac
+      exit
+    fi
     if [[ $2 == / ]]; then
       hang provision
       fail provision

@@ -346,6 +346,27 @@ coverage:
           - "lab::project probe validates arguments before Lima and runs only in an owned guest"
           - "lab::HTTP capture requires DNS, GET and 200 and never overwrites evidence"
   - capabilities:
+      - feature:lab_fault_stubbed_dispatch_and_evidence
+      - feature:lab_fault_guest_partition_scope_and_expiry
+      - feature:lab_fault_daemon_cleanup_and_nested_qmp
+    checks:
+      - job: core/lab-linux
+        tests:
+          - "lab::faults reject invalid input and unsafe Lima targets before guest commands"
+          - "lab::fault dispatch saves correlated guest timestamps for all six modes"
+          - "lab::fault preflight and execution failures preserve evidence and release the lock"
+          - "lab::guest partition rules bind to the selected pair and expire independently of SSH"
+          - "lab::guest service freeze thaws after a restart and preserves failed cleanup state"
+          - "lab::nested QMP pause and cleanup use only the named KVM fixture and same socket"
+      - job: core/lab-macos
+        tests:
+          - "lab::faults reject invalid input and unsafe Lima targets before guest commands"
+          - "lab::fault dispatch saves correlated guest timestamps for all six modes"
+          - "lab::fault preflight and execution failures preserve evidence and release the lock"
+          - "lab::guest partition rules bind to the selected pair and expire independently of SSH"
+          - "lab::guest service freeze thaws after a restart and preserves failed cleanup state"
+          - "lab::nested QMP pause and cleanup use only the named KVM fixture and same socket"
+  - capabilities:
       - feature:lab_macos_restore_clone
     checks:
       - job: core/lab-macos
