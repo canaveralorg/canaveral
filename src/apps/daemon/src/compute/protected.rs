@@ -12,7 +12,7 @@ use super::journal;
 use crate::control_renewal::{HostRenewalTrust, SupervisorHeartbeat};
 use canaveral_domain::{
     permanent_assignment, Collection, LeaseAdmission, LeaseBinding, PermanentKind,
-    PermanentProtection, PermanentWork, LEASE_EPOCH,
+    PermanentProtection, PermanentWork, ReplicaReport, ReplicaState, StopEvidence, LEASE_EPOCH,
 };
 use canaveral_supervisor::{
     renewal::{ConfigurationInput, Heartbeat, Message, VerifiedEnvelope},
@@ -550,6 +550,26 @@ impl ProtectedVmHost {
         trust: &HostRenewalTrust,
     ) -> Result<(), ProtectedRefusal> {
         let config = self.renewal_config(admission, work, trust)?;
+        if self.owned_run(binding, work, admission)?.inventory.state() != VmState::Running {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        binding
+            .apply_renewal_configuration(Some(config))
+            .and_then(|()| binding.check_renewal_admission(admission.required_revocation))
+            .map_err(|outcome| {
+                // Withdraw the transient input. A conflicting applied roster
+                // still disables renewal durably in the supervisor.
+                let _ = binding.apply_renewal_configuration(None);
+                ProtectedRefusal::Supervisor(Some(outcome))
+            })
+    }
+
+    fn owned_run<D: Driver + 'static>(
+        &self,
+        binding: &DriverBinding<'_, D, FileStore>,
+        work: PermanentWork,
+        admission: &LeaseAdmission,
+    ) -> Result<Report, ProtectedRefusal> {
         let execution = admission.execution;
         let report = binding.report();
         let launches = self.launches(work)?;
@@ -565,19 +585,51 @@ impl ProtectedVmHost {
             || report.origin.boot != execution.boot_origin
             || report.origin.supervisor != execution.supervisor_origin
             || report.inventory.generation() != Some(run.generation)
-            || report.inventory.state() != VmState::Running
         {
             return Err(ProtectedRefusal::AdmissionMismatch);
         }
-        binding
-            .apply_renewal_configuration(Some(config))
-            .and_then(|()| binding.check_renewal_admission(admission.required_revocation))
-            .map_err(|outcome| {
-                // Withdraw the transient input. A conflicting applied roster
-                // still disables renewal durably in the supervisor.
-                let _ = binding.apply_renewal_configuration(None);
-                ProtectedRefusal::Supervisor(Some(outcome))
+        Ok(report)
+    }
+
+    /// Build a terminal report only for an irreversible, generation-matched
+    /// halt on the owning thread. The caller supplies the last committed
+    /// report for this permit from Control, or None if no report exists.
+    /// Ok(None) requires continued supervision. Expiry or a closed mailbox
+    /// alone cannot authorize release. Control must still commit the report.
+    pub fn confirmed_stop<D: Driver + 'static>(
+        &self,
+        binding: &DriverBinding<'_, D, FileStore>,
+        work: PermanentWork,
+        admission: &LeaseAdmission,
+        previous: Option<&ReplicaReport>,
+    ) -> Result<Option<ReplicaReport>, ProtectedRefusal> {
+        if !self.admits(admission, work)
+            || previous.is_some_and(|prior| {
+                prior.permit_id != work.permit.id
+                    || prior.replica != work.replica
+                    || prior.generation != work.generation()
             })
+        {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        let report = self.owned_run(binding, work, admission)?;
+        if report.inventory.state() != VmState::Stopped
+            || report.inventory.last_execution_by().is_none()
+            || report.inventory.uncertain().is_some()
+            || !report.superseded.is_empty()
+        {
+            return Ok(None);
+        }
+        Ok(Some(ReplicaReport {
+            permit_id: work.permit.id,
+            replica: work.replica,
+            generation: work.generation(),
+            sequence: previous.map_or(1, |prior| prior.sequence.saturating_add(1)),
+            state: ReplicaState::Stopped,
+            exits: previous.map_or(0, |prior| prior.exits),
+            restarts: previous.map_or(0, |prior| prior.restarts),
+            stop_evidence: Some(StopEvidence::ExitConfirmed),
+        }))
     }
 
     /// The runs Compute recorded for `work`.

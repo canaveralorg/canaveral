@@ -272,16 +272,21 @@ fn save_active(tx: &Connection, key: Uuid, grant: &Grant) -> StorageResult<()> {
     Ok(())
 }
 
-pub(crate) fn retire(tx: &Connection, key: Uuid) -> StorageResult<()> {
-    let Some(grant) = active_grant(tx, key)? else {
-        return Ok(());
-    };
-    tx.execute(
-        "DELETE FROM renewal_confirmations WHERE execution_id = ?1",
-        [key.as_bytes().as_slice()],
-    )
-    .map_err(sql_error)?;
-    discard_evidence(tx, grant.confirmation)
+/// A node fence may retire several executions. Read and persist the
+/// shared quorum evidence at most once for this command.
+pub(crate) fn retire(tx: &Connection, keys: impl Iterator<Item = Uuid>) -> StorageResult<()> {
+    let mut positions = Vec::new();
+    for key in keys {
+        if let Some(grant) = active_grant(tx, key)? {
+            tx.execute(
+                "DELETE FROM renewal_confirmations WHERE execution_id = ?1",
+                [key.as_bytes().as_slice()],
+            )
+            .map_err(sql_error)?;
+            positions.push(grant.confirmation);
+        }
+    }
+    discard_confirmations(tx, &positions)
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -573,13 +578,25 @@ pub(crate) fn observe_applied(tx: &Connection, db: &Database) -> StorageResult<(
 }
 
 pub(crate) fn discard_evidence(tx: &Connection, position: LogPosition) -> StorageResult<()> {
+    discard_confirmations(tx, &[position])
+}
+
+fn discard_confirmations(tx: &Connection, positions: &[LogPosition]) -> StorageResult<()> {
+    if positions.is_empty() {
+        return Ok(());
+    }
     let mut state = read(tx)?;
-    if state
-        .evidence
-        .get(&position.index)
-        .is_some_and(|proof| proof.confirmation == position)
-    {
-        state.evidence.remove(&position.index);
+    let previous = state.evidence.len();
+    for &position in positions {
+        if state
+            .evidence
+            .get(&position.index)
+            .is_some_and(|proof| proof.confirmation == position)
+        {
+            state.evidence.remove(&position.index);
+        }
+    }
+    if previous != state.evidence.len() {
         save_raft_state(tx, STATE, &state)?;
     }
     Ok(())

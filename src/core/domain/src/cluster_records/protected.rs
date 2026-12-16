@@ -121,6 +121,55 @@ pub(crate) fn retire(
     )]))
 }
 
+/// A VM's assignment survives a move. Resolve only the immutable permit
+/// binding, then check every fact shared by the work and its admission.
+/// Detached cleanup may name an earlier permit than the current replica.
+pub(crate) fn live_vm_admission(
+    view: &OwnerView<'_>,
+    work: PermanentWork,
+) -> StorageResult<Option<LeaseLedger>> {
+    if !matches!(
+        work.object.collection,
+        Collection::Permanent {
+            resource_kind: PermanentKind::Vm,
+            ..
+        }
+    ) {
+        return Ok(None);
+    }
+    let Some(id) = view.get(&PermitId::new(work.permit.id))? else {
+        return Ok(None);
+    };
+    let entry = ledger(view, id)?.ok_or(StoreError::Corrupt)?;
+    let admission = entry.admission();
+    let execution = admission.execution;
+    if admission.binding != LeaseBinding::Vm
+        || admission.permit_id != work.permit.id
+        || execution.execution_generation != id
+        || execution.workload_id != permanent_assignment(work.object, work.replica)
+        || execution.node != work.node()
+        || execution.generation != work.generation()
+    {
+        return Err(StoreError::Corrupt);
+    }
+    Ok((!entry.retired()).then_some(entry))
+}
+
+pub(crate) fn vm_admission_retirement(
+    view: &OwnerView<'_>,
+    work: PermanentWork,
+) -> StorageResult<Option<Staged>> {
+    Ok(live_vm_admission(view, work)?.map(retire_ledger))
+}
+
+fn retire_ledger(mut entry: LeaseLedger) -> Staged {
+    entry.retire();
+    Staged::new(
+        AdmissionId::new(entry.admission().execution.execution_generation),
+        entry,
+    )
+}
+
 /// The permit port Container consumes: retires the live admission bound to
 /// this exact container work, if there is one.
 pub(crate) fn retire_for_work(
@@ -129,18 +178,47 @@ pub(crate) fn retire_for_work(
 ) -> StorageResult<Option<Staged>> {
     Ok(container_admission(view, work)?
         .filter(|entry| !entry.retired())
-        .map(|mut entry| {
-            entry.retire();
-            Staged::new(
-                AdmissionId::new(entry.admission().execution.execution_generation),
-                entry,
-            )
-        }))
+        .map(retire_ledger))
 }
 
 /// Stages an observed host contact under its node.
 pub(crate) fn stage_host_contact(contact: HostContact) -> Staged {
     Staged::new(ContactId::new(contact.node.node_id), contact)
+}
+
+/// Whether to apply the entire command at retirement durability. Node
+/// fences may release multiple VMs. An older permit can have a recorded
+/// stop and a live admission, so its release also needs this durability.
+/// Only actual ledger writes select signing evidence to remove.
+pub fn may_retire_vm(Command::V2(command): &Command) -> bool {
+    use crate::{PermanentObservationState, PermanentRunUpdate, ReplicaState};
+    let object = match &command.mutation {
+        Mutation::SetPlacementHold { hold, .. } => return hold.fenced,
+        Mutation::Unassign { .. } | Mutation::RetireProtectedExecution { .. } => return true,
+        Mutation::EditPermanent { object, .. }
+        | Mutation::ConfirmPermanentRemoval { object, .. }
+        | Mutation::PermitPermanentReport { object, .. }
+        | Mutation::FencePermanentExecution { object, .. } => object,
+        Mutation::ReportPermanent { object, report } if report.state == ReplicaState::Stopped => {
+            object
+        }
+        Mutation::UpdatePermanentRun {
+            work,
+            update: PermanentRunUpdate::Cleaned,
+        } => &work.object,
+        Mutation::UpdatePermanentRun {
+            work,
+            update: PermanentRunUpdate::Observe(sample),
+        } if sample.state == PermanentObservationState::Absent => &work.object,
+        _ => return false,
+    };
+    matches!(
+        object.collection,
+        Collection::Permanent {
+            resource_kind: PermanentKind::Vm,
+            ..
+        }
+    )
 }
 
 /// Find a terminal remote report's exact protected execution. The caller

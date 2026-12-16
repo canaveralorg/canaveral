@@ -421,7 +421,17 @@ async fn refused_mailbox_keeps_ticking_and_reports_unconfirmed_stop() {
         )
         .unwrap();
         let mut live = host.launch_renewable(&mut binding, &control);
+        let correct = live;
+        assert_eq!(
+            host.host
+                .confirmed_stop(&binding, host.work, &correct, None),
+            Ok(None)
+        );
         live.execution.supervisor_origin += 1;
+        assert_eq!(
+            host.host.confirmed_stop(&binding, host.work, &live, None),
+            Err(ProtectedRefusal::AdmissionMismatch)
+        );
         // Cross the deadline before the first tick. Otherwise an
         // in-flight observation can confirm the driver's own halt
         // before the supervisor attempts the injected stop.
@@ -435,6 +445,11 @@ async fn refused_mailbox_keeps_ticking_and_reports_unconfirmed_stop() {
         let exit =
             host.host
                 .drive_renewals(&mut binding, host.work, &live, &control.trust, receiver);
+        assert_eq!(
+            host.host
+                .confirmed_stop(&binding, host.work, &correct, None),
+            Ok(None)
+        );
         let _ = done.send(exit);
         binding.dispatch(Event::Tick).report.inventory.state()
     });

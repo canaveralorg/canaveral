@@ -758,13 +758,21 @@ agree with the control admission on the host boot and supervisor origin.
 It ticks before each message and while idle. If attachment fails or the
 sender disconnects, the supervisor keeps checking the existing deadline.
 The caller must inspect the returned inventory and escalate an unconfirmed
-stop.
+stop. On the owning thread, `confirmed_stop` checks the same execution
+against the binding and journal. It requires a confirmed halt for that
+generation, no uncertain operation and no unresolved earlier generation.
+Supply the latest report for the permit from Control so its sequence can
+advance and its counters are preserved. An empty result means the owner
+must keep supervising. Control retires the admission only on committed
+terminal evidence.
 
 The local VM test uses an in-memory driver, the SQLite control store and
-enrolment mTLS. It checks the admission while the VM is still stopped,
-then renews the same run and observes expiry. Production still needs a VM
-executor, terminal cleanup of admissions, a separate supervisor process and
-platform timing evidence. The VM runner remains disconnected from `serve`.
+enrolment mTLS. It checks admission before launch, renews the same run,
+observes expiry and submits the stop locally as the enrolled node. It
+checks that the signing evidence stays retired across a database reopen.
+Production still needs a VM executor, remote reporting, a separate
+supervisor process and platform timing evidence. The VM runner remains
+disconnected from `serve`.
 
 The host renews over the enrolled mutual-TLS connection on a five-second
 cadence. It divides the contact budget among the advertised endpoints,

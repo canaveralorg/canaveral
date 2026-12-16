@@ -20,6 +20,7 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         key,
         issued,
         checkpoint,
+        transport: peers,
         ..
     } = RenewalFixture::start().await;
     let endpoint = listener.local_addr().unwrap();
@@ -103,7 +104,10 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
                 })
                 .unwrap();
             let exit = owner.drive_renewals(&mut binding, work, &admitted, &trust, inbox);
-            let _ = done.send((exit, run));
+            let stopped = owner
+                .confirmed_stop(&binding, work, &admitted, None)
+                .unwrap();
+            let _ = done.send((exit, run, stopped));
         })
         .unwrap();
     let heartbeat = tokio::time::timeout(DEADLINE, challenge)
@@ -245,14 +249,95 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
     if progress.is_err() {
         driver.advance(Duration::from_nanos(2 * LEASE_DURATION_NS));
     }
-    let ((exit, run), next) = progress.expect("VM supervisor failed to reach renewal or expiry");
+    let ((exit, run, stopped), next) =
+        progress.expect("VM supervisor failed to reach renewal or expiry");
     runner.join().unwrap().unwrap();
     exit.attachment.unwrap();
     assert_eq!(exit.report.inventory.state(), VmState::Stopped);
     assert_eq!(run.generation, generation);
+    assert!(
+        exit.report.inventory.last_execution_by().is_some(),
+        "missing generation-matched halt proof"
+    );
     let expiry = exit.report.protected_lease_expired.unwrap();
     assert_eq!(expiry.execution, generation);
     assert_eq!(expiry.due.0, next.request.sent.0 + LEASE_DURATION_NS);
+
+    // Exercise the existing authenticated node command locally. Transport
+    // of VM reports from a remote host is a separate integration.
+    let authority = store.leader_command_authority().await.unwrap();
+    let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let command = renewal::prepare(next, &roster, admission, authority).unwrap();
+    let receipt = store
+        .lookup_renewal_confirmation(authority.term, &command)
+        .await
+        .unwrap();
+    assert!(store
+        .renewal_commit_evidence(receipt.applied)
+        .await
+        .unwrap()
+        .is_some());
+    let cutoff = store.renewal_cutoff().await.unwrap().unwrap();
+    let report = stopped.expect("the supervisor must confirm this generation's halt");
+    let submit = |report| {
+        let id = Uuid::new_v4();
+        Command::V2(CommandV2 {
+            actor: Actor::Node(subject.actor()),
+            at: now(),
+            operation: Some(Operation {
+                id,
+                fingerprint: Fingerprint::of(id.as_bytes()),
+            }),
+            if_match: None,
+            mutation: Mutation::ReportPermanent { object, report },
+        })
+    };
+    let mut stale = report.clone();
+    stale.generation += 1;
+    assert_eq!(
+        settle(&store, submit(stale)).await,
+        Applied::Rejected(ErrorCode::PermanentReportStale)
+    );
+    store.sign_renewal(&receipt, |_, _| ()).await.unwrap();
+    let stop_command = submit(report.clone());
+    let result = settle(&store, stop_command.clone()).await;
+    assert!(matches!(result, Applied::Recorded { .. }), "{result:?}");
+    assert_eq!(settle(&store, stop_command).await, result);
+    assert_eq!(settle(&store, submit(report)).await, result);
+    use canaveral_store::replication::RenewalError::ConfirmationUnavailable;
+    assert_eq!(
+        store
+            .sign_renewal(&receipt, |_, _| panic!("retired VM reached signing"))
+            .await,
+        Err::<(), _>(ConfirmationUnavailable)
+    );
+    assert!(contact(retry).await.is_err());
+    let check_retired = async |db: &SqliteStore| {
+        assert!(matches!(
+            db.lookup_renewal_confirmation(authority.term, &command)
+                .await,
+            Err(ConfirmationUnavailable)
+        ));
+        assert_eq!(
+            db.renewal_commit_evidence(receipt.applied).await.unwrap(),
+            None
+        );
+        assert_eq!(db.renewal_cutoff().await.unwrap(), Some(cutoff));
+        let view = db
+            .read(Query {
+                actor: Actor::Internal,
+                at: 0,
+                kind: QueryKind::LeaseAdmission {
+                    execution_generation: generation,
+                },
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(view.value, View::LeaseAdmission(None)));
+    };
+    check_retired(&store).await;
+    let marker = store.marker();
     stop.send(()).unwrap();
     server.await.unwrap();
     Arc::try_unwrap(store)
@@ -261,4 +346,14 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         .shutdown()
         .await
         .unwrap();
+
+    let mut options = ReplicationOptions::new(peers);
+    options.gate = Arc::new(ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch));
+    options.membership_domain_effect = Some(Arc::new(ControlDomainEffect));
+    let reopened =
+        SqliteStore::open_replicated(directory.path().join("store.sqlite3"), marker, options)
+            .await
+            .unwrap();
+    check_retired(&reopened).await;
+    reopened.shutdown().await.unwrap();
 }

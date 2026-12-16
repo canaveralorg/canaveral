@@ -1492,6 +1492,7 @@ coverage:
         tests:
           - canaveral_store::replication::tests::oversized_keyed_renewal_is_rejected_without_stalling_apply
           - canaveral_store::replication::tests::active_renewal_receipts_survive_churn_snapshot_and_restart_until_retired
+          - canaveral_store::replication::tests::batched_retirement_rolls_back_and_removes_only_matching_signing_evidence
           - canaveral_store::replication::renewal::active_renewal_retention_refuses_new_keys_at_bound
   - capabilities:
       - renewal-op:pin_renewal_roster
@@ -10479,6 +10480,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::renewal_tests::signing_rechecks_retired_admission_after_confirmation
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::protected_admission_is_internal_immutable_and_bound_to_the_active_execution
@@ -10487,6 +10489,12 @@ coverage:
           - canaveral_domain::apply::compute::compute_tests::current_vm_work_is_admitted
           - canaveral_domain::apply::compute::compute_tests::a_stale_vm_permit_is_refused
           - canaveral_domain::apply::compute::compute_tests::a_wrong_vm_generation_is_refused
+          - canaveral_domain::apply::compute::compute_tests::confirmed_vm_stop_retires_only_its_admission_and_is_idempotent
+          - canaveral_domain::apply::compute::compute_tests::nonterminal_and_rejected_vm_reports_preserve_admission
+          - canaveral_domain::apply::compute::compute_tests::vm_run_absence_retires_admission_when_it_projects_stopped
+          - canaveral_domain::apply::compute::compute_tests::cleaning_an_unobserved_admitted_vm_requires_absence_evidence
+          - canaveral_domain::apply::compute::compute_tests::execution_and_node_fences_retire_only_the_excluded_vm_admissions
+          - canaveral_domain::apply::compute::compute_tests::release_repairs_a_legacy_stop_without_changing_receipt_replay
           - canaveral_domain::apply::compute::compute_tests::a_deleting_vm_is_refused
           - canaveral_domain::apply::compute::compute_tests::a_permit_for_another_replica_or_vm_is_refused
           - canaveral_domain::apply::compute::compute_tests::a_service_behind_the_workload_is_refused
