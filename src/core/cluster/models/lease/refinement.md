@@ -385,11 +385,14 @@ and rounding.
 ### Restricted authority
 
 **Not cleared.** The [acceptance table](README.md#acceptance-table)
-keeps package (d) open: the timed drain, the prefix checks and the
-single-pin application check are separate abstractions, and no check
-composes them with the exact Raft boundary or with several independent
-pins on one replica. This section is the contract that a cleared build
-would follow.
+keeps package (d) open. [LossCommit](LossCommit.tla) checks the first
+durable majority through six ticks in one term with voters 1 and 2 active.
+Three fixed schedules cover inheritance, conflict and retry, and delayed
+renewal across one election. [LossPhases](LossPhases.tla) exercises the
+applied-predecessor gate on one two-phase retry without a renewal.
+[LossSample](LossSample.tla) models the intent and confirmation checks
+locally. The combined check with repeated renewals, successive elections
+and recovery remains open. This section describes the restricted build.
 
 **Intended scope once cleared.** Record an inert loss for a host-only
 incarnation in a fixed roster and epoch. Refuse a target that holds a
@@ -421,8 +424,9 @@ installation (`skip-install-wait`). In that model the exact applied
 predecessor and the current-term barrier are not needed
 (`late-predecessor`, `propose-before-apply` and `no-barrier` pass);
 they remain required interface checks for the real store, which the
-model does not represent. The prefix checks are separate abstractions,
-and no check composes them with the timed model.
+model does not represent. The [combined check](README.md#fixed-roster-loss-is-not-cleared)
+derives the commit frontier from durable voter reports for a smaller
+time horizon and a fixed roster.
 
 1. Authenticate the installation, epoch, target node and incarnation.
    Bind the operation to the exact applied placement/authority and
@@ -498,6 +502,21 @@ and no check composes them with the timed model.
   pins and apply the domain outcome and index in the same writer
   transaction. The conflict path needs this hook even when no
   `apply_leader_command` callback runs.
+
+### What the store exercises
+
+The [replication tests](../../store/src/replication/tests.rs) use a fixture
+gate. Run the relevant cases with
+`cargo test --locked --all-features -p canaveral-store --lib -- loss_ append_match_is_scoped_to_the_probe_or_exact_retry --test-threads=1`.
+They exercise the [store contract](../../store/README.md#assigned-loss-positions-and-historical-pins)
+and leave production loss decisions disabled.
+
+| Boundary | Store evidence | Limit |
+| --- | --- | --- |
+| Sampling and append | `loss_admission_rechecks_applied_grant_revision_and_clock_origin` pauses before confirmation, varies the revision, origin and clock availability, and checks for no pin or result. `loss_clock_change_after_preflight_stops_before_storage_credit` moves the clock after preflight. | The fixture supplies the protected inventory and bounds. `LossSample` explores their timing separately. |
+| Prefix and inheritance | `append_match_is_scoped_to_the_probe_or_exact_retry` scopes credit. `inherited_loss_commits_without_a_fresh_timer_under_its_successor` exercises successor commitment. | These are selected schedules with a pinned roster. |
+| Independent retirement | `loss_history_retires_only_committed_slot_and_rolls_back_on_apply_error` checks overwrite, restart, exact retirement and rollback. | The test injects the neighbouring pin. The [append gate](../../store/src/replication/loss_history.rs) requires the predecessor to be applied before storing another classified loss. A trace with two unresolved positions on one voter exercises a broader log model. |
+| Target role | `loss_apply_refuses_a_raft_member_and_resolves_its_slot` exercises committed refusal. | The fixture has no mesh, storage or restart consumer. |
 
 ### Required loss tests
 

@@ -112,10 +112,17 @@ KernelPairInduction inv:Guarantee inv:Inv spec:Induction
 KernelRun inv:Guarantee inv:Inv spec:Run
 KernelSafety inv:Guarantee spec:Run
 LeaderStorage inv:Guarantee spec:Spec
+LossCommit inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:Spec
+LossCommitInherited inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:Spec
+LossCommitOverwrite inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:Spec
+LossCommitRenewed inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:Spec
 LossDrain inv:Guarantee spec:Spec
 LossDrainTurnover inv:Guarantee spec:Spec
 LossDrainTurnoverWake inv:Guarantee spec:Spec
 LossDrainWake inv:Guarantee spec:Spec
+LossPhases inv:Assigned inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:PhasedSpec
+LossSample inv:Bound inv:Eligible inv:Stopped spec:Spec
+LossSampleStop inv:Stopped spec:Spec
 MaintenanceInstall inv:Guarantee inv:LeaseUnchanged inv:SafePlannedShutdown spec:Spec
 MaintenanceRaftTiming inv:ExactInstallation inv:Guarantee inv:SafePlannedShutdown spec:Spec
 MajorityDrain inv:Guarantee spec:Spec
@@ -259,6 +266,49 @@ proofs() {
     check AdjacentApplyRun AdjacentApply unbound-learn Inv
     for mode_name in Base Induction Run; do
         check "AdjacentApplyThree${mode_name}" AdjacentApply none pass
+    done
+    for cfg in LossCommit LossCommitInherited LossCommitOverwrite LossCommitRenewed; do
+        check "$cfg" LossCommit none pass
+    done
+    for mutation in skip-install-wait ignore-grant-cutoff omit-stop-tail omit-wake-error; do
+        check LossCommit LossCommit "$mutation" Guarantee
+    done
+    check LossCommit LossCommit duplicate-receipt ExactCommit
+    for mutation in stale-receipt index-only-receipt keep-credits; do
+        check LossCommitOverwrite LossCommit "$mutation" ExactCredits
+    done
+    for mutation in forget-overwrite volatile-pin retire-on-learn retire-by-target; do
+        check LossCommitOverwrite LossCommit "$mutation" PinsExact
+    done
+    check LossCommitOverwrite LossCommit record-conflict RecordsExact
+    for target in NoDelayedRenewal NoWakeInTail NoDrainedRenewedCommit; do
+        check LossCommit LossCommit none "$target" "$target"
+    done
+    for target in NoInheritedCommit NoInheritedApply; do
+        check LossCommitInherited LossCommit none "$target" "$target"
+    done
+    for target in NoOldReceipt NoIndexAlias NoDoublePin NoConflictWithRetry NoRetryRecord; do
+        check LossCommitOverwrite LossCommit none "$target" "$target"
+    done
+    check LossCommitRenewed LossCommit none NoRenewedTurnover NoRenewedTurnover
+    check LossPhases LossPhases none pass
+    for mutation in unapplied-predecessor reuse-intent; do
+        check LossPhases LossPhases "$mutation" Assigned
+    done
+    for target in NoDeferredIntent NoConfirmedRetry; do
+        check LossPhases LossPhases none "$target" "$target"
+    done
+    check LossSample LossSample none pass
+    for mutation in first-run partial-inventory skip-install old-cutoff revision; do
+        check LossSampleStop LossSample "$mutation" Stopped
+    done
+    for mutation in origin continuity term predecessor \
+            skip-proposal-role changed-operation changed-term displaced-intent; do
+        check LossSample LossSample "$mutation" Bound
+    done
+    check LossSample LossSample skip-role Eligible
+    for target in NoFreshRetry NoRefusal; do
+        check LossSample LossSample none "$target" "$target"
     done
     check LossDrainWake LossDrain none pass
     check LossDrainTurnoverWake LossDrain none pass
