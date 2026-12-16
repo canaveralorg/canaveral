@@ -231,10 +231,10 @@ carries that `signature` for each macOS target and never for a Linux one; the
 | `cli.mjs verify` | The same, so `publish.mjs` and the release workflow refuse it too |
 
 A final version is also refused while a
-[mandatory proof](evidence.md#mandatory-proof) lacks a trial record: for
-0.10.0, a single-node install on Linux x86-64 and macOS on Apple silicon, and
-on Linux arm64 a trial or a build that is listed as not trialled. The `verify`
-job of the release workflow runs
+[mandatory proof](evidence.md#mandatory-proof) is unmet. For 0.10.0, Linux
+x86-64 and macOS on Apple silicon require a single-node install trial on real
+hardware. Linux arm64 accepts that proof or a recorded build listed as
+`builds, not trialled`. The `verify` job of the release workflow runs
 `node tools/ci/check-evidence.mjs --release "$VERSION"` before anything is
 signed or published. For a candidate the command only lists the blockers.
 
@@ -547,11 +547,12 @@ Two sections follow the commit sections:
 - **Support** lists each target of
   [`support.json`](../tools/release/support.json). A target in
   `supported` is supported for a single-node install. A target in
-  `trial_once`, Linux arm64, is "supported (one trial run)" when the
-  candidate record holds a passed trial of it, and otherwise "builds, not
-  trialled". Clustering, joining machines, Canaveral OS, virtual machines,
-  containers, the mesh and capabilities are "preview: fixture evidence only",
-  with a link to the [evidence](evidence.md) at the release tag.
+  `trial_once`, Linux arm64, is "supported (one trial run)" when its installer
+  cell in the evidence matrix holds a `trial record` on real hardware.
+  A hosted smoke pass alone leaves the status at "builds, not trialled".
+  Clustering, joining machines, Canaveral OS, virtual machines, containers,
+  the mesh and capabilities are "preview: fixture evidence only", with a
+  link to the [evidence](evidence.md) at the release tag.
 - **Verify this release** gives the exact `cosign verify-blob` command for
   tag `v<version>` and the [checksum commands](#verify-a-download).
 
@@ -671,10 +672,12 @@ archives, but it does not check the signature either.
 
 The [candidate](https://github.com/seventwo-studio/canaveral/actions/runs/49635020083)
 and [pre-tag dry run](https://github.com/seventwo-studio/canaveral/actions/runs/49637704521)
-ran on 15 December 2026 at `5ea4e998` for `0.10.0-rc.1`. The candidate
-installed, reported versions, signed in, restarted and uninstalled on Linux
-x86-64, Linux arm64 and macOS arm64. All three trial records matched the
-digests in the candidate record.
+ran on 15 December 2026 at `5ea4e998` for `0.10.0-rc.1`. The candidate built and
+packaged archives for Linux x86-64, Linux arm64 and macOS arm64. GitHub-hosted
+smoke runs installed the archives, reported versions, signed in, restarted and
+uninstalled. All three smoke records matched the digests in the candidate
+record. These runs establish the Linux arm64 build for D91. Real-machine
+installer trials are tracked separately in the [evidence matrix](evidence.md#mandatory-proof).
 
 The dry run checked provenance for each candidate file, accepted the pinned
 v0.9.0 image manifest and verified the keyless signature on `SHA256SUMS`

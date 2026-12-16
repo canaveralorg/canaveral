@@ -162,15 +162,32 @@ test('support.json names the supported targets once and only known ones', () => 
   assert.throws(support(copy => { copy.otherwise = ''; }), /otherwise must be a text/);
 });
 
-test('the support section lists Linux arm64 by its trial', () => {
-  const trialled = renderSupport({ version: '0.10.0', support: SUPPORT, candidate: { trials: { 'linux-arm64': { ok: true } } } });
-  assert.match(trialled, /^- Linux arm64 \(`linux-arm64`\): supported \(one trial run\)$/m);
-  for (const candidate of [undefined, { trials: { 'linux-arm64': { status: 'not-trialled' } } }, { trials: { 'linux-arm64': { ok: false } } }]) {
-    assert.match(renderSupport({ version: '0.10.0', support: SUPPORT, candidate }), /^- Linux arm64 \(`linux-arm64`\): builds, not trialled$/m);
+const arm64Build = /^- Linux arm64 \(`linux-arm64`\): builds, not trialled$/m;
+const hostedPass = { trials: { 'linux-arm64': { ok: true, runner: 'ubuntu-24.04-arm' } } };
+const hostedFailure = { trials: { 'linux-arm64': { ok: false, runner: 'ubuntu-24.04-arm' } } };
+const trial = '`trial record` ([record](installer-trial.md), `0123abcd`)';
+const built = '`builds, not trialled` (hosted smoke; pending a `trial record`)';
+const installerEvidence = cell => `## Matrix
+
+| Family | linux-x86_64 | linux-arm64 | macos-arm64 |
+| --- | --- | --- | --- |
+| \`installer\` | ${trial} | ${cell} | \`not claimed\` |
+| \`daemon\` | \`not claimed\` | ${trial} | \`not claimed\` |
+`;
+
+test('hosted smoke results do not establish Linux arm64 support', () => {
+  const evidence = installerEvidence(built);
+  for (const candidate of [hostedPass, hostedFailure, undefined, { trials: { 'linux-arm64': { status: 'not-trialled' } } }]) {
+    assert.match(renderSupport({ version: '0.10.0', support: SUPPORT, candidate, evidence }), arm64Build);
   }
-  assert.match(trialled, /^- Linux x86-64 \(`linux-x86_64`\): supported$/m);
-  assert.match(trialled, /^- macOS on Apple silicon \(`macos-arm64`\): supported$/m);
-  assert.match(trialled, /are preview: fixture evidence only\. \[Evidence\]\(https:\/\/github\.com\/seventwo-studio\/canaveral\/blob\/v0\.10\.0\/docs\/evidence\.md\)/);
+});
+
+test('a real-machine installer trial establishes Linux arm64 support', () => {
+  const evidence = installerEvidence(trial);
+  assert.match(renderSupport({ version: '0.10.0', support: SUPPORT, candidate: hostedFailure, evidence }), arm64Build);
+  for (const candidate of [hostedPass, undefined]) {
+    assert.match(renderSupport({ version: '0.10.0', support: SUPPORT, candidate, evidence }), /^- Linux arm64 \(`linux-arm64`\): supported \(one trial run\)$/m);
+  }
 });
 
 test('the verify section names the release tag', () => {
@@ -183,7 +200,10 @@ test('the verify section names the release tag', () => {
 });
 
 test('the release notes keep the commit sections and add support and verification', () => {
-  const notes = renderReleaseNotes({ version: '0.10.0-rc.1', messages: ['feat: add volumes (#5)', 'fix: keep the lease (#3)'], candidate: { trials: { 'linux-arm64': { ok: true } } } });
+  const notes = renderReleaseNotes({
+    version: '0.10.0-rc.1', messages: ['feat: add volumes (#5)', 'fix: keep the lease (#3)'],
+    candidate: hostedPass, evidence: installerEvidence(built),
+  });
   assert.equal(notes, `## Compatibility changes
 
 None.
@@ -198,10 +218,10 @@ None.
 
 ## Support
 
-A single-node install of Canaveral 0.10.0-rc.1 is supported on these targets:
+These statuses apply to a single-node install of Canaveral 0.10.0-rc.1.
 
 - Linux x86-64 (\`linux-x86_64\`): supported
-- Linux arm64 (\`linux-arm64\`): supported (one trial run)
+- Linux arm64 (\`linux-arm64\`): builds, not trialled
 - macOS on Apple silicon (\`macos-arm64\`): supported
 
 Clustering, joining machines, Canaveral OS, virtual machines, containers, the mesh and capabilities are preview: fixture evidence only. [Evidence](https://github.com/seventwo-studio/canaveral/blob/v0.10.0-rc.1/docs/evidence.md) lists what each has been shown to do.

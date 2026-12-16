@@ -9,10 +9,9 @@ A platform or engine is called supported only after a recorded run on real
 hardware; passing fixtures show that a contract holds, not that the feature
 works ([principle 8](architecture.md#principles)). **Nothing in this matrix
 is marked supported.** A `trial record` cell says that a recorded run on real
-hardware exists and what it showed; no cell is one yet, because every recorded
-run of the new core is a single-machine rehearsal. Which records are enough to
-call a capability supported is the [mandatory proof](#mandatory-proof) list:
-for 0.10.0, a single-node install only.
+hardware exists and what it showed. No cell holds one for the new core yet.
+The [mandatory proof](#mandatory-proof) list defines what support requires for
+0.10.0, which covers single-node installs only.
 
 ## How it is checked
 
@@ -42,7 +41,7 @@ parentheses. No other words appear as terms.
 | `fixture only` | Tests, fixtures or single-machine rehearsals for this platform exist, but no required job runs them on it and no run on real hardware of this platform is recorded. The detail says where they run; for a rehearsal it links the record and gives the revision it ran. |
 | `trial record` | A recorded run on real hardware of this platform: separate physical machines of that platform, not virtual machines sharing one host. The detail links the record and gives the revision it ran. A single-machine rehearsal, such as a run in the guests of the [Linux lab](lab.md), is never a trial record. |
 | `not claimed` | Nothing on this platform shows the family works. The detail gives the reason when there is one, such as a family that applies to another platform only. |
-| `builds, not trialled` | The release builds and packages the family for this platform, but no trial run of it is recorded. It meets a [mandatory proof](#mandatory-proof) only where that row names it as the alternative. The detail names the build. |
+| `builds, not trialled` | The release builds and packages the family for this platform, and no trial on real hardware is recorded. It meets a [mandatory proof](#mandatory-proof) only where that row names it as the alternative. The detail names the build. |
 | `preview: fixture evidence only` | A release calls the family a preview on this platform: whatever else the cell says, no support is claimed. Every family without a mandatory proof row ships as this. |
 
 ## Runners
@@ -97,16 +96,15 @@ check. Each job has one owning family.
 
 Read from the tree at `4bb7915f`: the jobs of `core.yaml` and the capabilities
 of `coverage.yaml` at that revision, less the `core/linux-capabilities` job
-that a later CI clean-up removed. Every recorded run cited is a
-single-machine rehearsal: three Lima guests running Ubuntu 24.04 for arm64 on
-one Mac, as the [Linux lab](lab.md) describes. None is a run on real hardware
-or separate-machine acceptance, and each record says so itself, so each appears
-as `fixture only` in the linux-arm64 column.
+that a later CI clean-up removed. The [Linux lab](lab.md) runs cited below used
+three Lima guests running Ubuntu 24.04 for arm64 on one Mac. Each record
+describes a single-machine rehearsal and appears as `fixture only` in the
+`linux-arm64` column.
 
 | Family | linux-x86_64 | linux-arm64 | macos-arm64 |
 | --- | --- | --- | --- |
 | `daemon` | `hosted CI job` (`core/foundation`, `core/foundation-store`) | `fixture only` (single-machine rehearsal: [result at 8d4053b0](../tools/lab/cluster-results.md#result-at-8d4053b0-single-machine-rehearsal), `8d4053b0`: a new installation formed and two hosts joined it) | `hosted CI job` (`core/foundation`, `core/foundation-store`) |
-| `installer` | `hosted CI job` (`core/installer`, `core/installer-no-default`, with a fake root and service manager) | `not claimed` (the [installer trial](../src/apps/daemon/install/TRIAL.md) is a procedure; no run is recorded) | `hosted CI job` (`core/installer`, `core/installer-no-default`, with a fake root and service manager) |
+| `installer` | `hosted CI job` (`core/installer`, `core/installer-no-default`, with a fake root and service manager) | `builds, not trialled` ([hosted rehearsal](releasing.md#hosted-rehearsal) at `5ea4e998`. The [real-machine installer trial](../src/apps/daemon/install/TRIAL.md) remains pending) | `hosted CI job` (`core/installer`, `core/installer-no-default`, with a fake root and service manager) |
 | `cluster` | `hosted CI job` (`core/foundation-store`, `core/foundation`) | `fixture only` (single-machine rehearsal: [result at 8d4053b0](../tools/lab/cluster-results.md#result-at-8d4053b0-single-machine-rehearsal), `8d4053b0`: two hosts left and joined again; [result at e9c6a447](../tools/lab/cluster-results.md#result-at-e9c6a447-single-machine-rehearsal), `e9c6a447`: the store of an earlier binary opened unchanged after an upgrade) | `hosted CI job` (`core/foundation-store`, `core/foundation`) |
 | `lease` | `hosted CI job` (`core/host-supervisor`; the TLA+ model in `core/lease-proofs`, `core/lease-projection`, `core/lease-mutations`, `core/lease-witnesses`) | `fixture only` (single-machine rehearsal: [control cut at ce1c50a2](../tools/lab/cluster-results.md#control-cut-and-journal-volume-at-ce1c50a2-single-machine-rehearsal), `ce1c50a2`: a host cut off from control for 100 seconds stopped its tasks at the lease expiry) | `hosted CI job` (`core/host-supervisor`) |
 | `ephemeral` | `hosted CI job` (`core/foundation-store`, `core/foundation`) | `not claimed` | `hosted CI job` (`core/foundation-store`, `core/foundation`) |
@@ -155,7 +153,7 @@ file are on revisions the matrix does not cite; the
 
 These revisions were on pull request branches; the squashed commits on `main`
 carry other SHAs. No record in this repository shows a run of the new core on
-Linux x86-64 or on macOS hardware.
+real Linux x86-64 or macOS hardware.
 
 ### Records of release 0.9
 
