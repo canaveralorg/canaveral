@@ -3959,6 +3959,7 @@ coverage:
         tests:
           - canaveral_mesh::linux::native::qualification::linux_wire_fixture
           - linux-mesh-fixture::a rebuilt WireGuard peer initiates before reverse delivery is tested
+          - linux-mesh-fixture::a restarted mesh fixture waits for its own ready and apply acknowledgements
           - linux-mesh-fixture::the fixture grants the acknowledged revision after drift recovery
           - linux-mesh-fixture::the drift probe uses a fresh capture only after the fence acknowledgement
           - linux-mesh-fixture::failure footer identifies the assertion command status and stderr
