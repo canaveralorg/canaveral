@@ -1655,6 +1655,28 @@ async fn placement_reply(
                 progress,
             }
         }
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        placement::Request::AuthorizeVm { claim } => {
+            if !services.replicated || !services.renewal.enabled() {
+                return Err(Failure::Api(ErrorCode::Unavailable));
+            }
+            let checkpoint = current
+                .checkpoint
+                .as_ref()
+                .ok_or(Failure::Api(ErrorCode::Unavailable))?;
+            let grant = super::first_placement::issue(
+                store,
+                checkpoint,
+                subject,
+                (&services.ca.certificate, &services.ca.private_key),
+                services.renewal_lane,
+                *claim,
+            )
+            .await?;
+            placement::Reply::Authority {
+                grant: Box::new(grant),
+            }
+        }
         placement::Request::Authorize { claim } => {
             if !services.replicated || !services.renewal.enabled() {
                 return Err(Failure::Api(ErrorCode::Unavailable));

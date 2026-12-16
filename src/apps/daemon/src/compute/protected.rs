@@ -15,9 +15,9 @@ use canaveral_domain::{
     PermanentProtection, PermanentWork, LEASE_EPOCH,
 };
 use canaveral_supervisor::{
-    renewal::ConfigurationInput, AppliedPlacement, Config, DriverBinding, Event, FileStore,
-    FirstPlacement, Outcome, Placement, PlacementAuthority, Report, Request, Store as _, Target,
-    Timing,
+    renewal::{ConfigurationInput, Heartbeat, Message, VerifiedEnvelope},
+    Admission, AppliedPlacement, Config, Dispatch, DriverBinding, Event, FileStore, FirstPlacement,
+    Outcome, Placement, PlacementAuthority, Report, Request, Store as _, Target, Timing,
 };
 use canaveral_vm::{Driver, DriverError, InstanceHandle, RunRef, SupervisorToken, VmSpec, VmState};
 use serde::{Deserialize, Serialize};
@@ -143,10 +143,7 @@ impl ProtectedVmHost {
         }
     }
 
-    /// Whether `admission` admits exactly `work` as a protected VM on this
-    /// host and boot.
-    pub fn admits(&self, admission: &LeaseAdmission, work: PermanentWork) -> bool {
-        let execution = admission.execution;
+    fn accepts_work(&self, work: PermanentWork) -> bool {
         matches!(
             work.object.collection,
             Collection::Permanent {
@@ -158,6 +155,16 @@ impl ProtectedVmHost {
             && work.permit.reservation_revision.is_some()
             && work.permit.id != 0
             && work.generation() != 0
+            && work.node().node_id == self.host
+            && work.node().incarnation != 0
+            && !self.boot.is_nil()
+    }
+
+    /// Whether `admission` admits exactly `work` as a protected VM on this
+    /// host and boot.
+    pub fn admits(&self, admission: &LeaseAdmission, work: PermanentWork) -> bool {
+        let execution = admission.execution;
+        self.accepts_work(work)
             && execution.epoch == LEASE_EPOCH
             && !execution.execution_generation.is_nil()
             && !execution.boot_origin.is_nil()
@@ -186,22 +193,31 @@ impl ProtectedVmHost {
         work: PermanentWork,
         spec: &VmSpec,
     ) -> Result<(), ProtectedRefusal> {
-        self.prepare(driver, admission, work, spec, None)
+        if !self.admits(admission, work) {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        self.prepare(driver, work, spec, None)
     }
 
-    /// Pin the independently verified control configuration before preparation.
-    /// The placement admission binds the permit. Renewal additionally requires
-    /// control admission for the actual driver generation on this supervisor.
-    pub fn place_with_renewal<D: Driver>(
+    /// Prepare a committed local VM permit under its verified control pin.
+    /// No execution has been admitted yet. The driver receives no start
+    /// request until control signs for the reserved generation.
+    pub fn prepare_for_renewal<D: Driver>(
         &self,
         driver: &D,
-        admission: &LeaseAdmission,
         work: PermanentWork,
         spec: &VmSpec,
         trust: &HostRenewalTrust,
     ) -> Result<(), ProtectedRefusal> {
-        let config = self.renewal_config(admission, work, trust)?;
-        self.prepare(driver, admission, work, spec, Some(config))
+        let config = trust.configuration();
+        if !self.accepts_work(work)
+            || config.roster.installation != self.installation
+            || config.roster.epoch != LEASE_EPOCH
+            || config.roster.keys.len() != 1
+        {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        self.prepare(driver, work, spec, Some(config))
     }
 
     fn renewal_config<'a>(
@@ -232,14 +248,10 @@ impl ProtectedVmHost {
     fn prepare<D: Driver>(
         &self,
         driver: &D,
-        admission: &LeaseAdmission,
         work: PermanentWork,
         spec: &VmSpec,
         config: Option<ConfigurationInput<'_>>,
     ) -> Result<(), ProtectedRefusal> {
-        if !self.admits(admission, work) {
-            return Err(ProtectedRefusal::AdmissionMismatch);
-        }
         {
             use std::os::unix::fs::DirBuilderExt;
             std::fs::DirBuilder::new()
@@ -256,7 +268,11 @@ impl ProtectedVmHost {
             let first = FirstPlacement::from_verified_new_placement(
                 AppliedPlacement {
                     target,
-                    placement: Self::placement(admission, work),
+                    placement: Placement {
+                        epoch: LEASE_EPOCH,
+                        incarnation: work.node().incarnation,
+                        generation: work.generation(),
+                    },
                 },
                 owner,
             );
@@ -349,16 +365,7 @@ impl ProtectedVmHost {
         work: PermanentWork,
         authorize: impl FnOnce(Request) -> Option<PlacementAuthority>,
     ) -> Result<RunRef, ProtectedRefusal> {
-        let mut launches = self.launches(work)?;
-        let instance = launches.handle.clone().ok_or(ProtectedRefusal::NotPlaced)?;
-        if !binding.bound_to(&instance, &self.store(work)) {
-            return Err(ProtectedRefusal::AdmissionMismatch);
-        }
-        let current = binding.dispatch(Event::Tick).report.inventory.state();
-        if current != VmState::Stopped {
-            // A live or uncertain run is never booted a second time.
-            return Err(ProtectedRefusal::NotRunning(current));
-        }
+        let (launches, instance) = self.stopped(binding, work, false)?;
         let request = binding
             .record_placement_request()
             .map_err(|outcome| ProtectedRefusal::Supervisor(Some(outcome)))?;
@@ -368,6 +375,102 @@ impl ProtectedVmHost {
             outcome => return Err(ProtectedRefusal::Supervisor(outcome)),
         }
         let started = binding.dispatch(Event::Start);
+        self.record_start(work, launches, instance, started)
+    }
+
+    /// The callback contacts the authenticated placement server. It must
+    /// check the reply's recipient and nonce independently of the signature.
+    pub fn launch_with_renewal<D: Driver + 'static>(
+        &self,
+        binding: &mut DriverBinding<'_, D, FileStore>,
+        work: PermanentWork,
+        trust: &HostRenewalTrust,
+        authorize: impl FnOnce(Heartbeat) -> Option<(LeaseAdmission, VerifiedEnvelope)>,
+    ) -> Result<(RunRef, LeaseAdmission), ProtectedRefusal> {
+        let (launches, instance) = self.stopped(binding, work, true)?;
+        let config = trust.configuration();
+        if !self.accepts_work(work) || config.roster.keys.len() != 1 {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        binding
+            .apply_renewal_configuration(Some(config))
+            .map_err(|outcome| ProtectedRefusal::Supervisor(Some(outcome)))?;
+        let (reserved, heartbeat) = binding
+            .reserve_start()
+            .map_err(|outcome| ProtectedRefusal::Supervisor(Some(outcome)))?;
+        let (admission, envelope) =
+            authorize(heartbeat).ok_or(ProtectedRefusal::Supervisor(None))?;
+        self.renewal_config(&admission, work, trust)?;
+        let Message::Grant(grant) = envelope.message() else {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        };
+        let target = self.target(work);
+        let placement = Self::placement(&admission, work);
+        if grant.heartbeat != heartbeat
+            || heartbeat.execution.target != target
+            || heartbeat.execution.placement != placement
+            || admission.execution.execution_generation != heartbeat.execution.generation
+            || admission.execution.supervisor_origin != heartbeat.request.origin.supervisor
+            || admission.execution.boot_origin != heartbeat.request.origin.boot
+            || grant.renewal.index <= admission.admission.index
+            || grant.renewal.term < admission.admission.term
+            || grant.required_revocation != 0
+            || admission.required_revocation != 0
+        {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        let started = binding.start_reserved(
+            reserved,
+            envelope,
+            AppliedPlacement { target, placement },
+            Admission {
+                target,
+                placement,
+                admitted: true,
+                required_revocation: 0,
+                applied_revocation: 0,
+            },
+        );
+        let run = self.record_start(work, launches, instance, started)?;
+        Ok((run, admission))
+    }
+
+    fn stopped<D: Driver + 'static>(
+        &self,
+        binding: &mut DriverBinding<'_, D, FileStore>,
+        work: PermanentWork,
+        renewable: bool,
+    ) -> Result<(Launches, InstanceHandle), ProtectedRefusal> {
+        let launches = self.launches(work)?;
+        let instance = launches.handle.clone().ok_or(ProtectedRefusal::NotPlaced)?;
+        let expected = AppliedPlacement {
+            target: self.target(work),
+            placement: Placement {
+                epoch: LEASE_EPOCH,
+                incarnation: work.node().incarnation,
+                generation: work.generation(),
+            },
+        };
+        if !binding.bound_to(&instance, &self.store(work))
+            || !binding.matches_placement(expected, renewable)
+        {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        let current = binding.dispatch(Event::Tick).report.inventory.state();
+        if current != VmState::Stopped {
+            // A live or uncertain run is never booted a second time.
+            return Err(ProtectedRefusal::NotRunning(current));
+        }
+        Ok((launches, instance))
+    }
+
+    fn record_start(
+        &self,
+        work: PermanentWork,
+        mut launches: Launches,
+        instance: InstanceHandle,
+        started: Dispatch,
+    ) -> Result<RunRef, ProtectedRefusal> {
         let state = started.report.inventory.state();
         match (state, started.report.inventory.generation()) {
             (VmState::Running, Some(generation)) => {
@@ -391,8 +494,7 @@ impl ProtectedVmHost {
     }
 
     /// Run on the owning thread after launch, with a fresh, verified control
-    /// admission for the live execution. A pre-launch placement alone cannot
-    /// establish the run UUID assigned by the driver. This never starts a VM.
+    /// admission for the live execution. This never starts a VM.
     ///
     /// Dispatch at most one message between ticks. When the transport goes
     /// away, keep supervising until the existing arm expires. Return any

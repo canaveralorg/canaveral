@@ -242,6 +242,25 @@ instance. Retry preparation with the same token, and keep the supervisor record
 outside the VM instance directory. Start, arm and resume always use the token
 of a record that passed every check of `load`.
 
+For an exact-generation VM start, `DriverBinding::reserve_start` creates a
+one-use reservation and saves the placement challenge before returning
+the heartbeat. The trusted control client supplies the independently
+verified placement, admission and signed grant to `start_reserved`. The
+grant must match the outstanding request and reserved UUID. The supervisor
+retains the grant term as a renewal floor and computes the deadline from
+the original send time.
+
+The start intent records the reserved UUID in the existing inventory
+generation field before driver dispatch. An ordinary paused start still
+has an unnamed intent. A named intent provides an identity for containment
+after a lost reply or crash. It proves neither successful launch nor halt.
+A refused reserved start discards its authority, even when a pending expiry
+receipt later succeeds. Recovery never reconstructs a launch reservation.
+If the driver still reports an earlier stopped UUID, the supervisor keeps
+the reserved UUID as an unresolved superseded run. A new start requires
+matching halt proof or a new boot. Older readers reject a record containing
+a named pending start, so keep that record with a compatible supervisor.
+
 Recovery has an authorized stop for a surviving run. When `load` refuses the
 record, the binding still reads the target and token of a checksummed
 current-version record through `Store::containment`. It uses that token only

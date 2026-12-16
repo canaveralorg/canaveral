@@ -11,30 +11,25 @@ fn pinned(control: &Control) -> Rig {
 
 impl Rig {
     fn prepare_renewable(&self, control: &Control) -> Result<(), ProtectedRefusal> {
-        self.host.place_with_renewal(
-            &self.memory,
-            &self.admission,
-            self.work,
-            &spec(),
-            &control.trust,
-        )
+        self.host
+            .prepare_for_renewal(&self.memory, self.work, &spec(), &control.trust)
     }
 
     fn launch_renewable(
         &self,
         binding: &mut DriverBinding<'_, MemoryDriver, FileStore>,
+        control: &Control,
     ) -> LeaseAdmission {
-        let run = self
+        let (run, live) = self
             .host
-            .launch(binding, self.work, |request| {
-                Some(self.authority(request, LEASE_DURATION_NS))
+            .launch_with_renewal(binding, self.work, &control.trust, |heartbeat| {
+                let mut live = self.admission;
+                live.execution.execution_generation = heartbeat.execution.generation;
+                live.execution.supervisor_origin = heartbeat.request.origin.supervisor;
+                Some((live, control.grant(heartbeat)))
             })
             .unwrap();
-        // Simulate fresh control admission for the UUID the driver chose at
-        // launch. Control admission of that run is a separate integration gate.
-        let mut live = self.admission;
-        live.execution.execution_generation = run.generation;
-        live.execution.supervisor_origin = binding.report().origin.supervisor;
+        assert_eq!(live.execution.execution_generation, run.generation);
         live
     }
 }
@@ -43,12 +38,20 @@ impl Rig {
 fn interrupted_prepare_cannot_change_or_drop_the_renewal_pin() {
     let control = Control::new();
     let other = Control::new();
-    let mut rig = pinned(&control);
+    let rig = pinned(&control);
     let refused = DriverError::Refused(ErrorCode::UnsupportedOrInvalidVmSpec);
     rig.memory
         .inject(Operation::Prepare, Injection::Before, refused);
     assert_eq!(
-        rig.prepare_renewable(&other),
+        rig.host.prepare_for_renewal(
+            &rig.memory,
+            PermanentWork {
+                replica: 1,
+                ..rig.work
+            },
+            &spec(),
+            &control.trust
+        ),
         Err(ProtectedRefusal::AdmissionMismatch)
     );
     assert!(!rig.directory.path().join("compute").exists());
@@ -62,16 +65,76 @@ fn interrupted_prepare_cannot_change_or_drop_the_renewal_pin() {
             .place(&rig.memory, &rig.admission, rig.work, &spec()),
         Err(ProtectedRefusal::AdmissionMismatch)
     );
-    let original = rig.admission;
-    rig.admission = pinned(&other).admission;
     assert_eq!(
         rig.prepare_renewable(&other),
         Err(ProtectedRefusal::AdmissionMismatch)
     );
     assert!(rig.memory.list().unwrap().is_empty());
-    rig.admission = original;
     rig.prepare_renewable(&control).unwrap();
     assert_eq!(rig.token(), owner);
+}
+
+#[test]
+fn a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge() {
+    let control = Control::new();
+    let rig = pinned(&control);
+    rig.prepare_renewable(&control).unwrap();
+    rig.supervise(|binding| {
+        assert_eq!(
+            rig.host.launch(binding, rig.work, |_| panic!(
+                "legacy launch reached control"
+            )),
+            Err(ProtectedRefusal::AdmissionMismatch)
+        );
+        let mut previous = None;
+        for attempt in 0..3 {
+            let refused =
+                rig.host
+                    .launch_with_renewal(binding, rig.work, &control.trust, |heartbeat| {
+                        let mut live = rig.admission;
+                        live.execution.execution_generation = heartbeat.execution.generation;
+                        live.execution.supervisor_origin = heartbeat.request.origin.supervisor;
+                        let mut signed = heartbeat;
+                        match attempt {
+                            0 => {
+                                previous = Some(heartbeat);
+                                return None;
+                            }
+                            1 => signed.request = previous.unwrap().request,
+                            _ => {
+                                signed.execution.generation = previous.unwrap().execution.generation
+                            }
+                        }
+                        Some((live, control.grant(signed)))
+                    });
+            assert_eq!(
+                refused,
+                Err(if attempt == 0 {
+                    ProtectedRefusal::Supervisor(None)
+                } else {
+                    ProtectedRefusal::AdmissionMismatch
+                })
+            );
+            assert_eq!(
+                binding.dispatch(Event::Start).outcome,
+                Some(Outcome::StartRefused)
+            );
+            assert_eq!(binding.report().inventory.state(), VmState::Stopped);
+            assert!(rig.host.runs(rig.work).unwrap().is_empty());
+        }
+        let live = rig.launch_renewable(binding, &control);
+        let next = binding.renewal_client().record_request(None).unwrap();
+        assert_eq!(
+            next.execution.generation,
+            live.execution.execution_generation
+        );
+        assert!(next.term_floor > previous.unwrap().term_floor);
+        rig.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
+        assert_eq!(
+            binding.dispatch(Event::Tick).report.inventory.state(),
+            VmState::Stopped
+        );
+    });
 }
 
 #[test]
@@ -80,7 +143,7 @@ fn only_the_admitted_live_generation_can_open_the_mailbox() {
     let rig = pinned(&control);
     rig.prepare_renewable(&control).unwrap();
     rig.supervise(|binding| {
-        let live = rig.launch_renewable(binding);
+        let live = rig.launch_renewable(binding, &control);
         let mut wrong_origin = live;
         wrong_origin.execution.supervisor_origin += 1;
         let mut wrong_pin = live;
@@ -138,11 +201,9 @@ fn the_binding_and_journal_must_name_the_same_instance_and_permit() {
     let rig = pinned(&control);
     rig.prepare_renewable(&control).unwrap();
     let second = work(2, 8);
-    let mut other = rig.admission;
-    other.permit_id = second.permit.id;
     let driver = MemoryDriver::new(INSTALLATION);
     rig.host
-        .place_with_renewal(&driver, &other, second, &spec(), &control.trust)
+        .prepare_for_renewal(&driver, second, &spec(), &control.trust)
         .unwrap();
     rig.supervise(|binding| {
         assert_eq!(
@@ -151,7 +212,7 @@ fn the_binding_and_journal_must_name_the_same_instance_and_permit() {
             )),
             Err(ProtectedRefusal::AdmissionMismatch)
         );
-        let live = rig.launch_renewable(binding);
+        let live = rig.launch_renewable(binding, &control);
         let mut launches = rig.host.launches(rig.work).unwrap();
         // Even a copy of the exact live handle and generation cannot
         // substitute for a different permit's authority store.
@@ -202,7 +263,7 @@ async fn signed_mailbox_renewal_extends_the_watchdog_from_the_original_send() {
             Arc::new(rig.memory.clone()),
             rig.work,
             move |mut binding| {
-                let live = host.launch_renewable(&mut binding);
+                let live = host.launch_renewable(&mut binding, &signer);
                 let exit = host.host.drive_renewals(
                     &mut binding,
                     host.work,
@@ -235,7 +296,8 @@ async fn signed_mailbox_renewal_extends_the_watchdog_from_the_original_send() {
         transport.deliver(control.grant(request)).await;
         // The following record is a FIFO barrier after the verified reply.
         let later = transport.record_request(None).await.unwrap().unwrap();
-        assert_eq!(later.term_floor, 2);
+        assert_eq!(initial.term_floor, 2);
+        assert_eq!(later.term_floor, 3);
         rig.memory
             .advance(Duration::from_nanos(LEASE_DURATION_NS - 15 * SECOND));
         assert_eq!(
@@ -245,7 +307,7 @@ async fn signed_mailbox_renewal_extends_the_watchdog_from_the_original_send() {
                 .unwrap()
                 .unwrap()
                 .term_floor,
-            2
+            3
         );
         assert_eq!(rig.physical(&run).state, VmState::Running);
         drop(transport);
@@ -287,7 +349,7 @@ async fn expiry_preempts_a_queued_request_and_does_not_wait_for_transport() {
                 Arc::new(rig.memory.clone()),
                 rig.work,
                 move |mut binding| {
-                    let live = host.launch_renewable(&mut binding);
+                    let live = host.launch_renewable(&mut binding, &control);
                     if queued {
                         host.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
                     }
@@ -334,36 +396,48 @@ async fn refused_mailbox_keeps_ticking_and_reports_unconfirmed_stop() {
     let (transport, receiver) = HostHeartbeats::channel();
     let host = rig.clone();
     let (done, completion) = tokio::sync::oneshot::channel();
-    let runner = rig
-        .host
-        .spawn(
-            Arc::new(rig.memory.clone()),
-            rig.work,
-            move |mut binding| {
-                let mut live = host.launch_renewable(&mut binding);
-                live.execution.supervisor_origin += 1;
-                // Cross the deadline before the first tick. Otherwise an
-                // in-flight observation can confirm the driver's own halt
-                // before the supervisor attempts the injected stop.
-                host.memory.inject(
-                    Operation::ForceStop,
-                    Injection::Before,
-                    DriverError::OutcomeUnknown(ErrorCode::CannotVerifyWorkloadStop),
-                );
-                host.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
-
-                let exit = host.host.drive_renewals(
-                    &mut binding,
-                    host.work,
-                    &live,
-                    &control.trust,
-                    receiver,
-                );
-                let _ = done.send(exit);
-                binding.dispatch(Event::Tick).report.inventory.state()
-            },
+    // The injected refusal belongs to the tick's stop, not the storage
+    // watchdog. Keep saves on the fixture clock while we cross the deadline.
+    // A real storage stall is covered separately in the supervisor suite.
+    struct PromptSaves;
+    impl canaveral_supervisor::DriverWaitClock for PromptSaves {
+        fn wait(&self, completed: &std::sync::mpsc::Receiver<()>, budget: Duration) -> bool {
+            completed.recv_timeout(budget) != Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        }
+        fn wait_for_save(&self, completed: &std::sync::mpsc::Receiver<()>, _: Duration) -> bool {
+            self.wait(completed, TIMEOUT)
+        }
+    }
+    let runner = std::thread::spawn(move || {
+        let instance = host.host.launches(host.work).unwrap().handle.unwrap();
+        let mut store = host.host.store(host.work);
+        let mut binding = DriverBinding::recover_with_wait_clock(
+            Arc::new(host.memory.clone()),
+            &mut store,
+            instance,
+            host.host.config(host.work),
+            host.host.timeout,
+            Arc::new(PromptSaves),
         )
         .unwrap();
+        let mut live = host.launch_renewable(&mut binding, &control);
+        live.execution.supervisor_origin += 1;
+        // Cross the deadline before the first tick. Otherwise an
+        // in-flight observation can confirm the driver's own halt
+        // before the supervisor attempts the injected stop.
+        host.memory.inject(
+            Operation::ForceStop,
+            Injection::Before,
+            DriverError::OutcomeUnknown(ErrorCode::CannotVerifyWorkloadStop),
+        );
+        host.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
+
+        let exit =
+            host.host
+                .drive_renewals(&mut binding, host.work, &live, &control.trust, receiver);
+        let _ = done.send(exit);
+        binding.dispatch(Event::Tick).report.inventory.state()
+    });
     assert_eq!(
         tokio::time::timeout(TIMEOUT, transport.record_request(None))
             .await
@@ -381,5 +455,5 @@ async fn refused_mailbox_keeps_ticking_and_reports_unconfirmed_stop() {
     );
     assert_eq!(exit.report.inventory.state(), VmState::Unknown);
     assert!(exit.report.protected_lease_expired.is_some());
-    assert_eq!(runner.join().unwrap().unwrap(), VmState::Stopped);
+    assert_eq!(runner.join().unwrap(), VmState::Stopped);
 }

@@ -52,7 +52,7 @@ impl Control {
             heartbeat,
             issuer: HOST,
             renewal: LogId {
-                term: heartbeat.term_floor.max(2),
+                term: heartbeat.term_floor + 1,
                 index: roster.id.index + 1,
                 leader: HOST,
             },
