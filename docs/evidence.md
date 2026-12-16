@@ -371,6 +371,24 @@ Done in Linear, with no open item: CVRL-113, CVRL-114, CVRL-115, CVRL-116, CVRL-
 
 Outside the project's acceptance: the Console plan in [the Console](../src/apps/console/guide.md).
 
+## Delayed quorum renewal (CVRL-142)
+
+On 16 December 2026, [one GitHub-hosted Ubuntu 24.04 job](https://github.com/seventwo-studio/canaveral/actions/runs/49773253359/job/153337133771)
+passed **200 of 200** repetitions of the daemon test
+`delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer`
+at `2dfbee23c4956315e28ab47901575100d86c90ac` (attempt 1, seed 9077).
+The job built the test binary once and ran 100 pairs of independent processes
+on four CPUs. Each process had to exit successfully and report exactly one
+passing test with the expected name. The step took 24 min 47 s including
+compilation. For repetitions 191–200 an extra worker consumed 98.7–99.0% of
+one CPU, sampled before and after each pair.
+
+The hosted failure did not recur. In a separate local experiment, delaying a
+recovery timer wake by 60 ms made the check before `5f5801a3` refuse renewal
+with `ClockUnavailable`. The current check sampled the advancing clock again
+and signed the renewal. This reproduces a possible cause. The original queue
+logs lacked the failure detail needed to confirm it.
+
 ## Local verification
 
 The product-area move at `9238d2db` passed 2,520 workspace tests including
