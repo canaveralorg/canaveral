@@ -489,6 +489,55 @@ and its clock are simulated. The source remains available to report its
 halt. Real guest placement, host loss, nested KVM and failover timing
 still require separate rehearsals under D106.
 
+## Check VM expiry in a separate process
+
+The local placement suite above also starts a child process with the
+in-memory driver. The parent runs one SQLite Control voter and contacts it
+over loopback mTLS as a separately enrolled host. The child owns the VM,
+verifies both signed grants and checks the renewed deadline. The parent
+then closes its end of the socket for writing. It stays alive to forward
+the child's stop report. Control must keep the reservation until it commits
+that report.
+
+The Linux variant is ignored by default. Run it only on an approved
+disposable KVM worker as an unprivileged user with read and write access
+to `/dev/kvm`. It needs a private writable `/tmp` and starts one VM with
+one vCPU, 1 GiB of RAM and no network. Use trusted, immutable inputs,
+verify their digests before the run and record them with the source
+revision. Build the helper at that revision with
+`cargo build --locked -p canaveral-vm --example qemu-helper`.
+
+| Environment variables | Required values |
+| --- | --- |
+| `CNV_QEMU_SYSTEM`, `CNV_QEMU_IMG`, `CNV_QEMU_HELPER` | Absolute paths to native QEMU for the host architecture, qemu-img and the watchdog helper |
+| `CNV_QEMU_BASE`, `CNV_QEMU_BASE_SHA256` | Absolute path to a nonempty raw base with all write bits cleared and its SHA-256 in hexadecimal. The driver checks this digest. |
+| `CNV_QEMU_KERNEL`, `CNV_QEMU_INITRD` | Absolute paths to a matching direct-boot kernel and stateless initramfs |
+| `CNV_QEMU_CMDLINE` | Kernel arguments for the guest serial console, for example `console=ttyAMA0 rdinit=/init panic=-1` on ARM64 |
+| `CNV_QEMU_SERIAL_MARKER` | The complete line printed by the guest's init program, `CANAVERAL_PHASE1_BOOT_` followed by the media's 64 hexadecimal digest characters. Keep the guest alive afterwards. |
+
+With the inputs exported, run this single test and retain its output.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_real_kvm_watchdog_halt \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+Require the boot marker within 30 seconds of the first request. The
+child renews at least 12 seconds after that request. Each lease lasts 90
+seconds from send. With supervisor ticks withheld, the child checks QEMU
+status for that generation after the first deadline. It then leaves the
+driver lock free and checks for the watchdog's matching halt record by
+the renewed deadline plus 2.2 seconds. It must observe `Stopped` before
+the next tick. The timestamps measure observations on the worker's boot
+clock. They do not measure the last guest instruction.
+
+If cleanup cannot verify disposal, retain the printed private directory
+for recovery and check the disposable worker before reuse. This test
+does not exercise a daemon crash, network partition, replacement host or
+platform timing qualification. The phase 1 trials still need timestamps
+from both sides.
+
 ## Rehearsal map
 
 In the two-guest topology, one guest can run several daemons on separate

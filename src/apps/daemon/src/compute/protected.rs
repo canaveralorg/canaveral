@@ -636,6 +636,77 @@ impl ProtectedVmHost {
     pub fn runs(&self, work: PermanentWork) -> Result<Vec<RunRef>, ProtectedRefusal> {
         Ok(self.launches(work)?.runs)
     }
+
+    #[cfg(feature = "testing")]
+    fn fixture_instance<'a>(
+        &self,
+        driver: &'a dyn Driver,
+        work: PermanentWork,
+    ) -> Result<(Box<dyn Driver + 'a>, InstanceHandle), ProtectedRefusal> {
+        let target = self.target(work);
+        let owner = self
+            .store(work)
+            .load()
+            .map_err(|_| ProtectedRefusal::Storage)?;
+        if !self.accepts_work(work)
+            || owner.target != target
+            || owner.placement.epoch != LEASE_EPOCH
+            || owner.placement.incarnation != work.node().incarnation
+            || owner.placement.generation != work.generation()
+        {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        let scoped = driver.for_supervisor(&owner.supervisor_token);
+        let handle = self
+            .launches(work)?
+            .handle
+            .ok_or(ProtectedRefusal::NotPlaced)?;
+        if handle.id != target.workload || handle.installation != target.installation {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        Ok((scoped, handle))
+    }
+
+    /// Read live driver state without ticking the supervisor or exporting its token.
+    #[cfg(feature = "testing")]
+    pub fn observe_fixture(
+        &self,
+        driver: &dyn Driver,
+        work: PermanentWork,
+    ) -> Result<canaveral_vm::Observation, ProtectedRefusal> {
+        let (scoped, handle) = self.fixture_instance(driver, work)?;
+        scoped.observe(&handle).map_err(ProtectedRefusal::Driver)
+    }
+
+    /// Dispose of a private test instance after the owning binding has exited.
+    /// Never turn fixture cleanup into a terminal report or expose the token.
+    #[cfg(feature = "testing")]
+    pub fn dispose_fixture(
+        &self,
+        driver: &dyn Driver,
+        work: PermanentWork,
+    ) -> Result<(), ProtectedRefusal> {
+        let (scoped, handle) = self.fixture_instance(driver, work)?;
+        let observed = scoped.observe(&handle).map_err(ProtectedRefusal::Driver)?;
+        if observed.state != VmState::Stopped {
+            // Launch may have succeeded before Compute could journal the run.
+            // Stop only the generation observed on this token-scoped instance.
+            let run = RunRef {
+                instance: handle.clone(),
+                generation: observed
+                    .generation
+                    .ok_or(ProtectedRefusal::AdmissionMismatch)?,
+            };
+            if scoped.force_stop(&run).map_err(ProtectedRefusal::Driver)?
+                != canaveral_vm::StopOutcome::Stopped
+            {
+                return Err(ProtectedRefusal::Driver(DriverError::OutcomeUnknown(
+                    canaveral_vm::ErrorCode::CannotVerifyWorkloadStop,
+                )));
+            }
+        }
+        scoped.destroy(&handle).map_err(ProtectedRefusal::Driver)
+    }
 }
 
 #[cfg(test)]
@@ -800,6 +871,35 @@ mod tests {
                 .observe(&run.instance)
                 .unwrap()
         }
+    }
+
+    #[cfg(feature = "testing")]
+    #[test]
+    fn fixture_cleanup_recovers_an_unjournaled_run_only_for_its_placement() {
+        let rig = rig();
+        let run = rig.launch();
+        let mut launches = rig.host.launches(rig.work).unwrap();
+        launches.runs.clear();
+        journal::save(&rig.host.launches_path(rig.work), &launches).unwrap();
+        let mut stale = rig.work;
+        stale.permit.generation += 1;
+        assert_eq!(
+            rig.host.dispose_fixture(&rig.memory, stale),
+            Err(ProtectedRefusal::AdmissionMismatch)
+        );
+        let mut other = rig.work;
+        other.permit.node.incarnation += 1;
+        assert_eq!(
+            rig.host.observe_fixture(&rig.memory, other),
+            Err(ProtectedRefusal::AdmissionMismatch)
+        );
+        assert_eq!(
+            rig.host.observe_fixture(&rig.memory, rig.work).unwrap(),
+            Observation::new(VmState::Running, Some(run.generation))
+        );
+        rig.host.dispose_fixture(&rig.memory, rig.work).unwrap();
+        assert!(rig.memory.list().unwrap().is_empty());
+        assert!(rig.host.runs(rig.work).unwrap().is_empty());
     }
 
     #[test]

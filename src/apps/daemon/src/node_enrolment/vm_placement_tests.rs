@@ -12,6 +12,8 @@ use canaverald::{
     control_renewal::{HostHeartbeats, HostRenewalTrust},
 };
 
+#[path = "vm_placement_tests/process_tests.rs"]
+mod process;
 #[path = "vm_placement_tests/turnover.rs"]
 mod turnover;
 

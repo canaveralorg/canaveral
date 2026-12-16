@@ -793,9 +793,16 @@ own majority. The simulated host runs past the first deadline, stops at
 the last grant's send-time deadline and reports its halt to the successor.
 This still requires the source host to cooperate.
 
-Production still needs a VM executor wired to reporting, a separate
-supervisor process and platform timing evidence. The VM runner remains
-disconnected from `serve`.
+A [separate-process test](../../../docs/lab.md#check-vm-expiry-in-a-separate-process)
+puts VM ownership and grant verification in a child while the parent
+retains the mTLS connection credentials. After renewal the parent closes
+the grant channel. The child requires an independent driver halt before
+its next supervisor tick. The portable case uses simulated time. An
+ignored Linux variant checks the real QEMU watchdog on an approved worker.
+
+Production still needs a VM executor wired to reporting, a supervised
+process with a service interlock and platform timing evidence. The VM
+runner remains disconnected from `serve`.
 
 The host renews over the enrolled mutual-TLS connection on a five-second
 cadence. It divides the contact budget among the advertised endpoints,
