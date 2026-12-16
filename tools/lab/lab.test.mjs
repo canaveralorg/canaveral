@@ -1,3 +1,4 @@
+import { bootMedia } from './phase1-media.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -868,6 +869,218 @@ test('phase1 guest verifies all bytes before probing and publishes only a comple
   assert.match(run().stderr, /published runtime differs/);
   assert.equal(read(binary), 'different');
   assert.deepEqual(readdirSync(runtimes), [pin]);
+});
+
+// Header-only media fixtures. Neither the kernel nor the ELF runs in a test.
+function probeInputs() {
+  const kernel = Buffer.alloc(128);
+  kernel.writeUInt32LE(0x644d5241, 56);
+  kernel.writeBigUInt64LE(128n, 16);
+  const busybox = Buffer.alloc(256);
+  busybox.write('\x7fELF\x02\x01\x01', 'latin1');
+  busybox.writeUInt16LE(2, 16);
+  busybox.writeUInt16LE(183, 18);
+  busybox.writeUInt32LE(1, 20);
+  busybox.writeBigUInt64LE(192n, 24);
+  busybox.writeBigUInt64LE(64n, 32);
+  busybox.writeUInt16LE(64, 52);
+  busybox.writeUInt16LE(56, 54);
+  busybox.writeUInt16LE(1, 56);
+  busybox.writeUInt32LE(1, 64);
+  busybox.writeUInt32LE(5, 68);
+  busybox.writeBigUInt64LE(256n, 96);
+  busybox.writeBigUInt64LE(256n, 104);
+  return { kernel, busybox };
+}
+
+test('phase1 boot media is reproducible with a serial userspace marker and static ARM64 inputs', () => {
+  const { kernel, busybox } = probeInputs();
+  const { marker, initrd } = bootMedia(kernel, busybox);
+  assert.deepEqual(bootMedia(kernel, busybox), { marker, initrd });
+  assert.equal(initrd.length % 512, 0);
+  const listing = spawnSync('cpio', ['-it'], { input: initrd, encoding: 'utf8' });
+  assert.equal(listing.status, 0, listing.stderr);
+  assert.deepEqual(listing.stdout.trim().split('\n'), ['bin', 'bin/busybox', 'dev', 'dev/console', 'dev/null', 'init']);
+  assert.ok(initrd.includes(busybox));
+  assert.ok(initrd.includes('#!/bin/busybox sh\n'));
+  assert.ok(initrd.includes(marker));
+  assert.ok(initrd.includes('CANAVERAL_PHASE1_HEARTBEAT'));
+  kernel[90] = 1;
+  assert.notEqual(bootMedia(kernel, busybox).marker, marker);
+  assert.throws(() => bootMedia(kernel.subarray(0, 64), busybox), /Image/);
+  kernel[24] = 1;
+  assert.throws(() => bootMedia(kernel, busybox), /Image/);
+  kernel[24] = 0;
+  for (const [at, value] of [[18, 62], [56, 255], [64, 3], [68, 0], [96, 1]]) {
+    const bad = Buffer.from(busybox);
+    bad[at] = value;
+    assert.throws(() => bootMedia(kernel, bad), /BusyBox/);
+  }
+  busybox.writeUInt16LE(2, 56);
+  busybox.writeUInt32LE(2, 120);
+  busybox.writeBigUInt64LE(192n, 128);
+  busybox.writeBigUInt64LE(32n, 152);
+  busybox.writeBigUInt64LE(32n, 160);
+  busybox.writeBigUInt64LE(1n, 192);
+  assert.throws(() => bootMedia(kernel, busybox), /BusyBox/);
+});
+
+function probeFixture(t) {
+  const { lab, dir, guest, manifest } = stageFixture(t);
+  const { kernel, busybox } = probeInputs();
+  const image = join(dir, 'Image');
+  const tools = join(dir, 'busybox');
+  writeFileSync(image, kernel);
+  writeFileSync(tools, busybox);
+  const args = ['boot-probe', guest, stageHash(manifest), image, stageHash(kernel), tools, stageHash(busybox)];
+  const env = { ...phase1Env, LAB_TEST_INSTANCE_STATUS: 'Running' };
+  return { lab, args, env, kernel, busybox, guest };
+}
+
+test('phase1 boot probe binds both host slots to the staged runtime and identical media', t => {
+  const { lab, args, env, kernel, busybox } = probeFixture(t);
+  const { initrd, marker } = bootMedia(kernel, busybox);
+  const second = lab.run(['create', 'cnv-lab-h2'], phase1Env);
+  assert.equal(second.status, 0, second.stderr);
+  const ids = new Set();
+  for (const guest of ['cnv-lab-h1', 'cnv-lab-h2']) {
+    args[1] = guest;
+    const run = lab.run(args, env);
+    assert.equal(run.status, 0, run.stderr);
+    const receipt = JSON.parse(run.stdout);
+    assert.equal(receipt.guest, guest);
+    assert.equal(receipt.build_sha256, args[2]);
+    assert.equal(receipt.marker, marker);
+    assert.equal(receipt.initrd_sha256, stageHash(initrd));
+    assert.equal(receipt.busybox_sha256, stageHash(busybox));
+    assert.equal(receipt.kernel_sha256, stageHash(kernel));
+    assert.deepEqual(readFileSync(lab.archive), Buffer.concat([kernel, initrd]));
+    ids.add(receipt.run_id);
+  }
+  assert.equal(ids.size, 2);
+});
+
+test('phase1 boot probe refuses altered hosts, media and stale receipts and handles cancellation', async t => {
+  const { lab, args, env, guest } = probeFixture(t);
+  const before = lab.calls().filter(c => c === 'shell').length;
+  assert.match(lab.run(args).stderr, /phase1 host/);
+  assert.match(lab.run(['boot-probe', 'cnv-lab-c1', ...args.slice(2)], env).stderr, /phase1 host/);
+  assert.match(lab.run(args, phase1Env).stderr, /running guest/);
+  const patch = lab.path(guest, '.test-patch');
+  writeFileSync(patch, '.config.mounts = [{location:"~"}]');
+  assert.match(lab.run(args, env).stderr, /altered guest/);
+  unlinkSync(patch);
+  for (const index of [4, 6]) {
+    const altered = args.slice();
+    altered[index] = 'a'.repeat(64);
+    assert.match(lab.run(altered, env).stderr, /trusted input/);
+  }
+  assert.equal(lab.calls().filter(c => c === 'shell').length, before);
+  for (const change of [{ run_id: 'old' }, { uid: 0 }, { finished: 1 }, { initrd_sha256: 'wrong' }]) {
+    const result = lab.run(args, { ...env, LAB_TEST_BOOT_PATCH: JSON.stringify(change) });
+    assert.match(result.stderr, /did not confirm/);
+    assert.equal(result.stdout, '');
+  }
+  assert.match(lab.run(args, { ...env, LAB_TEST_FAIL: 'boot-probe' }).stderr, /transfer or verification failed/);
+  const interrupted = await lab.interrupt(args, { ...env, LAB_TEST_HANG: 'boot-probe' });
+  assert.equal(interrupted.status, 143, interrupted.stderr);
+  assert.equal(existsSync(lab.path('.canaveral-lab-lock')), false);
+  assert.equal(stateOf(lab.path(guest)), 'state ready');
+  assert.ok(!lab.calls().includes('stop'));
+});
+
+test('phase1 guest boot verifies streams and executables and requires one passing lifecycle', t => {
+  const lab = fixture(t);
+  linuxStageTools(lab);
+  const bin = join(lab.root, 'bin');
+  const stat = join(bin, 'stat');
+  if (existsSync(stat)) renameSync(stat, stat + '-linux');
+  lab.executable('stat', `#!/bin/bash
+if [[ $* == '-c %u:%a /etc/canaveral-lab-guest' ]]; then echo 0:600; exit; fi
+if [[ -x "$0-linux" ]]; then exec "$0-linux" "$@"; fi
+exec /usr/bin/stat "$@"
+`);
+  lab.executable('id', '#!/bin/sh\necho 1001\n');
+  lab.executable('uname', '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; -r) echo 6.8.0 ;; esac\n');
+  lab.executable('dpkg-query', '#!/bin/sh\necho 1:8.2.2+ds\n');
+  // No real privilege change, service or VM. Exercise the exact argument
+  // boundaries and clean environment delivered to the staged test program.
+  lab.executable('sudo', `#!/bin/bash
+set -eu
+if [[ $1 == -n && $2 == systemctl && $3 == stop ]]; then echo "$4" >> stopped; exit; fi
+[[ $1 == -n && $2 == systemd-run ]] || exit 2
+for flag in --wait --collect --pipe --uid=1001 --gid=1001 SupplementaryGroups=kvm KillMode=control-group RuntimeMaxSec=90s \
+  --unit=canaveral-lab-boot-${'1'.repeat(32)}.service /usr/bin/flock --nonblock --no-fork; do
+  [[ " $* " == *" $flag "* ]] || exit 3
+done
+while [[ $1 != /usr/bin/env ]]; do shift; done
+[[ $2 == -i ]] || exit 4
+echo called >> calls
+case $BOOT_RESULT in
+  fail) exit 2 ;;
+  empty) echo 'test result: ok. 0 passed; 0 failed; 0 ignored;'; exit ;;
+  other) echo 'test another ... ok'; echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'; exit ;;
+esac
+exec "$@"
+`);
+  const files = stageScripts();
+  files[3] = Buffer.from(`#!/bin/bash
+set -eu
+[[ $* == '--ignored --exact real_qemu_kvm_boot --test-threads=1 --color never' && -z \${BOOT_RESULT:-} ]]
+[[ -x $CNV_QEMU_HELPER && -f $CNV_QEMU_BASE && -s $CNV_QEMU_KERNEL && -s $CNV_QEMU_INITRD ]]
+[[ $CNV_QEMU_CMDLINE == 'console=ttyAMA0 rdinit=/init panic=-1' ]]
+grep -aFq "$CNV_QEMU_SERIAL_MARKER" "$CNV_QEMU_INITRD"
+echo 'test real_qemu_kvm_boot ... ok'
+echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'
+`);
+  const manifest = stageJson(phase1Build(files));
+  const pin = stageHash(manifest);
+  const runtime = join(lab.root, 'runtimes', pin);
+  mkdirSync(runtime, { recursive: true, mode: 0o700 });
+  writeFileSync(join(runtime, 'phase1.json'), manifest);
+  files.forEach((bytes, i) => writeFileSync(join(runtime, stageNames[i]), bytes, { mode: 0o700 }));
+  const { kernel, busybox } = probeInputs();
+  const { initrd, marker } = bootMedia(kernel, busybox);
+  const stream = Buffer.concat([kernel, initrd]);
+  const args = ['1'.repeat(32), pin, stageHash(kernel), stageHash(initrd), stageHash(Buffer.alloc(1024 * 1024)), marker,
+    String(kernel.length), String(initrd.length)];
+  const script = readFileSync(new URL('./boot-guest.sh', import.meta.url), 'utf8');
+  function run(input = stream, result = 'pass') {
+    const reply = spawnSync('bash', ['-c', script, 'boot-guest', ...args], {
+      env: { ...process.env, PATH: bin + ':' + process.env.PATH, BOOT_RESULT: result },
+      cwd: lab.root, input, encoding: 'utf8',
+    });
+    assert.ok(!readdirSync(lab.root).some(name => name.startsWith('.boot.')));
+    return reply;
+  }
+  assert.match(run(stream.subarray(0, -1)).stderr, /truncated/);
+  assert.match(run(Buffer.concat([stream, kernel])).stderr, /unexpected bytes/);
+  const corrupt = Buffer.from(stream);
+  corrupt[kernel.length + 1] ^= 1;
+  assert.match(run(corrupt).stderr, /digest mismatch/);
+  for (const i of [2, 3]) {
+    const binary = join(runtime, stageNames[i]);
+    writeFileSync(binary, 'tampered');
+    assert.match(run().stderr, /digest mismatch/);
+    writeFileSync(binary, files[i]);
+  }
+  assert.equal(existsSync(join(lab.root, 'calls')), false);
+  for (const result of ['fail', 'empty', 'other']) {
+    const reply = run(stream, result);
+    assert.notEqual(reply.status, 0);
+    assert.equal(reply.stdout, '');
+  }
+  const reply = run();
+  assert.equal(reply.status, 0, reply.stderr);
+  assert.deepEqual(read(join(lab.root, 'calls')).trim().split('\n'), Array(4).fill('called'));
+  assert.equal(read(join(lab.root, 'stopped')), 'canaveral-lab-boot-' + '1'.repeat(32) + '.service\n');
+  const receipt = JSON.parse(reply.stdout);
+  assert.equal(receipt.marker, marker);
+  assert.equal(receipt.initrd_sha256, stageHash(initrd));
+  assert.equal(receipt.uid, 1001);
+  assert.equal(receipt.kernel_release, '6.8.0');
+  assert.equal(receipt.qemu_package, '1:8.2.2+ds');
+  assert.equal(receipt.commit, stageCommit);
 });
 
 const hostAgent = (pid, dir) => `${pid} /opt/homebrew/bin/limactl hostagent --pidfile ${dir}/ha.pid`;

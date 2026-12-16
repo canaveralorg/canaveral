@@ -88,28 +88,64 @@ after publication. Repeat the same command to verify the result. A guest
 crash can leave an unused `.incoming.*` directory. Account for that space
 before another run or recreate the disposable slot.
 
-On an operator-approved Linux guest with the boot media already present,
-use the [native test inputs](../../src/core/compute/backends/vm/README.md#linux-qemu)
-and the intended worker identity. Set the paths below to absolute paths
-**inside the guest**. Supply `CNV_QEMU_INITRD` or `CNV_QEMU_CGROUP` when
-the boot configuration requires one.
+## Probe the stateless VM on both hosts
+
+Run this only with operator approval for a native Linux KVM rehearsal.
+Keep the same lab home, profile, `PIN`, `COMMIT` and `evidence` directory as
+the staging step. Supply two regular files on the Mac and their SHA-256
+digests from a trusted ARM64 build. Use the same files on both hosts.
+
+| Variables | Input |
+| --- | --- |
+| `IMAGE`, `IMAGE_SHA256` | Uncompressed little-endian Linux arm64 `Image` up to 128 MiB. Build in initramfs support, script execution and the PL011 serial console for QEMU's `virt` machine. |
+| `BUSYBOX`, `BUSYBOX_SHA256` | Static Linux arm64 BusyBox up to 16 MiB with the `sh`, `printf` and `sleep` applets. |
+
+The host builds an uncompressed initramfs with a tiny `/init`. It prints
+a marker derived from the two input digests on the serial console and
+a heartbeat every five seconds. The command line never contains the
+marker. The driver uses a read-only 1 MiB zero-filled raw base and a
+disposable overlay. All workload state lives in memory or that overlay.
 
 ```bash
-"$lab" run cnv-lab-h1 -- env \
-  CNV_QEMU_HELPER="$runtime/qemu-helper" \
-  CNV_QEMU_SYSTEM=/usr/bin/qemu-system-aarch64 CNV_QEMU_IMG=/usr/bin/qemu-img \
-  CNV_QEMU_BASE="$BASE" CNV_QEMU_BASE_SHA256="$BASE_SHA256" \
-  CNV_QEMU_KERNEL="$KERNEL" CNV_QEMU_CMDLINE="$CMDLINE" \
-  CNV_QEMU_SERIAL_MARKER="$MARKER" \
-  "$runtime/qemu-native" --ignored --exact real_qemu_kvm_boot --nocapture
+set -euo pipefail
+probe=$(mktemp -d "$evidence/boot.XXXXXXXX")
+for host in cnv-lab-h1 cnv-lab-h2; do
+  "$lab" boot-probe "$host" "$PIN" "$IMAGE" "$IMAGE_SHA256" \
+    "$BUSYBOX" "$BUSYBOX_SHA256" > "$probe/$host.json"
+done
+jq -se --arg commit "$COMMIT" --arg pin "$PIN" '
+  length == 2 and (map(.guest) | sort == ["cnv-lab-h1","cnv-lab-h2"]) and
+  (map(.run_id) | unique | length == 2) and
+  all(.[]; .commit == $commit and .build_sha256 == $pin and
+           .result == "real_qemu_kvm_boot passed") and
+  (map([.kernel_sha256,.busybox_sha256,.initrd_sha256,.base_sha256,.marker]) | unique | length == 1)
+' "$probe/cnv-lab-h1.json" "$probe/cnv-lab-h2.json"
 ```
 
-Require one passing test on every intended workload host. A passing
-probe verifies the local driver can boot, observe the serial marker,
-pause, resume and stop a VM. The daemon [leaves the VM reconciler inactive](../../src/apps/daemon/src/config/compose.rs).
-Staging does not enrol a guest, activate remote VM execution or prove
-placement, migration or failover. D106 also requires fault evidence and
-timestamps from both sides. D104 still governs release trials.
+The guest verifies the pinned manifest, the two QEMU test executables
+and the incoming media. It runs the [native test](../../src/core/compute/backends/vm/tests/native.rs)
+as the lab user with supplementary group `kvm` for one transient systemd
+service. The test requires KVM and runs one vCPU with 1 GiB of RAM. It
+has 30 seconds to observe the marker, then checks pause, resume and stop.
+A zero-test run fails. The receipt includes the guest kernel release,
+QEMU package version, worker UID, media digests, guest wall times and
+the host's transfer interval. These times bracket the probe. They cannot
+establish a physical stop deadline or compare two hosts' clocks.
+
+On failure, retain stderr. An interrupted worker requests a stop of
+its own `canaveral-lab-boot-<run_id>.service`. If SSH drops, the guest
+service holds the probe lock and has a 90-second runtime limit plus
+five seconds for shutdown. Check the unit before retrying. A hard
+interruption can leave a private `.boot.*` directory in the lab root.
+Recreate the disposable slot if its state is uncertain.
+
+A pass demonstrates an isolated local boot under the lab identity.
+The probe has no workload network and does not check the daemon worker's
+device access or delegated cgroup layout. The [daemon](../../src/apps/daemon/src/config/compose.rs)
+leaves the VM reconciler inactive. Enrolment, protected dispatch,
+placement, movement and failover still require integrated runs. D106 also
+requires fault evidence and timestamps from both sides. D104 still governs
+release trials.
 
 ## Provision and build
 
