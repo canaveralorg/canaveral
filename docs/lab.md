@@ -1,10 +1,12 @@
 # Linux rehearsal lab
 
 Use the lab to run privileged Linux tests on an Apple silicon Mac. Each
-result is a **single-machine rehearsal**. The architecture's
-[phase 0 and phase 1 proofs](architecture.md#build-order) require separate
-real machines, and phase 2 requires leasing each environment kind on real
-hardware.
+result is a **single-machine rehearsal**, except that phase 1 items 1, 2
+and 4 to 10 may be shown here with Linux guests (D106; see
+[what phase 1 must prove](architecture.md#what-phase-1-must-prove)). Phase 0
+release trials, the remaining phase 1 items and every Mac-host run require
+separate real machines, and phase 2 requires leasing each environment kind on
+real hardware.
 
 ## Harness invariants
 
