@@ -28,13 +28,14 @@ while any is outstanding.
 1. Set up [macOS signing](#macos-signing-and-final-releases) and verify it
    on a fresh candidate: a successful `sign-macos` job, accepted notarisation
    and `developer-id` in `release.json`.
-2. Meet every [mandatory proof](evidence.md#mandatory-proof) row. Clean VM
-   trials qualify for Linux x86-64 (D108) and macOS on Apple silicon (D107),
-   and the RC1 records for both are in the matrix. Linux arm64 reads
-   `builds, not trialled`, which the matrix accepts until a trial record
-   replaces it. Run
-   `node tools/ci/check-evidence.mjs --release 0.10.0` and require exit code
-   zero. A hosted rehearsal alone does not update those rows.
+2. Meet every [mandatory proof](evidence.md#mandatory-proof) row. For each
+   installer platform, open the `trial record` its matrix cell links and
+   check that the record names the published RC, the environment label and,
+   for a VM, a guest reboot with increasing boot times. Where the row names
+   `builds, not trialled` as an alternative, check that the cell names the
+   build instead. Run `node tools/ci/check-evidence.mjs --release 0.10.0`
+   and require exit code zero. A hosted rehearsal alone does not update
+   those rows.
 3. Build a candidate for the final version with the workspace at `0.10.0`
    and the variable enabled. Release resolution accepts final versions on
    the same [workflow path](#promote-and-publish-a-candidate) as an RC.
