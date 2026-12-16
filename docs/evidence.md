@@ -5,11 +5,12 @@ families of the [coverage map](../tools/ci/coverage.yaml). Columns are
 the three platforms of the first release (D69): Linux x86-64, Linux arm64 and
 macOS on Apple silicon.
 
-Support requires a recorded run on real hardware, with two exceptions for
+Support requires a recorded run on real hardware, except for Phase 0
 single-node installer trials in clean VMs ([principle 8](architecture.md#principles),
 D107 and D108). **Nothing in this matrix is marked supported.** A `trial record`
 cell identifies the run, its environment and what it showed. RC1 records cover
-[Linux x86-64](rc1-linux-installer.md) and [macOS on Apple silicon](rc1-macos-installer.md).
+[Linux x86-64](rc1-linux-installer.md), [Linux arm64](rc1-linux-arm64-installer.md)
+and [macOS on Apple silicon](rc1-macos-installer.md).
 The [mandatory proof](#mandatory-proof) list defines what support requires for
 0.10.0, which covers single-node installs only.
 
@@ -21,8 +22,9 @@ matches no family, a family matches no capability, a hosted job has no owning
 family, a cell uses a word outside the vocabulary, or a `trial record` cell
 links no tracked record file or gives no revision of 7 to 40 hexadecimal
 digits. Each installer trial detail must also include exactly one environment
-label in a code span. Use `physical` for a physical machine, `linux-vm` for
-Linux x86-64 or `macos-vm` for macOS arm64. VM records give the two guest boot times in seconds as
+label in a code span. Use `physical` for a physical machine, `linux-x86_64-vm` or
+`linux-arm64-vm` for the corresponding Linux guest and `macos-vm` for macOS
+arm64. VM records give the two guest boot times in seconds as
 `boot-before=N` and `boot-after=N`. The latter must be later. Check the
 observations against the linked record during review.
 
@@ -45,9 +47,9 @@ parentheses. No other words appear as terms.
 | --- | --- |
 | `hosted CI job` | The family's coverage rows run in a required job of [`core.yaml`](../.github/workflows/core.yaml) on a hosted runner of this platform. The detail names the jobs. These jobs use fixtures, stand-ins and the runner's own kernel; they prove contracts, not hardware behaviour. |
 | `fixture only` | Tests, fixtures or single-machine rehearsals for this platform exist, but no required job runs them on it and no run on real hardware of this platform is recorded. The detail says where they run; for a rehearsal it links the record and gives the revision it ran. |
-| `trial record` | A recorded run on physical hardware of this platform, with separate physical machines for multi-host trials. The 0.10.0 single-node installer also accepts clean [Linux x86-64](lab.md#phase-0-linux-x86-64-installer-trial) and [macOS arm64](lab.md#phase-0-macos-installer-trial) VMs. The detail links the record, identifies the environment and gives the revision it ran. |
+| `trial record` | A recorded run on physical hardware of this platform, with separate physical machines for multi-host trials. The 0.10.0 single-node installer also accepts clean [Linux x86-64 and arm64](lab.md#phase-0-linux-installer-trial) and [macOS arm64](lab.md#phase-0-macos-installer-trial) VMs. The detail links the record, identifies the environment and gives the revision it ran. |
 | `not claimed` | Nothing on this platform shows the family works. The detail gives the reason when there is one, such as a family that applies to another platform only. |
-| `builds, not trialled` | The release builds and packages the family for this platform, and no trial on real hardware is recorded. It meets a [mandatory proof](#mandatory-proof) only where that row names it as the alternative. The detail names the build. |
+| `builds, not trialled` | The release builds and packages the family for this platform, and no qualifying trial is recorded. It meets a [mandatory proof](#mandatory-proof) only where that row names it as the alternative. The detail names the build. |
 | `preview: fixture evidence only` | A release calls the family a preview on this platform: whatever else the cell says, no support is claimed. Every family without a mandatory proof row ships as this. |
 
 ## Runners
@@ -110,7 +112,7 @@ describes a single-machine rehearsal and appears as `fixture only` in the
 | Family | linux-x86_64 | linux-arm64 | macos-arm64 |
 | --- | --- | --- | --- |
 | `daemon` | `hosted CI job` (`core/foundation`, `core/foundation-store`) | `fixture only` (single-machine rehearsal: [result at 8d4053b0](../tools/lab/cluster-results.md#result-at-8d4053b0-single-machine-rehearsal), `8d4053b0`: a new installation formed and two hosts joined it) | `hosted CI job` (`core/foundation`, `core/foundation-store`) |
-| `installer` | `trial record` ([RC1 installer](rc1-linux-installer.md), `620fd775`, `linux-vm`, `boot-before=1797437218`, `boot-after=1797437341`) | `builds, not trialled` ([hosted rehearsal](releasing.md#hosted-rehearsal) at `5ea4e998`. The [real-machine installer trial](../src/apps/daemon/install/TRIAL.md) remains pending) | `trial record` ([RC1 installer](rc1-macos-installer.md), `620fd775`, `macos-vm`, `boot-before=1797427384`, `boot-after=1797427446`) |
+| `installer` | `trial record` ([RC1 installer](rc1-linux-installer.md), `620fd775`, `linux-x86_64-vm`, `boot-before=1797437218`, `boot-after=1797437341`) | `trial record` ([RC1 installer](rc1-linux-arm64-installer.md), `620fd775`, `linux-arm64-vm`, `boot-before=1797437850`, `boot-after=1797437935`) | `trial record` ([RC1 installer](rc1-macos-installer.md), `620fd775`, `macos-vm`, `boot-before=1797427384`, `boot-after=1797427446`) |
 | `cluster` | `hosted CI job` (`core/foundation-store`, `core/foundation`) | `fixture only` (single-machine rehearsal: [result at 8d4053b0](../tools/lab/cluster-results.md#result-at-8d4053b0-single-machine-rehearsal), `8d4053b0`: two hosts left and joined again; [result at e9c6a447](../tools/lab/cluster-results.md#result-at-e9c6a447-single-machine-rehearsal), `e9c6a447`: the store of an earlier binary opened unchanged after an upgrade) | `hosted CI job` (`core/foundation-store`, `core/foundation`) |
 | `lease` | `hosted CI job` (`core/host-supervisor`; the TLA+ model in `core/lease-proofs`, `core/lease-projection`, `core/lease-mutations`, `core/lease-witnesses`) | `fixture only` (single-machine rehearsal: [control cut at ce1c50a2](../tools/lab/cluster-results.md#control-cut-and-journal-volume-at-ce1c50a2-single-machine-rehearsal), `ce1c50a2`: a host cut off from control for 100 seconds stopped its tasks at the lease expiry) | `hosted CI job` (`core/host-supervisor`) |
 | `ephemeral` | `hosted CI job` (`core/foundation-store`, `core/foundation`) | `not claimed` | `hosted CI job` (`core/foundation-store`, `core/foundation`) |
@@ -204,14 +206,14 @@ families, ships as `preview: fixture evidence only`.
 
 Only a `trial record` cell, or the alternative its row names, meets a required
 proof. A fixture, hosted smoke test or guest boot alone cannot meet it.
-Linux arm64 retains its physical trial or documented build alternative.
+All three Phase 0 installer trials can use clean VMs.
 An unmet row blocks a final release. See [how it is checked](#how-it-is-checked).
 
 | Family | Platform | Required proof | Also met by |
 | --- | --- | --- | --- |
-| `installer` | `linux-x86_64` | The single-node [installer trial](../src/apps/daemon/install/TRIAL.md) on a physical machine or a [clean Linux x86-64 VM](lab.md#phase-0-linux-x86-64-installer-trial) with a guest reboot (D108) | |
+| `installer` | `linux-x86_64` | The single-node [installer trial](../src/apps/daemon/install/TRIAL.md) on a physical machine or a [clean Linux x86-64 VM](lab.md#phase-0-linux-installer-trial) with a guest reboot (D108) | |
 | `installer` | `macos-arm64` | The same single-node trial on Apple silicon, including a [clean macOS 15+ VM](lab.md#phase-0-macos-installer-trial) with a guest reboot (D107) | |
-| `installer` | `linux-arm64` | The same single-node install trial on a real Linux arm64 machine | `builds, not trialled` |
+| `installer` | `linux-arm64` | The same single-node trial on Linux arm64, including a [clean VM](lab.md#phase-0-linux-installer-trial) with a guest reboot (D108) | `builds, not trialled` |
 
 ## First-release acceptance
 

@@ -1,7 +1,7 @@
 # Native service installation trial
 
 For the 0.10.0 single-node installer proof, a clean
-[Linux x86-64 VM](../../../../docs/lab.md#phase-0-linux-x86-64-installer-trial)
+[Linux x86-64 or arm64 VM](../../../../docs/lab.md#phase-0-linux-installer-trial)
 or [macOS VM on Apple silicon](../../../../docs/lab.md#phase-0-macos-installer-trial)
 qualifies for its platform. Follow the platform guide for the resource check,
 versioned first install, guest reboot and removal with the same verified release.
