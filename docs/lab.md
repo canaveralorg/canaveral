@@ -201,6 +201,13 @@ test. With separate operator approval, [`lab boot-probe`](../tools/lab/cluster.m
 boots the same stateless VM on each workload host and checks the serial
 marker, pause, resume and stop. The probe leaves the control slots alone.
 
+On a revision that also includes the separate-process supervisor test,
+build with `--supervised` and stage the resulting five-file runtime.
+With approval for the native rehearsal, run
+[`lab renewal-probe`](../tools/lab/cluster.md#check-renewal-and-watchdog-expiry-on-both-hosts)
+on each host. Each run uses its own single-voter fixture. Cluster placement
+and failover require separate evidence.
+
 ### Recovery states
 
 The harness records each lab guest's state in the instance directory.

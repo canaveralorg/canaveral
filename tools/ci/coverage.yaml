@@ -261,6 +261,7 @@ coverage:
       - feature:lab_linux_phase1_profile
       - feature:lab_linux_phase1_runtime_staging
       - feature:lab_linux_phase1_boot_probe
+      - feature:lab_linux_phase1_renewal_probe
       - feature:lab_linux_phase1_nested_capacity
       - feature:lab_linux_phase1_inventory_integrity
       - feature:lab_linux_cluster_guest_provisioning
@@ -312,6 +313,8 @@ coverage:
           - "lab::phase1 boot probe binds both host slots to the staged runtime and identical media"
           - "lab::phase1 boot probe refuses altered hosts, media and stale receipts and handles cancellation"
           - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
+          - "lab::phase1 supervised staging verifies the optional fifth file and its ignored test on replay"
+          - "lab::phase1 renewal probe binds the generation, times and test binaries to each owned host"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
           - "lab::phase1 reserves the full six guests from the first create"
@@ -366,6 +369,8 @@ coverage:
           - "lab::phase1 boot probe binds both host slots to the staged runtime and identical media"
           - "lab::phase1 boot probe refuses altered hosts, media and stale receipts and handles cancellation"
           - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
+          - "lab::phase1 supervised staging verifies the optional fifth file and its ignored test on replay"
+          - "lab::phase1 renewal probe binds the generation, times and test binaries to each owned host"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
           - "lab::phase1 reserves the full six guests from the first create"
