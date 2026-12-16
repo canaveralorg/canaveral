@@ -1197,7 +1197,7 @@ case "$3" in
 esac
 `);
   lab.executable('plutil', '#!/bin/sh\ncat\n');
-  return overrides => spawnSync(host, ['installer-plan', image], {
+  return (overrides, ...args) => spawnSync(host, ['installer-plan', image, ...args], {
     env: { ...process.env, PATH: `${join(lab.root, 'bin')}:${process.env.PATH}`, PLAN_HOME: lab.home, ...overrides },
     encoding: 'utf8',
   });
@@ -1221,6 +1221,25 @@ test('macOS installer plan accounts for active Lima CPUs and checks the exact he
   assert.match(plan({ PLAN_MODE: '644' }).stderr, /must be read-only/);
   assert.equal(plan({ PLAN_PRESSURE: '2' }).status, 1);
   assert.match(plan({ PLAN_DEVICE: '1' }).stderr, /must be on a separate filesystem/);
+});
+
+test('macOS installer compact plan preserves host reserves for a 2 CPU 4 GiB guest', (t) => {
+  const plan = installerPlanFixture(t);
+  const limits = { PLAN_CPUS: '11', LAB_TEST_MEMORY_FREE: '53' };
+  const compact = overrides => plan({ ...limits, ...overrides }, '--compact');
+  const fit = compact({});
+  assert.equal(fit.status, 0, fit.stderr);
+  assert.match(fit.stdout, /5 active Lima vCPUs, 2 guest vCPUs, 4 reserved for the host \(11 required\)/);
+  assert.match(fit.stdout, /at 4 GiB: 40\.50%/);
+  assert.equal(plan(limits).status, 1);
+  assert.equal(compact({ PLAN_CPUS: '10' }).status, 1);
+  assert.equal(compact({ LAB_TEST_MEMORY_FREE: '52' }).status, 1);
+  assert.equal(compact({ PLAN_PRESSURE: '2' }).status, 1);
+  assert.equal(compact({ PLAN_LOAD: '12' }).status, 1);
+  assert.equal(compact({ PLAN_INTERNAL_KIB: '69206016' }).status, 1);
+  assert.equal(compact({ PLAN_INVENTORY: 'fail' }).status, 1);
+  assert.equal(plan({}, '--small').status, 2);
+  assert.equal(plan({}, '--compact', '--compact').status, 2);
 });
 
 test('macOS installer plan fails closed when host inventory cannot be collected', (t) => {
