@@ -787,9 +787,11 @@ leader change. The ordinary listener and the `native-host-fixture`
 build still require a single voter. The four-voter tests select the new
 leader explicitly. They also isolate the leader during a running lease,
 with both a two-way and an outbound-only cut. A fresh heartbeat to the
-old leader must receive a refusal. The simulated host stops at the last
-grant's send-time deadline and reports its halt to the successor. This
-still requires the source host to cooperate.
+old leader must receive a refusal. In the successive-election test a
+second leader renews the same running VM over mTLS before losing its
+own majority. The simulated host runs past the first deadline, stops at
+the last grant's send-time deadline and reports its halt to the successor.
+This still requires the source host to cooperate.
 
 Production still needs a VM executor wired to reporting, a separate
 supervisor process and platform timing evidence. The VM runner remains

@@ -12,6 +12,9 @@ use canaverald::{
     control_renewal::{HostHeartbeats, HostRenewalTrust},
 };
 
+#[path = "vm_placement_tests/turnover.rs"]
+mod turnover;
+
 #[tokio::test]
 async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls() {
     let RenewalFixture {
@@ -301,7 +304,35 @@ async fn supervise(
     work: PermanentWork,
     drain: bool,
 ) -> (placement::VmStop, Heartbeat, LeaseAdmission, VmClaim) {
-    supervise_during(store, client, checkpoint, work, drain, async |_, _, _| {}).await
+    supervise_during(
+        store,
+        client,
+        checkpoint,
+        work,
+        drain,
+        2 * DEADLINE,
+        async |_, grant, _| grant,
+    )
+    .await
+}
+
+struct LiveRun<'a> {
+    transport: &'a HostHeartbeats,
+    driver: &'a MemoryDriver,
+    clock: &'a BootClock,
+}
+
+impl LiveRun<'_> {
+    // Every grant arrives one simulated second late. Synchronize with the
+    // supervisor before advancing to the next heartbeat interval.
+    async fn deliver(&self, reply: VerifiedEnvelope) {
+        let delivery = Duration::from_secs(1);
+        self.driver.advance(delivery);
+        self.transport.deliver(reply).await;
+        self.transport.record_request(None).await.unwrap().unwrap();
+        self.driver
+            .advance(canaveral_supervisor::renewal::HEARTBEAT_INTERVAL - delivery);
+    }
 }
 
 async fn supervise_during(
@@ -310,7 +341,8 @@ async fn supervise_during(
     checkpoint: &Checkpoint,
     work: PermanentWork,
     drain: bool,
-    during_lease: impl AsyncFnOnce(&HostHeartbeats, Heartbeat, LeaseAdmission),
+    wall_budget: Duration,
+    during_lease: impl AsyncFnOnce(LiveRun<'_>, Heartbeat, LeaseAdmission) -> Heartbeat,
 ) -> (placement::VmStop, Heartbeat, LeaseAdmission, VmClaim) {
     let directory = tempfile::tempdir().unwrap();
     let subject = client.subject;
@@ -490,7 +522,7 @@ async fn supervise_during(
     }
     let finish = FinishClock(driver.clone());
     release.send((admission, verified)).unwrap();
-    let progress = tokio::time::timeout(2 * DEADLINE, async {
+    let progress = tokio::time::timeout(wall_budget, async {
         let first = transport.record_request(None).await.unwrap().unwrap();
         assert_eq!(first.execution, heartbeat.execution);
         assert!(first.request.challenge > heartbeat.request.challenge);
@@ -525,18 +557,21 @@ async fn supervise_during(
             panic!("renewal refused")
         };
         assert_eq!(renewal.heartbeat, next);
-        // Distinguish the send stamp from the time of receipt.
-        let delivery = Duration::from_secs(1);
-        driver.advance(delivery);
-        transport.deliver(reply).await;
-        // A FIFO barrier ensures that the binding consumed the signed grant.
-        transport.record_request(None).await.unwrap().unwrap();
-        driver.advance(interval - delivery);
-        during_lease(&transport, next, admission).await;
+        let live = LiveRun {
+            transport: &transport,
+            driver: &driver,
+            clock: &clock,
+        };
+        live.deliver(reply).await;
+        let latest = during_lease(live, next, admission).await;
         driver.advance(Duration::from_nanos(LEASE_DURATION_NS - advance) - interval);
         // Only the owning binding can see Running and issue another request.
         let renewed = transport.record_request(None).await.unwrap().unwrap();
         assert_eq!(renewed.execution, heartbeat.execution);
+        assert_eq!(
+            renewed.request.sent.0 + advance,
+            latest.request.sent.0 + LEASE_DURATION_NS
+        );
         if drain {
             let held = control_command(
                 store,
@@ -567,12 +602,15 @@ async fn supervise_during(
         assert_eq!(last.execution, heartbeat.execution);
         assert_eq!(
             last.request.sent.0 + 1,
-            next.request.sent.0 + LEASE_DURATION_NS
+            latest.request.sent.0 + LEASE_DURATION_NS
         );
+        if latest != next {
+            assert!(last.request.sent.0 > next.request.sent.0 + LEASE_DURATION_NS);
+        }
         driver.advance(Duration::from_nanos(1));
         let stopped = completion.await.unwrap();
         drop(transport);
-        (stopped, next)
+        (stopped, latest)
     })
     .await;
     let ((exit, run, stopped), next) =
@@ -896,10 +934,16 @@ async fn one_way_raft_cut_deposes_the_old_leader_before_the_live_vm_moves() {
     four_voter_move(Cut::OneWay).await;
 }
 
+#[tokio::test]
+async fn live_vm_renews_between_two_elections_and_moves_only_after_the_second_deadline() {
+    four_voter_move(Cut::Successive).await;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cut {
     WhileRunning,
     OneWay,
+    Successive,
     AfterDrain,
 }
 
@@ -960,7 +1004,7 @@ impl Partition<'_> {
         last_granted: Heartbeat,
         admission: LeaseAdmission,
         work: PermanentWork,
-    ) -> usize {
+    ) -> (usize, Heartbeat) {
         let (old, voters, stores, authority) = (self.old, self.voters, self.stores, self.authority);
         let store = &stores[old];
         let calls = &self.lane.signing_calls;
@@ -1075,7 +1119,7 @@ impl Partition<'_> {
             Some(Ok(fresh))
         );
         assert_eq!(calls.load(Ordering::SeqCst), signed);
-        new
+        (new, fresh)
     }
 
     async fn reject_stop(&self, first: &placement::VmStop, admitted: LeaseAdmission) -> usize {
@@ -1211,7 +1255,7 @@ async fn four_voter_move(cut: Cut) {
         drop(connect_heartbeat(*address, &voter.ca.certificate, (&source.key, &issued)).await);
     }
     let authority = store.leader_command_authority().await.unwrap();
-    let partition = Partition {
+    let mut partition = Partition {
         old,
         voters: &voters,
         stores: &stores,
@@ -1230,18 +1274,47 @@ async fn four_voter_move(cut: Cut) {
         &checkpoint,
         work,
         cut == Cut::AfterDrain,
-        async |transport, last_granted, admission| {
+        // Two elections each include a listener refusal and a separate
+        // quorum read. Bound wall time independently of the VM's lease clock.
+        if cut == Cut::Successive {
+            5 * DEADLINE
+        } else {
+            2 * DEADLINE
+        },
+        async |live, mut last_granted, admission| {
             if cut == Cut::AfterDrain {
-                return;
+                return last_granted;
             }
-            live_successor = Some(
-                partition
-                    .refuse_heartbeat(cut, transport, last_granted, admission, work)
-                    .await,
-            );
+            let (mut new, refused) = partition
+                .refuse_heartbeat(cut, live.transport, last_granted, admission, work)
+                .await;
+            if cut == Cut::Successive {
+                partition.split(&[]);
+                partition.old = new;
+                partition.endpoint = addresses[new];
+                partition.lane = &lanes[new];
+                partition.authority = stores[new].leader_command_authority().await.unwrap();
+                assert!(partition.authority.term > authority.term);
+                assert_eq!(partition.authority.membership, authority.membership);
+                let grant = partition
+                    .renew_after_election(live.clock, refused, admission)
+                    .await;
+                live.deliver(grant).await;
+                last_granted = refused;
+                (new, _) = partition
+                    .refuse_heartbeat(cut, live.transport, last_granted, admission, work)
+                    .await;
+            }
+            live_successor = Some(new);
+            last_granted
         },
     )
     .await;
+    // For successive cuts the intermediate voter issued the final grant.
+    // The original voter is eligible to lead again.
+    let old = partition.old;
+    let store = &stores[old];
+    let authority = partition.authority;
     let command = renewal::prepare(renewed, &roster, admitted, authority).unwrap();
     let receipt = store
         .lookup_renewal_confirmation(authority.term, &command)
@@ -1256,7 +1329,7 @@ async fn four_voter_move(cut: Cut) {
     assert_eq!(evidence.issuer, voters[old].subject.replication_identity());
 
     let new = match cut {
-        Cut::WhileRunning | Cut::OneWay => {
+        Cut::WhileRunning | Cut::OneWay | Cut::Successive => {
             live_successor.expect("election during the active lease")
         }
         Cut::AfterDrain => partition.reject_stop(&first, admitted).await,
@@ -1278,7 +1351,7 @@ async fn four_voter_move(cut: Cut) {
         refused,
         match cut {
             Cut::OneWay => RenewalError::ConfirmationUnavailable,
-            Cut::WhileRunning | Cut::AfterDrain => RenewalError::Unavailable,
+            Cut::WhileRunning | Cut::Successive | Cut::AfterDrain => RenewalError::Unavailable,
         }
     );
     assert_eq!(admission_for_run(successor, &first).await, Some(admitted));

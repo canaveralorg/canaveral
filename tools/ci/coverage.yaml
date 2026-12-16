@@ -8498,6 +8498,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::deposed_leader_refuses_a_live_vm_heartbeat_and_the_host_stops_at_the_last_grant
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::one_way_raft_cut_deposes_the_old_leader_before_the_live_vm_moves
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::live_vm_renews_between_two_elections_and_moves_only_after_the_second_deadline
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
           - canaverald::compute::protected::tests::renewal::a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge
           - canaverald::compute::protected::tests::renewal::interrupted_prepare_cannot_change_or_drop_the_renewal_pin
@@ -10491,6 +10492,7 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::deposed_leader_refuses_a_live_vm_heartbeat_and_the_host_stops_at_the_last_grant
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::one_way_raft_cut_deposes_the_old_leader_before_the_live_vm_moves
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::live_vm_renews_between_two_elections_and_moves_only_after_the_second_deadline
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
       - job: core/foundation-store
         tests:
