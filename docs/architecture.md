@@ -474,8 +474,10 @@ back in automatically, and its old data is kept (D32):
 
 Before any stateful workload is failed over, the model of the lease protocol
 passes its checks, including the forced recovery and the return of a node,
-and the following are shown on real machines with a stateless VM, on both
-Macs and Linux, with timestamps from both sides:
+and the following are shown with a stateless VM, on both Macs and Linux, with
+timestamps from both sides. Items 1, 2 and 4 to 10 may be shown with Linux
+hosts in virtual machines on one Mac (D106). Item 3 on a Mac, item 11, and
+every item with a Mac host running Apple virtualisation need real machines:
 
 1. Three control nodes, one host powered off: the replacement runs within the
    stated time.
@@ -1350,5 +1352,6 @@ the offered options.
 | D103 | First-release scope (15 December 2026, taken by the lead, awaiting owner confirmation) | No Windows client in the first release. The Apple ownership helper (`src/core/compute/backends/vm/providers/apple/ownership`) stays until a real-hardware Apple trial. The daemon's `dashboard_config_removed` error is dropped. The workspace carries one shared version. |
 | D104 | Platform floors and trial evidence (15 December 2026, taken by the lead, awaiting owner confirmation) | The platform floors for 0.10.0 are glibc 2.36 (Debian 12) and macOS 15.0. The SBOM references the Rust standard library notices by file name and SHA-256. Single-machine rehearsals in local virtual machines are never trial records; only a trial record meets a mandatory proof row. |
 | D105 | Product-area repository layout (15 December 2026) | Group product source under `src/`: applications in `src/apps/`, core crates by area in `src/core/`, Canaveral OS in `src/os/` and the Rust SDK in `src/sdk/rust/`. Keep VM provider helpers with the provider and the guest agent with the VM backend. Keep owner API fragments and guides beside their code, the assembled contract in `src/core/api/` and cross-area guides in `docs/`. Group build, CI, lab and release tooling under `tools/`. This supersedes the path clauses of D72, D74, D78, D79 and D85. Package names, binaries and API ownership are preserved. |
+| D106 | Virtual machines as phase 1 evidence (16 December 2026) | Phase 1 items 1, 2 and 4 to 10 may be shown with Linux hosts and control nodes in virtual machines on one Mac, each running the workload VM under nested KVM, with faults injected inside the guests and timestamps from both sides. Real machines remain required for item 3 on a Mac (real macOS sleep), item 11 (the home-network soak) and every item with a Mac host running Apple virtualisation. D104 still applies to release trials. See [what phase 1 must prove](#what-phase-1-must-prove). |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.
