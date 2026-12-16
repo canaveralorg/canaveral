@@ -1,0 +1,385 @@
+use super::{control::Control, *};
+use crate::control_renewal::HostHeartbeats;
+use canaveral_domain::LEASE_DURATION_NS;
+
+fn pinned(control: &Control) -> Rig {
+    let mut rig = rig();
+    let config = control.trust.configuration();
+    rig.admission.voter_keys_digest = config.roster.policy(config.duration).voter_keys_digest;
+    rig
+}
+
+impl Rig {
+    fn prepare_renewable(&self, control: &Control) -> Result<(), ProtectedRefusal> {
+        self.host.place_with_renewal(
+            &self.memory,
+            &self.admission,
+            self.work,
+            &spec(),
+            &control.trust,
+        )
+    }
+
+    fn launch_renewable(
+        &self,
+        binding: &mut DriverBinding<'_, MemoryDriver, FileStore>,
+    ) -> LeaseAdmission {
+        let run = self
+            .host
+            .launch(binding, self.work, |request| {
+                Some(self.authority(request, LEASE_DURATION_NS))
+            })
+            .unwrap();
+        // Simulate fresh control admission for the UUID the driver chose at
+        // launch. Control admission of that run is a separate integration gate.
+        let mut live = self.admission;
+        live.execution.execution_generation = run.generation;
+        live.execution.supervisor_origin = binding.report().origin.supervisor;
+        live
+    }
+}
+
+#[test]
+fn interrupted_prepare_cannot_change_or_drop_the_renewal_pin() {
+    let control = Control::new();
+    let other = Control::new();
+    let mut rig = pinned(&control);
+    let refused = DriverError::Refused(ErrorCode::UnsupportedOrInvalidVmSpec);
+    rig.memory
+        .inject(Operation::Prepare, Injection::Before, refused);
+    assert_eq!(
+        rig.prepare_renewable(&other),
+        Err(ProtectedRefusal::AdmissionMismatch)
+    );
+    assert!(!rig.directory.path().join("compute").exists());
+    assert_eq!(
+        rig.prepare_renewable(&control),
+        Err(ProtectedRefusal::Driver(refused))
+    );
+    let owner = rig.token();
+    assert_eq!(
+        rig.host
+            .place(&rig.memory, &rig.admission, rig.work, &spec()),
+        Err(ProtectedRefusal::AdmissionMismatch)
+    );
+    let original = rig.admission;
+    rig.admission = pinned(&other).admission;
+    assert_eq!(
+        rig.prepare_renewable(&other),
+        Err(ProtectedRefusal::AdmissionMismatch)
+    );
+    assert!(rig.memory.list().unwrap().is_empty());
+    rig.admission = original;
+    rig.prepare_renewable(&control).unwrap();
+    assert_eq!(rig.token(), owner);
+}
+
+#[test]
+fn only_the_admitted_live_generation_can_open_the_mailbox() {
+    let control = Control::new();
+    let rig = pinned(&control);
+    rig.prepare_renewable(&control).unwrap();
+    rig.supervise(|binding| {
+        let live = rig.launch_renewable(binding);
+        let mut wrong_origin = live;
+        wrong_origin.execution.supervisor_origin += 1;
+        let mut wrong_pin = live;
+        wrong_pin.voter_keys_digest[0] ^= 1;
+        let mut wrong_roster = live;
+        wrong_roster.roster.term += 1;
+        let mut missing = live;
+        missing.required_revocation = 1;
+        for admission in [
+            rig.admission,
+            wrong_origin,
+            wrong_pin,
+            wrong_roster,
+            missing,
+        ] {
+            let expected = if admission == missing {
+                ProtectedRefusal::Supervisor(Some(Outcome::RevocationsMissing))
+            } else {
+                ProtectedRefusal::AdmissionMismatch
+            };
+            assert_eq!(
+                rig.host
+                    .attach_renewals(binding, rig.work, &admission, &control.trust),
+                Err(expected)
+            );
+        }
+        let other = Control::new();
+        let mut changed = live;
+        changed.voter_keys_digest = pinned(&other).admission.voter_keys_digest;
+        assert_eq!(
+            binding.renewal_client().record_request(None),
+            Err(Outcome::WrongRenewalPolicy)
+        );
+        rig.host
+            .attach_renewals(binding, rig.work, &live, &control.trust)
+            .unwrap();
+        assert_eq!(
+            rig.host
+                .attach_renewals(binding, rig.work, &changed, &other.trust),
+            Err(ProtectedRefusal::Supervisor(Some(
+                Outcome::WrongRenewalPolicy
+            )))
+        );
+        rig.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
+        assert_eq!(
+            binding.dispatch(Event::Tick).report.inventory.state(),
+            VmState::Stopped
+        );
+    });
+}
+
+#[test]
+fn the_binding_and_journal_must_name_the_same_instance_and_permit() {
+    let control = Control::new();
+    let rig = pinned(&control);
+    rig.prepare_renewable(&control).unwrap();
+    let second = work(2, 8);
+    let mut other = rig.admission;
+    other.permit_id = second.permit.id;
+    let driver = MemoryDriver::new(INSTALLATION);
+    rig.host
+        .place_with_renewal(&driver, &other, second, &spec(), &control.trust)
+        .unwrap();
+    rig.supervise(|binding| {
+        assert_eq!(
+            rig.host.launch(binding, second, |_| panic!(
+                "foreign binding reached control"
+            )),
+            Err(ProtectedRefusal::AdmissionMismatch)
+        );
+        let live = rig.launch_renewable(binding);
+        let mut launches = rig.host.launches(rig.work).unwrap();
+        // Even a copy of the exact live handle and generation cannot
+        // substitute for a different permit's authority store.
+        journal::save(&rig.host.launches_path(second), &launches).unwrap();
+        assert_eq!(
+            rig.host.attach_renewals(
+                binding,
+                second,
+                &LeaseAdmission {
+                    permit_id: second.permit.id,
+                    ..live
+                },
+                &control.trust
+            ),
+            Err(ProtectedRefusal::AdmissionMismatch)
+        );
+        let instance = launches.handle.clone().unwrap();
+        launches.runs.last_mut().unwrap().instance =
+            InstanceHandle::issue(INSTALLATION, instance.id);
+        journal::save(&rig.host.launches_path(rig.work), &launches).unwrap();
+        assert_eq!(
+            rig.host
+                .attach_renewals(binding, rig.work, &live, &control.trust),
+            Err(ProtectedRefusal::AdmissionMismatch)
+        );
+        rig.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
+        assert_eq!(
+            binding.dispatch(Event::Tick).report.inventory.state(),
+            VmState::Stopped
+        );
+    });
+}
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn signed_mailbox_renewal_extends_the_watchdog_from_the_original_send() {
+    let control = Arc::new(Control::new());
+    let rig = Arc::new(pinned(&control));
+    rig.prepare_renewable(&control).unwrap();
+    let (transport, receiver) = HostHeartbeats::channel();
+    let host = rig.clone();
+    let signer = control.clone();
+    let (done, completion) = tokio::sync::oneshot::channel();
+    let runner = rig
+        .host
+        .spawn(
+            Arc::new(rig.memory.clone()),
+            rig.work,
+            move |mut binding| {
+                let live = host.launch_renewable(&mut binding);
+                let exit = host.host.drive_renewals(
+                    &mut binding,
+                    host.work,
+                    &live,
+                    &signer.trust,
+                    receiver,
+                );
+                let _ = done.send(exit);
+            },
+        )
+        .unwrap();
+    let observation = tokio::time::timeout(TIMEOUT, async {
+        let initial = transport.record_request(None).await.unwrap().unwrap();
+        let run = rig.host.runs(rig.work).unwrap().pop().unwrap();
+        assert_eq!(initial.execution.generation, run.generation);
+        rig.memory.advance(Duration::from_secs(10));
+        let request = transport.record_request(None).await.unwrap().unwrap();
+        rig.memory.advance(Duration::from_secs(5));
+        assert_eq!(
+            transport
+                .record_request(Some(request.request.challenge))
+                .await,
+            Some(Ok(request))
+        );
+        let mut foreign = request;
+        foreign.execution.generation = Uuid::new_v4();
+        transport.deliver(control.grant(foreign)).await;
+        let rejected = transport.record_request(None).await.unwrap().unwrap();
+        assert_eq!(rejected.term_floor, initial.term_floor);
+        transport.deliver(control.grant(request)).await;
+        // The following record is a FIFO barrier after the verified reply.
+        let later = transport.record_request(None).await.unwrap().unwrap();
+        assert_eq!(later.term_floor, 2);
+        rig.memory
+            .advance(Duration::from_nanos(LEASE_DURATION_NS - 15 * SECOND));
+        assert_eq!(
+            transport
+                .record_request(None)
+                .await
+                .unwrap()
+                .unwrap()
+                .term_floor,
+            2
+        );
+        assert_eq!(rig.physical(&run).state, VmState::Running);
+        drop(transport);
+        rig.memory.advance(Duration::from_secs(10));
+        (completion.await.unwrap(), run, request)
+    })
+    .await;
+    if observation.is_err() {
+        rig.memory
+            .advance(Duration::from_nanos(2 * LEASE_DURATION_NS));
+    }
+    let (exit, run, request) = observation.expect("no expiry at send-time deadline");
+    runner.join().unwrap().unwrap();
+    exit.attachment.unwrap();
+    let report = exit.report;
+    assert_eq!(report.inventory.state(), VmState::Stopped);
+    let expiry = report.protected_lease_expired.unwrap();
+    assert_eq!(expiry.execution, run.generation);
+    assert_eq!(expiry.due.0, request.request.sent.0 + LEASE_DURATION_NS);
+    assert_eq!(rig.physical(&run).state, VmState::Stopped);
+}
+
+#[tokio::test]
+async fn expiry_preempts_a_queued_request_and_does_not_wait_for_transport() {
+    for queued in [true, false] {
+        let control = Control::new();
+        let rig = Arc::new(pinned(&control));
+        rig.prepare_renewable(&control).unwrap();
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        let (reply, result) = tokio::sync::oneshot::channel();
+        sender
+            .try_send(SupervisorHeartbeat::Record { retry: None, reply })
+            .unwrap();
+        let host = rig.clone();
+        let (finished, completion) = tokio::sync::oneshot::channel();
+        let runner = rig
+            .host
+            .spawn(
+                Arc::new(rig.memory.clone()),
+                rig.work,
+                move |mut binding| {
+                    let live = host.launch_renewable(&mut binding);
+                    if queued {
+                        host.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
+                    }
+                    let exit = host.host.drive_renewals(
+                        &mut binding,
+                        host.work,
+                        &live,
+                        &control.trust,
+                        receiver,
+                    );
+                    let _ = finished.send((exit, live));
+                },
+            )
+            .unwrap();
+        let received = tokio::time::timeout(TIMEOUT, result).await.unwrap();
+        if queued {
+            assert!(received.is_err());
+        } else {
+            // The first request proves the loop is active. Leave the inbox
+            // open and empty for the rest of the run.
+            received.unwrap().unwrap();
+            rig.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
+        }
+        let (exit, live) = tokio::time::timeout(TIMEOUT, completion)
+            .await
+            .unwrap()
+            .unwrap();
+        runner.join().unwrap().unwrap();
+        exit.attachment.unwrap();
+        assert_eq!(exit.report.inventory.state(), VmState::Stopped);
+        assert_eq!(
+            exit.report.protected_lease_expired.unwrap().execution,
+            live.execution.execution_generation
+        );
+        assert!(sender.is_closed());
+    }
+}
+
+#[tokio::test]
+async fn refused_mailbox_keeps_ticking_and_reports_unconfirmed_stop() {
+    let control = Control::new();
+    let rig = Arc::new(pinned(&control));
+    rig.prepare_renewable(&control).unwrap();
+    let (transport, receiver) = HostHeartbeats::channel();
+    let host = rig.clone();
+    let (done, completion) = tokio::sync::oneshot::channel();
+    let runner = rig
+        .host
+        .spawn(
+            Arc::new(rig.memory.clone()),
+            rig.work,
+            move |mut binding| {
+                let mut live = host.launch_renewable(&mut binding);
+                live.execution.supervisor_origin += 1;
+                // Cross the deadline before the first tick. Otherwise an
+                // in-flight observation can confirm the driver's own halt
+                // before the supervisor attempts the injected stop.
+                host.memory.inject(
+                    Operation::ForceStop,
+                    Injection::Before,
+                    DriverError::OutcomeUnknown(ErrorCode::CannotVerifyWorkloadStop),
+                );
+                host.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
+
+                let exit = host.host.drive_renewals(
+                    &mut binding,
+                    host.work,
+                    &live,
+                    &control.trust,
+                    receiver,
+                );
+                let _ = done.send(exit);
+                binding.dispatch(Event::Tick).report.inventory.state()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(TIMEOUT, transport.record_request(None))
+            .await
+            .unwrap(),
+        None
+    );
+    let exit = tokio::time::timeout(TIMEOUT, completion)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(exit.attachment, Err(ProtectedRefusal::AdmissionMismatch));
+    assert_eq!(
+        exit.report.condition,
+        Some(canaveral_supervisor::Condition::StopUnconfirmed)
+    );
+    assert_eq!(exit.report.inventory.state(), VmState::Unknown);
+    assert!(exit.report.protected_lease_expired.is_some());
+    assert_eq!(runner.join().unwrap().unwrap(), VmState::Stopped);
+}

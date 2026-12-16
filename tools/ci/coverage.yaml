@@ -8483,6 +8483,12 @@ coverage:
           - canaverald::compute::protected::tests::a_reloaded_supervisor_record_relaunches_only_with_fresh_authority
           - canaverald::compute::protected::tests::a_refused_record_may_only_stop_a_surviving_run
           - canaverald::compute::protected::tests::an_admission_for_another_execution_is_refused
+          - canaverald::compute::protected::tests::renewal::interrupted_prepare_cannot_change_or_drop_the_renewal_pin
+          - canaverald::compute::protected::tests::renewal::only_the_admitted_live_generation_can_open_the_mailbox
+          - canaverald::compute::protected::tests::renewal::the_binding_and_journal_must_name_the_same_instance_and_permit
+          - canaverald::compute::protected::tests::renewal::signed_mailbox_renewal_extends_the_watchdog_from_the_original_send
+          - canaverald::compute::protected::tests::renewal::expiry_preempts_a_queued_request_and_does_not_wait_for_transport
+          - canaverald::compute::protected::tests::renewal::refused_mailbox_keeps_ticking_and_reports_unconfirmed_stop
 
   # CVRL-97 acceptance, one group per item. Real-hardware driver suites stay
   # with their own jobs and are not claimed here.

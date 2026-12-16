@@ -320,6 +320,10 @@ fn applied_keys_bind_both_verification_and_consumption() {
             .apply_renewal_configuration(Some(other.configuration()))
             .unwrap();
         assert_eq!(
+            runner.check_renewal_admission(0),
+            Err(Outcome::WrongRenewalPolicy)
+        );
+        assert_eq!(
             runner.dispatch(Event::Renewal(&prepared)).outcome,
             Some(Outcome::WrongRenewalPolicy)
         );
@@ -649,6 +653,11 @@ fn renewal_checks_execution_admission_and_local_journal() {
         before.map(Outcome::Accepted)
     );
     assert_eq!(runner.report().armed(), before);
+    assert_eq!(runner.check_renewal_admission(5), Ok(()));
+    assert_eq!(
+        runner.check_renewal_admission(6),
+        Err(Outcome::RevocationsMissing)
+    );
     for (wrong, expected) in [
         (
             Heartbeat {

@@ -370,6 +370,7 @@ impl FirstPlacement {
     }
 }
 
+#[derive(Eq, PartialEq)]
 pub struct FileStore {
     path: PathBuf,
 }

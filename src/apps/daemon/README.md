@@ -728,6 +728,28 @@ own enrolment connection. A
 replica with renewal off can apply committed admissions and renewals. The production setup is in
 [Enrolled Linux host supervisor](../../core/compute/backends/container/guide.md#enrolled-linux-host-supervisor).
 
+For staged VM execution, `ProtectedVmHost::place_with_renewal` pins the
+verified roster and lease duration when it creates the supervisor record.
+An interrupted prepare can reuse only the exact initial record. The control
+client still has to authorize the first launch. A heartbeat cannot start
+a VM.
+
+After launch, `ProtectedVmHost::drive_renewals` takes the receiver for one
+execution on the thread that owns the binding. The last journal entry must
+match the driver's instance handle and run UUID. The supervisor must own
+the permit's authority store, have applied the required revocations and
+agree with the control admission on the host boot and supervisor origin.
+It ticks before each message and while idle. If attachment fails or the
+sender disconnects, the supervisor keeps checking the existing deadline.
+The caller must inspect the returned inventory and escalate an unconfirmed
+stop.
+
+The VM driver chooses its run UUID at startup. The local tests simulate
+control admission for that UUID and use signed grants with an in-memory
+VM driver. Production still needs an admission exchange for the exact run,
+a separate supervisor process and platform timing evidence. The VM runner
+is disconnected from `serve`.
+
 The host renews over the enrolled mutual-TLS connection on a five-second
 cadence. It divides the contact budget among the advertised endpoints,
 rotates the starting endpoint and prefers the most recent endpoint that

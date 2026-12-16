@@ -139,6 +139,15 @@ impl<D: Driver + 'static, S: Store> RenewalClient<'_, '_, D, S> {
 }
 
 impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
+    /// Match the driver's full ownership handle and the authority store
+    /// without exposing either capability to the caller.
+    pub fn bound_to(&self, instance: &InstanceHandle, store: &S) -> bool
+    where
+        S: PartialEq,
+    {
+        self.instance == *instance && self.store == store
+    }
+
     pub fn renewal_client(&mut self) -> RenewalClient<'_, 'a, D, S> {
         RenewalClient(self)
     }
@@ -293,6 +302,20 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
             .map_err(|_| Outcome::WrongRenewalPolicy)?;
         if let Some(record) = self.machine.apply_renewal_trust(trust)? {
             self.save_renewal_state(record)?;
+        }
+        Ok(())
+    }
+
+    /// Check the live arm and applied policy before attaching a renewal
+    /// transport. This neither issues a challenge nor advances any watermark.
+    pub fn check_renewal_admission(&self, required_revocation: u64) -> Result<(), Outcome> {
+        if let Some(outcome) = self.offline {
+            return Err(outcome);
+        }
+        let (_, _, record) = self.machine.renewal_state()?;
+        if !record.admitted || !record.caught_up || record.applied_revocation < required_revocation
+        {
+            return Err(Outcome::RevocationsMissing);
         }
         Ok(())
     }

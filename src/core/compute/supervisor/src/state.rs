@@ -1,7 +1,7 @@
 use crate::inventory::{Arm, Dispatched, Inventory};
 use crate::renewal::{
     AppliedRenewalTrust, ConfigurationIdentity, Execution, Heartbeat, Journal, Message,
-    VerifiedEnvelope, JOURNAL_LIMIT,
+    RenewalPolicy, VerifiedEnvelope, JOURNAL_LIMIT,
 };
 use crate::{Deadline, Instant, Record, Timing};
 use canaveral_vm::{DriverError, Observation, StopOutcome, VmState};
@@ -491,6 +491,32 @@ impl Machine {
         request
     }
 
+    pub(crate) fn renewal_state(&self) -> Result<(Execution, RenewalPolicy, &Record), Outcome> {
+        let execution = self.live_execution().ok_or(Outcome::StartRefused)?;
+        let record = self
+            .durable
+            .as_ref()
+            .ok_or(Outcome::DurableStateUnavailable)?;
+        let policy = self
+            .renewal_trust(record)
+            .ok_or(Outcome::WrongRenewalPolicy)?
+            .policy;
+        if self
+            .report
+            .inventory
+            .armed()
+            .is_none_or(|arm| arm.deadline.duration_ns != policy.duration.0)
+            || self.now.0.checked_add(policy.duration.0).is_none()
+            // The authenticated bootstrap roster is at Raft (term 0, index 0).
+            // A signed renewal must still come from a nonzero committing term.
+            || (policy.roster.term == 0 && policy.roster.index != 0)
+            || self.timing.deadline(self.now, policy.duration.0).is_none()
+        {
+            return Err(Outcome::WrongRenewalPolicy);
+        }
+        Ok((execution, policy, record))
+    }
+
     pub(crate) fn prepare_heartbeat(
         &mut self,
         now: Instant,
@@ -499,28 +525,8 @@ impl Machine {
         if !self.note_clock(now) {
             return Err(Outcome::ClockUncertain);
         }
-        let execution = self.live_execution().ok_or(Outcome::StartRefused)?;
-        let mut record = self
-            .durable
-            .clone()
-            .ok_or(Outcome::DurableStateUnavailable)?;
-        let policy = self
-            .renewal_trust(&record)
-            .ok_or(Outcome::WrongRenewalPolicy)?
-            .policy;
-        if self
-            .report
-            .inventory
-            .armed()
-            .is_none_or(|arm| arm.deadline.duration_ns != policy.duration.0)
-            || now.0.checked_add(policy.duration.0).is_none()
-            // The authenticated bootstrap roster is at Raft (term 0, index 0).
-            // A signed renewal must still come from a nonzero committing term.
-            || (policy.roster.term == 0 && policy.roster.index != 0)
-            || self.timing.deadline(now, policy.duration.0).is_none()
-        {
-            return Err(Outcome::WrongRenewalPolicy);
-        }
+        let (execution, policy, record) = self.renewal_state()?;
+        let mut record = record.clone();
         let mut journal = self
             .renewal_journal
             .filter(|journal| journal.execution == execution)
