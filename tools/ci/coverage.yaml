@@ -10391,6 +10391,7 @@ coverage:
       - job: core/foundation
         tests:
           - durable::three_daemons_grow_and_fence_lost_quorum
+          - durable::voter_ports::reservations_skip_busy_ports
           - durable::store_rolls_back_control_authority_removal
           - canaverald::control_membership::tests::membership_execution_requires_an_address_only_for_a_remote_leader
           - canaverald::control_membership::tests::node_relay_is_bound_to_the_reporting_identity_and_command
