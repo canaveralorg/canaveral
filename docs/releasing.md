@@ -7,9 +7,11 @@ records a candidate and keeps it as workflow artifacts. An administrator's
 annotated tag starts the [release workflow](#promote-and-publish-a-candidate),
 which resolves the tag to that candidate, verifies it, signs its `SHA256SUMS`,
 publishes it as a GitHub release and installs it again with the
-[install script](#the-install-script). No release has been published yet: the
-first is `0.10.0-rc.1`, and the [runbook](#runbook-publish-a-candidate) lists
-the owner's steps.
+[install script](#the-install-script). [0.10.0-rc.1](https://github.com/seventwo-studio/canaveral/releases/tag/v0.10.0-rc.1)
+was published on 16 December 2026. Its [release workflow](https://github.com/seventwo-studio/canaveral/actions/runs/49805172999)
+passed the installation checks on all three platforms. For this prerelease,
+pass `--version 0.10.0-rc.1` to the installer. The
+[runbook](#runbook-publish-a-candidate) lists the owner’s steps for promotion.
 
 ## What a release contains
 

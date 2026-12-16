@@ -8,8 +8,8 @@ macOS on Apple silicon.
 Support requires a recorded run on real hardware, with one exception for
 the macOS installer in a clean VM ([principle 8](architecture.md#principles),
 D107). **Nothing in this matrix is marked supported.** A `trial record` cell
-identifies the run, its environment and what it showed. No cell holds one
-for the new core yet.
+identifies the run, its environment and what it showed. The [RC1 installer record](rc1-macos-installer.md)
+covers macOS on Apple silicon.
 The [mandatory proof](#mandatory-proof) list defines what support requires for
 0.10.0, which covers single-node installs only.
 
@@ -110,7 +110,7 @@ describes a single-machine rehearsal and appears as `fixture only` in the
 | Family | linux-x86_64 | linux-arm64 | macos-arm64 |
 | --- | --- | --- | --- |
 | `daemon` | `hosted CI job` (`core/foundation`, `core/foundation-store`) | `fixture only` (single-machine rehearsal: [result at 8d4053b0](../tools/lab/cluster-results.md#result-at-8d4053b0-single-machine-rehearsal), `8d4053b0`: a new installation formed and two hosts joined it) | `hosted CI job` (`core/foundation`, `core/foundation-store`) |
-| `installer` | `hosted CI job` (`core/installer`, `core/installer-no-default`, with a fake root and service manager) | `builds, not trialled` ([hosted rehearsal](releasing.md#hosted-rehearsal) at `5ea4e998`. The [real-machine installer trial](../src/apps/daemon/install/TRIAL.md) remains pending) | `hosted CI job` (`core/installer`, `core/installer-no-default`, with a fake root and service manager) |
+| `installer` | `hosted CI job` (`core/installer`, `core/installer-no-default`, with a fake root and service manager) | `builds, not trialled` ([hosted rehearsal](releasing.md#hosted-rehearsal) at `5ea4e998`. The [real-machine installer trial](../src/apps/daemon/install/TRIAL.md) remains pending) | `trial record` ([RC1 installer](rc1-macos-installer.md), `620fd775`, `macos-vm`, `boot-before=1797427384`, `boot-after=1797427446`) |
 | `cluster` | `hosted CI job` (`core/foundation-store`, `core/foundation`) | `fixture only` (single-machine rehearsal: [result at 8d4053b0](../tools/lab/cluster-results.md#result-at-8d4053b0-single-machine-rehearsal), `8d4053b0`: two hosts left and joined again; [result at e9c6a447](../tools/lab/cluster-results.md#result-at-e9c6a447-single-machine-rehearsal), `e9c6a447`: the store of an earlier binary opened unchanged after an upgrade) | `hosted CI job` (`core/foundation-store`, `core/foundation`) |
 | `lease` | `hosted CI job` (`core/host-supervisor`; the TLA+ model in `core/lease-proofs`, `core/lease-projection`, `core/lease-mutations`, `core/lease-witnesses`) | `fixture only` (single-machine rehearsal: [control cut at ce1c50a2](../tools/lab/cluster-results.md#control-cut-and-journal-volume-at-ce1c50a2-single-machine-rehearsal), `ce1c50a2`: a host cut off from control for 100 seconds stopped its tasks at the lease expiry) | `hosted CI job` (`core/host-supervisor`) |
 | `ephemeral` | `hosted CI job` (`core/foundation-store`, `core/foundation`) | `not claimed` | `hosted CI job` (`core/foundation-store`, `core/foundation`) |
@@ -140,8 +140,8 @@ describes a single-machine rehearsal and appears as `fixture only` in the
 
 ## Rehearsal records
 
-No trial record of the new core exists yet. These are the single-machine
-rehearsals the matrix cites as `fixture only`, all in the
+The matrix cites the following single-machine rehearsals as `fixture only`.
+They appear in the
 [three-guest cluster rehearsal results](../tools/lab/cluster-results.md).
 A record keeps what was observed, failures included. Other results in that
 file are on revisions the matrix does not cite; the
@@ -353,7 +353,7 @@ crate paths in ownership.
 | CVRL-122 | No `schedule` trigger and no deleted path | Met locally | `git grep schedule: -- .github/workflows` finds nothing; `node --test tools/ci/workflow-startup.test.mjs` |
 | CVRL-122 | Planner, gate, coverage, workflow-startup tests and actionlint pass | Met on GitHub | [Draft validation](https://github.com/seventwo-studio/canaveral/actions/runs/49590936165) ran the combined Node suite, source coverage and workflow lint. The queue checks compiled inventories. |
 | CVRL-122 | Docs-only, single-crate and shared-input pull requests select the right jobs | Met on GitHub | [Planner output and job lists](testing.md#hosted-planner-results) for [#288](https://github.com/seventwo-studio/canaveral/actions/runs/49578033733), [#287](https://github.com/seventwo-studio/canaveral/actions/runs/49577879886) and [#286](https://github.com/seventwo-studio/canaveral/actions/runs/49577665036) |
-| CVRL-123 | Decision: forward migration from 0.10.0; goldens frozen at `0.10.0-rc.1` | Met locally | `node tools/release/goldens.mjs check` (frozen at `v0.10.0-rc.1`, not yet tagged) |
+| CVRL-123 | Decision: forward migration from 0.10.0; goldens frozen at `0.10.0-rc.1` | Met locally | `node tools/release/goldens.mjs check` (frozen at [v0.10.0-rc.1](https://github.com/seventwo-studio/canaveral/releases/tag/v0.10.0-rc.1)) |
 | CVRL-123 | Decision: single-node support bar | Met by document | [releasing](releasing.md#what-a-release-contains); `tools/release/support.json`; D91 |
 | CVRL-123 | Decision: ad-hoc signed candidates; a final release refused | Met locally | `node --test tools/release/*.test.mjs`; the local `describe` recorded `adhoc` |
 | CVRL-123 | Decision: an administrator's tag is enough | Met locally | "release workflows keep write access in the publish job" in `workflow-startup.test.mjs`; `candidate.test.mjs` |
