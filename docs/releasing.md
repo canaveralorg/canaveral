@@ -358,8 +358,9 @@ unless every step passed or was skipped.
 The [Release](../.github/workflows/release.yaml) workflow runs on two events.
 Pushing an annotated `v*` tag publishes the release. The repository's tag
 ruleset lets only administrators create `v*` tags, so that tag is the only
-publish approval. A manual dispatch requires `dry_run` to be true, its
-default. A dispatch on `main` signs as `release.yaml@refs/heads/main`.
+publish approval. A manual dispatch requires `main` and `dry_run` set to true,
+including when rehearsing an annotated tag. It signs as
+`release.yaml@refs/heads/main`.
 The install script requires the identity at the release tag. Sigstore records
 the signing event publicly even during a rehearsal. Dispatches and tag pushes
 queue separately so a rehearsal cannot displace a pending publication.
@@ -394,10 +395,10 @@ gh workflow run release.yaml --ref main -f tag=v0.10.0-rc.1   # a dry run of a p
 
 | Job | Runs on | Does |
 | --- | --- | --- |
-| `resolve` | both | For a tag, checks out the annotated tag and resolves its `Candidate-Run` and `Candidate-Digest` trailers against the tagged commit and workspace version. Before tagging, takes the explicit run ID and digest and resolves the version and commit from a successful Release candidate dispatch on this repository's `main`. Both paths require an RC, unexpired `canaveral-<version>-candidate` and `candidate-record` artifacts, and an attestation for the `SHA256SUMS` digest |
-| `verify` | both | Runs `check-evidence.mjs --release <version>`, which refuses a final version with an unmet mandatory proof. Downloads both candidate artifacts and verifies the files and record against the resolved commit, version and digest. Before tagging, also checks the candidate commit's workspace version and the run ID in the record. Checks every file's provenance against the Release candidate workflow and candidate commit, and for a pre-tag run requires the provenance source ref to be `refs/heads/main`. Writes the [release notes](#write-the-release-notes) from the previous `v*` tag, runs the compatibility gate when that release published a `release.json`, and uploads the candidate, record and notes as `release-inputs` |
-| `sign` | both | Downloads the candidate, installs cosign with `sigstore/cosign-installer`, runs `cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS`, checks the bundle with `cosign verify-blob` against the identity `https://github.com/<repository>/.github/workflows/release.yaml@<ref>` and the issuer `https://token.actions.githubusercontent.com`, and uploads it as `release-signature` |
-| `publish-dry-run` | dispatch | Checks the record again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination dir` with the notes into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
+| `resolve` | both | Accepts `X.Y.Z-rc.N` and `X.Y.Z`. A tag must be annotated and match the workspace version and commit. Its `Candidate-Run` and `Candidate-Digest` trailers supply the inputs that a pre-tag rehearsal provides explicitly. Both paths require a successful Release candidate dispatch on this repository's `main`, one unexpired `canaveral-<version>-candidate` artifact and one unexpired `candidate-record`, and an attestation for the `SHA256SUMS` digest |
+| `verify` | both | Runs `check-evidence.mjs --release <version>`, which refuses a final version with an unmet mandatory proof. Downloads both candidate artifacts and verifies the files and record against the resolved commit, version and digest. Checks the candidate commit's workspace version and the run ID in the record. Verifies each file's provenance against the Release candidate workflow, the candidate commit and `refs/heads/main`. Writes the [release notes](#write-the-release-notes) from the previous published release, skipping drafts and unpublished tags. Requires its `release.json` for the compatibility gate. Uploads the candidate, record and notes as `release-inputs` |
+| `sign` | both | Downloads the verified `release-inputs` and checks the `SHA256SUMS` digest against the resolved digest. Installs cosign with `sigstore/cosign-installer`, runs `cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS`, checks the bundle with `cosign verify-blob` against the identity `https://github.com/<repository>/.github/workflows/release.yaml@<ref>` and the issuer `https://token.actions.githubusercontent.com`, and uploads it as `release-signature` |
+| `publish-dry-run` | dispatch | Downloads the same `release-inputs` used for signing, checks the record again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination dir` with the notes into the runner's temporary directory, then uploads the would-be release as `release-dry-run-<version>` |
 | `publish` | tag push | Downloads `release-inputs` and `release-signature` from the same run, checks the record against the tag's digest again, puts the signature beside `SHA256SUMS` and runs `cli.mjs publish --destination github` with the notes. The [publisher](#publish-a-release) marks a candidate as a prerelease; GitHub marks only a final release as the latest |
 | `postcheck` | tag push | On `ubuntu-24.04`, `ubuntu-24.04-arm` and `macos-15`: installs cosign, downloads the published `install.sh` without a token, runs `sh install.sh --version <version>`, checks that the installed `canaverald --version` and the archive's `canaveral --version` print the version, then runs `canaverald uninstall --purge-all-state-without-confirmation` |
 
@@ -444,8 +445,8 @@ When a job refuses:
 | Refusal | Meaning | Recovery |
 | --- | --- | --- |
 | `resolve`: not an annotated tag, or a trailer missing | The tag is lightweight or its message lost the trailers | Delete the tag (an administrator) before anything was published, and push an annotated tag with the printed trailers |
-| `resolve`: final version | A final release waits for Developer ID signing | None until [macOS signing](#macos-signing-and-final-releases) is enabled |
-| `resolve`: version or commit mismatch, run not a success, artifact expired | The tag names another version or commit than the candidate, or the candidate run is unusable | Dispatch a new candidate and tag its commit with a new `-rc.N` |
+| `plan` or `verify` refuses a final version | Signing is disabled, the macOS binaries lack Developer ID signatures, or mandatory proof is missing | Complete [macOS signing and the installer trials](#macos-signing-and-final-releases), then build and rehearse a new candidate |
+| `resolve` refuses the version, commit, run or artifacts | The tag names another version or commit than the candidate, or the candidate run is unusable | Build and rehearse a new candidate. Use the next `-rc.N` for an RC or a new patch version for a final release if the old tag already exists |
 | `verify`: evidence, record, digest or attestation | The bytes are not the attested, trialled candidate | Do not publish. Dispatch a new candidate |
 | `verify`: gate | The notes do not describe a state format change since the previous release | Add the printed `State format:` line to the pull request's compatibility section, which needs a new commit and a new candidate |
 | `publish`: tag points at another commit, a draft targets another commit, a differing asset | A release or draft for the tag already holds other bytes | Delete the draft release by hand if nothing was published, then rerun the workflow |
@@ -585,7 +586,10 @@ Set `previous` to the tag that supplied the downloaded manifest. The
 describes images and deployment. It has no core state formats. Only for
 `v0.9.0` to `0.10.0-rc.1`, the gate checks that manifest against its pinned
 SHA-256 and validates the new release record. An altered image manifest fails.
-Every other pair goes through the normal state format comparison.
+Every other pair goes through the normal state format comparison. If the
+`v0.10.0-rc.1` tag exists but its publication failed, finish that publication
+before advancing to another version. An unpublished tag cannot establish
+the first core compatibility baseline.
 
 When the previous release is `0.10.0-rc.1` or later, the gate also requires
 every `State format:` line of a changed format to contain the sentence "The

@@ -5273,6 +5273,9 @@ coverage:
           - release::verify compares consistent checksums with the release record
           - release::the asset list takes later additions
           - release::pre-tag resolve pins a successful main candidate and its digest without reading a tag
+          - release::final pre-tag and annotated-tag resolution require the same main build and evidence
+          - release::manual rehearsals run only on main and cannot sign as a tag
+          - release::the compatibility gate skips unpublished tags and requires a published manifest
           - release::the release workflow publishes a resolved candidate on its tag and dispatches only a pinned dry run
   - capabilities:
       - feature:release-trial-service-account
