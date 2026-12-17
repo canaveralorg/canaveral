@@ -149,18 +149,26 @@ case $verb in
     fi
     if [[ $1 == --start=false && $2 == --reconnect=false && $3 == --workdir && $4 == /opt/canaveral-lab ]]; then
       if [[ $9 == boot-guest ]]; then
+        probe=boot-probe
+        evidence='{}'
+        if [[ ${10} == renewal ]]; then
+          [[ $# == 19 && ${11} =~ ^[0-9a-f]{40}$ && $5 == cnv-lab-h[12] && $6 == /bin/bash && $7 == -c ]] || exit 2
+          probe=renewal-probe
+          evidence=$LAB_TEST_RENEWAL_JSON
+          set -- "${@:1:9}" "${@:12}"
+        fi
         [[ $6 == /bin/bash && $7 == -c && $# == 17 && $5 == cnv-lab-h[12] ]] || exit 2
         cat > "$LAB_TEST_ARCHIVE"
-        hang boot-probe
-        fail boot-probe
+        hang "$probe"
+        fail "$probe"
         jq -cn --arg id "${10}" --arg pin "${11}" --arg kernel "${12}" --arg initrd "${13}" \
-          --arg base "${14}" --arg marker "${15}" --argjson patch "${LAB_TEST_BOOT_PATCH:-null}" \
+          --arg base "${14}" --arg marker "${15}" --argjson patch "${LAB_TEST_BOOT_PATCH:-null}" --argjson extra "$evidence" \
           '{run_id:$id, commit:("a"*40), build_sha256:$pin, kernel_sha256:$kernel, initrd_sha256:$initrd,
             base_sha256:$base, marker:$marker, uid:1000, started:50, finished:55, kernel_release:"6.8.0",
-            qemu_package:"1:8.2.2+ds", result:"real_qemu_kvm_boot passed"} + $patch'
+            qemu_package:"1:8.2.2+ds", result:"real_qemu_kvm_boot passed"} + $extra + $patch'
         exit
       fi
-      [[ $6 == /bin/bash && $7 == -c && $9 == stage-guest && $# == 16 ]] || exit 2
+      [[ $6 == /bin/bash && $7 == -c && $9 == stage-guest && ( $# == 16 || $# == 17 ) ]] || exit 2
       cat > "$LAB_TEST_ARCHIVE"
       hang stage
       fail stage

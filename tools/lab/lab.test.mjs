@@ -1119,10 +1119,12 @@ const phase1Env = {
 
 const stageCommit = 'a'.repeat(40);
 const stageNames = ['canaverald', 'canaveral', 'qemu-helper', 'qemu-native'];
+const supervisedNames = [...stageNames, 'vm-supervisor'];
+const supervisorTest = 'node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_real_kvm_watchdog_halt';
 const stageHash = bytes => createHash('sha256').update(bytes).digest('hex');
 const stageJson = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
 function phase1Build(files) {
-  const binaries = files.map((bytes, i) => ({ name: stageNames[i], sha256: stageHash(bytes), size: bytes.length }));
+  const binaries = files.map((bytes, i) => ({ name: supervisedNames[i], sha256: stageHash(bytes), size: bytes.length }));
   return {
     target: 'linux-arm64', commit: stageCommit, versions: { canaverald: '0.10.0', canaveral: '0.10.0' },
     binaries, state_format: { schema: 3, raft: 2, snapshot: 'S1' }, openapi_sha256: stageHash('api\n'),
@@ -1273,6 +1275,12 @@ case "$1" in
     cp qemu-helper "$out/examples" ;;
   test)
     [[ " $* " == *' --no-run '* ]] || exit 2
+    if [[ " $* " == *' -p canaverald '* ]]; then
+      [[ " $* " == *' --features native-host-fixture '* && " $* " == *' --bin canaverald '* ]] || exit 2
+      jq -cn --arg exe "$out/canaverald" '{reason:"compiler-artifact",target:{name:"canaverald",kind:["bin"]},profile:{test:false},executable:$exe}'
+      jq -cn --arg exe "$PWD/vm-supervisor" '{reason:"compiler-artifact",target:{name:"canaverald",kind:["bin"]},profile:{test:true},executable:$exe}'
+      exit
+    fi
     cp qemu-native "$out"
     jq -cn --arg exe "$out/qemu-native" '{reason:"compiler-artifact",target:{name:"native",kind:["test"]},executable:$exe}' ;;
   *) exit 2 ;;
@@ -1282,7 +1290,7 @@ esac
 [[ $1 == tools/release/cli.mjs && $2 == describe && $3 == --build && $5 == --target && $6 == linux-arm64 ]] || exit 2
 cp release-build.json "$4/build.json"
 `);
-  const run = ref => spawnSync('bash', [builder, ref], {
+  const run = (...args) => spawnSync('bash', [builder, ...args], {
     cwd: lab.root, encoding: 'utf8', env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH },
   });
   assert.match(run('b'.repeat(40)).stderr, /clean checkout/);
@@ -1292,6 +1300,21 @@ cp release-build.json "$4/build.json"
   const bytes = readFileSync(join(dir, 'phase1.json'));
   assert.deepEqual(bytes, stageJson(build));
   assert.ok(result.stdout.includes(stageHash(bytes)));
+  const supervisor = join(source, 'vm-supervisor');
+  writeFileSync(supervisor, '#!/bin/sh\necho other: test\n', { mode: 0o755 });
+  assert.notEqual(run(stageCommit, '--supervised').status, 0);
+  const script = Buffer.from(`#!/bin/sh
+test "$*" = '--list --ignored --exact ${supervisorTest}' && echo '${supervisorTest}: test'
+`);
+  writeFileSync(supervisor, script);
+  const full = run(stageCommit, '--supervised');
+  assert.equal(full.status, 0, full.stderr);
+  const fullDir = /^directory=(.*)$/m.exec(full.stdout)[1];
+  assert.deepEqual(readFileSync(join(fullDir, 'phase1.json')), stageJson(phase1Build([...scripts, script])));
+  assert.deepEqual(readFileSync(join(fullDir, 'vm-supervisor')), script);
+  writeFileSync(supervisor, source);
+  assert.match(run(stageCommit, '--supervised').stderr, /builder path/);
+  assert.notEqual(run(stageCommit, '--unknown').status, 0);
   writeFileSync(join(source, 'qemu-native'), '#!/bin/sh\necho other: test\n');
   assert.notEqual(run(stageCommit).status, 0);
   writeFileSync(join(source, 'qemu-helper'), source);
@@ -1332,6 +1355,47 @@ test('phase1 guest verifies all bytes before probing and publishes only a comple
   assert.match(run().stderr, /published runtime differs/);
   assert.equal(read(binary), 'different');
   assert.deepEqual(readdirSync(runtimes), [pin]);
+});
+
+test('phase1 supervised staging verifies the optional fifth file and its ignored test on replay', t => {
+  const { lab, dir, files, stage } = stageFixture(t);
+  const fifth = phase1Elf('vm-supervisor');
+  const record = phase1Build([...files, fifth]);
+  writeFileSync(join(dir, 'vm-supervisor'), fifth);
+  const reply = stage({}, stageJson(record));
+  assert.equal(reply.status, 0, reply.stderr);
+  assert.deepEqual(readFileSync(lab.archive), Buffer.concat([stageJson(record), ...files, fifth]));
+  writeFileSync(join(dir, 'vm-supervisor'), phase1Elf('other'));
+  assert.match(stage({}, stageJson(record)).stderr, /vm-supervisor differs/);
+  record.binaries[4].name = 'other';
+  assert.match(stage({}, stageJson(record)).stderr, /Expected vm-supervisor/);
+  linuxStageTools(lab);
+  const receiver = readFileSync(new URL('./stage-guest.sh', import.meta.url), 'utf8');
+  const scripts = [...stageScripts(), Buffer.from(`#!/bin/sh
+test "$*" = '--ignored --list --exact ${supervisorTest}' && echo '${supervisorTest}: test'
+`)];
+  const manifest = stageJson(phase1Build(scripts));
+  const pin = stageHash(manifest);
+  const run = (parts, description = manifest) => {
+    const stream = [description, ...parts];
+    return spawnSync('bash', ['-c', receiver, 'stage-guest', stageCommit, stageHash(description),
+      ...stream.map(p => String(p.length))], {
+      env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH },
+      cwd: lab.root, input: Buffer.concat(stream), encoding: 'utf8',
+    });
+  };
+  const corrupt = [...scripts.slice(0, 4), Buffer.alloc(scripts[4].length)];
+  assert.match(run(corrupt).stderr, /SHA-256 mismatch for vm-supervisor/);
+  const missing = [...scripts.slice(0, 4), Buffer.from('#!/bin/sh\necho other: test\n')];
+  assert.match(run(missing, stageJson(phase1Build(missing))).stderr, /missing supervised/);
+  assert.match(run(scripts.slice(0, 4)).stderr, /invalid phase1.json/);
+  for (let i = 0; i < 2; i++) {
+    const result = run(scripts);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).build_sha256, pin);
+  }
+  writeFileSync(join(lab.root, 'runtimes', pin, 'vm-supervisor'), 'changed');
+  assert.match(run(scripts).stderr, /differs at vm-supervisor/);
 });
 
 // Header-only media fixtures. Neither the kernel nor the ELF runs in a test.
@@ -1452,6 +1516,65 @@ test('phase1 boot probe refuses altered hosts, media and stale receipts and hand
   assert.ok(!lab.calls().includes('stop'));
 });
 
+const generation = '12af3e50-e164-4ecd-93a7-b20534bef083';
+const observations = [
+  `QEMU run ${generation} boot marker observed at boot-clock 10000001000000000 ns (first due 10000090000000000 ns)`,
+  `run ${generation} first due 10000090000000000 ns, renewed request 10000012000000001 ns, renewed due 10000102000000001 ns`,
+  `QEMU run ${generation} reported Running at boot-clock 10000090000000001 ns (first due 10000090000000000 ns, renewed due 10000102000000001 ns)`,
+  `QEMU run ${generation} halt record observed at boot-clock 10000102000000001 ns (renewed completion bound 10000104200000001 ns); Stopped observed at 10000102000000003 ns`,
+];
+
+test('phase1 renewal probe binds the generation, times and test binaries to each owned host', async t => {
+  const { lab, args, env } = probeFixture(t);
+  const record = phase1Build(supervisedNames.map(phase1Elf));
+  const manifest = join(lab.root, 'phase1.json');
+  writeFileSync(manifest, stageJson(record));
+  args[0] = 'renewal-probe';
+  args[2] = stageHash(stageJson(record));
+  args.push(manifest);
+  const evidence = {
+    result: supervisorTest + ' passed', observations,
+    helper_sha256: record.binaries[2].sha256, supervisor_sha256: record.binaries[4].sha256,
+  };
+  env.LAB_TEST_RENEWAL_JSON = JSON.stringify(evidence);
+  assert.match(lab.run(args.slice(0, -1), env).stderr, /phase1.json/);
+  assert.match(lab.run([args[0], 'cnv-lab-c1', ...args.slice(2)], env).stderr, /phase1 host/);
+  assert.match(lab.run(args, phase1Env).stderr, /running guest/);
+  assert.match(lab.run([args[0], args[1], '0'.repeat(64), ...args.slice(3)], env).stderr, /builder pin/);
+  const second = lab.run(['create', 'cnv-lab-h2'], phase1Env);
+  assert.equal(second.status, 0, second.stderr);
+  for (const host of ['cnv-lab-h1', 'cnv-lab-h2']) {
+    args[1] = host;
+    const result = lab.run(args, env);
+    assert.equal(result.status, 0, result.stderr);
+    const receipt = JSON.parse(result.stdout);
+    assert.equal(receipt.guest, host);
+    assert.equal(receipt.generation, generation);
+    assert.equal(receipt.boot_clock_ns.renewed_sent, '10000012000000001');
+    assert.equal(receipt.boot_clock_ns.running, '10000090000000001');
+    assert.equal(receipt.supervisor_sha256, evidence.supervisor_sha256);
+  }
+  const changed = (i, from, to) => ({ observations: observations.map((line, j) => i === j ? line.replace(from, to) : line) });
+  for (const patch of [
+    { commit: 'b'.repeat(40) }, { helper_sha256: '0'.repeat(64) }, { supervisor_sha256: '0'.repeat(64) },
+    { observations: observations.slice(1) }, { result: 'real_qemu_kvm_boot passed' },
+    changed(3, generation, generation.replace('12af', 'ffaa')),
+    changed(2, '10000090000000001', '10000090000000000'),
+    changed(3, '10000102000000001', '10000102000000000'),
+    changed(3, '10000102000000003', '10000104200000002'),
+    changed(1, '10000012000000001', '10000012000000002'),
+  ]) {
+    const rejected = lab.run(args, { ...env, LAB_TEST_BOOT_PATCH: JSON.stringify(patch) });
+    assert.notEqual(rejected.status, 0);
+    assert.equal(rejected.stdout, '');
+    assert.match(rejected.stderr, /did not confirm|Invalid supervised/);
+  }
+  const interrupted = await lab.interrupt(args, { ...env, LAB_TEST_HANG: 'renewal-probe' });
+  assert.equal(interrupted.status, 143, interrupted.stderr);
+  assert.equal(existsSync(lab.path('.canaveral-lab-lock')), false);
+  assert.equal(stateOf(lab.path(args[1])), 'state ready');
+});
+
 test('phase1 guest boot verifies streams and executables and requires one passing lifecycle', t => {
   const lab = fixture(t);
   linuxStageTools(lab);
@@ -1472,8 +1595,21 @@ exec /usr/bin/stat "$@"
 set -eu
 if [[ $1 == -n && $2 == systemctl && $3 == stop ]]; then echo "$4" >> stopped; exit; fi
 [[ $1 == -n && $2 == systemd-run ]] || exit 2
-for flag in --wait --collect --pipe --uid=1001 --gid=1001 SupplementaryGroups=kvm KillMode=control-group RuntimeMaxSec=90s \
-  --unit=canaveral-lab-boot-${'1'.repeat(32)}.service /usr/bin/flock --nonblock --no-fork; do
+mode=boot
+limit=90s
+if [[ " $* " == *'/vm-supervisor '* ]]; then
+  mode=renewal
+  limit=420s
+  [[ " $* " == *'BindPaths='*'/.renewal-'*':/tmp '* ]] || exit 5
+  if [[ $BOOT_RESULT == retained ]]; then
+    for arg; do
+      if [[ \$arg == BindPaths=* ]]; then dir=\${arg#BindPaths=}; touch "\${dir%:/tmp}/state"; fi
+    done
+    exit 2
+  fi
+fi
+for flag in --wait --collect --pipe --uid=1001 --gid=1001 SupplementaryGroups=kvm KillMode=control-group RuntimeMaxSec=$limit \
+  --unit=canaveral-lab-$mode-${'1'.repeat(32)}.service /usr/bin/flock --nonblock --no-fork; do
   [[ " $* " == *" $flag "* ]] || exit 3
 done
 while [[ $1 != /usr/bin/env ]]; do shift; done
@@ -1483,6 +1619,7 @@ case $BOOT_RESULT in
   fail) exit 2 ;;
   empty) echo 'test result: ok. 0 passed; 0 failed; 0 ignored;'; exit ;;
   other) echo 'test another ... ok'; echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'; exit ;;
+  child) echo 'test ${supervisorTest} ... ok'; echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'; exit ;;
 esac
 exec "$@"
 `);
@@ -1508,8 +1645,8 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
   const args = ['1'.repeat(32), pin, stageHash(kernel), stageHash(initrd), stageHash(Buffer.alloc(1024 * 1024)), marker,
     String(kernel.length), String(initrd.length)];
   const script = readFileSync(new URL('./boot-guest.sh', import.meta.url), 'utf8');
-  function run(input = stream, result = 'pass') {
-    const reply = spawnSync('bash', ['-c', script, 'boot-guest', ...args], {
+  function run(input = stream, result = 'pass', params = args) {
+    const reply = spawnSync('bash', ['-c', script, 'boot-guest', ...params], {
       env: { ...process.env, PATH: bin + ':' + process.env.PATH, BOOT_RESULT: result },
       cwd: lab.root, input, encoding: 'utf8',
     });
@@ -1544,6 +1681,41 @@ echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
   assert.equal(receipt.kernel_release, '6.8.0');
   assert.equal(receipt.qemu_package, '1:8.2.2+ds');
   assert.equal(receipt.commit, stageCommit);
+
+  assert.notEqual(run(stream, 'pass', ['renewal', stageCommit, ...args]).status, 0);
+  files.push(Buffer.from(`#!/bin/bash
+set -eu
+[[ $* == '--ignored --exact ${supervisorTest} --test-threads=1 --color never' && -z \${BOOT_RESULT:-} ]]
+[[ -x $CNV_QEMU_HELPER && -f $CNV_QEMU_BASE && -s $CNV_QEMU_KERNEL && -s $CNV_QEMU_INITRD ]]
+echo 'test ${supervisorTest} ... '
+echo 'test ${supervisorTest} ... ok'
+echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'
+echo 'ok'
+echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'
+echo 'unrelated message' >&2
+${observations.map(s => "echo '" + s + "' >&2").join('\n')}
+`));
+  const full = stageJson(phase1Build(files));
+  const hash = stageHash(full);
+  const dir = join(lab.root, 'runtimes', hash);
+  mkdirSync(dir, { mode: 0o700 });
+  writeFileSync(join(dir, 'phase1.json'), full);
+  files.forEach((bytes, i) => writeFileSync(join(dir, supervisedNames[i]), bytes, { mode: 0o700 }));
+  const params = ['renewal', stageCommit, args[0], hash, ...args.slice(2)];
+  assert.match(run(stream, 'pass', ['renewal', 'b'.repeat(40), ...params.slice(2)]).stderr, /commit/);
+  const success = run(stream, 'pass', params);
+  assert.equal(success.status, 0, success.stderr);
+  assert.deepEqual(JSON.parse(success.stdout).observations, observations);
+  assert.equal(JSON.parse(success.stdout).supervisor_sha256, stageHash(files[4]));
+  assert.match(run(stream, 'child', params).stderr, /child and parent/);
+  assert.equal(readdirSync(lab.root).some(name => name.startsWith('.renewal-')), false);
+  const failed = run(stream, 'retained', params);
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /retained private worker state/);
+  const retained = readdirSync(lab.root).find(name => name.startsWith('.renewal-'));
+  assert.ok(existsSync(join(lab.root, retained, 'state')));
+  writeFileSync(join(dir, 'vm-supervisor'), 'changed');
+  assert.match(run(stream, 'pass', params).stderr, /digest mismatch/);
 });
 
 const hostAgent = (pid, dir) => `${pid} /opt/homebrew/bin/limactl hostagent --pidfile ${dir}/ha.pid`;

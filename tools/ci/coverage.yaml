@@ -268,6 +268,7 @@ coverage:
       - feature:lab_linux_phase1_profile
       - feature:lab_linux_phase1_runtime_staging
       - feature:lab_linux_phase1_boot_probe
+      - feature:lab_linux_phase1_renewal_probe
       - feature:lab_linux_phase1_nested_capacity
       - feature:lab_linux_phase1_inventory_integrity
       - feature:lab_linux_cluster_guest_provisioning
@@ -323,6 +324,8 @@ coverage:
           - "lab::phase1 boot probe binds both host slots to the staged runtime and identical media"
           - "lab::phase1 boot probe refuses altered hosts, media and stale receipts and handles cancellation"
           - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
+          - "lab::phase1 supervised staging verifies the optional fifth file and its ignored test on replay"
+          - "lab::phase1 renewal probe binds the generation, times and test binaries to each owned host"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
           - "lab::phase1 reserves the full six guests from the first create"
@@ -381,6 +384,8 @@ coverage:
           - "lab::phase1 boot probe binds both host slots to the staged runtime and identical media"
           - "lab::phase1 boot probe refuses altered hosts, media and stale receipts and handles cancellation"
           - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
+          - "lab::phase1 supervised staging verifies the optional fifth file and its ignored test on replay"
+          - "lab::phase1 renewal probe binds the generation, times and test binaries to each owned host"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
           - "lab::phase1 reserves the full six guests from the first create"
@@ -1519,6 +1524,19 @@ coverage:
           - canaveral_store::replication::tests::loss_clock_change_after_preflight_stops_before_storage_credit
           - canaveral_store::replication::tests::fresh_loss_waits_from_each_new_leaders_installation
           - canaveral_store::replication::tests::a_regaining_leader_restarts_the_loss_wait_without_a_clock_restart
+  - capabilities:
+      - trait:ConsensusGate.loss_timing
+      - feature:loss-protected-execution-inventory
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::cluster_records::protected::tests::lease_inventory_checks_both_keys_and_retains_retired_rows
+          - canaveral_store::replication::tests::loss_inventory::loss_wait_rounds_once_and_rejects_unqualified_limits
+          - canaveral_store::replication::tests::loss_inventory::loss_checks_every_protected_admission_on_one_host
+          - canaveral_store::replication::tests::loss_inventory::loss_keeps_the_retired_grant_tail_and_the_unrenewed_admission
+          - canaveral_store::replication::tests::loss_inventory::loss_after_writer_restart_requires_a_full_wait_for_the_same_admissions
+          - canaveral_store::replication::tests::loss_inventory::snapshot_refuses_a_protected_grant_without_its_inventory
+          - canaveral_store::replication::tests::loss_inventory::loss_flush_rechecks_the_bounds_after_confirmation_preflight
   - capabilities:
       - feature:loss-wait-after-grant-recovery
     checks:
@@ -3250,6 +3268,43 @@ coverage:
         tests:
           - lease-model::witnesses/LossTurnover/none/NoInstallationBoundTurnover/NoInstallationBoundTurnover
           - lease-model::witnesses/LossTurnover/none/NoCutoffBoundTurnover/NoCutoffBoundTurnover
+  - capabilities:
+      - feature:lease-model-scheduled-loss-recovery
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/LossReplay/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-loss-recovery
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossReplay/lose-sample/GrantRecovered
+          - lease-model::mutations/LossReplay/lose-pending/GrantRecovered
+          - lease-model::mutations/LossReplay/torn-row/GrantRecovered
+          - lease-model::mutations/LossReplaySafety/lose-pending/Guarantee
+          - lease-model::mutations/LossReplay/first-cutoff/FullWait
+          - lease-model::mutations/LossReplay/count-catchup/FullWait
+          - lease-model::mutations/LossReplaySafety/count-catchup/Guarantee
+          - lease-model::mutations/LossReplay/reuse-sample/SampleBound
+          - lease-model::mutations/LossReplay/reuse-slot/SampleBound
+          - lease-model::mutations/LossReplay/keep-anchor/FullWait
+          - lease-model::mutations/LossReplay/short-receipt/ExactCredits
+          - lease-model::mutations/LossReplaySafety/short-receipt/ExactCommit
+          - lease-model::mutations/LossReplay/volatile-pin/PinsExact
+          - lease-model::mutations/LossReplay/forget-overwrite/PinsExact
+          - lease-model::mutations/LossReplay/record-conflict/RecordsExact
+          - lease-model::mutations/LossReplay/unapplied-predecessor/Assigned
+          - lease-model::mutations/LossReplay/reuse-intent/Assigned
+  - capabilities:
+      - feature:lease-model-witness-loss-recovery
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossReplay/none/NoCrashBeforeRetry/NoCrashBeforeRetry
+          - lease-model::witnesses/LossReplay/none/NoCrashAfterRetry/NoCrashAfterRetry
+          - lease-model::witnesses/LossReplay/none/NoRecoveredInheritance/NoRecoveredInheritance
+          - lease-model::witnesses/LossReplay/none/NoLiveRecovery/NoLiveRecovery
   - capabilities:
       - feature:lease-model-scheduled-membership-turnover
     checks:
@@ -8515,6 +8570,7 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::node_reenrolment_clears_previous_incarnation_cleanup_runs
           - canaveral_domain::apply::cluster_tests::permanent_tests::routine_observations_leave_receipts_for_stop_and_release_needs_unassign
           - canaveral_domain::apply::cluster_tests::permanent_tests::permit_pins_its_compute_reservation_and_not_a_reused_one
+          - canaveral_domain::apply::cluster_tests::permanent_tests::stopped_vm_can_move_to_a_host_with_the_same_reservation_revision
           - canaveral_domain::apply::cluster_tests::permanent_tests::terminal_reports_record_each_fact_once_and_leave_budgets_free
   - capabilities:
       - error:node_has_direct_reservations
@@ -8755,6 +8811,9 @@ coverage:
           - canaverald::compute::protected::tests::a_refused_record_may_only_stop_a_surviving_run
           - canaverald::compute::protected::tests::an_admission_for_another_execution_is_refused
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_stop
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
           - canaverald::compute::protected::tests::renewal::a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge
           - canaverald::compute::protected::tests::renewal::interrupted_prepare_cannot_change_or_drop_the_renewal_pin
           - canaverald::compute::protected::tests::renewal::only_the_admitted_live_generation_can_open_the_mailbox
@@ -10755,6 +10814,9 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::control::renewal_tests::signing_rechecks_retired_admission_after_confirmation
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_stop
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::protected_admission_is_internal_immutable_and_bound_to_the_active_execution
@@ -12814,7 +12876,7 @@ unhosted:
 uncovered:
   # These packages remain gated in the lease acceptance table.
   - capability: feature:lease-declare-loss
-    reason: LossCommit checks timed quorum commitment and independent pin retirement in a bounded log. LossSample assumes commitment for both phases. LossPhases covers a two-phase retry. LossTurnover checks four orders of two renewals and two elections. Store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
+    reason: LossCommit checks timed quorum commitment and exact pin retirement. LossReplay combines two renewals, restart and two-phase loss through inheritance or retry in scheduled runs. General store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority

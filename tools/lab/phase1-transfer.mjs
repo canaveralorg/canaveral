@@ -24,7 +24,7 @@ export function read(path, limit) {
 }
 
 // Keep the verified bytes in memory until the guest has received them.
-export async function transfer(guest, receiverName, args, files) {
+export async function transfer(guest, receiverName, args, files, timeoutMs = 180_000) {
   const receiver = readFileSync(new URL(`./${receiverName}.sh`, import.meta.url), 'utf8');
   const child = spawn('limactl', [
     '--tty=false', 'shell', '--start=false', '--reconnect=false', '--workdir', '/opt/canaveral-lab',
@@ -44,7 +44,7 @@ export async function transfer(guest, receiverName, args, files) {
   }
   process.once('SIGTERM', cancel);
   process.once('SIGINT', cancel);
-  const timer = setTimeout(cancel, 180_000);
+  const timer = setTimeout(cancel, timeoutMs);
   let output = '';
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', chunk => {
