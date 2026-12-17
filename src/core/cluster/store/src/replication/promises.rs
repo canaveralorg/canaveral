@@ -215,6 +215,9 @@ impl Journal {
                 || !request.matches_execution(execution)
                 || !protected_host_failover(&rows)?
                 || !has_committed_execution(tx, execution)?
+                // A restart may enable promises after this voter has already
+                // acknowledged a transition that its state machine has yet to apply.
+                || super::persistence::has_unapplied_membership(tx)?
             {
                 return Ok(None);
             }
@@ -404,11 +407,12 @@ fn room_for_reply(
     Ok(count.saturating_sub(stale.len() as i64) < limit as i64)
 }
 
-pub(super) fn activation_held(tx: &Connection) -> StorageResult<bool> {
+pub(super) fn activation_hold(tx: &Connection) -> StorageResult<Option<LossSubject>> {
     Ok(Journal::read(tx)?
         .reservations
         .iter()
-        .any(|hold| matches!(hold.request.scope, PromiseScope::Activation { .. })))
+        .find(|hold| matches!(hold.request.scope, PromiseScope::Activation { .. }))
+        .map(|hold| hold.request.target))
 }
 
 /// Only consulted for a newly written loss, including the leader's own copy.
@@ -420,12 +424,23 @@ pub(super) fn holds_target(tx: &Connection, target: LossSubject) -> StorageResul
 }
 
 pub(super) fn scope_drained(tx: &Connection, scope: &PromiseScope) -> StorageResult<bool> {
-    Ok(!Journal::read(tx)?.reservations.iter().any(|hold| {
-        let held = &hold.request.scope;
-        held == scope
-            || (matches!(scope, PromiseScope::Activation { .. })
-                && (matches!(held, PromiseScope::Legacy(_)) || held.voters() == scope.voters()))
-    }))
+    Ok(scope_hold(tx, scope)?.is_none())
+}
+
+pub(super) fn scope_hold(
+    tx: &Connection,
+    scope: &PromiseScope,
+) -> StorageResult<Option<LossSubject>> {
+    Ok(Journal::read(tx)?
+        .reservations
+        .iter()
+        .find(|hold| {
+            let held = &hold.request.scope;
+            held == scope
+                || (matches!(scope, PromiseScope::Activation { .. })
+                    && (matches!(held, PromiseScope::Legacy(_)) || held.voters() == scope.voters()))
+        })
+        .map(|hold| hold.request.target))
 }
 
 #[test]

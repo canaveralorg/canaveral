@@ -688,7 +688,9 @@ impl RaftLogStorage<Types> for Backend {
                     fault.reach(crate::tests::Point::BeforeMembershipAppend);
                 }
                 let tx = handle.connection.transaction().map_err(sql_error)?;
-                if !crate::replication::membership_seal::admits(&db, &tx, &entries)? {
+                if crate::replication::membership_seal::admits(&db, &tx, &entries)?
+                    != crate::replication::membership_seal::Admission::Allowed
+                {
                     db.mark_gate_fault();
                     return Err(StoreError::Unavailable);
                 }

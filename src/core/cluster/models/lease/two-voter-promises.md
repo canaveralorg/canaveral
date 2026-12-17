@@ -166,9 +166,15 @@ review and 0.41 seconds after it. The focused mutation run went from
   The store refuses new unbound reservations and continues to drain
   persisted unbound holds. Latest replies have individual local Raft
   state rows by target, execution and activation. A reservation updates
-  only its reply row, and exact retries do not rewrite reply rows. The
-  journal reads its durable holds when admitting membership, including
-  after lease awareness has been turned off locally.
+  only its reply row, and exact retries do not rewrite reply rows.
+  A voter shares its 512 reply rows across all hosts. Rows backed by
+  live grants in applied activations retain their reply history. At
+  capacity the voter prunes retired scopes and executions and refuses
+  new streams if all rows are still needed. It also refuses reservations
+  while a membership or control entry is durably present beyond its
+  applied prefix.
+  Membership append preflight advances the durable hold clock, including
+  on a voter that restarted with lease awareness disabled.
 - The enrolment channel has a separate `promise_v1` request and reply.
   Hosts can verify a majority of voter attestations per applied list to
   pin its activation without changing existing checkpoint signatures.

@@ -1655,6 +1655,8 @@ coverage:
           - canaveral_store::replication::tests::loss_inventory::promises::sealed_joint_promise_replies_keep_independent_list_streams
           - canaveral_store::replication::tests::loss_inventory::promises::sealed_retiring_voter_refuses_a_bound_promise_before_final_apply
           - canaveral_store::replication::tests::loss_inventory::promises::restarted_voter_requires_a_seal_until_its_bound_hold_drains
+          - canaveral_store::replication::tests::loss_inventory::promises::voter_reenabled_after_restart_cannot_promise_across_an_unapplied_transition
+          - canaveral_store::replication::tests::loss_inventory::promises::ordinary_membership_is_legacy_only_for_lease_aware_voters
           - canaveral_store::replication::tests::loss_inventory::promises::reply_capacity_preserves_live_rows_and_prunes_a_retired_execution
           - canaveral_store::replication::tests::loss_inventory::promises::execution_bound_promise_refuses_a_stable_three_voter_roster
           - canaveral_store::replication::tests::promises::a_discontinuity_restarts_each_original_hold_and_catch_up_earns_no_time

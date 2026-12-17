@@ -197,6 +197,32 @@ pub(super) fn log_bytes(tx: &Connection, index: u64) -> StorageResult<Option<Vec
     .map_err(database::sql_error)
 }
 
+pub(super) fn has_unapplied_membership(tx: &Connection) -> StorageResult<bool> {
+    let Some(applied) = raft::last_applied(tx)? else {
+        return Ok(true);
+    };
+    let mut statement = tx
+        .prepare("SELECT entry FROM raft_log WHERE position > ?1")
+        .map_err(database::sql_error)?;
+    let mut rows = statement
+        .query([database::sql_index(applied.index)?])
+        .map_err(database::sql_error)?;
+    while let Some(row) = rows.next().map_err(database::sql_error)? {
+        let bytes: Vec<u8> = row.get(0).map_err(database::sql_error)?;
+        if membership_payload(&database::decode::<Entry>(&bytes)?.payload) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn membership_payload(payload: &raft::Payload) -> bool {
+    matches!(
+        payload,
+        raft::Payload::Membership(_) | raft::Payload::Control(..)
+    )
+}
+
 pub(super) fn log_at(tx: &Connection, index: u64) -> StorageResult<Option<LogId>> {
     if let Some(bytes) = log_bytes(tx, index)? {
         return Ok(Some(database::decode::<Entry>(&bytes)?.log_id));
@@ -236,7 +262,7 @@ pub(super) async fn admit_local(
     let gate = db.gate().expect("replicated store gate").1.clone();
     db.run(move |handle| {
         if payloads.iter().any(|payload| {
-            matches!(payload, raft::Payload::Normal(raft::Prepared::LeaderConfirmation { request, .. })
+            membership_payload(payload) || matches!(payload, raft::Payload::Normal(raft::Prepared::LeaderConfirmation { request, .. })
                 if gate.loss_subject(request.command()).is_some())
         }) {
             super::promises::refresh(&mut handle.connection, &database, gate.as_ref())?;
@@ -246,7 +272,7 @@ pub(super) async fn admit_local(
             .transaction()
             .map_err(database::sql_error)?;
         let Some(tail) = raft::durable_tail(&tx)? else {
-            return Ok(None);
+            return Ok((None, false));
         };
         let next = tail.index + 1;
         let leader = vote.leader_id().to_committed();
@@ -259,7 +285,8 @@ pub(super) async fn admit_local(
             })
             .collect::<Vec<_>>();
         super::loss_retention::admit_local(&tx, &entries, database.loss_retention_limits())?;
-        let allowed = super::membership_seal::admits(&database, &tx, &entries)? && super::loss_history::admit(
+        let membership = super::membership_seal::admits(&database, &tx, &entries)?;
+        let allowed = membership == super::membership_seal::Admission::Allowed && super::loss_history::admit(
             &tx,
             &database,
             gate.as_ref(),
@@ -285,10 +312,20 @@ pub(super) async fn admit_local(
             // evidence and pins wait for the real append.
             super::loss_history::save_preflight(&handle.connection, anchor, allowed)?;
         }
-        Ok(allowed.then(|| (tail, entries.last().expect("nonempty write batch").log_id)))
+        Ok((
+            allowed.then(|| (tail, entries.last().expect("nonempty write batch").log_id)),
+            membership == super::membership_seal::Admission::Hold,
+        ))
     })
     .await
     .map_err(raft::io_error)
+    .and_then(|(position, hold)| {
+        if hold {
+            Err(io::Error::new(io::ErrorKind::WouldBlock, "membership change awaits promise drain"))
+        } else {
+            Ok(position)
+        }
+    })
 }
 
 pub(super) fn permits(
@@ -345,10 +382,11 @@ pub(super) async fn admit_append(
     let database = db.clone();
     db.run(move |handle| {
         if request.entries.iter().any(|entry| {
-            matches!(
-                super::loss_history::classified(gate.as_ref(), entry),
-                Some((_, super::LeaderCommandPhase::Confirmation { .. }, _))
-            )
+            membership_payload(&entry.payload)
+                || matches!(
+                    super::loss_history::classified(gate.as_ref(), entry),
+                    Some((_, super::LeaderCommandPhase::Confirmation { .. }, _))
+                )
         }) {
             super::promises::refresh(&mut handle.connection, &database, gate.as_ref())?;
         }
@@ -584,7 +622,8 @@ fn check_append(
         if conflicting_previous.is_some() {
             return Ok(None);
         }
-        if !super::membership_seal::admits(db, tx, suffix)?
+        if super::membership_seal::admits(db, tx, suffix)?
+            != super::membership_seal::Admission::Allowed
             || !super::loss_history::admit(tx, db, gate, previous, suffix, Some(vote))?
         {
             return Ok(Some(AppendRefusal::Deferred));
