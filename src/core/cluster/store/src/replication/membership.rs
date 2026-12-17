@@ -634,7 +634,13 @@ impl Replication {
                 )],
             )
             .await
-            .map_err(|_| MembershipError::Unavailable)?
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::WouldBlock {
+                    MembershipError::InProgress
+                } else {
+                    MembershipError::Unavailable
+                }
+            })?
             .ok_or(MembershipError::Unavailable)?
         } else {
             let tail = self

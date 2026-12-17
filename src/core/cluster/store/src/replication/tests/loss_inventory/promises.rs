@@ -325,6 +325,23 @@ async fn retiring_voter_cannot_reserve_in_an_unsealed_joint_transition() {
     let without_keys = retiring.reserve_promise(request.clone()).await.unwrap();
     *group.gates[1].seal_key.lock().unwrap() = Some(control_fixture_keys()[1].clone());
     let keys_without_seal = retiring.reserve_promise(request.clone()).await.unwrap();
+    // An older joint entry can leave a newly opted-in voter with a final
+    // entry to check. The voter still requires the retiring-list seal.
+    let database = retiring.database.clone();
+    let admission = database.clone();
+    let proof = database.run(move |handle| {
+        let tx = &handle.connection;
+        let pending = super::super::super::control::control_state(tx)?.pending.unwrap();
+        let membership = raft_state(tx, crate::raft::MEMBERSHIP)?.unwrap();
+        let tail = crate::raft::durable_tail(tx)?.unwrap();
+        let final_entry = transition_entry(&membership, tail, &pending, authority);
+        assert!(matches!(&final_entry.payload, Payload::Control(_, effect) if effect.step == MembershipStep::Final));
+        super::super::super::membership_seal::admits(&admission, tx, &[final_entry])
+    }).await.unwrap();
+    assert_eq!(
+        proof,
+        super::super::super::membership_seal::Admission::Refused
+    );
     *group.gates[1].seal_key.lock().unwrap() = None;
 
     apply_test_membership(leader, operation, joint)
@@ -406,91 +423,209 @@ async fn execution_bound_promise_refuses_a_stable_three_voter_roster() {
     group.close().await;
 }
 
+async fn assert_no_replacement(store: &SqliteStore, request: &PromiseRequest) {
+    use crate::replication::{ReplacementObservation, ReplacementStep};
+    let execution = request.execution.unwrap();
+    let result = store
+        .advance_stateless_replacement(execution.node, &mut ReplacementObservation::default())
+        .await;
+    assert!(matches!(
+        result,
+        Ok(ReplacementStep::LossNotConfirmed) | Err(StoreError::Unavailable)
+    ));
+    assert!(store
+        .stateless_replacement_receipt(execution.execution_generation)
+        .await
+        .unwrap()
+        .is_none());
+}
+
 #[tokio::test(start_paused = true)]
 async fn restarted_voter_requires_a_seal_until_its_bound_hold_drains() {
-    let mut group = Group::start_config(review_seed(559), 3, 2, GateMode::Test, true).await;
+    // Exercise both the leader's local preflight and the receiving voter's
+    // append preflight. The joint configuration needs both old voters.
+    for holder in [0, 1] {
+        let mut group = Group::start_config(review_seed(559), 3, 2, GateMode::Test, true).await;
+        let (authority, run, request) = admit_for_promise(&group).await;
+        commit_ordinary_grant(&group, authority, run).await;
+        for index in 0..3 {
+            enable_failover_fixture(group.node(index)).await;
+        }
+        assert_eq!(
+            group
+                .node(holder)
+                .reserve_promise(request.clone())
+                .await
+                .unwrap(),
+            Some(request.clone())
+        );
+        group.stop(holder).await;
+        for gate in &group.gates {
+            *gate.seal_key.lock().unwrap() = None;
+        }
+        group.restart(holder).await;
+        assert_eq!(group.leader(usize::MAX).await, 0);
+        let leader = group.node(0);
+        let intent = MembershipIntent {
+            operation_id: Uuid::from_u128(55_523),
+            expected_revision: authority.membership,
+            change: MembershipChange::Transition {
+                voters: [group.id(0), group.id(2)].into(),
+                departing: [(group.id(1), DepartingVoter::Remove)].into(),
+            },
+        };
+        let prepared = leader.prepare_membership(intent.clone()).await.unwrap();
+        group.applied(holder, prepared.index).await;
+
+        let origin = 100 + holder as u128;
+        let first = 20 + LEASE_DURATION_NS;
+        loss_clock(&group.gates[holder], origin, first);
+        let result = leader
+            .apply_membership(intent.operation_id, authority.membership)
+            .await;
+        if holder == 0 {
+            assert_eq!(result, Err(MembershipError::InProgress));
+        } else {
+            assert_eq!(result, Err(MembershipError::Unavailable));
+        }
+        assert_eq!(
+            leader.view().await.unwrap().committed.voter_sets,
+            vec![[group.id(0), group.id(1)].into()]
+        );
+        assert_no_replacement(leader, &request).await;
+
+        // The first preflight after restart rebases the original hold.
+        // Advancing the clock is enough for Raft to drain it on the next append.
+        loss_clock(&group.gates[holder], origin, first + LEASE_DURATION_NS + 1);
+        let receipt = tokio::time::timeout(TEST_TIMEOUT, async {
+            loop {
+                let revision = leader.view().await.unwrap().committed.revision.unwrap();
+                match apply_test_membership(leader, intent.operation_id, revision).await {
+                    Ok(receipt) => break receipt,
+                    Err(
+                        MembershipError::InProgress
+                        | MembershipError::Unavailable
+                        | MembershipError::StaleRevision,
+                    ) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("transition refused: {error:?}"),
+                }
+            }
+        })
+        .await
+        .expect("transition must finish without a manual refresh");
+        group.applied(0, receipt.position.index).await;
+        assert_eq!(
+            leader.view().await.unwrap().committed.voter_sets,
+            vec![[group.id(0), group.id(2)].into()]
+        );
+        group.close().await;
+    }
+}
+
+fn transition_entry(
+    current: &crate::raft::Membership,
+    previous_log: LogId,
+    pending: &PendingMembership,
+    authority: LeaderCommandAuthority,
+) -> Entry {
+    let (step, members) = super::super::super::control::next_config(
+        current,
+        &pending.intent.change,
+        authority.leader,
+    )
+    .unwrap();
+    Entry {
+        log_id: LogId::new(*previous_log.committed_leader_id(), previous_log.index + 1),
+        payload: Payload::Control(
+            members,
+            MembershipEffect {
+                operation_id: pending.intent.operation_id,
+                intent_position: pending.position,
+                previous: Revision::from_log_id(current.log_id().unwrap().to_owned()),
+                step,
+                seal_required: false,
+                domain_effect: None,
+                lease_seal: None,
+            },
+        ),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn voter_reenabled_after_restart_cannot_promise_across_an_unapplied_transition() {
+    use openraft::storage::{IOFlushed, RaftLogStorage};
+    let mut group = Group::start_config(review_seed(561), 3, 2, GateMode::Test, true).await;
     let (authority, run, request) = admit_for_promise(&group).await;
     commit_ordinary_grant(&group, authority, run).await;
-    let retiring = group.node(1);
-    enable_failover_fixture(retiring).await;
-    assert_eq!(
-        retiring.reserve_promise(request.clone()).await.unwrap(),
-        Some(request)
-    );
-
-    group.stop(1).await;
-    *group.gates[1].seal_key.lock().unwrap() = None;
-    group.restart(1).await;
-    let retiring = group.node(1);
-    assert!(!retiring.read_control_state().await.unwrap().seal_required);
-    assert!(!group.gates[1].lease_aware_membership());
-
+    for index in 0..3 {
+        enable_failover_fixture(group.node(index)).await;
+        *group.gates[index].seal_key.lock().unwrap() = None;
+    }
     let intent = MembershipIntent {
-        operation_id: Uuid::from_u128(55_523),
+        operation_id: Uuid::from_u128(55_525),
         expected_revision: authority.membership,
         change: MembershipChange::Transition {
             voters: [group.id(0), group.id(2)].into(),
             departing: [(group.id(1), DepartingVoter::Remove)].into(),
         },
     };
-    let prepared = group
-        .node(0)
-        .prepare_membership(intent.clone())
+    let prepared = group.node(0).prepare_membership(intent).await.unwrap();
+    group.applied(1, prepared.index).await;
+    let retiring = group.node(1);
+    let entries = retiring
+        .database
+        .run(move |handle| {
+            let tx = &handle.connection;
+            let pending = super::super::super::control::control_state(tx)?
+                .pending
+                .unwrap();
+            let membership = raft_state(tx, crate::raft::MEMBERSHIP)?.unwrap();
+            let tail = crate::raft::durable_tail(tx)?.unwrap();
+            let joint = transition_entry(&membership, tail, &pending, authority);
+            let Payload::Control(members, _) = &joint.payload else {
+                unreachable!()
+            };
+            let joint_config = crate::raft::Membership::new(Some(joint.log_id), members.clone());
+            let final_entry = transition_entry(&joint_config, joint.log_id, &pending, authority);
+            Ok(vec![joint, final_entry])
+        })
         .await
         .unwrap();
-    group.applied(1, prepared.index).await;
-    let database = retiring.database.clone();
-    let admits = || {
-        let database = database.clone();
-        let intent = intent.clone();
-        async move {
-            let admission = database.clone();
-            database
-                .run(move |handle| {
-                    let tx = &handle.connection;
-                    let membership = raft_state(tx, crate::raft::MEMBERSHIP)?.unwrap();
-                    let (step, target) = super::super::super::control::next_config(
-                        &membership,
-                        &intent.change,
-                        authority.leader,
-                    )
-                    .unwrap();
-                    assert_eq!(step, MembershipStep::Joint);
-                    let entry = Entry {
-                        log_id: LogId::new(
-                            *crate::raft::last_applied(tx)?
-                                .unwrap()
-                                .committed_leader_id(),
-                            prepared.index + 1,
-                        ),
-                        payload: Payload::Control(
-                            target,
-                            MembershipEffect {
-                                operation_id: intent.operation_id,
-                                intent_position: prepared,
-                                previous: authority.membership,
-                                step,
-                                seal_required: false,
-                                domain_effect: None,
-                                lease_seal: None,
-                            },
-                        ),
-                    };
-                    super::super::super::membership_seal::admits(&admission, tx, &[entry])
-                })
-                .await
-                .unwrap()
-        }
-    };
-    assert!(!admits().await);
-
-    let first = 20 + LEASE_DURATION_NS;
-    loss_clock(&group.gates[1], 101, first);
-    retiring.refresh_promise_reservations().await.unwrap();
-    assert!(!admits().await);
-    loss_clock(&group.gates[1], 101, first + LEASE_DURATION_NS + 1);
-    retiring.refresh_promise_reservations().await.unwrap();
-    assert!(admits().await);
+    let joint_index = entries[0].log_id.index;
+    let mut backend = crate::raft::Backend(retiring.database.clone());
+    for other in [0, 2] {
+        group.network.cut(group.id(other), group.id(1), true);
+        group.network.cut(group.id(1), group.id(other), true);
+    }
+    // The old two-voter quorum could already credit these durable appends.
+    // The retiring voter has received no commit or apply notification.
+    backend.append(entries, IOFlushed::noop()).await.unwrap();
+    drop(backend);
+    group.stop(1).await;
+    *group.gates[1].seal_key.lock().unwrap() = Some(control_fixture_keys()[1].clone());
+    let options = group.restart_options(1).await;
+    for other in [0, 2] {
+        group.network.cut(group.id(other), group.id(1), true);
+        group.network.cut(group.id(1), group.id(other), true);
+    }
+    group.nodes[1] = Some(
+        SqliteStore::open_replicated(group.path(1), group.marker(1), options)
+            .await
+            .unwrap(),
+    );
+    let retiring = group.node(1);
+    assert!(retiring.health().await.unwrap().last_applied.unwrap() < joint_index);
+    assert_eq!(
+        retiring.applied_promise_scopes().await.unwrap(),
+        vec![request.scope.clone()]
+    );
+    assert_eq!(
+        retiring.reserve_promise(request.clone()).await.unwrap(),
+        None
+    );
+    assert_no_replacement(retiring, &request).await;
     group.close().await;
 }
 
@@ -506,7 +641,7 @@ async fn reply_capacity_preserves_live_rows_and_prunes_a_retired_execution() {
     let voter = group.node(1);
     enable_failover_fixture(voter).await;
     let fixture = request.clone();
-    let (first_key, last_key, first_generation) = voter
+    let (first_key, scoped_key, last_key, first_generation) = voter
         .database
         .run(move |handle| {
             let tx = handle.connection.transaction().map_err(sql_error)?;
@@ -549,6 +684,7 @@ async fn reply_capacity_preserves_live_rows_and_prunes_a_retired_execution() {
             tx.commit().map_err(sql_error)?;
             Ok((
                 keys[0].clone(),
+                keys[1].clone(),
                 keys.pop().unwrap(),
                 Uuid::from_u128(56_000),
             ))
@@ -558,11 +694,11 @@ async fn reply_capacity_preserves_live_rows_and_prunes_a_retired_execution() {
 
     assert_eq!(voter.reserve_promise(request.clone()).await.unwrap(), None);
     let stale_key = first_key.clone();
-    voter
+    let retired_scope = voter
         .database
         .run(move |handle| {
-            let tx = &handle.connection;
-            assert!(raft_state::<PromiseRequest>(tx, &stale_key)?.is_some());
+            let tx = handle.connection.transaction().map_err(sql_error)?;
+            assert!(raft_state::<PromiseRequest>(&tx, &stale_key)?.is_some());
             assert_eq!(
                 tx.execute(
                     "DELETE FROM renewal_confirmations WHERE execution_id = ?1",
@@ -571,7 +707,19 @@ async fn reply_capacity_preserves_live_rows_and_prunes_a_retired_execution() {
                 .map_err(sql_error)?,
                 1
             );
-            Ok(())
+            // This reply still has its ordinary grant. Only its activation
+            // ceased to be current.
+            let mut retired = raft_state::<PromiseRequest>(&tx, &scoped_key)?.unwrap();
+            let PromiseScope::Activation { activation, .. } = &mut retired.scope else {
+                unreachable!()
+            };
+            activation.leader = Uuid::from_u128(55_526);
+            let key = retired.reply_key().unwrap();
+            tx.execute("DELETE FROM raft_state WHERE key = ?1", [scoped_key])
+                .map_err(sql_error)?;
+            crate::database::save_raft_state(&tx, &key, &retired)?;
+            tx.commit().map_err(sql_error)?;
+            Ok(key)
         })
         .await
         .unwrap();
@@ -584,6 +732,7 @@ async fn reply_capacity_preserves_live_rows_and_prunes_a_retired_execution() {
         .run(move |handle| {
             let tx = &handle.connection;
             assert!(raft_state::<PromiseRequest>(tx, &first_key)?.is_none());
+            assert!(raft_state::<PromiseRequest>(tx, &retired_scope)?.is_none());
             assert!(raft_state::<PromiseRequest>(tx, &last_key)?.is_some());
             let count: i64 = tx
                 .query_row(
@@ -592,10 +741,51 @@ async fn reply_capacity_preserves_live_rows_and_prunes_a_retired_execution() {
                     |row| row.get(0),
                 )
                 .map_err(sql_error)?;
-            assert_eq!(count, CAPACITY);
+            assert_eq!(count, CAPACITY - 1);
             Ok(())
         })
         .await
         .unwrap();
     group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn ordinary_membership_is_legacy_only_for_lease_aware_voters() {
+    use super::super::super::{control, membership_seal};
+    for managed in [false, true] {
+        let group = Group::start_config(review_seed(562), 2, 2, GateMode::Test, managed).await;
+        enable_seals(&group);
+        let database = group.node(0).database.clone();
+        let admission = database.clone();
+        let allowed = database
+            .run(move |handle| {
+                let tx = &handle.connection;
+                let membership: crate::raft::Membership =
+                    raft_state(tx, crate::raft::MEMBERSHIP)?.unwrap();
+                assert_eq!(control::trusted(&membership), managed);
+                let members = crate::raft::Voters::new(
+                    membership.get_joint_config().clone(),
+                    membership
+                        .nodes()
+                        .map(|(id, member)| (*id, member.clone()))
+                        .collect::<BTreeMap<_, _>>(),
+                )
+                .unwrap();
+                let tail = crate::raft::durable_tail(tx)?.unwrap();
+                let entry = Entry {
+                    log_id: LogId::new(*tail.committed_leader_id(), tail.index + 1),
+                    payload: Payload::Membership(members),
+                };
+                membership_seal::admits(&admission, tx, &[entry])
+            })
+            .await
+            .unwrap();
+        let expected = if managed {
+            membership_seal::Admission::Refused
+        } else {
+            membership_seal::Admission::Allowed
+        };
+        assert_eq!(allowed, expected);
+        group.close().await;
+    }
 }

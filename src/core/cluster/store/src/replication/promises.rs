@@ -200,6 +200,9 @@ impl Journal {
                 || !request.matches_execution(execution)
                 || !protected_host_failover(&rows)?
                 || !has_committed_execution(tx, execution)?
+                // A restart may enable promises after this voter has already
+                // acknowledged a transition that its state machine has yet to apply.
+                || super::persistence::has_unapplied_membership(tx)?
             {
                 return Ok(None);
             }
@@ -288,7 +291,6 @@ impl PromiseRequest {
         self.target == LossSubject::from(execution.node)
             && self.sent.origin == execution.boot_origin
             && self.duration_nanos == LEASE_DURATION_NS
-            // Once #365 lands, the voter identity carries the committed epoch.
             && matches!(&self.scope, PromiseScope::Activation { voters, .. }
                 if voters.iter().all(|voter| voter.installation_id == execution.installation_id
                     && voter.epoch == execution.epoch))
@@ -354,11 +356,12 @@ fn room_for_reply(tx: &Connection, scopes: &[PromiseScope]) -> StorageResult<boo
     Ok(count.saturating_sub(stale.len() as i64) < MAX_RESERVATIONS as i64)
 }
 
-pub(super) fn activation_held(tx: &Connection) -> StorageResult<bool> {
+pub(super) fn activation_hold(tx: &Connection) -> StorageResult<Option<LossSubject>> {
     Ok(Journal::read(tx)?
         .reservations
         .iter()
-        .any(|hold| matches!(hold.request.scope, PromiseScope::Activation { .. })))
+        .find(|hold| matches!(hold.request.scope, PromiseScope::Activation { .. }))
+        .map(|hold| hold.request.target))
 }
 
 /// Only consulted for a newly written loss, including the leader's own copy.
@@ -370,12 +373,23 @@ pub(super) fn holds_target(tx: &Connection, target: LossSubject) -> StorageResul
 }
 
 pub(super) fn scope_drained(tx: &Connection, scope: &PromiseScope) -> StorageResult<bool> {
-    Ok(!Journal::read(tx)?.reservations.iter().any(|hold| {
-        let held = &hold.request.scope;
-        held == scope
-            || (matches!(scope, PromiseScope::Activation { .. })
-                && (matches!(held, PromiseScope::Legacy(_)) || held.voters() == scope.voters()))
-    }))
+    Ok(scope_hold(tx, scope)?.is_none())
+}
+
+pub(super) fn scope_hold(
+    tx: &Connection,
+    scope: &PromiseScope,
+) -> StorageResult<Option<LossSubject>> {
+    Ok(Journal::read(tx)?
+        .reservations
+        .iter()
+        .find(|hold| {
+            let held = &hold.request.scope;
+            held == scope
+                || (matches!(scope, PromiseScope::Activation { .. })
+                    && (matches!(held, PromiseScope::Legacy(_)) || held.voters() == scope.voters()))
+        })
+        .map(|hold| hold.request.target))
 }
 
 #[test]
