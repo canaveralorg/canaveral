@@ -15,6 +15,9 @@ use tokio::runtime::Runtime;
 #[path = "process/kvm_tests.rs"]
 mod kvm;
 
+#[path = "process/move_tests.rs"]
+mod handoff;
+
 const CHILD: &str = "CNV_TEST_VM_SUPERVISOR_CHILD";
 const SETUP: Duration = Duration::from_secs(45);
 const CLEANUP: Duration = Duration::from_secs(30);
@@ -35,12 +38,22 @@ fn separate_supervisor_confirms_real_kvm_watchdog_halt() {
     exercise::<kvm::Kvm>("separate_supervisor_confirms_real_kvm_watchdog_halt", true);
 }
 
+#[derive(Serialize)]
+struct NativeHalt {
+    running_ns: u64,
+    halt_record_ns: u64,
+    stopped_ns: u64,
+}
+
 trait Guest {
+    fn move_media() -> Option<[u8; 32]> {
+        None
+    }
     type Backend: Driver + 'static;
     fn setup(root: &Path, installation: Uuid) -> (Self, Self::Backend, VmSpec)
     where
         Self: Sized;
-    fn before_renewal(&self, driver: &Self::Backend, run: &RunRef, first: Deadline);
+    fn before_renewal(&self, driver: &Self::Backend, run: &RunRef, first: Deadline) -> Option<u64>;
     fn after_disconnect(
         &self,
         driver: &Self::Backend,
@@ -48,7 +61,7 @@ trait Guest {
         first: Deadline,
         renewed: Deadline,
         observe: impl FnOnce() -> Observation,
-    );
+    ) -> Option<NativeHalt>;
 }
 
 struct Portable;
@@ -77,8 +90,9 @@ impl Guest for Portable {
         (Self, driver, spec)
     }
 
-    fn before_renewal(&self, driver: &MemoryDriver, _: &RunRef, _: Deadline) {
+    fn before_renewal(&self, driver: &MemoryDriver, _: &RunRef, _: Deadline) -> Option<u64> {
         driver.advance(Duration::from_secs(12));
+        None
     }
 
     fn after_disconnect(
@@ -88,7 +102,7 @@ impl Guest for Portable {
         first: Deadline,
         renewed: Deadline,
         observe: impl FnOnce() -> Observation,
-    ) {
+    ) -> Option<NativeHalt> {
         assert!(renewed.due.0 > first.due.0 + 1);
         driver.advance(Duration::from_nanos(renewed.duration_ns - 1));
         assert_eq!(
@@ -101,6 +115,7 @@ impl Guest for Portable {
             Observation::new(VmState::Unknown, Some(run.generation))
         );
         driver.advance(Duration::from_nanos(1));
+        None
     }
 }
 
@@ -123,13 +138,14 @@ fn exercise<G: Guest>(case: &str, native: bool) {
         let fd = rustix::io::fcntl_dupfd_cloexec(stdin.as_fd(), 3).unwrap();
         let _entered = rt.enter();
         let mut channel = UnixStream::from_std(Socket::from(fd)).unwrap();
-        let setup = rt.block_on(async {
+        let setup: Setup = rt.block_on(async {
             tokio::time::timeout(SETUP, read_frame(&mut channel, REPLY_LIMIT))
                 .await
                 .expect("Control setup timed out")
                 .unwrap()
         });
-        let stop = run_guest::<G>(&rt, &mut channel, setup);
+        let trust = HostRenewalTrust::from_verified_checkpoint(&setup.checkpoint).unwrap();
+        let stop = run_guest::<G>(&rt, &mut channel, setup, trust, None);
         rt.block_on(send(&mut channel, &stop));
         return;
     }
@@ -223,53 +239,16 @@ async fn control(stream: &mut UnixStream) {
     let (stop, server) =
         serve_renewal_listener(listener, store.clone(), directory.path().to_owned(), lane);
     let controller = control.actor();
-    send(
-        stream,
-        &Setup {
-            work,
-            subject,
-            controller,
-            checkpoint,
-        },
-    )
-    .await;
-    let claim: VmClaim = read_frame(stream, REQUEST_LIMIT).await.unwrap();
-    assert_eq!(claim.work, work);
-    let reply = client.authorize(claim).await.unwrap();
-    send(stream, &reply).await;
-    let next: Heartbeat = read_frame(stream, REQUEST_LIMIT).await.unwrap();
-    assert_eq!(next.execution, claim.heartbeat.execution);
-    assert_eq!(next.request.origin, claim.heartbeat.request.origin);
-    assert!(next.request.sent > claim.heartbeat.request.sent);
-    let term = store.leader_command_authority().await.unwrap().term;
-    let mut tls = connect_heartbeat(endpoint, &authority.certificate, (&client.key, &issued)).await;
-    send_heartbeat(&mut tls, next, Some(renewal::Attempt::new(term, false))).await;
-    let grant: Reply = read_frame(&mut tls, REPLY_LIMIT).await.unwrap();
-    drop(tls);
-    send(stream, &grant).await;
-    // The parent can read the halt report but can no longer send grants.
-    stream.shutdown().await.unwrap();
-    assert_eq!(
-        unassign(&store, controller, subject, work).await,
-        Applied::Rejected(ErrorCode::PermanentBusy)
-    );
-    // The accepted deadline is at most one lease from sending this reply.
-    let report: placement::VmStop =
-        tokio::time::timeout(LEASE + CLEANUP, read_frame(stream, REQUEST_LIMIT))
-            .await
-            .expect("missing halt report after lease and cleanup window")
-            .unwrap();
-    assert_eq!(report.work, work);
-    assert_eq!(report.execution, renewal::execution(next));
-    assert_eq!(
-        report.report.stop_evidence,
-        Some(StopEvidence::ExitConfirmed)
-    );
-    assert!(admission_for_run(&store, &report).await.is_some());
-    assert_eq!(
-        unassign(&store, controller, subject, work).await,
-        Applied::Rejected(ErrorCode::PermanentBusy)
-    );
+    let control = ControlLink {
+        store: &store,
+        controller,
+        checkpoint: &checkpoint,
+        endpoint,
+        ca: &authority.certificate,
+    };
+    let (report, _) = control
+        .until_halt(stream, &client, &issued, work, None)
+        .await;
     client.report(&report).await.unwrap();
     assert_eq!(admission_for_run(&store, &report).await, None);
     assert!(matches!(
@@ -286,7 +265,92 @@ async fn control(stream: &mut UnixStream) {
         .unwrap();
 }
 
-fn run_guest<G: Guest>(rt: &Runtime, channel: &mut UnixStream, setup: Setup) -> placement::VmStop {
+struct ControlLink<'a> {
+    store: &'a SqliteStore,
+    controller: NodeActor,
+    checkpoint: &'a Checkpoint,
+    endpoint: SocketAddr,
+    ca: &'a PublicControlCa,
+}
+
+impl ControlLink<'_> {
+    // A verified physical halt still leaves the reservation held. The caller
+    // must submit the exact report before a move or a release can succeed.
+    async fn until_halt(
+        &self,
+        stream: &mut UnixStream,
+        client: &VmClient,
+        issued: &Issued,
+        work: PermanentWork,
+        exclude_boot: Option<Uuid>,
+    ) -> (placement::VmStop, Heartbeat) {
+        let subject = client.subject;
+        assert_eq!(subject, issued.subject);
+        let controller = self.controller;
+        let store = self.store;
+        send(
+            stream,
+            &Setup {
+                work,
+                subject,
+                controller,
+                checkpoint: self.checkpoint.clone(),
+            },
+        )
+        .await;
+        let claim: VmClaim = read_frame(stream, REQUEST_LIMIT).await.unwrap();
+        assert_eq!(claim.work, work);
+        assert_ne!(
+            Some(renewal::execution(claim.heartbeat).boot_origin),
+            exclude_boot,
+            "both native workers reported the same boot"
+        );
+        let reply = client.authorize(claim).await.unwrap();
+        send(stream, &reply).await;
+        let next: Heartbeat = read_frame(stream, REQUEST_LIMIT).await.unwrap();
+        assert_eq!(next.execution, claim.heartbeat.execution);
+        assert_eq!(next.request.origin, claim.heartbeat.request.origin);
+        assert!(next.request.sent > claim.heartbeat.request.sent);
+        let term = store.leader_command_authority().await.unwrap().term;
+        let mut tls = connect_heartbeat(self.endpoint, self.ca, (&client.key, issued)).await;
+        send_heartbeat(&mut tls, next, Some(renewal::Attempt::new(term, false))).await;
+        let grant: Reply = read_frame(&mut tls, REPLY_LIMIT).await.unwrap();
+        drop(tls);
+        send(stream, &grant).await;
+        // The parent can read the halt report but can no longer send grants.
+        stream.shutdown().await.unwrap();
+        assert_eq!(
+            unassign(store, controller, subject, work).await,
+            Applied::Rejected(ErrorCode::PermanentBusy)
+        );
+        // The accepted deadline is at most one lease from sending this reply.
+        let report: placement::VmStop =
+            tokio::time::timeout(LEASE + CLEANUP, read_frame(stream, REQUEST_LIMIT))
+                .await
+                .expect("missing halt report after lease and cleanup window")
+                .unwrap();
+        assert_eq!(report.work, work);
+        assert_eq!(report.execution, renewal::execution(next));
+        assert_eq!(
+            report.report.stop_evidence,
+            Some(StopEvidence::ExitConfirmed)
+        );
+        assert!(admission_for_run(store, &report).await.is_some());
+        assert_eq!(
+            unassign(store, controller, subject, work).await,
+            Applied::Rejected(ErrorCode::PermanentBusy)
+        );
+        (report, next)
+    }
+}
+
+fn run_guest<G: Guest>(
+    rt: &Runtime,
+    channel: &mut UnixStream,
+    setup: Setup,
+    trust: HostRenewalTrust,
+    session: Option<handoff::Session>,
+) -> placement::VmStop {
     use std::os::unix::fs::PermissionsExt;
     let Setup {
         work,
@@ -312,7 +376,6 @@ fn run_guest<G: Guest>(rt: &Runtime, channel: &mut UnixStream, setup: Setup) -> 
         timer_quantum_ns: 1,
     })
     .unwrap();
-    let trust = HostRenewalTrust::from_verified_checkpoint(&checkpoint).unwrap();
     let host = ProtectedVmHost::new(
         subject.installation_id,
         subject.node_id,
@@ -355,7 +418,7 @@ fn run_guest<G: Guest>(rt: &Runtime, channel: &mut UnixStream, setup: Setup) -> 
             let started = binding.report();
             assert_eq!(started.inventory.state(), VmState::Running);
             let first = started.inventory.armed().unwrap().deadline;
-            guest.before_renewal(&driver, &run, first);
+            let marker_ns = guest.before_renewal(&driver, &run, first);
             binding
                 .check_renewal_admission(admitted.required_revocation)
                 .unwrap();
@@ -407,7 +470,7 @@ fn run_guest<G: Guest>(rt: &Runtime, channel: &mut UnixStream, setup: Setup) -> 
 
             // Withhold all supervisor ticks. Require the independent driver
             // timer to halt the exact generation before asking for a report.
-            guest.after_disconnect(&driver, &run, first, renewed, || {
+            let halt = guest.after_disconnect(&driver, &run, first, renewed, || {
                 host.observe_fixture(&*driver, work).unwrap()
             });
             assert_eq!(
@@ -425,6 +488,19 @@ fn run_guest<G: Guest>(rt: &Runtime, channel: &mut UnixStream, setup: Setup) -> 
                 .confirmed_stop(binding, work, &admitted, None)
                 .unwrap()
                 .expect("unconfirmed halt");
+            if let Some(session) = session {
+                assert_eq!(marker_ns.is_some(), session.native());
+                assert_eq!(halt.is_some(), session.native());
+                session.record(serde_json::json!({
+                    "session": session, "host": subject.node_id, "boot": boot,
+                    "workload": admitted.execution.workload_id, "execution": run.generation,
+                    "permit": work.permit.id, "first_sent_ns": first.sent.0,
+                    "first_due_ns": first.due.0, "marker_ns": marker_ns,
+                    "renewed_sent_ns": renewed.sent.0, "renewed_due_ns": renewed.due.0,
+                    "complete_by_ns": renewed.complete_by.0, "native_halt": halt,
+                    "confirmed_ns": by.0,
+                }));
+            }
             placement::VmStop {
                 work,
                 execution: admitted.execution,

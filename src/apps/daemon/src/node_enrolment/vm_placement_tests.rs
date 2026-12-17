@@ -1429,8 +1429,27 @@ impl Partition<'_> {
     }
 }
 
-async fn four_voter_move(cut: Cut) {
-    let _cluster = CLUSTER.lock().await;
+type VmListener = (tokio::sync::watch::Sender<()>, tokio::task::JoinHandle<()>);
+
+struct FourVoterLab {
+    voters: Vec<TestVoter>,
+    stores: Vec<Arc<SqliteStore>>,
+    network: canaveral_store::replication::MemoryNetwork,
+    old: usize,
+    checkpoint: Checkpoint,
+    source: VmClient,
+    issued: Issued,
+    other_key: KeyPair,
+    other: Issued,
+    work: PermanentWork,
+    revision: Version,
+    listeners: Vec<VmListener>,
+    lanes: Vec<Arc<renewal::Lane>>,
+    addresses: Vec<SocketAddr>,
+}
+
+// The caller holds CLUSTER through listener and store shutdown.
+async fn start_four_voter_lab() -> FourVoterLab {
     let (mut voters, stores, network, operator) = four_vm_voters().await;
     let old = elected(&voters, &stores, None).await;
     let checkpoint = control_proof::current(&stores[old]).await.unwrap();
@@ -1489,7 +1508,7 @@ async fn four_voter_move(cut: Cut) {
         ));
         lanes.push(lane);
     }
-    let mut source = VmClient {
+    let source = VmClient {
         key,
         subject: issued.subject,
         state: MemberState::vm_lab(addresses[old], issued.clone(), &checkpoint),
@@ -1499,6 +1518,44 @@ async fn four_voter_move(cut: Cut) {
     for (address, voter) in addresses.iter().zip(&voters) {
         drop(connect_heartbeat(*address, &voter.ca.certificate, (&source.key, &issued)).await);
     }
+    FourVoterLab {
+        voters,
+        stores,
+        network,
+        old,
+        checkpoint,
+        source,
+        issued,
+        other_key,
+        other,
+        work,
+        revision,
+        listeners,
+        lanes,
+        addresses,
+    }
+}
+
+async fn four_voter_move(cut: Cut) {
+    let _cluster = CLUSTER.lock().await;
+    let FourVoterLab {
+        voters,
+        stores,
+        network,
+        old,
+        checkpoint,
+        mut source,
+        issued,
+        other_key,
+        other,
+        work,
+        revision,
+        listeners,
+        lanes,
+        addresses,
+    } = start_four_voter_lab().await;
+    let store = &stores[old];
+    let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
     let authority = store.leader_command_authority().await.unwrap();
     let mut partition = Partition {
         old,
@@ -1704,6 +1761,10 @@ async fn four_voter_move(cut: Cut) {
     for replica in &stores {
         assert_eq!(admission_for_run(replica, &second).await, None);
     }
+    stop_four_voter_lab(listeners, stores).await;
+}
+
+async fn stop_four_voter_lab(listeners: Vec<VmListener>, stores: Vec<Arc<SqliteStore>>) {
     for (stop, server) in listeners {
         stop.send(()).unwrap();
         server.await.unwrap();

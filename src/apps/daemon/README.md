@@ -841,6 +841,14 @@ the grant channel. The child requires an independent driver halt before
 its next supervisor tick. The portable case uses simulated time. An
 ignored Linux variant checks the real QEMU watchdog on an approved worker.
 
+The [planned move fixture](../../../docs/lab.md#move-between-separate-vm-supervisors)
+uses two such owners. The coordinator runs four SQLite voters over the
+in-memory Raft network. It withholds destination work until Control commits
+the source stop over mTLS and all voters have applied the retirement.
+The portable test uses local relays and simulated VMs. The ignored KVM
+test requires two workers with the same pinned media and different boot
+identities. Both paths depend on the source returning its stop report.
+
 Production still needs a VM executor wired to reporting, a supervised
 process with a service interlock and platform timing evidence. The VM
 runner remains disconnected from `serve`.
