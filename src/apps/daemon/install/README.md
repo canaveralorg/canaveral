@@ -4,6 +4,19 @@ This crate installs the running daemon executable as a launchd job on Apple sili
 
 A same-version install verifies or repairs the service. Joining modes stage the account, managed configuration and executable before the service definition. The existing enrolment and learner admission commands run under that account. See [the joining procedure](INTEGRATION.md#install-a-member-into-an-existing-cluster). An upgrade verifies health for the journaled role before committing. A failed upgrade restores the previous executable and service definition.
 
+On Linux, `host-join` also provisions the dedicated `canaveral-supervisor`
+account and starts `canaveral-supervisor.service` after enrolment succeeds.
+The installer keeps the supervisor executable and protocol version in the
+release journal. A daemon-only upgrade or rollback keeps the same supervisor
+image running. Bump the supervisor protocol version when the wire or service
+contract requires replacement. Replacing the supervisor fences the slice
+until package 16 adds drain-first maintenance.
+The supervisor fences surviving VM scopes in `canaveral-vm.slice` before it
+accepts requests and again on stop. Keep-state removal preserves the supervisor
+journal and account. Purge removes them. The single-node bootstrap retains
+its existing unit, account and configuration bytes. Joining control nodes
+keep their existing service. Apple containment is tracked in CVRL-171.
+
 Upgrades compare the state formats of both releases: the SQLite schema, the Raft log format and the snapshot format. By default, all three must match and be known. `--allow-state-format-change` permits a change. The installer then copies the stopped state into its root-only asset directory before the new release starts. If the upgrade rolls back, it restores that copy before the previous release starts, so the previous release never opens state it cannot read. Writes the new release accepted after the copy are discarded by that rollback. The copy needs free space equal to the state's size, and a failed copy leaves the old release in place. A successful upgrade deletes the copy.
 
 The daemon keeps SQLite and its sidecars in the private `store/` subdirectory of the state directory. Uninstall keeps state and its account. Run `uninstall --purge` to remove state after confirming the installation name from the live daemon, or `uninstall --purge-all-state-without-confirmation` to remove it without prompting. The lock directory and its mode-0600 file remain to coordinate subsequent installer invocations.

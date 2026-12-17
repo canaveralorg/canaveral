@@ -432,23 +432,27 @@ fn run_guest<G: Guest>(
             else {
                 panic!("no renewal grant")
             };
-            let verified = VerifiedEnvelope::verify(
-                &STANDARD.decode(envelope).unwrap(),
-                &STANDARD.decode(signature).unwrap(),
-                trust.configuration().roster,
-            )
-            .unwrap();
-            let Message::Grant(grant) = verified.message() else {
-                panic!("no grant")
-            };
-            assert_eq!(grant.heartbeat, request);
-            assert_eq!(grant.issuer, controller.node_id);
-            assert_eq!(grant.required_revocation, admitted.required_revocation);
             let renewed = timing
                 .deadline(request.request.sent, LEASE_DURATION_NS)
                 .unwrap();
             assert!(renewed.due > first.due);
-            let accepted = binding.renewal_client().deliver(&verified);
+            let accepted = rt.block_on(crate::node_enrolment::supervisor::forward_grant_fixture(
+                root.join("renewal.sock"),
+                &trust,
+                crate::node_enrolment::supervisor::SignedRenewal {
+                    envelope: STANDARD.decode(envelope).unwrap(),
+                    signature: STANDARD.decode(signature).unwrap(),
+                },
+                |verified| {
+                    let Message::Grant(grant) = verified.message() else {
+                        panic!("no grant");
+                    };
+                    assert_eq!(grant.heartbeat, request);
+                    assert_eq!(grant.issuer, controller.node_id);
+                    assert_eq!(grant.required_revocation, admitted.required_revocation);
+                    binding.renewal_client().deliver(&verified)
+                },
+            ));
             assert_eq!(accepted.outcome, Some(SupervisorOutcome::Accepted(renewed)));
             let inventory = accepted.report.inventory;
             assert_eq!(inventory.generation(), Some(run.generation));

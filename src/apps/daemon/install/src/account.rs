@@ -97,12 +97,23 @@ fn id_exists(host: &impl Host, layout: Layout, number: u32, group: bool) -> Resu
 }
 
 pub(crate) fn plan(host: &impl Host, layout: Layout) -> Result<Account> {
+    plan_distinct(host, layout, None)
+}
+
+pub(crate) fn plan_distinct(
+    host: &impl Host,
+    layout: Layout,
+    other: Option<&Account>,
+) -> Result<Account> {
     refuse_existing(host, layout)?;
     let candidates = match layout.platform {
         Platform::Linux => 600..1000,
         Platform::MacOs => 400..500,
     };
     for number in candidates {
+        if other.is_some_and(|other| number == other.uid || number == other.gid) {
+            continue;
+        }
         if !id_exists(host, layout, number, false)? && !id_exists(host, layout, number, true)? {
             let account = Account {
                 uid: number,

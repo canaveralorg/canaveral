@@ -849,9 +849,13 @@ The portable test uses local relays and simulated VMs. The ignored KVM
 test requires two workers with the same pinned media and different boot
 identities. Both paths depend on the source returning its stop report.
 
-Production still needs a VM executor wired to reporting, a supervised
-process with a service interlock and platform timing evidence. The VM
-runner remains disconnected from `serve`.
+Production still needs a VM executor wired to reporting and native
+platform timing evidence. On Linux
+`host-join`, the installer starts the
+[isolated VM supervisor](../../core/compute/supervisor/guide.md).
+The daemon keeps the existing renewal transport until package 8 attaches
+a VM binding and activates the private socket transport. The installed
+listener rejects VM renewal requests while it has no binding.
 
 The host renews over the enrolled mutual-TLS connection on a five-second
 cadence. It divides the contact budget among the advertised endpoints,
