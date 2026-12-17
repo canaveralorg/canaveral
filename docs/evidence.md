@@ -28,6 +28,14 @@ arm64. VM records give the two guest boot times in seconds as
 `boot-before=N` and `boot-after=N`. The latter must be later. Check the
 observations against the linked record during review.
 
+The D106 [Phase 1 move rehearsal](../tools/lab/cluster.md#move-the-stateless-vm-between-workers)
+records each guest's boot ID, clock settings and pre-run and post-run
+clock brackets under `evidence.cross_guest_ordering.calibrations`. It also
+records the destination's permit bracket when available. A `pass` requires strictly
+separated Mac-timeline intervals for the source stop and the earliest
+possible destination launch. An `inconclusive` report supplies the intervals
+and gap for review and cannot substantiate the ordering.
+
 A [mandatory proof](#mandatory-proof) row whose cell has neither a
 `trial record` nor the alternative the row names is a release blocker: the
 checker lists it, also in the job summary, and passes. With
@@ -187,7 +195,7 @@ and gated ones under `uncovered`. None is proven on any platform.
 | `linux-mesh` | `linux-mesh-physical-suspend`, `linux-mesh-downstream-nic-buffering`, `linux-mesh-integrated-trials` |
 | `macos-mesh` | `macos-mesh-physical-suspend`, `macos-mesh-downstream-buffering`, `macos-mesh-cross-host-interoperability-and-integrated-trials`, `macos-mesh-packet-filter-boot-provisioning`, `macos-mesh-packet-filter-real-interfaces-and-third-party-filters` |
 | `container` | `container-shared-host-and-macos-native` |
-| `vm-qemu` | `vm-native-kvm-boot`, `vm-native-firmware-tap-cgroup` |
+| `vm-qemu` | `vm-native-kvm-boot`, `vm-native-kvm-supervised-renewal`, `vm-native-firmware-tap-cgroup` |
 | `firecracker` | `firecracker-native-arm64`, `firecracker-physical-host-reboot` |
 | `windows` | `vm-windows-native-install-and-reboot` |
 | `apple` | `vm-apple-native-macos-restore-and-fencing`, `vm-apple-native-boot-and-guest-relay`, `vm-apple-native-fencing-sleep-and-failover` |
