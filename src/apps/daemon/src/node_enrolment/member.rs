@@ -1679,12 +1679,18 @@ async fn exchange_placement(
             }
             other => other,
         })?;
+        let vm_offers = match &request {
+            placement::Request::VmOffers { nonce, after } => Some((*nonce, *after)),
+            _ => None,
+        };
         let vm_spec = match &request {
             placement::Request::VmSpec { nonce, work } => Some((*nonce, *work)),
             _ => None,
         };
         let vm = match &request {
-            placement::Request::AuthorizeVm { .. } | placement::Request::VmSpec { .. } => true,
+            placement::Request::AuthorizeVm { .. }
+            | placement::Request::VmSpec { .. }
+            | placement::Request::VmOffers { .. } => true,
             #[cfg(any(test, feature = "native-host-fixture"))]
             placement::Request::ReportVmStop { .. } | placement::Request::AbandonVmStart { .. } => {
                 true
@@ -1811,6 +1817,22 @@ async fn exchange_placement(
             placement::REPLY_BYTES
         };
         match read_frame(&mut stream, reply_limit).await? {
+            Reply::PlacementV1 {
+                reply:
+                    reply @ placement::Reply::VmOffers {
+                        nonce,
+                        controller,
+                        recipient,
+                        next_after,
+                        ..
+                    },
+            } if vm_offers.is_some_and(|(sent, after)| {
+                nonce == sent && next_after.is_none_or(|next| Some(next) > after)
+            }) && controller == serving
+                && recipient == certificate.subject =>
+            {
+                Ok(reply)
+            }
             Reply::PlacementV1 {
                 reply:
                     reply @ placement::Reply::VmSpec {

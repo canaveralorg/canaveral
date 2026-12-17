@@ -58,6 +58,10 @@ pub(super) enum Request {
         nonce: Uuid,
         stop: Box<VmStop>,
     },
+    VmOffers {
+        nonce: Uuid,
+        after: Option<Uuid>,
+    },
     VmSpec {
         nonce: Uuid,
         work: PermanentWork,
@@ -146,6 +150,13 @@ pub(super) enum Reply {
         controller: NodeActor,
         recipient: SubjectId,
         stop: Box<VmStop>,
+    },
+    VmOffers {
+        nonce: Uuid,
+        controller: NodeActor,
+        recipient: SubjectId,
+        offer: Option<Box<ClusterVmOffer>>,
+        next_after: Option<Uuid>,
     },
     VmSpec {
         nonce: Uuid,
@@ -1182,6 +1193,7 @@ mod tests {
                     }
                 }
                 Request::ReportVmStop { .. }
+                | Request::VmOffers { .. }
                 | Request::VmSpec { .. }
                 | Request::AuthorizeVm { .. }
                 | Request::AbandonVmStart { .. }
@@ -1258,6 +1270,7 @@ mod tests {
             let mut exchange = |request, _: mesh::Probe| {
                 ready(match request {
                     Request::ReportVmStop { .. }
+                    | Request::VmOffers { .. }
                     | Request::VmSpec { .. }
                     | Request::AuthorizeVm { .. }
                     | Request::AbandonVmStart { .. }
@@ -1417,6 +1430,7 @@ mod tests {
         let mut exchange = |request, _: mesh::Probe| {
             ready(Ok(match request {
                 Request::ReportVmStop { .. }
+                | Request::VmOffers { .. }
                 | Request::VmSpec { .. }
                 | Request::AuthorizeVm { .. }
                 | Request::AbandonVmStart { .. }
@@ -1625,6 +1639,7 @@ mod tests {
         let mut exchange = |request, _: mesh::Probe| {
             ready(match request {
                 Request::ReportVmStop { .. }
+                | Request::VmOffers { .. }
                 | Request::VmSpec { .. }
                 | Request::AuthorizeVm { .. }
                 | Request::AbandonVmStart { .. }

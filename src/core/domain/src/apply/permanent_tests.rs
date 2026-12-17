@@ -268,6 +268,124 @@ fn assign_permanent_refuses_protected_non_vms() {
 }
 
 #[test]
+fn cluster_vm_planning_requires_recent_contact_and_linux_host_only_capacity() {
+    use crate::{cluster_records::protected::stage_host_contact, testing::compute::vm_spec};
+
+    let (mut tx, _, owner, project) = fixture_with_project();
+    let object = object(project, PermanentKind::Vm, 1_003);
+    let mut host = fixture_node(&tx, HOST);
+    let vm = resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            50,
+            None,
+            Mutation::CreateClusterVm {
+                object,
+                spec: Box::new(vm_spec(&host.inventory.architecture)),
+                manager: PermanentManager::Direct,
+            },
+        ),
+    ));
+    host.inventory.platform = HostPlatform::Linux;
+    put_node(&mut tx, host.clone());
+    let planned = |reader: &MemoryTransaction, at| {
+        let reply = read_view(
+            reader,
+            Query {
+                actor: Actor::Node(CONTROL),
+                at: 0,
+                kind: QueryKind::PlanClusterVm {
+                    object,
+                    generation: vm.generation,
+                    observed_at: at,
+                },
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let View::PlacementDecision(decision) = reply.value else {
+            panic!("missing cluster VM placement decision");
+        };
+        decision
+    };
+    let blocked = |reader: &MemoryTransaction, at| {
+        matches!(planned(reader, at), PlacementDecision::Blocked { .. })
+    };
+    assert!(blocked(&tx, 100));
+    let contact = |tx: &mut MemoryTransaction, incarnation, at| {
+        let (key, record) = stage_host_contact(HostContact {
+            node: NodeActor {
+                incarnation,
+                ..HOST
+            },
+            revision: 1,
+            last_report_at: Some(at),
+        })
+        .into_write();
+        tx.put(key, record).unwrap()
+    };
+    contact(&mut tx, HOST.incarnation, 54);
+    assert!(blocked(&tx, 100));
+    contact(&mut tx, HOST.incarnation + 1, 100);
+    assert!(blocked(&tx, 100));
+    contact(&mut tx, HOST.incarnation, 101);
+    assert!(blocked(&tx, 100));
+    contact(&mut tx, HOST.incarnation, 55);
+    assert!(matches!(
+        planned(&tx, 100),
+        PlacementDecision::Place { node: HOST, .. }
+    ));
+
+    let mut dual = host.clone();
+    dual.cluster.roles.control = true;
+    put_node(&mut tx, dual);
+    assert!(blocked(&tx, 100));
+    let mut mac = host.clone();
+    mac.inventory.platform = HostPlatform::Macos;
+    put_node(&mut tx, mac);
+    assert!(blocked(&tx, 100));
+    let mut wrong_arch = host.clone();
+    wrong_arch.inventory.architecture = "riscv64".into();
+    put_node(&mut tx, wrong_arch);
+    assert!(blocked(&tx, 100));
+    let mut other_tenant = host.clone();
+    other_tenant.cluster.tenancy = NodeTenancy::Dedicated {
+        organisation_id: id(1_100),
+    };
+    put_node(&mut tx, other_tenant);
+    assert!(blocked(&tx, 100));
+    let mut too_small = host.clone();
+    too_small.cluster.budgets.permanent = Resources::default();
+    put_node(&mut tx, too_small);
+    assert!(blocked(&tx, 100));
+    let mut no_role = host.clone();
+    no_role.cluster.roles.host.remove(&HostRole::Vm);
+    put_node(&mut tx, no_role);
+    assert!(blocked(&tx, 100));
+    host.cluster.placement.draining = true;
+    put_node(&mut tx, host);
+    assert!(blocked(&tx, 100));
+    let detail = read_view(
+        &tx,
+        Query {
+            actor: owner,
+            at: 100,
+            kind: QueryKind::Get(Subject::Object(object)),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let View::Resource(Resource::Permanent(projected)) = detail.value else {
+        panic!("missing VM detail");
+    };
+    assert!(projected.conditions.iter().any(|condition| {
+        condition.kind == PermanentConditionType::PlacementBlocked
+            && condition.reason == "no_eligible_host"
+    }));
+}
+
+#[test]
 fn cluster_vm_assignment_uses_the_committed_host_only_vm_role() {
     let (mut tx, operator, owner, project) = fixture_with_project();
     let object = object(project, PermanentKind::Vm, 995);
@@ -350,6 +468,37 @@ fn cluster_vm_assignment_uses_the_committed_host_only_vm_role() {
         assert_eq!(fixture_node(&tx, HOST), host);
     }
     let permit = permit(&mut tx, object, HOST, 0, created.generation, 56);
+    let offers = |tx: &MemoryTransaction, host, after| {
+        read_as(tx, Actor::Node(host), QueryKind::ClusterVmOffers { after }).unwrap()
+    };
+    assert!(
+        matches!(offers(&tx, HOST, None), View::ClusterVmOffers { offer: Some(offer), .. }
+        if offer.work == (PermanentWork { object, replica: 0, permit }) && offer.replacement.is_none())
+    );
+    assert!(matches!(
+        offers(&tx, SECOND, None),
+        View::ClusterVmOffers {
+            offer: None,
+            next_after: None
+        }
+    ));
+    let replacement = id(8_305);
+    tx.put(
+        RecordKey::ReplacementGeneration(permit.id),
+        Record::LeaseExecution(replacement),
+    )
+    .unwrap();
+    assert!(
+        matches!(offers(&tx, HOST, None), View::ClusterVmOffers { offer: Some(offer), .. }
+        if offer.replacement == Some(replacement))
+    );
+    assert!(matches!(
+        offers(&tx, HOST, Some(permanent_assignment(object, 0))),
+        View::ClusterVmOffers {
+            offer: None,
+            next_after: None
+        }
+    ));
     let read = |tx: &MemoryTransaction| {
         let View::PermanentExecution(view) = read_as(
             tx,
@@ -368,6 +517,10 @@ fn cluster_vm_assignment_uses_the_committed_host_only_vm_role() {
     invalid.cluster.roles.control = true;
     put_node(&mut tx, invalid);
     assert!(!read(&tx));
+    assert!(matches!(
+        offers(&tx, HOST, None),
+        View::ClusterVmOffers { offer: None, .. }
+    ));
 }
 
 fn assign(

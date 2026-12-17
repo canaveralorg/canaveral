@@ -507,6 +507,160 @@ pub(super) fn cluster_vm_host(node: &Node) -> bool {
     !node.cluster.roles.control && node.cluster.roles.host.contains(&HostRole::Vm)
 }
 
+/// The enrolled daemon reports every 15 seconds. Age committed contact in the
+/// controller wall clock, allowing three report intervals before withholding work.
+const VM_HOST_CONTACT_WINDOW: Timestamp = 45;
+
+pub(super) fn plan_cluster_vm(
+    reader: &impl Reader,
+    object: Object,
+    vm: &PermanentResource,
+    at: Timestamp,
+) -> Decision<PlacementDecision> {
+    if !vm.spec.cluster_vm()
+        || protection(reader, object)? != PermanentProtection::FailoverProtected
+        || vm.state != PermanentState::Desired
+    {
+        return Err(ErrorCode::PermanentPlacementStale.into());
+    }
+    if crate::cluster_records::slot_reservation(reader, object, 0)?
+        .reservation
+        .is_some()
+    {
+        return Ok(PlacementDecision::blocked(
+            ErrorCode::AssignmentAlreadyReserved,
+        ));
+    }
+    let fences = crate::persistence::mesh_fences(reader)?;
+    let mut candidates = Vec::new();
+    for (node, ledger) in mutation::placement_nodes(reader)? {
+        let actor = NodeActor {
+            node_id: node.id,
+            incarnation: node.cluster.incarnation,
+        };
+        if !cluster_vm_host(&node)
+            || node.inventory.platform != HostPlatform::Linux
+            || !fences.allows(actor, &node.cluster.identity.mesh_public_key)
+        {
+            continue;
+        }
+        let recent = crate::cluster_records::host_contact::read(&OwnerView::reader(reader), actor)?
+            .and_then(|contact| contact.last_report_at)
+            .and_then(|last| at.checked_sub(last))
+            .is_some_and(|age| age <= VM_HOST_CONTACT_WINDOW);
+        if recent {
+            let request = vm
+                .spec
+                .placement_for(vm.project, &node)
+                .ok_or(StoreError::Corrupt)?;
+            candidates.push(crate::cluster::explain_node(
+                &request,
+                PlacementNode {
+                    node: &node,
+                    ledger: &ledger,
+                },
+            ));
+        }
+    }
+    Ok(crate::cluster::summarize(candidates.into_iter()))
+}
+
+pub(super) fn cluster_vm_offer(
+    reader: &impl Reader,
+    identity: Identity,
+    after: Option<Uuid>,
+) -> Decision<View> {
+    use std::ops::Bound::{Excluded, Unbounded};
+
+    let Identity::Node(host) = identity else {
+        return Err(ErrorCode::Unauthenticated.into());
+    };
+    let node = mutation::cluster_view::node_at(reader, host)?;
+    let empty = |next_after| View::ClusterVmOffers {
+        offer: None,
+        next_after,
+    };
+    if node.inventory.platform != HostPlatform::Linux || !cluster_vm_host(&node) {
+        return Ok(empty(None));
+    }
+    let ledger = mutation::cluster_view::ledger(&OwnerView::reader(reader), node.id)?;
+    let mut visited = None;
+    for (&workload, _) in ledger
+        .reservations
+        .range((after.map_or(Unbounded, Excluded), Unbounded))
+        .take(32)
+    {
+        visited = Some(workload);
+        let Some(slot) = mutation::replacement_reservation(reader, workload)? else {
+            continue;
+        };
+        if slot.node != host
+            || slot.replica != 0
+            || !matches!(
+                slot.object.collection,
+                Collection::Permanent {
+                    resource_kind: PermanentKind::Vm,
+                    ..
+                }
+            )
+        {
+            continue;
+        }
+        if !report_permit(reader, slot.object, slot.replica)?.is_some_and(|permit| {
+            permit.node == host && permit.protection == PermanentProtection::FailoverProtected
+        }) {
+            continue;
+        }
+        let current = authorise(reader, identity, slot.object, slot.replica)?;
+        let Some(permit) = current.permit.filter(|permit| {
+            current.runnable && permit.protection == PermanentProtection::FailoverProtected
+        }) else {
+            continue;
+        };
+        let PermanentConfig::Vm(spec) = current.resource.spec.workload else {
+            return Err(StoreError::Corrupt.into());
+        };
+        let work = PermanentWork {
+            object: slot.object,
+            replica: slot.replica,
+            permit,
+        };
+        let replacement =
+            crate::cluster_records::protected::replacement_generation(reader, permit.id)?;
+        return Ok(View::ClusterVmOffers {
+            offer: Some(Box::new(ClusterVmOffer {
+                work,
+                spec,
+                replacement,
+            })),
+            next_after: visited,
+        });
+    }
+    Ok(empty(visited))
+}
+
+pub(super) fn project_cluster_vm_wait(
+    reader: &impl Reader,
+    object: Object,
+    vm: &mut PermanentResource,
+    at: Timestamp,
+) -> Decision<()> {
+    if vm.state == PermanentState::Desired
+        && vm.spec.cluster_vm()
+        && protection(reader, object)? == PermanentProtection::FailoverProtected
+    {
+        if let PlacementDecision::Blocked { reason, .. } = plan_cluster_vm(reader, object, vm, at)?
+        {
+            if reason != ErrorCode::AssignmentAlreadyReserved {
+                let mut condition = PermanentConditionType::PlacementBlocked.condition();
+                condition.message = Some("Waiting for a compatible Linux VM host with recent contact and available permanent capacity.".into());
+                vm.conditions.push(condition);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn protection(
     reader: &impl Reader,
     object: Object,
