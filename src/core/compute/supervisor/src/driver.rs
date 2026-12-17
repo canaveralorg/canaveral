@@ -1,11 +1,11 @@
 use crate::renewal::{ConfigurationInput, Heartbeat, VerifiedEnvelope};
 use crate::{
-    Command, Completion, Config, Decision, EmergencyStopResult, Event, Instant, Machine, Outcome,
-    ProtectedLeaseExpired, Record, RecordError, Report, Request, Store,
+    Admission, AppliedPlacement, Command, Completion, Config, Decision, EmergencyStopResult, Event,
+    Instant, Machine, Outcome, ProtectedLeaseExpired, Record, RecordError, Report, Request, Store,
 };
 use canaveral_vm::{
-    ContinuousInstant, Driver, DriverError, ErrorCode, InstanceHandle, Observation, RunRef,
-    StopOutcome, SupervisorToken, VmState,
+    ContinuousInstant, Driver, DriverError, ErrorCode, InstanceHandle, Observation, ReservedRun,
+    RunRef, StopOutcome, SupervisorToken, VmState,
 };
 use std::collections::VecDeque;
 use std::sync::{mpsc, Arc, Mutex, Weak};
@@ -139,6 +139,25 @@ impl<D: Driver + 'static, S: Store> RenewalClient<'_, '_, D, S> {
 }
 
 impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
+    /// Match the driver's full ownership handle and the authority store
+    /// without exposing either capability to the caller.
+    pub fn bound_to(&self, instance: &InstanceHandle, store: &S) -> bool
+    where
+        S: PartialEq,
+    {
+        self.instance == *instance && self.store == store
+    }
+
+    /// Match the committed placement and launch mode without handing the
+    /// caller the record's supervisor token.
+    pub fn matches_placement(&self, applied: AppliedPlacement, renewable: bool) -> bool {
+        self.machine.durable().is_some_and(|record| {
+            record.target == applied.target
+                && record.placement == applied.placement
+                && record.renewal_policy.is_some() == renewable
+        })
+    }
+
     pub fn renewal_client(&mut self) -> RenewalClient<'_, 'a, D, S> {
         RenewalClient(self)
     }
@@ -297,6 +316,20 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
         Ok(())
     }
 
+    /// Check the live arm and applied policy before attaching a renewal
+    /// transport. This neither issues a challenge nor advances any watermark.
+    pub fn check_renewal_admission(&self, required_revocation: u64) -> Result<(), Outcome> {
+        if let Some(outcome) = self.offline {
+            return Err(outcome);
+        }
+        let (_, _, record) = self.machine.renewal_state()?;
+        if !record.admitted || !record.caught_up || record.applied_revocation < required_revocation
+        {
+            return Err(Outcome::RevocationsMissing);
+        }
+        Ok(())
+    }
+
     fn save_renewal_state(&mut self, record: Record) -> Result<(), Outcome> {
         if self.save(&record).is_err() {
             let decision = self.machine.persistence_failed();
@@ -333,7 +366,54 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
         Ok(self.machine.request_committed(record))
     }
 
+    /// Persist the placement challenge before exposing the new generation.
+    /// Dropping the reservation abandons this generation permanently.
+    pub fn reserve_start(&mut self) -> Result<(ReservedRun, Heartbeat), Outcome> {
+        if self.owner.is_none() || self.report().inventory.state() != VmState::Stopped {
+            return Err(Outcome::StartRefused);
+        }
+        let reserved = ReservedRun::new(self.instance.clone());
+        self.record_placement_request()?;
+        let heartbeat = self
+            .machine
+            .reserved_request(reserved.reference().generation)?;
+        Ok((reserved, heartbeat))
+    }
+
+    /// The caller independently verifies the applied placement and admission.
+    /// The signed reply must cover the exact unconsumed start challenge and
+    /// reserved generation. Never fall back to an ordinary paused start.
+    pub fn start_reserved(
+        &mut self,
+        reserved: ReservedRun,
+        reply: VerifiedEnvelope,
+        applied: AppliedPlacement,
+        admission: Admission,
+    ) -> Dispatch {
+        if reserved.reference().instance != self.instance {
+            return self.result(Some(Outcome::WrongExecution));
+        }
+        let authority = match self.machine.reserved_authority(
+            reserved.reference().generation,
+            reply,
+            applied,
+            admission,
+        ) {
+            Ok(authority) => authority,
+            Err(outcome) => return self.result(Some(outcome)),
+        };
+        let accepted = self.dispatch(Event::Authority(&authority));
+        if !matches!(accepted.outcome, Some(Outcome::Accepted(_))) {
+            return accepted;
+        }
+        self.dispatch_inner(Event::Start, Some(reserved))
+    }
+
     pub fn dispatch(&mut self, event: Event<'_>) -> Dispatch {
+        self.dispatch_inner(event, None)
+    }
+
+    fn dispatch_inner(&mut self, event: Event<'_>, reserved: Option<ReservedRun>) -> Dispatch {
         if matches!(event, Event::Renewal(_)) && self.report().inventory.state() == VmState::Running
         {
             let checked = self.dispatch(Event::Tick);
@@ -358,8 +438,12 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
             Ok(now) => now,
             Err(outcome) => return self.disable(outcome),
         };
-        let decision = self.machine.step(now, event);
-        let mut result = self.drive(decision);
+        let decision = self.machine.step_with_reservation(
+            now,
+            event,
+            reserved.as_ref().map(|r| r.reference().generation),
+        );
+        let mut result = self.drive_reserved(decision, reserved);
         self.flush_expiry();
         if let Some(record) = self.machine.report_to_persist() {
             if self.save(&record).is_err() {
@@ -427,7 +511,15 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
             .map_err(|_| Outcome::ClockUncertain)
     }
 
-    fn drive(&mut self, mut decision: Decision) -> Dispatch {
+    fn drive(&mut self, decision: Decision) -> Dispatch {
+        self.drive_reserved(decision, None)
+    }
+
+    fn drive_reserved(
+        &mut self,
+        mut decision: Decision,
+        mut reserved: Option<ReservedRun>,
+    ) -> Dispatch {
         let mut outcome = decision.outcome;
         while let Some(command) = decision.command {
             if matches!(command, Command::EmergencyStop(_)) {
@@ -465,7 +557,12 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
                 in_time = now < due;
             }
             let completion = if in_time {
-                match self.execute(command) {
+                let launch = if command == Command::StartPaused {
+                    reserved.take()
+                } else {
+                    None
+                };
+                match self.execute(command, launch) {
                     Ok(completion) => completion,
                     Err(outcome) => return self.disable(outcome),
                 }
@@ -758,7 +855,11 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
             .wait(&*self.wait_clock, timeout)
     }
 
-    fn execute(&mut self, command: Command) -> Result<Completion, Outcome> {
+    fn execute(
+        &mut self,
+        command: Command,
+        reserved: Option<ReservedRun>,
+    ) -> Result<Completion, Outcome> {
         if command == Command::Persist {
             let record = self.machine.record_to_commit().expect("pending record");
             return Ok(match self.save(&record) {
@@ -784,6 +885,15 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
                         .map(Completion::Observed)
                         .unwrap_or(Completion::Failed),
                     Command::StartPaused => {
+                        if let Some(reserved) = reserved {
+                            let expected = reserved.reference().clone();
+                            return match scoped(driver, owner, |driver| {
+                                driver.start_reserved_paused(reserved)
+                            }) {
+                                Ok(run) if run == expected => Completion::Started(run.generation),
+                                _ => Completion::Failed,
+                            };
+                        }
                         scoped(driver, owner, |driver| driver.start_paused(&instance))
                             .map(|run| Completion::Started(run.generation))
                             .unwrap_or(Completion::Failed)

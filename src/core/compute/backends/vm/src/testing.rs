@@ -3,7 +3,7 @@
 use crate::{authorize_supervisor, SupervisorToken};
 use crate::{
     Architecture, ContinuousInstant, Driver, DriverError, ErrorCode, InstanceHandle, Limits,
-    Observation, Prepared, Probe, Result, RunRef, StopOutcome, VmSpec, VmState,
+    Observation, Prepared, Probe, ReservedRun, Result, RunRef, StopOutcome, VmSpec, VmState,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -641,7 +641,12 @@ impl MemoryDriver {
         })
     }
 
-    fn launch(&self, handle: &InstanceHandle, paused: bool) -> Result<RunRef> {
+    fn launch(
+        &self,
+        handle: &InstanceHandle,
+        paused: bool,
+        reserved: Option<Uuid>,
+    ) -> Result<RunRef> {
         self.perform(
             if paused {
                 Operation::StartPaused
@@ -649,10 +654,23 @@ impl MemoryDriver {
                 Operation::Start
             },
             |state| {
-                authorize_supervisor(
-                    self.find(state, handle)?.supervisor_verifier,
-                    self.supervisor,
-                )?;
+                let instance = self.find(state, handle)?;
+                authorize_supervisor(instance.supervisor_verifier, self.supervisor)?;
+                if reserved.is_some() {
+                    if instance.supervisor_verifier.is_none() {
+                        return Err(DriverError::Refused(ErrorCode::SupervisorTokenRequired));
+                    }
+                    match instance.observation.state {
+                        VmState::Stopped => {}
+                        VmState::LaunchUnknown => {
+                            return Err(DriverError::OutcomeUnknown(ErrorCode::LaunchPending))
+                        }
+                        VmState::Running | VmState::Paused | VmState::Suspended => {
+                            return Err(DriverError::Refused(ErrorCode::InstanceAlreadyRunning))
+                        }
+                        _ => return Err(DriverError::Refused(ErrorCode::InstanceIsStopped)),
+                    }
+                }
                 let cut = state.cut.take();
                 let instance = self.find(state, handle)?;
                 if self.supervisor.is_some() && !paused {
@@ -668,7 +686,8 @@ impl MemoryDriver {
                             _ if paused => VmState::Paused,
                             _ => VmState::Running,
                         };
-                        instance.observation = Observation::new(current, Some(Uuid::new_v4()));
+                        let generation = reserved.unwrap_or_else(Uuid::new_v4);
+                        instance.observation = Observation::new(current, Some(generation));
                         instance.supervised = paused;
                         instance.deadline = None;
                         instance.stop_cut = None;
@@ -773,10 +792,15 @@ impl Driver for MemoryDriver {
     }
 
     fn start(&self, handle: &InstanceHandle) -> Result<RunRef> {
-        self.launch(handle, false)
+        self.launch(handle, false, None)
     }
     fn start_paused(&self, handle: &InstanceHandle) -> Result<RunRef> {
-        self.launch(handle, true)
+        self.launch(handle, true, None)
+    }
+
+    fn start_reserved_paused(&self, reserved: ReservedRun) -> Result<RunRef> {
+        let run = reserved.reference();
+        self.launch(&run.instance, true, Some(run.generation))
     }
 
     fn continuous_now(&self) -> Result<ContinuousInstant> {
@@ -997,6 +1021,123 @@ mod tests {
     #[test]
     fn memory_conforms() {
         driver_conformance(&MemoryDriver::new(Uuid::new_v4()));
+    }
+
+    #[test]
+    fn memory_reserved_start_requires_exact_supervisor_and_instance() {
+        let driver = MemoryDriver::new(Uuid::new_v4());
+        let scope = driver.scoped(&SupervisorToken::issue());
+        let other_scope = driver.scoped(&SupervisorToken::issue());
+        let id = Uuid::new_v4();
+        let spec = driver.spec(id);
+        let handle = scope.prepare(id, &spec).unwrap().instance;
+        let ordinary = driver.prepare(Uuid::new_v4(), &spec).unwrap().instance;
+
+        for (caller, target, code) in [
+            (&driver, handle.clone(), ErrorCode::SupervisorTokenRequired),
+            (
+                &other_scope,
+                handle.clone(),
+                ErrorCode::SupervisorTokenMismatch,
+            ),
+            (
+                &scope,
+                InstanceHandle::issue(handle.installation, id),
+                ErrorCode::InstanceNotOwned,
+            ),
+            (
+                &driver,
+                ordinary.clone(),
+                ErrorCode::SupervisorTokenRequired,
+            ),
+            (&scope, ordinary.clone(), ErrorCode::SupervisorTokenMismatch),
+        ] {
+            assert_eq!(
+                caller.start_reserved_paused(ReservedRun::new(target)),
+                Err(DriverError::Refused(code))
+            );
+        }
+        for handle in [&handle, &ordinary] {
+            assert_eq!(
+                driver.observe(handle).unwrap(),
+                Observation::new(VmState::Stopped, None)
+            );
+        }
+    }
+
+    #[test]
+    fn memory_reserved_start_rejects_conflict_and_stale_reference() {
+        let driver = MemoryDriver::new(Uuid::new_v4());
+        let scope = driver.scoped(&SupervisorToken::issue());
+        let id = Uuid::new_v4();
+        let handle = scope.prepare(id, &driver.spec(id)).unwrap().instance;
+        let reserved = ReservedRun::new(handle.clone());
+        let expected = reserved.reference().clone();
+        let run = scope.start_reserved_paused(reserved).unwrap();
+        assert_eq!(run, expected);
+        assert_eq!(
+            scope.resume(&run),
+            Err(DriverError::Refused(ErrorCode::DeadlineRequired))
+        );
+
+        let competing = ReservedRun::new(handle.clone());
+        let stale = competing.reference().clone();
+        assert_ne!(stale.generation, run.generation);
+        assert_eq!(
+            scope.start_reserved_paused(competing),
+            Err(DriverError::Refused(ErrorCode::InstanceAlreadyRunning))
+        );
+        assert_eq!(
+            scope.force_stop(&stale),
+            Err(DriverError::Refused(ErrorCode::StaleRun))
+        );
+        assert_eq!(
+            scope.observe(&handle).unwrap(),
+            Observation::new(VmState::Paused, Some(run.generation))
+        );
+
+        assert_eq!(scope.force_stop(&run), Ok(StopOutcome::Stopped));
+        let next = ReservedRun::new(handle.clone());
+        let expected = next.reference().clone();
+        assert_eq!(scope.start_reserved_paused(next), Ok(expected.clone()));
+        assert_eq!(
+            scope.force_stop(&run),
+            Err(DriverError::Refused(ErrorCode::StaleRun))
+        );
+        assert_eq!(scope.force_stop(&expected), Ok(StopOutcome::Stopped));
+        assert_eq!(
+            scope.observe(&handle).unwrap(),
+            Observation::new(VmState::Stopped, Some(expected.generation))
+        );
+    }
+
+    #[test]
+    fn memory_reserved_start_can_halt_an_interrupted_launch() {
+        let driver = MemoryDriver::new(Uuid::new_v4());
+        let scope = driver.scoped(&SupervisorToken::issue());
+        let id = Uuid::new_v4();
+        let handle = scope.prepare(id, &driver.spec(id)).unwrap().instance;
+        let reserved = ReservedRun::new(handle.clone());
+        let run = reserved.reference().clone();
+
+        driver.interrupt_launch(LaunchCut::AfterIntent);
+        assert_eq!(
+            scope.start_reserved_paused(reserved),
+            Err(DriverError::OutcomeUnknown(ErrorCode::InterruptedLaunch))
+        );
+        assert_eq!(
+            scope.observe(&handle).unwrap(),
+            Observation::new(VmState::LaunchUnknown, Some(run.generation))
+        );
+        assert_eq!(
+            scope.start_reserved_paused(ReservedRun::new(handle.clone())),
+            Err(DriverError::OutcomeUnknown(ErrorCode::LaunchPending))
+        );
+        assert_eq!(scope.force_stop(&run), Ok(StopOutcome::Stopped));
+        assert_eq!(
+            scope.observe(&handle).unwrap(),
+            Observation::new(VmState::Stopped, Some(run.generation))
+        );
     }
 
     #[test]

@@ -81,6 +81,26 @@ report_failure() {
     "${failure_command:-exit $result}" "${failure_status:-$result}" "${details:-(empty)}" >&2
 }
 
+prepare_fixture_io() {
+  local fifo=$1 log=$2
+  rm -f "$fifo"
+  mkfifo "$fifo"
+  # Clear the previous ready marker before forking. Otherwise the parent
+  # can start waiting for replies at an offset from the old process.
+  : >"$log"
+}
+
+poll_log() {
+  local file=$1 after=$2 pattern=$3
+  for ((attempt=0; attempt<200; attempt++)); do
+    if [[ -f $file ]] && tail -n "+$((after + 1))" "$file" | grep -E "$pattern" >/dev/null; then return 0; fi
+    if grep -q 'panicked at' "$file"; then break; fi
+    sleep .05
+  done
+  echo "Timed out waiting for $pattern after line $after in ${file##*/}" >&2
+  return 1
+}
+
 # Let the portable regressions exercise fixture sequencing without creating namespaces.
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return; fi
 set -Eeuo pipefail
@@ -278,29 +298,17 @@ invoke() {
     "$fixture" --exact linux::native::qualification::linux_wire_fixture --ignored --nocapture
 }
 
-poll_log() {
-  local file=$1 after=$2 pattern=$3
-  for ((attempt=0; attempt<200; attempt++)); do
-    if [[ -f $file ]] && tail -n "+$((after + 1))" "$file" | grep -E "$pattern" >/dev/null; then return 0; fi
-    if grep -q 'panicked at' "$file"; then break; fi
-    sleep .05
-  done
-  echo "Timed out waiting for $pattern in ${file##*/}" >&2
-  return 1
-}
-
 start() {
   local ns=$1 node=$2 key=$3
   local fifo="$scratch/$node.in" log="$scratch/$node.log"
-  rm -f "$fifo"
-  mkfifo "$fifo"
+  prepare_fixture_io "$fifo" "$log"
   if [[ $node == 1 ]]; then
     exec 3<>"$fifo"
-    invoke "$ns" "$node" "$key" <&3 >"$log" 2>&1 &
+    invoke "$ns" "$node" "$key" <&3 >>"$log" 2>&1 &
     pida=$!
   else
     exec 4<>"$fifo"
-    invoke "$ns" "$node" "$key" <&4 >"$log" 2>&1 &
+    invoke "$ns" "$node" "$key" <&4 >>"$log" 2>&1 &
     pidb=$!
   fi
   if ! poll_log "$log" 0 '^OK ready$'; then
@@ -490,7 +498,8 @@ independent_index=$(ip -n "$a" -o link show mesh-wg | awk -F: '{print $1}')
 (invoke "$a" 1 11 MESH_EXPECT_FOREIGN=1) >"$scratch/foreign-inert.log" 2>&1
 grep -q '^OK foreign$' "$scratch/foreign-inert.log"
 [[ $(ip -n "$a" -o link show mesh-wg | awk -F: '{print $1}') == "$independent_index" ]]
-if ip -n "$a" -d link show mesh-wg | grep -q 'alias '; then
+link=$(ip -n "$a" -d link show mesh-wg)
+if [[ $link == *'alias '* ]]; then
   echo "Adapter adopted an independently created WireGuard link" >&2
   exit 1
 fi
