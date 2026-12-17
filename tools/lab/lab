@@ -937,6 +937,7 @@ case "$verb" in
     ;;
   move-probe|deploy)
     lock_lifecycle
+    deploy_guests=()
     if [[ $verb == deploy ]]; then
       slots=("${phase1_slots[@]}")
     else
@@ -951,9 +952,10 @@ case "$verb" in
       [[ $(state_of "$instance") == ready && -f $instance/$provisioned_name && ! -L $instance/$provisioned_name ]] ||
         die "$verb requires a provisioned, ready guest: $name"
       validate_effective
+      if [[ $verb == deploy ]]; then deploy_guests+=("$name:$role"); fi
     done
     if [[ $verb == deploy ]]; then
-      supervise node "$script_dir/phase1-deploy.mjs" "$@" "${slots[@]}"
+      supervise node "$script_dir/phase1-deploy.mjs" "$@" "${deploy_guests[@]}"
     else
       supervise node "$script_dir/move-phase1.mjs" "$control" "$@"
     fi

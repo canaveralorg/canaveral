@@ -26,7 +26,7 @@ async function preflight(pin, manifestPath, guests) {
   parseVersion(versions.canaverald);
 
   const verified = [];
-  for (const guest of guests) {
+  for (const [guest, role] of guests) {
     const before = performance.now();
     try {
       const receipt = await transfer(guest, 'phase1-deploy-guest', [pin], [], 30_000);
@@ -35,7 +35,7 @@ async function preflight(pin, manifestPath, guests) {
       throw new Error(`${guest}: ${error.message}`, { cause: error });
     }
     verified.push({
-      guest, expected_role: guest.startsWith('cnv-lab-c') ? 'control' : 'host',
+      guest, expected_role: role,
       elapsed_ms: Math.round(performance.now() - before),
     });
   }
@@ -46,12 +46,13 @@ async function preflight(pin, manifestPath, guests) {
     openapi_sha256, binaries: binaries.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
     guests: verified, elapsed_ms: Math.round(performance.now() - started),
   }));
-  throw new Error('service installation and current-leader verification are blocked. See tools/lab/cluster.md.');
 }
 
-const [pin, manifest, ...guests] = process.argv.slice(2);
+const [pin, manifest, ...checkedGuests] = process.argv.slice(2);
 try {
-  await preflight(pin, manifest, guests);
+  await preflight(pin, manifest, checkedGuests.map(guest => guest.split(':')));
+  console.error('lab: deploy: service installation and current-leader verification are blocked. See tools/lab/cluster.md.');
+  process.exitCode = 3;
 } catch (error) {
   console.error('lab: deploy:', error.message);
   process.exitCode = 1;

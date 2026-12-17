@@ -114,8 +114,9 @@ before opening any guest shell. It verifies the pinned manifest and the
 size and SHA-256 of every staged executable as the lab user. The JSON
 report records the build commit, versions and digests, the six intended
 roles, and elapsed time on the Mac. A completed preflight reports
-`status: "blocked"` and exits with status 1. Earlier failures write a
-diagnostic to stderr without a JSON report. Repeating the check reads
+`status: "blocked"` and exits with status 3. Preflight failures exit
+with status 1 and write a diagnostic to stderr without a JSON report.
+Invalid arguments exit with status 2. Repeating the check reads
 the same staged directory. There is no service or cluster state from
 this command to remove.
 
