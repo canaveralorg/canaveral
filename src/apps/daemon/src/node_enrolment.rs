@@ -29,6 +29,8 @@ pub(crate) mod mesh;
 mod output;
 pub(crate) mod placement;
 mod renewal;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod supervisor;
 pub(crate) use control::replica::{BootstrapReplica, ReplicaTransport};
 pub(crate) use control::{listen, run_local_mesh, Listener};
 #[cfg(test)]

@@ -23,6 +23,9 @@ pub struct Layout {
 
 pub const UNIT: &str = "canaveral-core.service";
 pub const ENABLED: &str = "/etc/systemd/system/multi-user.target.wants/canaveral-core.service";
+pub(crate) const SUPERVISOR_UNIT: &str = "canaveral-supervisor.service";
+pub(crate) const SUPERVISOR_ENABLED: &str =
+    "/etc/systemd/system/multi-user.target.wants/canaveral-supervisor.service";
 pub const LABEL: &str = "com.canaveral.core";
 pub const LAUNCH_TARGET: &str = "system/com.canaveral.core";
 pub const BIND: &str = "127.0.0.1:8080";
@@ -72,6 +75,39 @@ impl Platform {
 }
 
 impl Layout {
+    pub(crate) fn supervisor(self) -> Self {
+        Self {
+            account: "canaveral-supervisor",
+            binary: "/usr/lib/canaveral-core/canaveral-supervisor",
+            definition: "/etc/systemd/system/canaveral-supervisor.service",
+            service: SUPERVISOR_UNIT,
+            state: "/var/lib/canaveral-supervisor",
+            runtime: "/run/canaveral-supervisor",
+            ..self
+        }
+    }
+
+    pub(crate) fn enablement(self) -> &'static str {
+        if self.service == SUPERVISOR_UNIT {
+            SUPERVISOR_ENABLED
+        } else {
+            ENABLED
+        }
+    }
+
+    pub(crate) fn supervisor_definition(self) -> String {
+        format!(
+            "[Unit]\nDescription=Canaveral VM supervisor\nWants=dbus.socket\nAfter=dbus.socket\nBefore={UNIT}\n\n\
+             [Service]\nType=notify\nUser={}\nNotifyAccess=main\n\
+             ExecStart=+{} --vm-supervisor-service\nExecStopPost=+{} --vm-supervisor-fence\n\
+             Restart=on-failure\nRestartSec=1s\nTimeoutStartSec=15s\nSlice=system.slice\nKillMode=control-group\nDelegate=no\n\
+             UMask=0077\nLimitCORE=0\nStateDirectory=canaveral-supervisor\nStateDirectoryMode=0700\n\
+             RuntimeDirectory=canaveral-supervisor\nRuntimeDirectoryMode=0711\n\n\
+             [Install]\nWantedBy=multi-user.target\n",
+            self.account, self.binary, self.binary,
+        )
+    }
+
     pub(crate) fn serve_args(self, default_network: bool) -> Vec<&'static str> {
         let mut args = vec![self.binary, "serve", "--system", "--config", self.config];
         if default_network {

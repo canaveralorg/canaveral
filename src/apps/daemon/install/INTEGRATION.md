@@ -66,6 +66,16 @@ binds. Plain HTTP health also requires the 401 response at the configured
 address. These settings carry addresses and file paths. The journal stores
 no join offer or private key contents.
 
+Linux host activation also starts `canaveral-supervisor.service`. It uses
+cgroup v2 with `cgroup.kill`, Linux 6.5+ and systemd 255+. The renewal socket
+under `/run/canaveral-supervisor` uses mode 0660 and the daemon account's
+primary group. The daemon keeps its current transport until package 8
+attaches an active VM session. The process
+that owns protected VM authority uses a different UID and keeps the journal
+under `/var/lib/canaveral-supervisor`. Protected QEMU scopes live under
+`canaveral-vm.slice`, independently of daemon restarts and upgrades.
+A supervisor protocol upgrade fences them before it replaces the supervisor.
+
 Remove or retire the member through the cluster before deleting its local
 state. Use keep-state removal to reinstall the same identity. When the live
 local daemon cannot report the installation name, including a host-only
