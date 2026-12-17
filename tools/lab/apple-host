@@ -2,16 +2,24 @@
 set -euo pipefail
 
 budget() {
-  awk -v bytes="$1" -v free="$2" -v average="$3" -v guests="$4" '
+  awk -v bytes="$1" -v free="$2" -v average="$3" -v guests="$4" -v gib="${5:-8}" '
     BEGIN {
       if (bytes !~ /^[0-9]+$/ || bytes <= 0 || free !~ /^[0-9]+$/ ||
           free > 100 || average !~ /^[0-9]+([.][0-9]+)?$/ || guests !~ /^[12]$/)
         exit 2
-      projected = free - 100 * guests * 8589934592 / bytes
-      printf "Free memory: %s%%. Projected after %s guest(s) at 8 GiB: %.2f%%. One-minute load: %s.\n",
-        free, guests, projected, average
+      projected = free - 100 * guests * gib * 1073741824 / bytes
+      printf "Free memory: %s%%. Projected after %s guest(s) at %s GiB: %.2f%%. One-minute load: %s.\n",
+        free, guests, gib, projected, average
       exit !(projected >= 40 && average < 12)
     }'
+}
+
+sample() {
+  local bytes free load
+  bytes=$(sysctl -n hw.memsize) || return 2
+  free=$(memory_pressure -Q | awk '/System-wide memory free percentage:/ { sub(/%$/, "", $NF); print $NF }') || return 2
+  load=$(sysctl -n vm.loadavg | awk '{ print $2 }') || return 2
+  budget "$bytes" "$free" "$load" "$1" "${2:-8}"
 }
 
 inventory() {
@@ -21,6 +29,7 @@ inventory() {
   local machine='^[^[:space:]]*(Virtualization\.VirtualMachine|qemu-system-[^[:space:]]+|vmware-vmx|VBoxHeadless|prl_vm_app)([[:space:]]|$)'
   local lima_dirs=()
   snapshot=$(ps -axo pid=,command=) || return 2
+  [[ $snapshot =~ [^[:space:]] ]] || return 2
   while read -r pid command; do
     [[ $command =~ $is_agent ]] || continue
     if [[ ! $command =~ $agent ]]; then
@@ -42,7 +51,8 @@ inventory() {
         {dir: $dir, cpus, memory, vmType}
       ' <<< "$entry" || return 2
     else
-      row=$(jq -er 'select((.cpus | type) == "number" and (.memory | type) == "number") |
+      row=$(jq -esr --arg guest "$guest" 'select(length == 1) | .[0] |
+        select(.name == $guest and (.cpus | type) == "number" and (.memory | type) == "number") |
         [.name, .cpus, .memory, .vmType] | @tsv' <<< "$entry") || return 2
       printf 'Active Lima guest (name, CPUs, memory bytes, driver): %s\n' "$row"
     fi
@@ -67,15 +77,134 @@ inventory() {
   if [[ $1 == text && ${#lima_dirs[@]} == 0 ]]; then printf '%s\n' 'No other VM detected.'; fi
 }
 
+installer_cpu_budget() {
+  local logical guests
+  logical=$(sysctl -n hw.logicalcpu) || logical=''
+  if ! guests=$(inventory text); then
+    [[ -z $guests ]] || printf '%s\n' "$guests"
+    printf 'CPU budget unavailable: cannot account for active VMs. Logical CPUs: %s. Guest: %s vCPUs. Host reserve: 4.\n' "${logical:-unknown}" "$1" >&2
+    return 1
+  fi
+  printf '%s\n' "$guests"
+  awk -F '\t' -v logical="$logical" -v cpus="$1" '
+    /^Active Lima guest / {
+      if ($2 !~ /^[1-9][0-9]*$/ || length($2) > 9) invalid = 1
+      active += $2
+    }
+    END {
+      if (invalid || logical !~ /^[1-9][0-9]*$/ || length(logical) > 9) {
+        print "CPU budget unavailable: invalid host or Lima CPU count."
+        exit 1
+      }
+      printf "CPU budget: %s logical CPUs, %.0f active Lima vCPUs, %s guest vCPUs, 4 reserved for the host (%.0f required).\n",
+        logical, active, cpus, active + cpus + 4
+      exit !(active + cpus + 4 <= logical)
+    }' <<< "$guests"
+}
+
+disk_space() {
+  LC_ALL=C df -Pk "$1" | awk 'NR == 2 { print $1, $4 }'
+}
+
+installer_disk_budget() {
+  local restore=$1 plan=$2 internal=/private/tmp internal_id metadata restore_id permissions restore_bytes
+  local internal_space external_space internal_disk external_disk internal_free external_free script_dir
+  local internal_flag external_flag disk_device='^/dev/disk[0-9]+(s[0-9]+)*$'
+  local status=0
+  [[ $restore == /* ]] || restore="./$restore"
+  if [[ ! -f $restore || -L $restore || ! -s $restore || ! -r $restore ]]; then
+    printf '%s\n' 'Disk budget unavailable: supply a readable, regular, nonempty image.' >&2
+    return 1
+  fi
+  if ! metadata=$(stat -f '%d %Lp %z' "$restore") ||
+    [[ ! $metadata =~ ^([0-9]+)\ ([0-7]{1,4})\ ([1-9][0-9]{0,13})$ ]]; then
+    printf '%s\n' 'Disk budget unavailable: cannot read image metadata.' >&2
+    return 1
+  fi
+  restore_id=${BASH_REMATCH[1]}
+  permissions=${BASH_REMATCH[2]}
+  restore_bytes=${BASH_REMATCH[3]}
+  if (( (8#$permissions & 0222) != 0 )); then
+    printf '%s\n' 'The source image must be read-only.' >&2
+    status=1
+  fi
+  if ! internal_id=$(stat -f %d "$internal") || [[ ! $internal_id =~ ^[0-9]+$ || $internal_id == "$restore_id" ]]; then
+    printf '%s\n' 'Disk budget unavailable: the source image must be on a separate filesystem from /private/tmp.' >&2
+    return 1
+  fi
+  if ! internal_space=$(disk_space "$internal") || ! external_space=$(disk_space "$restore"); then
+    printf '%s\n' 'Disk budget unavailable: cannot read free disk space.' >&2
+    return 1
+  fi
+  read -r internal_disk internal_free <<< "$internal_space"
+  read -r external_disk external_free <<< "$external_space"
+  if [[ ! $internal_disk =~ $disk_device || ! $external_disk =~ $disk_device || $internal_disk == "$external_disk" ]] ||
+    ! internal_flag=$(diskutil info -plist "$internal_disk" | plutil -extract Internal raw -expect bool -) ||
+    ! external_flag=$(diskutil info -plist "$external_disk" | plutil -extract Internal raw -expect bool -) ||
+    [[ $internal_flag != true || $external_flag != false ]]; then
+    printf '%s\n' 'The plan requires /private/tmp on an internal disk and the source image on an external disk.' >&2
+    status=1
+  fi
+  script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) || return 1
+  if [[ $plan == macos-copy-plan ]]; then
+    printf 'Restored disk: %s bytes. No IPSW staging.\n' "$restore_bytes"
+  else
+    printf 'Restore image: %s bytes.\n' "$restore_bytes"
+  fi
+  "$script_dir/apple" "$plan" "$internal_free" "$external_free" "$restore_bytes" || status=1
+  return "$status"
+}
+
+installer_plan() {
+  local status=0 system arch hv pressure cpus=4 gib=8
+  if [[ ${2:-} == --compact ]]; then
+    cpus=2
+    gib=4
+  fi
+  if ! system=$(uname -s) || ! arch=$(uname -m) || [[ $system != Darwin || $arch != arm64 ]]; then
+    printf '%s\n' 'The installer plan requires Darwin arm64.' >&2
+    return 1
+  fi
+  if ! hv=$(sysctl -n kern.hv_support) || [[ $hv != 1 ]]; then
+    printf '%s\n' 'Hardware virtualisation support is required.' >&2
+    status=1
+  fi
+  pressure=$(sysctl -n kern.memorystatus_vm_pressure_level) || pressure=''
+  if [[ $pressure == 1 ]]; then
+    printf '%s\n' 'Memory pressure: normal.'
+  else
+    printf 'Memory pressure must be normal (observed level: %s).\n' "${pressure:-unknown}" >&2
+    status=1
+  fi
+  if ! sample 1 "$gib"; then
+    printf '%s\n' "The memory and load budget for one $gib GiB guest did not pass." >&2
+    status=1
+  fi
+  if ! installer_cpu_budget "$cpus"; then
+    printf '%s\n' 'The CPU budget must leave four logical CPUs for the host.' >&2
+    status=1
+  fi
+  installer_disk_budget "$1" "$3" || status=1
+  return "$status"
+}
+
 case ${1:-} in
   budget) budget "$2" "$3" "$4" "$5" ;;
-  sample)
-    bytes=$(/usr/sbin/sysctl -n hw.memsize)
-    free=$(/usr/bin/memory_pressure -Q | awk '/System-wide memory free percentage:/ { sub(/%$/, "", $NF); print $NF }')
-    load=$(/usr/sbin/sysctl -n vm.loadavg | awk '{ print $2 }')
-    budget "$bytes" "$free" "$load" "$2"
-    ;;
+  sample) sample "$2" ;;
   inventory) inventory text ;;
   inventory-json) inventory json ;;
+  installer-plan)
+    shift
+    plan=macos-split-plan
+    if [[ ${1:-} == --from-disk ]]; then
+      plan=macos-copy-plan
+      shift
+    fi
+    if [[ -z ${1:-} || $1 == --* || $# -gt 2 || ( $# == 2 && $2 != --compact ) ]]; then
+      printf '%s\n' 'Usage: tools/lab/apple-host installer-plan (IPSW | --from-disk RAW_DISK) [--compact]' >&2
+      exit 2
+    fi
+    installer_plan "$1" "${2:-}" "$plan"
+    ;;
   *) exit 2 ;;
 esac

@@ -11,8 +11,8 @@ The system service uses `serve --system` with explicit `--config`, `--bind`,
 an empty JSON object. The state path is the parent of the daemon's private
 `store/` directory and the mode-0600 `operator-setup.token`. The daemon
 preserves the token across restarts until redemption or expiry, then removes
-it. Pass the file directly to
-`sudo ./canaveral setup --credential-file PATH --display-name NAME`.
+it. Run [CLI setup](TRIAL.md#install-and-inspect) as the service account.
+The CLI requires the caller to own the credential file, even under sudo.
 
 Health verification runs the installed executable as the service account
 with `status --local --system --state-dir PATH --runtime-dir PATH --output json`.
