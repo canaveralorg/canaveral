@@ -169,6 +169,16 @@ runtime report and is unknown when that report is stale or absent. The
 `installationName` field comes from a committed read and is present while
 the daemon is running and that read is available.
 
+On a replicated control voter, `raftLeader` reports `status: "known"` with
+the leader's `nodeId` and election `term` after a quorum read. The daemon
+resamples while it runs. Without a usable observation it reports
+`status: "unknown"` and a reason, such as `quorum_unavailable` or
+`no_live_report`. The barrier uses a three-second timeout and reports
+`quorum_unavailable` whenever it cannot establish a read. This includes
+missing quorum, a non-voter attempting a read, a fence or other gate
+refusing the read, and a timeout. The control-set API's `current.leader`
+identifies the author of the committed membership revision.
+
 ## Tests
 
 `cargo test -p canaverald -p canaveral-cli --locked` exercises the HTTP API, WebSocket and CLI
@@ -744,6 +754,15 @@ UUID before signing. After a lost reply, retry the same challenge and
 generation while the supervisor still owns the reservation. A second UUID
 cannot reuse the permit.
 
+The host journals the exact request before sending it and records dispatch
+intent before entering the driver start path. If the owner exits before
+dispatch intent, a later owner can send `abandon_vm_start` with that journaled
+request. Control commits absence for that exact permit, retires any matching
+admission and allows the normal release and placement of a new permit. A
+dispatch intent requires the normal halt proof. Without a returning owner
+and its journal, recovery still requires established fencing. The staged
+path has no qualified controller wait for inferring physical stop from time.
+
 The control client checks the reply nonce, recipient and serving voter
 against the authenticated connection and verifies the signed grant. The
 binding checks the same execution, placement, challenge and applied policy
@@ -758,13 +777,21 @@ agree with the control admission on the host boot and supervisor origin.
 It ticks before each message and while idle. If attachment fails or the
 sender disconnects, the supervisor keeps checking the existing deadline.
 The caller must inspect the returned inventory and escalate an unconfirmed
-stop.
+stop. On the owning thread, `confirmed_stop` checks the same execution
+against the binding and journal. It requires a confirmed halt for that
+generation, no uncertain operation and no unresolved earlier generation.
+Supply the latest report for the permit from Control so its sequence can
+advance and its counters are preserved. An empty result means the owner
+must keep supervising. Control retires the admission only on committed
+terminal evidence.
 
 The local VM test uses an in-memory driver, the SQLite control store and
-enrolment mTLS. It checks the admission while the VM is still stopped,
-then renews the same run and observes expiry. Production still needs a VM
-executor, terminal cleanup of admissions, a separate supervisor process and
-platform timing evidence. The VM runner remains disconnected from `serve`.
+enrolment mTLS. It checks admission before launch, renews the same run,
+observes expiry and submits the stop locally as the enrolled node. It
+checks that the signing evidence stays retired across a database reopen.
+Production still needs a VM executor, remote reporting, a separate
+supervisor process and platform timing evidence. The VM runner remains
+disconnected from `serve`.
 
 The host renews over the enrolled mutual-TLS connection on a five-second
 cadence. It divides the contact budget among the advertised endpoints,

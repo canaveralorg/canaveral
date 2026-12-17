@@ -128,6 +128,8 @@ MaintenanceInstall inv:Guarantee inv:LeaseUnchanged inv:SafePlannedShutdown spec
 MaintenanceRaftTiming inv:ExactInstallation inv:Guarantee inv:SafePlannedShutdown spec:Spec
 MajorityDrain inv:Guarantee spec:Spec
 MajoritySilence inv:Guarantee spec:Spec
+MembershipTurnover inv:FinalEvidence inv:Guarantee inv:JointEvidence inv:JointStorage inv:LocalWait inv:SealDrain inv:SealPersistence spec:Spec
+MembershipTurnoverSafety inv:Guarantee spec:Spec
 MinorityCommit inv:Guarantee spec:Spec
 MixedAuthority inv:Guarantee spec:Spec
 OrdinaryRenewal inv:Certified inv:Deadline spec:Spec
@@ -308,6 +310,25 @@ proofs() {
     check LossTurnover LossTurnover confirm-before-apply Assigned
     for target in NoInstallationBoundTurnover NoCutoffBoundTurnover; do
         check LossTurnover LossTurnover none "$target" "$target"
+    done
+    check MembershipTurnover MembershipTurnover none pass
+    for mutation in old-only new-only; do
+        check MembershipTurnover MembershipTurnover "$mutation" JointEvidence
+    done
+    check MembershipTurnover MembershipTurnover wrong-cut FinalEvidence
+    check MembershipTurnover MembershipTurnover wrong-epoch FinalEvidence
+    check MembershipTurnover MembershipTurnover forget-seal SealPersistence
+    for mutation in early-seal promise-after-seal; do
+        check MembershipTurnover MembershipTurnover "$mutation" SealDrain
+    done
+    for mutation in skip-install skip-cutoff; do
+        check MembershipTurnover MembershipTurnover "$mutation" LocalWait
+    done
+    for mutation in no-seal short-reserve no-wait ignore-reserve new-only-loss; do
+        check MembershipTurnoverSafety MembershipTurnover "$mutation" Guarantee
+    done
+    for target in NoLiveChange NoDelayedReply NoBlockedCarry NoJointDeferral; do
+        check MembershipTurnover MembershipTurnover none "$target" "$target"
     done
     check LossSample LossSample none pass
     for mutation in first-run partial-inventory skip-install old-cutoff revision; do

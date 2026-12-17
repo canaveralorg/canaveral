@@ -726,6 +726,7 @@ async fn system_install_contract() {
             "lastApplied",
             "mesh",
             "observedAt",
+            "raftLeader",
             "raftRunning",
             "schemaVersion",
             "sizeBytes",
@@ -2261,6 +2262,12 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     assert_eq!(prepared.status(), 200, "{}", prepared.text().await.unwrap());
     finalize(live.clone(), op, expected.clone(), true).await;
     let before = control_set(leader.address).await;
+    let leader_before = wait_for_raft_leader(&control, |leader| {
+        leader["nodeId"] == voters[0] && leader["term"].is_u64()
+    })
+    .await;
+    let term_before = leader_before["term"].as_u64().unwrap();
+    let revision_before = revision(before.clone());
     assert!(before["awaitingConfirmation"]
         .as_array()
         .unwrap()
@@ -2341,6 +2348,15 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     }
     let (mut second, second_raft, second_enrolment) = replicas.pop().unwrap();
     let (survivor, _, _) = replicas.pop().unwrap();
+    let (surviving_work, host) = if seed & 2 != 0 {
+        (&hosts[1], &hosts[0])
+    } else {
+        (&hosts[0], &hosts[1])
+    };
+    assert_eq!(
+        wait_for_raft_leader(surviving_work, |leader| *leader == leader_before).await,
+        leader_before
+    );
     leader.kill().await;
     second.kill().await;
     let unavailable = submit(
@@ -2355,7 +2371,10 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         unavailable.json::<Value>().await.unwrap()["code"],
         "control_quorum_unavailable"
     );
-    let host = &hosts[if seed & 2 != 0 { 0 } else { 1 }];
+    wait_for_raft_leader(surviving_work, |leader| {
+        *leader == json!({"status":"unknown","reason":"quorum_unavailable"})
+    })
+    .await;
     second = Daemon::from_child(start(
         "restore quorum",
         host,
@@ -2381,6 +2400,17 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     })
     .await
     .expect("restarting the second voter did not restore quorum");
+    let elected = wait_for_raft_leader(surviving_work, |leader| {
+        voters[1..].contains(&leader["nodeId"])
+            && leader["term"]
+                .as_u64()
+                .is_some_and(|term| term > term_before)
+    })
+    .await;
+    assert_eq!(
+        revision(control_set(survivor.address).await),
+        revision_before
+    );
     leader = Daemon::from_child(start(
         "rejoin original leader",
         &control,
@@ -2406,6 +2436,7 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     })
     .await
     .expect("the original leader could not reopen the committed replica");
+    wait_for_raft_leader(&control, |leader| *leader == elected).await;
     leader.kill().await;
     let active = timeout(TIMEOUT, async {
         loop {
@@ -2597,6 +2628,21 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         "three-daemon growth and quorum fencing: {:?}",
         started.elapsed()
     );
+}
+
+async fn wait_for_raft_leader(work: &WorkingDirectory, matches: impl Fn(&Value) -> bool) -> Value {
+    timeout(TIMEOUT, async {
+        loop {
+            let status = work.local_status().await;
+            let leader = &status["raftLeader"];
+            if status["raftRunning"] == true && matches(leader) {
+                return leader.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("local status did not report the expected Raft leadership")
 }
 
 // Runs only while the control daemon is stopped.

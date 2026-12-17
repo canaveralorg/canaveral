@@ -1511,6 +1511,11 @@ pub(super) async fn contact_placement(
             placement::Request::AuthorizeVm { claim } => Some(**claim),
             _ => None,
         };
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        let abandoned = match &request {
+            placement::Request::AbandonVmStart { nonce, .. } => Some(*nonce),
+            _ => None,
+        };
         let floor = match &request {
             placement::Request::FenceFloor { nonce, executions } => {
                 Some((*nonce, executions.clone()))
@@ -1625,6 +1630,12 @@ pub(super) async fn contact_placement(
             } if claim.is_some_and(|claim| claim.nonce == nonce) => {
                 Err(local("host_executor_shared_container_host"))
             }
+            #[cfg(any(test, feature = "native-host-fixture"))]
+            Reply::PlacementV1 {
+                reply: reply @ placement::Reply::VmStartAbandoned { nonce, recipient },
+            } if abandoned == Some(nonce) && recipient == certificate.subject => Ok(reply),
+            #[cfg(any(test, feature = "native-host-fixture"))]
+            Reply::PlacementV1 { .. } if abandoned.is_some() => Err(crypto_error()),
             Reply::PlacementV1 {
                 reply:
                     placement::Reply::FenceFloor {
