@@ -49,8 +49,8 @@ async function launch(config, guests, kernel, initrd, save) {
   const clockRequest = peer => peer.capture.clock.request(() => transmit(peer, { command: 'clock' }));
   function calibrate(peer, stage) {
     if (stage !== 'permit') peer.phase = stage;
-    peer.capture = { stage, clock: phase1ClockCapture(peer.boot) };
-    clockRequest(peer);
+    peer.capture = { stage };
+    transmit(peer, { command: 'clock-settings' });
   }
   function route(peer, frame) {
     const { role, phase } = peer;
@@ -76,7 +76,10 @@ async function launch(config, guests, kernel, initrd, save) {
     } else if (state === 'checked' && phase === 'check') {
       peer.phase = 'checked';
       if (all('checked')) for (const worker of peers.values()) calibrate(worker, 'before');
-    } else if (state === 'clock' && peer.capture) {
+    } else if (state === 'clock-settings' && peer.capture && !peer.capture.clock) {
+      peer.capture.clock = phase1ClockCapture(peer.boot, frame.discipline);
+      clockRequest(peer);
+    } else if (state === 'clock' && peer.capture?.clock) {
       const { stage, clock } = peer.capture;
       const sample = clock.receive(frame.sample);
       if (!sample) {

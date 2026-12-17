@@ -3,7 +3,7 @@
 import { readFileSync as readClockFile } from 'node:fs';
 import { execFileSync as readClockSetting } from 'node:child_process';
 
-function phase1ClockDiscipline() {
+export function phase1ClockDiscipline() {
   const options = { encoding: 'utf8', env: { LC_ALL: 'C' }, timeout: 2000 };
   const processes = readClockSetting('/usr/bin/ps', ['-e', '-o', 'comm='], options);
   const daemons = new Set(['systemd-timesyn', 'systemd-timesyncd', 'chronyd', 'chrony',
@@ -18,7 +18,6 @@ function phase1ClockDiscipline() {
 }
 
 export function phase1ClockSample() {
-  const discipline = phase1ClockDiscipline();
   const boot = readClockFile('/proc/sys/kernel/random/boot_id', 'utf8').trim();
   const monotonic = process.hrtime.bigint();
   const uptime = /^(\d+)\.(\d{2}) /.exec(readClockFile('/proc/uptime', 'utf8'));
@@ -26,7 +25,7 @@ export function phase1ClockSample() {
   const realtime = BigInt(Date.now()) * 1_000_000n;
   const monotonicAfter = process.hrtime.bigint();
   return {
-    boot, discipline,
+    boot,
     boottime_ns: String(BigInt(uptime[1] + uptime[2]) * 10_000_000n),
     monotonic_ns: String(monotonic),
     monotonic_after_ns: String(monotonicAfter),

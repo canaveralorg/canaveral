@@ -275,8 +275,9 @@ traffic. The report stores this extra anchor as `calibrations.destination.permit
 
 To map an event, the harness projects the before and after anchors onto
 the Mac's monotonic timeline and intersects their intervals. The destination
-also intersects the permit anchor's projection with that result. Each
-projection widens by up to
+also intersects the permit anchor's projection when it is available.
+Without that sample, the before and after bounds alone must establish
+ordering. Each projection widens by up to
 2,000 ppm of elapsed guest time in either direction. A change of boot ID,
 inconsistent endpoint drift, a detected suspension or an event outside the
 calibration window invalidates the run. Realtime is retained for log
@@ -290,12 +291,13 @@ possible time. If the intervals touch, overlap or appear in reverse order,
 `move.json` records `inconclusive` and the command exits nonzero. Its
 `minimum_gap_ns` is the difference between those two bounds.
 
-Each clock response records the recognized time daemons from the process
-list, the Linux tick in microseconds and the kernel frequency correction
-from the read-only `adjtimex --print` query. The harness refuses chrony and
-other recognized NTP or PTP daemons besides `systemd-timesyncd`. It also
+Before each calibration stage's timed requests, the harness reads the
+recognized time daemons from the process list, the Linux tick in microseconds
+and the kernel frequency correction from the read-only `adjtimex --print`
+query. The selected bracket records those settings. The harness refuses
+chrony and other recognized NTP or PTP daemons besides `systemd-timesyncd`. It also
 requires the default 10,000 µs tick and a frequency correction within
-±500 ppm, including in rounds whose bracket is discarded. See the
+±500 ppm at each sampled stage. See the
 [Ubuntu adjtimex manual](https://manpages.ubuntu.com/manpages/noble/man8/adjtimex.8.html)
 for the tick and frequency units.
 

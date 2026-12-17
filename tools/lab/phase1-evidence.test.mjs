@@ -1,24 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { phase1ClockCapture, phase1ClockMapping, phase1Ordering } from './phase1-evidence.mjs';
+import { phase1ClockCapture, phase1ClockMapping, phase1MoveOrdering, phase1Ordering } from './phase1-evidence.mjs';
 import { destinationPermitBoundary } from './phase1-evidence-permit.mjs';
 
 const boot = '00000000-0000-0000-0000-000000000001';
 const second = 1_000_000_000n;
 const ms = 1_000_000n;
 const base = 1000n * second;
+const discipline = { time_daemons: [], tick_us: 10_000, frequency_scaled_ppm: 0 };
 
 function sample(boottime, id = boot) {
   return {
     boot: id, boottime_ns: String(boottime), monotonic_ns: String(boottime - second),
     monotonic_after_ns: String(boottime - second + 100n), realtime_ns: '1797437218000000000',
-    discipline: { time_daemons: [], tick_us: 10_000, frequency_scaled_ppm: 0 },
   };
 }
 
 function capture(sent, boottime, widths = [30n, 2n, 4n, 20n, 10n], bootFor = () => boot) {
   let now;
-  const clock = phase1ClockCapture(boot, () => now);
+  const clock = phase1ClockCapture(boot, discipline, () => now);
   let result;
   for (const [i, width] of widths.entries()) {
     now = sent + BigInt(i) * second;
@@ -88,6 +88,23 @@ test('phase1 clocks tighten the destination bound with a near-permit anchor', ()
   assert.ok(BigInt(refined.latest_ns) <= BigInt(endpoints.latest_ns));
   const inconsistent = { ...permit, mac_sent_ns: String(base + 102n * second), mac_received_ns: String(base + 102n * second) };
   assert.throws(() => phase1ClockMapping({ before, permit: inconsistent, after }), /drift exceeds bound/);
+});
+
+test('phase1 move ordering falls back to endpoint bounds without a permit sample', () => {
+  const anchors = origin => ({
+    before: capture(base, origin),
+    after: capture(base + 220n * second, origin + 220n * second),
+  });
+  const calibrations = { source: anchors(400n * second), destination: anchors(100n * second) };
+  const start = String(201n * second + 30n * ms);
+  const destination = { boot, first_sent_ns: start };
+  const source = { boot, confirmed_ns: String(501n * second), native_halt: { stopped_ns: String(500n * second) } };
+  const report = phase1MoveOrdering(calibrations, { source, destination });
+  assert.equal(report.status, 'inconclusive');
+  assert.deepEqual(report.destination_start_not_before,
+    { boottime_ns: start, ...phase1ClockMapping(calibrations.destination).map(boot, start) });
+  source.confirmed_ns = String(500n * second);
+  assert.equal(phase1MoveOrdering(calibrations, { source, destination }).status, 'pass');
 });
 
 test('phase1 permit detection handles a split header and coalesced frames', () => {

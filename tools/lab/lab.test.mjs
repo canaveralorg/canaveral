@@ -1113,9 +1113,14 @@ test('phase1 move probe refuses overlapping cross-guest bounds and a changed boo
   assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
 });
 
-test('phase1 move probe refuses chrony and non-default guest ticks', t => {
+test('phase1 move probe refuses unsupported guest clock settings', t => {
   const { lab, run, output } = moveFixture(t);
-  for (const [scenario, error] of [['chrony', /unsupported guest time daemon/], ['tick', /non-default guest clock tick/]]) {
+  for (const [scenario, error] of [
+    ['chrony', /unsupported guest time daemon/],
+    ['tick', /non-default guest clock tick/],
+    ['fast-clock', /guest clock frequency exceeds 500 ppm/],
+    ['slow-clock', /guest clock frequency exceeds 500 ppm/],
+  ]) {
     const result = run(scenario);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, error);

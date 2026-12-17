@@ -16,8 +16,13 @@ function requireClock(ok, why) {
 
 // Stamp immediately before each request and when its reply is dispatched.
 // A slower round cannot improve the chosen bracket, but its boot ID still counts.
-export function phase1ClockCapture(boot, now = process.hrtime.bigint) {
+export function phase1ClockCapture(boot, discipline, now = process.hrtime.bigint) {
   requireClock(typeof boot === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(boot), 'missing guest boot ID');
+  requireClock(Array.isArray(discipline?.time_daemons) &&
+    discipline.time_daemons.every(daemon => daemon === 'systemd-timesyncd'), 'unsupported guest time daemon');
+  requireClock(discipline.tick_us === defaultTickUs, 'non-default guest clock tick');
+  requireClock(Number.isInteger(discipline.frequency_scaled_ppm) &&
+    Math.abs(discipline.frequency_scaled_ppm) <= maxScaledFrequency, 'guest clock frequency exceeds 500 ppm');
   let sent;
   let tightest;
   let remaining = rounds;
@@ -31,12 +36,7 @@ export function phase1ClockCapture(boot, now = process.hrtime.bigint) {
       const received = now();
       requireClock(sent !== undefined && received >= sent, 'unexpected clock reply');
       requireClock(sample?.boot === boot, 'guest boot ID changed');
-      const { boottime_ns, monotonic_ns, monotonic_after_ns, realtime_ns, discipline } = sample;
-      requireClock(Array.isArray(discipline?.time_daemons) &&
-        discipline.time_daemons.every(daemon => daemon === 'systemd-timesyncd'), 'unsupported guest time daemon');
-      requireClock(discipline.tick_us === defaultTickUs, 'non-default guest clock tick');
-      requireClock(Number.isInteger(discipline.frequency_scaled_ppm) &&
-        Math.abs(discipline.frequency_scaled_ppm) <= maxScaledFrequency, 'guest clock frequency exceeds 500 ppm');
+      const { boottime_ns, monotonic_ns, monotonic_after_ns, realtime_ns } = sample;
       requireClock([boottime_ns, monotonic_ns, monotonic_after_ns, realtime_ns].every(decimalNs), 'malformed sample');
       const boottime = BigInt(boottime_ns);
       requireClock(boottime % bootQuantum === 0n && BigInt(monotonic_after_ns) >= BigInt(monotonic_ns), 'malformed clock bracket');
@@ -119,7 +119,6 @@ export function phase1Ordering(source, destination) {
 }
 
 export function phase1MoveOrdering(calibrations, { source, destination }) {
-  requireClock(calibrations.destination.permit, 'missing destination permit calibration');
   const clocks = Object.fromEntries(Object.entries(calibrations).map(([role, anchors]) => [role, phase1ClockMapping(anchors)]));
   const sourceLast = String(max(BigInt(source.confirmed_ns), BigInt(source.native_halt.stopped_ns)));
   const sourceInterval = clocks.source.map(source.boot, sourceLast);

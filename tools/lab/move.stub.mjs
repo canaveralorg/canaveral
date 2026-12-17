@@ -21,6 +21,8 @@ Object.defineProperty(process, 'arch', { value: 'arm64' });
 const read = fs.readFileSync;
 const stat = fs.lstatSync;
 let samples = 0;
+let daemonScans = 0;
+let settingsReads = 0;
 const source = guest.endsWith('h1');
 const destination = guest.endsWith('h2');
 const before = source ? 999_999_900n : destination ? 79_600n : 40_000n;
@@ -35,6 +37,7 @@ fs.readFileSync = (path, ...args) => {
     return scenario === 'reboot' && guest.endsWith('h2') && samples >= 5 ? uuid(11) : boot;
   }
   if (path === '/proc/uptime') {
+    assert.equal(settingsReads, Math.floor(samples / 5) + 1);
     const sample = String(sampleCentiseconds(samples++));
     return sample.slice(0, -2) + '.' + sample.slice(-2) + ' 0.00\n';
   }
@@ -47,12 +50,17 @@ fs.lstatSync = (path, ...args) => path === '/etc/canaveral-lab-guest'
 child.execFileSync = (file, args) => {
   if (file === '/usr/bin/ps') {
     assert.deepEqual(args, ['-e', '-o', 'comm=']);
+    assert.equal(daemonScans++, samples / 5);
     return scenario === 'chrony' && destination ? 'systemd\nchronyd\n' : 'systemd\n systemd-timesyn\n';
   }
   if (file === '/usr/sbin/adjtimex') {
     assert.deepEqual(args, ['--print']);
+    assert.equal(settingsReads++, samples / 5);
+    assert.equal(daemonScans, settingsReads);
     const tick = scenario === 'tick' && destination ? 10_001 : 10_000;
-    return '        mode: 0\n   frequency: -65536\n        tick: ' + tick + '\n';
+    const frequency = destination && scenario === 'fast-clock' ? 32_768_001 :
+      destination && scenario === 'slow-clock' ? -32_768_001 : -65_536;
+    return '        mode: 0\n   frequency: ' + frequency + '\n        tick: ' + tick + '\n';
   }
   if (file === 'dpkg-query') return '1:8.2';
   if (file === 'sudo') {
