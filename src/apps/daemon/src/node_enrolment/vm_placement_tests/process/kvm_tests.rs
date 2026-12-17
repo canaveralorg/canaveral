@@ -1,0 +1,274 @@
+#![cfg(target_os = "linux")]
+
+use super::*;
+use canaveral_supervisor::{Deadline, Instant as BootInstant};
+use canaveral_vm::{
+    qemu::{Config, QemuDriver},
+    Limits, RunRef,
+};
+use std::{
+    env, fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    thread,
+};
+
+const SERIAL_LIMIT: u64 = 1024 * 1024;
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+pub(super) struct Kvm {
+    clock: BootClock,
+    marker: String,
+}
+
+impl Guest for Kvm {
+    type Backend = QemuDriver;
+
+    fn setup(root: &Path, installation: Uuid) -> (Self, Self::Backend, VmSpec) {
+        assert!(
+            !rustix::process::getuid().is_root() && !rustix::process::geteuid().is_root(),
+            "run the native KVM test as an unprivileged user with access to /dev/kvm"
+        );
+        let marker = env::var("CNV_QEMU_SERIAL_MARKER").expect("set CNV_QEMU_SERIAL_MARKER");
+        assert!(
+            marker
+                .strip_prefix("CANAVERAL_PHASE1_BOOT_")
+                .is_some_and(|digest| digest.len() == 64
+                    && digest.bytes().all(|byte| byte.is_ascii_hexdigit())),
+            "expected a phase 1 boot marker with a SHA-256 digest"
+        );
+        let architecture = match env::consts::ARCH {
+            "x86_64" => Architecture::X86_64,
+            "aarch64" => Architecture::Aarch64,
+            _ => panic!("unsupported Linux test architecture"),
+        };
+        let sha256 = env::var("CNV_QEMU_BASE_SHA256").expect("set CNV_QEMU_BASE_SHA256");
+        assert!(
+            sha256.len() == 64 && sha256.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "CNV_QEMU_BASE_SHA256 must contain 64 hex digits"
+        );
+        let mut checksum = [0; 32];
+        for (index, byte) in checksum.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&sha256[index * 2..index * 2 + 2], 16).unwrap();
+        }
+        let spec = VmSpec {
+            architecture,
+            vcpus: 1,
+            memory_mib: 1024,
+            disk: BootDisk {
+                base: required_path("CNV_QEMU_BASE"),
+                sha256: checksum,
+            },
+            boot: Boot::Kernel {
+                kernel: required_path("CNV_QEMU_KERNEL"),
+                initrd: Some(required_path("CNV_QEMU_INITRD")),
+                command_line: env::var("CNV_QEMU_CMDLINE").expect("set CNV_QEMU_CMDLINE"),
+            },
+            network: Network::None,
+            serial_log: true,
+            agent_channel: true,
+            additional_devices: Vec::new(),
+        };
+        let driver = QemuDriver::new(Config {
+            installation,
+            root: root.to_path_buf(),
+            qemu_system: required_path("CNV_QEMU_SYSTEM"),
+            qemu_img: required_path("CNV_QEMU_IMG"),
+            helper: required_path("CNV_QEMU_HELPER"),
+            firmware: None,
+            cgroup_subtree: env::var_os("CNV_QEMU_CGROUP")
+                .map(|path| absolute_path("CNV_QEMU_CGROUP", path.into())),
+            limits: Limits {
+                vcpus: 2,
+                memory_mib: 2048,
+            },
+        })
+        .expect("configure the native QEMU driver");
+        let probe = driver.probe().expect("probe native QEMU");
+        assert!(probe.accelerator_present, "the current user needs /dev/kvm");
+        assert!(probe.architectures.contains(&architecture));
+        (
+            Self {
+                clock: BootClock::open().expect("open Linux boot clock"),
+                marker,
+            },
+            driver,
+            spec,
+        )
+    }
+
+    fn before_renewal(&self, driver: &Self::Backend, run: &RunRef, first: Deadline) {
+        let earliest_renewal = BootInstant(
+            first
+                .sent
+                .0
+                .checked_add(12_000_000_000)
+                .expect("compute earliest renewal time"),
+        );
+        assert!(earliest_renewal < first.due, "initial lease is too short");
+        assert!(self.now() < first.due, "initial lease already expired");
+        let serial = driver
+            .list()
+            .expect("list the prepared QEMU instance")
+            .into_iter()
+            .find(|prepared| prepared.instance == run.instance)
+            .expect("find the exact prepared QEMU instance")
+            .serial_log
+            .expect("prepared QEMU instance must have a serial log");
+        let boot_limit = BootInstant(first.sent.0.checked_add(30_000_000_000).unwrap());
+
+        // The fresh driver root and newly prepared instance give this run an empty log.
+        let observed = loop {
+            let bytes = read_serial(&serial);
+            let now = self.now();
+            assert!(
+                now < boot_limit,
+                "no complete boot marker within 30 seconds"
+            );
+            if has_line(&bytes, self.marker.as_bytes()) {
+                break now;
+            }
+            poll_pause(now, boot_limit);
+        };
+        eprintln!(
+            "QEMU run {} boot marker observed at boot-clock {} ns (first due {} ns)",
+            run.generation, observed.0, first.due.0
+        );
+
+        loop {
+            let now = self.now();
+            assert!(
+                now < first.due,
+                "initial lease expired while waiting to renew"
+            );
+            if now >= earliest_renewal {
+                break;
+            }
+            poll_pause(now, earliest_renewal);
+        }
+    }
+
+    fn after_disconnect(
+        &self,
+        driver: &Self::Backend,
+        run: &RunRef,
+        first: Deadline,
+        renewed: Deadline,
+        observe: impl FnOnce() -> Observation,
+    ) {
+        loop {
+            let now = self.now();
+            assert!(now < renewed.due, "missed live observation window");
+            if now > first.due {
+                break;
+            }
+            poll_pause(now, first.due);
+        }
+        // A buffered serial heartbeat can be written after its generation
+        // stopped. Query status through the token-scoped QMP driver instead.
+        assert_eq!(
+            observe(),
+            Observation::new(VmState::Running, Some(run.generation))
+        );
+        let running = self.now();
+        assert!(
+            running < renewed.due,
+            "status observation crossed renewal expiry"
+        );
+        eprintln!(
+            "QEMU run {} reported Running at boot-clock {} ns (first due {} ns, renewed due {} ns)",
+            run.generation, running.0, first.due.0, renewed.due.0
+        );
+
+        // Poll the watchdog's atomic halt record directly to leave the driver
+        // lock free for the watchdog during the expiry window.
+        let halt = driver.instance_directory(run.instance.id).join("halt.json");
+        let halt_observed = loop {
+            assert!(
+                self.now() <= renewed.complete_by,
+                "halt record missed completion bound"
+            );
+            let recorded = match fs::read(&halt) {
+                Ok(bytes) => Some(serde_json::from_slice::<Uuid>(&bytes).expect("read halt UUID")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => panic!("cannot read QEMU halt record: {error}"),
+            };
+            let now = self.now();
+            assert!(
+                now <= renewed.complete_by,
+                "halt record missed completion bound"
+            );
+            if let Some(generation) = recorded {
+                assert_eq!(
+                    generation, run.generation,
+                    "halt record names a different run"
+                );
+                assert!(
+                    now >= renewed.due,
+                    "halt record observed before renewed deadline"
+                );
+                break now;
+            }
+            poll_pause(now, renewed.complete_by);
+        };
+        let observation = driver
+            .observe(&run.instance)
+            .expect("observe the halted QEMU instance");
+        let stopped_observed = self.now();
+        assert_eq!(observation.generation, Some(run.generation));
+        assert_eq!(observation.state, VmState::Stopped);
+        eprintln!(
+            "QEMU run {} halt record observed at boot-clock {} ns (renewed completion bound {} ns); Stopped observed at {} ns",
+            run.generation, halt_observed.0, renewed.complete_by.0, stopped_observed.0
+        );
+    }
+}
+
+impl Kvm {
+    fn now(&self) -> BootInstant {
+        self.clock
+            .sample_non_decreasing()
+            .expect("sample Linux boot clock")
+            .1
+    }
+}
+
+fn required_path(name: &str) -> PathBuf {
+    absolute_path(
+        name,
+        env::var_os(name)
+            .unwrap_or_else(|| panic!("set {name}"))
+            .into(),
+    )
+}
+
+fn absolute_path(name: &str, path: PathBuf) -> PathBuf {
+    assert!(path.is_absolute(), "{name} must be an absolute path");
+    path
+}
+
+fn poll_pause(now: BootInstant, until: BootInstant) {
+    let remaining = Duration::from_nanos(until.0.saturating_sub(now.0));
+    thread::sleep(POLL_INTERVAL.min(remaining));
+}
+
+fn read_serial(path: &Path) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .expect("open QEMU serial log")
+        .take(SERIAL_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .expect("read QEMU serial log");
+    assert!(
+        bytes.len() as u64 <= SERIAL_LIMIT,
+        "QEMU serial log exceeded read limit"
+    );
+    bytes
+}
+
+fn has_line(bytes: &[u8], expected: &[u8]) -> bool {
+    bytes.split_inclusive(|byte| *byte == b'\n').any(|line| {
+        line.strip_suffix(b"\n")
+            .is_some_and(|line| line.strip_suffix(b"\r").unwrap_or(line) == expected)
+    })
+}
