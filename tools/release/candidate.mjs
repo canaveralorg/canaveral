@@ -257,6 +257,11 @@ export function tagTrailers(message) {
 async function readCandidateRun(fetch, options, repository, candidateRun, taggedCommit) {
   const run = await githubOk(fetch, `/repos/${repository}/actions/runs/${candidateRun}`, options, `candidate run ${candidateRun}`);
   if (String(run.path).replace(/@.*$/, '') !== CANDIDATE_WORKFLOW) throw new Error(`Run ${candidateRun} is of ${run.path}, not ${CANDIDATE_WORKFLOW}.`);
+  if (String(run.id) !== candidateRun || run.head_repository?.full_name !== repository
+      || run.head_branch !== 'main' || run.event !== 'workflow_dispatch') {
+    throw new Error(`Candidate run ${candidateRun} must be a dispatch on main in ${repository}.`);
+  }
+  if (!/^[0-9a-f]{40}$/.test(run.head_sha ?? '')) throw new Error(`Candidate run ${candidateRun} did not report a full commit SHA.`);
   if (taggedCommit !== undefined && run.head_sha !== taggedCommit) throw new Error(`Candidate run ${candidateRun} built ${run.head_sha}, not the tagged commit ${taggedCommit}.`);
   if (run.status !== 'completed' || run.conclusion !== 'success') throw new Error(`Candidate run ${candidateRun} is ${run.status}${run.conclusion ? ` with conclusion ${run.conclusion}` : ''}, not a success.`);
   return run;
@@ -265,17 +270,14 @@ async function readCandidateRun(fetch, options, repository, candidateRun, tagged
 async function resolveArtifacts(fetch, options, { repository, candidateRun, digest, version }) {
   const { artifacts = [] } = await githubOk(fetch, `/repos/${repository}/actions/runs/${candidateRun}/artifacts?per_page=100`, options, `the artifacts of run ${candidateRun}`);
   const unexpired = artifacts.filter(artifact => !artifact.expired);
-  if (version === undefined) {
-    const candidates = unexpired.map(artifact => /^canaveral-(.+)-candidate$/.exec(artifact.name)).filter(Boolean);
-    if (candidates.length !== 1) throw new Error(`Candidate run ${candidateRun} must have exactly one unexpired canaveral-<version>-candidate artifact.`);
-    const parsed = parseVersion(candidates[0][1]);
-    if (parsed.rc === undefined) throw new Error(`Version ${parsed.version} is final. The release workflow promotes candidates only.`);
-    version = parsed.version;
-  }
-  const assets = `canaveral-${version}-candidate`;
-  for (const name of [assets, 'candidate-record']) {
-    if (!unexpired.some(artifact => artifact.name === name)) throw new Error(`Candidate run ${candidateRun} has no unexpired artifact ${name}.`);
-  }
+  const candidates = unexpired.map(artifact => /^canaveral-(.+)-candidate$/.exec(artifact.name)).filter(Boolean);
+  if (candidates.length !== 1) throw new Error(`Candidate run ${candidateRun} must have exactly one unexpired canaveral-<version>-candidate artifact.`);
+  const [assets, artifactVersion] = candidates[0];
+  version ??= parseVersion(artifactVersion).version;
+  if (artifactVersion !== version) throw new Error(`Candidate run ${candidateRun} has no unexpired artifact canaveral-${version}-candidate.`);
+  const records = unexpired.filter(artifact => artifact.name === 'candidate-record');
+  if (!records.length) throw new Error(`Candidate run ${candidateRun} has no unexpired artifact candidate-record.`);
+  if (records.length !== 1) throw new Error(`Candidate run ${candidateRun} has multiple unexpired candidate-record artifacts.`);
   const attestation = await github(fetch, `/repos/${repository}/attestations/sha256:${digest}`, options);
   if (attestation.status !== 200 || !attestation.value?.attestations?.length) throw new Error(`${SUMS} with digest ${digest} has no attestation in ${repository}.`);
   return { version, candidate_run: candidateRun, digest, assets };
@@ -283,14 +285,13 @@ async function resolveArtifacts(fetch, options, { repository, candidateRun, dige
 
 /**
  * Resolve a release tag to the candidate run it promotes. The tag must be an
- * annotated tag of a candidate version that the tagged workspace in `root`
+ * annotated tag of an RC or final version that the tagged workspace in `root`
  * carries, and `checkedOut`, the commit of `root`, must be the tagged one.
  * Its trailers name a successful candidate run of that commit that still
  * holds its artifacts, and a `SHA256SUMS` digest with an attestation.
  */
 export async function resolveRelease({ tag, candidateRun, repository, root = ROOT, checkedOut, fetch = globalThis.fetch, token, api }) {
   const version = versionFromTag(tag);
-  if (parseVersion(version).rc === undefined) throw new Error(`Tag ${tag} names a final release. A final release is refused until macOS binaries carry a Developer ID signature; the release workflow promotes candidates only.`);
   checkWorkspaceVersion(version, root);
   const options = { token, api };
   const ref = await github(fetch, `/repos/${repository}/git/ref/tags/${tag}`, options);
@@ -318,12 +319,7 @@ export async function resolvePreTag({ candidateRun, candidateDigest, repository,
   if (!/^sha256:[0-9a-f]{64}$/.test(candidateDigest ?? '')) throw new Error('Provide --candidate-digest as sha256:<SHA256SUMS digest>.');
   const options = { token, api };
   const run = await readCandidateRun(fetch, options, repository, candidateRun);
-  if (String(run.id) !== candidateRun || run.head_repository?.full_name !== repository
-      || run.head_branch !== 'main' || run.event !== 'workflow_dispatch') {
-    throw new Error(`Candidate run ${candidateRun} must be a dispatch on main in ${repository}.`);
-  }
   const commit = run.head_sha;
-  if (!/^[0-9a-f]{40}$/.test(commit ?? '')) throw new Error(`Candidate run ${candidateRun} did not report a full commit SHA.`);
   const digest = candidateDigest.slice('sha256:'.length);
   const candidate = await resolveArtifacts(fetch, options, { repository, candidateRun, digest });
   return { ...candidate, commit };
@@ -346,7 +342,7 @@ function remoteTags(root) {
 const USAGE = `Usage: node tools/release/candidate.mjs <command>
   plan --version <X.Y.Z[-rc.N]> --ref <ref> --commit <sha> --repository <owner/name> [--macos-signing <value of CANAVERAL_MACOS_SIGNING>] [--github-output <file>]
   record --assets <directory> --trials <directory> --candidate-run <run id> --validation-run <url> --output <file> [--summary <file>] [--allow-test-data]
-  resolve --tag <vX.Y.Z-rc.N> [--candidate-run <run id>] --repository <owner/name> [--github-output <file>]
+  resolve --tag <vX.Y.Z[-rc.N]> [--candidate-run <run id>] --repository <owner/name> [--github-output <file>]
   resolve-pre-tag --candidate-run <run id> --candidate-digest <sha256:digest> --repository <owner/name> [--github-output <file>]
   check-record --assets <directory> --record <file> [--digest <sha256>] [--version <version>] [--commit <sha>] [--allow-test-data]
 GitHub calls use the token in GITHUB_TOKEN.`;

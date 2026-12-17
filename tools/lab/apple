@@ -9,6 +9,7 @@ usage() {
     '       tools/lab/apple macos-fetch EVIDENCE_DIRECTORY' \
     '       tools/lab/apple macos-plan FREE_KIB IPSW_BYTES' \
     '       tools/lab/apple macos-split-plan INTERNAL_FREE_KIB EXTERNAL_FREE_KIB IPSW_BYTES' \
+    '       tools/lab/apple macos-copy-plan INTERNAL_FREE_KIB EXTERNAL_FREE_KIB DISK_BYTES' \
     '       tools/lab/apple macos-slot-roots ROOTS_JSON RUN_ROOT' \
     'Runs an unprivileged Apple VM rehearsal. Set CNV_APPLE_SIGN_IDENTITY in the calling session.' \
     'Optionally set CNV_APPLE_SIGN_KEYCHAIN to the operator-selected keychain.'
@@ -41,11 +42,17 @@ macos_external_required_kib() {
   printf '%s\n' "$(( (100 + macos_disk_gib + macos_work_gib) * 1024 * 1024 ))"
 }
 
-if [[ $# == 4 && $1 == macos-split-plan ]]; then
+if [[ $# == 4 && ( $1 == macos-split-plan || $1 == macos-copy-plan ) ]]; then
   for number in "$2" "$3" "$4"; do
-    [[ $number =~ ^[0-9]{1,14}$ ]] || fail 'split plan expects internal and external free KiB and IPSW bytes'
+    [[ $number =~ ^[0-9]{1,14}$ ]] || fail 'split plan expects internal and external free KiB and image bytes'
   done
-  internal=$(macos_required_kib "$((10#$4))")
+  ipsw_bytes=$((10#$4))
+  if [[ $1 == macos-copy-plan ]]; then
+    # The disk copy occupies the guest disk allowance. No restore is staged.
+    (( 10#$4 == macos_disk_gib * 1024 * 1024 * 1024 )) || fail "expected a $macos_disk_gib GiB raw disk"
+    ipsw_bytes=0
+  fi
+  internal=$(macos_required_kib "$ipsw_bytes")
   external=$(macos_external_required_kib)
   printf 'Internal: %s KiB available, %s required. External: %s KiB available, %s required.\n' "$2" "$internal" "$3" "$external"
   (( 10#$2 >= internal && 10#$3 >= external )) || fail 'macOS rehearsal does not fit the split disk budget'
