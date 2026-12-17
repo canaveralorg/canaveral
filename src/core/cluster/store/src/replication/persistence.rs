@@ -479,7 +479,26 @@ fn check_append(
     // Let Raft match the ordinary prefix before it consumes a loss entry.
     // A loss entry then travels alone so its predecessor can apply first.
     let (suffix, limit) = if let Some(offset) = loss_offset {
-        let kept = offset.max(1);
+        // The predecessor can only apply once this follower learns that it
+        // committed, and it learns that only from a request it accepts. A
+        // successor that inherited the loss entry may be the only node left
+        // that knows the commit. Refusing the whole request would then wedge
+        // both: the follower never applies the predecessor, and the leader
+        // never commits without this follower. Accept just the matched
+        // prefix so Raft takes the leader's commit index; the loss entry
+        // follows on the leader's next append.
+        let awaits_commit = offset == 0
+            && suffix[0]
+                .log_id
+                .index
+                .checked_sub(1)
+                .is_some_and(|predecessor| {
+                    committed.is_none_or(|id| id.index < predecessor)
+                        && request
+                            .leader_commit
+                            .is_some_and(|id| id.index >= predecessor)
+                });
+        let kept = if awaits_commit { 0 } else { offset.max(1) };
         (&suffix[..kept], request.entries.len() - suffix.len() + kept)
     } else {
         (suffix, request.entries.len())
