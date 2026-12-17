@@ -26,6 +26,27 @@ use std::process::ExitCode;
 
 #[cfg(unix)]
 fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    {
+        let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+        if let Some(result) = canaverald::compute::protected::service::run_helper(&arguments) {
+            return if result.is_ok() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
+        }
+        if let [argument] = arguments.as_slice() {
+            if let Some(
+                command @ ("--vm-supervisor-service"
+                | "--vm-supervisor-worker"
+                | "--vm-supervisor-fence"),
+            ) = argument.to_str()
+            {
+                return run_supervisor(command);
+            }
+        }
+    }
     // This installer probe must bypass CLI environment and config parsing.
     if std::env::args_os().skip(1).eq(["--state-format-version"]) {
         println!(
@@ -51,6 +72,21 @@ fn main() -> ExitCode {
             .exit();
     }
     run(args)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::main(flavor = "current_thread")]
+async fn run_supervisor(command: &str) -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .init();
+    match node_enrolment::supervisor::service_command(command).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Prints the API contract this build serves and nothing else.

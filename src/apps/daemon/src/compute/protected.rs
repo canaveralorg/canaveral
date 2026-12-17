@@ -28,6 +28,15 @@ use std::time::Duration;
 use tokio::sync::mpsc::{error::TryRecvError, Receiver};
 use uuid::Uuid;
 
+/// Linux service integration for starting and confining the QEMU watchdog.
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod service {
+    pub use canaveral_vm::qemu::{
+        run_helper, vm_scope, SCOPE_BROKER_ENV, VM_SLICE, VM_SLICE_CGROUP,
+    };
+}
+
 /// Why a protected launch did not proceed.
 #[derive(Debug, Eq, PartialEq)]
 pub enum ProtectedRefusal {
