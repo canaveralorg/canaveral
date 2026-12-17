@@ -66,7 +66,7 @@ async fn observe_leader(
         (false, _) => LeaderUnknown::NotReplicated,
         (true, Some(true)) => {
             if let Ok(Ok(barrier)) =
-                tokio::time::timeout(Duration::from_secs(1), store.leader_barrier()).await
+                tokio::time::timeout(Duration::from_secs(3), store.leader_barrier()).await
             {
                 return RaftLeader::Known {
                     node_id: barrier.leader.node_id,
