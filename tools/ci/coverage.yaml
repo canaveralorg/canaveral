@@ -7616,6 +7616,14 @@ coverage:
       - job: core/host-supervisor
         tests: [supervision::earlier_records_are_refused_and_fence]
   - capabilities:
+      - feature:supervisor-record-version-upgrade
+      - supervisor-record-error:WrittenByNewerSupervisor
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - canaveral_supervisor::record::tests::cnvs_golden
+          - canaveral_supervisor::record::tests::file_store_upgrades_v6_through_the_existing_receipt
+  - capabilities:
       - feature:supervisor-oracle-escalated-halt-time
     checks:
       - job: core/host-supervisor
@@ -8510,6 +8518,17 @@ coverage:
 
   # CVRL-97 acceptance, one group per item. Real-hardware driver suites stay
   # with their own jobs and are not claimed here.
+  - capabilities:
+      - state:PermanentRunUpdate.AbandonVmStart
+      - feature:compute-protected-vm-abandoned-start
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::compute::compute_tests::cleaning_an_unobserved_admitted_vm_requires_absence_evidence
+          - canaveral_domain::apply::compute::compute_tests::abandonment_before_admission_closes_the_permit_to_a_delayed_request
   - capabilities:
       - feature:compute-acceptance-uncertain-start
     checks:

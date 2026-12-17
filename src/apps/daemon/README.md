@@ -744,6 +744,15 @@ UUID before signing. After a lost reply, retry the same challenge and
 generation while the supervisor still owns the reservation. A second UUID
 cannot reuse the permit.
 
+The host journals the exact request before sending it and records dispatch
+intent before entering the driver start path. If the owner exits before
+dispatch intent, a later owner can send `abandon_vm_start` with that journaled
+request. Control commits absence for that exact permit, retires any matching
+admission and allows the normal release and placement of a new permit. A
+dispatch intent requires the normal halt proof. Without a returning owner
+and its journal, recovery still requires established fencing. The staged
+path has no qualified controller wait for inferring physical stop from time.
+
 The control client checks the reply nonce, recipient and serving voter
 against the authenticated connection and verifies the signed grant. The
 binding checks the same execution, placement, challenge and applied policy
