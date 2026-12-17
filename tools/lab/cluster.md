@@ -216,8 +216,9 @@ reviewed revision must include the ignored daemon test
 `real_kvm_move_between_supervisors`. Stage it on `cnv-lab-c1`,
 `cnv-lab-h1` and `cnv-lab-h2`. Use Node 24.11 or later on the Mac.
 New phase 1 guests include the Ubuntu Node runtime for relaying the
-supervisor connections. A retained guest without `/usr/bin/node` needs
-fresh provisioning. The probe checks the runtime, ignored test and three
+supervisor connections and `adjtimex` and `procps` for inspecting their
+clocks. A retained guest missing these tools needs fresh provisioning.
+The probe checks the runtime, ignored test and three
 distinct Linux boot IDs before sending the kernel and initramfs.
 
 ```bash
@@ -267,8 +268,15 @@ and includes the full 10 ms of guest quantization. The report retains the
 raw selected brackets, offset midpoints and uncertainty radii. All clock
 nanoseconds use decimal strings.
 
-To map an event, the harness projects both anchors onto the Mac's monotonic
-timeline and intersects their intervals. Each projection widens by up to
+The relay requests a third bracket from the destination after forwarding the
+complete permit frame, which follows the session echo. It forwards the frame
+without waiting for calibration and exchanges clock frames alongside the running guest's
+traffic. The report stores this extra anchor as `calibrations.destination.permit`.
+
+To map an event, the harness projects the before and after anchors onto
+the Mac's monotonic timeline and intersects their intervals. The destination
+also intersects the permit anchor's projection with that result. Each
+projection widens by up to
 2,000 ppm of elapsed guest time in either direction. A change of boot ID,
 inconsistent endpoint drift, a detected suspension or an event outside the
 calibration window invalidates the run. Realtime is retained for log
@@ -282,10 +290,20 @@ possible time. If the intervals touch, overlap or appear in reverse order,
 `move.json` records `inconclusive` and the command exits nonzero. Its
 `minimum_gap_ns` is the difference between those two bounds.
 
-The bound assumes continuous clocks on an awake Mac and guests, with
-relative rate error at most 2,000 ppm throughout the run. Endpoint checks
-can reject incompatible samples but cannot rule out a temporary clock
-disturbance that cancels out before the second sample. A powered-off guest
+Each clock response records the recognized time daemons from the process
+list, the Linux tick in microseconds and the kernel frequency correction
+from the read-only `adjtimex --print` query. The harness refuses chrony and
+other recognized NTP or PTP daemons besides `systemd-timesyncd`. It also
+requires the default 10,000 µs tick and a frequency correction within
+±500 ppm, including in rounds whose bracket is discarded. See the
+[Ubuntu adjtimex manual](https://manpages.ubuntu.com/manpages/noble/man8/adjtimex.8.html)
+for the tick and frequency units.
+
+The 2,000 ppm allowance still assumes continuous clocks on the awake Mac
+and guests. Sampled configuration and rate checks can reject incompatible
+clocks. They cannot detect every temporary clock disturbance or a custom
+time daemon absent from the process check. Keep time configuration fixed
+throughout the rehearsal. A powered-off guest
 cannot supply the second anchor. Retain external observations for such
 faults and do not extrapolate this mapping across a shutdown or reboot.
 

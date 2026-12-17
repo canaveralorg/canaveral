@@ -15,7 +15,7 @@ fi
 if [[ $profile == phase1 ]]; then
   # Phase 1 uses prebuilt binaries. Leave compilers and SDKs off the small disks.
   packages=(ca-certificates curl jq iproute2 iputils-ping kmod nftables wireguard-tools
-            qemu-system-arm qemu-utils busybox-static cpio e2fsprogs util-linux nodejs)
+            qemu-system-arm qemu-utils busybox-static cpio e2fsprogs util-linux nodejs adjtimex procps)
 fi
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"

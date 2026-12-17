@@ -8,6 +8,7 @@ import { digest } from './phase1-transfer.mjs';
 import { supervisedBuild, verifiedMedia } from './phase1-inputs.mjs';
 import { moveEvidence } from './move-evidence.mjs';
 import { phase1ClockCapture, phase1MoveOrdering } from './phase1-evidence.mjs';
+import { destinationPermitBoundary } from './phase1-evidence-permit.mjs';
 
 const roles = ['control', 'source', 'destination'];
 const owners = roles.slice(1);
@@ -37,6 +38,7 @@ async function launch(config, guests, kernel, initrd, save) {
   const peers = new Map();
   const receipts = {};
   const calibrations = Object.fromEntries(roles.map(role => [role, {}]));
+  const destinationPermitForwarded = destinationPermitBoundary();
   const all = phase => roles.every(role => peers.get(role).phase === phase);
   const transmit = (peer, frame) => peer.child.stdin.write(JSON.stringify(frame) + '\n');
   const command = (role, name) => {
@@ -44,10 +46,10 @@ async function launch(config, guests, kernel, initrd, save) {
     peer.phase = name;
     transmit(peer, { command: name });
   };
-  const clockRequest = peer => peer.capture.request(() => transmit(peer, { command: 'clock' }));
-  function calibrate(peer, phase) {
-    peer.phase = phase;
-    peer.capture = phase1ClockCapture(peer.boot);
+  const clockRequest = peer => peer.capture.clock.request(() => transmit(peer, { command: 'clock' }));
+  function calibrate(peer, stage) {
+    if (stage !== 'permit') peer.phase = stage;
+    peer.capture = { stage, clock: phase1ClockCapture(peer.boot) };
     clockRequest(peer);
   }
   function route(peer, frame) {
@@ -74,18 +76,22 @@ async function launch(config, guests, kernel, initrd, save) {
     } else if (state === 'checked' && phase === 'check') {
       peer.phase = 'checked';
       if (all('checked')) for (const worker of peers.values()) calibrate(worker, 'before');
-    } else if (state === 'clock' && ['before', 'after'].includes(phase)) {
-      const sample = peer.capture.receive(frame.sample);
+    } else if (state === 'clock' && peer.capture) {
+      const { stage, clock } = peer.capture;
+      const sample = clock.receive(frame.sample);
       if (!sample) {
         clockRequest(peer);
       } else {
-        calibrations[role][phase] = sample;
-        if (phase === 'before') {
+        calibrations[role][stage] = sample;
+        peer.capture = undefined;
+        if (stage === 'before') {
           peer.phase = 'calibrated';
           if (all('calibrated')) command('control', 'start');
-        } else {
+        } else if (stage === 'after') {
           peer.phase = 'done';
           peer.child.stdin.end();
+        } else if (peer.phase === 'awaiting-permit-clock') {
+          calibrate(peer, 'after');
         }
       }
     } else if (state === 'bound' && role === 'control' && phase === 'start') {
@@ -97,7 +103,8 @@ async function launch(config, guests, kernel, initrd, save) {
       receipts[role] = receiptFor({ ...config, role }, frame.receipt);
       insist(receipts[role].boot === peer.boot, 'changed guest boot');
       save(role + '.json', receipts[role].record);
-      calibrate(peer, 'after');
+      if (peer.capture) peer.phase = 'awaiting-permit-clock';
+      else calibrate(peer, 'after');
     } else {
       insist(!state && ['check', 'start'].includes(phase) && owners.includes(slot) &&
         (role === 'control' || role === slot) && (data === null || typeof data === 'string'), 'relay frame');
@@ -107,6 +114,10 @@ async function launch(config, guests, kernel, initrd, save) {
       insist(!peer.ends.has(key), 'data after EOF');
       if (data === null) peer.ends.add(key);
       transmit(target, { slot, data });
+      if (role === 'control' && phase === 'start' && slot === 'destination' &&
+        !target.capture && !calibrations.destination.permit && destinationPermitForwarded(data)) {
+        calibrate(target, 'permit');
+      }
     }
   }
 

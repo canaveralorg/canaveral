@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { phase1ClockCapture, phase1ClockMapping, phase1Ordering } from './phase1-evidence.mjs';
+import { destinationPermitBoundary } from './phase1-evidence-permit.mjs';
 
 const boot = '00000000-0000-0000-0000-000000000001';
 const second = 1_000_000_000n;
@@ -11,6 +12,7 @@ function sample(boottime, id = boot) {
   return {
     boot: id, boottime_ns: String(boottime), monotonic_ns: String(boottime - second),
     monotonic_after_ns: String(boottime - second + 100n), realtime_ns: '1797437218000000000',
+    discipline: { time_daemons: [], tick_us: 10_000, frequency_scaled_ppm: 0 },
   };
 }
 
@@ -52,6 +54,54 @@ test('phase1 clocks return inconclusive when wider round trips erase the gap', (
   const source = mapping(100n * second, wide).map(boot, String(170n * second));
   const destination = mapping(400n * second, wide).map(boot, String(471n * second));
   assert.equal(phase1Ordering(source, destination).status, 'inconclusive');
+});
+
+test('phase1 clocks keep a five millisecond gap inconclusive across boot clock rounding', () => {
+  const widths = Array(5).fill(1n);
+  const event = (origin, elapsed) => phase1ClockMapping({
+    before: capture(base, origin, widths),
+    after: capture(base + 40n * ms, origin + 40n * ms, widths),
+  }).map(boot, String(origin + elapsed));
+  const source = event(100n * second, 20n * ms);
+  const destination = event(400n * second, 25n * ms);
+  assert.equal(phase1Ordering(source, destination).status, 'inconclusive');
+});
+
+test('phase1 clocks reject a suspend between otherwise compatible anchors', () => {
+  const before = capture(base, 100n * second);
+  const after = capture(base + 150n * second, 250n * second);
+  after.monotonic_ns = String(BigInt(after.monotonic_ns) - 100n * ms);
+  after.monotonic_after_ns = String(BigInt(after.monotonic_after_ns) - 100n * ms);
+  assert.throws(() => phase1ClockMapping({ before, after }), /guest suspend or clock discontinuity/);
+});
+
+test('phase1 clocks tighten the destination bound with a near-permit anchor', () => {
+  const before = capture(base, 100n * second);
+  const permit = capture(base + 100n * second, 200n * second);
+  const after = capture(base + 220n * second, 320n * second);
+  const timestamp = String(201n * second + 30n * ms);
+  const source = { latest_ns: String(base + 101n * second - 50n * ms) };
+  const endpoints = phase1ClockMapping({ before, after }).map(boot, timestamp);
+  assert.equal(phase1Ordering(source, endpoints).status, 'inconclusive');
+  const refined = phase1ClockMapping({ before, permit, after }).map(boot, timestamp);
+  assert.equal(phase1Ordering(source, refined).status, 'pass');
+  assert.ok(BigInt(refined.latest_ns) <= BigInt(endpoints.latest_ns));
+  const inconsistent = { ...permit, mac_sent_ns: String(base + 102n * second), mac_received_ns: String(base + 102n * second) };
+  assert.throws(() => phase1ClockMapping({ before, permit: inconsistent, after }), /drift exceeds bound/);
+});
+
+test('phase1 permit detection handles a split header and coalesced frames', () => {
+  const echo = Buffer.from([0, 0, 0, 4, 1, 2, 3, 4]);
+  const permit = Buffer.from([0, 0, 0, 1, 5]);
+  const starts = destinationPermitBoundary();
+  assert.equal(starts(echo.subarray(0, 2).toString('base64')), false);
+  assert.equal(starts(echo.subarray(2, 7).toString('base64')), false);
+  assert.equal(starts(Buffer.concat([echo.subarray(7), permit]).toString('base64')), true);
+  const next = destinationPermitBoundary();
+  assert.equal(next(echo.toString('base64')), false);
+  assert.equal(next(permit.subarray(0, 1).toString('base64')), false);
+  assert.equal(next(permit.subarray(1, 4).toString('base64')), false);
+  assert.equal(next(permit.subarray(4).toString('base64')), true);
 });
 
 test('phase1 clocks bound drift from both anchors and reject a discontinuity', () => {

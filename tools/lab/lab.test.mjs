@@ -1024,7 +1024,11 @@ function moveFixture(t) {
   env.LAB_TEST_MOVE = fileURLToPath(new URL('./move.stub.mjs', import.meta.url));
   env.NODE_OPTIONS = '--import=' + new URL('./phase1-evidence-host.stub.mjs', import.meta.url).href;
   const output = name => join(lab.root, name);
-  return { lab, command, env, output, run: name => lab.run([...command, output(name)], { ...env, LAB_TEST_MOVE_CASE: name }) };
+  const run = name => {
+    rmSync(lab.path('source-clock-sampled'), { force: true });
+    return lab.run([...command, output(name)], { ...env, LAB_TEST_MOVE_CASE: name });
+  };
+  return { lab, command, env, output, run };
 }
 
 test('phase1 move probe relays half-closes and binds all three receipts', t => {
@@ -1037,7 +1041,7 @@ test('phase1 move probe relays half-closes and binds all three receipts', t => {
   assert.deepEqual(receipt, JSON.parse(read(join(output('complete'), 'move.json'))));
   assert.deepEqual(receipt.guests, { control: 'cnv-lab-c1', source: 'cnv-lab-h1', destination: 'cnv-lab-h2' });
   assert.equal(receipt.evidence.source.first_sent_ns, '10000000000000001');
-  assert.equal(receipt.evidence.destination.first_sent_ns, '900000000900');
+  assert.equal(receipt.evidence.destination.first_sent_ns, '900030000900');
   assert.equal(receipt.evidence.control.after_source_retirement.index, 67);
   assert.equal(receipt.evidence.destination.permit, '2');
   const cross = receipt.evidence.cross_guest_ordering;
@@ -1045,9 +1049,12 @@ test('phase1 move probe relays half-closes and binds all three receipts', t => {
   assert.ok(BigInt(cross.minimum_gap_ns) > 0n);
   assert.equal(cross.source_last_execution_by.boottime_ns, receipt.evidence.source.confirmed_ns);
   assert.equal(cross.destination_start_not_before.boottime_ns, receipt.evidence.destination.first_sent_ns);
+  assert.equal(cross.calibrations.destination.permit.boottime_ns, '900020000000');
   for (const [role, guest] of Object.entries(receipt.guests)) {
     assert.equal(cross.calibrations[role].before.boot, receipt.workers[role].boot);
     assert.equal(cross.calibrations[role].after.boot, receipt.workers[role].boot);
+    assert.deepEqual(cross.calibrations[role].before.discipline,
+      { time_daemons: ['systemd-timesyncd'], tick_us: 10_000, frequency_scaled_ppm: -65_536 });
     assert.ok(existsSync(join(output('complete'), role + '.json')));
     assert.ok(!readdirSync(lab.path(guest)).some(name => name.startsWith('.move-')));
   }
@@ -1103,6 +1110,18 @@ test('phase1 move probe refuses overlapping cross-guest bounds and a changed boo
   assert.notEqual(reboot.status, 0);
   assert.match(reboot.stderr, /guest boot ID changed/);
   assert.ok(!existsSync(join(output('reboot'), 'move.json')));
+  assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
+});
+
+test('phase1 move probe refuses chrony and non-default guest ticks', t => {
+  const { lab, run, output } = moveFixture(t);
+  for (const [scenario, error] of [['chrony', /unsupported guest time daemon/], ['tick', /non-default guest clock tick/]]) {
+    const result = run(scenario);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, error);
+    assert.ok(!existsSync(join(output(scenario), 'source.json')));
+    assert.ok(!existsSync(join(output(scenario), 'move.json')));
+  }
   assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
 });
 
@@ -1404,7 +1423,7 @@ test('phase1 provisions a runtime without downloading build tools', t => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /runtime tools ready/);
   const commands = read(calls);
-  for (const name of ['qemu-system-arm', 'qemu-utils', 'jq', 'nftables', 'iproute2', 'kmod', 'nodejs']) {
+  for (const name of ['qemu-system-arm', 'qemu-utils', 'jq', 'nftables', 'iproute2', 'kmod', 'nodejs', 'adjtimex', 'procps']) {
     assert.ok(commands.split(/\s+/).includes(name));
   }
   assert.doesNotMatch(commands, /build-essential|pkg-config|git|sysctl/);

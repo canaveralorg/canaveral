@@ -1,6 +1,8 @@
 const rounds = 5;
 const bootQuantum = 10_000_000n;
 const ratePpm = 2000n;
+const defaultTickUs = 10_000;
+const maxScaledFrequency = 500 * 65_536;
 const million = 1_000_000n;
 const min = (a, b) => a < b ? a : b;
 const max = (a, b) => a > b ? a : b;
@@ -29,7 +31,12 @@ export function phase1ClockCapture(boot, now = process.hrtime.bigint) {
       const received = now();
       requireClock(sent !== undefined && received >= sent, 'unexpected clock reply');
       requireClock(sample?.boot === boot, 'guest boot ID changed');
-      const { boottime_ns, monotonic_ns, monotonic_after_ns, realtime_ns } = sample;
+      const { boottime_ns, monotonic_ns, monotonic_after_ns, realtime_ns, discipline } = sample;
+      requireClock(Array.isArray(discipline?.time_daemons) &&
+        discipline.time_daemons.every(daemon => daemon === 'systemd-timesyncd'), 'unsupported guest time daemon');
+      requireClock(discipline.tick_us === defaultTickUs, 'non-default guest clock tick');
+      requireClock(Number.isInteger(discipline.frequency_scaled_ppm) &&
+        Math.abs(discipline.frequency_scaled_ppm) <= maxScaledFrequency, 'guest clock frequency exceeds 500 ppm');
       requireClock([boottime_ns, monotonic_ns, monotonic_after_ns, realtime_ns].every(decimalNs), 'malformed sample');
       const boottime = BigInt(boottime_ns);
       requireClock(boottime % bootQuantum === 0n && BigInt(monotonic_after_ns) >= BigInt(monotonic_ns), 'malformed clock bracket');
@@ -37,7 +44,7 @@ export function phase1ClockCapture(boot, now = process.hrtime.bigint) {
         const earliest = sent - boottime - bootQuantum;
         const latest = received - boottime;
         tightest = {
-          boot, boottime_ns, monotonic_ns, monotonic_after_ns, realtime_ns,
+          boot, boottime_ns, monotonic_ns, monotonic_after_ns, realtime_ns, discipline,
           mac_sent_ns: String(sent), mac_received_ns: String(received), round_trip_ns: String(received - sent),
           offset_ns: String(earliest + (latest - earliest) / 2n),
           uncertainty_ns: String(roundedUp(latest - earliest, 2n)),
@@ -69,7 +76,7 @@ function bootMinusMonotonic(anchor) {
   return { earliest: boot - BigInt(anchor.monotonic_after_ns), latest: boot + bootQuantum - BigInt(anchor.monotonic_ns) };
 }
 
-export function phase1ClockMapping({ before, after }) {
+function checkClockAnchors(before, after) {
   requireClock(before.boot === after.boot, 'guest boot ID changed');
   requireClock(BigInt(before.mac_received_ns) <= BigInt(after.mac_sent_ns), 'reversed Mac samples');
   const sleep = intersect(bootMinusMonotonic(before), bootMinusMonotonic(after));
@@ -82,6 +89,14 @@ export function phase1ClockMapping({ before, after }) {
       projected.earliest <= BigInt(after.mac_received_ns) &&
       projected.latest + extra >= BigInt(after.mac_sent_ns), 'clock drift exceeds bound');
   }
+}
+
+export function phase1ClockMapping({ before, permit, after }) {
+  checkClockAnchors(before, after);
+  if (permit) {
+    checkClockAnchors(before, permit);
+    checkClockAnchors(permit, after);
+  }
   return {
     map(boot, eventNs, clock = 'boottime_ns') {
       requireClock(boot === before.boot, 'event boot ID changed');
@@ -90,7 +105,8 @@ export function phase1ClockMapping({ before, after }) {
       const beforeEnd = BigInt(clock === 'boottime_ns' ? before.boottime_ns : before.monotonic_after_ns) +
         (clock === 'boottime_ns' ? bootQuantum : 0n);
       requireClock(timestamp >= beforeEnd && timestamp <= BigInt(after[clock]), 'event outside calibration');
-      const { earliest, latest } = intersect(project(before, timestamp, clock), project(after, timestamp, clock));
+      const endpoints = intersect(project(before, timestamp, clock), project(after, timestamp, clock));
+      const { earliest, latest } = permit ? intersect(endpoints, project(permit, timestamp, clock)) : endpoints;
       requireClock(earliest <= latest, 'event clock bounds disagree');
       return { earliest_ns: String(earliest), latest_ns: String(latest) };
     },
@@ -103,6 +119,7 @@ export function phase1Ordering(source, destination) {
 }
 
 export function phase1MoveOrdering(calibrations, { source, destination }) {
+  requireClock(calibrations.destination.permit, 'missing destination permit calibration');
   const clocks = Object.fromEntries(Object.entries(calibrations).map(([role, anchors]) => [role, phase1ClockMapping(anchors)]));
   const sourceLast = String(max(BigInt(source.confirmed_ns), BigInt(source.native_halt.stopped_ns)));
   const sourceInterval = clocks.source.map(source.boot, sourceLast);

@@ -29,7 +29,8 @@ arm64. VM records give the two guest boot times in seconds as
 observations against the linked record during review.
 
 The D106 [Phase 1 move rehearsal](../tools/lab/cluster.md#move-the-stateless-vm-between-workers)
-records each guest's boot ID and pre-run and post-run clock brackets under
+records each guest's boot ID, clock settings and pre-run and post-run
+clock brackets, with an additional bracket at destination permit delivery, under
 `evidence.cross_guest_ordering.calibrations`. A `pass` requires strictly
 separated Mac-timeline intervals for the source stop and the earliest
 possible destination launch. An `inconclusive` report supplies the intervals
