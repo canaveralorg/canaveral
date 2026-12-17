@@ -1,7 +1,7 @@
 use crate::{
     host::{command, output_text},
     layout::{ENABLED, LABEL, LAUNCH_TARGET, UNIT},
-    Error, Host, Kind, Layout, Platform, Result,
+    Deployment, Error, Host, InstallMode, Kind, Layout, Platform, Result,
 };
 use serde::Deserialize;
 use std::{
@@ -248,11 +248,29 @@ pub(crate) fn reload(host: &impl Host, layout: Layout) -> Result<()> {
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Status {
     pub daemon_running: bool,
-    pub raft_running: bool,
+    pub raft_running: Option<bool>,
+    member_running: bool,
     pub installation_name: Option<String>,
 }
 
 pub(crate) const STATUS_TIMEOUT: Duration = Duration::from_secs(8);
+
+pub(crate) fn verify_join(host: &impl Host, layout: Layout, owner: (u32, u32)) -> Result<()> {
+    if owner.0 == 0 || owner.1 == 0 {
+        return Err(Error::Invalid(
+            "join staging requires an unprivileged account",
+        ));
+    }
+    let mut args = layout.serve_args(false);
+    args.push("--stage-join");
+    let output = host.run_as(layout.binary, &args[1..], owner, STATUS_TIMEOUT)?;
+    if !output.success() {
+        return Err(Error::Invalid(
+            "join is not ready: finish enrolment and, for control-join, commit learner admission before retrying install",
+        ));
+    }
+    Ok(())
+}
 
 pub(crate) fn local_status(
     host: &impl Host,
@@ -283,17 +301,30 @@ pub(crate) fn local_status(
     Ok(serde_json::from_slice(&output.stdout).unwrap_or_default())
 }
 
-pub(crate) fn healthy(host: &impl Host, layout: Layout, owner: (u32, u32)) -> Result<bool> {
+pub(crate) fn healthy(
+    host: &impl Host,
+    layout: Layout,
+    owner: (u32, u32),
+    deployment: &Deployment,
+) -> Result<bool> {
     if !inspect(host, layout, true)?.running {
         return Ok(false);
     }
     let status = local_status(host, layout, owner, STATUS_TIMEOUT)?;
-    Ok(status.daemon_running
-        && status.raft_running
-        && api_is_ready(host, Instant::now() + Duration::from_millis(300)))
+    Ok(ready(
+        host,
+        &status,
+        deployment,
+        Instant::now() + Duration::from_millis(300),
+    ))
 }
 
-pub(crate) fn wait_healthy(host: &impl Host, layout: Layout, owner: (u32, u32)) -> Result<()> {
+pub(crate) fn wait_healthy(
+    host: &impl Host,
+    layout: Layout,
+    owner: (u32, u32),
+    deployment: &Deployment,
+) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
     for _ in 0..80 {
         if Instant::now() >= deadline {
@@ -310,13 +341,7 @@ pub(crate) fn wait_healthy(host: &impl Host, layout: Layout, owner: (u32, u32)) 
                 break;
             }
             match local_status(host, layout, owner, time_left.min(STATUS_TIMEOUT)) {
-                Ok(status)
-                    if status.daemon_running
-                        && status.raft_running
-                        && api_is_ready(host, deadline) =>
-                {
-                    return Ok(())
-                }
+                Ok(status) if ready(host, &status, deployment, deadline) => return Ok(()),
                 Ok(_) | Err(Error::Command(_)) => {}
                 Err(error) => return Err(error),
             }
@@ -329,6 +354,19 @@ pub(crate) fn wait_healthy(host: &impl Host, layout: Layout, owner: (u32, u32)) 
     Err(Error::Unhealthy)
 }
 
-fn api_is_ready(host: &impl Host, deadline: Instant) -> bool {
-    Instant::now() < deadline && host.api_ready(deadline) && Instant::now() < deadline
+fn ready(host: &impl Host, status: &Status, deployment: &Deployment, deadline: Instant) -> bool {
+    status.daemon_running
+        && Instant::now() < deadline
+        && match deployment.mode {
+            InstallMode::HostJoin => status.member_running && status.raft_running.is_none(),
+            // The control process binds its listener, including TLS config, before
+            // publishing local status. Keep the 401 probe for plain HTTP services.
+            InstallMode::Bootstrap | InstallMode::ControlJoin => {
+                status.raft_running == Some(true)
+                    && deployment
+                        .http_probe()
+                        .is_none_or(|address| host.api_ready(address, deadline))
+                    && Instant::now() < deadline
+            }
+        }
 }

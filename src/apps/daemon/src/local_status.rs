@@ -224,6 +224,9 @@ pub(crate) fn inspect(state: &Path, runtime: &Path) -> Result<Value, Failure> {
         "raftRunning": report.as_ref().filter(|_| live).and_then(|report| report.raft_running),
         "mesh": crate::node_enrolment::mesh::status(runtime, state, live),
     });
+    if live && report.as_ref().is_some_and(|report| report.member) {
+        status["memberRunning"] = json!(true);
+    }
     if let Some(name) = report
         .filter(|_| live)
         .and_then(|report| report.installation_name)

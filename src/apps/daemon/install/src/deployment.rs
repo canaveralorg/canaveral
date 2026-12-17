@@ -1,0 +1,133 @@
+use crate::{layout::BIND, Error, Result};
+use serde::{Deserialize, Serialize};
+use std::{net::SocketAddr, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InstallMode {
+    #[default]
+    Bootstrap,
+    HostJoin,
+    ControlJoin,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Network {
+    pub bind: Option<SocketAddr>,
+    pub api_advertise: Option<SocketAddr>,
+    pub tls_cert: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    pub replication_bind: Option<SocketAddr>,
+    pub enrolment_bind: Option<SocketAddr>,
+    pub mesh_advertise: Option<SocketAddr>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Deployment {
+    pub mode: InstallMode,
+    pub network: Network,
+}
+
+impl Deployment {
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub(crate) fn joins(&self) -> bool {
+        self.mode != InstallMode::Bootstrap
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        let Network {
+            bind,
+            api_advertise,
+            tls_cert,
+            tls_key,
+            replication_bind,
+            enrolment_bind,
+            mesh_advertise,
+        } = &self.network;
+        if self.mode == InstallMode::HostJoin
+            && (bind.is_some()
+                || tls_cert.is_some()
+                || tls_key.is_some()
+                || api_advertise.is_some()
+                || replication_bind.is_some()
+                || enrolment_bind.is_some())
+        {
+            return Err(Error::Invalid("host-join accepts only mesh settings"));
+        }
+        if self.mode == InstallMode::ControlJoin && replication_bind.is_none() {
+            return Err(Error::Invalid("control-join requires replication_bind"));
+        }
+        if [
+            bind,
+            api_advertise,
+            replication_bind,
+            enrolment_bind,
+            mesh_advertise,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|address| address.port() == 0 || address.ip().is_unspecified())
+        {
+            return Err(Error::Invalid(
+                "installation addresses must be concrete with nonzero ports",
+            ));
+        }
+        if tls_cert.is_some() != tls_key.is_some()
+            || [tls_cert, tls_key]
+                .into_iter()
+                .flatten()
+                .any(|path| !path.is_absolute())
+        {
+            return Err(Error::Invalid(
+                "a TLS listener requires absolute certificate and key paths",
+            ));
+        }
+        if bind.is_some_and(|bind| !bind.ip().is_loopback()) && tls_cert.is_none() {
+            return Err(Error::Invalid("a non-loopback API listener requires TLS"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn config(&self) -> Result<Vec<u8>> {
+        if self.is_default() {
+            return Ok(b"{}\n".to_vec());
+        }
+        // Keep the ordinary single-node defaults for a bootstrap with no
+        // replicated role. Distributed bootstrap starts as a control voter.
+        let mut settings = serde_json::json!({
+            "installed_join": self.joins(),
+            "control": self.mode != InstallMode::HostJoin,
+            "host": self.mode == InstallMode::HostJoin
+                || (self.mode == InstallMode::Bootstrap && self.network.replication_bind.is_none())
+        });
+        let network = serde_json::to_value(&self.network)
+            .map_err(|_| Error::Invalid("could not encode installer network settings"))?;
+        settings.as_object_mut().expect("settings object").extend(
+            network
+                .as_object()
+                .expect("network object")
+                .iter()
+                .filter(|(_, value)| !value.is_null())
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+        let bytes = serde_json::to_vec(&settings)
+            .map_err(|_| Error::Invalid("could not encode managed daemon settings"))?;
+        if bytes.len() > crate::DOCUMENT_LIMIT / 2 {
+            return Err(Error::Invalid("managed daemon settings are too large"));
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn http_probe(&self) -> Option<SocketAddr> {
+        (self.network.tls_cert.is_none()).then(|| {
+            self.network
+                .bind
+                .unwrap_or_else(|| BIND.parse().expect("loopback"))
+        })
+    }
+}

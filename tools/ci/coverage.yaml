@@ -4167,6 +4167,26 @@ coverage:
           - install_commands::installer_commands_report_unsupported_without_touching_state
           - install_commands::installer_commands_are_advertised_only_when_enabled
   - capabilities:
+      - installer-cli:install --mode
+      - installer-cli:install --network-config
+      - installer-cli:install --stage
+    checks:
+      - job: core/installer
+        tests:
+          - canaverald-bin::install_cli::tests::install_dispatches_the_staged_role_and_network
+  - capabilities:
+      - installer-phase:AwaitJoin
+      - installer-change:Staged
+      - feature:installer-joining-services
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::joining_services_stage_and_recover_at_each_journal_boundary
+      - job: core/foundation
+        tests:
+          - durable::three_daemons_grow_and_fence_lost_quorum
+          - durable::joined_daemon_reports_over_mtls_and_survives_restart
+  - capabilities:
       - installer-cli:install --allow-state-format-change
     checks:
       - job: core/installer

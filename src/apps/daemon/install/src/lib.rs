@@ -1,6 +1,6 @@
 #![deny(unsafe_code)]
 
-//! Install the running Canaveral binary as a single-node system service.
+//! Install the running Canaveral binary as a system service.
 //!
 //! The installer runs as root and upholds three invariants. The crate README
 //! states them with the interruption table that the fixture tests exercise.
@@ -20,6 +20,7 @@
 //!    every step either is idempotent or recognises its own partial result.
 
 mod account;
+mod deployment;
 #[cfg(any(unix, test))]
 mod directory_plist;
 mod host;
@@ -28,6 +29,7 @@ mod ledger;
 mod service;
 mod state_format;
 
+pub use deployment::{Deployment, InstallMode, Network};
 #[cfg(unix)]
 pub use host::NativeHost;
 pub use host::{Entry, Host, Kind, Output};
@@ -44,7 +46,6 @@ use std::{fmt, io, path::PathBuf};
 const SCHEMA: u32 = 2;
 const STATE_BACKUP: &str = "state-backup";
 const DOCUMENT_LIMIT: usize = 64 * 1024;
-const CONFIG: &[u8] = b"{}\n";
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -95,6 +96,7 @@ impl From<io::Error> for Error {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum InstallChange {
+    Staged,
     Installed,
     Repaired,
     Upgraded,
@@ -170,6 +172,8 @@ struct Manifest {
     installer_version: String,
     paths: Paths,
     config_sha256: String,
+    #[serde(default, skip_serializing_if = "Deployment::is_default")]
+    deployment: Deployment,
     account: Account,
     account_sha256: String,
     release: Option<Release>,
@@ -213,6 +217,7 @@ enum StateBackup {
 #[serde(rename_all = "snake_case")]
 enum Phase {
     Prepare,
+    AwaitJoin,
     Start,
     Restore,
     RestoreStart,
@@ -220,16 +225,20 @@ enum Phase {
 
 /// Install, repair or upgrade the current executable as the platform service.
 /// Use the daemon package's release version and the state formats compiled
-/// into the same build. The installer never executes the candidate image.
+/// into the same build. State-format checks only execute installed images.
 pub fn install_current(version: &str, state_format: StateFormat) -> Result<InstallReport> {
     install_current_with_options(version, state_format, InstallOptions::default())
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct InstallOptions {
     /// Allow a new release to change the state format. The installer copies
     /// the stopped state first and restores it if the upgrade rolls back.
     pub allow_state_format_change: bool,
+    /// Omit this on retries and upgrades to use the journaled settings.
+    pub deployment: Option<Deployment>,
+    /// Prepare a joining service account and executable without enabling boot.
+    pub stage: bool,
 }
 
 pub fn install_current_with_options(
@@ -297,14 +306,25 @@ impl<'a, H: Host> Installer<'a, H> {
         }
         let manifest = match self.load()? {
             Some(mut manifest) => {
+                if options
+                    .deployment
+                    .as_ref()
+                    .is_some_and(|deployment| deployment != &manifest.deployment)
+                {
+                    return Err(Error::Invalid("installed service settings are fixed"));
+                }
+                if options.stage && manifest.active {
+                    return Err(Error::Invalid("an active service cannot be staged"));
+                }
                 self.finish_cleanup(&mut manifest)?;
                 match manifest.operation.clone() {
                     Some(Operation::Install { .. }) => {
-                        let outcome = self.resume_install(&mut manifest)?;
-                        if manifest
-                            .release
-                            .as_ref()
-                            .is_some_and(|release| release.version == version.to_string())
+                        let outcome = self.resume_install(&mut manifest, options.stage)?;
+                        if outcome == InstallChange::Staged
+                            || manifest
+                                .release
+                                .as_ref()
+                                .is_some_and(|release| release.version == version.to_string())
                         {
                             if let Some(release) = manifest.release.as_ref() {
                                 if hash(&image) != release.binary_sha256 {
@@ -339,13 +359,26 @@ impl<'a, H: Host> Installer<'a, H> {
         manifest: Option<Manifest>,
         options: InstallOptions,
     ) -> Result<InstallReport> {
+        let deployment = manifest
+            .as_ref()
+            .map(|data| &data.deployment)
+            .or(options.deployment.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        deployment.validate()?;
+        if options.stage && !deployment.joins() {
+            return Err(Error::Invalid(
+                "staging requires a joining installation mode",
+            ));
+        }
+        let config = deployment.config()?;
         let active = manifest.as_ref().is_some_and(|data| data.active);
         if let Some(data) = &manifest {
             self.check(data, None, false)?;
         } else {
             self.check_unclaimed()?;
         }
-        let definition = self.layout.definition();
+        let definition = self.layout.definition(deployment.is_default());
         let target = Release {
             version: version.to_string(),
             binary_sha256: hash(binary),
@@ -394,7 +427,7 @@ impl<'a, H: Host> Installer<'a, H> {
                     .entry(&self.asset(&current.definition_sha256))?
                     .is_some()
                 && self.files_present()?
-                && service::healthy(self.host, self.layout, data.account.owner())?
+                && service::healthy(self.host, self.layout, data.account.owner(), &deployment)?
                 && service::inspect(self.host, self.layout, true)?.enabled
             {
                 return self.report(
@@ -411,7 +444,8 @@ impl<'a, H: Host> Installer<'a, H> {
                     schema: SCHEMA,
                     installer_version: env!("CARGO_PKG_VERSION").into(),
                     paths: self.layout.into(),
-                    config_sha256: hash(CONFIG),
+                    config_sha256: hash(&config),
+                    deployment,
                     account_sha256: account_hash(&account)?,
                     account,
                     release: None,
@@ -452,7 +486,7 @@ impl<'a, H: Host> Installer<'a, H> {
             state_backup,
         });
         self.save(&manifest)?;
-        let change = self.resume_install(&mut manifest)?;
+        let change = self.resume_install(&mut manifest, options.stage)?;
         self.report(&manifest, change)
     }
 
@@ -511,7 +545,7 @@ impl<'a, H: Host> Installer<'a, H> {
             )?;
             let name = status
                 .installation_name
-                .filter(|_| status.daemon_running && status.raft_running)
+                .filter(|_| status.daemon_running && status.raft_running == Some(true))
                 .ok_or(Error::ConfirmationRequired)?;
             if !self.host.confirm(&name)? {
                 return Err(Error::ConfirmationRequired);
@@ -524,7 +558,7 @@ impl<'a, H: Host> Installer<'a, H> {
                 service::STATUS_TIMEOUT,
             )?;
             if !status.daemon_running
-                || !status.raft_running
+                || status.raft_running != Some(true)
                 || status.installation_name.as_deref() != Some(&name)
             {
                 return Err(Error::ConfirmationRequired);
@@ -552,26 +586,33 @@ impl<'a, H: Host> Installer<'a, H> {
     }
 
     fn report(&self, manifest: &Manifest, change: InstallChange) -> Result<InstallReport> {
-        let setup_credential_file = self
-            .host
-            .setup_file(self.layout, manifest.account.owner())?
-            .then(|| PathBuf::from(self.layout.state).join(SETUP_FILE));
+        let setup_credential_file = if manifest.deployment.joins() {
+            None
+        } else {
+            self.host
+                .setup_file(self.layout, manifest.account.owner())?
+                .then(|| PathBuf::from(self.layout.state).join(SETUP_FILE))
+        };
         Ok(InstallReport {
             change,
             setup_credential_file,
         })
     }
 
-    fn resume_install(&self, manifest: &mut Manifest) -> Result<InstallChange> {
+    fn resume_install(&self, manifest: &mut Manifest, stage: bool) -> Result<InstallChange> {
         let Some(Operation::Install {
             target,
-            phase,
+            mut phase,
             mut state_backup,
         }) = manifest.operation.clone()
         else {
             return Err(Error::Invalid("missing install journal operation"));
         };
         let current = manifest.release.clone().filter(|_| manifest.active);
+        let joining = current.is_none() && manifest.deployment.joins();
+        if stage && (!joining || !matches!(phase, Phase::Prepare | Phase::AwaitJoin)) {
+            return Err(Error::Invalid("service activation is already in progress"));
+        }
         self.check(manifest, Some(&target), true)?;
         if matches!(phase, Phase::Prepare) {
             let must_stop = current.as_ref() != Some(&target) || !self.files_present()?;
@@ -585,12 +626,34 @@ impl<'a, H: Host> Installer<'a, H> {
                 state_backup = StateBackup::Saved;
                 self.set_phase(manifest, &target, Phase::Prepare, state_backup)?;
             }
-            self.prepare(manifest, &target)?;
-            self.set_phase(manifest, &target, Phase::Start, state_backup)?;
+            if joining {
+                self.prepare_files(manifest, &target)?;
+                phase = Phase::AwaitJoin;
+            } else {
+                self.prepare(manifest, &target)?;
+                phase = Phase::Start;
+            }
+            self.set_phase(manifest, &target, phase, state_backup)?;
         }
-        if matches!(phase, Phase::Prepare | Phase::Start) {
+        if matches!(phase, Phase::AwaitJoin) {
+            if stage {
+                return Ok(InstallChange::Staged);
+            }
+            service::verify_join(self.host, self.layout, manifest.account.owner())?;
+            phase = Phase::Start;
+            self.set_phase(manifest, &target, phase, state_backup)?;
+        }
+        if matches!(phase, Phase::Start) {
+            if joining {
+                self.publish_definition(&target)?;
+            }
             let result = service::start(self.host, self.layout).and_then(|()| {
-                service::wait_healthy(self.host, self.layout, manifest.account.owner())
+                service::wait_healthy(
+                    self.host,
+                    self.layout,
+                    manifest.account.owner(),
+                    &manifest.deployment,
+                )
             });
             if let Err(error) = result {
                 // A failed probe is an upgrade failure. Transport/filesystem
@@ -641,7 +704,12 @@ impl<'a, H: Host> Installer<'a, H> {
             self.set_phase(manifest, &target, Phase::RestoreStart, state_backup)?;
         }
         service::start(self.host, self.layout)?;
-        service::wait_healthy(self.host, self.layout, manifest.account.owner())?;
+        service::wait_healthy(
+            self.host,
+            self.layout,
+            manifest.account.owner(),
+            &manifest.deployment,
+        )?;
         manifest.operation = None;
         manifest.cleanup = true;
         self.save(manifest)?;
@@ -699,6 +767,11 @@ impl<'a, H: Host> Installer<'a, H> {
     }
 
     fn prepare(&self, manifest: &Manifest, release: &Release) -> Result<()> {
+        self.prepare_files(manifest, release)?;
+        self.publish_definition(release)
+    }
+
+    fn prepare_files(&self, manifest: &Manifest, release: &Release) -> Result<()> {
         account::create(self.host, self.layout, &manifest.account)?;
         self.ensure_dir(parent(self.layout.binary), 0o755, ROOT)?;
         self.ensure_dir(parent(self.layout.config), 0o755, ROOT)?;
@@ -709,15 +782,18 @@ impl<'a, H: Host> Installer<'a, H> {
         if let Some(logs) = self.layout.logs {
             self.ensure_dir(logs, 0o700, manifest.account.owner())?;
         }
-        self.put(self.layout.config, CONFIG, 0o644)?;
+        self.put(self.layout.config, &manifest.deployment.config()?, 0o644)?;
         let binary = self.blob(&release.binary_sha256)?;
-        let definition = self.blob(&release.definition_sha256)?;
         if !self.holds(self.layout.binary, &binary)? {
             // Boot must never pair a definition with another release's binary.
             self.suspend_boot()?;
             self.host.atomic_write(self.layout.binary, &binary, 0o755)?;
         }
-        // Writing the definition last restores boot activation.
+        Ok(())
+    }
+
+    fn publish_definition(&self, release: &Release) -> Result<()> {
+        let definition = self.blob(&release.definition_sha256)?;
         self.put(self.layout.definition, &definition, 0o644)
     }
 

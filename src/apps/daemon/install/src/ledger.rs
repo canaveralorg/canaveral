@@ -1,7 +1,7 @@
 use crate::{
     account, account_hash, hash, host::scratch_path, is_hash, limit, parent, Entry, Error, Host,
-    Installer, Kind, Manifest, Operation, Platform, Release, Result, CONFIG, DOCUMENT_LIMIT,
-    MAX_BINARY, ROOT, SCHEMA, STATE_BACKUP,
+    Installer, Kind, Manifest, Operation, Platform, Release, Result, DOCUMENT_LIMIT, MAX_BINARY,
+    ROOT, SCHEMA, STATE_BACKUP,
 };
 
 const OWNER_TAG: &str = "canaveral-core-installer-v1";
@@ -31,9 +31,10 @@ impl<H: Host> Installer<'_, H> {
         let manifest: Manifest =
             serde_json::from_slice(&self.host.read(self.layout.manifest, DOCUMENT_LIMIT)?)
                 .map_err(|_| foreign())?;
+        manifest.deployment.validate().map_err(|_| foreign())?;
         if manifest.schema != SCHEMA
             || manifest.paths != self.layout.into()
-            || manifest.config_sha256 != hash(CONFIG)
+            || manifest.config_sha256 != hash(&manifest.deployment.config().map_err(|_| foreign())?)
             || manifest.account_sha256 != account_hash(&manifest.account)?
             || uuid::Uuid::parse_str(&manifest.account.marker).is_err()
             || manifest.account.gid == 0

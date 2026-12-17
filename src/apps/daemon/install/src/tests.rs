@@ -57,6 +57,7 @@ struct FakeState {
     foreign_account: bool,
     loaded: bool,
     running: bool,
+    join_verified: bool,
     foreign_service: bool,
     systemd_drop_ins: String,
     image: Vec<u8>,
@@ -760,6 +761,22 @@ impl Host for Fake {
         assert_eq!(program, self.layout.binary);
         assert_eq!(owner, (self.uid(), self.gid()));
         assert!(timeout <= service::STATUS_TIMEOUT);
+        if args.last() == Some(&"--stage-join") {
+            assert_eq!(
+                args,
+                [&self.layout.serve_args(false)[1..], &["--stage-join"]].concat()
+            );
+            assert!(!self.path(self.layout.definition).exists());
+            assert!(!self.state.borrow().running);
+            return Ok(output(
+                if self.state.borrow().join_verified {
+                    0
+                } else {
+                    2
+                },
+                "",
+            ));
+        }
         assert_eq!(
             args,
             [
@@ -780,9 +797,18 @@ impl Host for Fake {
         if let Some(daemon) = &self.daemon {
             return daemon.status(&self.path(program), args);
         }
-        Ok(output(0, serde_json::to_vec(&serde_json::json!({
-            "daemonRunning": state.running, "raftRunning": state.running, "installationName": INSTALLATION
-        })).unwrap()))
+        let config: serde_json::Value =
+            serde_json::from_slice(&fs::read(self.path(self.layout.config))?).unwrap();
+        let host_only = config["control"] == false;
+        let ready = state.running && fs::read(self.path(self.layout.binary))? != state.fail_health;
+        Ok(output(
+            0,
+            serde_json::to_vec(&serde_json::json!({
+                "daemonRunning": ready, "raftRunning": (!host_only).then_some(ready),
+                "memberRunning": ready && host_only, "installationName": INSTALLATION
+            }))
+            .unwrap(),
+        ))
     }
 
     fn plist_json(&self, bytes: &[u8]) -> Result<Vec<u8>> {
@@ -816,11 +842,17 @@ impl Host for Fake {
         MARKER.into()
     }
 
-    fn api_ready(&self, _deadline: std::time::Instant) -> bool {
+    fn api_ready(&self, _address: std::net::SocketAddr, _deadline: std::time::Instant) -> bool {
         #[cfg(feature = "testing")]
         if let Some(daemon) = &self.daemon {
             return daemon.api_ready(_deadline);
         }
+        let config = fs::read_to_string(self.path(self.layout.config)).unwrap();
+        assert_ne!(
+            serde_json::from_str::<serde_json::Value>(&config).unwrap()["control"],
+            false,
+            "host-only health must never probe the API"
+        );
         let state = self.state.borrow();
         !state.unopenable
             && fs::read(self.path(self.layout.binary)).is_ok_and(|bytes| bytes != state.fail_health)
@@ -922,7 +954,7 @@ fn boot_release(host: &Fake) -> Option<(String, String)> {
 
 #[cfg(test)]
 fn new_release(host: &Fake) -> (String, String) {
-    (hash(NEW), hash(host.layout.definition().as_bytes()))
+    (hash(NEW), hash(host.layout.definition(true).as_bytes()))
 }
 
 /// Invariant II: boot starts nothing, or one listed release whose state
@@ -968,7 +1000,7 @@ fn fresh_install() {
         for (path, data, mode, uid, gid) in [
             (l.binary, OLD, 0o755, 0, 0),
             (l.definition, unit, 0o644, 0, 0),
-            (l.config, CONFIG, 0o644, 0, 0),
+            (l.config, b"{}\n", 0o644, 0, 0),
         ] {
             expected.insert(
                 path.to_owned(),
@@ -1119,6 +1151,98 @@ fn interrupted_install_retry() {
                 host.snapshot() == snapshot,
                 "{platform:?} step {step} did not converge"
             );
+        }
+    }
+}
+
+#[test]
+fn joining_services_stage_and_recover_at_each_journal_boundary() {
+    for platform in PLATFORMS {
+        for mode in [InstallMode::HostJoin, InstallMode::ControlJoin] {
+            let options = InstallOptions {
+                deployment: Some(Deployment {
+                    mode,
+                    network: Network {
+                        replication_bind: (mode == InstallMode::ControlJoin)
+                            .then(|| "127.0.0.1:8081".parse().unwrap()),
+                        ..Network::default()
+                    },
+                }),
+                stage: true,
+                ..InstallOptions::default()
+            };
+            let stage = |host: &Fake| {
+                host.installer()
+                    .install_with_options("1.0.0", options.clone())
+            };
+            let expected = Fake::new(platform);
+            assert_eq!(stage(&expected).unwrap().change, InstallChange::Staged);
+            let stage_steps = expected.state.borrow().mutations;
+            assert!(boot_release(&expected).is_none());
+            assert!(matches!(
+                expected.installer().install("1.0.0"),
+                Err(Error::Invalid(_))
+            ));
+            assert!(boot_release(&expected).is_none());
+            expected.state.borrow_mut().join_verified = true;
+            let installed = expected.installer().install("1.0.0").unwrap();
+            assert_eq!(installed.change, InstallChange::Installed);
+            assert!(installed.setup_credential_file.is_none());
+            let steps = expected.state.borrow().mutations;
+            let release = boot_release(&expected).unwrap();
+            let snapshot = expected.snapshot();
+
+            for step in 1..=steps {
+                let host = Fake::new(platform);
+                host.state.borrow_mut().fail_after = Some(step);
+                if step <= stage_steps {
+                    assert!(stage(&host).is_err());
+                    assert!(boot_release(&host).is_none());
+                    stage(&host).unwrap();
+                } else {
+                    stage(&host).unwrap();
+                    host.state.borrow_mut().join_verified = true;
+                    assert!(
+                        host.installer().install("1.0.0").is_err(),
+                        "missed cut {step}"
+                    );
+                    assert_boot_consistent(
+                        &host,
+                        std::slice::from_ref(&release),
+                        &format!("cut {step}"),
+                    );
+                }
+                host.state.borrow_mut().join_verified = true;
+                host.installer().install("1.0.0").unwrap();
+                assert!(host.state.borrow().running);
+                assert!(
+                    host.snapshot() == snapshot,
+                    "{platform:?} {mode:?} cut {step}"
+                );
+            }
+
+            let installer = expected.installer();
+            assert!(stage(&expected).is_err());
+            assert!(matches!(
+                installer.install_with_options(
+                    "1.0.0",
+                    InstallOptions {
+                        deployment: Some(Deployment::default()),
+                        ..InstallOptions::default()
+                    }
+                ),
+                Err(Error::Invalid(_))
+            ));
+            expected.state.borrow_mut().image = NEW.into();
+            expected.state.borrow_mut().fail_health = NEW.into();
+            assert!(matches!(installer.install("1.1.0"), Err(Error::RolledBack)));
+            assert_eq!(boot_release(&expected), Some(release));
+            installer.uninstall(Removal::KeepState).unwrap();
+            assert!(boot_release(&expected).is_none());
+            expected.state.borrow_mut().image = OLD.into();
+            installer.install("1.0.0").unwrap();
+            installer.uninstall(Removal::DeleteAllState).unwrap();
+            assert!(!expected.path(expected.layout.state).exists());
         }
     }
 }
@@ -1526,6 +1650,7 @@ fn state_format_gate_refuses_before_stopping_and_allows_explicit_override() {
                         "1.1.0",
                         InstallOptions {
                             allow_state_format_change: true,
+                            ..InstallOptions::default()
                         }
                     )
                     .unwrap()
@@ -1606,6 +1731,7 @@ fn interrupted_rollback_retries_to_the_previous_release() {
 fn interrupted_migrating_upgrade_converges_and_rolls_back_with_its_state() {
     let allow = InstallOptions {
         allow_state_format_change: true,
+        ..InstallOptions::default()
     };
     for platform in PLATFORMS {
         for healthy in [true, false] {
@@ -1617,7 +1743,10 @@ fn interrupted_migrating_upgrade_converges_and_rolls_back_with_its_state() {
                 }
                 host
             };
-            let run = |host: &Fake| host.installer().install_with_options("1.1.0", allow);
+            let run = |host: &Fake| {
+                host.installer()
+                    .install_with_options("1.1.0", allow.clone())
+            };
             let baseline = setup();
             let old = baseline.snapshot();
             let releases = [boot_release(&baseline).unwrap(), new_release(&baseline)];
@@ -1656,6 +1785,7 @@ fn interrupted_migrating_upgrade_converges_and_rolls_back_with_its_state() {
 fn rollback_restores_state_saved_before_a_migrating_upgrade() {
     let allow = InstallOptions {
         allow_state_format_change: true,
+        ..InstallOptions::default()
     };
     for platform in PLATFORMS {
         let host = Fake::new(platform);
@@ -1665,7 +1795,7 @@ fn rollback_restores_state_saved_before_a_migrating_upgrade() {
         host.offer(NEW, Some(format(2)));
         host.state.borrow_mut().fail_health = NEW.into();
         assert!(matches!(
-            installer.install_with_options("1.1.0", allow),
+            installer.install_with_options("1.1.0", allow.clone()),
             Err(Error::RolledBack)
         ));
         // The new release migrated the store before failing its health
@@ -1686,7 +1816,7 @@ fn rollback_restores_state_saved_before_a_migrating_upgrade() {
             probe.state.borrow_mut().fail_after = Some(base + step);
             assert!(probe
                 .installer()
-                .install_with_options("1.1.0", allow)
+                .install_with_options("1.1.0", allow.clone())
                 .is_err());
             assert!(probe.state.borrow().fail_after.is_none(), "no Start phase");
             let journal = probe.installer().load().unwrap().unwrap();
@@ -1710,7 +1840,7 @@ fn rollback_restores_state_saved_before_a_migrating_upgrade() {
                 .is_some());
             probe
                 .installer()
-                .install_with_options("1.1.0", allow)
+                .install_with_options("1.1.0", allow.clone())
                 .unwrap();
             probe.installer().uninstall(Removal::KeepState).unwrap();
             assert_eq!(probe.stored_schema(), Some(2));
@@ -1724,6 +1854,7 @@ fn rollback_restores_state_saved_before_a_migrating_upgrade() {
 fn keep_state_uninstall_refuses_after_upgrade_definition_is_published() {
     let allow = InstallOptions {
         allow_state_format_change: true,
+        ..InstallOptions::default()
     };
     for platform in PLATFORMS {
         for step in 1.. {
@@ -1735,7 +1866,7 @@ fn keep_state_uninstall_refuses_after_upgrade_definition_is_published() {
             host.state.borrow_mut().fail_after = Some(start + step);
             assert!(
                 matches!(
-                    installer.install_with_options("1.1.0", allow),
+                    installer.install_with_options("1.1.0", allow.clone()),
                     Err(Error::Io(_))
                 ),
                 "{platform:?}: missed the interruption after definition publication"
@@ -1764,7 +1895,7 @@ fn keep_state_uninstall_refuses_after_upgrade_definition_is_published() {
 
             host.state.borrow_mut().fail_health = NEW.into();
             assert!(matches!(
-                installer.install_with_options("1.1.0", allow),
+                installer.install_with_options("1.1.0", allow.clone()),
                 Err(Error::RolledBack)
             ));
             assert_eq!(host.stored_schema(), Some(1));
@@ -1778,6 +1909,7 @@ fn keep_state_uninstall_refuses_after_upgrade_definition_is_published() {
 fn interrupted_rollback_keeps_writes_made_after_the_restore() {
     let allow = InstallOptions {
         allow_state_format_change: true,
+        ..InstallOptions::default()
     };
     for platform in PLATFORMS {
         let mut found = false;
@@ -1788,7 +1920,9 @@ fn interrupted_rollback_keeps_writes_made_after_the_restore() {
             host.state.borrow_mut().fail_health = NEW.into();
             let start = host.state.borrow().mutations;
             host.state.borrow_mut().fail_after = Some(start + step);
-            let _ = host.installer().install_with_options("1.1.0", allow);
+            let _ = host
+                .installer()
+                .install_with_options("1.1.0", allow.clone());
             if host.state.borrow().fail_after.is_some() {
                 // The run completed before reaching this step.
                 break;
@@ -1809,7 +1943,8 @@ fn interrupted_rollback_keeps_writes_made_after_the_restore() {
             let written = format!("{}/written-after-boot", host.layout.state);
             host.file(&written, b"acknowledged", 0o600, host.uid(), host.gid());
             assert!(matches!(
-                host.installer().install_with_options("1.1.0", allow),
+                host.installer()
+                    .install_with_options("1.1.0", allow.clone()),
                 Err(Error::RolledBack)
             ));
             assert_eq!(host.read(&written, 16).unwrap(), b"acknowledged");
