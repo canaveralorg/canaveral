@@ -269,6 +269,7 @@ coverage:
       - feature:lab_linux_phase1_runtime_staging
       - feature:lab_linux_phase1_boot_probe
       - feature:lab_linux_phase1_renewal_probe
+      - feature:lab_linux_phase1_move_probe
       - feature:lab_linux_phase1_nested_capacity
       - feature:lab_linux_phase1_inventory_integrity
       - feature:lab_linux_cluster_guest_provisioning
@@ -326,6 +327,9 @@ coverage:
           - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
           - "lab::phase1 supervised staging verifies the optional fifth file and its ignored test on replay"
           - "lab::phase1 renewal probe binds the generation, times and test binaries to each owned host"
+          - "lab::phase1 move probe relays half-closes and binds all three receipts"
+          - "lab::phase1 move probe checks all slots and inputs before dispatch"
+          - "lab::phase1 move probe rejects invalid ordering, identity, media, timing and failed guests"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
           - "lab::phase1 reserves the full six guests from the first create"
@@ -386,6 +390,9 @@ coverage:
           - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
           - "lab::phase1 supervised staging verifies the optional fifth file and its ignored test on replay"
           - "lab::phase1 renewal probe binds the generation, times and test binaries to each owned host"
+          - "lab::phase1 move probe relays half-closes and binds all three receipts"
+          - "lab::phase1 move probe checks all slots and inputs before dispatch"
+          - "lab::phase1 move probe rejects invalid ordering, identity, media, timing and failed guests"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
           - "lab::phase1 reserves the full six guests from the first create"
