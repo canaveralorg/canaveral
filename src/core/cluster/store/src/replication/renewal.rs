@@ -1,5 +1,6 @@
 use super::{
     control::{control_state, trust_configuration},
+    transport::deadline,
     Configuration, LeaderCommand, LeaderCommandAuthority, LeaderCommandReceipt, LogPosition,
     PeerIdentity, Replication, Revision,
 };
@@ -15,8 +16,11 @@ use canaveral_domain::{
 };
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use openraft::{
-    async_runtime::watch::WatchReceiver, type_config::TypeConfigExt, vote::RaftLeaderId, RaftState,
-    ReadPolicy,
+    async_runtime::watch::WatchReceiver,
+    errors::{LinearizableReadError, RaftError},
+    type_config::TypeConfigExt,
+    vote::RaftLeaderId,
+    RaftMetrics, RaftState, ReadPolicy,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -1243,6 +1247,15 @@ pub(super) fn agrees(state: &RaftState<Types>, roster: &Membership) -> bool {
         && state.membership_state.committed().as_ref() == roster
 }
 
+fn wait_unavailable(
+    reason: &'static str,
+    state: &RaftMetrics<Types>,
+    expected_term: u64,
+) -> std::io::Error {
+    tracing::debug!(reason, leader = ?state.current_leader, term = state.current_term, expected_term, "renewal wait failed");
+    super::unavailable()
+}
+
 async fn wait_for_fresh_heartbeats(
     metrics: &mut openraft::type_config::alias::WatchReceiverOf<
         Types,
@@ -1258,7 +1271,11 @@ async fn wait_for_fresh_heartbeats(
         {
             let state = metrics.borrow_watched();
             if freshness_wait_superseded(&state, local, term) {
-                return Err(super::unavailable());
+                return Err(wait_unavailable(
+                    "leadership changed during freshness wait",
+                    &state,
+                    term,
+                ));
             }
             if state.current_term == term && state.current_leader == Some(local) {
                 if let Some(heartbeats) = &state.heartbeat {
@@ -1279,7 +1296,13 @@ async fn wait_for_fresh_heartbeats(
                 }
             }
         }
-        metrics.changed().await.map_err(|_| super::unavailable())?;
+        metrics.changed().await.map_err(|_| {
+            wait_unavailable(
+                "Raft metrics closed during freshness wait",
+                &metrics.borrow_watched(),
+                term,
+            )
+        })?;
     }
 }
 
@@ -1725,7 +1748,11 @@ impl SqliteStore {
             return Err(RenewalError::ClockUnavailable);
         }
         let before = first.now;
-        let acknowledged = super::timeout(lane, async {
+        let mut metrics = node.metrics();
+        let mut deadline_reason = "ReadIndex deadline elapsed";
+        let acknowledged = deadline(lane.clock(), super::RPC_TIMEOUT, async {
+            let wait_failed =
+                |reason| wait_unavailable(reason, &metrics.borrow_watched(), confirmation.term);
             let started_after = Types::now();
             let read = node.get_read_log_id(ReadPolicy::ReadIndex);
             #[cfg(test)]
@@ -1739,18 +1766,34 @@ impl SqliteStore {
                     super::tests::pause(&lane.pause_renewal_read).await;
                 }
             }
-            let (boundary, _) = read.await.map_err(|_| super::unavailable())?;
+            let (boundary, _) = read.await.map_err(|error| {
+                let reason = match error {
+                    RaftError::APIError(LinearizableReadError::ForwardToLeader(_)) => {
+                        "leadership unavailable at ReadIndex"
+                    }
+                    RaftError::APIError(LinearizableReadError::QuorumNotEnough(_)) => {
+                        "ReadIndex quorum unavailable"
+                    }
+                    RaftError::Fatal(_) => "Raft stopped during ReadIndex",
+                };
+                wait_failed(reason)
+            })?;
             if boundary.committed_leader_id().term() != confirmation.term
                 || *boundary.committed_leader_id().node_id() != local.node_id
             {
-                return Err(super::unavailable());
+                return Err(wait_failed("leadership changed at ReadIndex"));
             }
+            deadline_reason = "ReadIndex apply deadline elapsed";
             node.wait(None)
                 .applied_index_at_least(Some(boundary.index()), "renewal signing boundary")
                 .await
-                .map_err(|_| super::unavailable())?;
+                .map_err(|_| wait_failed("ReadIndex apply wait failed"))?;
             if pinned.get_joint_config().len() == 2 {
-                return lane.joint_renewal_round(&pinned, authority).await;
+                deadline_reason = "joint renewal quorum deadline elapsed";
+                return lane
+                    .joint_renewal_round(&pinned, authority)
+                    .await
+                    .map_err(|_| wait_failed("joint renewal quorum unavailable"));
             }
             // ReadIndex does not return voter IDs. OpenRaft's heartbeat
             // progress records each acknowledged RPC's send time. Use it
@@ -1759,7 +1802,7 @@ impl SqliteStore {
             if contacted_majorities(&pinned, local.node_id, []) {
                 return Ok(Vec::new());
             }
-            let mut metrics = node.metrics();
+            deadline_reason = "fresh heartbeat quorum deadline elapsed";
             wait_for_fresh_heartbeats(
                 &mut metrics,
                 &pinned,
@@ -1771,7 +1814,16 @@ impl SqliteStore {
             .await
         })
         .await
-        .map_err(unavailable)?;
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                return unavailable(wait_unavailable(
+                    deadline_reason,
+                    &metrics.borrow_watched(),
+                    confirmation.term,
+                ));
+            }
+            unavailable(error)
+        })?;
         let db = self.database.clone();
         let Signing {
             command,
