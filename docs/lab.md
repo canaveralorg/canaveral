@@ -134,8 +134,9 @@ Lima verifies the image before boot. Node 24.11.0 matches CI and is
 verified against the distribution checksums. Cargo uses the copied tree's
 `rust-toolchain.toml`, including its component list. Provisioning installs
 the Linux mesh CI tools (`iproute2`, `tcpdump`, `wireguard-tools` and
-`xxd`), their runtime prerequisites, build tools, QEMU for ARM64 and tools
-for preparing a small native boot fixture. APT resolves package updates
+`xxd`) and their runtime prerequisites, `nftables` for scripted partitions,
+build tools, QEMU for ARM64 and tools for preparing a small native boot
+fixture. APT resolves package updates
 through Ubuntu's signed repositories, so record the actual package and
 kernel versions with each trial.
 
@@ -206,8 +207,14 @@ On a revision that also includes the separate-process supervisor test,
 build with `--supervised` and stage the resulting five-file runtime.
 With approval for the native rehearsal, run
 [`lab renewal-probe`](../tools/lab/cluster.md#check-renewal-and-watchdog-expiry-on-both-hosts)
-on each host. Each run uses its own single-voter fixture. Cluster placement
-and failover require separate evidence.
+on each host. Each run uses its own single-voter fixture.
+
+With the supervised move test in the same build,
+[`lab move-probe`](../tools/lab/cluster.md#move-the-stateless-vm-between-workers)
+coordinates a planned restart from h1 to h2. One control guest runs all
+four SQLite voters. The source must confirm its stop before the destination
+can start. Independent voter guests and host-loss failover still require
+separate runs.
 
 ### Recovery states
 
@@ -265,6 +272,98 @@ retain them if another author will reuse them. Local host tests exercise
 the harness against a stubbed `limactl` with
 `node --test tools/lab/lab.test.mjs`, which the required `core/lab-linux`
 and `core/lab-macos` jobs also run.
+
+## Inject faults in two Linux guests
+
+Run `tools/lab/lab fault NAME PEER MODE EVIDENCE_DIR [SECONDS]` for two
+distinct disposable guests that the lab owns, has provisioned, and reports
+as ready and running. `NAME` receives the fault and `PEER` records observer
+timestamps. Use a new evidence directory, with an existing parent outside
+the source tree. Partitions and pauses require a duration of 1–300 seconds.
+The host uses Node.js for millisecond timestamps. Both guests need the
+`/etc/canaveral-lab-guest` marker that the current provisioner installs.
+This command drops packets from `cnv-lab-a` to `cnv-lab-b` for 45 seconds.
+
+```sh
+tools/lab/lab fault cnv-lab-a cnv-lab-b partition-one-way "$TMPDIR/fault-a-to-b" 45
+```
+
+| Mode | Effect |
+| --- | --- |
+| `partition` | Drop IPv4 packets in both directions between the two guests' directly routed `user-v2` addresses. |
+| `partition-one-way` | Drop IPv4 packets from `NAME` to `PEER`. TCP loses acknowledgments and WireGuard can lose both directions when its handshake needs a reply. |
+| `daemon-pause` | Freeze the configured daemon's systemd cgroup, then thaw it. Keep the supervisor in a separate unit. |
+| `daemon-kill` | Send `SIGKILL` to the configured unit's main daemon. The unit's restart policy still applies. |
+| `guest-power-off` | Schedule `systemctl poweroff --force --force --no-wall` inside `NAME` after a short delay to record the request. This skips process termination and filesystem unmounts. The command succeeds when Lima reports `Stopped`. Use `lab start NAME` to boot it again. |
+| `vm-pause` | Pause and resume a dedicated nested KVM/QEMU fixture through its private QMP monitor. |
+
+Partitions require `nftables` in `NAME`. The command discovers both addresses
+and checks direct routes. It refuses a cut if management SSH uses that subnet
+or either guest routes other endpoints through its peer. This excludes the
+routed mesh topology in the three-guest recipe. Its own nftables table
+matches only the selected interfaces and IPv4 address pair. A timed set
+element expires in the guest kernel if table cleanup is interrupted.
+Other addresses, interfaces and traffic in independently routed namespaces
+need their own fixture. Inspect the guest logs for the scoped counters.
+Proof 1.5 still needs a message-level one-way cut that keeps the transport
+usable for traffic in the allowed direction.
+
+Daemon faults require an active systemd service with `canaverald` as its
+main process. The defaults are `canaveral-core.service` and
+`/usr/lib/canaveral-core/canaverald`. Staging a phase1 runtime only copies
+the binaries. Start its daemon as a guest systemd service before injecting
+a daemon fault, and pass the actual service name and executable path on
+the Mac. Use `CANAVERAL_LAB_PROFILE=phase1` with the dedicated
+`CANAVERAL_LAB_HOME` for existing phase1 control and host slots.
+
+```sh
+CANAVERAL_LAB_FAULT_DAEMON_UNIT=phase1-control.service \
+CANAVERAL_LAB_FAULT_DAEMON_BINARY="/opt/canaveral-lab/runtimes/$PIN/canaverald" \
+  tools/lab/lab fault cnv-lab-c1 cnv-lab-h1 daemon-pause "$TMPDIR/pause-c1" 45
+```
+
+Run cuts on different ordered pairs in parallel, even when they share an actor.
+Cuts A→B and B→A can run concurrently. Each uses its own nftables table,
+so either cut can expire or clean up without removing the other's rules.
+Run daemon faults, guest power-offs or fixture pauses concurrently on
+different actors. Give every command its own evidence directory and choose
+a running witness that will stay up. A fault can run while a probe is active
+on the same guests. Lifecycle commands are exclusive with faults and probes.
+
+The guest's transient systemd service enforces the worker deadline and
+performs cleanup after an SSH disconnect.
+If cleanup fails, the actor log reports the retained state directory. After
+checking the fixture identity, retry cleanup inside that guest with
+`sudo bash "$state/worker" restore`, using that directory as `state`.
+
+For `vm-pause`, provide the lab Node executable at
+`/opt/canaveral-lab/bin/node` in the actor guest. Start a standalone
+disposable QEMU fixture with KVM and add
+the following arguments to its launch command inside `NAME`. Create
+`/run/canaveral-lab-qemu` as a root-owned directory with mode `0700`, and
+launch QEMU as root so it owns the socket. Keep the fixture under the
+rehearsal operator's exclusive control until cleanup finishes.
+
+```text
+-name canaveral-lab-fault -qmp unix:/run/canaveral-lab-qemu/qmp.sock,server=on,wait=off
+```
+
+The command checks the fixture name, KVM and run state, and resumes only
+through the same socket. The fixture runs independently of the Canaveral
+supervisor's workload VM. Proofs of supervisor fencing, Linux node suspend
+and macOS sleep need their own workload and timing evidence.
+
+The directory holds `run.log` with the run ID, host timestamps and final
+status, `actor.log` with the affected guest's events, and `peer.log` with
+the witness guest's before and after markers. Guest events include UTC
+and uptime. The host timestamps both sides of each guest call. The two
+readiness samples bound the clock offset within the call duration. Allow
+for that uncertainty when comparing events. For power-off, the actor marker
+records the scheduled method and the host records when it observed Lima's
+stopped status. A preflight refusal or interruption
+can leave partial evidence. The fault logs record injection and cleanup.
+Capture workload, packet delivery and control-plane outcomes separately
+for any D106 run.
 
 ## Reproduce the Linux suites
 
@@ -577,17 +676,83 @@ This rehearsal exercises framework lifecycle observations on one Mac.
 Guest-side readiness, vsock listener provisioning and unattended
 first-boot setup are out of scope.
 
+## Check a planned VM move locally
+
+With the Rust dependencies cached, run the placement tests from the
+repository root. They need loopback sockets and start no lab guests.
+
+```sh
+cargo test --locked --offline -p canaverald --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests -- --test-threads=1
+```
+
+The single-voter move test enrols two host identities. It starts
+and renews a VM on the first host, commits a drain and lets the lease
+expire. Control refuses to release the reservation until it receives the
+matching stop report. The test then starts the same workload with a fresh
+permit and run UUID on the second host and retries the first report.
+
+The four-voter tests use four SQLite stores and two host identities.
+Each voter pins the same stable membership before launch. In the planned
+move, the test waits for the source to halt, opens an mTLS connection to
+the leader, then splits the Raft transport two against two. The leader fails
+a quorum read and must answer the stop request with `Unavailable`. Every
+replica retains the log position at which it confirmed the source admission.
+The other three voters elect a successor while the old leader remains
+isolated. The successor still requires the source stop before reassignment.
+After the destination renews, the old leader reconnects and the test checks
+both admissions on every replica.
+
+Three more tests partition the original leader while the source VM is still
+running. Add `--nocapture` after `--test-threads=1` to see voter indices,
+terms and simulated nanoseconds from each run's last granted heartbeat.
+The host clocks are independent. Compare the send and halt for the same
+run UUID.
+
+| Raft traffic cut | Expected observation |
+| --- | --- |
+| Both directions between the leader and all three peers | The old voter still considers itself leader. The other three elect a new leader in a higher term. |
+| Only traffic from the leader to its peers | The three peers elect a successor and the old voter steps down before the next heartbeat. |
+| Isolate two leaders in turn, restoring all links in between | The intermediate leader renews the same VM before losing its own majority. The VM runs past the first grant's deadline and stops at the second. |
+
+For each cut the host keeps an mTLS connection open to the old leader.
+The test allows four seconds for election and role checks so the heartbeat
+exchange fits in the six-second session. The supervisor then records a
+new challenge. The old leader
+must reply with a renewal refusal. The listener can refuse while loading
+its snapshot, so the test also sends the same challenge directly through
+the renewal handler with the pinned checkpoint. It checks that a quorum
+read fails, the signer stays idle and the grant cutoff is unchanged.
+
+For successive elections the host submits the first refused challenge
+to the new leader over mTLS. The test checks the signed grant against
+that voter's own committed record, including the term and pinned roster.
+All four stores must apply the renewal before the second cut. The host
+then sends a fresh challenge with the higher term as its floor. Both
+majorities must refuse to release the running VM's reservation.
+
+The test delivers the last successful grant one simulated second after
+the host sent its request. The supervisor still answers one nanosecond
+before the 90-second deadline measured from that send. It confirms the
+exact generation stopped at the deadline. The majority requires the stop
+report before releasing the reservation to move the VM.
+
+The tests select the elected endpoint for each host. Enrolment traffic
+uses loopback mTLS. Raft uses an in-memory transport, and the VM driver
+and its clock are simulated. The source remains available to report its
+halt. Real guest placement, host loss, nested KVM and failover timing
+still require separate rehearsals under D106.
+
 ## Rehearsal map
 
 In the two-guest topology, one guest can run several daemons on separate
 addresses with separate state directories. Use distinct Linux namespaces
 for links that need independent faults. Test a clean boot with `stop`
-then `start`. For abrupt loss, forcibly stop only the disposable guest
-playing the lost host, or kill its daemon and guest process to rehearse
-process loss. For a live partition, drop traffic on the selected link
-inside the guest, leaving its supervisor runnable. Freezing processes and
-releasing them after their deadline exercises overdue admission. It does
-not reproduce host suspend, kernel clock behaviour or pre-sleep callbacks.
+then `start`. Use [scripted faults](#inject-faults-in-two-linux-guests)
+for abrupt guest power-off, pairwise partitions and installed daemon
+loss while the supervisor remains runnable. A nested QEMU pause can
+exercise overdue admission. Host suspend, kernel clock behaviour and
+pre-sleep callbacks require their own trials.
 
 The components below name the crates, daemon modules and models each
 proof exercises. **Partly** means the lab can run
@@ -599,11 +764,11 @@ the exact workload and timing requirements.
 | --- | --- | --- | --- | --- |
 | 0. Single-node install | Partly | `canaveral-install` | A fresh Linux guest runs both roles under systemd. The guest CLI creates an organisation, project and key and checks them after a cold boot. For release evidence use the [Linux x86-64 and arm64](#phase-0-linux-installer-trial) or [macOS](#phase-0-macos-installer-trial) installer trial. | [`installer`](evidence.md#matrix), [`daemon`](evidence.md#matrix) |
 | 1.1 Three voters, host power loss | Partly | `canaveral-store`, `canaveral-domain` scheduler, `canaverald` heartbeats, `canaveral-vm` | Guest A holds three separate voter processes and a replacement host, guest B the original KVM VM. Stop B abruptly. Voters share a physical failure domain. | [`cluster`](evidence.md#matrix), [`vm-qemu`](evidence.md#matrix) |
-| 1.2 Live partition, then paused and killed daemon | Partly | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon stopped by SIGSTOP and SIGKILL. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
+| 1.2 Live partition, then paused and killed daemon | Partly | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon frozen and then killed in separate runs. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
 | 1.3 Sleep past deadline and wake | Partly | `canaveral-supervisor`, `canaveral-vm`, `canaveral-mesh` | Guest A holds control, B the VM. Exercise overdue resume with B's workload frozen and authority withdrawn. Real sleep, pre-sleep pause hooks, elapsed-time semantics and mesh re-admission need native suspend and integrated wiring. | [`lease`](evidence.md#matrix) |
-| 1.4 Deposed leader still receives heartbeats | Partly | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | Put the old voter and host in B, two voters in A. Cut old leader quorum traffic while leaving host-to-old-leader traffic. The pieces can be exercised independently. Show both refusal and a real VM stop once the transport, grants and supervisor are wired together. | [`cluster`](evidence.md#matrix), [`lease`](evidence.md#matrix) |
-| 1.5 Sequential leader losses and one-way split | Partly | `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | Run at least three voter processes across A and B. Drop selected directions at guest namespace boundaries and rotate the isolated voter. The model explores safety, but this arrangement shares failure domains and needs end-to-end VM replacement wiring. | [`cluster`](evidence.md#matrix) |
-| 1.6 Leader and membership change within one lease | Partly | `canaveral-store` replication and membership, `canaverald` heartbeats | Use isolated voter processes across A and B. Replace a voter and transfer leadership while a host in B holds a lease. Can exercise membership and lease decisions, with a timed live lost-node proof still requiring their integration. | [`cluster`](evidence.md#matrix) |
+| 1.4 Deposed leader still receives heartbeats | Partly | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | The [local tests](#check-a-planned-vm-move-locally) check refusal and simulated expiry. Repeat with a real VM. Put the old voter and host in B, two voters in A. Cut quorum traffic while keeping host-to-old-leader traffic. Record the last grant and confirmed halt on both sides. | [`cluster`](evidence.md#matrix), [`lease`](evidence.md#matrix) |
+| 1.5 Sequential leader losses and one-way split | Partly | `canaverald`, `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | The [local tests](#check-a-planned-vm-move-locally) cover successive elections and a separate one-way cut with a simulated VM. Repeat with at least three voter processes across A and B. Rotate the isolated voter, then drop selected directions at guest namespace boundaries. Show the real source stopped before its replacement ran. | [`cluster`](evidence.md#matrix) |
+| 1.6 Leader and membership change within one lease | Partly | `canaveral-store` replication and membership, `canaverald` heartbeats | The local VM tests pin one roster and refuse changes. This proof needs a membership transition. Replace a voter and transfer leadership while the host holds a lease. Record the last grant and show that no node is declared lost early. | [`cluster`](evidence.md#matrix) |
 | 1.7 Two-node recovery with approval | Partly | `src/core/cluster/models/lease`, `canaveral-store`, `canaveral-supervisor` | One voter and host per guest. Block both directions, power off B, approve recovery in A and boot B. The exact two-node guest layout fits, but operator recovery, return cleanup and duplicate-free workload restart need a complete end-to-end path. | [`cluster`](evidence.md#matrix) |
 | 1.8 Two of four voters lost; concurrent recovery | Partly | `src/core/cluster/models/lease`, `canaveral-store` replication and membership | Two voter processes per guest. Kill one per guest, exercise concurrent recovery in the survivors and crash an acknowledger. Old epoch, cleanup acknowledgement and incarnation checks can be rehearsed in the model. The lab cannot independently power off four machines, and the full recovery path needs integration. | [`cluster`](evidence.md#matrix) |
 | 1.9 Relay misses a revocation | Partly | `canaveral-mesh`, `canaverald` mesh control, `canaverald` heartbeats | Run relay in a guest namespace in B and peers across A and B. Block the control link delivering revocations to B, leave the data path up and test expiry then re-admission. The wire suite checks the closed relay boundary. A real control-plane revocation replay before forwarding needs integrated roles. | [`mesh`](evidence.md#matrix) |

@@ -16,6 +16,8 @@ const stub = fileURLToPath(new URL('./limactl.stub', import.meta.url));
 const template = readFileSync(new URL('./ubuntu.yaml', import.meta.url), 'utf8');
 const pinnedNetworks = fileURLToPath(new URL('./networks.yaml', import.meta.url));
 const provisionScript = fileURLToPath(new URL('./provision.sh', import.meta.url));
+const faultGuestScript = fileURLToPath(new URL('./fault-guest.sh', import.meta.url));
+const locksScript = fileURLToPath(new URL('./locks.sh', import.meta.url));
 const GiB = 1024 ** 3;
 const token = 'ab'.repeat(16);
 
@@ -67,6 +69,12 @@ echo "disk 100000000 10000000 \${LAB_TEST_FREE_KIB:-90000000} 1% /"
     path: (...parts) => join(limaHome, ...parts),
     run(args, overrides) {
       return spawnSync(cli, args, { env: { ...env, ...overrides }, encoding: 'utf8' });
+    },
+    background(args, overrides) {
+      const child = spawn(cli, args, { env: { ...env, ...overrides }, stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+      return new Promise(resolve => child.on('close', status => resolve({ status, stderr })));
     },
     // Start the harness, wait until the stub reaches the named hang point and
     // deliver SIGTERM, as an operator's interrupt would.
@@ -131,10 +139,11 @@ echo "disk 100000000 10000000 \${LAB_TEST_FREE_KIB:-90000000} 1% /"
 
 const read = path => readFileSync(path, 'utf8');
 const stateOf = dir => read(join(dir, '.canaveral-lab-state')).trim();
+const labLocks = home => readdirSync(home).filter(name => /^\.canaveral-lab-(lock$|active-)/.test(name));
 
 test('help and invalid arguments never invoke Lima', t => {
   const lab = fixture(t);
-  for (const verb of ['create', 'start', 'stop', 'destroy', 'clean', 'sync', 'run', 'networks-native', 'mesh-native', 'executor-native']) {
+  for (const verb of ['create', 'start', 'stop', 'destroy', 'clean', 'sync', 'run', 'networks-native', 'mesh-native', 'executor-native', 'fault']) {
     assert.match(lab.run([verb, '--help']).stdout, /Usage:/);
     assert.equal(lab.run([verb]).status, 2);
   }
@@ -150,6 +159,460 @@ test('help and invalid arguments never invoke Lima', t => {
     assert.equal(lab.run(args).status, 2, args.join(' '));
   }
   assert.deepEqual(lab.calls(), []);
+});
+
+const actor = 'cnv-lab-a';
+const peer = 'cnv-lab-b';
+const running = { LAB_TEST_INSTANCE_STATUS: 'Running' };
+
+test('faults reject invalid input and unsafe Lima targets before guest commands', t => {
+  const lab = fixture(t);
+  const evidence = join(lab.root, 'evidence');
+  for (const args of [
+    [actor, actor, 'partition', evidence, '5'], [actor, '--bad', 'partition', evidence, '5'],
+    [actor, peer, 'kill', evidence], [actor, peer, 'partition', evidence],
+    [actor, peer, 'daemon-pause', evidence, '301'], [actor, peer, 'vm-pause', evidence, '01'],
+    [actor, peer, 'daemon-kill', evidence, '4321'], [actor, peer, 'guest-power-off', evidence, '3'],
+  ]) {
+    assert.equal(lab.run(['fault', ...args], running).status, 2, args.join(' '));
+  }
+  assert.deepEqual(lab.calls(), []);
+  lab.instance(actor);
+  const peerDir = lab.instance(peer, 'foreign');
+  const fault = ['fault', actor, peer, 'partition', evidence, '5'];
+  assert.match(lab.run(fault, running).stderr, /not owned.*cnv-lab-b/);
+  lab.instance(peer, 'owned', { state: 'booting' });
+  assert.match(lab.run(fault, running).stderr, /provisioned, ready/);
+  lab.instance(peer);
+  writeFileSync(join(peerDir, '.test-status'), 'Stopped');
+  assert.match(lab.run(fault, running).stderr, /running guest/);
+  unlinkSync(join(peerDir, '.test-status'));
+  const patch = join(peerDir, '.test-patch');
+  writeFileSync(patch, '.sshAddress = "0.0.0.0"');
+  assert.match(lab.run(fault, running).stderr, /loopback SSH/);
+  writeFileSync(patch, '.config.mounts = [{location:"~", writable:true}]');
+  assert.match(lab.run(fault, running).stderr, /altered effective configuration: mounts/);
+  unlinkSync(patch);
+  mkdirSync(evidence);
+  writeFileSync(join(evidence, 'run.log'), 'existing');
+  assert.match(lab.run(fault, running).stderr, /directory must be new/);
+  assert.equal(read(join(evidence, 'run.log')), 'existing');
+  assert.ok(!lab.calls().includes('shell'));
+});
+
+test('fault dispatch saves correlated guest timestamps for all six modes', t => {
+  const lab = fixture(t);
+  const actorDir = lab.instance(actor);
+  lab.instance(peer);
+  for (const [mode, duration] of [
+    ['partition', '300'], ['partition-one-way', '1'], ['daemon-pause', '2'],
+    ['daemon-kill'], ['vm-pause', '3'], ['guest-power-off'],
+  ]) {
+    const evidence = join(lab.root, `evidence ${mode}`);
+    const before = lab.calls().length;
+    const result = lab.run(['fault', actor, peer, mode, evidence, ...(duration ? [duration] : [])], running);
+    assert.equal(result.status, 0, result.stderr + read(join(evidence, 'actor.log')));
+    assert.equal(statSync(evidence).mode & 0o777, 0o700);
+    const manifest = read(join(evidence, 'run.log'));
+    const [, id] = /^id=([0-9a-f]{32})$/m.exec(manifest);
+    const actorLog = read(join(evidence, 'actor.log'));
+    const peerLog = read(join(evidence, 'peer.log'));
+    assert.match(manifest, /^status=0$/m);
+    for (const phase of ['started', 'finished']) {
+      assert.match(manifest, new RegExp(`^${phase}=\\d{4}-\\S+\\.\\d{3}Z$`, 'm'));
+    }
+    assert.match(actorLog, new RegExp('id=' + id + ' actor_ready'));
+    for (const [guest, command] of [[actor, 'mark'], [peer, 'mark'], [actor, 'apply']]) {
+      const prefix = '\\d{4}-\\S+\\.\\d{3}Z ' + guest + ' ' + command;
+      assert.match(manifest, new RegExp('^' + prefix + ' begin$', 'm'));
+      assert.match(manifest, new RegExp('^' + prefix + ' end status=0$', 'm'));
+    }
+    assert.match(peerLog, new RegExp(`Z uptime=60.00 id=${id} peer_ready`));
+    assert.match(peerLog, new RegExp(`Z uptime=60.00 id=${id} peer_finished`));
+    const calls = lab.calls().slice(before);
+    const apply = calls.indexOf('apply');
+    assert.ok(apply > calls.indexOf('peer_ready') && apply < calls.indexOf('peer_finished'));
+    assert.deepEqual(calls.slice(apply + 1, apply + 4), [id, mode, duration ?? '0']);
+    assert.ok(calls.includes('--start=false') && calls.includes('--reconnect=false'));
+    assert.ok(!calls.some(arg => ['start', 'stop', 'delete'].includes(arg)));
+    if (mode.startsWith('partition')) {
+      assert.deepEqual(calls.slice(apply + 4, apply + 7), ['lima0', '192.168.104.10', '192.168.104.11']);
+    }
+    if (mode === 'guest-power-off') {
+      assert.match(manifest, /^stopped=\d{4}-\S+\.\d{3}Z$/m);
+      assert.match(actorLog, new RegExp(`Z uptime=91.00 id=${id} poweroff_scheduled method=/usr/bin/systemctl poweroff --force --force --no-wall`));
+      assert.equal(read(join(actorDir, '.test-status')), 'Stopped\n');
+    } else {
+      assert.match(actorLog, new RegExp(`Z uptime=91.00 id=${id} applied`));
+      assert.match(actorLog, new RegExp(`Z uptime=92.00 id=${id} cleanup_finished`));
+    }
+    assert.deepEqual(labLocks(lab.home), []);
+  }
+});
+
+test('fault preflight and execution failures preserve evidence and release the lock', t => {
+  const lab = fixture(t);
+  lab.instance(actor);
+  lab.instance(peer);
+  lab.executable('sleep', '#!/bin/sh\nexit 0\n');
+  for (const [mode, overrides, shouldApply, diagnostic] of [
+    ['partition', { LAB_TEST_FAULT_PEER_IP: '192.168.104.10' }, false, /distinct user-v2/],
+    ['partition', { LAB_TEST_FAIL: 'fault-route' }, false, /route did not pass/],
+    ['partition', { LAB_TEST_FAIL: 'fault-peer_ready' }, false, /peer readiness/],
+    ['partition', { LAB_TEST_FAIL: 'fault-cleanup' }, true, /collection failed/],
+    ['partition', { LAB_TEST_FAIL: 'fault-peer_finished' }, true, /collection failed/],
+    ['vm-pause', { LAB_TEST_FAIL: 'fault-vm-pause' }, true, /collection failed/],
+    ['guest-power-off', { LAB_TEST_FAULT_KEEP_RUNNING: '1' }, true, /collection failed/],
+  ]) {
+    const evidence = mkdtempSync(join(lab.root, 'unused.'));
+    rmSync(evidence, { recursive: true });
+    const before = lab.calls().length;
+    const duration = mode === 'guest-power-off' ? [] : ['5'];
+    const result = lab.run(['fault', actor, peer, mode, evidence, ...duration], { ...running, ...overrides });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, diagnostic);
+    assert.equal(lab.calls().slice(before).includes('apply'), shouldApply);
+    assert.deepEqual(labLocks(lab.home), []);
+    const manifest = read(join(evidence, 'run.log'));
+    if (shouldApply) assert.match(manifest, /^status=[19]$/m);
+    else assert.doesNotMatch(manifest, /^status=/m);
+    if (mode === 'guest-power-off') {
+      assert.match(manifest, /did not confirm the requested power-off/);
+      assert.doesNotMatch(manifest, /^stopped=/m);
+    }
+  }
+  lab.executable('node', '#!/bin/sh\nexit 1\n');
+  const before = lab.calls().length;
+  const evidence = join(lab.root, 'no-clock');
+  const result = lab.run(['fault', actor, peer, 'daemon-kill', evidence], running);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cannot record fault start time/);
+  assert.ok(!lab.calls().slice(before).includes('apply'));
+  assert.deepEqual(labLocks(lab.home), []);
+});
+
+test('faults accept phase1 control and host slots and refuse a mismatched slot shape', t => {
+  const lab = fixture(t);
+  writeFileSync(lab.path('.canaveral-lab-home'), 'phase1\n', { mode: 0o600 });
+  chmodSync(lab.path('.canaveral-lab-home'), 0o600);
+  for (const [guest, role, cpus] of [['cnv-lab-c4', 'control', 1], ['cnv-lab-h2', 'host', 2]]) {
+    const dir = lab.instance(guest, 'owned', { profile: 'phase1' });
+    const owner = join(dir, '.canaveral-lab-owner');
+    chmodSync(owner, 0o600);
+    writeFileSync(owner, read(owner) + `role ${role}\n`);
+    writeFileSync(join(dir, '.test-shape'), JSON.stringify({ cpus, memory: cpus * 2 * GiB, disk: 16 * GiB, nested: true }));
+  }
+  const args = ['fault', 'cnv-lab-c4', 'cnv-lab-h2', 'daemon-pause', join(lab.root, 'phase1-fault'), '5'];
+  const binary = `/opt/canaveral-lab/runtimes/${'a'.repeat(64)}/canaverald`;
+  const unit = 'phase1-control@c4.service';
+  const env = {
+    ...running, CANAVERAL_LAB_PROFILE: 'phase1',
+    CANAVERAL_LAB_FAULT_DAEMON_UNIT: unit, CANAVERAL_LAB_FAULT_DAEMON_BINARY: binary,
+  };
+  const result = lab.run(args, env);
+  assert.equal(result.status, 0, result.stderr);
+  const calls = lab.calls();
+  assert.deepEqual(calls.slice(calls.indexOf('apply') + 7, calls.indexOf('apply') + 9), [unit, binary]);
+
+  writeFileSync(lab.path('cnv-lab-h2', '.test-patch'), '.cpus = 1 | .memory = 2147483648');
+  const before = calls.length;
+  assert.match(lab.run(args, env).stderr, /altered effective configuration: CPU, memory or disk size/);
+  assert.ok(!lab.calls().slice(before).includes('apply'));
+
+  const owner = lab.path('cnv-lab-c4', '.canaveral-lab-owner');
+  writeFileSync(owner, read(owner).replace('role control', 'role host'));
+  assert.match(lab.run(args, env).stderr, /invalid fault guest profile or slot: cnv-lab-c4/);
+  assert.deepEqual(labLocks(lab.home), []);
+});
+
+test('overlapping cuts share guests with a probe and exclude lifecycle changes', async t => {
+  const lab = fixture(t);
+  for (const guest of [actor, 'cnv-lab-c1', 'cnv-lab-c2']) lab.instance(guest);
+  mkdirSync(lab.path('_config'));
+  copyFileSync(pinnedNetworks, lab.path('_config', 'networks.yaml'));
+  chmodSync(lab.path('_config', 'networks.yaml'), 0o600);
+  const probe = spawn('bash', ['-ec', `
+    die() { echo "$*" >&2; exit 1; }
+    LIMA_HOME=$2 verb=renewal-probe
+    source "$1"
+    trap unlock_lab EXIT
+    lock_lifecycle
+    read -r _
+  `, 'bash', locksScript, lab.home], { stdio: ['pipe', 'ignore', 'inherit'] });
+  probe.stdin.on('error', () => {});
+  const probeClosed = new Promise(resolve => probe.on('close', resolve));
+  const cuts = [];
+  const active = [];
+  async function waitFor(path) {
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(path) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(existsSync(path), `operation did not reach ${path}`);
+  }
+  try {
+    await waitFor(lab.path('.canaveral-lab-active-probe'));
+    for (const [from, to] of [[actor, 'cnv-lab-c1'], [actor, 'cnv-lab-c2'], ['cnv-lab-c1', actor]]) {
+      const pair = `${from}.${to}`;
+      const marker = join(lab.root, `applied-${pair}`);
+      active.push(marker);
+      cuts.push(lab.background(['fault', from, to, 'partition-one-way', join(lab.root, pair), '10'], {
+        ...running, LAB_TEST_FAULT_ACTIVE: marker,
+      }));
+      await waitFor(marker);
+    }
+    const duplicate = lab.run(['fault', actor, 'cnv-lab-c1', 'partition', join(lab.root, 'duplicate'), '5'], running);
+    assert.match(duplicate.stderr, /another partition-.* operation is active/);
+    const before = lab.calls().length;
+    for (const args of [['create', 'cnv-lab-new'], ['destroy', actor]]) {
+      assert.match(lab.run(args, running).stderr, /a lab fault or probe is active/);
+    }
+    assert.equal(lab.calls().length, before);
+    probe.stdin.end('done\n');
+    assert.equal(await probeClosed, 0);
+    assert.match(lab.run(['stop', actor], running).stderr, /a lab fault or probe is active/);
+  } finally {
+    probe.stdin.end();
+    for (const marker of active) rmSync(marker, { force: true });
+    await probeClosed;
+    for (const result of await Promise.all(cuts)) assert.equal(result.status, 0, result.stderr);
+  }
+  assert.equal(lab.run(['stop', actor], running).status, 0);
+  assert.deepEqual(labLocks(lab.home), []);
+  const lifecycleLock = lab.path('.canaveral-lab-lock');
+  mkdirSync(lifecycleLock);
+  const refused = lab.run(['fault', actor, 'cnv-lab-c1', 'partition', join(lab.root, 'exclusive'), '5'], running);
+  assert.match(refused.stderr, /another lab lifecycle command is active/);
+  assert.deepEqual(labLocks(lab.home), ['.canaveral-lab-lock']);
+});
+
+test('guest power-off schedules a double-force systemctl request and records the method', () => {
+  const result = spawnSync('bash', ['-c', `
+    source "$1"
+    id=test
+    systemd-run() { printf '%s\\n' "$@"; }
+    event() { printf '%s\\n' "$*"; }
+    apply_fault guest-power-off 0 '' '' '' '' ''
+  `, 'bash', faultGuestScript], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^--on-active=3s$/m);
+  assert.match(result.stdout, /^\/usr\/bin\/systemctl\npoweroff\n--force\n--force\n--no-wall$/m);
+  assert.match(result.stdout, /^poweroff_scheduled method=\/usr\/bin\/systemctl poweroff --force --force --no-wall$/m);
+});
+
+test('guest daemon faults require the configured unit and executable to match', () => {
+  for (const [unit, binary, actual, diagnostic] of [
+    ['phase1@c4.service', '/opt/runtime/canaverald', '/opt/runtime/canaverald', /^kill --kill-whom=main --signal=SIGKILL phase1@c4\.service$/m],
+    ['phase1@c4.service', '/opt/runtime/canaverald', '/usr/bin/other', /active main process.*is not/],
+    ['*.service', '/opt/runtime/canaverald', '/opt/runtime/canaverald', /expected one systemd daemon service name/],
+    ['phase1@c4.service', 'canaverald', 'canaverald', /expected an absolute path/],
+  ]) {
+    const result = spawnSync('bash', ['-c', `
+      source "$1"
+      systemctl() {
+        case $1 in
+          is-active) [[ $3 == "$unit" ]] ;;
+          show)
+            case $2 in
+              --property=MainPID) echo 42 ;;
+              --property=InvocationID) echo 11111111111111111111111111111111 ;;
+              *) return 1 ;;
+            esac ;;
+          kill) echo "$*" ;;
+          *) return 1 ;;
+        esac
+      }
+      readlink() { [[ $1 == /proc/42/exe ]] && echo "$actual"; }
+      event() { echo "$*"; }
+      run_service() { worker; }
+      unit=$2 actual=$4
+      apply_fault daemon-kill 0 '' '' '' "$unit" "$3"
+    `, 'bash', faultGuestScript, unit, binary, actual], { encoding: 'utf8' });
+    if (unit === 'phase1@c4.service' && binary === actual && binary.startsWith('/')) {
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, diagnostic);
+    } else {
+      assert.equal(result.status, 1, result.stdout);
+      assert.match(result.stderr, diagnostic);
+      assert.doesNotMatch(result.stdout, /^kill /m);
+    }
+  }
+});
+
+test('guest partition rules bind to the selected pair and expire independently of SSH', t => {
+  const directory = mkdtempSync('/tmp/cnv-fault-guest.');
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const mode of ['partition', 'partition-one-way', 'failed']) {
+    const state = join(directory, mode);
+    mkdirSync(state);
+    const result = spawnSync('bash', ['-c', `
+      source "$1"
+      state=$2 mode=$3 id=test table=cnv_lab_fault_test iface=lima0
+      daemon='' daemon_binary=''
+      seconds=5 own=192.168.104.10 peer=192.168.104.11
+      write_worker
+      bash -n "$state/worker"
+      nft() {
+        if [[ $1 == -j ]]; then printf '{"nftables":[]}'; return; fi
+        if [[ $1 == list && $mode == failed ]]; then return 1; fi
+        printf 'nft %s\\n' "$*"
+        if [[ $1 == -f ]]; then cat; [[ $mode != failed ]]; fi
+      }
+      event() { printf '%s\\n' "$1"; }
+      partition || { restore; exit 9; }
+      restore
+    `, 'bash', faultGuestScript, state, mode], { encoding: 'utf8' });
+    assert.equal(result.status, mode === 'failed' ? 9 : 0, result.stderr);
+    assert.match(result.stdout, /create table ip cnv_lab_fault_test/);
+    assert.match(result.stdout, /192\.168\.104\.11 timeout 5s/);
+    assert.match(result.stdout, /output oifname "lima0" ip saddr 192\.168\.104\.10 ip daddr @peer counter drop/);
+    assert.equal(result.stdout.includes('input iifname "lima0" ip saddr @peer ip daddr 192.168.104.10 counter drop'), mode === 'partition');
+    assert.equal(result.stdout.includes('nft delete table ip cnv_lab_fault_test'), mode !== 'failed');
+    assert.ok(!existsSync(state));
+  }
+  for (const [ssh, route, expected, via = '[]'] of [
+    ['192.168.5.1 3333 192.168.5.2 22', '[{"dev":"lima0","prefsrc":"192.168.104.10"}]', 0],
+    ['192.168.5.1 3333 192.168.104.10 22', '[]', 1],
+    ['192.168.5.1 3333 192.168.5.2 22', '[{"dev":"lima0","prefsrc":"192.168.104.10"}]', 1, '[{"dst":"198.18.124.2","gateway":"192.168.104.11"}]'],
+    ['192.168.5.1 3333 192.168.5.2 22', '[{"dev":"lima0","prefsrc":"192.168.104.10","gateway":"192.168.104.1"}]', 1],
+  ]) {
+    const result = spawnSync('bash', ['-c', `
+      source "$1"
+      SSH_CONNECTION=$2
+      route=$3 via=$4
+      ip() {
+        if [[ $3 == route && $4 == show ]]; then echo "$via"; return; fi
+        if [[ $3 == address ]]; then
+          printf '%s\\n' '[{"addr_info":[{"local":"192.168.104.10","prefixlen":24,"scope":"global"}]}]'
+        else
+          printf '%s\\n' "$route"
+        fi
+      }
+      route_to_peer lima0 192.168.104.10 192.168.104.11
+    `, 'bash', faultGuestScript, ssh, route, via], { encoding: 'utf8' });
+    assert.equal(result.status, expected, result.stderr);
+  }
+});
+
+test('guest service freeze thaws after a restart and preserves failed cleanup state', t => {
+  const directory = mkdtempSync('/tmp/cnv-fault-restore.');
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const scenario of ['normal', 'restart', 'thaw-failed', 'resume-failed']) {
+    const state = mkdtempSync(join(directory, 'state.'));
+    const result = spawnSync('bash', ['-c', `
+      source "$1"
+      state=$2 scenario=$3 mode=daemon-pause seconds=1
+      daemon=phase1-control.service
+      freezer=running service_id=original
+      daemon_identity() { echo "$service_id"; }
+      systemctl() {
+        case $1 in
+          show) echo "$freezer" ;;
+          freeze) freezer=frozen; if [[ $scenario == restart ]]; then service_id=new; fi ;;
+          thaw) echo thaw; [[ $scenario != thaw-failed ]] || return 1; freezer=running ;;
+          *) exit 99 ;;
+        esac
+      }
+      event() { echo "$1"; }
+      sleep() { :; }
+      qmp() { return 1; }
+      if [[ $scenario == resume-failed ]]; then
+        echo inode > "$state/qmp-id"
+      else
+        (worker) || echo interrupted
+      fi
+      restore
+    `, 'bash', faultGuestScript, state, scenario], { encoding: 'utf8' });
+    const failed = scenario.endsWith('-failed');
+    assert.equal(result.status, failed ? 1 : 0, result.stderr);
+    assert.equal(result.stdout.includes('thaw'), scenario !== 'resume-failed');
+    assert.equal(result.stdout.includes('interrupted'), scenario === 'restart');
+    assert.equal(result.stdout.includes('cleanup_failed state=' + state), failed);
+    assert.equal(existsSync(state), failed);
+  }
+  const direct = spawnSync('bash', [faultGuestScript], { encoding: 'utf8' });
+  assert.equal(direct.status, 1);
+  assert.match(direct.stderr, /use the lab fault command/);
+});
+
+test('nested QMP pause and cleanup use only the named KVM fixture and same socket', t => {
+  const directory = mkdtempSync('/tmp/cnv-fault-qmp.');
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const mock = join(directory, 'qmp.cjs');
+  const marker = join(directory, 'marker');
+  const status = join(directory, 'status');
+  const transcript = join(directory, 'transcript');
+  const [, qmp] = /<<'JS'\n([\s\S]*?)\nJS/.exec(read(faultGuestScript));
+  // Stub the Node bindings before loading the guest worker. No socket is created.
+  writeFileSync(mock, `
+    const fs = require('node:fs');
+    const net = require('node:net');
+    const { PassThrough } = require('node:stream');
+    const { syncBuiltinESMExports } = require('node:module');
+    const env = process.env;
+    const originalStat = fs.lstatSync;
+    fs.lstatSync = (path, options) => {
+      if (path === '/run/canaveral-lab-qemu') return { isDirectory: () => true, uid: 0, mode: 0o700 };
+      if (path === '/run/canaveral-lab-qemu/qmp.sock') {
+        return { isSocket: () => true, uid: 0n, dev: 1n, ino: BigInt(env.TEST_QMP_INODE) };
+      }
+      return originalStat(path, options);
+    };
+    net.createConnection = path => {
+      if (path !== '/run/canaveral-lab-qemu/qmp.sock') throw new Error('unexpected QMP socket');
+      const stream = new PassThrough();
+      const reply = data => stream.push(JSON.stringify(data) + '\\n');
+      queueMicrotask(() => reply({ QMP: {} }));
+      stream.write = line => {
+        const { execute, id } = JSON.parse(line);
+        fs.appendFileSync(env.TEST_QMP_TRANSCRIPT, execute + '\\n');
+        let value = {};
+        switch (execute) {
+          case 'qmp_capabilities': break;
+          case 'query-name': value = { name: env.TEST_QMP_NAME }; break;
+          case 'query-kvm': value = { enabled: true }; break;
+          case 'query-status': {
+            const status = fs.readFileSync(env.TEST_QMP_STATUS, 'utf8');
+            value = { status, running: status === 'running' };
+            break;
+          }
+          case 'stop': fs.writeFileSync(env.TEST_QMP_STATUS, 'paused'); break;
+          case 'cont': fs.writeFileSync(env.TEST_QMP_STATUS, 'running'); break;
+          default: throw new Error('unexpected QMP command');
+        }
+        if (execute === 'stop' && env.TEST_QMP_LOSE_STOP_REPLY === '1') stream.push(null);
+        else reply({ return: value, id });
+        return true;
+      };
+      return stream;
+    };
+    syncBuiltinESMExports();
+  `);
+  const run = (action, overrides = {}) => spawnSync(process.execPath,
+    ['--require', mock, '--input-type=module', '-', action, marker], {
+      input: qmp, encoding: 'utf8', env: { ...process.env, TEST_QMP_INODE: '2',
+        TEST_QMP_NAME: 'canaveral-lab-fault', TEST_QMP_STATUS: status, TEST_QMP_TRANSCRIPT: transcript, ...overrides },
+    });
+  writeFileSync(status, 'running');
+  const wrongName = run('pause', { TEST_QMP_NAME: 'managed-workload' });
+  assert.equal(wrongName.status, 1, wrongName.stderr);
+  assert.ok(!existsSync(marker));
+  assert.doesNotMatch(read(transcript), /^stop$/m);
+
+  const pause = run('pause');
+  assert.equal(pause.status, 0, pause.stderr);
+  assert.equal(read(status), 'paused');
+  const changed = run('resume', { TEST_QMP_INODE: '3' });
+  assert.equal(changed.status, 1, changed.stderr);
+  assert.doesNotMatch(read(transcript), /^cont$/m);
+  const resume = run('resume');
+  assert.equal(resume.status, 0, resume.stderr);
+  assert.equal(read(status), 'running');
+
+  unlinkSync(marker);
+  const uncertain = run('pause', { TEST_QMP_LOSE_STOP_REPLY: '1' });
+  assert.equal(uncertain.status, 1, uncertain.stderr);
+  assert.equal(read(status), 'paused');
+  assert.equal(run('resume').status, 0);
+  assert.equal(read(status), 'running');
 });
 
 // Invariant II: only instances whose stamp matches the token in their own lima.yaml.
@@ -1001,6 +1464,87 @@ function probeFixture(t) {
   return { lab, args, env, kernel, busybox, guest };
 }
 
+function moveFixture(t) {
+  const { lab, args, env } = probeFixture(t);
+  const files = supervisedNames.map(phase1Elf);
+  const manifest = stageJson(phase1Build(files));
+  const pin = stageHash(manifest);
+  const control = 'cnv-lab-c1';
+  const record = join(lab.root, 'phase1.json');
+  writeFileSync(record, manifest);
+  for (const guest of [control, 'cnv-lab-h2']) {
+    const created = lab.run(['create', guest], phase1Env);
+    assert.equal(created.status, 0, created.stderr);
+  }
+  for (const guest of [control, 'cnv-lab-h1', 'cnv-lab-h2']) {
+    const dir = lab.path(guest, 'runtimes', pin);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, 'phase1.json'), manifest);
+    files.forEach((bytes, i) => writeFileSync(join(dir, supervisedNames[i]), bytes));
+  }
+  const command = ['move-probe', control, pin, ...args.slice(3), record];
+  env.LAB_TEST_MOVE = fileURLToPath(new URL('./move.stub.mjs', import.meta.url));
+  const output = name => join(lab.root, name);
+  return { lab, command, env, output, run: name => lab.run([...command, output(name)], { ...env, LAB_TEST_MOVE_CASE: name }) };
+}
+
+test('phase1 move probe relays half-closes and binds all three receipts', t => {
+  const { lab, run, output } = moveFixture(t);
+  const result = run('complete');
+  assert.equal(result.status, 0, result.stderr);
+  const receipt = JSON.parse(result.stdout);
+  assert.equal(receipt.commit, stageCommit);
+  assert.equal(receipt.evidence.control.run, receipt.run);
+  assert.deepEqual(receipt, JSON.parse(read(join(output('complete'), 'move.json'))));
+  assert.deepEqual(receipt.guests, { control: 'cnv-lab-c1', source: 'cnv-lab-h1', destination: 'cnv-lab-h2' });
+  assert.equal(receipt.evidence.source.first_sent_ns, '10000000000000001');
+  assert.equal(receipt.evidence.destination.first_sent_ns, '900');
+  assert.equal(receipt.evidence.control.after_source_retirement.index, 67);
+  assert.equal(receipt.evidence.destination.permit, '2');
+  for (const [role, guest] of Object.entries(receipt.guests)) {
+    assert.ok(existsSync(join(output('complete'), role + '.json')));
+    assert.ok(!readdirSync(lab.path(guest)).some(name => name.startsWith('.move-')));
+  }
+  assert.notEqual(run('complete').status, 0);
+  assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
+});
+
+test('phase1 move probe checks all slots and inputs before dispatch', t => {
+  const { lab, command, env, output, run } = moveFixture(t);
+  assert.match(lab.run([...command, output('other')], {}).stderr, /control slot/);
+  assert.match(lab.run(['move-probe', 'cnv-lab-h1', ...command.slice(2), output('host')], env).stderr, /control slot/);
+  assert.match(lab.run([...command, output('bad-pin')].map((s, i) => i === 2 ? '0'.repeat(64) : s), env).stderr, /builder pin/);
+  for (const guest of [command[1], 'cnv-lab-h1', 'cnv-lab-h2']) {
+    const patch = lab.path(guest, '.test-patch');
+    writeFileSync(patch, '.sshAddress = "192.0.2.1"');
+    assert.match(run('ssh').stderr, /loopback SSH/);
+    writeFileSync(patch, '.cpus = 9');
+    assert.match(run('altered').stderr, /altered guest/);
+    unlinkSync(patch);
+  }
+  unlinkSync(lab.path('cnv-lab-h2', '.canaveral-lab-owner'));
+  assert.match(run('unowned').stderr, /not owned/);
+  assert.ok(!lab.calls().includes('/usr/bin/node'));
+});
+
+test('phase1 move probe rejects invalid ordering, identity, media, timing and failed guests', async t => {
+  const { lab, command, env, output, run } = moveFixture(t);
+  for (const name of ['crossed', 'order', 'media', 'late', 'failure', 'missing', 'old']) {
+    const result = run(name);
+    assert.notEqual(result.status, 0);
+    if (name === 'old') assert.match(result.stderr, /cnv-lab-h2 failed preflight/);
+    else assert.match(result.stderr, ['failure', 'missing'].includes(name) ? /failed|refused/ : /Invalid move evidence/);
+    assert.equal(result.stdout, '');
+    assert.ok(!existsSync(join(output(name), 'move.json')));
+    assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
+  }
+  const result = await lab.interrupt([...command, output('abort')], { ...env, LAB_TEST_MOVE_CASE: 'interrupt' });
+  assert.notEqual(result.status, 0);
+  assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
+  assert.ok(!existsSync(join(output('abort'), 'move.json')));
+  assert.match(read(lab.path('cnv-lab-c1', 'stop-request')), /^canaveral-lab-move-[-0-9a-f]{36}\.service$/);
+});
+
 test('phase1 boot probe binds both host slots to the staged runtime and identical media', t => {
   const { lab, args, env, kernel, busybox } = probeFixture(t);
   const { initrd, marker } = bootMedia(kernel, busybox);
@@ -1299,7 +1843,7 @@ test('phase1 provisions a runtime without downloading build tools', t => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /runtime tools ready/);
   const commands = read(calls);
-  for (const name of ['qemu-system-arm', 'qemu-utils', 'jq', 'nftables', 'iproute2', 'kmod']) {
+  for (const name of ['qemu-system-arm', 'qemu-utils', 'jq', 'nftables', 'iproute2', 'kmod', 'nodejs']) {
     assert.ok(commands.split(/\s+/).includes(name));
   }
   assert.doesNotMatch(commands, /build-essential|pkg-config|git|sysctl/);
@@ -1462,11 +2006,11 @@ esac
   };
   const cluster = provisionCalls('cluster');
   const standard = provisionCalls('default');
-  for (const name of ['iproute2', 'iputils-ping', 'kmod', 'tcpdump', 'wireguard-tools', 'xxd']) {
+  for (const name of ['iproute2', 'iputils-ping', 'kmod', 'nftables', 'tcpdump', 'wireguard-tools', 'xxd']) {
     assert.ok(cluster.includes(name));
     assert.ok(standard.includes(name));
   }
-  for (const name of ['e2fsprogs', 'util-linux', 'nftables', 'conntrack', 'iputils-arping']) {
+  for (const name of ['e2fsprogs', 'util-linux', 'conntrack', 'iputils-arping']) {
     assert.ok(cluster.includes(name));
     assert.ok(!standard.includes(name));
   }

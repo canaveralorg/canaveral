@@ -184,6 +184,26 @@ fn active_grant(tx: &Connection, key: Uuid) -> StorageResult<Option<Grant>> {
     bytes.as_deref().map(decode).transpose()
 }
 
+/// The applied grant for this generation, including on followers that
+/// have no local quorum attribution for it.
+pub(super) fn protected_grant(
+    tx: &Connection,
+    id: Uuid,
+) -> StorageResult<Option<(LogPosition, canaveral_domain::LeaseRenewal, u64)>> {
+    let Some(grant) = active_grant(tx, id)? else {
+        return Ok(None);
+    };
+    let Command::V2(body) = grant.command;
+    let canaveral_domain::Mutation::RenewProtectedExecution {
+        renewal,
+        committing_term,
+    } = body.mutation
+    else {
+        return Err(StoreError::Corrupt);
+    };
+    Ok(Some((grant.confirmation, renewal, committing_term)))
+}
+
 fn confirmation_at(tx: &Connection, position: LogPosition) -> StorageResult<Option<Grant>> {
     let bytes: Option<Vec<u8>> = tx
         .query_row(
@@ -296,6 +316,10 @@ struct State {
     membership_changed: bool,
     floor: Option<LogPosition>,
     cutoff: Option<RenewalInstant>,
+    // When apply has no clock, the previous reading still fences recovery.
+    // It is not a usable cutoff for the new floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_watermark: Option<RenewalInstant>,
     cutoff_revision: u64,
     candidates: BTreeMap<u64, LeaderCommandAuthority>,
     evidence: BTreeMap<u64, RenewalCommitEvidence>,
@@ -440,6 +464,12 @@ fn signing_clock(
 
 fn recover(state: &mut State, now: Option<RenewalInstant>) -> bool {
     let Some(now) = now else { return false };
+    if state
+        .pending_watermark
+        .is_some_and(|last| last.origin == now.origin && last.elapsed_nanos > now.elapsed_nanos)
+    {
+        return false;
+    }
     // Keep the durable sample across a clock failure and same-boot restart.
     // A lower sample in that origin does not start a new wait.
     if let Some(cutoff) = state.cutoff.filter(|cutoff| cutoff.origin == now.origin) {
@@ -454,7 +484,7 @@ fn recover(state: &mut State, now: Option<RenewalInstant>) -> bool {
 fn stamp(state: &mut State, now: Option<RenewalInstant>) {
     // If a later floor arrives while this clock is behind its last cutoff,
     // the full wait starts no earlier than when the clock catches up.
-    let at = now.map(|now| match state.cutoff {
+    let at = now.map(|now| match state.cutoff.or(state.pending_watermark) {
         Some(previous)
             if previous.origin == now.origin && previous.elapsed_nanos > now.elapsed_nanos =>
         {
@@ -466,6 +496,11 @@ fn stamp(state: &mut State, now: Option<RenewalInstant>) {
 }
 
 fn set_cutoff(state: &mut State, at: Option<RenewalInstant>) {
+    state.pending_watermark = if at.is_none() {
+        state.cutoff.or(state.pending_watermark)
+    } else {
+        None
+    };
     state.cutoff = at;
     state.cutoff_revision = state.cutoff_revision.saturating_add(1);
 }
@@ -510,6 +545,9 @@ pub(crate) async fn startup(db: &Database) -> StorageResult<()> {
                 return Err(canaveral_domain::StoreError::Unavailable);
             }
             observe(&mut state, applied_roster(&tx, &database)?.as_ref());
+            // Seed the same-origin watermark before taking the first sample.
+            // Catching up after a restart cannot pay for a fresh loss wait.
+            database.renewal_clock().lock().last = state.cutoff.or(state.pending_watermark);
             recover(&mut state, clock(&database));
             database.set_renewal_commit_pending(!state.candidates.is_empty());
             save_raft_state(&tx, STATE, &state)?;
@@ -700,6 +738,7 @@ pub(crate) fn installed(
     state.installed = Some(image);
     // A snapshot can cover grants this replica never applied. Charge the
     // receiver a full wait from installation using its own elapsed clock.
+    super::loss_history::save_anchor(tx, None)?;
     state.floor = Some(LogPosition::from_log_id(&through));
     stamp(&mut state, clock(db));
     state.candidates.retain(|index, _| *index > through.index);
@@ -716,6 +755,22 @@ pub(crate) fn installed(
             != Some(*key)
         {
             return Err(StoreError::Corrupt);
+        }
+        if let Command::V2(canaveral_domain::CommandV2 {
+            mutation:
+                canaveral_domain::Mutation::RenewProtectedExecution {
+                    renewal,
+                    committing_term,
+                },
+            ..
+        }) = &grant.command
+        {
+            let rows = Rows::new(
+                tx,
+                #[cfg(test)]
+                None,
+            );
+            canaveral_domain::persistence::check_inventory_grant(&rows, renewal, *committing_term)?;
         }
         save_active(tx, *key, grant)?;
     }
@@ -745,6 +800,18 @@ pub(crate) fn applied(
     let mut state = read(tx)?;
     state.floor = Some(confirmation);
     stamp(&mut state, clock(db));
+    if let Command::V2(canaveral_domain::CommandV2 {
+        mutation: canaveral_domain::Mutation::RenewProtectedExecution { renewal, .. },
+        ..
+    }) = &request.command
+    {
+        super::loss_inventory::record(
+            tx,
+            renewal.execution.execution_generation,
+            confirmation,
+            state.cutoff,
+        )?;
+    }
     let grant = Grant {
         authority: request.authority,
         intent,

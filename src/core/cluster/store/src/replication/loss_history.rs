@@ -241,16 +241,21 @@ impl Replication {
                 let now = observation
                     .now
                     .filter(|_| observation.generation == interval);
-                let (cutoff_revision, _, _) = super::renewal::loss_cutoff(&tx, now, true)?;
-                let previous = anchor(&tx)?;
+                let (cutoff_revision, cutoff, has_grant) =
+                    super::renewal::loss_cutoff(&tx, now, true)?;
+                let now = now.filter(|sample| {
+                    !has_grant || cutoff.is_some_and(|grant| continuous(grant.at, *sample))
+                });
+                let previous = anchor(&tx)?.filter(|prior| {
+                    observation.installed
+                        && prior.authority == authority
+                        && now.is_some_and(|sample| continuous(prior.observed, sample))
+                });
+                if previous.is_none() && now.is_some() {
+                    super::loss_inventory::install(&tx)?;
+                }
                 let next = now.map(|observed| {
-                    let installation = previous
-                        .filter(|prior| {
-                            observation.installed
-                                && prior.authority == authority
-                                && continuous(prior.observed, observed)
-                        })
-                        .map_or(observed, |prior| prior.installation);
+                    let installation = previous.map_or(observed, |prior| prior.installation);
                     Anchor {
                         authority,
                         installation,
@@ -323,7 +328,9 @@ fn timed_admission(
         #[cfg(test)]
         None,
     );
-    if !gate.authorize_timed_loss(&admission, request.command(), &rows) {
+    if !super::loss_inventory::drained(tx, &rows, gate, &admission, request.command())?
+        || !gate.authorize_timed_loss(&admission, request.command(), &rows)
+    {
         return Ok(None);
     }
     anchor.observed = now;

@@ -1,8 +1,7 @@
 // A successful receipt covers a single local KVM lifecycle in one phase1 host.
 import { randomBytes } from 'node:crypto';
-import { digest, read, transfer } from './phase1-transfer.mjs';
-import { bootMedia } from './phase1-media.mjs';
-import { parseRecord } from '../release/package.mjs';
+import { digest, transfer } from './phase1-transfer.mjs';
+import { supervisedBuild, verifiedMedia } from './phase1-inputs.mjs';
 
 const supervisorTest = 'node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_real_kvm_watchdog_halt';
 
@@ -35,28 +34,10 @@ function renewalEvidence({ observations, helper_sha256, supervisor_sha256 }) {
   return { generation: boot[1], boot_clock_ns: times, helper_sha256, supervisor_sha256 };
 }
 
-function supervisedBuild(path, pin) {
-  const bytes = read(path, 65536);
-  if (digest(bytes) !== pin) throw new Error('The phase1.json digest differs from the builder pin.');
-  const { target, commit, binaries } = parseRecord(bytes);
-  const names = ['canaverald', 'canaveral', 'qemu-helper', 'qemu-native', 'vm-supervisor'];
-  if (target !== 'linux-arm64' || typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit) ||
-      !Array.isArray(binaries) || binaries.length !== names.length ||
-      names.some((name, i) => binaries[i].name !== name || !/^[a-f0-9]{64}$/.test(binaries[i].sha256))) {
-    throw new Error('Expected a supervised phase 1 build.');
-  }
-  return { commit, helper_sha256: binaries[2].sha256, supervisor_sha256: binaries[4].sha256 };
-}
-
 async function boot(verb, guest, pin, image, kernelPin, busybox, busyboxPin, manifest) {
   const renewal = verb === 'renewal-probe';
   if (!renewal && verb !== 'boot-probe') throw new Error('Invalid probe arguments.');
-  const kernel = read(image, 128 * 1024 * 1024);
-  const tools = read(busybox, 16 * 1024 * 1024);
-  if (digest(kernel) !== kernelPin || digest(tools) !== busyboxPin) {
-    throw new Error('Boot media differs from the trusted input digests.');
-  }
-  const { initrd, marker } = bootMedia(kernel, tools);
+  const { kernel, initrd, marker } = verifiedMedia(image, kernelPin, busybox, busyboxPin);
   const id = randomBytes(16).toString('hex');
   const expected = {
     run_id: id, build_sha256: pin, kernel_sha256: kernelPin, initrd_sha256: digest(initrd),

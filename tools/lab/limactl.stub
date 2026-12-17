@@ -93,6 +93,49 @@ case $verb in
     rm -rf -- "${LIMA_HOME:?}/$1"
     ;;
   shell)
+    if [[ $1 == --start=false && $2 == --reconnect=false && $3 == --workdir && $4 == / ]]; then
+      guest=$5
+      shift 9
+      cat >/dev/null
+      fail "fault-$1"
+      case $1 in
+        address)
+          case $guest in
+            cnv-lab-a) echo 192.168.104.10 ;;
+            cnv-lab-c[1-4]) echo "192.168.104.2${guest##*c}" ;;
+            cnv-lab-h[1-2]) echo "192.168.104.3${guest##*h}" ;;
+            *) echo "${LAB_TEST_FAULT_PEER_IP:-192.168.104.11}" ;;
+          esac
+          ;;
+        route) ;;
+        mark)
+          fail "fault-$3"
+          printf '2026-12-16T10:00:00.000000000Z uptime=60.00 id=%s %s\n' "$2" "$3"
+          ;;
+        apply)
+          printf '2026-12-16T10:00:01.000000000Z uptime=90.00 id=%s request\n' "$2"
+          fail "fault-$3"
+          if [[ $3 == guest-power-off ]]; then
+            printf '2026-12-16T10:00:02.000000000Z uptime=91.00 id=%s poweroff_scheduled method=/usr/bin/systemctl poweroff --force --force --no-wall\n' "$2"
+            if [[ ${LAB_TEST_FAULT_KEEP_RUNNING:-} != 1 ]]; then echo Stopped > "$LIMA_HOME/$guest/.test-status"; fi
+          else
+            printf '2026-12-16T10:00:02.000000000Z uptime=91.00 id=%s applied\n' "$2"
+            if [[ -n ${LAB_TEST_FAULT_ACTIVE:-} ]]; then
+              : > "$LAB_TEST_FAULT_ACTIVE"
+              for ((attempt=0; attempt<150; attempt++)); do
+                [[ ! -e $LAB_TEST_FAULT_ACTIVE ]] && break
+                sleep 0.1
+              done
+              [[ ! -e $LAB_TEST_FAULT_ACTIVE ]] || exit 99
+            fi
+            fail fault-cleanup
+            printf '2026-12-16T10:00:03.000000000Z uptime=92.00 id=%s cleanup_finished\n' "$2"
+          fi
+          ;;
+        *) exit 2 ;;
+      esac
+      exit
+    fi
     if [[ $2 == / ]]; then
       hang provision
       fail provision
@@ -105,6 +148,15 @@ case $verb in
       exit "$LAB_TEST_COMMAND_STATUS"
     fi
     if [[ $1 == --start=false && $2 == --reconnect=false && $3 == --workdir && $4 == /opt/canaveral-lab ]]; then
+      if [[ $6 == /usr/bin/node ]]; then
+        [[ $# == 10 && $7 == --input-type=module && $8 == -e && -f $LAB_TEST_MOVE ]] || exit 2
+        if [[ ${LAB_TEST_MOVE_CASE:-} == old && $5 == cnv-lab-h2 ]]; then exit 127; fi
+        fail move-probe
+        cd "$LIMA_HOME/$5"
+        # Exercise the streamed guest code with local files, simulated Linux
+        # metadata and a fake systemd runner. No guest program is executed.
+        exec node --import "$LAB_TEST_MOVE" --input-type=module -e "${9/\/opt\/canaveral-lab/$PWD}" "${10}"
+      fi
       if [[ $9 == boot-guest ]]; then
         probe=boot-probe
         evidence='{}'

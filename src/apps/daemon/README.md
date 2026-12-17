@@ -785,11 +785,34 @@ advance and its counters are preserved. An empty result means the owner
 must keep supervising. Control retires the admission only on committed
 terminal evidence.
 
-The local VM test uses an in-memory driver, the SQLite control store and
-enrolment mTLS. It checks admission before launch, renews the same run,
-observes expiry and submits the stop locally as the enrolled node. It
-checks that the signing evidence stays retired across a database reopen.
-Production still needs a VM executor, remote reporting, a separate
+In tests and builds with `native-host-fixture`, an enrolled VM host can
+send `report_vm_stop` on the placement connection. Control matches the
+authenticated host, full permit and admitted execution before committing
+the existing `ReportPermanent` command with confirmed exit evidence. A
+draining host can still report a halt. The host checks that `vm_stopped`
+echoes its nonce and the full report for the expected recipient and voter.
+After a lost reply, retry the same work, execution and report with a fresh
+nonce. While the receipt is retained, Control can acknowledge the exact
+retry even after reassignment. Without a receipt or matching live admission
+it refuses the request.
+
+The [local VM tests](../../../docs/lab.md#check-a-planned-vm-move-locally)
+use an in-memory driver, the SQLite control store and enrolment mTLS. One
+checks that signing evidence stays retired across a database reopen.
+Planned moves run with one voter and in a test-only four-voter group.
+The latter pins the applied configuration on each store, checks the
+checkpoint digest on VM requests and retries a stop after a split and
+leader change. The ordinary listener and the `native-host-fixture`
+build still require a single voter. The four-voter tests select the new
+leader explicitly. They also isolate the leader during a running lease,
+with both a two-way and an outbound-only cut. A fresh heartbeat to the
+old leader must receive a refusal. In the successive-election test a
+second leader renews the same running VM over mTLS before losing its
+own majority. The simulated host runs past the first deadline, stops at
+the last grant's send-time deadline and reports its halt to the successor.
+This still requires the source host to cooperate.
+
+Production still needs a VM executor wired to reporting, a separate
 supervisor process and platform timing evidence. The VM runner remains
 disconnected from `serve`.
 
