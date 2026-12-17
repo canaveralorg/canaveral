@@ -1191,6 +1191,9 @@ coverage:
           - canaveral_store::snapshot::format_version_is_checked_independently_of_checksum
           - canaveral_store::tests::independently_applied_log_produces_identical_snapshot
           - canaveral_store::tests::replay::first_release_snapshot_is_byte_stable
+          - canaveral_store::tests::epoch::snapshot_epoch_matches_record_identity_and_local_marker
+          - canaveral_store::replication::tests::snapshot_receiver_refuses_a_sender_from_another_epoch
+          - canaveral_store::replication::renewal::snapshot_renewal_history_checks_epoch_and_full_leadership
   - capabilities:
       - feature:first-release-transcript
     checks:
@@ -1302,6 +1305,9 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::tests::empty_member_startup_and_identity
+          - canaveral_store::tests::epoch::committed_epoch_must_match_marker_at_open
+          - canaveral_store::tests::epoch::normal_entries_cannot_write_or_prune_epoch
+          - canaveral_store::tests::epoch::committed_forwarded_entry_requires_the_installation_epoch
   - capabilities:
       - feature:snapshot-build-backoff
     checks:
@@ -11219,6 +11225,7 @@ coverage:
           - canaveral_domain::apply::compute::compute_tests::a_service_behind_the_workload_is_refused
           - canaveral_domain::apply::compute::compute_tests::renewal_after_a_vm_edit_is_refused
           - canaveral_domain::cluster_records::protected::tests::admission_asks_the_binding_fact_once
+          - canaveral_domain::cluster_records::protected::tests::admission_and_renewal_follow_committed_epoch
           - command_roundtrip::command_roundtrip
           - canaveral_store::tests::snapshot_install_preserves_renewal_identity_and_retirement
           - canaveral_domain::apply::scope::tests::protected_execution::rejection_after_early_stage_commits_nothing

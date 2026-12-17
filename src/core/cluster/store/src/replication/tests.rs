@@ -3203,6 +3203,51 @@ async fn frame_and_membership_identity_are_checked_before_dispatch() {
     group.close().await;
 }
 
+#[tokio::test]
+async fn snapshot_receiver_refuses_a_sender_from_another_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::tests::create(&dir.path().join("store.db")).await;
+    crate::tests::bootstrap(&store).await;
+    let image = crate::snapshot::build(&store.database).await.unwrap();
+    let meta = image.meta;
+    let mut image = image.snapshot.into_file();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut image, &mut bytes).unwrap();
+    assert!(!bytes.is_empty());
+    let marker = store.marker();
+    let sender = PeerIdentity {
+        installation_id: marker.installation_id,
+        node_id: marker.node_id,
+        incarnation: 1,
+        epoch: marker.epoch,
+    };
+    let now = Instant::now();
+    for (peer, accepted) in [(PeerIdentity { epoch: 2, ..sender }, false), (sender, true)] {
+        let mut pending = wire::ReceiveSnapshot::begin(
+            dir.path().into(),
+            Vote::new_committed(1, sender.node_id),
+            meta.clone(),
+            bytes.len() as u64,
+            now,
+        )
+        .await
+        .unwrap();
+        pending.write(0, &bytes, now).await.unwrap();
+        let received = pending
+            .finish(marker, peer, crate::SnapshotLimits::default(), now)
+            .await;
+        if accepted {
+            assert!(received.is_ok());
+        } else {
+            assert_eq!(
+                received.err().unwrap().to_string(),
+                "snapshot sender belongs to another installation or epoch"
+            );
+        }
+    }
+    store.shutdown().await.unwrap();
+}
+
 fn report(actor: canaveral_domain::Actor, node: canaveral_domain::NodeActor, at: u64) -> Command {
     use canaveral_domain::{CommandV2, HostPlatform, Mutation, NodeInventory};
     Command::V2(CommandV2 {

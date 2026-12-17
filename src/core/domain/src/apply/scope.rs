@@ -288,6 +288,7 @@ pub(crate) fn key_owner(key: &RecordKey) -> Owner {
         | K::LeaseAdmission(_)
         | K::LeasePermit(_)
         | K::ProtectedHostLiveness(_)
+        | K::InstallationEpoch
         | K::LossTimingProfile
         | K::ProtectedHostLoss(_)
         | K::StatelessReplacement(_)

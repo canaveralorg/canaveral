@@ -138,6 +138,18 @@ constructs the production roster certificate or proves new-group Raft
 admission, cryptography, snapshot installation, or native execution
 and mesh timing.
 
+The initial epoch is represented by an absent committed epoch record and
+a store marker at the initial epoch. Recovery must publish the first
+noninitial committed epoch with a matching marker and an incompatible
+durable format version in the same cut. Earlier binaries validate the
+marker but can ignore an unknown committed record at open. The format
+version must force those readers to refuse the recovered store.
+
+The enrolment certificate subject has no epoch. Rejoin must make old
+credentials ineligible and require a new incarnation and fresh key.
+Session admission must match the peer's epoch and admitted incarnation
+and key before allowing any Raft or execution authority.
+
 ## Heartbeats and ordinary lease renewal
 
 Build ordinary renewal for an execution that already has verified placement

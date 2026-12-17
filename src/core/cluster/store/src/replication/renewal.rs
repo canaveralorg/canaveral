@@ -132,18 +132,22 @@ impl History {
                 .replace(grant.confirmation.index)
                 .is_none_or(|index| index < grant.confirmation.index)
                 && !self.recent.iter().take(offset).any(|prior| {
-                    prior.authority.term == grant.authority.term && prior.command == grant.command
+                    prior.authority.term == grant.authority.term
+                        && prior.authority.leader == grant.authority.leader
+                        && prior.command == grant.command
                 })
         }) {
             return false;
         }
+        let through = LogPosition::from_log_id(&through);
         let mut positions = BTreeSet::new();
         self.recent.iter().chain(self.active.values()).all(|grant| {
             let Command::V2(body) = &grant.command;
             let position = grant.confirmation;
             positions.insert(position.index)
                 && position.index <= through.index
-                && position.term <= through.committed_leader_id().term
+                && (position.term, position.leader) <= (through.term, through.leader)
+                && (position.index < through.index || position == through)
                 && grant.intent.index < position.index
                 && grant.authority.membership.index < grant.intent.index
                 && position.leader == grant.authority.leader.node_id
@@ -167,6 +171,61 @@ impl History {
             .map(|grant| (grant.confirmation.index, grant.confirmation))
             .collect()
     }
+}
+
+#[test]
+fn snapshot_renewal_history_checks_epoch_and_full_leadership() {
+    let node_id = Uuid::from_u128(2);
+    let installation_id = Uuid::from_u128(3);
+    let marker = crate::StoreMarker {
+        installation_id,
+        node_id,
+        epoch: canaveral_domain::INITIAL_EPOCH,
+    };
+    let position = |index| LogPosition {
+        term: 7,
+        leader: node_id,
+        index,
+    };
+    let log = |leader, index| {
+        LogId::new(
+            crate::raft::Vote::new_committed(7, leader)
+                .leader_id()
+                .to_committed(),
+            index,
+        )
+    };
+    let history = History {
+        recent: VecDeque::from([Grant {
+            authority: LeaderCommandAuthority {
+                leader: PeerIdentity {
+                    installation_id,
+                    node_id,
+                    epoch: marker.epoch,
+                    incarnation: 1,
+                },
+                term: 7,
+                membership: Revision {
+                    term: 7,
+                    leader: node_id,
+                    index: 1,
+                },
+            },
+            intent: position(2),
+            confirmation: position(3),
+            command: crate::tests::initialise(crate::Identity {
+                installation_id,
+                node_id,
+            }),
+            outcome: Outcome::V1(Applied::Recorded { version: 3 }),
+            roster: None,
+        }]),
+        ..History::default()
+    };
+    assert!(history.valid(marker, log(node_id, 3)));
+    assert!(!history.valid(marker, log(Uuid::from_u128(1), 4)));
+    assert!(!history.valid(marker, log(Uuid::from_u128(4), 3)));
+    assert!(!history.valid(crate::StoreMarker { epoch: 2, ..marker }, log(node_id, 3)));
 }
 
 pub(crate) fn history(tx: &Connection) -> StorageResult<History> {
@@ -246,13 +305,11 @@ fn confirmation_at(tx: &Connection, position: LogPosition) -> StorageResult<Opti
         .find(|grant| grant.confirmation == position))
 }
 
-fn exact(
+fn find_grant(
     tx: &Connection,
     key: Option<Uuid>,
-    term: u64,
-    command: &Command,
+    matches: impl Fn(&Grant) -> bool,
 ) -> StorageResult<Option<Grant>> {
-    let matches = |grant: &Grant| grant.authority.term == term && grant.command == *command;
     if let Some(key) = key {
         return Ok(active_grant(tx, key)?.filter(matches));
     }
@@ -783,9 +840,9 @@ pub(crate) fn appended(tx: &Connection, db: &Database, entries: &[Entry]) -> Sto
     }
     state.membership_changed |= fence;
     if let Some((_, authority)) = candidates.first() {
-        state
-            .candidates
-            .retain(|_, candidate| candidate.term == authority.term);
+        state.candidates.retain(|_, candidate| {
+            candidate.term == authority.term && candidate.leader == authority.leader
+        });
     }
     let staged = !candidates.is_empty();
     state.candidates.extend(candidates);
@@ -947,10 +1004,10 @@ pub(crate) fn replay(
     key: Option<Uuid>,
     request: &LeaderCommand,
 ) -> StorageResult<Option<Outcome>> {
-    let grant = exact(tx, key, request.authority.term, &request.command)?;
-    Ok(grant
-        .filter(|grant| grant.authority == request.authority && grant.exact_roster())
-        .map(|grant| grant.outcome))
+    let grant = find_grant(tx, key, |grant| {
+        grant.authority == request.authority && grant.command == request.command
+    })?;
+    Ok(grant.filter(Grant::exact_roster).map(|grant| grant.outcome))
 }
 
 /// False means the keyed receipt would exceed its quota. The caller must
@@ -1587,10 +1644,12 @@ pub(super) async fn retained_confirmation(
         .and_then(|(_, gate)| gate.renewal_execution_key(&command));
     database
         .run(move |handle| {
-            Ok(exact(&handle.connection, key, term, &command)?
-                .filter(Grant::exact_roster)
-                .as_ref()
-                .map(Grant::receipt))
+            Ok(find_grant(&handle.connection, key, |grant| {
+                grant.authority.term == term && grant.command == command
+            })?
+            .filter(Grant::exact_roster)
+            .as_ref()
+            .map(Grant::receipt))
         })
         .await
 }
