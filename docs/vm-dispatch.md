@@ -29,51 +29,62 @@ qualified loss path. For a deleting or superseded VM, the same committed loss an
 mesh exclusion proof used for replacement releases the source without placing
 its old generation.
 
-## Start authority
+## Trust boundary and start authority
 
-Only the roster-signed initial grant can authorize a start. The supervisor
-verifies the signature against its own pinned roster and matches the exact
+[D117](architecture.md#decision-log) trusts the authenticated host daemon to
+relay committed state and fresh mesh read-back. The daemon can crash, restart,
+lose or repeat messages, and read old state. A compromised daemon or another
+process with its UID is outside Phase 1. Signed spec digests, attested mesh
+enforcement and signed terminal receipts are later hardening work.
+
+Only a roster-signed grant for an outstanding challenge can start or extend an
+execution. The supervisor verifies it against its pinned roster and matches the
 installation, epoch, host incarnation, VM generation, execution UUID and
-outstanding challenge, including its supervisor and boot origin. An admission
-and other unsigned state relayed by the daemon supply context. Independently
-check the applied placement and admission against the reserved work. A stale
-daemon view cannot authorize a start or replace that verification.
+challenge, including its supervisor and boot origin. It checks daemon-relayed
+placement and admission against the reserved work. Those messages supply context
+and cannot authorize start or extend the supervisor's deadline.
 
-The VM grant binds the execution and challenge but carries no proof of the
-committed VM spec. Before starting, obtain the spec for the exact generation
-through an independently verified committed projection. Cross-check the Prepare
-inputs against it. Otherwise a compromised daemon could substitute image or
-resource inputs even for an execution whose grant is valid. The selected image's
-bytes and architecture still come from the supervisor's pinned manifest.
+The daemon reads the spec, permit and generation from the same committed view
+over enrolment mTLS. It sends them together in Prepare. The supervisor journals
+and returns the existing `vm_launch_digest`. A replay of the same key with a
+different digest is refused. The daemon checks the returned digest against the
+committed spec before it requests admission and again before Start. The
+supervisor resolves the image ID using its pinned manifest and verifies the
+media and architecture before returning a heartbeat for admission.
 
-Use `DriverBinding::start_reserved` with the verified envelope and independently
-verified placement and admission. `Machine::reserved_authority` then constructs
+Use `DriverBinding::start_reserved` with the verified envelope and checked
+placement and admission. `Machine::reserved_authority` builds
 `PlacementAuthority` inside the supervisor after checking the exact challenge,
 generation, roster and signed revocation requirement. Keep
 `PlacementAuthority` free of a deserialization path.
 
-The initial grant signs `required_revocation`, the minimum committed watermark.
-The worker endpoint is `mesh-worker`'s `Status` RPC on `$RUNTIME/mesh.sock`
-(the daemon's configured `mesh_socket`). Its current response is diagnostic.
-The worker and daemon share a UID, and the worker accepts unsigned `Apply`
-requests from that UID. Neither peer UID nor a worker response can establish
-that a revision is committed and enforced. Do not use the reported
-`grant_revision`, the status file or any value forwarded by the daemon as
-start evidence.
+### Revocation watermark
 
-The protected read-back must come from an enforcement path whose identity and
-inputs the daemon cannot replace. Authenticate the worker through a
-root-controlled endpoint or broker and require that it verifies a control
-attestation for the exact applied plan before reporting the live kernel gate.
-Bind the revision and read-back to the installation, epoch, host incarnation
-and boot origin. A read-back before the start challenge was sent is stale.
-Refuse if the signed requirement or authenticated read-back is absent, the
-revision is too low, the gate is closed or expired, or the host was revoked.
-A compromised daemon can withhold work and cause unavailability. It cannot
-establish a required revision, fabricate applied enforcement, or start a VM
-with a stale grant or read-back. The existing worker cannot provide this
-proof yet. Production start stays refused until B signs the required value
-and the enforcement path provides authenticated read-back.
+On the replicated path, a revocation's revision is its Raft apply index in
+`MeshFences.revocations`. The control snapshot reads that map and its last
+applied index together. The mesh controller uses that index as the plan revision
+and filters the snapshot's nodes through those revocations before projecting the
+plan. A plan for index R therefore accounts for revocations through R in the
+same installation and epoch. The worker opens the kernel gate after enforcing
+the plan. It can renew an unchanged projection at a higher plan index only when
+its existing stamp is still enforced and the new plan has identical peers and
+prefixes. In that case the live gate's `grant_revision` covers the new plan
+index. A plan cursor, pending apply or cached status file does not prove that
+revocations are enforced.
+
+The mesh worker `Status` RPC on `$RUNTIME/mesh.sock` reads back the live kernel
+gate. The worker socket is mode 0600, checks the daemon UID, and serves Status on
+the daemon's existing connection. Keep those permissions. For each Start the
+daemon requests a fresh read-back after receiving the outstanding challenge and
+relays it with that challenge. Bind the read-back to the installation, epoch,
+host incarnation and boot origin. Include a same-boot sample time and the
+worker's gate expiry and applied plan revision. A sample before the challenge
+was sent is stale. Refuse missing evidence, a closed or expired gate, a
+mismatched identity or origin, and a revision below the signed
+`required_revocation`. Enforced native revisions advance within an incarnation.
+A worker restart closes the gate and clears its in-memory grant revision. An
+earlier revision below the signed requirement can only cause refusal. Production
+Start stays refused until B issues the signed requirement.
 
 ## Session protocol
 
@@ -97,12 +108,12 @@ handles, process IDs as authority, or deadlines.
 
 | Request | Response and behavior |
 | --- | --- |
-| `Prepare` | `Prepared` returns the execution identity and original heartbeat. Resolve the image ID in the supervisor's pinned project manifest and verify architecture and digest before admission. Replaying a key with identical inputs returns the same execution and current result until retirement, with at most one non-retired execution per permit. Refuse changed inputs for that key. Return a terminal replay with no heartbeat. |
-| `Start` | Takes the admission context and signed initial grant. Journal dispatch before starting paused inside the generation scope. Arm the watchdog before letting the VM run. Duplicate requests return the known outcome. |
+| `Prepare` | `Prepared` returns the execution identity, spec digest and original heartbeat. Resolve the image ID in the supervisor's pinned project manifest and verify architecture and digest before admission. Replaying a key with identical inputs returns the same execution and current result until retirement, with at most one non-retired execution per permit. Refuse changed inputs for that key. Return a terminal replay with no heartbeat. |
+| `Start` | Takes the admission context, fresh mesh read-back and signed initial grant. Journal dispatch before starting paused inside the generation scope. Arm the watchdog before letting the VM run. Duplicate requests return the known outcome. |
 | `List` | `Sessions` returns up to 64 non-retired sessions in key order and a continuation cursor when more entries remain. Each item includes the work key, execution identity and state. A restarted daemon lists and matches them to committed state before retrying lifecycle effects. |
 | `Record`, `Deliver`, `Activate` | Record returns the exact outstanding heartbeat for the execution and retry challenge. Deliver forwards the signed reply. Activate uses the verified roster handoff from the supervisor's pin. A delivery receipt indicates receipt. Observe reports the applied deadline. |
 | `Observe`, `Stop` | Both name the exact execution. Observe distinguishes prepared, running, uncertain, never started and confirmed stopped. Stop requests a halt and returns the terminal result only after proof and journaling. An in-progress reply directs the daemon to Observe. |
-| `Retire` | Requests retirement of the exact execution with the committed terminal receipt or verified fence evidence described below. Duplicate retirement requests acknowledge the same disposition. |
+| `Retire` | Requests retirement of the exact execution with the relayed committed terminal receipt, withdrawal or revocation described below. Duplicate retirement requests acknowledge the same disposition. |
 
 Only a matching `Refused` response can establish a definite refusal. Its codes
 are `UnsupportedVersion`, `InvalidRequest`, `Conflict`, `InvalidGrant`,
@@ -143,34 +154,22 @@ After the truthful pre-dispatch abandonment or withdrawal and retirement, a
 fresh Prepare must get a new execution. Obtain a fresh permit if the old
 admission or a replacement reservation already fixes the execution UUID.
 
-The daemon normally requests Stop on generation change or withdrawal, relays the
-terminal result or exact pre-dispatch abandonment to control, and asks the
-supervisor to retire after it verifies the committed receipt. A withdrawn permit
-can have no admission. The supervisor still proves the execution never started
-and its scope is empty, then verifies committed withdrawal before retiring it.
+The daemon requests Stop on generation change or withdrawal. It relays the
+terminal result or exact pre-dispatch abandonment to control, then relays the
+committed terminal receipt, withdrawal, or revocation to the supervisor. For a
+revoked incarnation, the daemon can relay the committed revocation even when
+control refuses a terminal report. Scope proof is still required. Control
+releases lost assignments through the committed loss and mesh proof, and a
+returning host still passes re-enrolment cleanup.
 
-Control may refuse reports from a revoked incarnation. The alternative route
-requires supervisor-verifiable evidence of committed revocation and execution
-closure for the exact incarnation, plus an empty scope and a durable terminal
-result. Control releases lost assignments through the committed loss and mesh
-proof, and a returning host still passes re-enrolment cleanup. A generation
-change by itself supplies no proof of stop.
-
-The store has committed withdrawal, loss closure and revocation transitions.
-It does not export a signed receipt or an independently verifiable applied
-proof for this socket. The supervisor must refuse retirement when the only
-receipt is a daemon assertion or a revision number. A future receipt must bind
-the exact installation, epoch, incarnation and permit or execution to the
-committed transition. A transport-authenticated daemon reply does not supply
-that proof. The same verification requirement applies to a normal committed
-terminal receipt. Until a verifier has the right artifact, keep the exact
-terminal journal and allow it to be observed again.
-
-Delete the session journal only after the scope proof is durable and a
-committed terminal receipt, withdrawal or revocation is independently
-verified. Release private artifacts and media pins only for the exact retired
-execution. Keep durable retirement information sufficient to reject replay of
-its permit and execution.
+Retire only after the supervisor journal records a confirmed stop or a proven
+never-started result for the exact execution. Both require its scope to be
+empty. Check that the relayed evidence names the exact execution or permit, or
+that a revocation names its exact host incarnation. A stale or wrong receipt
+can cost bookkeeping but cannot release a live scope or permit replay. Persist
+a retirement record that rejects that permit and execution before deleting
+session details or releasing private artifacts and media pins. Release only
+artifacts or pins owned by the retired execution.
 
 Linux starts protected QEMU in the generation scope through the installed broker
 with its scope and PID checks. Firecracker bypasses that broker and is refused.

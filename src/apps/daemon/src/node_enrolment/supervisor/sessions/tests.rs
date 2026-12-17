@@ -101,6 +101,7 @@ fn fixture(permit: u64, boot: Uuid, state: State) -> Entry {
     };
     Entry {
         exact,
+        launch: vm_launch_digest(&spec),
         spec,
         heartbeat,
         state,
@@ -206,8 +207,8 @@ async fn recovery_voids_prepared_and_reports_exact_stops() {
         )
         .await;
         assert!(
-            matches!(reply.reply, Reply::Prepared { session, heartbeat: None }
-            if session.exact == entry.exact && session.state == State::NeverStarted)
+            matches!(reply.reply, Reply::Prepared { session, heartbeat: None, launch }
+            if session.exact == entry.exact && session.state == State::NeverStarted && launch == entry.launch)
         );
     }
     let mut wrong = possible_run.exact;
@@ -253,7 +254,7 @@ async fn prepare_deduplicates_before_effect_and_keeps_uncertain_transport() {
         .prepare(key, entry.spec.clone(), || panic!("must not reserve again"))
         .unwrap();
     assert!(
-        matches!(replay, Reply::Prepared { session, heartbeat: Some(heartbeat) } if session.exact == entry.exact && *heartbeat == entry.heartbeat)
+        matches!(replay, Reply::Prepared { session, heartbeat: Some(heartbeat), launch } if session.exact == entry.exact && *heartbeat == entry.heartbeat && launch == entry.launch)
     );
     let mut changed_key = key;
     changed_key.work.permit.generation += 1;

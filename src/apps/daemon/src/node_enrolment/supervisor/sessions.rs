@@ -2,9 +2,12 @@
 use super::super::read_frame_detailed;
 use super::{write_frame, FRAME_LIMIT};
 use crate::{local_cli::Failure, private_file};
-use canaveral_domain::{LeaseAdmission, PermanentWork, ProtectedExecution, StopEvidence, VmSpec};
+use canaveral_domain::{
+    Fingerprint, LeaseAdmission, PermanentWork, ProtectedExecution, StopEvidence, VmSpec,
+};
 use canaveral_supervisor::renewal::Heartbeat;
 
+use canaverald::compute::spec::vm_launch_digest;
 use canaverald::control_renewal::RosterHandoff;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -68,6 +71,7 @@ enum State {
 struct Entry {
     exact: Exact,
     spec: VmSpec,
+    launch: Fingerprint,
     heartbeat: Heartbeat,
     state: State,
 }
@@ -86,7 +90,8 @@ impl Entry {
                 resource_kind: PermanentKind::Vm,
                 ..
             }
-        ) && key.work.replica == 0
+        ) && self.launch == vm_launch_digest(&self.spec)
+            && key.work.replica == 0
             && key.work.permit.protection == PermanentProtection::FailoverProtected
             && key.work.permit.reservation_revision.is_some()
             && key.work.permit.id != 0
@@ -255,10 +260,12 @@ impl Journal {
         reserve: impl FnOnce() -> Option<(ProtectedExecution, Heartbeat)>,
     ) -> io::Result<Reply> {
         let slot = key.slot();
+        let launch = vm_launch_digest(&spec);
         if let Some(entry) = self.entries.get(&slot) {
-            return Ok(if entry.exact.key == key && entry.spec == spec {
+            return Ok(if entry.exact.key == key && entry.launch == launch {
                 Reply::Prepared {
                     session: entry.into(),
+                    launch,
                     heartbeat: (entry.state == State::Prepared).then(|| Box::new(entry.heartbeat)),
                 }
             } else {
@@ -274,6 +281,7 @@ impl Journal {
         let entry = Entry {
             exact: Exact { key, execution },
             spec,
+            launch,
             heartbeat,
             state: State::Prepared,
         };
@@ -289,6 +297,7 @@ impl Journal {
         }
         let reply = Reply::Prepared {
             session: (&entry).into(),
+            launch,
             heartbeat: Some(Box::new(heartbeat)),
         };
         self.entries.insert(slot, entry);
@@ -371,6 +380,7 @@ enum Reply {
     Refused(Refusal),
     Prepared {
         session: SessionView,
+        launch: Fingerprint,
         heartbeat: Option<Box<Heartbeat>>,
     },
     Sessions {
