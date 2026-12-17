@@ -1,13 +1,17 @@
 //! Private renewal forwarding. The daemon carries signed bytes, and the
 //! owning supervisor verifies them against its own applied placement trust.
-use super::{read_frame, write_frame};
-use canaveral_supervisor::{renewal::Heartbeat, Outcome};
+#[cfg(test)]
+use super::read_frame;
+use super::write_frame;
+use canaveral_supervisor::renewal::Heartbeat;
+#[cfg(test)]
+use canaveral_supervisor::Outcome;
 use canaverald::control_renewal::RosterHandoff;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::path::PathBuf;
 use tokio::net::UnixStream;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 use {
     crate::local_cli::Failure,
     canaveral_supervisor::renewal::VerifiedEnvelope,
@@ -18,6 +22,9 @@ const FRAME_LIMIT: usize = super::REPLY_LIMIT * 2;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(any(target_os = "linux", test))]
+mod sessions;
+
 #[cfg(target_os = "linux")]
 pub(crate) use linux::service_command;
 
@@ -66,13 +73,13 @@ impl Client {
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 struct Session<'a> {
     owner: &'a HostHeartbeats,
     trust: &'a mut HostRenewalTrust,
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(test)]
 async fn answer(
     mut connection: UnixStream,
     daemon_uid: u32,
@@ -121,6 +128,14 @@ async fn answer(
         (None, _) => Reply::Unavailable,
     };
     write_frame(&mut connection, &reply, FRAME_LIMIT).await
+}
+
+#[cfg(any(target_os = "linux", test))]
+async fn legacy_without_session(
+    connection: &mut UnixStream,
+    _request: Request,
+) -> Result<(), crate::local_cli::Failure> {
+    write_frame(connection, &Reply::Unavailable, FRAME_LIMIT).await
 }
 
 #[cfg(any(target_os = "linux", test))]

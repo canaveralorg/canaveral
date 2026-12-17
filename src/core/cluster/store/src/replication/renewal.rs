@@ -853,6 +853,55 @@ pub(crate) fn committed(tx: &Connection, upto: LogId) -> StorageResult<bool> {
     Ok(!state.candidates.is_empty())
 }
 
+#[test]
+fn renewal_commit_evidence_refuses_another_leader_in_the_same_term() {
+    let a = Uuid::from_u128(1);
+    let b = Uuid::from_u128(2);
+    let original_vote = Vote::new_committed(7, a);
+    let authority = LeaderCommandAuthority {
+        leader: PeerIdentity {
+            installation_id: Uuid::from_u128(3),
+            node_id: a,
+            incarnation: 1,
+            epoch: 1,
+        },
+        term: 7,
+        membership: Revision::from_log_id(LogId::new(original_vote.leader_id().to_committed(), 1)),
+    };
+
+    for (leader, expect_evidence) in [(a, true), (b, false)] {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../schema_v1.sql")).unwrap();
+        save_raft_state(&db, VOTE, &original_vote).unwrap();
+        save_raft_state(
+            &db,
+            STATE,
+            &State {
+                candidates: BTreeMap::from([(2, authority)]),
+                ..State::default()
+            },
+        )
+        .unwrap();
+        let vote = Vote::new_committed(7, leader);
+        save_raft_state(&db, VOTE, &vote).unwrap();
+        let frontier = LogId::new(vote.leader_id().to_committed(), 3);
+
+        assert!(!committed(&db, frontier).unwrap());
+        let state = read(&db).unwrap();
+        assert!(state.candidates.is_empty());
+        assert_eq!(state.recover_committed, expect_evidence.then_some(frontier));
+        if expect_evidence {
+            assert_eq!(state.evidence[&2].issuer, authority.leader);
+            assert_eq!(
+                state.evidence[&2].committed_through,
+                LogPosition::from_log_id(&frontier)
+            );
+        } else {
+            assert!(state.evidence.is_empty());
+        }
+    }
+}
+
 pub(crate) fn observe_applied(tx: &Connection, db: &Database) -> StorageResult<()> {
     if let Some(mut state) = raft_state::<State>(tx, STATE)? {
         let prior = state.membership_changed;
@@ -1437,7 +1486,12 @@ impl SqliteStore {
             loop {
                 {
                     let state = metrics.borrow_watched();
-                    if state.current_term > confirmation.term {
+                    if state.current_term > confirmation.term
+                        || (state.current_term == confirmation.term
+                            && state
+                                .current_leader
+                                .is_some_and(|leader| leader != local.node_id))
+                    {
                         return Err(super::unavailable());
                     }
                     if state.current_term == confirmation.term
