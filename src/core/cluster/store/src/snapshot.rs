@@ -4,10 +4,12 @@ use crate::{
     records::Rows,
     StoreMarker,
 };
-use canaveral_domain::persistence::{check_snapshot_row, Record, RecordKey, Transaction};
-use canaveral_domain::{ChangeRecord, PHASE_ZERO_CHANGE_RETENTION};
+use canaveral_domain::persistence::{
+    check_snapshot_row, installation_epoch, Record, RecordKey, Transaction,
+};
 #[cfg(test)]
-use canaveral_domain::{Resource, Subject};
+use canaveral_domain::Resource;
+use canaveral_domain::{ChangeRecord, Subject, INITIAL_EPOCH, PHASE_ZERO_CHANGE_RETENTION};
 use openraft::type_config::alias::{SnapshotMetaOf, SnapshotOf};
 use rusqlite::{params, Connection};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -455,6 +457,15 @@ pub(crate) async fn build(db: &Database) -> io::Result<Snapshot> {
             let queue = build_db.snapshot_build();
             queue.check_cancelled()?;
             let tx = reader.transaction().map_err(sql)?;
+            let rows = Rows::new(
+                &tx,
+                #[cfg(test)]
+                None,
+            );
+            let epoch = installation_epoch(&rows).map_err(io_error)?;
+            if epoch != identity.epoch {
+                return Err(invalid("committed epoch does not match local store marker"));
+            }
             let last = last_applied(&tx)
                 .map_err(io_error)?
                 .ok_or_else(|| invalid("snapshot requires an applied entry"))?;
@@ -485,7 +496,7 @@ pub(crate) async fn build(db: &Database) -> io::Result<Snapshot> {
                 renewals: crate::replication::renewal::history(&tx).map_err(io_error)?,
                 raft_format: crate::database::RAFT_FORMAT,
                 installation: identity.installation_id,
-                epoch: identity.epoch,
+                epoch,
                 meta: Meta {
                     last_log_id: Some(last),
                     last_membership: membership
@@ -707,6 +718,9 @@ pub(crate) async fn install(
         if header.meta != meta {
             return Err(invalid("snapshot metadata mismatch"));
         }
+        if header.installation != identity.installation_id || header.epoch != identity.epoch {
+            return Err(invalid("snapshot belongs to another installation or epoch"));
+        }
         Ok((file, header, body, frame_limit))
     })
     .await
@@ -715,6 +729,14 @@ pub(crate) async fn install(
     db.run(move |handle| {
         Ok((|| {
             let tx = handle.connection.transaction().map_err(sql)?;
+            let rows = Rows::new(
+                &tx,
+                #[cfg(test)]
+                None,
+            );
+            if installation_epoch(&rows).map_err(io_error)? != identity.epoch {
+                return Err(invalid("committed epoch does not match local store marker"));
+            }
             let current = last_applied(&tx).map_err(io_error)?;
             if let Some(current) = current {
                 let incoming = header
@@ -747,8 +769,19 @@ pub(crate) async fn install(
             crate::replication::loss_retention::installed(&tx, through).map_err(io_error)?;
             crate::replication::loss_history::discard_evidence(&tx, through).map_err(io_error)?;
             crate::raft::authorize_storage(&gated_db, &tx, &change).map_err(io_error)?;
-            tx.execute_batch("DELETE FROM records; DELETE FROM changes;")
+            if identity.epoch == INITIAL_EPOCH {
+                tx.execute_batch("DELETE FROM records; DELETE FROM changes;")
+                    .map_err(sql)?;
+            } else {
+                // The verified snapshot may carry the same epoch only.
+                // Preserve the local row instead of letting installation replace it.
+                tx.execute(
+                    "DELETE FROM records WHERE key != ?1",
+                    [encode(&RecordKey::InstallationEpoch).map_err(io_error)?],
+                )
                 .map_err(sql)?;
+                tx.execute("DELETE FROM changes", []).map_err(sql)?;
+            }
             #[cfg(test)]
             if let Some(fault) = &handle.fault {
                 fault.snapshot(crate::tests::Point::SnapshotInstallStart)?;
@@ -824,6 +857,10 @@ fn restore(
         .map_err(sql)?;
     visit(header, file, body, frame_limit, |row| {
         match row {
+            Row::Record {
+                key: RecordKey::InstallationEpoch,
+                ..
+            } => {}
             Row::Record { key, value } => {
                 records.put(key, value).map_err(io_error)?;
             }
@@ -858,6 +895,8 @@ fn visit(
     let mut cursor = header.floor;
     let mut changes = false;
     let mut records = 0;
+    let mut epoch = INITIAL_EPOCH;
+    let mut has_installation = false;
     while input.limit() != 0 {
         let row: Row = read_frame(&mut input, frame_limit)?;
         match &row {
@@ -868,6 +907,10 @@ fn visit(
                 }
                 // The domain decides what a snapshot row may hold.
                 check_snapshot_row(key, value, header.installation).map_err(invalid)?;
+                if let Record::InstallationEpoch(committed) = value {
+                    epoch = *committed;
+                }
+                has_installation |= matches!(key, RecordKey::Subject(Subject::Installation));
                 previous_key = encoded;
                 records += 1;
             }
@@ -883,6 +926,11 @@ fn visit(
     }
     if records != header.records {
         return Err(invalid("snapshot record count does not match header"));
+    }
+    if epoch != header.epoch || (epoch != INITIAL_EPOCH && !has_installation) {
+        return Err(invalid(
+            "snapshot committed epoch does not match snapshot identity",
+        ));
     }
     if cursor != header.latest {
         return Err(invalid(

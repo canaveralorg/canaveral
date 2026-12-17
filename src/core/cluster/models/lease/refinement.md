@@ -140,6 +140,28 @@ constructs the production roster certificate or proves new-group Raft
 admission, cryptography, snapshot installation, or native execution
 and mesh timing.
 
+The initial epoch is represented by an absent committed epoch record and
+a store marker at the initial epoch. Recovery must publish the first
+noninitial committed epoch with a matching marker and an incompatible
+durable format version in the same cut. Earlier binaries validate the
+marker but can ignore an unknown committed record at open. The format
+version must force those readers to refuse the recovered store. Change
+the snapshot format and replication ALPN together with the schema version
+so old peers receive an explicit refusal before installing state.
+
+The later runtime steps must move the remaining fixed epochs. These are
+`LEASE_EPOCH` in the daemon's `control_renewal.rs`,
+`compute/protected.rs` and `node_enrolment/renewal.rs`, `EPOCH` in
+`node_enrolment.rs`, and the daemon's store open in `config.rs`, which
+refuses any marker outside epoch 1. In the store, these are the
+`create_replicated` bootstrap guard in `lib.rs` and the
+`OpenMode::EmptyMember` creation guard in `database.rs`.
+
+The enrolment certificate subject has no epoch. Rejoin must make old
+credentials ineligible and require a new incarnation and fresh key.
+Session admission must match the peer's epoch and admitted incarnation
+and key before allowing any Raft or execution authority.
+
 ## Heartbeats and ordinary lease renewal
 
 Build ordinary renewal for an execution that already has verified placement
