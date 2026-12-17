@@ -503,6 +503,8 @@
     "tools/release/candidate.mjs",
     "tools/release/cli.mjs",
     "tools/release/goldens.mjs",
+    "tools/release/package.mjs",
+    "tools/release/version.mjs",
     "tools/release/sign-macos.sh",
     "tools/release/trial.mjs",
     "tools/lab/mesh/test-linux.sh",
