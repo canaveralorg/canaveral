@@ -1053,8 +1053,10 @@ Each execution must pass its own wait from the later of leader installation
 and its last locally applied grant. The store rounds up once after applying
 the host and controller clock rates, stop bound, clock loss, initiation delay
 and controller error in the [loss contract](../models/lease/refinement.md).
-Missing limits and arithmetic overflow refuse the proposal. No production
-timing profile or daemon loss proposal is enabled here.
+Missing limits and arithmetic overflow refuse the proposal. The daemon
+reads each bound from the committed timing profile during both timed
+checks. It applies the 105-second policy floor to each conservative
+wait. Production measurements are still pending.
 
 The SQLite writer keeps local samples for grants applied since installation
 in a temporary table. Each sample commits or rolls back with its grant.

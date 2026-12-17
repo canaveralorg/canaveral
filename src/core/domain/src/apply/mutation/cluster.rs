@@ -964,6 +964,7 @@ pub(in crate::apply) fn prepare(
             );
             Ok(plan)
         }
+        Mutation::DeclareProtectedHostLost { .. } => Err(ErrorCode::InvalidRequest.into()),
         Mutation::SetLossTimingProfile { profile } => {
             if !profile.valid() {
                 return Err(ErrorCode::InvalidRequest.into());
@@ -1102,7 +1103,13 @@ pub(in crate::apply) fn placement_nodes(
     let mut result = Vec::new();
     scan_nodes(reader, |object, row| {
         if let Record::Resource(Resource::Node(node)) = row {
-            result.push((node, node_ledger(reader, object.id)?));
+            let actor = NodeActor {
+                node_id: node.id,
+                incarnation: node.cluster.incarnation,
+            };
+            if !crate::protected_host_suspect(reader, actor)? {
+                result.push((node, node_ledger(reader, object.id)?));
+            }
         }
         Ok(false)
     })?;
@@ -1236,6 +1243,9 @@ pub(in crate::apply) fn assignment_target(
     let value = view::node_at(reader, node)?;
     let ledger = node_ledger(reader, node.node_id)?;
     expect_version(ledger.revision, Some(expected_revision))?;
+    if crate::protected_host_suspect(reader, node)? {
+        return Err(ErrorCode::NodeNotActive.into());
+    }
     Ok((value, ledger))
 }
 

@@ -122,7 +122,7 @@ use crate::{
     raft::{Member, Node, Prepared, Types, Vote},
     snapshot, Database, SnapshotLimits, StoreMarker,
 };
-use canaveral_domain::{Command, Outcome, StoreError};
+use canaveral_domain::{Command, Outcome, StorageResult, StoreError};
 use openraft::{
     errors::{NetworkError, RPCError, ReplicationClosed, StreamingError, Unreachable},
     network::{RPCOption, RaftNetworkFactory, RaftNetworkV2},
@@ -155,7 +155,7 @@ pub const MAX_APPEND_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_APPEND_ENTRIES: usize = 64;
 pub const MAX_PEERS: usize = 32;
 pub const MAX_IN_FLIGHT: usize = 8;
-const MAX_COMMAND_BYTES: usize = 1024 * 1024;
+pub const MAX_COMMAND_BYTES: usize = 1024 * 1024;
 const SNAPSHOT_CHUNK: usize = 64 * 1024;
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(180);
 pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(5);
@@ -308,8 +308,9 @@ pub trait ConsensusGate: Send + Sync {
         &self,
         _command: &Command,
         _admission: &canaveral_domain::LeaseAdmission,
-    ) -> Option<LossTiming> {
-        None
+        _rows: &dyn canaveral_domain::persistence::Reader,
+    ) -> StorageResult<Option<LossTiming>> {
+        Ok(None)
     }
 
     /// Apply additional policy after the store checks the protected inventory

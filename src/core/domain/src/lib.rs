@@ -86,10 +86,10 @@ pub use canaveral_domain_storage::{
     VolumeRequirements, VolumeSpec, VolumeState,
 };
 pub use cluster_records::{
-    check_lease_renewal, control_relay_allows, may_retire_vm, relay_authority,
-    remove_control_authority, retired_container_execution, terminal_remote_work,
+    check_lease_renewal, control_relay_allows, loss_detector_operation, may_retire_vm,
+    relay_authority, remove_control_authority, retired_container_execution, terminal_remote_work,
     ExecutionLossBounds, LossTimingProfile, LossTimingProvenance, ProtectedHostLiveness,
-    RelayAuthority,
+    ProtectedHostLoss, RelayAuthority,
 };
 pub use container::{
     absolute_guest_path, container_launch_digest, plan_visit, process_arguments_valid,

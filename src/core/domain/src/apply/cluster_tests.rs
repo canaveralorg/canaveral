@@ -1623,6 +1623,10 @@ struct Counting<'a> {
 }
 
 impl Reader for Counting<'_> {
+    fn has_active_protected_execution(&self, node: crate::NodeActor) -> StorageResult<bool> {
+        self.base.has_active_protected_execution(node)
+    }
+
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         self.lookups.borrow_mut().push(match key {
             RecordKey::JoinVerifier(_) => Lookup::Verifier,
@@ -1822,6 +1826,7 @@ fn access_case(mutation: &Mutation) -> Option<AccessCase> {
         | Mutation::RenewProtectedExecution { .. }
         | Mutation::ObserveProtectedHostSilence { .. }
         | Mutation::SetLossTimingProfile { .. }
+        | Mutation::DeclareProtectedHostLost { .. }
         | Mutation::RetireProtectedExecution { .. }
         | Mutation::Initialise { .. }
         | Mutation::RefreshOperatorSetup { .. }

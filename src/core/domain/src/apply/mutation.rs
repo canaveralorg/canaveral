@@ -273,6 +273,7 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
         | RenewProtectedExecution { .. }
         | ObserveProtectedHostSilence { .. }
         | SetLossTimingProfile { .. }
+        | DeclareProtectedHostLost { .. }
         | RetireProtectedExecution { .. } => {
             return Ok(Access {
                 action: Action::Internal,

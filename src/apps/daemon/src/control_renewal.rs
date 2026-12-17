@@ -4,14 +4,18 @@ use crate::{
     control_membership::ControlRelayGate,
     control_proof::{ca_public_key, Checkpoint},
 };
-use canaveral_domain::persistence::Reader;
+use canaveral_domain::persistence::{
+    lookup_protected_host_loss, loss_timing_profile, protected_host_loss_target,
+    record_protected_host_loss, Reader, Transaction,
+};
 use canaveral_domain::{
-    check_lease_renewal, Actor, Command, LeaseRenewal, Mutation, NodeActor, LEASE_DURATION_NS,
-    LEASE_EPOCH,
+    check_lease_renewal, Actor, Command, LeaseAdmission, LeasePosition, LeaseRenewal, Mutation,
+    NodeActor, StorageResult, LEASE_DURATION_NS, LEASE_EPOCH,
 };
 use canaveral_store::replication::{
-    ConsensusGate, DurableChange, GateDecision, GateEntry, GateRequest, GateState, PeerIdentity,
-    RenewalInstant,
+    AssignedConfiguration, ConsensusGate, DurableChange, GateDecision, GateEntry, GateRequest,
+    GateState, LeaderCommandPhase, LossAdmission, LossApplyEvidence, LossSubject, LossTiming,
+    PeerIdentity, RenewalInstant,
 };
 use canaveral_supervisor::{
     renewal::{ConfigurationInput, Heartbeat, LeaseDuration, LogId, Roster, VerifiedEnvelope},
@@ -23,6 +27,11 @@ use tokio::sync::{mpsc, oneshot};
 pub struct ControlRenewalGate {
     feature: OrdinaryRenewal,
     clock: Option<BootClock>,
+    lab_loss_timing: bool,
+    #[cfg(feature = "testing")]
+    simulated_clock: Option<std::sync::Arc<dyn Fn() -> Option<RenewalInstant> + Send + Sync>>,
+    #[cfg(feature = "testing")]
+    defer_loss_confirmation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl ControlRenewalGate {
@@ -30,7 +39,35 @@ impl ControlRenewalGate {
         Self {
             feature,
             clock: BootClock::open(),
+            lab_loss_timing: false,
+            #[cfg(feature = "testing")]
+            simulated_clock: None,
+            #[cfg(feature = "testing")]
+            defer_loss_confirmation: None,
         }
+    }
+
+    pub fn with_lab_loss_timing(mut self, lab: bool) -> Self {
+        self.lab_loss_timing = lab;
+        self
+    }
+
+    #[cfg(feature = "testing")]
+    pub fn with_simulated_clock(
+        mut self,
+        clock: impl Fn() -> Option<RenewalInstant> + Send + Sync + 'static,
+    ) -> Self {
+        self.simulated_clock = Some(std::sync::Arc::new(clock));
+        self
+    }
+
+    #[cfg(feature = "testing")]
+    pub fn with_deferred_loss_confirmation(
+        mut self,
+        deferred: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        self.defer_loss_confirmation = Some(deferred);
+        self
     }
 
     fn admit_entries(&self, entries: &[GateEntry<'_>], local_term: Option<u64>) -> GateDecision {
@@ -153,7 +190,129 @@ impl ConsensusGate for ControlRenewalGate {
             )
     }
 
+    fn loss_subject(&self, Command::V2(body): &Command) -> Option<LossSubject> {
+        let Mutation::DeclareProtectedHostLost { node, .. } = body.mutation else {
+            return None;
+        };
+        Some(LossSubject {
+            node_id: node.node_id,
+            incarnation: node.incarnation,
+        })
+    }
+
+    fn authorize_loss_append(
+        &self,
+        assigned: &AssignedConfiguration,
+        _phase: LeaderCommandPhase,
+        subject: LossSubject,
+        command: &Command,
+        _: &mut GateState<'_>,
+    ) -> io::Result<GateDecision> {
+        #[cfg(feature = "testing")]
+        if matches!(_phase, LeaderCommandPhase::Confirmation { .. })
+            && self
+                .defer_loss_confirmation
+                .as_ref()
+                .is_some_and(|held| held.load(std::sync::atomic::Ordering::Acquire))
+        {
+            return Ok(GateDecision::Refuse);
+        }
+        // The store checks the exact predecessor, membership and admission
+        // before this callback and writes the pin before crediting storage.
+        Ok(
+            if assigned.epoch == LEASE_EPOCH && self.loss_subject(command) == Some(subject) {
+                GateDecision::Allow
+            } else {
+                GateDecision::Refuse
+            },
+        )
+    }
+
+    fn loss_timing(
+        &self,
+        Command::V2(body): &Command,
+        admission: &LeaseAdmission,
+        rows: &dyn Reader,
+    ) -> StorageResult<Option<LossTiming>> {
+        let Mutation::DeclareProtectedHostLost {
+            profile_version, ..
+        } = body.mutation
+        else {
+            return Ok(None);
+        };
+        Ok(loss_timing_profile(rows)?
+            .filter(|profile| {
+                profile.version == profile_version
+                    && profile.provenance.qualifies(self.lab_loss_timing)
+            })
+            .and_then(|profile| {
+                profile
+                    .executions
+                    .get(&admission.execution.execution_generation)
+                    .copied()
+            })
+            .map(|bounds| LossTiming {
+                slow_host_ppm: bounds.slow_host_ppm,
+                fast_controller_ppm: bounds.fast_controller_ppm,
+                stop_host_ns: bounds.stop_host_ns,
+                lost_host_ns: bounds.lost_host_ns,
+                initiation_real_ns: bounds.initiation_real_ns,
+                controller_error_ns: bounds.controller_error_ns,
+                minimum_wait_ns: LEASE_DURATION_NS + 15_000_000_000,
+            }))
+    }
+
+    fn authorize_timed_loss(
+        &self,
+        _: &LossAdmission<'_>,
+        command: &Command,
+        rows: &dyn Reader,
+    ) -> bool {
+        self.feature.enabled() && matches!(protected_host_loss_target(rows, command), Ok(true))
+    }
+
+    fn validate_loss_target(
+        &self,
+        subject: LossSubject,
+        command: &Command,
+        rows: &dyn Reader,
+    ) -> bool {
+        self.loss_subject(command) == Some(subject)
+            && matches!(protected_host_loss_target(rows, command), Ok(true))
+    }
+
+    fn apply_loss_command(
+        &self,
+        evidence: &LossApplyEvidence,
+        command: &Command,
+        transaction: &mut dyn Transaction,
+    ) -> StorageResult<Option<canaveral_domain::Outcome>> {
+        let position = evidence.confirmation.position;
+        record_protected_host_loss(
+            transaction,
+            command,
+            LeasePosition {
+                term: position.term,
+                index: position.index,
+                leader: position.leader,
+            },
+        )
+        .map(Some)
+    }
+
+    fn lookup_loss_outcome(
+        &self,
+        command: &Command,
+        rows: &dyn Reader,
+    ) -> StorageResult<Option<canaveral_domain::Outcome>> {
+        lookup_protected_host_loss(rows, command)
+    }
+
     fn renewal_clock(&self) -> Option<RenewalInstant> {
+        #[cfg(feature = "testing")]
+        if let Some(clock) = &self.simulated_clock {
+            return clock();
+        }
         let (origin, elapsed) = self.clock.as_ref()?.sample_non_decreasing()?;
         Some(RenewalInstant {
             origin,
@@ -171,7 +330,9 @@ impl ConsensusGate for ControlRenewalGate {
 fn detector_command(Command::V2(body): &Command) -> bool {
     matches!(
         body.mutation,
-        Mutation::ObserveProtectedHostSilence { .. } | Mutation::SetLossTimingProfile { .. }
+        Mutation::ObserveProtectedHostSilence { .. }
+            | Mutation::SetLossTimingProfile { .. }
+            | Mutation::DeclareProtectedHostLost { .. }
     )
 }
 

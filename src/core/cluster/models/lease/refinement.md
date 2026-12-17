@@ -384,8 +384,7 @@ and rounding.
 
 ### Restricted authority
 
-**Not cleared.** The [acceptance table](README.md#acceptance-table)
-keeps package (d) open. [LossCommit](LossCommit.tla) checks the first
+**Restricted implementation.** The [acceptance table](README.md#acceptance-table) records the remaining native qualification and enforcement gates. [LossCommit](LossCommit.tla) checks the first
 durable majority through six ticks in one term with voters 1 and 2 active.
 Three fixed schedules cover inheritance, conflict and retry, and delayed
 renewal across one election. [LossPhases](LossPhases.tla) exercises the
@@ -401,10 +400,9 @@ the successor overwrites. [LossComposition](LossComposition.tla) lets
 two renewals, two elections and one voter crash or snapshot interleave
 with a durable loss majority, including an inherited confirmation and
 retry after an overwrite. It checks the fixed-roster model boundary for
-Phase 1 package 9. Package 10 still needs a production loss detector and
-the implementation checks below.
+Phase 1 package 9. Package 10 wires the detector to this store contract. Committed renewal observations and three complete intervals of silence determine suspicion. Only a qualified, committed timing profile can authorize a fresh loss proposal.
 
-**Intended scope once cleared.** Record an inert loss for a host-only
+**Scope.** Record an inert loss for a host-only
 incarnation in a fixed roster and epoch. Refuse a target that holds a
 control vote or is acquiring one, including a learner being promoted.
 Commit and apply the record using the timing rules below. Recheck
@@ -527,7 +525,7 @@ The [replication tests](../../store/src/replication/tests.rs) use a fixture
 gate. Run the relevant cases with
 `cargo test --locked --all-features -p canaveral-store --lib -- loss_ append_match_is_scoped_to_the_probe_or_exact_retry --test-threads=1`.
 They exercise the [store contract](../../store/README.md#assigned-loss-positions-and-historical-pins)
-and leave production loss decisions disabled.
+without installing a production timing profile. The daemon test exercises the same admission path with a committed lab profile and simulated clocks.
 
 | Boundary | Store evidence | Limit |
 | --- | --- | --- |

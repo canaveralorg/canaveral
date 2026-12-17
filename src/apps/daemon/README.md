@@ -751,7 +751,11 @@ positive `version`, `provenance` (`measured-native`, `measured-lab` or
 `unqualified`), an `evidence` reference and an `executions` map keyed by
 execution-generation UUID. Each entry supplies `slowHostPpm`,
 `fastControllerPpm`, `stopHostNs`, `lostHostNs`, `initiationRealNs` and
-`controllerErrorNs`. See [the loss timing contract](../../core/cluster/models/lease/refinement.md#loss-declaration-and-revocation).
+`controllerErrorNs`. A `measured-lab` profile authorizes inert loss only when
+the control node starts with `--loss-timing-lab true`. Production uses
+`measured-native` profiles. A missing, unqualified or incomplete profile
+leaves the host suspect and reports a refusal in the control log. The
+loss record carries its original provenance and evidence. See [the loss timing contract](../../core/cluster/models/lease/refinement.md#loss-declaration-and-revocation).
 
 For staged VM execution, `ProtectedVmHost::prepare_for_renewal` pins the
 verified single-voter roster and lease duration when it creates the

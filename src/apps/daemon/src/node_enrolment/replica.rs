@@ -55,6 +55,7 @@ impl From<StoreMarker> for ReplicaMarker {
 /// before serving, so a missing database is never interpreted as a fresh node.
 pub(crate) struct BootstrapReplica {
     ordinary_renewal: canaverald::control_features::OrdinaryRenewal,
+    lab_loss_timing: bool,
     provision: Provision,
     authority: Authority,
     listener: Option<TcpListener>,
@@ -481,6 +482,7 @@ impl BootstrapReplica {
         }
         Ok(Self {
             ordinary_renewal: Default::default(),
+            lab_loss_timing: false,
             provision,
             authority,
             listener: Some(listener),
@@ -621,6 +623,7 @@ impl BootstrapReplica {
         };
         Ok(Some(Self {
             ordinary_renewal: Default::default(),
+            lab_loss_timing: false,
             provision,
             authority,
             listener: None,
@@ -632,6 +635,10 @@ impl BootstrapReplica {
         feature: canaverald::control_features::OrdinaryRenewal,
     ) {
         self.ordinary_renewal = feature;
+    }
+
+    pub(crate) fn set_lab_loss_timing(&mut self, lab: bool) {
+        self.lab_loss_timing = lab;
     }
 
     pub(crate) async fn open(
@@ -729,9 +736,10 @@ impl BootstrapReplica {
         }
         let options = || {
             let mut options = ReplicationOptions::new(transport.clone());
-            options.gate = Arc::new(canaverald::control_renewal::ControlRenewalGate::new(
-                self.ordinary_renewal,
-            ));
+            options.gate = Arc::new(
+                canaverald::control_renewal::ControlRenewalGate::new(self.ordinary_renewal)
+                    .with_lab_loss_timing(self.lab_loss_timing),
+            );
             if self.provision.bind.port() != 0 {
                 options.advertised_addresses.push(self.provision.bind);
             }
@@ -1036,6 +1044,7 @@ mod tests {
         assert!(TcpListener::bind(bound).await.is_err());
         let mut replica = BootstrapReplica {
             ordinary_renewal: Default::default(),
+            lab_loss_timing: false,
             provision: Provision {
                 marker: StoreMarker {
                     installation_id,
@@ -1125,6 +1134,7 @@ mod tests {
             drop(transport);
             replica = BootstrapReplica {
                 ordinary_renewal: Default::default(),
+                lab_loss_timing: false,
                 provision: load(&path.join(BOOTSTRAP_FILE)).unwrap().unwrap(),
                 authority: load(&path.join(CA_FILE)).unwrap().unwrap(),
                 listener: None,

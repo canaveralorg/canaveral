@@ -586,6 +586,12 @@ pub enum Mutation {
         execution: Uuid,
         expected: crate::ProtectedHostLiveness,
     },
+    DeclareProtectedHostLost {
+        node: NodeActor,
+        execution: Uuid,
+        expected: crate::ProtectedHostLiveness,
+        profile_version: u64,
+    },
     SetLossTimingProfile {
         profile: Box<crate::LossTimingProfile>,
     },

@@ -11049,6 +11049,14 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::control::loss_detector::tests::protected_suspicion_survives_election_and_committed_renewal_clears_it
   - capabilities:
+      - command:DeclareProtectedHostLost
+      - trait:Reader.has_active_protected_execution
+      - feature:lease-declare-loss
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::loss_detector::turnover::timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover
+  - capabilities:
       - feature:lease-control-heartbeat-mtls
       - feature:lease-control-same-term-transport-retry
       - feature:lease-control-follower-leader-hint
@@ -13097,8 +13105,6 @@ unhosted:
 
 uncovered:
   # These packages remain gated in the lease acceptance table.
-  - capability: feature:lease-declare-loss
-    reason: LossComposition checks bounded interleavings of two renewals, two elections, a voter fault and durable loss commitment. General store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority
