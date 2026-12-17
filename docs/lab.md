@@ -211,9 +211,11 @@ on each host. Each run uses its own single-voter fixture.
 With the supervised move test in the same build,
 [`lab move-probe`](../tools/lab/cluster.md#move-the-stateless-vm-between-workers)
 coordinates a planned restart from h1 to h2. One control guest runs all
-four SQLite voters. The source must confirm its stop before the destination
-can start. Independent voter guests and host-loss failover still require
-separate runs.
+four SQLite voters. The probe maps the source stop and destination startup
+evidence onto the Mac's monotonic timeline and requires a positive gap
+after clock uncertainty. The [move recipe](../tools/lab/cluster.md#move-the-stateless-vm-between-workers)
+describes the clock bounds and inconclusive runs. Independent voter guests
+and host-loss failover still require separate runs.
 
 ### Recovery states
 

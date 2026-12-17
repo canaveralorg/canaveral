@@ -228,7 +228,7 @@ move="$evidence/move-$(uuidgen)"
 jq -e --arg pin "$PIN" --arg commit "$COMMIT" '
   .pin == $pin and .commit == $commit and
   .guests.source == "cnv-lab-h1" and .guests.destination == "cnv-lab-h2" and
-  .evidence.control.run == .run
+  .evidence.control.run == .run and .evidence.cross_guest_ordering.status == "pass"
 ' "$move/move.json"
 ```
 
@@ -252,10 +252,42 @@ Require exit zero and retain the whole directory. `inputs.json` identifies
 the requested run. The three raw records are `control.json`, `source.json`
 and `destination.json`. The launcher writes `move.json` only after all
 three tests pass and the receipts agree on their run, media, boot IDs,
-execution identities, permits and workload. Use Control's grant indices
-and subsequent read barriers to order the move. Compare boot-clock times
-only within one worker. The combined record stores nanoseconds as decimal
-strings to preserve precision.
+execution identities, permits and workload. Control's grant indices and
+subsequent read barriers still check the placement sequence. The report
+also includes `evidence.cross_guest_ordering`.
+
+Immediately before workload launch and after each guest reports completion,
+the Mac brackets five clock requests per guest over the same Lima management
+streams and keeps the shortest round trip from each set. Each sample records
+the Linux boot ID, `CLOCK_MONOTONIC` around the `CLOCK_BOOTTIME` read and a
+`CLOCK_REALTIME` sample. Node reads the boot clock through `/proc/uptime`
+(truncated to 10 ms) and realtime through `Date.now()` (millisecond precision).
+The Mac bounds each boot-clock offset with the request and reply timestamps
+and includes the full 10 ms of guest quantization. The report retains the
+raw selected brackets, offset midpoints and uncertainty radii. All clock
+nanoseconds use decimal strings.
+
+To map an event, the harness projects both anchors onto the Mac's monotonic
+timeline and intersects their intervals. Each projection widens by up to
+2,000 ppm of elapsed guest time in either direction. A change of boot ID,
+inconsistent endpoint drift, a detected suspension or an event outside the
+calibration window invalidates the run. Realtime is retained for log
+correlation. Realtime steps do not enter the ordering calculation.
+
+The source bound uses the later of the native stopped observation and the
+supervisor's last-execution bound. The destination bound uses the initial
+lease request, which precedes VM launch. The run passes only if the
+source's latest possible time is strictly before the destination's earliest
+possible time. If the intervals touch, overlap or appear in reverse order,
+`move.json` records `inconclusive` and the command exits nonzero. Its
+`minimum_gap_ns` is the difference between those two bounds.
+
+The bound assumes continuous clocks on an awake Mac and guests, with
+relative rate error at most 2,000 ppm throughout the run. Endpoint checks
+can reject incompatible samples but cannot rule out a temporary clock
+disturbance that cancels out before the second sample. A powered-off guest
+cannot supply the second anchor. Retain external observations for such
+faults and do not extrapolate this mapping across a shutdown or reboot.
 
 Allow 670 seconds per transient service, five seconds for shutdown and
 830 seconds overall including transfer. On failure check

@@ -1,4 +1,5 @@
 import { bootMedia } from './phase1-media.mjs';
+import './phase1-evidence.test.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -1021,6 +1022,7 @@ function moveFixture(t) {
   }
   const command = ['move-probe', control, pin, ...args.slice(3), record];
   env.LAB_TEST_MOVE = fileURLToPath(new URL('./move.stub.mjs', import.meta.url));
+  env.NODE_OPTIONS = '--import=' + new URL('./phase1-evidence-host.stub.mjs', import.meta.url).href;
   const output = name => join(lab.root, name);
   return { lab, command, env, output, run: name => lab.run([...command, output(name)], { ...env, LAB_TEST_MOVE_CASE: name }) };
 }
@@ -1035,10 +1037,17 @@ test('phase1 move probe relays half-closes and binds all three receipts', t => {
   assert.deepEqual(receipt, JSON.parse(read(join(output('complete'), 'move.json'))));
   assert.deepEqual(receipt.guests, { control: 'cnv-lab-c1', source: 'cnv-lab-h1', destination: 'cnv-lab-h2' });
   assert.equal(receipt.evidence.source.first_sent_ns, '10000000000000001');
-  assert.equal(receipt.evidence.destination.first_sent_ns, '900');
+  assert.equal(receipt.evidence.destination.first_sent_ns, '900000000900');
   assert.equal(receipt.evidence.control.after_source_retirement.index, 67);
   assert.equal(receipt.evidence.destination.permit, '2');
+  const cross = receipt.evidence.cross_guest_ordering;
+  assert.equal(cross.status, 'pass');
+  assert.ok(BigInt(cross.minimum_gap_ns) > 0n);
+  assert.equal(cross.source_last_execution_by.boottime_ns, receipt.evidence.source.confirmed_ns);
+  assert.equal(cross.destination_start_not_before.boottime_ns, receipt.evidence.destination.first_sent_ns);
   for (const [role, guest] of Object.entries(receipt.guests)) {
+    assert.equal(cross.calibrations[role].before.boot, receipt.workers[role].boot);
+    assert.equal(cross.calibrations[role].after.boot, receipt.workers[role].boot);
     assert.ok(existsSync(join(output('complete'), role + '.json')));
     assert.ok(!readdirSync(lab.path(guest)).some(name => name.startsWith('.move-')));
   }
@@ -1080,6 +1089,21 @@ test('phase1 move probe rejects invalid ordering, identity, media, timing and fa
   assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
   assert.ok(!existsSync(join(output('abort'), 'move.json')));
   assert.match(read(lab.path('cnv-lab-c1', 'stop-request')), /^canaveral-lab-move-[-0-9a-f]{36}\.service$/);
+});
+
+test('phase1 move probe refuses overlapping cross-guest bounds and a changed boot', t => {
+  const { lab, run, output } = moveFixture(t);
+  const overlap = run('overlap');
+  assert.notEqual(overlap.status, 0);
+  assert.match(overlap.stderr, /cross-guest ordering inconclusive/);
+  assert.equal(overlap.stdout, '');
+  const report = JSON.parse(read(join(output('overlap'), 'move.json')));
+  assert.equal(report.evidence.cross_guest_ordering.status, 'inconclusive');
+  const reboot = run('reboot');
+  assert.notEqual(reboot.status, 0);
+  assert.match(reboot.stderr, /guest boot ID changed/);
+  assert.ok(!existsSync(join(output('reboot'), 'move.json')));
+  assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
 });
 
 test('phase1 boot probe binds both host slots to the staged runtime and identical media', t => {

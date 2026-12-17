@@ -264,6 +264,7 @@ coverage:
       - feature:lab_linux_phase1_boot_probe
       - feature:lab_linux_phase1_renewal_probe
       - feature:lab_linux_phase1_move_probe
+      - feature:lab_linux_phase1_cross_guest_ordering
       - feature:lab_linux_phase1_nested_capacity
       - feature:lab_linux_phase1_inventory_integrity
       - feature:lab_linux_cluster_guest_provisioning
@@ -324,6 +325,12 @@ coverage:
           - "lab::phase1 move probe relays half-closes and binds all three receipts"
           - "lab::phase1 move probe checks all slots and inputs before dispatch"
           - "lab::phase1 move probe rejects invalid ordering, identity, media, timing and failed guests"
+          - "lab::phase1 move probe refuses overlapping cross-guest bounds and a changed boot"
+          - "lab::phase1 clocks keep the tightest bracket and compare different guest origins"
+          - "lab::phase1 clocks return inconclusive when wider round trips erase the gap"
+          - "lab::phase1 clocks bound drift from both anchors and reject a discontinuity"
+          - "lab::phase1 clocks reject a changed boot even on a discarded round"
+          - "lab::phase1 clocks refuse reverse ordering and touching intervals"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
           - "lab::phase1 reserves the full six guests from the first create"
@@ -387,6 +394,12 @@ coverage:
           - "lab::phase1 move probe relays half-closes and binds all three receipts"
           - "lab::phase1 move probe checks all slots and inputs before dispatch"
           - "lab::phase1 move probe rejects invalid ordering, identity, media, timing and failed guests"
+          - "lab::phase1 move probe refuses overlapping cross-guest bounds and a changed boot"
+          - "lab::phase1 clocks keep the tightest bracket and compare different guest origins"
+          - "lab::phase1 clocks return inconclusive when wider round trips erase the gap"
+          - "lab::phase1 clocks bound drift from both anchors and reject a discontinuity"
+          - "lab::phase1 clocks reject a changed boot even on a discarded round"
+          - "lab::phase1 clocks refuse reverse ordering and touching intervals"
           - "lab::phase1 is opt-in and creates only its six nested role slots"
           - "lab::phase1 provisions a runtime without downloading build tools"
           - "lab::phase1 reserves the full six guests from the first create"

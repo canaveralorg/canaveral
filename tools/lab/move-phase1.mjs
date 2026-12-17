@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { digest } from './phase1-transfer.mjs';
 import { supervisedBuild, verifiedMedia } from './phase1-inputs.mjs';
 import { moveEvidence } from './move-evidence.mjs';
+import { phase1ClockCapture, phase1MoveOrdering } from './phase1-evidence.mjs';
 
 const roles = ['control', 'source', 'destination'];
 const owners = roles.slice(1);
@@ -31,10 +32,11 @@ function receiptFor(config, receipt) {
 }
 
 async function launch(config, guests, kernel, initrd, save) {
-  const source = ['move-channel', 'move-guest'].map(name =>
+  const source = ['phase1-evidence-guest', 'move-channel', 'move-guest'].map(name =>
     readFileSync(new URL('./' + name + '.mjs', import.meta.url), 'utf8')).join('\n');
   const peers = new Map();
   const receipts = {};
+  const calibrations = Object.fromEntries(roles.map(role => [role, {}]));
   const all = phase => roles.every(role => peers.get(role).phase === phase);
   const transmit = (peer, frame) => peer.child.stdin.write(JSON.stringify(frame) + '\n');
   const command = (role, name) => {
@@ -42,6 +44,12 @@ async function launch(config, guests, kernel, initrd, save) {
     peer.phase = name;
     transmit(peer, { command: name });
   };
+  const clockRequest = peer => peer.capture.request(() => transmit(peer, { command: 'clock' }));
+  function calibrate(peer, phase) {
+    peer.phase = phase;
+    peer.capture = phase1ClockCapture(peer.boot);
+    clockRequest(peer);
+  }
   function route(peer, frame) {
     const { role, phase } = peer;
     const { state, slot, data } = frame;
@@ -65,9 +73,23 @@ async function launch(config, guests, kernel, initrd, save) {
       if (all('ready')) roles.forEach(r => command(r, 'check'));
     } else if (state === 'checked' && phase === 'check') {
       peer.phase = 'checked';
-      if (all('checked')) command('control', 'start');
+      if (all('checked')) for (const worker of peers.values()) calibrate(worker, 'before');
+    } else if (state === 'clock' && ['before', 'after'].includes(phase)) {
+      const sample = peer.capture.receive(frame.sample);
+      if (!sample) {
+        clockRequest(peer);
+      } else {
+        calibrations[role][phase] = sample;
+        if (phase === 'before') {
+          peer.phase = 'calibrated';
+          if (all('calibrated')) command('control', 'start');
+        } else {
+          peer.phase = 'done';
+          peer.child.stdin.end();
+        }
+      }
     } else if (state === 'bound' && role === 'control' && phase === 'start') {
-      insist(owners.every(r => peers.get(r).phase === 'checked'), 'coordinator startup');
+      insist(owners.every(r => peers.get(r).phase === 'calibrated'), 'coordinator startup');
       owners.forEach(r => command(r, 'start'));
     } else if (state === 'done' && phase === 'start') {
       const expected = role === 'control' ? owners : [role];
@@ -75,8 +97,7 @@ async function launch(config, guests, kernel, initrd, save) {
       receipts[role] = receiptFor({ ...config, role }, frame.receipt);
       insist(receipts[role].boot === peer.boot, 'changed guest boot');
       save(role + '.json', receipts[role].record);
-      peer.phase = 'done';
-      peer.child.stdin.end();
+      calibrate(peer, 'after');
     } else {
       insist(!state && ['check', 'start'].includes(phase) && owners.includes(slot) &&
         (role === 'control' || role === slot) && (data === null || typeof data === 'string'), 'relay frame');
@@ -150,7 +171,7 @@ async function launch(config, guests, kernel, initrd, save) {
   process.off('SIGINT', interrupt);
   process.off('SIGTERM', interrupt);
   if (failure) throw failure;
-  return receipts;
+  return { receipts, calibrations };
 }
 
 async function move(control, pin, image, kernelPin, busybox, toolsPin, manifest, directory) {
@@ -170,10 +191,11 @@ async function move(control, pin, image, kernelPin, busybox, toolsPin, manifest,
   const save = (name, data) => writeFileSync(join(directory, name), data, { mode: 0o600, flag: 'wx', flush: true });
   const start = { ...config, guests, host_sent: new Date().toISOString() };
   save('inputs.json', JSON.stringify(start) + '\n');
-  const reports = await launch(config, guests, kernel, initrd, save);
+  const { receipts: reports, calibrations } = await launch(config, guests, kernel, initrd, save);
   const evidence = moveEvidence({ run, media, receipts: Object.fromEntries(roles.map(r => [r, reports[r].record])) });
   insist(new Set(roles.map(r => reports[r].boot)).size === roles.length &&
     owners.every(r => evidence[r].boot === reports[r].boot), 'guest boot identities');
+  evidence.cross_guest_ordering = phase1MoveOrdering(calibrations, evidence);
   const workers = {};
   for (const role of roles) {
     const { boot, uid, kernel, qemu, started, finished } = reports[role];
@@ -181,6 +203,8 @@ async function move(control, pin, image, kernelPin, busybox, toolsPin, manifest,
   }
   const result = { ...start, host_received: new Date().toISOString(), workers, evidence };
   save('move.json', JSON.stringify(result) + '\n');
+  const ordering = evidence.cross_guest_ordering.status;
+  if (ordering !== 'pass') throw new Error('cross-guest ordering ' + ordering + '. See move.json.');
   console.log(JSON.stringify(result));
 }
 

@@ -19,7 +19,19 @@ Object.defineProperty(process, 'platform', { value: 'linux' });
 Object.defineProperty(process, 'arch', { value: 'arm64' });
 const read = fs.readFileSync;
 const stat = fs.lstatSync;
-fs.readFileSync = (path, ...args) => path === '/proc/sys/kernel/random/boot_id' ? boot : read(path, ...args);
+let samples = 0;
+const before = guest.endsWith('h1') ? 9_999_999n :
+  guest.endsWith('h2') ? (scenario === 'overlap' ? 796n : 790n) : 400n;
+const sampleSeconds = index => before + (index < 5 ? 0n : 500n);
+fs.readFileSync = (path, ...args) => {
+  if (path === '/proc/sys/kernel/random/boot_id') {
+    return scenario === 'reboot' && guest.endsWith('h2') && samples >= 5 ? uuid(11) : boot;
+  }
+  if (path === '/proc/uptime') return sampleSeconds(samples++) + '.00 0.00\n';
+  return read(path, ...args);
+};
+let monotonicReads = 0;
+process.hrtime.bigint = () => sampleSeconds(Math.floor(monotonicReads++ / 2)) * 1_000_000_000n;
 fs.lstatSync = (path, ...args) => path === '/etc/canaveral-lab-guest'
   ? { uid: 0, mode: 0o600, isFile: () => true } : stat(path, ...args);
 child.execFileSync = (file, args) => {
@@ -112,7 +124,7 @@ async function run(file, args) {
   if (scenario === 'order' && control) record.after_source_retirement = position(71);
   if (scenario === 'media' && control) record.media[0] ^= 1;
   if (scenario === 'failure' && role === 'source') throw new Error('test failed');
-  const offset = role === 'source' ? 10000000000000001n : 900n;
+  const offset = role === 'source' ? 10000000000000001n : 900000000900n;
   const raw = JSON.stringify(record, (k, v) => k.endsWith('_ns') ? JSON.rawJSON(String(BigInt(v) + offset)) : v);
   fs.writeFileSync(directory + '/' + role + '.json', raw);
   return { stdout: 'test ' + test + ' ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n' };

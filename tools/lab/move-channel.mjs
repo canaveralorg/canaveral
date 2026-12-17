@@ -88,7 +88,9 @@ export async function moveChannel({ role, run }, directory, launch, input) {
     while ((newline = buffer.indexOf('\n')) >= 0) {
       const frame = JSON.parse(buffer.slice(0, newline));
       buffer = buffer.slice(newline + 1);
-      if (frame.command === 'check' && phase === 'ready') {
+      if (frame.command === 'clock' && ['checked', 'done'].includes(phase)) {
+        send({ state: 'clock', sample: phase1ClockSample() });
+      } else if (frame.command === 'check' && phase === 'ready') {
         phase = 'checking';
         Promise.all(slots.map(async slot => {
           await challenge(checks.get(slot), control, run + '/' + slot);
