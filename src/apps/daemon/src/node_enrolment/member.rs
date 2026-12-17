@@ -101,6 +101,13 @@ impl MemberState {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn with_placement_checkpoint(mut self, checkpoint: Checkpoint) -> Self {
+        assert!(checkpoint.validates_pins(self.installation_id, &self.authorities));
+        self.checkpoint = Some(checkpoint);
+        self
+    }
+
     pub fn read(directory: &Path) -> Result<Option<Self>, Failure> {
         load(&directory.join(FILE))
     }
@@ -1495,6 +1502,16 @@ pub(super) async fn contact_placement(
             placement::Request::Authorize { claim } => Some(**claim),
             _ => None,
         };
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        let vm = match &request {
+            placement::Request::AuthorizeVm { claim } => Some(**claim),
+            _ => None,
+        };
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        let abandoned = match &request {
+            placement::Request::AbandonVmStart { nonce, .. } => Some(*nonce),
+            _ => None,
+        };
         let floor = match &request {
             placement::Request::FenceFloor { nonce, executions } => {
                 Some((*nonce, executions.clone()))
@@ -1586,6 +1603,16 @@ pub(super) async fn contact_placement(
             Reply::PlacementV1 {
                 reply: placement::Reply::Authority { grant },
             } => {
+                #[cfg(any(test, feature = "native-host-fixture"))]
+                if let Some(vm) = vm {
+                    grant.verified_vm(
+                        vm,
+                        certificate.subject,
+                        serving,
+                        state.checkpoint.as_ref().ok_or_else(crypto_error)?,
+                    )?;
+                    return Ok(placement::Reply::Authority { grant });
+                }
                 grant.verify(
                     claim.ok_or_else(crypto_error)?,
                     certificate.subject,
@@ -1599,6 +1626,12 @@ pub(super) async fn contact_placement(
             } if claim.is_some_and(|claim| claim.nonce == nonce) => {
                 Err(local("host_executor_shared_container_host"))
             }
+            #[cfg(any(test, feature = "native-host-fixture"))]
+            Reply::PlacementV1 {
+                reply: reply @ placement::Reply::VmStartAbandoned { nonce, recipient },
+            } if abandoned == Some(nonce) && recipient == certificate.subject => Ok(reply),
+            #[cfg(any(test, feature = "native-host-fixture"))]
+            Reply::PlacementV1 { .. } if abandoned.is_some() => Err(crypto_error()),
             Reply::PlacementV1 {
                 reply:
                     placement::Reply::FenceFloor {

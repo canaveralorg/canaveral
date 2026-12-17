@@ -1,7 +1,7 @@
 use crate::inventory::{Arm, Dispatched, Inventory};
 use crate::renewal::{
     AppliedRenewalTrust, ConfigurationIdentity, Execution, Heartbeat, Journal, Message,
-    VerifiedEnvelope, JOURNAL_LIMIT,
+    RenewalPolicy, VerifiedEnvelope, JOURNAL_LIMIT,
 };
 use crate::{Deadline, Instant, Record, Timing};
 use canaveral_vm::{DriverError, Observation, StopOutcome, VmState};
@@ -67,6 +67,19 @@ pub struct PlacementAuthority {
     applied: AppliedPlacement,
     admission: Admission,
     watermarks_only: bool,
+    reservation: Option<ReservedGrant>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ReservedGrant {
+    generation: Uuid,
+    term: u64,
+}
+
+#[derive(Clone, Copy)]
+struct StartAuthority {
+    deadline: Deadline,
+    generation: Option<Uuid>,
 }
 
 impl PlacementAuthority {
@@ -76,6 +89,7 @@ impl PlacementAuthority {
             applied,
             admission,
             watermarks_only: false,
+            reservation: None,
         }
     }
 
@@ -258,7 +272,7 @@ pub struct Machine {
     watermarks_pending: bool,
     pause_requested: Option<Instant>,
     // Authority usable for the current placement. Recovery never restores it.
-    eligible: Option<Deadline>,
+    eligible: Option<StartAuthority>,
     pending: Option<Command>,
     reconciled_stale: bool,
     sleeping: bool,
@@ -491,6 +505,109 @@ impl Machine {
         request
     }
 
+    // A first placement uses the durable start challenge, never a request
+    // from the ordinary renewal journal. Only one challenge is outstanding.
+    pub(crate) fn reserved_request(&self, generation: Uuid) -> Result<Heartbeat, Outcome> {
+        if self.report.inventory.state() != VmState::Stopped || self.blocked || self.sleeping {
+            return Err(Outcome::StartRefused);
+        }
+        let record = self
+            .durable
+            .as_ref()
+            .ok_or(Outcome::DurableStateUnavailable)?;
+        let policy = self
+            .renewal_trust(record)
+            .ok_or(Outcome::WrongRenewalPolicy)?
+            .policy;
+        let request = self.outstanding.ok_or(Outcome::NoOutstandingRequest)?;
+        if request.origin != self.origin
+            || self
+                .timing
+                .deadline(request.sent, policy.duration.0)
+                .is_none()
+        {
+            return Err(Outcome::InvalidDeadline);
+        }
+        Ok(Heartbeat {
+            execution: Execution {
+                target: self.target,
+                placement: record.placement,
+                generation,
+            },
+            request,
+            policy,
+            term_floor: record.renewal_term.max(policy.roster.term),
+        })
+    }
+
+    pub(crate) fn reserved_authority(
+        &self,
+        generation: Uuid,
+        reply: VerifiedEnvelope,
+        applied: AppliedPlacement,
+        admission: Admission,
+    ) -> Result<PlacementAuthority, Outcome> {
+        let request = self.reserved_request(generation)?;
+        let Message::Grant(grant) = reply.message() else {
+            return Err(Outcome::StartRefused);
+        };
+        if grant.heartbeat != request {
+            return Err(Outcome::WrongExecution);
+        }
+        let record = self
+            .durable
+            .as_ref()
+            .ok_or(Outcome::DurableStateUnavailable)?;
+        if self.renewal_trust(record) != Some(reply.trust()) {
+            return Err(Outcome::WrongRenewalPolicy);
+        }
+        if grant.required_revocation != admission.required_revocation {
+            return Err(Outcome::RevocationsMissing);
+        }
+        Ok(PlacementAuthority {
+            reservation: Some(ReservedGrant {
+                generation,
+                term: grant.renewal.term,
+            }),
+            ..PlacementAuthority::from_verified(
+                Grant {
+                    target: request.execution.target,
+                    placement: request.execution.placement,
+                    request: request.request,
+                    duration_ns: request.policy.duration.0,
+                },
+                applied,
+                admission,
+            )
+        })
+    }
+
+    pub(crate) fn renewal_state(&self) -> Result<(Execution, RenewalPolicy, &Record), Outcome> {
+        let execution = self.live_execution().ok_or(Outcome::StartRefused)?;
+        let record = self
+            .durable
+            .as_ref()
+            .ok_or(Outcome::DurableStateUnavailable)?;
+        let policy = self
+            .renewal_trust(record)
+            .ok_or(Outcome::WrongRenewalPolicy)?
+            .policy;
+        if self
+            .report
+            .inventory
+            .armed()
+            .is_none_or(|arm| arm.deadline.duration_ns != policy.duration.0)
+            || self.now.0.checked_add(policy.duration.0).is_none()
+            // The authenticated bootstrap roster is at Raft (term 0, index 0).
+            // A signed renewal must still come from a nonzero committing term.
+            || (policy.roster.term == 0 && policy.roster.index != 0)
+            || self.timing.deadline(self.now, policy.duration.0).is_none()
+        {
+            return Err(Outcome::WrongRenewalPolicy);
+        }
+        Ok((execution, policy, record))
+    }
+
     pub(crate) fn prepare_heartbeat(
         &mut self,
         now: Instant,
@@ -499,28 +616,8 @@ impl Machine {
         if !self.note_clock(now) {
             return Err(Outcome::ClockUncertain);
         }
-        let execution = self.live_execution().ok_or(Outcome::StartRefused)?;
-        let mut record = self
-            .durable
-            .clone()
-            .ok_or(Outcome::DurableStateUnavailable)?;
-        let policy = self
-            .renewal_trust(&record)
-            .ok_or(Outcome::WrongRenewalPolicy)?
-            .policy;
-        if self
-            .report
-            .inventory
-            .armed()
-            .is_none_or(|arm| arm.deadline.duration_ns != policy.duration.0)
-            || now.0.checked_add(policy.duration.0).is_none()
-            // The authenticated bootstrap roster is at Raft (term 0, index 0).
-            // A signed renewal must still come from a nonzero committing term.
-            || (policy.roster.term == 0 && policy.roster.index != 0)
-            || self.timing.deadline(now, policy.duration.0).is_none()
-        {
-            return Err(Outcome::WrongRenewalPolicy);
-        }
+        let (execution, policy, record) = self.renewal_state()?;
+        let mut record = record.clone();
         let mut journal = self
             .renewal_journal
             .filter(|journal| journal.execution == execution)
@@ -754,6 +851,15 @@ impl Machine {
     }
 
     pub fn step(&mut self, now: Instant, event: Event<'_>) -> Decision {
+        self.step_with_reservation(now, event, None)
+    }
+
+    pub(crate) fn step_with_reservation(
+        &mut self,
+        now: Instant,
+        event: Event<'_>,
+        reserved: Option<Uuid>,
+    ) -> Decision {
         assert!(self.pending.is_none(), "complete the pending command first");
         self.reconciled_stale = false;
         if !self.managed {
@@ -779,7 +885,7 @@ impl Machine {
             Event::Tick => self.issue(Command::Observe),
             Event::PrepareSleep => self.prepare_sleep(),
             Event::Wake => self.wake(),
-            Event::Start => self.start(),
+            Event::Start => self.start(reserved),
             Event::Authority(envelope) => self.authority(*envelope),
             Event::Renewal(envelope) => self.renewal(*envelope),
             Event::Unsupported(kind) => Self::outcome(Outcome::NotSupportedYet(kind)),
@@ -896,6 +1002,7 @@ impl Machine {
             applied,
             admission,
             watermarks_only,
+            reservation,
         } = envelope;
         if self.blocked {
             return Self::outcome(Outcome::DurableStateUnavailable);
@@ -1012,7 +1119,9 @@ impl Machine {
             deadline,
             last_report: Some(self.report.clone()),
             renewal_policy: same_epoch.and_then(|record| record.renewal_policy),
-            renewal_term: same_epoch.map_or(0, |record| record.renewal_term),
+            renewal_term: reservation
+                .map_or(0, |r| r.term)
+                .max(same_epoch.map_or(0, |record| record.renewal_term)),
             renewal_disabled: same_epoch.is_some_and(|record| record.renewal_disabled),
             renewal_journal: self.renewal_journal,
             pending_expiry: self.pending_expiry,
@@ -1087,7 +1196,12 @@ impl Machine {
         if watermarks_only {
             return Self::outcome(Outcome::Accepted(deadline));
         }
-        self.eligible = Some(deadline);
+        self.eligible = Some(StartAuthority {
+            deadline,
+            generation: self
+                .last_replay
+                .and_then(|(grant, _)| grant.reservation.map(|r| r.generation)),
+        });
         let mut decision = if self.report.inventory.state() == VmState::Running {
             self.arm_or_resume(
                 self.report
@@ -1103,15 +1217,22 @@ impl Machine {
         decision
     }
 
-    fn start(&mut self) -> Decision {
+    fn start(&mut self, reserved: Option<Uuid>) -> Decision {
         if self.blocked
             || self.pending_expiry.is_some()
             || self.sleeping
             || !self.can_accept_at(self.now)
-            || self
-                .eligible
-                .is_none_or(|deadline| deadline.due <= self.now)
+            || self.eligible.is_none_or(|authority| {
+                authority.deadline.due <= self.now || authority.generation != reserved
+            })
+            || (reserved.is_some() && self.report.inventory.state() != VmState::Stopped)
         {
+            // A refused one-shot launch consumes its reservation. Even if a
+            // pending expiry receipt is subsequently saved, a plain Start
+            // must never spend this grant on another driver-assigned UUID.
+            if reserved.is_some() || self.eligible.is_some_and(|a| a.generation.is_some()) {
+                self.invalidate();
+            }
             return Self::outcome(Outcome::StartRefused);
         }
         match self.report.inventory.observation() {
@@ -1128,10 +1249,19 @@ impl Machine {
     }
 
     fn arm_or_resume(&mut self, generation: Uuid, resume_after_arm: bool) -> Decision {
-        let Some(deadline) = self.eligible else {
+        let Some(StartAuthority {
+            deadline,
+            generation: expected,
+        }) = self.eligible
+        else {
             return self.fence(None);
         };
-        if deadline.due <= self.now || self.expired(self.now) || self.sleeping || self.blocked {
+        if expected.is_some_and(|id| id != generation)
+            || deadline.due <= self.now
+            || self.expired(self.now)
+            || self.sleeping
+            || self.blocked
+        {
             return self.fence(None);
         }
         if self.report.inventory.generation() == Some(generation)
@@ -1209,7 +1339,7 @@ impl Machine {
         self.invalidate();
         let mut run = std::mem::replace(&mut self.report.inventory, Inventory::unknown(None));
         if run.state() != VmState::Stopped && run.generation().is_some() {
-            run.unsettled(run.observed_at());
+            run.supersede();
             self.report.superseded.push(run);
             self.report.condition = Some(Condition::RunSuperseded);
         }
@@ -1434,7 +1564,11 @@ impl Machine {
         let anchor = self.durable.as_ref().and_then(|record| record.request);
         let inventory = &mut self.report.inventory;
         match command {
-            Command::StartPaused => inventory.dispatch(Dispatched::Start, None, now),
+            Command::StartPaused => inventory.dispatch(
+                Dispatched::Start,
+                self.eligible.and_then(|a| a.generation),
+                now,
+            ),
             Command::Resume(run) => inventory.dispatch(Dispatched::Resume, Some(run), now),
             Command::Pause(run) => inventory.dispatch(Dispatched::Pause, Some(run), now),
             Command::ForceStop(run) => inventory.dispatch(Dispatched::Stop, Some(run), now),

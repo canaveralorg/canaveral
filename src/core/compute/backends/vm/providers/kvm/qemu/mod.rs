@@ -22,8 +22,8 @@ pub use windows::probe_swtpm;
 pub(crate) mod wire;
 
 use crate::{
-    Architecture, Boot, Driver, DriverError, InstanceHandle, Limits, Observation, Probe, Result,
-    VmSpec,
+    Architecture, Boot, Driver, DriverError, InstanceHandle, Limits, Observation, Probe,
+    ReservedRun, Result, VmSpec,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -150,6 +150,19 @@ impl StartHold {
 
     pub fn release(self) {
         let _ = self.release.send(());
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StartMode {
+    Running,
+    Paused,
+    Reserved(Uuid),
+}
+
+impl StartMode {
+    fn paused(self) -> bool {
+        !matches!(self, Self::Running)
     }
 }
 
@@ -906,13 +919,16 @@ impl QemuDriver {
     fn launch(
         &self,
         dir: &Path,
-        supervised: bool,
+        mode: StartMode,
         base: File,
         base_stamp: disk::BaseStamp,
         deadline: BootInstant,
         windows_launch: Option<(crate::WindowsPhase, PathBuf)>,
     ) -> Result<Launch> {
-        let generation = Uuid::new_v4();
+        let generation = match mode {
+            StartMode::Reserved(generation) => generation,
+            _ => Uuid::new_v4(),
+        };
         #[cfg(feature = "testing")]
         let cut = self.cut.lock().unwrap().take();
         let run = Run {
@@ -929,7 +945,7 @@ impl QemuDriver {
             base_stamp,
             namespace: process::PidNamespace::current()
                 .map_err(|_| DriverError::OutcomeUnknown(ErrorCode::PidNamespaceUnverified))?,
-            supervised,
+            supervised: mode.paused(),
             startup_deadline_ns: deadline.nanos().expect("local timeout is representable"),
             startup_cont_submitted: false,
             startup_confirmed: false,
@@ -996,13 +1012,18 @@ impl QemuDriver {
         }
     }
 
-    /// Adopt the current run or launch a new one.
-    fn start_inner(&self, handle: &InstanceHandle, paused: bool) -> Result<RunRef> {
+    /// Launch a new run, or adopt the current one for ordinary starts.
+    fn start_inner(&self, handle: &InstanceHandle, mode: StartMode) -> Result<RunRef> {
+        let paused = mode.paused();
+        let reserved = matches!(mode, StartMode::Reserved(_));
         // Bounds this call's waits when adopting an existing run.
         let deadline = BootInstant::after(START_TIMEOUT);
         while !deadline.expired() {
             let (lock, dir, mut record) = self.lock_owned_until(handle, lock_deadline(deadline))?;
             authorize_supervisor(record.supervisor_verifier, self.supervisor)?;
+            if reserved && record.supervisor_verifier.is_none() {
+                return Err(DriverError::Refused(ErrorCode::SupervisorTokenRequired));
+            }
             if self.retiring_identity(handle.id)?
                 || windows::reap_pending(&self.config.root, handle.id)?
             {
@@ -1026,6 +1047,9 @@ impl QemuDriver {
                     deadline
                 };
                 match process_for(&run, self.boot) {
+                    Ok(Some(_)) if reserved => {
+                        return Err(DriverError::Refused(ErrorCode::InstanceAlreadyRunning));
+                    }
                     Ok(Some(process)) => {
                         if run.windows != phase {
                             return Err(DriverError::OutcomeUnknown(
@@ -1092,8 +1116,12 @@ impl QemuDriver {
                                 ErrorCode::ProcessExitedWithoutConfirmedVcpuHalt,
                             ))
                         }
+                        _ if reserved => {
+                            return Err(DriverError::OutcomeUnknown(ErrorCode::LaunchPending));
+                        }
                         _ => {}
                     },
+                    Err(error) if reserved => return Err(error),
                     Err(_) => {}
                 }
                 drop(lock);
@@ -1141,6 +1169,9 @@ impl QemuDriver {
                     return Err(DriverError::Refused(ErrorCode::InstanceStopIsInProgress));
                 }
                 if read_run(&dir)?.is_some() {
+                    if reserved {
+                        return Err(DriverError::Refused(ErrorCode::InstanceAlreadyRunning));
+                    }
                     continue;
                 }
                 base_stamp_check(stamp, &base)?;
@@ -1185,7 +1216,7 @@ impl QemuDriver {
                     ));
                 }
                 let windows_launch = windows_launch.map(|(phase, binary, _)| (phase, binary));
-                let launch = self.launch(&dir, paused, base, stamp, deadline, windows_launch)?;
+                let launch = self.launch(&dir, mode, base, stamp, deadline, windows_launch)?;
                 // The watchdog needs the instance lock to record the launch.
                 drop(lock);
                 return self.await_launch(handle, paused, launch);
@@ -2131,11 +2162,19 @@ impl Driver for QemuDriver {
     }
 
     fn start(&self, handle: &InstanceHandle) -> Result<RunRef> {
-        self.start_inner(handle, false)
+        self.start_inner(handle, StartMode::Running)
     }
 
     fn start_paused(&self, handle: &InstanceHandle) -> Result<RunRef> {
-        self.start_inner(handle, true)
+        self.start_inner(handle, StartMode::Paused)
+    }
+
+    fn start_reserved_paused(&self, reserved: ReservedRun) -> Result<RunRef> {
+        if self.software || self.firecracker.is_some() {
+            return Err(DriverError::Refused(ErrorCode::DeadlineUnsupported));
+        }
+        let run = reserved.reference();
+        self.start_inner(&run.instance, StartMode::Reserved(run.generation))
     }
 
     fn continuous_now(&self) -> Result<ContinuousInstant> {

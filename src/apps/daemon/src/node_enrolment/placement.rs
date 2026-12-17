@@ -53,6 +53,16 @@ pub(super) enum Request {
     Authorize {
         claim: Box<super::first_placement::Claim>,
     },
+    #[cfg(any(test, feature = "native-host-fixture"))]
+    AuthorizeVm {
+        claim: Box<super::first_placement::VmClaim>,
+    },
+    #[cfg(any(test, feature = "native-host-fixture"))]
+    AbandonVmStart {
+        nonce: Uuid,
+        work: PermanentWork,
+        heartbeat: Box<canaveral_supervisor::renewal::Heartbeat>,
+    },
     FenceFloor {
         nonce: Uuid,
         executions: Vec<Uuid>,
@@ -115,6 +125,11 @@ pub(super) enum Reply {
     },
     Authority {
         grant: Box<super::first_placement::Grant>,
+    },
+    #[cfg(any(test, feature = "native-host-fixture"))]
+    VmStartAbandoned {
+        nonce: Uuid,
+        recipient: SubjectId,
     },
     SharedContainerHost {
         nonce: Uuid,
@@ -1135,7 +1150,9 @@ mod tests {
                         })
                     }
                 }
-                Request::Authorize { .. }
+                Request::AuthorizeVm { .. }
+                | Request::AbandonVmStart { .. }
+                | Request::Authorize { .. }
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }
@@ -1207,7 +1224,9 @@ mod tests {
             let observed_old = Cell::new(false);
             let mut exchange = |request, _: mesh::Probe| {
                 ready(match request {
-                    Request::Authorize { .. }
+                    Request::AuthorizeVm { .. }
+                    | Request::AbandonVmStart { .. }
+                    | Request::Authorize { .. }
                     | Request::FenceFloor { .. }
                     | Request::ServiceEndpoints { .. }
                     | Request::ProjectEndpoints { .. }
@@ -1362,7 +1381,9 @@ mod tests {
         let accepted = Cell::new(None);
         let mut exchange = |request, _: mesh::Probe| {
             ready(Ok(match request {
-                Request::Authorize { .. }
+                Request::AuthorizeVm { .. }
+                | Request::AbandonVmStart { .. }
+                | Request::Authorize { .. }
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }
@@ -1566,7 +1587,9 @@ mod tests {
         let (probe, _) = mesh::probe_channel();
         let mut exchange = |request, _: mesh::Probe| {
             ready(match request {
-                Request::Authorize { .. }
+                Request::AuthorizeVm { .. }
+                | Request::AbandonVmStart { .. }
+                | Request::Authorize { .. }
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }
                 | Request::ProjectEndpoints { .. }

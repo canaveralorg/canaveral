@@ -1655,6 +1655,64 @@ async fn placement_reply(
                 progress,
             }
         }
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        placement::Request::AbandonVmStart {
+            nonce,
+            work,
+            heartbeat,
+        } => {
+            if !services.replicated || !services.renewal.enabled() {
+                return Err(Failure::Api(ErrorCode::Unavailable));
+            }
+            if nonce.is_nil() || work.node() != subject.actor() {
+                return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
+            }
+            let execution = renewal::execution(*heartbeat);
+            let bytes = serde_json::to_vec(&("canaveral-vm-abandon-v1", work, execution))
+                .map_err(|_| crypto_error())?;
+            let fingerprint = Fingerprint::of(&bytes);
+            let id = uuid::Builder::from_custom_bytes(
+                fingerprint.bytes()[..16].try_into().expect("digest prefix"),
+            )
+            .into_uuid();
+            propose(
+                store.as_ref(),
+                services.signal,
+                Actor::Node(subject.actor()),
+                Mutation::UpdatePermanentRun {
+                    work,
+                    update: canaveral_domain::PermanentRunUpdate::AbandonVmStart { execution },
+                },
+                Some(Operation { id, fingerprint }),
+            )
+            .await?;
+            placement::Reply::VmStartAbandoned {
+                nonce,
+                recipient: subject,
+            }
+        }
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        placement::Request::AuthorizeVm { claim } => {
+            if !services.replicated || !services.renewal.enabled() {
+                return Err(Failure::Api(ErrorCode::Unavailable));
+            }
+            let checkpoint = current
+                .checkpoint
+                .as_ref()
+                .ok_or(Failure::Api(ErrorCode::Unavailable))?;
+            let grant = super::first_placement::issue(
+                store,
+                checkpoint,
+                subject,
+                (&services.ca.certificate, &services.ca.private_key),
+                services.renewal_lane,
+                *claim,
+            )
+            .await?;
+            placement::Reply::Authority {
+                grant: Box::new(grant),
+            }
+        }
         placement::Request::Authorize { claim } => {
             if !services.replicated || !services.renewal.enabled() {
                 return Err(Failure::Api(ErrorCode::Unavailable));
