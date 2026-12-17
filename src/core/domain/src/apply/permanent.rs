@@ -246,16 +246,40 @@ fn confirmed_stop(
             return Ok(true);
         }
     }
-    Ok(execution_fenced(reader, permit)?)
+    Ok(execution_fenced(reader, object, permit)?)
 }
 
-fn execution_fenced(reader: &impl Reader, permit: ReportPermit) -> StorageResult<bool> {
-    Ok(
-        execution_revision(reader, RecordKey::PermanentFence(permit.node))? >= permit.id
-            || reader
-                .get(&RecordKey::PermanentExecutionFence(permit.id))?
-                .is_some(),
-    )
+/// A cluster VM permit always needs exact release. For other workload kinds,
+/// an existing protected admission also rules out administrative exclusion
+/// as stop proof.
+pub(super) fn permit_needs_exact_release(
+    reader: &impl Reader,
+    object: Object,
+    permit: ReportPermit,
+) -> StorageResult<bool> {
+    Ok(permit.protection == PermanentProtection::FailoverProtected
+        && (matches!(
+            object.collection,
+            Collection::Permanent {
+                resource_kind: PermanentKind::Vm,
+                ..
+            }
+        ) || crate::cluster_records::permit_has_admission(
+            &OwnerView::reader(reader),
+            permit.id,
+        )?))
+}
+
+fn execution_fenced(
+    reader: &impl Reader,
+    object: Object,
+    permit: ReportPermit,
+) -> StorageResult<bool> {
+    Ok(reader
+        .get(&RecordKey::PermanentExecutionFence(permit.id))?
+        .is_some()
+        || (!permit_needs_exact_release(reader, object, permit)?
+            && execution_revision(reader, RecordKey::PermanentFence(permit.node))? >= permit.id))
 }
 
 /// Release follows either confirmed exclusion or the stop check below.
@@ -656,7 +680,8 @@ fn obsolete_node(reader: &impl Reader, work: PermanentWork) -> Decision<bool> {
 
 // Loss of host authority is enough to discard tracking, but is not stop proof.
 fn obsolete_run(reader: &impl Reader, run: PermanentRun) -> Decision<bool> {
-    Ok(execution_fenced(reader, run.work.permit)? || obsolete_node(reader, run.work)?)
+    Ok(execution_fenced(reader, run.work.object, run.work.permit)?
+        || obsolete_node(reader, run.work)?)
 }
 
 fn prune_runs(
@@ -675,7 +700,7 @@ fn prune_runs(
         let record = if obsolete_node(reader, run.work)? {
             plan.stage(container::stage_health(run.work.permit.id, None));
             Record::Pruned
-        } else if execution_fenced(reader, run.work.permit)? {
+        } else if execution_fenced(reader, run.work.object, run.work.permit)? {
             // Fencing releases the slot. The same incarnation can still clean
             // up its engine objects even after the desired resource is gone.
             let mut run = run;
@@ -2591,6 +2616,9 @@ pub(super) fn prepare(
                 .ok_or(ErrorCode::PermanentReportAuthority)?;
             if permit.id != *permit_id {
                 return Err(ErrorCode::PermanentReportAuthority.into());
+            }
+            if permit_needs_exact_release(reader, object, permit)? {
+                return Err(ErrorCode::PermanentBusy.into());
             }
             retire_vm_admission(
                 &mut plan,

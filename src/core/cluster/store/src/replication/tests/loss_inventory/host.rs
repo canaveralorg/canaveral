@@ -8,14 +8,20 @@ use canaveral_domain::{
 
 /// Place three VM replicas on the same host enrolled after the voter roster is pinned.
 pub(super) async fn placed(store: &SqliteStore) -> [VmExecutionFixture; 3] {
-    place(store, false).await
+    place(store, [false; 3]).await
 }
 
 pub(super) async fn placed_cluster(store: &SqliteStore) -> [VmExecutionFixture; 3] {
-    place(store, true).await
+    assert!(store.enable_vm_dispatch().await.unwrap());
+    place(store, [true; 3]).await
 }
 
-async fn place(store: &SqliteStore, clustered: bool) -> [VmExecutionFixture; 3] {
+pub(super) async fn placed_mixed(store: &SqliteStore) -> [VmExecutionFixture; 3] {
+    assert!(store.enable_vm_dispatch().await.unwrap());
+    place(store, [true, true, false]).await
+}
+
+async fn place(store: &SqliteStore, clustered: [bool; 3]) -> [VmExecutionFixture; 3] {
     let at = committed_clock(store).await;
     let View::Resource(Resource::Node(local)) = store
         .read(Query {
@@ -158,7 +164,7 @@ async fn place(store: &SqliteStore, clustered: bool) -> [VmExecutionFixture; 3] 
     }
 
     let mut fixtures = Vec::with_capacity(plans.len());
-    for plan in plans {
+    for (plan, clustered) in plans.into_iter().zip(clustered) {
         let mut create = plan.create();
         if clustered {
             let Command::V2(body) = &mut create;

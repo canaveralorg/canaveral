@@ -42,6 +42,10 @@ pub(super) async fn deadline<T>(
 }
 
 pub trait SendFrames: Send {
+    /// Whether this authenticated channel negotiated the VM dispatch commands.
+    fn supports_vm_dispatch(&self) -> bool {
+        false
+    }
     fn send(&mut self, frame: Vec<u8>) -> Task<'_, io::Result<()>>;
 }
 
@@ -72,6 +76,9 @@ pub struct Channel {
 /// transport must bound authentication after accepting it.
 pub trait Transport: Send + Sync {
     fn identity(&self) -> PeerIdentity;
+    fn supports_vm_dispatch(&self) -> bool {
+        false
+    }
     fn active_leaf_pin(&self) -> Option<Vec<u8>> {
         None
     }

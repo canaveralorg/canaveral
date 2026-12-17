@@ -672,6 +672,10 @@ pub enum Applied {
         outcome: Box<Applied>,
         expires_at: Timestamp,
     },
+    /// The node is fenced. These reservations still need exact release evidence.
+    ProtectedReservationsHeld {
+        held: u32,
+    },
     EphemeralPolicyChanged {
         waiting: u32,
         held: u32,

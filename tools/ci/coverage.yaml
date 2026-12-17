@@ -11412,6 +11412,21 @@ coverage:
           - canaveral_store::replication::tests::loss_inventory::replacement::legacy_initialise_entry_and_reopened_store_default_failover_off
           - canaveral_store::replication::tests::loss_inventory::replacement::lost_vm_delete_and_edit_release_without_placing_the_old_generation
   - capabilities:
+      - feature:cluster-vm-dispatch-version-gate
+      - trait:SendFrames.supports_vm_dispatch
+      - trait:Transport.supports_vm_dispatch
+
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::vm_dispatch::all_voters_must_upgrade_before_a_new_entry_can_be_emitted
+          - canaveral_store::replication::tests::vm_dispatch::an_old_learner_cannot_enter_the_voter_set_after_activation
+          - canaveral_store::replication::tests::vm_dispatch::certification_apply_checks_the_exact_authority_and_committed_voters
+          - canaveral_store::replication::tests::vm_dispatch::failover_off_keeps_the_activation_out_of_the_log
+          - canaveral_store::replication::session::legacy_channels_cannot_send_feature_entries_or_activated_snapshots
+          - canaveral_store::replication::tests::tls_processes::authenticated_legacy_alpn_never_claims_dispatch_support
+          - canaveral_store::replication::tests::loss_inventory::replacement::fenced_hold_preserves_protected_permits_until_their_exact_release
+  - capabilities:
       - feature:lease-control-heartbeat-mtls
       - feature:lease-control-same-term-transport-retry
       - feature:lease-control-follower-leader-hint

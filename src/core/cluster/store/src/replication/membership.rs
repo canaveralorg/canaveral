@@ -516,11 +516,13 @@ impl Replication {
         } else {
             None
         };
+        self.certify_dispatch_promotions(old, &proposed).await?;
         let guard = deadline(self.clock(), RPC_TIMEOUT, async {
             Ok(self.authority.clone().lock_owned().await)
         })
         .await
         .map_err(|_| MembershipError::Unavailable)?;
+        self.check_dispatch_voters(proposed.clone()).await?;
         // A committed joint entry already authorized its final configuration.
         if step != MembershipStep::Final {
             self.check_membership_policy(

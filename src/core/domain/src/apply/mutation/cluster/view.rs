@@ -361,6 +361,19 @@ impl ExecutionPermits for ClusterPermits {
         reader: &dyn Reader,
         execution_generation: Uuid,
     ) -> Decision<()> {
+        if let Some(current) = self
+            .ledger(reader, execution_generation)?
+            .filter(|entry| !entry.retired())
+        {
+            let execution = current.admission().execution;
+            if super::reservation_needs_exact_release(
+                &reader,
+                execution.node,
+                execution.workload_id,
+            )? {
+                return Err(ErrorCode::PermanentBusy.into());
+            }
+        }
         let staged = protected::retire(&plan.view(reader), execution_generation)?
             .ok_or(ErrorCode::NotFound)?;
         staged.into_iter().for_each(|write| plan.stage(write));

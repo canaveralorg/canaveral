@@ -138,8 +138,21 @@ async fn seed_clock(store: &SqliteStore, at: u64) {
 }
 
 pub(super) async fn bootstrap(store: &SqliteStore) {
+    bootstrap_with_failover(store, false).await;
+}
+
+pub(super) async fn bootstrap_with_failover(store: &SqliteStore, failover: bool) {
+    let Command::V2(mut setup) = initialise(store.identity());
+    let Mutation::Initialise {
+        protected_host_failover,
+        ..
+    } = &mut setup.mutation
+    else {
+        unreachable!();
+    };
+    *protected_host_failover = failover;
     let Outcome::V1(Applied::Resource(Resource::Node(node))) =
-        store.propose(initialise(store.identity())).await.unwrap()
+        store.propose(Command::V2(setup)).await.unwrap()
     else {
         panic!("initialise did not return the node");
     };

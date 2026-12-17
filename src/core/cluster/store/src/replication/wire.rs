@@ -65,6 +65,17 @@ pub(super) enum Request {
 }
 
 impl Request {
+    /// A legacy connection must not transmit or decode these payloads.
+    pub fn requires_vm_dispatch(&self) -> bool {
+        match self {
+            Self::Append(request, _) => request
+                .entries
+                .iter()
+                .any(|entry| super::vm_dispatch::new_payload(&entry.payload)),
+            Self::Propose(command) => super::vm_dispatch::new_command(command),
+            _ => false,
+        }
+    }
     pub fn is_snapshot(&self) -> bool {
         match self {
             Self::SnapshotBegin { .. } | Self::SnapshotChunk { .. } | Self::SnapshotFinish => true,

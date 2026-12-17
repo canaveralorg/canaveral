@@ -35,6 +35,7 @@ struct Gate {
 struct Links {
     nodes: HashMap<Uuid, (PeerIdentity, mpsc::Sender<Channel>)>,
     cuts: HashSet<Direction>,
+    legacy: HashSet<Uuid>,
     rules: HashMap<Direction, VecDeque<FaultAction>>,
     noisy: bool,
     #[cfg(test)]
@@ -80,6 +81,16 @@ impl MemoryNetwork {
             network: self.clone(),
             receiver: tokio::sync::Mutex::new(receiver),
         }))
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_legacy_vm_peer(&self, node: Uuid, legacy: bool) {
+        let mut network = self.0.network.lock().unwrap();
+        if legacy {
+            network.legacy.insert(node);
+        } else {
+            network.legacy.remove(&node);
+        }
     }
 
     pub fn cut(&self, from: Uuid, to: Uuid, cut: bool) {
@@ -189,6 +200,17 @@ impl Drop for Endpoint {
 }
 
 impl Transport for Endpoint {
+    fn supports_vm_dispatch(&self) -> bool {
+        !self
+            .network
+            .0
+            .network
+            .lock()
+            .unwrap()
+            .legacy
+            .contains(&self.identity.node_id)
+    }
+
     #[cfg(test)]
     fn active_leaf_pin(&self) -> Option<Vec<u8>> {
         self.network
@@ -214,6 +236,7 @@ impl Transport for Endpoint {
             if *identity != peer.identity {
                 return Err(refused());
             }
+            let vm_dispatch = !network.legacy.contains(&from) && !network.legacy.contains(&to);
             let (ct, sr) = mpsc::channel(MAX_IN_FLIGHT);
             let (st, cr) = mpsc::channel(MAX_IN_FLIGHT);
             let channel = |peer, from, to, sender, receiver| Channel {
@@ -224,6 +247,7 @@ impl Transport for Endpoint {
                     sender,
                     ordinal: 0,
                     held: None,
+                    vm_dispatch,
                 }),
                 receive: Box::new(ReceiveMemory(receiver)),
             };
@@ -247,6 +271,7 @@ impl Transport for Endpoint {
 }
 
 struct SendMemory {
+    vm_dispatch: bool,
     network: MemoryNetwork,
     direction: Direction,
     sender: mpsc::Sender<Vec<u8>>,
@@ -360,6 +385,10 @@ impl FaultCounts {
 }
 
 impl SendFrames for SendMemory {
+    fn supports_vm_dispatch(&self) -> bool {
+        self.vm_dispatch
+    }
+
     fn send(&mut self, frame: Vec<u8>) -> Task<'_, io::Result<()>> {
         Box::pin(async move {
             #[cfg(test)]
@@ -490,6 +519,7 @@ mod tests {
             let mut sender = SendMemory {
                 network,
                 direction: (from, to),
+                vm_dispatch: true,
                 ordinal: 0,
                 held: None,
                 sender: mpsc::channel(1).0,

@@ -1172,6 +1172,8 @@ async fn trust_bundle_replacement_disconnects_removed_authority() {
     .unwrap();
     let mut inbound = inbound.unwrap();
     let mut outbound = outbound.unwrap();
+    assert!(inbound.send.supports_vm_dispatch());
+    assert!(outbound.send.supports_vm_dispatch());
     outbound.send.send(vec![1]).await.unwrap();
     assert_eq!(inbound.receive.receive().await.unwrap(), [1], "seed {seed}");
     first.replace_trust_roots(roots(a.der().clone())).unwrap();
@@ -2149,4 +2151,49 @@ async fn enrolled_tls_accepts_only_the_primary_and_unretired_alternate_keys() {
     .await
     .unwrap();
     assert!(outbound.is_err());
+}
+
+#[tokio::test]
+async fn authenticated_legacy_alpn_never_claims_dispatch_support() {
+    use rustls::{server::WebPkiClientVerifier, ServerConfig};
+
+    let fixture = Fixture::new();
+    let ca = roots(fixture.issuer.der().clone());
+    let identity = fixture.identities[0];
+    let (leaf, key) = certificate(&fixture.issuer, identity);
+    let mut legacy =
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_client_cert_verifier(
+                WebPkiClientVerifier::builder(Arc::new(ca.clone()))
+                    .build()
+                    .unwrap(),
+            )
+            .with_single_cert(vec![leaf], key)
+            .unwrap();
+    // This is the protocol the preceding binary advertises.
+    legacy.alpn_protocols = vec![b"canaveral-store/30".to_vec()];
+    let legacy = tokio_rustls::TlsAcceptor::from(Arc::new(legacy));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer = Peer {
+        identity,
+        addresses: vec![listener.local_addr().unwrap()],
+    };
+    let (leaf, key) = certificate(&fixture.issuer, fixture.identities[1]);
+    let connector = TlsTransport::bind("127.0.0.1:0".parse().unwrap(), ca, vec![leaf], key)
+        .await
+        .unwrap();
+    let (inbound, outbound) = tokio::time::timeout(TEST_TIMEOUT, async {
+        tokio::join!(
+            async { legacy.accept(listener.accept().await.unwrap().0).await },
+            connector.open(&peer),
+        )
+    })
+    .await
+    .unwrap();
+    assert!(inbound.is_ok());
+    let channel = outbound.unwrap();
+    assert_eq!(channel.peer, identity);
+    assert!(!channel.send.supports_vm_dispatch());
 }

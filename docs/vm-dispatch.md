@@ -15,11 +15,23 @@ role, host-only status, architecture, tenancy, permanent budget and recent
 contact before proposing work. It offers only committed work, with the exact
 reservation and permit. Initial placement, moves and replacements share dispatch.
 
-**PR B must gate the first emission of the new commands on a committed version
-gate.** Older voters cannot decode them. The gate must establish support among
-voters before they can receive a new command, including across membership and
-leader changes. Local feature flags and supervisor protocol negotiation alone
-cannot establish that support.
+Before emitting a cluster VM create, an unadmitted-permit withdrawal, a
+loss-only release or a replacement with a recent-host check, the leader must wait for the committed VM dispatch gate. Activation
+requires a stable membership, failover enabled at creation and support from
+every voter. The leader checks support on fresh authenticated Raft TLS
+connections that negotiate `canaveral-store/30-vm-dispatch` and commits the exact
+voter identities under its current leadership and membership revision. Older
+peers can negotiate the legacy protocol before activation. Feature entries
+require the new protocol even while activation is pending. After activation,
+the new protocol is also required to transfer snapshots.
+
+A later voter is certified while it is a learner, before promotion can enter
+the Raft log. A membership change or leader transition cannot authorize older
+voters through a daemon flag. Certification and subsequent membership are
+persisted through log replay, leader changes and snapshots. Files retain store
+format 50, Raft format 47 and snapshot format `CNVSNP42`. Keep serving eligible
+VM creates locally until activation, and require a compatible binary for every
+Raft peer accessing an activated store.
 
 Control withdraws an exact permit only while no admission has ever existed for
 it. Withdrawal fences the permit and releases its reservation in one transaction.
@@ -28,6 +40,22 @@ exists, release requires exact pre-dispatch abandonment, confirmed stop or the
 qualified loss path. For a deleting or superseded VM, the same committed loss and
 mesh exclusion proof used for replacement releases the source without placing
 its old generation.
+
+A fenced placement hold blocks new work and releases legacy assignments as
+before. A protected admitted permit and any offered cluster VM permit stay
+charged. The committed result `ProtectedReservationsHeld` reports the number
+still held. Withdraw an unadmitted VM by exact permit. For admitted work,
+wait for confirmed stop, exact pre-dispatch abandonment or qualified loss.
+Control refuses a bare retirement request or a `FencePermanentExecution`
+assertion for a protected permit that still requires exact release.
+
+Node removal without force requires an empty reservation and volume ledger.
+Forced removal changes standing and keeps the reservations. Draining and
+mesh revocation close authority and preserve capacity charges until exact
+release. There is no separate Disabled node state. Role changes refuse to
+drop a role with reservations or to add control to a host holding cluster VM
+reservations. Re-enrolment requires a removed node, a new mesh key and an empty
+reservation, volume and host-network ledger.
 
 ## Trust boundary and start authority
 

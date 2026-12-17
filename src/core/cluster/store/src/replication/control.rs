@@ -357,6 +357,8 @@ pub(crate) struct ControlState {
     pub(super) voter_activations: Vec<Revision>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(super) seal_required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) vm_dispatch: Option<super::vm_dispatch::Supported>,
 }
 
 impl ControlState {
@@ -366,7 +368,13 @@ impl ControlState {
         applied: LogId,
         membership: &Membership,
     ) -> bool {
-        if self.evidence.len() > RETAINED_EVIDENCE || self.receipts.len() > RETAINED_RECEIPTS {
+        if self.evidence.len() > RETAINED_EVIDENCE
+            || self.receipts.len() > RETAINED_RECEIPTS
+            || self
+                .vm_dispatch
+                .as_ref()
+                .is_some_and(|gate| !gate.valid_snapshot(identity, applied))
+        {
             return false;
         }
         if !self.voter_activations.is_empty()

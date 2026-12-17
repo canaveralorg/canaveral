@@ -108,6 +108,7 @@ pub use renewal::{
 mod session;
 mod tls;
 mod transport;
+pub(crate) mod vm_dispatch;
 mod vouch;
 mod wire;
 
@@ -1126,6 +1127,9 @@ impl Replication {
         // Serialize with inbound Raft operations and membership changes
         // through submission. With a durable gate, hold through the append.
         let guard = self.authority.lock().await;
+        if commands.iter().any(vm_dispatch::dispatch_command) {
+            self.require_vm_dispatch().await?;
+        }
         if commands
             .iter()
             .any(|command| matches!(command, Prepared::MembershipIntent(_)))
@@ -1784,6 +1788,9 @@ impl Replication {
         command: Command,
     ) -> Result<Outcome, StoreError> {
         deadline(self.clock(), RPC_TIMEOUT, async {
+            if vm_dispatch::new_command(&command) {
+                self.require_vm_dispatch().await?;
+            }
             let leader = self.known_leader().await?;
             let response = self
                 .rpc(&leader, Request::Propose(command), RPC_TIMEOUT)

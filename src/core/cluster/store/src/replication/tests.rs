@@ -6,6 +6,7 @@ mod membership_seals;
 mod mesh_fencing;
 mod promises;
 mod tls_processes;
+pub(super) mod vm_dispatch;
 use crate::{
     tests::{bootstrap, edit, leader_test_command, read_installation, sign_in_command},
     CompactionOptions, OpenOptions, SqliteStore, StartupOptions,
@@ -866,7 +867,7 @@ impl Group {
         managed: bool,
     ) -> Self {
         let directory = tempfile::tempdir().unwrap();
-        Self::start_config_in(seed, count, voters, gate_mode, managed, directory).await
+        Self::start_config_in(seed, count, voters, gate_mode, managed, false, directory).await
     }
 
     fn empty(
@@ -901,22 +902,13 @@ impl Group {
         }
     }
 
-    async fn start_group_in(
-        seed: u64,
-        count: usize,
-        gate_mode: GateMode,
-        managed: bool,
-        directory: tempfile::TempDir,
-    ) -> Self {
-        Self::start_config_in(seed, count, count, gate_mode, managed, directory).await
-    }
-
     async fn start_config_in(
         seed: u64,
         count: usize,
         voters: usize,
         gate_mode: GateMode,
         managed: bool,
+        failover: bool,
         directory: tempfile::TempDir,
     ) -> Self {
         let mut group = Self::empty(seed, count, gate_mode, managed, directory);
@@ -934,7 +926,7 @@ impl Group {
         let first = SqliteStore::create_replicated(group.path(0), bootstrap_options, options)
             .await
             .unwrap_or_else(|error| panic!("seed {seed}: bootstrap {error}"));
-        bootstrap(&first).await;
+        crate::tests::bootstrap_with_failover(&first, failover).await;
         group.nodes[0] = Some(first);
 
         for index in 1..count {
@@ -10773,7 +10765,7 @@ async fn make_loss_group(
     seed: u64,
     directory: tempfile::TempDir,
 ) -> (Group, LeaderCommandAuthority) {
-    let group = Group::start_group_in(seed, 3, GateMode::Test, false, directory).await;
+    let group = Group::start_config_in(seed, 3, 3, GateMode::Test, false, true, directory).await;
     let authority = group.node(0).leader_command_authority().await.unwrap();
     for replica in 0..3 {
         *group.gates[replica].loss_subject.lock().unwrap() = Some(LossSubject {
