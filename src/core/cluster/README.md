@@ -334,6 +334,15 @@ before a late exit decides a restart. Neither command keeps a receipt: a
 duplicate is answered from the ledger, so it never applies twice. See
 [owner-scoped record access](../foundation/guide.md#owner-scoped-record-access).
 
+For VMs, `vm_admission_retirement` resolves the immutable permit binding
+and checks the exact execution UUID, assignment, generation and node
+incarnation. Compute stages retirement with a validated stop, confirmed
+absence during retirement, or execution fence. A committed node fence
+retires the admissions for its released VM permits. The ledger and permit
+binding remain as tombstones. A placement hold that only drains a node
+leaves its admissions intact. These transitions consume the existing
+fencing decision. They do not prove physical exclusion or enable failover.
+
 ## Forwarded commands and control-role effects
 
 Cluster decides who may relay a command to the replicated log and what a

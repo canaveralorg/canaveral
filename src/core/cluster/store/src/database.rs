@@ -51,6 +51,7 @@ struct Connections {
     trust: tokio::sync::watch::Sender<crate::replication::AppliedTrust>,
     gate_fault: std::sync::atomic::AtomicBool,
     writer_holds: WriterHolds,
+    renewal_clock: crate::replication::renewal::ClockHistory,
     renewal_commit_pending: std::sync::atomic::AtomicBool,
     loss_commit_pending: std::sync::atomic::AtomicBool,
     loss_prefix_held: tokio::sync::watch::Sender<bool>,
@@ -389,6 +390,7 @@ impl Database {
                 trust: tokio::sync::watch::Sender::new(crate::replication::AppliedTrust::default()),
                 gate_fault: Default::default(),
                 writer_holds: WriterHolds::new(),
+                renewal_clock: Default::default(),
                 renewal_commit_pending: Default::default(),
                 loss_commit_pending: Default::default(),
                 loss_prefix_held: tokio::sync::watch::Sender::new(false),
@@ -649,6 +651,10 @@ impl Database {
         self.connections
             .renewal_commit_pending
             .store(pending, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn renewal_clock(&self) -> &crate::replication::renewal::ClockHistory {
+        &self.connections.renewal_clock
     }
 
     pub(crate) fn loss_commit_pending(&self) -> bool {
