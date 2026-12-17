@@ -427,7 +427,12 @@ protected admissions, renewals, and durable promises for the exact host
 incarnation. An inert record can be superseded only by a fresh timed
 confirmation. Its original position and elapsed age supply no authority for
 replacement. An inherited cutoff applies under its original exact-prefix
-admission. The cutoff survives every leadership change and restart.
+admission. The cutoff survives every leadership change and restart. In a joint
+configuration, the committed lease-aware transition determines loss
+eligibility. The confirmation binds the exact membership and leader from both
+voter lists. Raft commits it through both majorities. Followers use the applied
+roster for incoming loss entries, and the local renewal setting controls origin
+admission and signing.
 
 Replacement requires D110 mesh exclusion for that exact incarnation.
 Survivor read-back is committed. A drain uses committed, deployment-qualified

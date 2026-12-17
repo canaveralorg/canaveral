@@ -1,13 +1,31 @@
 use crate::NodeActor;
-use serde::{Deserialize, Serialize};
+use serde::{de::Error, Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// Mesh authority is written only while applying a committed Raft entry.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct MeshFences {
+    #[serde(deserialize_with = "decode_revocations")]
     pub revocations: BTreeMap<u64, MeshRevocation>,
     pub read_back: BTreeMap<Uuid, MeshReadBack>,
+}
+
+// Tagged snapshot rows buffer nested fields, including JSON object keys as
+// strings. Decode those revision keys without changing the existing format.
+fn decode_revocations<'de, D: Deserializer<'de>>(
+    decoder: D,
+) -> Result<BTreeMap<u64, MeshRevocation>, D::Error> {
+    BTreeMap::<String, MeshRevocation>::deserialize(decoder)?
+        .into_iter()
+        .map(|(key, fence)| {
+            let revision = key.parse::<u64>().map_err(D::Error::custom)?;
+            if key != revision.to_string() {
+                return Err(D::Error::custom("invalid mesh revocation revision"));
+            }
+            Ok((revision, fence))
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

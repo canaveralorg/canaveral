@@ -37,7 +37,7 @@ pub(super) struct ResolvedServe {
     acme_wrapping_key_file: PathBuf,
     control: bool,
     ordinary_renewal: OrdinaryRenewal,
-    protected_host_failover: bool,
+    protected_host_failover: Option<bool>,
     renewal_freshness: Duration,
     loss_timing_profile: Option<PathBuf>,
     loss_timing_lab: bool,
@@ -79,8 +79,7 @@ impl ResolvedServe {
             ordinary_renewal(flags.ordinary_renewal.or(file.ordinary_renewal), control)?;
         let protected_host_failover = flags
             .protected_host_failover
-            .or(file.protected_host_failover)
-            .unwrap_or(false);
+            .or(file.protected_host_failover);
         let renewal_freshness = flags
             .renewal_freshness_seconds
             .or(file.renewal_freshness_seconds)
@@ -334,7 +333,7 @@ pub(super) struct Control {
     acme_wrapping_key_file: PathBuf,
     control: bool,
     ordinary_renewal: OrdinaryRenewal,
-    protected_host_failover: bool,
+    protected_host_failover: Option<bool>,
     loss_timing_profile: Option<LossTimingProfile>,
     loss_timing_lab: bool,
     host: bool,
@@ -635,17 +634,19 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 setup_credential: None,
             }
         } else {
-            if protected_host_failover && (replication.is_none() || !ordinary_renewal.enabled()) {
-                return Err(local("protected_host_failover_requires_replicated_ordinary_renewal"));
-            }
+            let failover = protected_host_failover.unwrap_or_default();
             initialise_durable_with_loss_policy(
                 &store,
                 &state,
                 &installation_name,
                 &node_name,
                 host,
-                LossBootstrap { lab_timing: loss_timing_lab, failover: protected_host_failover },
+                LossBootstrap { lab_timing: loss_timing_lab, failover },
                 |credential| {
+                    if failover && (replication.is_none() || !ordinary_renewal.enabled()) {
+                        tracing::error!("protected host failover bootstrap requires replicated ordinary renewal");
+                        return Err(ErrorCode::InvalidRequest);
+                    }
                     private_file::write_durable(&path, credential.as_bytes(), true).map_err(|_| {
                         tracing::error!("could not write the operator setup credential file");
                         ErrorCode::Internal
@@ -655,6 +656,14 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
             .await
             .map_err(Failure::Api)?
         };
+        if let Some(requested) = protected_host_failover {
+            let committed = store.protected_host_failover().await
+                .map_err(|_| local("protected_host_failover_unavailable"))?;
+            if requested != committed {
+                tracing::warn!(condition = "protected_host_failover_setting_ignored",
+                    requested, committed, "protected host failover was set at installation bootstrap");
+            }
+        }
         if loss_timing_lab && !store.lab_loss_timing().await.map_err(|_| local("lab_loss_timing_unavailable"))? {
             return Err(local("lab_loss_timing_requires_lab_bootstrap"));
         }
@@ -918,7 +927,7 @@ mod tests {
             PathBuf::from("/nonexistent/state/hostname-wrapping-key")
         );
         assert!(!resolved.ordinary_renewal.enabled());
-        assert!(!resolved.protected_host_failover);
+        assert_eq!(resolved.protected_host_failover, None);
         assert_eq!(resolved.renewal_freshness, Duration::from_secs(5));
         assert!(resolved.enrolment.is_ok());
     }

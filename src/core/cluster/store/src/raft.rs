@@ -1073,9 +1073,9 @@ impl RaftStateMachine<Types> for Backend {
                                         continue;
                                     }
                                 }
-                                let roster_evidence = if renewal && crate::replication::renewal::lease_aware(&database) {
-                                    let evidence = crate::replication::renewal::renewal_roster(&tx, &database, &request)?;
-                                    if evidence.is_none() {
+                                let roster_evidence = if renewal {
+                                    let (evidence, required) = crate::replication::renewal::renewal_apply_roster(&tx, &database, &request)?;
+                                    if evidence.is_none() && required {
                                         crate::replication::renewal::discard_evidence(&tx, position)?;
                                         pending = None;
                                         changed_pending = true;
@@ -1103,7 +1103,7 @@ impl RaftStateMachine<Types> for Backend {
                                 } else if let Some(subject) = loss {
                                     if !loss_operation || renewal
                                         || single_voter
-                                        || !crate::replication::loss_history::loss_apply_eligible(&tx, &database, subject)?
+                                        || !crate::replication::loss_history::loss_apply_eligible(&tx, subject, request.authority)?
                                         || !gate.validate_loss_target(subject, &request.command, &rows)
                                     {
                                         crate::replication::rejected_leader_command()
@@ -1124,8 +1124,14 @@ impl RaftStateMachine<Types> for Backend {
                                     let mut outcome = apply_domain_command(&database, &tx, rows, request.command.clone(), None)?;
                                     if renewal && !matches!(outcome, Outcome::V1(Applied::Rejected(_))) {
                                         retained = crate::replication::renewal::applied(
-                                            &tx, &database, intent,
-                                            position, &request, &outcome, renewal_key,
+                                            &tx, &database, &request,
+                                            crate::replication::LeaderCommandReceipt {
+                                                authority: request.authority,
+                                                intent,
+                                                applied: position,
+                                                outcome: outcome.clone(),
+                                            },
+                                            renewal_key, roster_evidence,
                                         )?;
                                         if !retained {
                                             tx.execute_batch("ROLLBACK TO keyed_renewal").map_err(sql_error)?;

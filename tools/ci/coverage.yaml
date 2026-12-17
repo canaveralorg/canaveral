@@ -11223,6 +11223,8 @@ coverage:
           - canaveral_domain::apply::cluster_tests::loss_apply_requires_lab_mode_committed_at_bootstrap
           - canaveral_domain::apply::cluster_tests::loss_apply_refuses_a_superseded_timing_profile
           - canaveral_store::replication::tests::loss_inventory::replacement::replacement_apply_checks_mesh_proof_receipt_and_destination_generation
+          - canaveral_store::replication::tests::loss_inventory::replacement::committed_joint_loss_closes_authority_with_mixed_local_settings
+          - canaveral_store::replication::tests::loss_inventory::replacement::legacy_initialise_entry_and_reopened_store_default_failover_off
   - capabilities:
       - feature:lease-control-heartbeat-mtls
       - feature:lease-control-same-term-transport-retry
@@ -12318,6 +12320,7 @@ coverage:
       - job: core/foundation
         tests:
           - durable::serve_explicitly_enables_ordinary_renewal_on_the_committed_sole_voter
+          - durable::restarted_daemon_warns_about_a_conflicting_failover_setting
           - durable::serve_refuses_ordinary_renewal_without_the_control_store_and_listener
           - canaverald-bin::node_enrolment::renewal::ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes
           - canaverald-bin::node_enrolment::control::renewal_tests::production_renewal_refuses_membership_after_grant

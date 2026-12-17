@@ -875,6 +875,58 @@ async fn nested_runtime_first_boot_and_restart() {
 }
 
 #[tokio::test]
+async fn restarted_daemon_warns_about_a_conflicting_failover_setting() {
+    let work = WorkingDirectory::new();
+    let mut initial = Daemon::start(&work, 0).await;
+    assert!(timeout(TIMEOUT, initial.stdout.next_line())
+        .await
+        .unwrap()
+        .unwrap()
+        .is_some());
+    initial.stop("-TERM").await;
+    let mut child = Daemon::command(&work, 0)
+        .args(["--protected-host-failover", "true"])
+        .spawn()
+        .unwrap();
+    let mut logs = BufReader::new(child.stderr.take().unwrap()).lines();
+    timeout(TIMEOUT, async {
+        let mut warned = false;
+        let mut listening = false;
+        while !(warned && listening) {
+            let line = logs
+                .next_line()
+                .await
+                .unwrap()
+                .expect("daemon stays running");
+            let Ok(log) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let fields = &log["fields"];
+            if fields["condition"] == "protected_host_failover_setting_ignored" {
+                assert_eq!(fields["requested"], true);
+                assert_eq!(fields["committed"], false);
+                warned = true;
+            }
+            listening |= fields["message"] == "control role listening";
+        }
+    })
+    .await
+    .unwrap();
+    let pid = child.id().unwrap().to_string();
+    assert!(Command::new("/bin/kill")
+        .args(["-TERM", &pid])
+        .status()
+        .await
+        .unwrap()
+        .success());
+    assert!(timeout(TIMEOUT, child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+}
+
+#[tokio::test]
 async fn serve_explicitly_enables_ordinary_renewal_on_the_committed_sole_voter() {
     let work = WorkingDirectory::new();
     let process = Daemon::replicated_command(&work, 0)

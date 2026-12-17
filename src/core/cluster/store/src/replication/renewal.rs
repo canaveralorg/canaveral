@@ -387,6 +387,24 @@ fn command_roster(Command::V2(body): &Command) -> Option<RenewalRosterEvidence> 
     })
 }
 
+/// Compute the committed roster proof and whether legacy admission evidence
+/// can still be used. Joint renewals and trusted rosters that have moved on
+/// from the renewal's original roster cannot use that fallback.
+pub(crate) fn renewal_apply_roster(
+    tx: &Connection,
+    db: &Database,
+    request: &LeaderCommand,
+) -> StorageResult<(Option<RenewalRosterEvidence>, bool)> {
+    let Some(claimed) = command_roster(&request.command) else {
+        return Ok((None, false));
+    };
+    let membership: Membership = raft_state(tx, MEMBERSHIP)?.ok_or(StoreError::Corrupt)?;
+    let required = membership.get_joint_config().len() == 2
+        || (super::control::trusted(&membership)
+            && claimed.position != lease_position(request.authority.membership));
+    Ok((renewal_roster(tx, db, request)?, required))
+}
+
 pub(crate) fn renewal_roster(
     tx: &Connection,
     db: &Database,
@@ -708,6 +726,13 @@ pub(super) fn authority_configuration(
     Ok(Some(pinned.control))
 }
 
+pub(super) fn replicated_loss_configuration(
+    tx: &Connection,
+    db: &Database,
+) -> StorageResult<Option<Configuration>> {
+    Ok(applied_roster(tx, db)?.map(|roster| roster.control))
+}
+
 pub(super) fn roster_pinned(tx: &Connection) -> StorageResult<bool> {
     Ok(read(tx)?.pinned.is_some())
 }
@@ -933,12 +958,17 @@ pub(crate) fn replay(
 pub(crate) fn applied(
     tx: &Connection,
     db: &Database,
-    intent: LogPosition,
-    confirmation: LogPosition,
     request: &LeaderCommand,
-    outcome: &Outcome,
+    receipt: LeaderCommandReceipt,
     key: Option<Uuid>,
+    roster: Option<RenewalRosterEvidence>,
 ) -> StorageResult<bool> {
+    let LeaderCommandReceipt {
+        intent,
+        applied: confirmation,
+        outcome,
+        ..
+    } = receipt;
     let mut state = read(tx)?;
     state.floor = Some(confirmation);
     stamp(&mut state, clock(db));
@@ -959,12 +989,8 @@ pub(crate) fn applied(
         intent,
         confirmation,
         command: request.command.clone(),
-        outcome: outcome.clone(),
-        roster: if lease_aware(db) && command_roster(&request.command).is_some() {
-            Some(renewal_roster(tx, db, request)?.ok_or(StoreError::Corrupt)?)
-        } else {
-            None
-        },
+        outcome,
+        roster,
     };
     let removed = if let Some(key) = key {
         if !grant.bounded() {

@@ -407,6 +407,12 @@ impl ConsensusGate for TestGate {
 
     fn loss_subject(&self, command: &Command) -> Option<LossSubject> {
         let Command::V2(body) = command;
+        if let canaveral_domain::Mutation::DeclareProtectedHostLost { node, .. } = body.mutation {
+            return Some(LossSubject {
+                node_id: node.node_id,
+                incarnation: node.incarnation,
+            });
+        }
         matches!(body.mutation, canaveral_domain::Mutation::SignIn { session_id, .. } if session_id == Uuid::from_u128(6_200))
             .then(|| *self.loss_subject.lock().unwrap())
             .flatten()
@@ -502,9 +508,18 @@ impl ConsensusGate for TestGate {
     fn validate_loss_target(
         &self,
         subject: LossSubject,
-        _: &Command,
-        _: &dyn canaveral_domain::persistence::Reader,
+        command: &Command,
+        rows: &dyn canaveral_domain::persistence::Reader,
     ) -> bool {
+        let Command::V2(body) = command;
+        if matches!(
+            body.mutation,
+            canaveral_domain::Mutation::DeclareProtectedHostLost { .. }
+        ) {
+            return self.loss_subject(command) == Some(subject)
+                && canaveral_domain::persistence::protected_host_loss_target(rows, command)
+                    == Ok(true);
+        }
         *self.loss_subject.lock().unwrap() == Some(subject)
     }
 
@@ -516,6 +531,20 @@ impl ConsensusGate for TestGate {
     ) -> StorageResult<Option<Outcome>> {
         use canaveral_domain::persistence::{Record, RecordKey};
         use canaveral_domain::{Applied, Mutation, Session};
+        let Command::V2(body) = command;
+        if matches!(body.mutation, Mutation::DeclareProtectedHostLost { .. }) {
+            let position = evidence.confirmation.position;
+            return canaveral_domain::persistence::record_protected_host_loss(
+                rows,
+                command,
+                canaveral_domain::LeasePosition {
+                    index: position.index,
+                    term: position.term,
+                    leader: position.leader,
+                },
+            )
+            .map(Some);
+        }
         if !self.record_loss_evidence.load(Ordering::Acquire) {
             return Ok(None);
         }

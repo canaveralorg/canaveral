@@ -406,14 +406,21 @@ pub(crate) fn admit(
     }) {
         return Ok(false);
     }
-    let Some(configuration) = super::renewal::authority_configuration(tx, db)? else {
-        return Ok(false);
-    };
-    let marker = db.marker();
+    // The origin may require a local opt-in and a pinned roster. A follower
+    // verifies a replicated loss against the applied membership instead.
     let preflight = vote.is_some();
     let vote = match vote {
         Some(vote) => vote,
         None => raft_state(tx, VOTE)?.ok_or(StoreError::Unavailable)?,
+    };
+    let marker = db.marker();
+    let configuration = if vote.leader_id().node_id == marker.node_id {
+        super::renewal::authority_configuration(tx, db)?
+    } else {
+        super::renewal::replicated_loss_configuration(tx, db)?
+    };
+    let Some(configuration) = configuration else {
+        return Ok(false);
     };
     let rows = Rows::new(
         tx,
@@ -424,8 +431,7 @@ pub(crate) fn admit(
         let Command::V2(body) = request.command();
         if body.actor != Actor::Internal
             || !has_operation(request.command())
-            || subject.node_id.is_nil()
-            || subject.incarnation == 0
+            || !loss_apply_eligible(tx, subject, request.authority)?
             || configuration.peers.contains_key(&subject.node_id)
             || configuration.revision != Some(request.authority.membership)
             || !configuration
@@ -702,28 +708,36 @@ pub(crate) fn committed(
 
 pub(crate) fn loss_apply_eligible(
     tx: &Connection,
-    db: &Database,
     subject: LossSubject,
+    authority: LeaderCommandAuthority,
 ) -> StorageResult<bool> {
-    eligible_subject(tx, subject, super::renewal::lease_aware(db))
+    let membership: Membership = raft_state(tx, MEMBERSHIP)?.ok_or(StoreError::Corrupt)?;
+    let control = super::control::control_state(tx)?;
+    // The committed joint entry records whether this is a lease-aware
+    // transition. The loss is tied to that exact prefix and its Raft quorum.
+    let eligible = match membership.get_joint_config().as_slice() {
+        [_] => control.pending.is_none() || super::control::trusted(&membership),
+        [old, new] => {
+            control.seal_required
+                && old.contains(&authority.leader.node_id)
+                && new.contains(&authority.leader.node_id)
+        }
+        _ => false,
+    };
+    Ok(eligible && subject_is_host(&membership, subject))
 }
 
 pub(crate) fn apply_eligible(tx: &Connection, subject: LossSubject) -> StorageResult<bool> {
-    eligible_subject(tx, subject, false)
+    let membership: Membership = raft_state(tx, MEMBERSHIP)?.ok_or(StoreError::Corrupt)?;
+    Ok(subject_is_host(&membership, subject)
+        && membership.get_joint_config().len() == 1
+        && super::control::control_state(tx)?.pending.is_none())
 }
 
-fn eligible_subject(
-    tx: &Connection,
-    subject: LossSubject,
-    joint_allowed: bool,
-) -> StorageResult<bool> {
-    let membership: Membership = raft_state(tx, MEMBERSHIP)?.ok_or(StoreError::Corrupt)?;
-    Ok(!subject.node_id.is_nil()
+fn subject_is_host(membership: &Membership, subject: LossSubject) -> bool {
+    !subject.node_id.is_nil()
         && subject.incarnation != 0
         && membership.get_node(&subject.node_id).is_none()
-        && (joint_allowed
-            || (membership.get_joint_config().as_slice().len() == 1
-                && super::control::control_state(tx)?.pending.is_none())))
 }
 
 impl SqliteStore {
