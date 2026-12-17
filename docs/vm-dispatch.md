@@ -75,8 +75,10 @@ and cannot authorize start or extend the supervisor's deadline.
 The daemon reads the spec, permit and generation from the same committed view
 over enrolment mTLS. It sends them together in Prepare. The supervisor journals
 and returns the existing `vm_launch_digest`. A replay of the same key with a
-different digest is refused. The daemon checks the returned digest against the
-committed spec before it requests admission and again before Start. The
+different digest is refused. The enrolled daemon re-reads the exact work over mTLS before it requests
+admission and again before handing a grant to Start. Both reads must match
+the digest returned by Prepare. Control also checks the digest and exact
+permit before admitting or signing. The
 supervisor resolves the image ID using its pinned manifest and verifies the
 media and architecture before returning a heartbeat for admission.
 
@@ -117,8 +119,11 @@ was sent is stale. Refuse missing evidence, a closed or expired gate, a
 mismatched identity or origin, and a revision below the signed
 `required_revocation`. Enforced native revisions advance within an incarnation.
 A worker restart closes the gate and clears its in-memory grant revision. An
-earlier revision below the signed requirement can only cause refusal. Production
-Start stays refused until B issues the signed requirement.
+earlier revision below the signed requirement can only cause refusal. Control
+commits a read barrier position as the admission minimum. The barrier follows
+the committed permit read, so for a replacement it covers the revocation that
+preceded the reservation. The existing grant signs the value from admission.
+Production dispatch needs the leader reconciler and enrolled daemon lifecycle.
 
 ## Session protocol
 

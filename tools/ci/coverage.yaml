@@ -11846,6 +11846,8 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::first_placement::tests::first_placement_checks_signed_horizon_and_full_committed_binding
+          - canaverald-bin::node_enrolment::first_placement::tests::protected_vm_admission_requires_the_committed_launch_and_signed_revocation
+          - canaverald-bin::node_enrolment::member::tests::vm_launch_is_checked_before_admission_and_before_returning_start
           - canaverald-bin::node_enrolment::executor::tests::proven_absence_is_terminal_and_bound_to_the_exact_intent
           - canaverald-bin::node_enrolment::executor::tests::authority_loss_is_named_in_the_receipt_and_survives_cleanup
       - job: core/foundation-store

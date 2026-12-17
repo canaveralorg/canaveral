@@ -276,6 +276,7 @@ async fn a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart() {
         .unwrap()
         .unwrap();
     let claim = VmClaim {
+        launch: None,
         nonce: Uuid::new_v4(),
         work,
         heartbeat,
@@ -746,6 +747,7 @@ async fn supervise_during(
         .unwrap()
         .unwrap();
     let claim = VmClaim {
+        launch: None,
         nonce: Uuid::new_v4(),
         work,
         heartbeat,
@@ -1291,6 +1293,7 @@ async fn four_voters_accept_abandonment_after_the_initial_grant() {
     };
     let heartbeat = heartbeat_for(subject, &checkpoint);
     let claim = VmClaim {
+        launch: None,
         nonce: Uuid::new_v4(),
         work,
         heartbeat,
