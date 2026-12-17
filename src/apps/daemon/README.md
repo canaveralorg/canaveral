@@ -728,6 +728,44 @@ own enrolment connection. A
 replica with renewal off can apply committed admissions and renewals. The production setup is in
 [Enrolled Linux host supervisor](../../core/compute/backends/container/guide.md#enrolled-linux-host-supervisor).
 
+For staged VM execution, `ProtectedVmHost::prepare_for_renewal` pins the
+verified single-voter roster and lease duration when it creates the
+supervisor record. An interrupted prepare can reuse only the exact initial
+record. Prepare creates no execution authority. The ordinary launch path
+refuses this pinned record.
+
+`launch_with_renewal` reserves a fresh VM run UUID and persists a placement
+challenge before contacting control. In tests and builds with
+`native-host-fixture`, the enrolled member can send `authorize_vm` on the
+existing placement connection. Control requires a runnable local VM, the
+exact committed permit and reservation revision, and the same fixed voter
+and leader checks as the container path. It commits the admission for that
+UUID before signing. After a lost reply, retry the same challenge and
+generation while the supervisor still owns the reservation. A second UUID
+cannot reuse the permit.
+
+The control client checks the reply nonce, recipient and serving voter
+against the authenticated connection and verifies the signed grant. The
+binding checks the same execution, placement, challenge and applied policy
+before it consumes the reservation, starts paused, arms and resumes.
+Ordinary renewal messages cannot start a VM.
+
+After launch, `ProtectedVmHost::drive_renewals` takes the receiver for one
+execution on the thread that owns the binding. The last journal entry must
+match the driver's instance handle and run UUID. The supervisor must own
+the permit's authority store, have applied the required revocations and
+agree with the control admission on the host boot and supervisor origin.
+It ticks before each message and while idle. If attachment fails or the
+sender disconnects, the supervisor keeps checking the existing deadline.
+The caller must inspect the returned inventory and escalate an unconfirmed
+stop.
+
+The local VM test uses an in-memory driver, the SQLite control store and
+enrolment mTLS. It checks the admission while the VM is still stopped,
+then renews the same run and observes expiry. Production still needs a VM
+executor, terminal cleanup of admissions, a separate supervisor process and
+platform timing evidence. The VM runner remains disconnected from `serve`.
+
 The host renews over the enrolled mutual-TLS connection on a five-second
 cadence. It divides the contact budget among the advertised endpoints,
 rotates the starting endpoint and prefers the most recent endpoint that
