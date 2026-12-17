@@ -217,6 +217,64 @@ reusing the guest. The probe exercises one local voter and an independent
 watchdog on each host. Neither run moves a workload between hosts or
 tests daemon death, partitions or failover.
 
+## Move the stateless VM between workers
+
+This rehearsal needs approval for a native KVM run. Use the same
+supervised build, manifest, media and pins as the renewal probes. The
+reviewed revision must include the ignored daemon test
+`real_kvm_move_between_supervisors`. Stage it on `cnv-lab-c1`,
+`cnv-lab-h1` and `cnv-lab-h2`. Use Node 24.11 or later on the Mac.
+New phase 1 guests include the Ubuntu Node runtime for relaying the
+supervisor connections. A retained guest without `/usr/bin/node` needs
+fresh provisioning. The probe checks the runtime, ignored test and three
+distinct Linux boot IDs before sending the kernel and initramfs.
+
+```bash
+set -euo pipefail
+move="$evidence/move-$(uuidgen)"
+"$lab" move-probe cnv-lab-c1 "$PIN" "$IMAGE" "$IMAGE_SHA256" \
+  "$BUSYBOX" "$BUSYBOX_SHA256" "$BUILD_DIR/phase1.json" "$move"
+jq -e --arg pin "$PIN" --arg commit "$COMMIT" '
+  .pin == $pin and .commit == $commit and
+  .guests.source == "cnv-lab-h1" and .guests.destination == "cnv-lab-h2" and
+  .evidence.control.run == .run
+' "$move/move.json"
+```
+
+The last argument must be a new directory under a private evidence
+directory. The launcher creates it and holds the phase 1 lifecycle lock.
+It contacts only the three named, ready slots via Lima's management
+connections. Each guest runs a non-root service with a private temporary
+directory, a read-only runtime and read-only media. Both hosts hash the
+same raw base, kernel, initramfs, architecture, command line and boot
+marker. A relay check on both private Unix socket paths requires a reply
+after the grant direction closes. The guests start the native test only
+after both checks pass.
+
+| Guest | Required evidence |
+| --- | --- |
+| c1 | Four local SQLite voters with in-memory Raft links. The coordinator forwards signed placement and renewal over loopback mTLS. It checks refusal of early reassignment, applies the source stop on all voters, issues a new permit and verifies that replaying the source stop leaves the new admission intact. |
+| h1 | The source supervisor boots and renews the stateless VM. After grant delivery ends it observes the watchdog halt and reports the confirmed stop over the return path. |
+| h2 | The destination supervisor waits for a new permit for the same workload, boots a fresh execution and repeats the expiry and reporting checks. |
+
+Require exit zero and retain the whole directory. `inputs.json` identifies
+the requested run. The three raw records are `control.json`, `source.json`
+and `destination.json`. The launcher writes `move.json` only after all
+three tests pass and the receipts agree on their run, media, boot IDs,
+execution identities, permits and workload. Use Control's grant indices
+and subsequent read barriers to order the move. Compare boot-clock times
+only within one worker. The combined record stores nanoseconds as decimal
+strings to preserve precision.
+
+Allow 670 seconds per transient service, five seconds for shutdown and
+830 seconds overall including transfer. On failure check
+`canaveral-lab-move-<run>.service` on all three guests using the UUID
+in `inputs.json`. Retain any reported private `.move-*` directory under
+`/opt/canaveral-lab` until disposal is confirmed. Use a fresh evidence
+directory for the next run. This rehearsal relies on a cooperative
+source, has no workload network or persistent disk, and leaves host loss,
+independent voter machines and production dispatch unverified.
+
 ## Provision and build
 
 Set `CANAVERAL_LAB_PROFILE=cluster` and set `CANAVERAL_LAB_HOME` to a

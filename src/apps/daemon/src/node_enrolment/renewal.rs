@@ -242,6 +242,8 @@ pub(super) struct Lane {
     pub(super) test_clock: Option<Arc<dyn Fn() -> (Uuid, LeaseInstant) + Send + Sync>>,
     #[cfg(test)]
     pub(super) before_write: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub(super) signing_calls: std::sync::atomic::AtomicU64,
 }
 
 impl Lane {
@@ -272,6 +274,8 @@ impl Lane {
             test_clock: None,
             #[cfg(test)]
             before_write: None,
+            #[cfg(test)]
+            signing_calls: Default::default(),
         }
     }
 
@@ -846,6 +850,10 @@ pub(super) async fn grant(
                 if committed != &command {
                     return Err(Refused::RequestConflict);
                 }
+                #[cfg(test)]
+                guard_clock
+                    .signing_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 sign_grant(evidence, committed, &key)
             },
         )

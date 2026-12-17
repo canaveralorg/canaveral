@@ -90,6 +90,35 @@ impl WorkingDirectory {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
+    fn managed_serve(&self) -> Command {
+        let mut command = Command::new(BIN);
+        command
+            .args(["serve", "--system", "--config"])
+            .arg(&self.config)
+            .arg("--state-dir")
+            .arg(self.path().join("state"))
+            .arg("--runtime-dir")
+            .arg(self.path().join("run"))
+            .kill_on_drop(true);
+        command
+    }
+
+    async fn stage_managed_join(&self) {
+        let report = self.path().join("run/status.json");
+        let before = std::fs::read(&report).ok();
+        let output = timeout(TIMEOUT, self.managed_serve().arg("--stage-join").output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!self.path().join("state/store").exists());
+        assert_eq!(std::fs::read(report).ok(), before);
+    }
+
     fn path(&self) -> &Path {
         self.root.path()
     }
@@ -2021,6 +2050,13 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
             leader.kill().await;
         }
         drop(reserved);
+        std::fs::write(
+            &host.config,
+            json!({"installed_join":true,"control":true,"host":false,"replication_bind":address})
+                .to_string(),
+        )
+        .unwrap();
+        host.stage_managed_join().await;
         let mut daemon =
             Daemon::from_child(start("add learner", host, api.port(), raft, join.port())).await;
         assert_eq!(daemon.address, api);
@@ -2954,6 +2990,12 @@ async fn joined_daemon_reports_over_mtls_and_survives_restart() {
     );
 
     let mut staged_position = None;
+    std::fs::write(
+        &member.config,
+        br#"{"installed_join":true,"control":false}"#,
+    )
+    .unwrap();
+    member.stage_managed_join().await;
     let learner = WorkingDirectory::new();
     let learner_address = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     for round in 0..3 {
@@ -2999,7 +3041,12 @@ async fn joined_daemon_reports_over_mtls_and_survives_restart() {
             store.shutdown().await.unwrap();
             daemon = Daemon::from_child(start_control(api_port, enrolment_port)).await;
         }
-        let mut child = Daemon::command(&member, 0).spawn().unwrap();
+        let mut child = member
+            .managed_serve()
+            .args(["--output", "json"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
         let stderr = child.stderr.take().unwrap();
         timeout(TIMEOUT, async {
             let mut messages = BufReader::new(stderr).lines();
@@ -3013,6 +3060,19 @@ async fn joined_daemon_reports_over_mtls_and_survives_restart() {
         })
         .await
         .expect("joined daemon did not establish authenticated contact");
+        timeout(TIMEOUT, async {
+            loop {
+                let status = member.local_status().await;
+                if status["memberRunning"] == true {
+                    assert_eq!(status["storePresent"], false);
+                    assert!(status["raftRunning"].is_null());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
         let control_set = daemon.cli(&control, &["node", "control-set"]).await;
         if round == 1 {
             let awaiting = control_set["awaitingConfirmation"].as_array().unwrap();

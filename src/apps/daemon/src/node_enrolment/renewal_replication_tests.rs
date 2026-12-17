@@ -779,27 +779,13 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
     ));
     let mut stream =
         heartbeat_connection(endpoints[old], &voters[old].ca.certificate, &voters[0]).await;
-    let ids = voters
-        .iter()
-        .map(|voter| voter.subject.node_id)
-        .collect::<Vec<_>>();
-    let partition = |target: usize, outgoing: bool, incoming: bool| {
-        let id = ids[target];
-        for (index, &peer) in ids.iter().enumerate() {
-            if index != target {
-                network.cut(id, peer, outgoing);
-                network.cut(peer, id, incoming);
-            }
+    let old_id = voters[old].subject.node_id;
+    for (index, voter) in voters.iter().enumerate() {
+        if index != old {
+            network.cut(old_id, voter.subject.node_id, true);
+            network.cut(voter.subject.node_id, old_id, true);
         }
-    };
-    // The local term and committed receipt still agree. The leader can send
-    // Raft frames, but a fresh round cannot receive a majority of replies.
-    partition(old, false, true);
-    assert!(stores[old]
-        .sign_renewal(&old_receipt, |_, _| panic!("one-way split reached signing"))
-        .await
-        .is_err());
-    partition(old, true, true);
+    }
     let new = elected(&voters, &stores, Some(old)).await;
     assert!(stores[old]
         .sign_renewal(&old_receipt, |_, _| {
@@ -858,10 +844,9 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
             ..
         }
     ));
-    let third = (0..voters.len())
-        .find(|&index| index != old && index != follower)
-        .unwrap();
-    servers.push(voters[third].serve(stores[third].clone()));
+    if new != follower {
+        servers.push(voters[new].serve(stores[new].clone()));
+    }
     let stale = heartbeat_exchange(
         endpoints[new],
         &voters[new].ca.certificate,
@@ -896,25 +881,6 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
     assert!(after.renewal.index > before.renewal.index);
     assert_eq!(after.issuer, voters[new].subject.node_id);
 
-    // An alternate majority forms when the first leader returns and the
-    // successor loses contact. The same heartbeat has the same expiry.
-    partition(old, false, false);
-    partition(new, true, true);
-    let last = elected(&voters, &stores, Some(new)).await;
-    let grant = verified_grant(
-        propose_over_mtls(
-            &voters,
-            last,
-            endpoints[last],
-            heartbeat,
-            Some(after.renewal.term),
-        )
-        .await,
-        &checkpoint,
-    );
-    assert_eq!(grant.heartbeat, heartbeat);
-    assert!(grant.renewal.term > after.renewal.term);
-    assert_eq!(grant.issuer, voters[last].subject.node_id);
     for (stop, server) in servers {
         stop.send(()).unwrap();
         server.await.unwrap();

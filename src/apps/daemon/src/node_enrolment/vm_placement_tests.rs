@@ -1,3 +1,6 @@
+use super::super::renewal_replication_tests::{
+    connect_heartbeat, elected, four_vm_voters, send_heartbeat, TestVoter, CLUSTER,
+};
 use super::*;
 use crate::node_enrolment::{first_placement::VmClaim, member};
 use canaveral_supervisor::{BootClock, Timing, TimingLimits};
@@ -8,6 +11,9 @@ use canaverald::{
     compute::protected::{ProtectedRefusal, ProtectedVmHost},
     control_renewal::{HostHeartbeats, HostRenewalTrust},
 };
+
+#[path = "vm_placement_tests/turnover.rs"]
+mod turnover;
 
 #[tokio::test]
 async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls() {
@@ -54,7 +60,7 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         subject,
     };
     let (terminal, next, admission, retry) =
-        supervise(&store, &client, &checkpoint, work, false, async |_| {}).await;
+        supervise(&store, &client, &checkpoint, work, false).await;
     let generation = terminal.execution.execution_generation;
     let report = terminal.report;
     assert_eq!(report.exits, 1);
@@ -553,7 +559,46 @@ async fn supervise(
     checkpoint: &Checkpoint,
     work: PermanentWork,
     drain: bool,
-    before_expiry: impl AsyncFnOnce(Heartbeat),
+) -> (placement::VmStop, Heartbeat, LeaseAdmission, VmClaim) {
+    supervise_during(
+        store,
+        client,
+        checkpoint,
+        work,
+        drain,
+        2 * DEADLINE,
+        async |_, grant, _| grant,
+    )
+    .await
+}
+
+struct LiveRun<'a> {
+    transport: &'a HostHeartbeats,
+    driver: &'a MemoryDriver,
+    clock: &'a BootClock,
+}
+
+impl LiveRun<'_> {
+    // Every grant arrives one simulated second late. Synchronize with the
+    // supervisor before advancing to the next heartbeat interval.
+    async fn deliver(&self, reply: VerifiedEnvelope) {
+        let delivery = Duration::from_secs(1);
+        self.driver.advance(delivery);
+        self.transport.deliver(reply).await;
+        self.transport.record_request(None).await.unwrap().unwrap();
+        self.driver
+            .advance(canaveral_supervisor::renewal::HEARTBEAT_INTERVAL - delivery);
+    }
+}
+
+async fn supervise_during(
+    store: &SqliteStore,
+    client: &VmClient,
+    checkpoint: &Checkpoint,
+    work: PermanentWork,
+    drain: bool,
+    wall_budget: Duration,
+    during_lease: impl AsyncFnOnce(LiveRun<'_>, Heartbeat, LeaseAdmission) -> Heartbeat,
 ) -> (placement::VmStop, Heartbeat, LeaseAdmission, VmClaim) {
     let directory = tempfile::tempdir().unwrap();
     let subject = client.subject;
@@ -713,8 +758,17 @@ async fn supervise(
         .verified_vm(other, subject, controller, checkpoint)
         .is_err());
     assert!(contact(other).await.is_err());
+    // On an assertion failure or a cancelled fixture the independent
+    // supervisor must not be stranded waiting for a frozen driver clock.
+    struct FinishClock(Arc<MemoryDriver>);
+    impl Drop for FinishClock {
+        fn drop(&mut self) {
+            self.0.advance(Duration::from_nanos(2 * LEASE_DURATION_NS));
+        }
+    }
+    let finish = FinishClock(driver.clone());
     release.send((admission, verified)).unwrap();
-    let progress = tokio::time::timeout(2 * DEADLINE, async {
+    let progress = tokio::time::timeout(wall_budget, async {
         let first = transport.record_request(None).await.unwrap().unwrap();
         assert_eq!(first.execution, heartbeat.execution);
         assert!(first.request.challenge > heartbeat.request.challenge);
@@ -728,7 +782,12 @@ async fn supervise(
         );
         let (_, now) = clock.sample().unwrap();
         let advance = now.0 - initial.0;
-        assert!(advance > 0 && advance < LEASE_DURATION_NS);
+        let interval = canaveral_supervisor::renewal::HEARTBEAT_INTERVAL;
+        assert!(
+            advance > 0
+                && Duration::from_nanos(advance) + interval
+                    < Duration::from_nanos(LEASE_DURATION_NS)
+        );
         driver.advance(Duration::from_nanos(advance));
         let next = transport.record_request(None).await.unwrap().unwrap();
         let reply = member::submit_heartbeat(
@@ -744,13 +803,21 @@ async fn supervise(
             panic!("renewal refused")
         };
         assert_eq!(renewal.heartbeat, next);
-        transport.deliver(reply).await;
-        // A FIFO barrier ensures that the binding consumed the signed grant.
-        transport.record_request(None).await.unwrap().unwrap();
-        driver.advance(Duration::from_nanos(LEASE_DURATION_NS - advance));
+        let live = LiveRun {
+            transport: &transport,
+            driver: &driver,
+            clock: &clock,
+        };
+        live.deliver(reply).await;
+        let latest = during_lease(live, next, admission).await;
+        driver.advance(Duration::from_nanos(LEASE_DURATION_NS - advance) - interval);
         // Only the owning binding can see Running and issue another request.
         let renewed = transport.record_request(None).await.unwrap().unwrap();
         assert_eq!(renewed.execution, heartbeat.execution);
+        assert_eq!(
+            renewed.request.sent.0 + advance,
+            latest.request.sent.0 + LEASE_DURATION_NS
+        );
         if drain {
             let held = control_command(
                 store,
@@ -774,28 +841,43 @@ async fn supervise(
             // The owner continues to hold this execution until expiry.
             transport.record_request(None).await.unwrap().unwrap();
         }
-        before_expiry(renewed).await;
+        // Check the final tick, not just eventual expiry. The FIFO reply
+        // requires a running, armed owner at this exact driver time.
+        driver.advance(Duration::from_nanos(advance - 1));
+        let last = transport.record_request(None).await.unwrap().unwrap();
+        assert_eq!(last.execution, heartbeat.execution);
+        assert_eq!(
+            last.request.sent.0 + 1,
+            latest.request.sent.0 + LEASE_DURATION_NS
+        );
+        if latest != next {
+            assert!(last.request.sent.0 > next.request.sent.0 + LEASE_DURATION_NS);
+        }
+        driver.advance(Duration::from_nanos(1));
+        let stopped = completion.await.unwrap();
         drop(transport);
-        driver.advance(Duration::from_nanos(advance));
-        (completion.await.unwrap(), next)
+        (stopped, latest)
     })
     .await;
-    if progress.is_err() {
-        driver.advance(Duration::from_nanos(2 * LEASE_DURATION_NS));
-    }
     let ((exit, run, stopped), next) =
         progress.expect("VM supervisor failed to reach renewal or expiry");
     runner.join().unwrap().unwrap();
+    drop(finish);
     exit.attachment.unwrap();
     assert_eq!(exit.report.inventory.state(), VmState::Stopped);
     assert_eq!(run.generation, generation);
-    assert!(
-        exit.report.inventory.last_execution_by().is_some(),
-        "missing generation-matched halt proof"
-    );
     let expiry = exit.report.protected_lease_expired.unwrap();
     assert_eq!(expiry.execution, generation);
     assert_eq!(expiry.due.0, next.request.sent.0 + LEASE_DURATION_NS);
+    assert_eq!(
+        exit.report.inventory.last_execution_by(),
+        Some(expiry.due),
+        "missing or late generation-matched halt proof"
+    );
+    eprintln!(
+        "run {generation} simulated ns since granted heartbeat: halt {}",
+        expiry.due.0 - next.request.sent.0
+    );
 
     let report = stopped.expect("the supervisor must confirm this generation's halt");
     (
@@ -909,7 +991,7 @@ async fn drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_sto
     let (stop, server) =
         serve_renewal_listener(listener, store.clone(), directory.path().to_owned(), lane);
     let (first, renewed, admitted, first_claim) =
-        supervise(&store, &source, &checkpoint, work, true, async |_| {}).await;
+        supervise(&store, &source, &checkpoint, work, true).await;
     let authority = store.leader_command_authority().await.unwrap();
     let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
     let command = renewal::prepare(renewed, &roster, admitted, authority).unwrap();
@@ -999,15 +1081,8 @@ async fn drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_sto
     assert_eq!(store.renewal_cutoff().await.unwrap(), Some(cutoff));
     assert!(source.authorize(first_claim).await.is_err());
     let replacement = move_stopped(&store, &source, &destination, work, destination_revision).await;
-    let (second, renewed, current, _) = supervise(
-        &store,
-        &destination,
-        &checkpoint,
-        replacement,
-        false,
-        async |_| {},
-    )
-    .await;
+    let (second, renewed, current, _) =
+        supervise(&store, &destination, &checkpoint, replacement, false).await;
     let authority = store.leader_command_authority().await.unwrap();
     let command = renewal::prepare(renewed, &roster, current, authority).unwrap();
     let destination_receipt = store
@@ -1092,9 +1167,266 @@ async fn move_stopped(
 
 #[tokio::test]
 async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader() {
-    use super::super::renewal_replication_tests::{
-        connect_heartbeat, elected, four_vm_voters, CLUSTER,
-    };
+    four_voter_move(Cut::AfterDrain).await;
+}
+
+#[tokio::test]
+async fn deposed_leader_refuses_a_live_vm_heartbeat_and_the_host_stops_at_the_last_grant() {
+    four_voter_move(Cut::WhileRunning).await;
+}
+
+#[tokio::test]
+async fn one_way_raft_cut_deposes_the_old_leader_before_the_live_vm_moves() {
+    four_voter_move(Cut::OneWay).await;
+}
+
+#[tokio::test]
+async fn live_vm_renews_between_two_elections_and_moves_only_after_the_second_deadline() {
+    four_voter_move(Cut::Successive).await;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cut {
+    WhileRunning,
+    OneWay,
+    Successive,
+    AfterDrain,
+}
+
+fn assert_unavailable(reply: Reply) {
+    assert!(matches!(
+        reply,
+        Reply::RenewalRefused {
+            reason: renewal::Refused::Unavailable,
+            leader: None,
+            not_submitted: false,
+        }
+    ));
+}
+
+struct Partition<'a> {
+    old: usize,
+    voters: &'a [TestVoter],
+    stores: &'a [Arc<SqliteStore>],
+    network: &'a canaveral_store::replication::MemoryNetwork,
+    endpoint: SocketAddr,
+    source: (&'a KeyPair, &'a Issued),
+    lane: &'a Arc<renewal::Lane>,
+    checkpoint: &'a Checkpoint,
+    authority: canaveral_store::replication::LeaderCommandAuthority,
+    roster: &'a canaveral_supervisor::renewal::Roster,
+}
+
+impl Partition<'_> {
+    fn split(&self, left: &[usize]) {
+        for (i, a) in self.voters.iter().enumerate() {
+            for (j, b) in self.voters.iter().enumerate() {
+                if i != j {
+                    self.network.cut(
+                        a.subject.node_id,
+                        b.subject.node_id,
+                        left.contains(&i) != left.contains(&j),
+                    );
+                }
+            }
+        }
+    }
+
+    // A partition can prevent a new handshake as the listener refreshes
+    // its TLS snapshot. Require a reply on an already authenticated connection.
+    async fn connect(&self) -> tokio_rustls::client::TlsStream<TcpStream> {
+        connect_heartbeat(
+            self.endpoint,
+            &self.voters[self.old].ca.certificate,
+            self.source,
+        )
+        .await
+    }
+
+    async fn refuse_heartbeat(
+        &self,
+        cut: Cut,
+        transport: &HostHeartbeats,
+        last_granted: Heartbeat,
+        admission: LeaseAdmission,
+        work: PermanentWork,
+    ) -> (usize, Heartbeat) {
+        let (old, voters, stores, authority) = (self.old, self.voters, self.stores, self.authority);
+        let store = &stores[old];
+        let calls = &self.lane.signing_calls;
+        let signed = calls.load(Ordering::SeqCst);
+        assert!(signed > 0);
+        let cutoff = store.renewal_cutoff().await.unwrap().unwrap();
+        let mut stream = self.connect().await;
+        if cut == Cut::OneWay {
+            for (index, voter) in voters.iter().enumerate() {
+                if index != old {
+                    self.network
+                        .cut(voters[old].subject.node_id, voter.subject.node_id, true);
+                }
+            }
+        } else {
+            self.split(&[old]);
+        }
+        // Leave time in the six-second session for the one-second request.
+        let (new, leader) = tokio::time::timeout(Duration::from_secs(4), async {
+            let new = elected(voters, stores, Some(old)).await;
+            let leader = stores[new].leader_command_authority().await.unwrap();
+            assert!(leader.term > authority.term);
+            assert_eq!(leader.membership, authority.membership);
+
+            // A two-way cut leaves the former leader unaware of its successor.
+            // With only outgoing frames cut, higher-term traffic can still arrive.
+            if cut == Cut::OneWay {
+                let mut tick = tokio::time::interval(Duration::from_millis(20));
+                while store.leader_command_authority().await.is_ok() {
+                    tick.tick().await;
+                }
+
+                assert!(store.health().await.unwrap().raft_running);
+            } else {
+                assert_eq!(store.leader_command_authority().await.unwrap(), authority);
+            }
+
+            self.lane.check_membership(store).await.unwrap();
+            (new, leader)
+        })
+        .await
+        .expect("no successor and matching local role before the heartbeat window");
+        // Only a live, armed guest can originate this new challenge.
+        let fresh = transport.record_request(None).await.unwrap().unwrap();
+        assert_eq!(fresh.execution, last_granted.execution);
+        assert_eq!(fresh.request.origin, last_granted.request.origin);
+        assert_eq!(fresh.policy, last_granted.policy);
+        assert!(fresh.request.challenge > last_granted.request.challenge);
+        assert!(fresh.request.sent > last_granted.request.sent);
+        assert_eq!(fresh.term_floor, authority.term);
+        let command = renewal::prepare(fresh, self.roster, admission, authority).unwrap();
+        eprintln!(
+            "{cut:?}: voter {old} term {} lost quorum to voter {new} term {}, run {} simulated ns since granted heartbeat: fresh request {}",
+            authority.term, leader.term, fresh.execution.generation, fresh.request.sent.0 - last_granted.request.sent.0
+        );
+        let attempt = Some(renewal::Attempt::with_budget(
+            authority.term,
+            false,
+            Duration::from_secs(1),
+        ));
+        send_heartbeat(&mut stream, fresh, attempt).await;
+        let reply = tokio::time::timeout(DEADLINE, read_frame::<Reply>(&mut stream, REPLY_LIMIT))
+            .await
+            .expect("deposed leader did not answer")
+            .unwrap();
+        assert_unavailable(reply);
+        // The listener can refuse while loading its snapshot, or its
+        // request budget can expire first. Exercise the decoded request
+        // separately on the same lane, outside the listener timeout.
+        // Even a follower needs an outbound barrier RPC to return a hint.
+        let ca = &voters[old].ca;
+        let envelope = STANDARD.encode(Message::Request(fresh).encode().unwrap());
+        let (decision, barrier) = tokio::join!(
+            renewal::answer(
+                store,
+                (OrdinaryRenewal::FixedEpoch, self.lane),
+                Some(self.checkpoint),
+                self.source.1.subject,
+                (&ca.certificate, &ca.private_key),
+                &envelope,
+                attempt,
+            ),
+            store.leader_barrier(),
+        );
+        assert_unavailable(decision);
+        assert!(matches!(
+            barrier,
+            Err(canaveral_store::replication::LeaderBarrierError::QuorumUnavailable)
+        ));
+        assert_eq!(calls.load(Ordering::SeqCst), signed);
+        assert_eq!(store.renewal_cutoff().await.unwrap(), Some(cutoff));
+        assert!(matches!(
+            store
+                .lookup_renewal_confirmation(authority.term, &command)
+                .await,
+            Err(canaveral_store::replication::RenewalError::ConfirmationUnavailable)
+        ));
+        assert_eq!(
+            unassign(
+                &stores[new],
+                voters[new].subject.actor(),
+                self.source.1.subject,
+                work
+            )
+            .await,
+            Applied::Rejected(ErrorCode::PermanentBusy)
+        );
+        assert_eq!(
+            transport
+                .record_request(Some(fresh.request.challenge))
+                .await,
+            Some(Ok(fresh))
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), signed);
+        (new, fresh)
+    }
+
+    async fn reject_stop(&self, first: &placement::VmStop, admitted: LeaseAdmission) -> usize {
+        let (old, voters, stores) = (self.old, self.voters, self.stores);
+        let store = &stores[old];
+        // A confirmed halt is local evidence only. Two voters cannot commit
+        // the report. Keep both host connections outside the Raft partition.
+        let pair = (old + 1) % stores.len();
+        let before = store.leader_barrier().await.unwrap().through.index;
+        for replica in stores {
+            assert_eq!(admission_for_run(replica, first).await, Some(admitted));
+            assert_eq!(replica.health().await.unwrap().last_applied, Some(before));
+        }
+        let mut stream = self.connect().await;
+        eprintln!("four-voter split: original leader {old}, partner {pair}");
+        self.split(&[old, pair]);
+        let send_stop = async {
+            write_frame(
+                &mut stream,
+                &Request::PlacementV1 {
+                    request: placement::Request::ReportVmStop {
+                        nonce: Uuid::new_v4(),
+                        stop: Box::new(first.clone()),
+                    },
+                },
+                REQUEST_LIMIT,
+            )
+            .await
+            .unwrap();
+            read_frame::<Reply>(&mut stream, REPLY_LIMIT).await.unwrap()
+        };
+        let (report, barrier) = tokio::join!(
+            tokio::time::timeout(DEADLINE, send_stop),
+            store.leader_barrier()
+        );
+        let report = report.expect("no reply to the stop during the split");
+        assert!(matches!(
+            barrier,
+            Err(canaveral_store::replication::LeaderBarrierError::QuorumUnavailable)
+        ));
+        assert!(
+            matches!(
+                report,
+                Reply::Rejected {
+                    code: ErrorCode::Unavailable
+                }
+            ),
+            "expected the isolated pair to refuse the stop as unavailable"
+        );
+        // Linearizable admission queries cannot complete without a majority.
+        // No replica has applied anything since it confirmed the admission.
+        for replica in stores {
+            assert_eq!(replica.health().await.unwrap().last_applied, Some(before));
+        }
+
+        self.split(&[old]);
+        elected(voters, stores, Some(old)).await
+    }
+}
+
+async fn four_voter_move(cut: Cut) {
     let _cluster = CLUSTER.lock().await;
     let (mut voters, stores, network, operator) = four_vm_voters().await;
     let old = elected(&voters, &stores, None).await;
@@ -1129,9 +1461,10 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
     let (other_key, other) = peers.next().unwrap();
     let revision = ensure_vm_capacity(store, operator, other.subject).await;
     let mut listeners = Vec::new();
+    let mut lanes = Vec::new();
     let mut addresses = Vec::new();
     for (store, voter) in stores.iter().zip(&mut voters) {
-        let lane = renewal::Lane::for_fixed_roster(store).await.unwrap();
+        let lane = Arc::new(renewal::Lane::for_fixed_roster(store).await.unwrap());
         assert!(lane.permits_placement(&roster, LeaseBinding::Vm));
         for different in &changed {
             assert!(!lane.permits_placement(different, LeaseBinding::Vm));
@@ -1141,7 +1474,7 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
             LeaseBinding::Container {
                 work,
                 launch: Fingerprint::of(b"container"),
-            },
+            }
         ));
         let listener = voter.listener.take().unwrap();
         addresses.push(listener.local_addr().unwrap());
@@ -1149,8 +1482,9 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
             listener,
             store.clone(),
             voter.directory.path().to_owned(),
-            Arc::new(lane),
+            lane.clone(),
         ));
+        lanes.push(lane);
     }
     let mut source = VmClient {
         key,
@@ -1163,64 +1497,85 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
         drop(connect_heartbeat(*address, &voter.ca.certificate, (&source.key, &issued)).await);
     }
     let authority = store.leader_command_authority().await.unwrap();
-    let refuse_through_one_way_split = async |request: Heartbeat| {
-        use super::super::renewal_replication_tests::send_heartbeat;
-        use canaveral_store::replication::{
-            ControlEndpoints, MembershipChange, MembershipError, MembershipIntent,
-        };
-        assert_eq!(
-            store
-                .prepare_membership(MembershipIntent {
-                    operation_id: Uuid::new_v4(),
-                    expected_revision: authority.membership,
-                    change: MembershipChange::UpdateEndpoints {
-                        identity: voters[old].subject.replication_identity(),
-                        endpoints: ControlEndpoints::default(),
-                        leaf_spki: None,
-                    },
-                })
-                .await,
-            Err(MembershipError::PolicyRefused)
-        );
-        let mut stream = connect_heartbeat(
-            addresses[old],
-            &voters[old].ca.certificate,
-            (&source.key, &issued),
-        )
-        .await;
-        let leader = voters[old].subject.node_id;
-        let followers = voters
-            .iter()
-            .map(|voter| voter.subject.node_id)
-            .filter(|&id| id != leader);
-        for id in followers.clone() {
-            network.cut(id, leader, true);
-        }
-        let attempt = renewal::Attempt::new(authority.term, false);
-        send_heartbeat(&mut stream, request, Some(attempt)).await;
-        let reply = read_frame::<Reply>(&mut stream, REPLY_LIMIT).await.unwrap();
-        for id in followers {
-            network.cut(id, leader, false);
-        }
-        assert!(matches!(
-            reply,
-            Reply::RenewalRefused {
-                reason: renewal::Refused::Unavailable,
-                ..
-            } | Reply::Rejected {
-                code: ErrorCode::Unavailable
-            }
-        ));
+    let mut partition = Partition {
+        old,
+        voters: &voters,
+        stores: &stores,
+        network: &network,
+        endpoint: addresses[old],
+        source: (&source.key, &issued),
+        lane: &lanes[old],
+        checkpoint: &checkpoint,
+        authority,
+        roster: &roster,
     };
-    let (first, renewed, admitted, first_claim) = supervise(
+    let mut live_successor = None;
+    let (first, renewed, admitted, first_claim) = supervise_during(
         store,
         &source,
         &checkpoint,
         work,
-        true,
-        refuse_through_one_way_split,
+        cut == Cut::AfterDrain,
+        // Two elections each include a listener refusal and a separate
+        // quorum read. Bound wall time independently of the VM's lease clock.
+        if cut == Cut::Successive {
+            5 * DEADLINE
+        } else {
+            2 * DEADLINE
+        },
+        async |live, mut last_granted, admission| {
+            if cut == Cut::AfterDrain {
+                return last_granted;
+            }
+            if cut == Cut::OneWay {
+                use canaveral_store::replication::{
+                    ControlEndpoints, MembershipChange, MembershipError, MembershipIntent,
+                };
+                assert_eq!(
+                    store
+                        .prepare_membership(MembershipIntent {
+                            operation_id: Uuid::new_v4(),
+                            expected_revision: authority.membership,
+                            change: MembershipChange::UpdateEndpoints {
+                                identity: voters[old].subject.replication_identity(),
+                                endpoints: ControlEndpoints::default(),
+                                leaf_spki: None,
+                            },
+                        })
+                        .await,
+                    Err(MembershipError::PolicyRefused)
+                );
+            }
+            let (mut new, refused) = partition
+                .refuse_heartbeat(cut, live.transport, last_granted, admission, work)
+                .await;
+            if cut == Cut::Successive {
+                partition.split(&[]);
+                partition.old = new;
+                partition.endpoint = addresses[new];
+                partition.lane = &lanes[new];
+                partition.authority = stores[new].leader_command_authority().await.unwrap();
+                assert!(partition.authority.term > authority.term);
+                assert_eq!(partition.authority.membership, authority.membership);
+                let grant = partition
+                    .renew_after_election(live.clock, refused, admission)
+                    .await;
+                live.deliver(grant).await;
+                last_granted = refused;
+                (new, _) = partition
+                    .refuse_heartbeat(cut, live.transport, last_granted, admission, work)
+                    .await;
+            }
+            live_successor = Some(new);
+            last_granted
+        },
     )
     .await;
+    // For successive cuts the intermediate voter issued the final grant.
+    // The original voter is eligible to lead again.
+    let old = partition.old;
+    let store = &stores[old];
+    let authority = partition.authority;
     let command = renewal::prepare(renewed, &roster, admitted, authority).unwrap();
     let receipt = store
         .lookup_renewal_confirmation(authority.term, &command)
@@ -1234,90 +1589,32 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
     assert_eq!(evidence.membership, authority.membership);
     assert_eq!(evidence.issuer, voters[old].subject.replication_identity());
 
-    // A confirmed halt is local evidence only. Two voters cannot commit
-    // the report. Keep both host connections outside the Raft partition.
-    let pair = (old + 1) % stores.len();
-    let split = |left: &[usize]| {
-        for (i, a) in voters.iter().enumerate() {
-            for (j, b) in voters.iter().enumerate() {
-                if i != j {
-                    network.cut(
-                        a.subject.node_id,
-                        b.subject.node_id,
-                        left.contains(&i) != left.contains(&j),
-                    );
-                }
-            }
+    let new = match cut {
+        Cut::WhileRunning | Cut::OneWay | Cut::Successive => {
+            live_successor.expect("election during the active lease")
         }
+        Cut::AfterDrain => partition.reject_stop(&first, admitted).await,
     };
-    let before = store.leader_barrier().await.unwrap().through.index;
-    for replica in &stores {
-        assert_eq!(admission_for_run(replica, &first).await, Some(admitted));
-        assert_eq!(replica.health().await.unwrap().last_applied, Some(before));
-    }
-    // A partition can prevent a new handshake as the listener refreshes
-    // its TLS snapshot. Require a reply to the frame on an existing stream.
-    let mut stream = connect_heartbeat(
-        addresses[old],
-        &voters[old].ca.certificate,
-        (&source.key, &issued),
-    )
-    .await;
-    eprintln!("four-voter split: original leader {old}, partner {pair}");
-    split(&[old, pair]);
-    let send_stop = async {
-        write_frame(
-            &mut stream,
-            &Request::PlacementV1 {
-                request: placement::Request::ReportVmStop {
-                    nonce: Uuid::new_v4(),
-                    stop: Box::new(first.clone()),
-                },
-            },
-            REQUEST_LIMIT,
-        )
-        .await
-        .unwrap();
-        read_frame::<Reply>(&mut stream, REPLY_LIMIT).await.unwrap()
-    };
-    let (report, barrier) = tokio::join!(
-        tokio::time::timeout(DEADLINE, send_stop),
-        store.leader_barrier()
-    );
-    let report = report.expect("no reply to the stop during the split");
-    assert!(matches!(
-        barrier,
-        Err(canaveral_store::replication::LeaderBarrierError::QuorumUnavailable)
-    ));
-    assert!(
-        matches!(
-            report,
-            Reply::Rejected {
-                code: ErrorCode::Unavailable
-            }
-        ),
-        "expected the isolated pair to refuse the stop as unavailable"
-    );
-    // Linearizable admission queries cannot complete without a majority.
-    // No replica has applied anything since it confirmed the admission.
-    for replica in &stores {
-        assert_eq!(replica.health().await.unwrap().last_applied, Some(before));
-    }
-
-    // The other three can elect a successor and process the exact same
-    // terminal report. The former leader remains disconnected.
-    split(&[old]);
-    let new = elected(&voters, &stores, Some(old)).await;
     eprintln!("four-voter successor {new} replaces {old}");
     assert_ne!(new, old);
     let successor = &stores[new];
     let elected = successor.leader_command_authority().await.unwrap();
     assert!(elected.term > authority.term);
     assert_eq!(elected.membership, authority.membership);
-    assert!(store
+    let refused = store
         .sign_renewal(&receipt, |_, _| panic!("isolated leader reached signing"))
         .await
-        .is_err());
+        .unwrap_err();
+    use canaveral_store::replication::RenewalError;
+    // A follower fails the local term check. A voter that still believes
+    // it leads reaches the quorum read, which cannot complete.
+    assert_eq!(
+        refused,
+        match cut {
+            Cut::OneWay => RenewalError::ConfirmationUnavailable,
+            Cut::WhileRunning | Cut::Successive | Cut::AfterDrain => RenewalError::Unavailable,
+        }
+    );
     assert_eq!(admission_for_run(successor, &first).await, Some(admitted));
     assert_eq!(
         unassign(successor, voters[new].subject.actor(), source.subject, work).await,
@@ -1333,7 +1630,7 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
         )
         .await,
     );
-    source.state = MemberState::vm_lab(addresses[new], issued, &checkpoint);
+    source.state = MemberState::vm_lab(addresses[new], issued.clone(), &checkpoint);
     source.report(&first).await.unwrap();
     assert_eq!(admission_for_run(successor, &first).await, None);
     let destination = VmClient {
@@ -1342,15 +1639,8 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
         state: MemberState::vm_lab(addresses[new], other, &checkpoint),
     };
     let replacement = move_stopped(successor, &source, &destination, work, revision).await;
-    let (second, next, current, _) = supervise(
-        successor,
-        &destination,
-        &checkpoint,
-        replacement,
-        false,
-        async |_| {},
-    )
-    .await;
+    let (second, next, current, _) =
+        supervise(successor, &destination, &checkpoint, replacement, false).await;
     assert_eq!(first.execution.workload_id, second.execution.workload_id);
     assert_ne!(
         first.execution.execution_generation,
@@ -1369,7 +1659,9 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
     assert_eq!(evidence.membership, authority.membership);
     assert_eq!(evidence.issuer, voters[new].subject.replication_identity());
     assert!(confirmed.applied.index > receipt.applied.index);
-    assert!(store.health().await.unwrap().last_applied.unwrap() < confirmed.applied.index);
+    if cut != Cut::OneWay {
+        assert!(store.health().await.unwrap().last_applied.unwrap() < confirmed.applied.index);
+    }
     source.report(&first).await.unwrap();
     assert!(source.authorize(first_claim).await.is_err());
     assert_eq!(admission_for_run(successor, &first).await, None);
@@ -1383,7 +1675,7 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
     );
     successor.sign_renewal(&confirmed, |_, _| ()).await.unwrap();
 
-    split(&[]);
+    partition.split(&[]);
     tokio::time::timeout(2 * DEADLINE, async {
         let mut tick = tokio::time::interval(Duration::from_millis(20));
         while store.health().await.unwrap().last_applied.unwrap() < confirmed.applied.index {
