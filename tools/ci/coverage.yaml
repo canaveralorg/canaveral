@@ -4308,6 +4308,26 @@ coverage:
           - install_commands::installer_commands_report_unsupported_without_touching_state
           - install_commands::installer_commands_are_advertised_only_when_enabled
   - capabilities:
+      - installer-cli:install --mode
+      - installer-cli:install --network-config
+      - installer-cli:install --stage
+    checks:
+      - job: core/installer
+        tests:
+          - canaverald-bin::install_cli::tests::install_dispatches_the_staged_role_and_network
+  - capabilities:
+      - installer-phase:AwaitJoin
+      - installer-change:Staged
+      - feature:installer-joining-services
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::joining_services_stage_and_recover_at_each_journal_boundary
+      - job: core/foundation
+        tests:
+          - durable::three_daemons_grow_and_fence_lost_quorum
+          - durable::joined_daemon_reports_over_mtls_and_survives_restart
+  - capabilities:
       - installer-cli:install --allow-state-format-change
     checks:
       - job: core/installer
@@ -4430,6 +4450,24 @@ coverage:
       - job: core/installer
         tests:
           - canaveral_install::tests::failed_first_activation_can_be_replaced
+  - capabilities:
+      - installer-error:JoinProbe
+      - installer-error:JoinActivation
+      - feature:installer-join-failure-recovery
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::join_probe_preserves_bounded_stderr
+          - canaveral_install::tests::failed_first_join_activation_keeps_identity_for_retry
+  - capabilities:
+      - feature:installer-role-configuration-and-compatibility
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::invalid_deployment_settings_are_refused
+          - canaveral_install::tests::tls_service_health_skips_plain_http_probe
+          - canaveral_install::tests::distributed_bootstrap_writes_config_and_waits_for_network
+          - canaveral_install::tests::verifies_release_with_literal_0_10_0_manifest
   - capabilities:
       - installer-error:Io
       - installer-phase:Prepare

@@ -1,9 +1,29 @@
-use clap::Args;
+use clap::{Args, ValueEnum};
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Mode {
+    Bootstrap,
+    HostJoin,
+    ControlJoin,
+}
 
 #[derive(Args)]
 pub(crate) struct Install {
     #[arg(long, help = "Allow the installer to replace a different state format")]
     allow_state_format_change: bool,
+    #[arg(
+        long,
+        value_enum,
+        help = "Select the service role for a new installation"
+    )]
+    mode: Option<Mode>,
+    #[arg(long, requires = "mode", help = "Network settings as a JSON object")]
+    network_config: Option<String>,
+    #[arg(
+        long,
+        help = "Prepare a joining service without enabling or starting it"
+    )]
+    stage: bool,
 }
 
 #[derive(Args)]
@@ -69,16 +89,42 @@ impl ServiceCommand {
         ) -> canaveral_install::Result<canaveral_install::InstallReport>,
         uninstall: impl FnOnce(canaveral_install::Removal) -> canaveral_install::Result<()>,
     ) -> canaveral_install::Result<Option<serde_json::Value>> {
-        use canaveral_install::{InstallChange, InstallOptions, Removal};
+        use canaveral_install::{Deployment, InstallChange, InstallMode, InstallOptions, Removal};
         match self {
             Self::Install(args) => {
+                let deployment = args
+                    .mode
+                    .map(|mode| {
+                        let network = args.network_config.as_deref().map_or_else(
+                            || Ok(Default::default()),
+                            |json| {
+                                serde_json::from_str(json).map_err(|_| {
+                                    canaveral_install::Error::Invalid(
+                                        "invalid installation network settings",
+                                    )
+                                })
+                            },
+                        )?;
+                        Ok::<_, canaveral_install::Error>(Deployment {
+                            mode: match mode {
+                                Mode::Bootstrap => InstallMode::Bootstrap,
+                                Mode::HostJoin => InstallMode::HostJoin,
+                                Mode::ControlJoin => InstallMode::ControlJoin,
+                            },
+                            network,
+                        })
+                    })
+                    .transpose()?;
                 let report = install(
                     env!("CARGO_PKG_VERSION"),
                     InstallOptions {
                         allow_state_format_change: args.allow_state_format_change,
+                        deployment,
+                        stage: args.stage,
                     },
                 )?;
                 let change = match report.change {
+                    InstallChange::Staged => "staged",
                     InstallChange::Installed => "installed",
                     InstallChange::Repaired => "repaired",
                     InstallChange::Upgraded => "upgraded",
@@ -190,10 +236,41 @@ mod tests {
 
     #[cfg(feature = "installer")]
     #[test]
+    fn install_dispatches_the_staged_role_and_network() {
+        let args = Grammar::try_parse_from([
+            "canaverald",
+            "install",
+            "--mode",
+            "control-join",
+            "--stage",
+            "--network-config",
+            r#"{"replication_bind":"127.0.0.1:8081"}"#,
+        ])
+        .unwrap();
+        args.command
+            .run_with(
+                |_, options| {
+                    assert!(options.stage);
+                    let deployment = options.deployment.unwrap();
+                    assert_eq!(deployment.mode, canaveral_install::InstallMode::ControlJoin);
+                    assert_eq!(
+                        deployment.network.replication_bind,
+                        Some("127.0.0.1:8081".parse().unwrap())
+                    );
+                    Err(canaveral_install::Error::Unhealthy)
+                },
+                |_| unreachable!("install dispatched to uninstall"),
+            )
+            .unwrap_err();
+    }
+
+    #[cfg(feature = "installer")]
+    #[test]
     fn reports_each_install_result_without_serializing_credential_contents() {
         use canaveral_install::{InstallChange, InstallReport};
 
         for (change, name, path) in [
+            (InstallChange::Staged, "staged", None),
             (
                 InstallChange::Installed,
                 "installed",

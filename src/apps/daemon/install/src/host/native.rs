@@ -19,7 +19,7 @@
 //! the starting directory.
 
 use super::{Entry, Host, Kind, Output, MAX_BINARY, ROOT, SCRATCH};
-use crate::{layout::BIND, Error, Layout, Platform, Result, StateFormat, SETUP_FILE};
+use crate::{Error, Layout, Platform, Result, StateFormat, SETUP_FILE};
 use rustix::{
     fd::{AsFd, OwnedFd},
     fs::{self as sys, AtFlags, FileType, Mode, OFlags},
@@ -799,8 +799,8 @@ impl Host for NativeHost {
         uuid::Uuid::new_v4().to_string()
     }
 
-    fn api_ready(&self, deadline: Instant) -> bool {
-        probe_api(BIND.parse().expect("loopback"), deadline)
+    fn api_ready(&self, address: SocketAddr, deadline: Instant) -> bool {
+        probe_api(address, deadline)
     }
 
     fn pause(&self) {
