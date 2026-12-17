@@ -60,8 +60,16 @@ impl StartupRefusal {
 }
 
 fn single_voter(view: &MembershipView, local: Uuid) -> Result<Revision, StartupRefusal> {
+    stable_voters(view, local, 1)
+}
+
+fn stable_voters(
+    view: &MembershipView,
+    local: Uuid,
+    count: usize,
+) -> Result<Revision, StartupRefusal> {
     if view.epoch != LEASE_EPOCH
-        || !matches!(&view.committed.voter_sets[..], [sole] if sole.len() == 1 && sole.contains(&local))
+        || !matches!(&view.committed.voter_sets[..], [voters] if voters.len() == count && voters.contains(&local))
         || !view.committed.learners.is_empty()
     {
         return Err(StartupRefusal::RequiresSingleVoter);
@@ -151,16 +159,10 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
         Err(StartupRefusal::RequiresSingleVoter)
     );
 
-    let fixed = FixedRoster {
-        configuration: roster,
-        changed: Default::default(),
-    };
+    let fixed = FixedRoster::new(roster);
     assert_eq!(fixed.check(&original, local), Ok(()));
     assert_eq!(fixed.check_revision(revision), Ok(()));
-    let moved = FixedRoster {
-        configuration: fixed.configuration.clone(),
-        changed: Default::default(),
-    };
+    let moved = FixedRoster::new(fixed.configuration.clone());
     assert_eq!(
         moved.check_revision(Revision {
             index: 2,
@@ -173,10 +175,7 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
         moved.check_revision(revision),
         Err(Refused::RenewalMembershipChanged)
     );
-    let with_learner = FixedRoster {
-        configuration: fixed.configuration.clone(),
-        changed: Default::default(),
-    };
+    let with_learner = FixedRoster::new(fixed.configuration.clone());
     assert_eq!(
         with_learner.check(&learner, local),
         Err(Refused::RenewalMembershipChanged)
@@ -193,10 +192,21 @@ fn ordinary_renewal_refuses_unsupported_rosters_and_latches_membership_changes()
 
 struct FixedRoster {
     configuration: Configuration,
+    #[cfg(test)]
+    vm_lab_pin: Option<[u8; 32]>,
     changed: std::sync::atomic::AtomicBool,
 }
 
 impl FixedRoster {
+    fn new(configuration: Configuration) -> Self {
+        Self {
+            configuration,
+            #[cfg(test)]
+            vm_lab_pin: None,
+            changed: Default::default(),
+        }
+    }
+
     fn mark_changed(&self) -> Refused {
         use std::sync::atomic::Ordering;
         if !self.changed.swap(true, Ordering::AcqRel) {
@@ -217,7 +227,10 @@ impl FixedRoster {
     }
 
     fn check(&self, view: &MembershipView, local: Uuid) -> Result<(), Refused> {
-        if single_voter(view, local).is_err() || view.committed != self.configuration {
+        let count = 1;
+        #[cfg(test)]
+        let count = if self.vm_lab_pin.is_some() { 4 } else { count };
+        if stable_voters(view, local, count).is_err() || view.committed != self.configuration {
             return Err(self.mark_changed());
         }
         self.unchanged()
@@ -283,6 +296,38 @@ impl Lane {
             .await
             .map_err(|_| StartupRefusal::RosterUnsettled)?;
         let revision = single_voter(&view, store.identity().node_id)?;
+        Self::pin(store, FixedRoster::new(view.committed), revision).await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn for_vm_lab(store: &SqliteStore) -> Result<Self, StartupRefusal> {
+        let view = store
+            .view()
+            .await
+            .map_err(|_| StartupRefusal::RosterUnsettled)?;
+        let revision = stable_voters(&view, store.identity().node_id, 4)?;
+        let checkpoint = canaverald::control_proof::current(store)
+            .await
+            .map_err(|_| StartupRefusal::RosterUnsettled)?;
+        let roster =
+            roster_from_verified_checkpoint(&checkpoint).ok_or(StartupRefusal::RosterUnsettled)?;
+        if checkpoint.voter_sets != view.committed.voter_sets
+            || roster.id.index != revision.index
+            || roster.id.term != revision.term
+            || roster.id.leader != revision.leader
+        {
+            return Err(StartupRefusal::RosterUnsettled);
+        }
+        let mut fixed = FixedRoster::new(view.committed);
+        fixed.vm_lab_pin = Some(roster.configuration_digest(LeaseDuration(LEASE_DURATION_NS)));
+        Self::pin(store, fixed, revision).await
+    }
+
+    async fn pin(
+        store: &SqliteStore,
+        fixed: FixedRoster,
+        revision: Revision,
+    ) -> Result<Self, StartupRefusal> {
         let mut lane = Self::new(OrdinaryRenewal::FixedEpoch);
         lane.sample()
             .map_err(|_| StartupRefusal::ClockUnavailable)?;
@@ -294,11 +339,22 @@ impl Lane {
                 _ => StartupRefusal::RosterUnsettled,
             })?;
         lane.serial = Arc::new(tokio::sync::Mutex::new(Some(revision)));
-        lane.fixed_roster = Some(FixedRoster {
-            configuration: view.committed,
-            changed: Default::default(),
-        });
+        lane.fixed_roster = Some(fixed);
         Ok(lane)
+    }
+
+    /// Multi-voter placement is confined to the pinned VM test. In
+    /// particular, an unpinned integration listener cannot opt into it.
+    pub(super) fn permits_placement(&self, roster: &Roster, _binding: LeaseBinding) -> bool {
+        #[cfg(test)]
+        if let Some(fixed) = &self.fixed_roster {
+            if let Some(pin) = fixed.vm_lab_pin {
+                return _binding == LeaseBinding::Vm
+                    && fixed.unchanged().is_ok()
+                    && roster.configuration_digest(LeaseDuration(LEASE_DURATION_NS)) == pin;
+            }
+        }
+        roster.keys.len() == 1
     }
 
     pub(super) async fn check_membership(&self, store: &SqliteStore) -> Result<(), Refused> {

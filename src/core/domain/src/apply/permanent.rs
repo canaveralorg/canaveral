@@ -2425,7 +2425,10 @@ pub(super) fn prepare(
                 reservation_for_permit(reader, object, &value, *replica, &host)?;
             if let Some(previous) = report_permit(reader, object, *replica)? {
                 storage::ensure_detached(reader, previous)?;
-                if reservation_revision.is_some()
+                // Revisions belong to a node's ledger. Another host may
+                // assign the same number to a new reservation after a move.
+                if previous.node == *node
+                    && reservation_revision.is_some()
                     && reservation_revision == previous.reservation_revision
                     && reader
                         .get(&RecordKey::PermanentReservation(permanent_assignment(
