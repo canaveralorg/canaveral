@@ -246,8 +246,6 @@ pub(super) struct Lane {
     pub(super) before_write: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     pub(super) signing_calls: std::sync::atomic::AtomicU64,
-    #[cfg(test)]
-    pub(super) test_authorization_trace: Option<tracing::Dispatch>,
 }
 
 impl Lane {
@@ -281,8 +279,6 @@ impl Lane {
             before_write: None,
             #[cfg(test)]
             signing_calls: Default::default(),
-            #[cfg(test)]
-            test_authorization_trace: None,
         }
     }
 
@@ -833,8 +829,12 @@ pub(super) async fn grant(
     })?;
     lane.check_position(authority.membership)?;
     if attempt.term != authority.term {
-        #[cfg(test)]
-        tracing::debug!(target: "canaveral_test::vm_authorization", expected_term = attempt.term, term = authority.term, "leadership changed before renewal proposal");
+        tracing::debug!(
+            expected_term = attempt.term,
+            leader = %authority.leader.node_id,
+            term = authority.term,
+            "leadership changed before renewal proposal"
+        );
         return Err(Refused::Unavailable);
     }
     let admission = if lane.feature == OrdinaryRenewal::LeaseAware {
