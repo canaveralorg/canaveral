@@ -255,6 +255,7 @@ coverage:
       - feature:lab_macos_split_budget
       - feature:lab_macos_split_disk_guard
       - feature:lab_macos_host_capacity
+      - feature:lab_macos_installer_plan
       - feature:lab_macos_slot_root_inventory
       - feature:lab_apple_lifecycle_evidence
       - feature:lab_linux_cluster_profile
@@ -295,6 +296,10 @@ coverage:
           - "lab::macOS split budget reserves the internal IPSW copy and the external floor"
           - "lab::macOS split disk guard checks both volumes even when the internal check fails"
           - "lab::macOS host budget reserves each guest and enforces the load bound"
+          - "lab::macOS installer plan accounts for active Lima CPUs and checks the exact headroom boundary"
+          - "lab::macOS installer compact plan preserves host reserves for a 2 CPU 4 GiB guest"
+          - "lab::macOS installer disk copy reserves a full guest disk without staging another IPSW"
+          - "lab::macOS installer plan fails closed when host inventory cannot be collected"
           - "lab::macOS slot provisioning keeps the full supplied root inventory"
           - "lab::Apple evidence keeps only helper lifecycle events for the requested PID"
           - "lab::cluster profile sizes three guests and reserves host resources"
@@ -334,6 +339,10 @@ coverage:
           - "lab::macOS split budget reserves the internal IPSW copy and the external floor"
           - "lab::macOS split disk guard checks both volumes even when the internal check fails"
           - "lab::macOS host budget reserves each guest and enforces the load bound"
+          - "lab::macOS installer plan accounts for active Lima CPUs and checks the exact headroom boundary"
+          - "lab::macOS installer compact plan preserves host reserves for a 2 CPU 4 GiB guest"
+          - "lab::macOS installer disk copy reserves a full guest disk without staging another IPSW"
+          - "lab::macOS installer plan fails closed when host inventory cannot be collected"
           - "lab::macOS slot provisioning keeps the full supplied root inventory"
           - "lab::Apple evidence keeps only helper lifecycle events for the requested PID"
           - "lab::cluster profile sizes three guests and reserves host resources"
@@ -3967,6 +3976,7 @@ coverage:
         tests:
           - canaveral_mesh::linux::native::qualification::linux_wire_fixture
           - linux-mesh-fixture::a rebuilt WireGuard peer initiates before reverse delivery is tested
+          - linux-mesh-fixture::a restarted mesh fixture waits for its own ready and apply acknowledgements
           - linux-mesh-fixture::the fixture grants the acknowledged revision after drift recovery
           - linux-mesh-fixture::the drift probe uses a fresh capture only after the fence acknowledgement
           - linux-mesh-fixture::failure footer identifies the assertion command status and stderr
@@ -5277,10 +5287,15 @@ coverage:
       - job: core/tools
         tests:
           - release::verify accepts a complete directory and checks the expected identity
+          - release::hosted smoke results do not establish Linux arm64 support
+          - release::a recorded installer trial establishes Linux arm64 support
           - release::verify fails on a missing, extra or altered asset
           - release::verify compares consistent checksums with the release record
           - release::the asset list takes later additions
           - release::pre-tag resolve pins a successful main candidate and its digest without reading a tag
+          - release::final pre-tag and annotated-tag resolution require the same main build and evidence
+          - release::manual rehearsals run only on main and cannot sign as a tag
+          - release::the compatibility gate skips unpublished tags and requires a published manifest
           - release::the release workflow publishes a resolved candidate on its tag and dispatches only a pinned dry run
   - capabilities:
       - feature:release-trial-service-account
@@ -5329,6 +5344,12 @@ coverage:
           - release::reads first-parent commits between two revisions
           - release::the compatibility gate wants every format change explained
           - release::only the published image manifest precedes the first core state format
+  - capabilities:
+      - feature:ci-installer-trial-environment
+    checks:
+      - job: validate
+        tests:
+          - coverage-checker::installer VM trials require the matching platform and a recorded guest reboot
   - capabilities:
       - feature:ci-current-base-gate
       - feature:ci-merge-queue-base-freshness
@@ -10414,6 +10435,7 @@ coverage:
       - job: core/foundation
         tests:
           - durable::three_daemons_grow_and_fence_lost_quorum
+          - durable::voter_ports::reservations_skip_busy_ports
           - durable::store_rolls_back_control_authority_removal
           - canaverald::control_membership::tests::membership_execution_requires_an_address_only_for_a_remote_leader
           - canaverald::control_membership::tests::node_relay_is_bound_to_the_reporting_identity_and_command

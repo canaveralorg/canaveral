@@ -47,8 +47,7 @@ test('the candidate command checks this checkout before it reads GitHub', t => {
   const run = (...args) => execFileSync(process.execPath, [join(ROOT, 'tools/release/candidate.mjs'), ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   assert.throws(() => run('plan', '--version', version), /Missing --ref/);
   assert.throws(() => run('publish'), /Usage/);
-  // A branch other than main is refused before any tag or run is read. Between
-  // candidates the workspace carries the final version, which no candidate run builds.
+  // Without a signing flag, a final version fails planning even before the branch check.
   const refused = () => run('plan', '--version', version, '--ref', 'refs/heads/feature', '--commit', COMMIT, '--repository', REPOSITORY, '--github-output', output);
   assert.throws(refused, version.includes('-rc.') ? /built from refs\/heads\/main, not refs\/heads\/feature/ : /needs Developer ID signing/);
 });
@@ -213,16 +212,19 @@ test('the tag command carries the trailers that resolve reads back', () => {
   assert.throws(() => tagTrailers(`Candidate-Run: ${RUN}\nCandidate-Digest: ${'a'.repeat(64)}\n`), /Candidate-Digest: sha256:/);
 });
 
+const MAIN_DISPATCH = { head_repository: { full_name: REPOSITORY }, head_branch: 'main', event: 'workflow_dispatch' };
+
 /** The GitHub answers for an annotated tag of `COMMIT` that names run `RUN`. */
-function tagged({ tag = 'v0.10.0-rc.1', refType = 'tag', message, run = {}, artifacts, attestations = [{ bundle: {} }] } = {}) {
+function tagged({ version = '0.10.0-rc.1', refType = 'tag', message, run = {}, artifacts, attestations = [{ bundle: {} }] } = {}) {
+  const tag = `v${version}`;
   const digest = 'a'.repeat(64);
   return {
     digest,
     routes: {
       [`/repos/${REPOSITORY}/git/ref/tags/${tag}`]: [200, { ref: `refs/tags/${tag}`, object: { type: refType, sha: 'e'.repeat(40) } }],
-      [`/repos/${REPOSITORY}/git/tags/${'e'.repeat(40)}`]: [200, { message: message ?? `Canaveral 0.10.0-rc.1\n\nCandidate-Run: ${RUN}\nCandidate-Digest: sha256:${digest}\n`, object: { type: 'commit', sha: COMMIT } }],
-      [`/repos/${REPOSITORY}/actions/runs/${RUN}`]: [200, { id: Number(RUN), path: CANDIDATE_WORKFLOW, head_sha: COMMIT, status: 'completed', conclusion: 'success', ...run }],
-      [`/repos/${REPOSITORY}/actions/runs/${RUN}/artifacts?per_page=100`]: [200, { artifacts: artifacts ?? [{ name: 'canaveral-0.10.0-rc.1-candidate', expired: false }, { name: 'candidate-record', expired: false }] }],
+      [`/repos/${REPOSITORY}/git/tags/${'e'.repeat(40)}`]: [200, { message: message ?? `Canaveral ${version}\n\nCandidate-Run: ${RUN}\nCandidate-Digest: sha256:${digest}\n`, object: { type: 'commit', sha: COMMIT } }],
+      [`/repos/${REPOSITORY}/actions/runs/${RUN}`]: [200, { id: Number(RUN), path: CANDIDATE_WORKFLOW, head_sha: COMMIT, ...MAIN_DISPATCH, status: 'completed', conclusion: 'success', ...run }],
+      [`/repos/${REPOSITORY}/actions/runs/${RUN}/artifacts?per_page=100`]: [200, { artifacts: artifacts ?? [{ name: `canaveral-${version}-candidate`, expired: false }, { name: 'candidate-record', expired: false }] }],
       [`/repos/${REPOSITORY}/attestations/sha256:${digest}`]: [200, { attestations }],
     },
   };
@@ -237,7 +239,6 @@ test('resolve finds the attested candidate run an annotated tag names', async t 
 
   await assert.rejects(resolveWith(good, { candidateRun: '1' }), /names candidate run 4242, not 1/);
   await assert.rejects(resolveWith(good, { checkedOut: 'f'.repeat(40) }), /not the tagged commit/);
-  await assert.rejects(resolveWith(good, { tag: 'v0.10.0' }), /final release.*Developer ID/);
   await assert.rejects(resolveWith(good, { tag: 'v0.10.0-rc.2' }), /does not match the workspace version/);
   await assert.rejects(resolveWith({ routes: {} }), /Tag v0\.10\.0-rc\.1 does not exist/);
   await assert.rejects(resolveWith(tagged({ refType: 'commit' })), /not an annotated tag/);
@@ -249,15 +250,15 @@ test('resolve finds the attested candidate run an annotated tag names', async t 
   await assert.rejects(resolveWith(tagged({ attestations: [] })), /has no attestation/);
 });
 
+function preTag(answers = {}, inputs = {}) {
+  const { routes, digest } = tagged(answers);
+  const { fetch, requests } = github(Object.fromEntries(Object.entries(routes).filter(([path]) => !path.includes('/git/'))));
+  const result = resolvePreTag({ candidateRun: RUN, candidateDigest: `sha256:${digest}`, repository: REPOSITORY, fetch, ...inputs });
+  return { result, requests, digest };
+}
+
 test('pre-tag resolve pins a successful main candidate and its digest without reading a tag', async () => {
-  const run = { head_repository: { full_name: REPOSITORY }, head_branch: 'main', event: 'workflow_dispatch' };
-  const resolveWith = (answers = {}, inputs = {}) => {
-    const fixture = tagged({ ...answers, run: { ...run, ...answers.run } });
-    const fake = github(Object.fromEntries(Object.entries(fixture.routes).filter(([path]) => !path.includes('/git/'))));
-    const result = resolvePreTag({ candidateRun: RUN, candidateDigest: `sha256:${fixture.digest}`, repository: REPOSITORY, fetch: fake.fetch, ...inputs });
-    return { ...fake, result, digest: fixture.digest };
-  };
-  const good = resolveWith();
+  const good = preTag();
   assert.deepEqual(await good.result, { version: '0.10.0-rc.1', commit: COMMIT, candidate_run: RUN, digest: good.digest, assets: 'canaveral-0.10.0-rc.1-candidate' });
   assert.deepEqual(good.requests.map(({ path }) => path), [
     `/repos/${REPOSITORY}/actions/runs/${RUN}`,
@@ -271,7 +272,7 @@ test('pre-tag resolve pins a successful main candidate and its digest without re
     [{ candidateDigest: good.digest }, /--candidate-digest/],
     [{ candidateDigest: `sha256:${good.digest}\ncommit=other` }, /--candidate-digest/],
   ]) {
-    const invalid = resolveWith({}, inputs);
+    const invalid = preTag({}, inputs);
     await assert.rejects(invalid.result, error);
     assert.equal(invalid.requests.length, 0);
   }
@@ -284,15 +285,51 @@ test('pre-tag resolve pins a successful main candidate and its digest without re
     [{ head_sha: 'abc' }, /did not report a full commit SHA/],
     [{ status: 'in_progress' }, /not a success/],
     [{ conclusion: 'failure' }, /not a success/],
-  ]) await assert.rejects(resolveWith({ run: invalidRun }).result, error);
+  ]) await assert.rejects(preTag({ run: invalidRun }).result, error);
 
   const record = { name: 'candidate-record', expired: false };
   const assets = { name: 'canaveral-0.10.0-rc.1-candidate', expired: false };
-  await assert.rejects(resolveWith({ artifacts: [record, { ...assets, expired: true }] }).result, /exactly one unexpired/);
-  await assert.rejects(resolveWith({ artifacts: [record, assets, { ...assets, name: 'canaveral-0.10.0-rc.2-candidate' }] }).result, /exactly one unexpired/);
-  await assert.rejects(resolveWith({ artifacts: [record, { ...assets, name: 'canaveral-0.10.0-candidate' }] }).result, /is final/);
-  await assert.rejects(resolveWith({ artifacts: [assets, { ...record, expired: true }] }).result, /no unexpired artifact candidate-record/);
-  await assert.rejects(resolveWith({ attestations: [] }).result, /has no attestation/);
+  await assert.rejects(preTag({ artifacts: [record, { ...assets, expired: true }] }).result, /exactly one unexpired/);
+  await assert.rejects(preTag({ artifacts: [record, assets, { ...assets, name: 'canaveral-0.10.0-rc.2-candidate' }] }).result, /exactly one unexpired/);
+  await assert.rejects(preTag({ artifacts: [assets, { ...record, expired: true }] }).result, /no unexpired artifact candidate-record/);
+  await assert.rejects(preTag({ attestations: [] }).result, /has no attestation/);
+});
+
+test('final pre-tag and annotated-tag resolution require the same main build and evidence', async t => {
+  const version = '0.10.0', tag = 'v0.10.0', root = workspace(t, version);
+  const assets = { name: 'canaveral-0.10.0-candidate', expired: false };
+  const rc = { name: 'canaveral-0.10.0-rc.1-candidate', expired: false };
+  const record = { name: 'candidate-record', expired: false };
+  const approved = (answers = {}, inputs = {}) => {
+    const { routes } = tagged({ version, ...answers });
+    return resolveRelease({ tag, repository: REPOSITORY, root, checkedOut: COMMIT, fetch: github(routes).fetch, ...inputs });
+  };
+  const rehearsal = (answers = {}, inputs = {}) => preTag({ version, ...answers }, inputs).result;
+  const expected = { version, commit: COMMIT, candidate_run: RUN, digest: 'a'.repeat(64), assets: assets.name };
+  assert.deepEqual(await rehearsal(), expected);
+  assert.deepEqual(await approved(), { ...expected, tag });
+
+  for (const resolve of [rehearsal, approved]) {
+    for (const run of [{ id: 1 }, { head_repository: { full_name: 'fork/canaveral' } }, { head_branch: 'feature' }, { event: 'push' }]) {
+      await assert.rejects(resolve({ run }), /must be a dispatch on main/);
+    }
+    await assert.rejects(resolve({ run: { path: '.github/workflows/release.yaml' } }), /not \.github\/workflows\/release-candidate\.yaml/);
+    await assert.rejects(resolve({ run: { head_sha: 'abc' } }), /did not report a full commit SHA/);
+    await assert.rejects(resolve({ run: { conclusion: 'failure' } }), /not a success/);
+    await assert.rejects(resolve({ artifacts: [record, assets, rc] }), /exactly one unexpired/);
+    await assert.rejects(resolve({ artifacts: [record, { ...assets, expired: true }] }), /exactly one unexpired/);
+    await assert.rejects(resolve({ artifacts: [assets, { ...record, expired: true }] }), /no unexpired artifact candidate-record/);
+    await assert.rejects(resolve({ artifacts: [assets, record, record] }), /multiple unexpired candidate-record/);
+  }
+  const other = 'sha256:' + 'b'.repeat(64);
+  await assert.rejects(rehearsal({}, { candidateDigest: other }), /SHA256SUMS with digest b{64} has no attestation/);
+  await assert.rejects(approved({ message: 'Candidate-Run: ' + RUN + '\nCandidate-Digest: ' + other }), /SHA256SUMS with digest b{64} has no attestation/);
+  await assert.rejects(approved({ refType: 'commit' }), /not an annotated tag/);
+  await assert.rejects(approved({ message: 'Candidate-Run: ' + RUN }), /exactly one Candidate-Digest/);
+  await assert.rejects(approved({ run: { head_sha: 'f'.repeat(40) } }), /not the tagged commit/);
+  await assert.rejects(approved({ artifacts: [record, rc] }), /no unexpired artifact canaveral-0\.10\.0-candidate/);
+  await assert.rejects(approved({}, { checkedOut: 'f'.repeat(40) }), /not the tagged commit/);
+  await assert.rejects(approved({}, { root: workspace(t, '0.10.0-rc.1') }), /does not match the workspace version/);
 });
 
 test('Linux builds run in Debian 12 and macOS builds keep an ad-hoc signature', () => {
@@ -362,6 +399,59 @@ test('Developer ID signing runs only once the repository variable enables it', (
   assert.match(pack, /^ {4}needs: \[build, sign-macos\]\n(?: {4}#.*\n)? {4}if: \$\{\{ !cancelled\(\) && needs\.build\.result == 'success' && needs\.sign-macos\.result != 'failure' \}\}\n/);
 });
 
+// Run the checked-in shell with only the inputs the step receives.
+function releaseStep(name) {
+  const step = RELEASE_WORKFLOW.split('      - name: ' + name + '\n')[1].split('\n      - ')[0];
+  return step.split('        run: |\n')[1].match(/^(?:          .*\n?)*/)[0].replace(/^          /gm, '');
+}
+
+test('manual rehearsals run only on main and cannot sign as a tag', () => {
+  const guard = releaseStep('Refuse anything but a dry run');
+  const run = (ref, extra = {}) => execFileSync('bash', ['-ec', guard], {
+    env: { GITHUB_REF: ref, DRY_RUN: 'true', PRE_TAG: 'false', TAG: 'v0.10.0', ...extra }, stdio: 'pipe',
+  });
+  run('refs/heads/main');
+  assert.throws(() => run('refs/tags/v0.10.0'), /rehearsals on main/);
+  assert.throws(() => run('refs/heads/feature'), /rehearsals on main/);
+  assert.throws(() => run('refs/heads/main', { DRY_RUN: 'false' }), /dry_run true/);
+  assert.throws(() => run('refs/heads/main', { CANDIDATE_DIGEST: 'extra' }), /Omit candidate_digest/);
+  const preTag = { PRE_TAG: 'true', TAG: '', CANDIDATE_RUN: RUN, CANDIDATE_DIGEST: 'sha256:' + 'a'.repeat(64) };
+  run('refs/heads/main', preTag);
+  assert.throws(() => run('refs/heads/main', { ...preTag, CANDIDATE_RUN: '' }), /candidate_run and candidate_digest/);
+  assert.throws(() => run('refs/tags/v0.10.0', preTag), /rehearsals on main/);
+});
+
+test('the compatibility gate skips unpublished tags and requires a published manifest', t => {
+  const cwd = temporary(t);
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], { cwd, stdio: 'pipe' });
+  git('init', '-q');
+  for (const tag of ['v0.10.0-rc.1', 'v0.10.0-rc.2', 'v0.10.0-rc.3']) {
+    git('commit', '--allow-empty', '-m', tag);
+    git('tag', tag);
+  }
+  git('commit', '--allow-empty', '-m', 'final');
+  const step = releaseStep('Write the release notes and gate them on the previous release');
+  const run = (failure = '') => execFileSync('bash', ['-ec', `
+    gh() {
+      if [ "$2" = download ]; then
+        if [ "$FAIL" = missing ]; then echo "no manifest" >&2; return 1; fi
+        echo "download $3"
+      elif [ "$FAIL" = api ]; then echo "API unavailable" >&2; return 1
+      elif [ "$3" = v0.10.0-rc.3 ]; then echo "release not found" >&2; return 1
+      elif [ "$3" = v0.10.0-rc.2 ]; then echo true
+      else echo false; fi
+    }
+    node() { echo "$*"; }
+    ${step}`], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, COMMIT: 'HEAD', FAIL: failure }, stdio: 'pipe', timeout: 5000 });
+  const output = run();
+  assert.match(output, /notes --from v0\.10\.0-rc\.1 --to HEAD/);
+  assert.match(output, /download v0\.10\.0-rc\.1/);
+  assert.match(output, /gate .*--previous-tag v0\.10\.0-rc\.1/);
+  assert.throws(() => run('api'), /API unavailable/);
+  assert.throws(() => run('missing'), /no manifest/);
+});
+
 test('the release workflow publishes a resolved candidate on its tag and dispatches only a pinned dry run', () => {
   const workflow = RELEASE_WORKFLOW;
   // Pushing an administrator's v* tag publishes; a dispatch is a dry run.
@@ -412,19 +502,30 @@ test('the release workflow publishes a resolved candidate on its tag and dispatc
   for (const command of ['cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS', 'cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS', '--certificate-identity "$IDENTITY"', '--certificate-oidc-issuer https://token.actions.githubusercontent.com']) assert.ok(sign.includes(command), command);
   assert.ok(sign.includes('IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yaml@${{ github.ref }}'));
   assert.match(workflow, /^ {2}publish-dry-run:\n {4}if: github\.event_name == 'workflow_dispatch'\n {4}needs: \[resolve, verify, sign\]$/m);
-  assert.ok(workflow.includes('cp signature/SHA256SUMS.sigstore.json candidate/'));
+  for (const name of ['sign', 'publish-dry-run', 'publish']) {
+    assert.match(job(name), /name: release-inputs\n +path: inputs/);
+    assert.doesNotMatch(job(name), /run-id:/);
+  }
+  assert.ok(sign.includes('working-directory: inputs/candidate'));
+  assert.match(sign, /"\$DIGEST" \| sha256sum --check -\n +cosign sign-blob/);
+  for (const name of ['publish-dry-run', 'publish']) {
+    assert.ok(job(name).includes('cp signature/SHA256SUMS.sigstore.json inputs/candidate/'));
+    assert.ok(job(name).includes('check-record --assets inputs/candidate --record inputs/record/candidate.json'));
+  }
   // A final release is refused before anything is signed or published while a mandatory proof lacks a trial record.
   assert.ok(workflow.indexOf('check-evidence.mjs --release "$VERSION"') < workflow.indexOf('  sign:\n'));
-  for (const command of ['candidate.mjs "${args[@]}"', 'cli.mjs verify', 'candidate.mjs check-record', 'gh attestation verify', '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-candidate.yaml"', 'cli.mjs publish --assets candidate --destination dir --root "$RUNNER_TEMP/release"']) {
+  for (const command of ['candidate.mjs "${args[@]}"', 'cli.mjs verify', 'candidate.mjs check-record', 'gh attestation verify', '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-candidate.yaml"', 'cli.mjs publish --assets inputs/candidate --destination dir --root "$RUNNER_TEMP/release"']) {
     assert.ok(workflow.includes(command), command);
   }
   assert.match(workflow, /args=\(resolve --tag "\$TAG"/);
-  assert.ok(workflow.includes('[ "$GITHUB_REF" != "refs/heads/main" ] || [ -z "$CANDIDATE_RUN" ] || [ -z "$CANDIDATE_DIGEST" ]'));
   assert.ok(workflow.includes('args=(resolve-pre-tag --candidate-run "$CANDIDATE_RUN" --candidate-digest "$CANDIDATE_DIGEST")'));
   assert.ok(workflow.includes('test "$(git rev-parse HEAD)" = "$COMMIT"'));
   assert.ok(workflow.includes('version "$VERSION" --matches-workspace'));
   assert.ok(workflow.includes('jq -er .candidate_run record/candidate.json'));
-  assert.ok(workflow.includes('source+=(--source-ref refs/heads/main)'));
+  assert.doesNotMatch(job('verify'), /PRE_TAG/);
+  assert.ok(job('verify').includes('--source-digest "$COMMIT" --source-ref refs/heads/main'));
+  assert.ok(job('verify').includes('!= "$RESOLVED_RUN"'));
+  assert.ok(job('verify').includes('check-evidence.mjs --release "$VERSION"'));
 });
 
 test('from 0.10.0-rc.1 a candidate needs the state goldens frozen and unchanged', async t => {
