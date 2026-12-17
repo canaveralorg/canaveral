@@ -245,6 +245,17 @@ impl Driver for TestVm {
     fn start(&self, instance: &InstanceHandle) -> canaveral_vm::Result<RunRef> {
         self.memory.start(instance)
     }
+    fn start_reserved_paused(
+        &self,
+        reserved: canaveral_vm::ReservedRun,
+    ) -> canaveral_vm::Result<RunRef> {
+        self.dispatched("reserved");
+        let run = self.memory.start_reserved_paused(reserved)?;
+        if self.start_reply_lost.swap(false, Relaxed) {
+            return Err(DriverError::OutcomeUnknown(ErrorCode::ScriptedFailure));
+        }
+        Ok(run)
+    }
     fn start_paused(&self, instance: &InstanceHandle) -> canaveral_vm::Result<RunRef> {
         let block = self.block_start.lock().unwrap().take();
         if let Some((entered, release)) = block {

@@ -220,6 +220,35 @@ pub struct RunRef {
     pub generation: Uuid,
 }
 
+/// A one-shot local reservation for a protected run's generation.
+///
+/// ```compile_fail,E0382
+/// use canaveral_vm::{Driver, ReservedRun};
+///
+/// fn replay(driver: &dyn Driver, reserved: ReservedRun) {
+///     let _ = driver.start_reserved_paused(reserved);
+///     let _ = driver.start_reserved_paused(reserved);
+/// }
+/// ```
+pub struct ReservedRun {
+    reference: RunRef,
+}
+
+impl ReservedRun {
+    pub fn new(instance: InstanceHandle) -> Self {
+        Self {
+            reference: RunRef {
+                instance,
+                generation: Uuid::new_v4(),
+            },
+        }
+    }
+
+    pub fn reference(&self) -> &RunRef {
+        &self.reference
+    }
+}
+
 /// Duration since a host-local continuous clock origin. Never transfer an
 /// instant across boots or machines. A driver obtains it with continuous_now.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
@@ -324,6 +353,13 @@ pub trait Driver: Send + Sync {
     /// resume can execute the first instruction.
     /// A driver that lacks this capability refuses with DeadlineUnsupported.
     fn start_paused(&self, instance: &InstanceHandle) -> Result<RunRef>;
+    /// Consume the reservation to launch exactly its generation on a stopped,
+    /// protected instance owned by this supervisor. The guest remains paused
+    /// until a separate deadline arm and resume. After an uncertain outcome,
+    /// use the reserved reference to identify the run.
+    fn start_reserved_paused(&self, _reserved: ReservedRun) -> Result<RunRef> {
+        Err(DriverError::Refused(ErrorCode::DeadlineUnsupported))
+    }
     fn continuous_now(&self) -> Result<ContinuousInstant>;
     /// Set or renew the run's deadline. A lower epoch must be refused.
     fn arm_deadline(&self, run: &RunRef, instant: ContinuousInstant, epoch: u64) -> Result<()>;
