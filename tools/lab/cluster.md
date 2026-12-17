@@ -98,6 +98,76 @@ after publication. Repeat the same command to verify the result. A guest
 crash can leave an unused `.incoming.*` directory. Account for that space
 before another run or recreate the disposable slot.
 
+## Record the fault topology
+
+Save the endpoint values from the actual formation, daemon binds, mesh
+configuration and node inventory before using `lab fault-group`. The
+`lab deploy` preflight report records staged binaries and intended guest
+roles. Its `status: "blocked"` report supplies no live endpoints. Once the
+cluster is formed, record the following fields in a separate
+`fault-topology.json`, with one guest entry per deployed slot. The
+`guest` and `expected_role` fields match the deployment preflight
+inventory. Populate the topology with the deployed values before setting
+`status` to `"deployed"`.
+
+```json
+{
+  "status": "deployed",
+  "installation_id": "10000000-0000-0000-0000-000000000001",
+  "guests": [
+    {
+      "guest": "cnv-lab-c1",
+      "expected_role": "control",
+      "node_id": "10000000-0000-0000-0000-000000000002",
+      "management_ipv4": "192.168.104.21",
+      "raft_port": 7101,
+      "mesh": {
+        "namespace": "cnv-mesh",
+        "host_link": "cnv-mesh-host",
+        "interface": "cnvwg0",
+        "endpoint": "198.18.124.1",
+        "port": 51821
+      }
+    }
+  ]
+}
+```
+
+`raft_port` is the TCP listener bound to the slot's concrete user-v2
+IPv4 address. Use `null` for a host without a Raft store. The mesh endpoint
+is the routed IPv4 underlay address from mesh provisioning. Record the
+listen port of the named WireGuard interface in its network namespace.
+The lab checks the addresses, listener ports, root-owned mesh marker and
+live WireGuard peer endpoints and routes before starting the cut. This
+fixture covers the direct routed WireGuard paths from the recipe below.
+
+### Collect live evidence for the asymmetric cut
+
+Run this check on the formed, healthy four-voter fixture. Use a phase1
+build with the fault hook and opt in on each daemon unit. Record the
+leader, term, workload identity and healthy replication before the cut.
+
+1. With c1 leading, apply `raft-append-one-way` from c1 to c2 for 60
+   seconds with `lab fault-group`. Capture a fresh write and c1's
+   `lab dropped outbound Raft AppendEntries` event for c2 with the cut ID.
+   Record the control and workload progress on the other nodes.
+2. With the cut still applied, exercise a leader transition to c2 while
+   keeping c1 running for the reverse exchange. Record a fresh write
+   under c2 and its `lab received a Raft AppendEntries suffix reply` event
+   with c1 as peer. That event follows receipt of an accepted reply to
+   an AppendEntries carrying entries. A successful
+   ping or TCP handshake alone does not establish reverse Raft delivery.
+3. Heal the cut by ID. Confirm that c1 can replicate to c2 again when
+   c1 leads. Save both daemon journals with UTC timestamps, the group
+   evidence, and both hosts' workload and supervisor timestamps. Use
+   the clock-offset bounds and the interval in which the cut was
+   applied to assess proof 5. An election that selects a different
+   leader leaves the reverse exchange unproven for this run.
+
+For proofs 7 and 8, use `paths` between c1,c2 and c3,c4,h1. Capture the
+counter evidence for the dedicated Raft and WireGuard rules alongside the
+recovery attempts. A successful cut alone supplies no failover result.
+
 ## Probe the stateless VM on both hosts
 
 Run this only with operator approval for a native Linux KVM rehearsal.

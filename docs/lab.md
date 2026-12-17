@@ -307,8 +307,8 @@ matches only the selected interfaces and IPv4 address pair. A timed set
 element expires in the guest kernel if table cleanup is interrupted.
 Other addresses, interfaces and traffic in independently routed namespaces
 need their own fixture. Inspect the guest logs for the scoped counters.
-Proof 1.5 still needs a message-level one-way cut that keeps the transport
-usable for traffic in the allowed direction.
+Use the [phase 1 group command](#cut-deployed-phase-1-groups) for a
+message-level one-way cut or for the routed mesh.
 
 Daemon faults require an active systemd service with `canaverald` as its
 main process. The defaults are `canaveral-core.service` and
@@ -366,6 +366,50 @@ stopped status. A preflight refusal or interruption
 can leave partial evidence. The fault logs record injection and cleanup.
 Capture workload, packet delivery and control-plane outcomes separately
 for any D106 run.
+
+## Cut deployed phase 1 groups
+
+Use the phase1 profile and the dedicated lab home. Pass two disjoint,
+comma-separated lists of full slot names and a [deployment topology
+record](../tools/lab/cluster.md#record-the-fault-topology). The lab reserves
+the union of affected ordered pairs before it contacts any guest. A
+conflict refuses the entire cut. Individual guest rules apply in separate
+transactions. Use the UTC events in each guest log to find the interval
+when all sides of the cut were active.
+
+```bash
+tools/lab/lab fault-group cnv-lab-c1,cnv-lab-c2 cnv-lab-c3,cnv-lab-c4,cnv-lab-h1 \
+  paths "$RUN/fault-topology.json" "$RUN/split" 60
+```
+
+| Mode | Effect |
+| --- | --- |
+| `paths` | Block both directions on the selected user-v2 address pairs and on the recorded WireGuard UDP paths. Raft listener traffic has dedicated counters. Other pairs keep their paths. |
+| `paths-one-way` | Block packets from the first group to the second on the same paths. Losing TCP acknowledgments or WireGuard handshakes can still break application delivery in both directions. |
+| `raft-append-one-way` | Control slots only. Suppress new outbound Raft AppendEntries requests from the first group to the second while the cut is active, including empty heartbeats and requests with entries. The caller hits its normal timeout. Reverse requests and replies, other Raft messages, and the underlying TLS, TCP and WireGuard links continue under their usual rules. |
+
+Use a phase1 build that includes `lab-raft-faults` for the message cut.
+Set `CANAVERAL_LAB_RAFT_CUTS=1` in the control daemon units before starting
+them. The guest checks the running executable and the opt-in. The marker
+for each target expires against guest uptime, including when a worker
+cannot remove it. For packet cuts the kernel expires the set entries.
+The transient units remove only their own rules or markers.
+
+Use the cut ID printed by the command to request early recovery from a
+second terminal with the same lab profile and home. The command waits for
+the original controller to confirm cleanup. SIGINT and SIGTERM to the
+controller also stop its submitted workers and release its reservations.
+
+```bash
+tools/lab/lab fault-heal "$CUT_ID"
+```
+
+Save `run.log`, `topology.json`, and all slot logs with the proof. They
+contain the exact selection and semantics, host timestamps for SSH calls,
+guest UTC and uptime markers, and the available rule counters. The
+controller releases reservations after cleanup has been attempted. If a
+guest becomes unreachable, record the failure and the independent expiry
+deadline. Confirm recovery before using the same pair again.
 
 ## Reproduce the Linux suites
 

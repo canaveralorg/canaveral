@@ -4,9 +4,52 @@
 lifecycle_lock="$LIMA_HOME/.canaveral-lab-lock"
 active_lab_lock="$LIMA_HOME/.canaveral-lab-active"
 held_lab_lock=
+held_partition_guard=
 
 unlock_lab() {
-  if [[ -n $held_lab_lock ]]; then rmdir "$held_lab_lock" 2>/dev/null || true; fi
+  if [[ -n $held_lab_lock ]]; then
+    if [[ $held_lab_lock == "$active_lab_lock-cut-"* ]]; then
+      [[ -n $held_partition_guard ]] || lock_partition_guard
+      rm -f -- "$held_lab_lock/heal" "$held_lab_lock/evidence"
+    fi
+    rmdir "$held_lab_lock" 2>/dev/null || true
+  fi
+  unlock_partition_guard
+}
+
+unlock_partition_guard() {
+  if [[ -n $held_partition_guard ]]; then
+    rmdir "$held_partition_guard"
+    held_partition_guard=
+  fi
+}
+
+lock_partition_guard() {
+  local guard="$LIMA_HOME/.canaveral-lab-partitions" attempt
+  for ((attempt=0; attempt<100; attempt++)); do
+    if mkdir "$guard" 2>/dev/null; then
+      held_partition_guard=$guard
+      return
+    fi
+    sleep 0.02
+  done
+  die "partition reservations are busy (if none is changing, remove $guard)"
+}
+
+check_partition_pair() {
+  local from=$1 to=$2 lock phase_pair="-${1#cnv-lab-}.${2#cnv-lab-}-"
+  for lock in "$active_lab_lock-partition-$from.$to" "$active_lab_lock-cut-"*.*"$phase_pair"*; do
+    if [[ -e $lock || -L $lock ]]; then
+      die "another partition-$from.$to operation is active"
+    fi
+  done
+}
+
+lock_partition() {
+  lock_partition_guard
+  check_partition_pair "$1" "$2"
+  lock_lab_operation "partition-$1.$2"
+  unlock_partition_guard
 }
 
 lock_lab_operation() {

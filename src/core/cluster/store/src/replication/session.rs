@@ -401,6 +401,16 @@ impl Session {
         request: Request,
         timeout: Duration,
     ) -> io::Result<Response> {
+        #[cfg(feature = "lab-raft-faults")]
+        let append = match &request {
+            Request::Append(request, _) => Some(!request.entries.is_empty()),
+            _ => None,
+        };
+        #[cfg(feature = "lab-raft-faults")]
+        if append.is_some() && lab_fault::drop_append(self.peer, &request).await {
+            lane.clock().sleep(timeout).await;
+            return Err(io::Error::from(io::ErrorKind::TimedOut));
+        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (reply, response) = oneshot::channel();
         {
@@ -413,17 +423,31 @@ impl Session {
         let _reservation = Reservation { session: self, id };
         let frame = Envelope::encode_request(id, lane.local, self.peer, request)?;
         self.tx.try_send(frame).map_err(|_| unavailable())?;
-        match deadline(lane.clock(), timeout, async {
+        let response = deadline(lane.clock(), timeout, async {
             response.await.map_err(|_| unavailable())?
         })
-        .await?
+        .await?;
+        #[cfg(feature = "lab-raft-faults")]
+        if append == Some(true)
+            && matches!(response, Response::Append(Ok(_), _))
+            && lab_fault::enabled()
         {
+            tracing::info!(
+                local = %lane.local.node_id,
+                peer = %self.peer.node_id,
+                "lab received a Raft AppendEntries suffix reply"
+            );
+        }
+        match response {
             Response::Refused => Err(refused()),
             Response::Failed => Err(unavailable()),
             result => Ok(result),
         }
     }
 }
+
+#[cfg(feature = "lab-raft-faults")]
+mod lab_fault;
 
 #[cfg(test)]
 #[tokio::test(start_paused = true)]

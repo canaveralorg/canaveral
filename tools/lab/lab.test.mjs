@@ -385,6 +385,124 @@ test('overlapping cuts share guests with a probe and exclude lifecycle changes',
   assert.deepEqual(labLocks(lab.home), ['.canaveral-lab-lock']);
 });
 
+function groupFixture(t) {
+  const lab = fixture(t);
+  const env = { ...running, CANAVERAL_LAB_PROFILE: 'phase1' };
+  const topology = join(lab.root, 'topology.json');
+  writeFileSync(lab.path('.canaveral-lab-home'), 'phase1\n', { mode: 0o600 });
+  chmodSync(lab.path('.canaveral-lab-home'), 0o600);
+  const guests = ['c1', 'c2', 'c3', 'c4', 'h1'].map((slot, index) => {
+    const guest = 'cnv-lab-' + slot;
+    const expected_role = slot[0] === 'c' ? 'control' : 'host';
+    const dir = lab.instance(guest, 'owned', { profile: 'phase1' });
+    const owner = join(dir, '.canaveral-lab-owner');
+    chmodSync(owner, 0o600);
+    writeFileSync(owner, read(owner) + `role ${expected_role}\n`);
+    const cpus = expected_role === 'control' ? 1 : 2;
+    writeFileSync(join(dir, '.test-shape'), JSON.stringify({ cpus, memory: cpus * 2 * GiB, disk: 16 * GiB, nested: true }));
+    return {
+      guest, expected_role, node_id: `10000000-0000-0000-0000-00000000000${index + 2}`,
+      management_ipv4: `192.168.104.${20 + index}`, raft_port: expected_role === 'control' ? 7100 + index : null,
+      mesh: { namespace: 'cnv-mesh', host_link: 'cnv-mesh-host', interface: 'cnvwg0',
+        endpoint: `198.18.124.${index + 1}`, port: 51820 + index },
+    };
+  });
+  const record = { status: 'deployed', installation_id: '10000000-0000-0000-0000-000000000001', guests };
+  writeFileSync(topology, JSON.stringify(record));
+  return { lab, topology, record, env, args(from, to, mode, evidence, seconds = '6') {
+    const csv = slots => slots.map(slot => 'cnv-lab-' + slot).join(',');
+    return ['fault-group', csv(from), csv(to), mode, topology, join(lab.root, evidence), seconds];
+  } };
+}
+
+async function activeGroup(lab, evidence, actors) {
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    const path = join(lab.root, evidence, 'run.log');
+    const id = existsSync(path) && /^id=(\w+)$/m.exec(read(path))?.[1];
+    if (id && actors.every(actor => existsSync(lab.path(`cut-${id}-cnv-lab-${actor}`)))) return id;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert.fail('group did not reach the stub activation point');
+}
+
+test('group cuts reserve every cross pair and heal only the selected cut', async t => {
+  const { lab, env, args } = groupFixture(t);
+  const group = lab.background(args(['c1', 'c2'], ['c3', 'c4', 'h1'], 'paths', 'group'), env);
+  let groupId;
+  let other;
+  let otherId;
+  try {
+    groupId = await activeGroup(lab, 'group', ['c1', 'c2']);
+    const locksBefore = labLocks(lab.home);
+    assert.equal(locksBefore.length, 1);
+    for (const actor of ['c1', 'c2']) {
+      for (const peer of ['c3', 'c4', 'h1']) {
+        assert.match(locksBefore[0], new RegExp(`-${actor}\\.${peer}-`));
+        assert.match(locksBefore[0], new RegExp(`-${peer}\\.${actor}-`));
+      }
+    }
+    const before = lab.calls().length;
+    const conflict = lab.run(args(['c4'], ['c3', 'c1'], 'paths', 'conflict'), env);
+    assert.match(conflict.stderr, /another partition-cnv-lab-c4.cnv-lab-c1/);
+    const legacy = lab.run(['fault', 'cnv-lab-h1', 'cnv-lab-c2', 'partition', join(lab.root, 'legacy'), '1'], env);
+    assert.match(legacy.stderr, /another partition-cnv-lab-h1.cnv-lab-c2/);
+    assert.deepEqual(lab.calls().slice(before), []);
+    assert.deepEqual(labLocks(lab.home), locksBefore);
+    other = lab.background(args(['c3'], ['c4'], 'raft-append-one-way', 'other'), env);
+    otherId = await activeGroup(lab, 'other', ['c3']);
+    const heal = lab.run(['fault-heal', groupId], env);
+    assert.equal(heal.status, 0, heal.stderr);
+    assert.ok(existsSync(lab.path(`cut-${otherId}-cnv-lab-c3`)));
+    assert.equal(labLocks(lab.home).length, 1);
+    assert.match(read(join(lab.root, 'group', 'cnv-lab-h1.log')), /T10:00:00\.000000000Z .*peer_finished/);
+    assert.match(read(join(lab.root, 'group', 'cnv-lab-c2.log')), /cleanup_finished/);
+    assert.match(read(join(lab.root, 'other', 'run.log')), /reverse AppendEntries and their replies/);
+  } finally {
+    if (groupId && existsSync(lab.path(`cut-${groupId}-cnv-lab-c1`))) lab.run(['fault-heal', groupId], env);
+    if (otherId) assert.equal(lab.run(['fault-heal', otherId], env).status, 0);
+    for (const result of await Promise.all([group, ...(other ? [other] : [])])) {
+      assert.equal(result.status, 0, result.stderr);
+    }
+  }
+  assert.deepEqual(labLocks(lab.home), []);
+});
+
+test('group cut interruption stops submitted guest workers and releases every reservation', async t => {
+  const { lab, topology, record, env, args } = groupFixture(t);
+  const cut = args(['c1', 'c2'], ['c3'], 'paths-one-way', 'cut');
+  writeFileSync(topology, JSON.stringify({ ...record, status: 'blocked' }));
+  assert.match(lab.run(cut, env).stderr, /invalid deployment topology/);
+  assert.deepEqual(lab.calls(), []);
+  writeFileSync(topology, JSON.stringify(record));
+  const result = await lab.interrupt(cut, { ...env, LAB_TEST_GROUP_SIGNAL: 'cnv-lab-c1' });
+  assert.equal(result.status, 143, result.stderr);
+  assert.deepEqual(labLocks(lab.home), []);
+  assert.ok(!readdirSync(lab.home).some(name => name.startsWith('cut-')));
+  assert.match(read(join(lab.root, 'cut', 'run.log')), /cleanup_status=0\nstatus=143/);
+  assert.match(read(join(lab.root, 'cut', 'cnv-lab-c1.log')), /cleanup_finished/);
+  assert.match(read(join(lab.root, 'cut', 'cnv-lab-c3.log')), /peer_finished/);
+});
+
+test('group firewall covers the Raft listener and routed WireGuard endpoints with timed sets', () => {
+  for (const mode of ['paths', 'paths-one-way']) {
+    const result = spawnSync('bash', ['-ec', `
+      source "$1"
+      write_group_rules cnv_lab_fault_group "$2" 45 lima0 192.168.104.21 7101 cnv-mesh-host 198.18.124.1 51821 \\
+        192.168.104.22 7102 198.18.124.2 51822 192.168.104.31 0 198.18.124.3 51823
+    `, 'bash', faultGuestScript, mode], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /output oifname "lima0" ip saddr 192\.168\.104\.21 ip daddr \. tcp dport @raft counter drop/);
+    assert.match(result.stdout, /forward iifname "cnv-mesh-host" oifname "lima0" ip saddr 198\.18\.124\.1 udp sport 51821 ip daddr \. udp dport @mesh counter drop/);
+    assert.match(result.stdout, /element ip cnv_lab_fault_group raft { 192\.168\.104\.22 \. 7102 timeout 45s }/);
+    assert.match(result.stdout, /element ip cnv_lab_fault_group mesh { 198\.18\.124\.3 \. 51823 timeout 45s }/);
+    assert.match(result.stdout, /element ip cnv_lab_fault_group direct { 192\.168\.104\.31 timeout 45s }/);
+    assert.doesNotMatch(result.stdout, /raft { 192\.168\.104\.31/);
+    assert.equal(result.stdout.includes('hook input'), mode === 'paths');
+    assert.equal(result.stdout.includes('iifname "lima0" oifname "cnv-mesh-host"'), mode === 'paths');
+  }
+});
+
 test('guest power-off schedules a double-force systemctl request and records the method', () => {
   const result = spawnSync('bash', ['-c', `
     source "$1"
