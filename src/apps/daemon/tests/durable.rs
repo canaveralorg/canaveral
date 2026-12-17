@@ -90,6 +90,35 @@ impl WorkingDirectory {
         serde_json::from_slice(&output.stdout).unwrap()
     }
 
+    fn managed_serve(&self) -> Command {
+        let mut command = Command::new(BIN);
+        command
+            .args(["serve", "--system", "--config"])
+            .arg(&self.config)
+            .arg("--state-dir")
+            .arg(self.path().join("state"))
+            .arg("--runtime-dir")
+            .arg(self.path().join("run"))
+            .kill_on_drop(true);
+        command
+    }
+
+    async fn stage_managed_join(&self) {
+        let report = self.path().join("run/status.json");
+        let before = std::fs::read(&report).ok();
+        let output = timeout(TIMEOUT, self.managed_serve().arg("--stage-join").output())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!self.path().join("state/store").exists());
+        assert_eq!(std::fs::read(report).ok(), before);
+    }
+
     fn path(&self) -> &Path {
         self.root.path()
     }
@@ -697,6 +726,7 @@ async fn system_install_contract() {
             "lastApplied",
             "mesh",
             "observedAt",
+            "raftLeader",
             "raftRunning",
             "schemaVersion",
             "sizeBytes",
@@ -2019,6 +2049,13 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
             leader.kill().await;
         }
         drop(reserved);
+        std::fs::write(
+            &host.config,
+            json!({"installed_join":true,"control":true,"host":false,"replication_bind":address})
+                .to_string(),
+        )
+        .unwrap();
+        host.stage_managed_join().await;
         let mut daemon =
             Daemon::from_child(start("add learner", host, api.port(), raft, join.port())).await;
         assert_eq!(daemon.address, api);
@@ -2225,6 +2262,12 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     assert_eq!(prepared.status(), 200, "{}", prepared.text().await.unwrap());
     finalize(live.clone(), op, expected.clone(), true).await;
     let before = control_set(leader.address).await;
+    let leader_before = wait_for_raft_leader(&control, |leader| {
+        leader["nodeId"] == voters[0] && leader["term"].is_u64()
+    })
+    .await;
+    let term_before = leader_before["term"].as_u64().unwrap();
+    let revision_before = revision(before.clone());
     assert!(before["awaitingConfirmation"]
         .as_array()
         .unwrap()
@@ -2305,6 +2348,15 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     }
     let (mut second, second_raft, second_enrolment) = replicas.pop().unwrap();
     let (survivor, _, _) = replicas.pop().unwrap();
+    let (surviving_work, host) = if seed & 2 != 0 {
+        (&hosts[1], &hosts[0])
+    } else {
+        (&hosts[0], &hosts[1])
+    };
+    assert_eq!(
+        wait_for_raft_leader(surviving_work, |leader| *leader == leader_before).await,
+        leader_before
+    );
     leader.kill().await;
     second.kill().await;
     let unavailable = submit(
@@ -2319,7 +2371,10 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         unavailable.json::<Value>().await.unwrap()["code"],
         "control_quorum_unavailable"
     );
-    let host = &hosts[if seed & 2 != 0 { 0 } else { 1 }];
+    wait_for_raft_leader(surviving_work, |leader| {
+        *leader == json!({"status":"unknown","reason":"quorum_unavailable"})
+    })
+    .await;
     second = Daemon::from_child(start(
         "restore quorum",
         host,
@@ -2345,6 +2400,17 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     })
     .await
     .expect("restarting the second voter did not restore quorum");
+    let elected = wait_for_raft_leader(surviving_work, |leader| {
+        voters[1..].contains(&leader["nodeId"])
+            && leader["term"]
+                .as_u64()
+                .is_some_and(|term| term > term_before)
+    })
+    .await;
+    assert_eq!(
+        revision(control_set(survivor.address).await),
+        revision_before
+    );
     leader = Daemon::from_child(start(
         "rejoin original leader",
         &control,
@@ -2370,6 +2436,7 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     })
     .await
     .expect("the original leader could not reopen the committed replica");
+    wait_for_raft_leader(&control, |leader| *leader == elected).await;
     leader.kill().await;
     let active = timeout(TIMEOUT, async {
         loop {
@@ -2561,6 +2628,21 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         "three-daemon growth and quorum fencing: {:?}",
         started.elapsed()
     );
+}
+
+async fn wait_for_raft_leader(work: &WorkingDirectory, matches: impl Fn(&Value) -> bool) -> Value {
+    timeout(TIMEOUT, async {
+        loop {
+            let status = work.local_status().await;
+            let leader = &status["raftLeader"];
+            if status["raftRunning"] == true && matches(leader) {
+                return leader.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("local status did not report the expected Raft leadership")
 }
 
 // Runs only while the control daemon is stopped.
@@ -2854,6 +2936,12 @@ async fn joined_daemon_reports_over_mtls_and_survives_restart() {
     );
 
     let mut staged_position = None;
+    std::fs::write(
+        &member.config,
+        br#"{"installed_join":true,"control":false}"#,
+    )
+    .unwrap();
+    member.stage_managed_join().await;
     let learner = WorkingDirectory::new();
     let learner_address = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     for round in 0..3 {
@@ -2899,7 +2987,12 @@ async fn joined_daemon_reports_over_mtls_and_survives_restart() {
             store.shutdown().await.unwrap();
             daemon = Daemon::from_child(start_control(api_port, enrolment_port)).await;
         }
-        let mut child = Daemon::command(&member, 0).spawn().unwrap();
+        let mut child = member
+            .managed_serve()
+            .args(["--output", "json"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
         let stderr = child.stderr.take().unwrap();
         timeout(TIMEOUT, async {
             let mut messages = BufReader::new(stderr).lines();
@@ -2913,6 +3006,19 @@ async fn joined_daemon_reports_over_mtls_and_survives_restart() {
         })
         .await
         .expect("joined daemon did not establish authenticated contact");
+        timeout(TIMEOUT, async {
+            loop {
+                let status = member.local_status().await;
+                if status["memberRunning"] == true {
+                    assert_eq!(status["storePresent"], false);
+                    assert!(status["raftRunning"].is_null());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
         let control_set = daemon.cli(&control, &["node", "control-set"]).await;
         if round == 1 {
             let awaiting = control_set["awaitingConfirmation"].as_array().unwrap();

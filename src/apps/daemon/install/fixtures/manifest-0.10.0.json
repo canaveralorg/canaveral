@@ -1,0 +1,41 @@
+{
+  "schema": 2,
+  "installer_version": "0.10.0",
+  "paths": {
+    "binary": "/usr/lib/canaveral-core/canaverald",
+    "service_definition": "/etc/systemd/system/canaveral-core.service",
+    "config": "/etc/canaveral-core/config.json",
+    "state": "/var/lib/canaveral-core",
+    "runtime": "/run/canaveral-core",
+    "logs": null,
+    "account": "canaveral-core",
+    "service": "canaveral-core.service",
+    "enablement": "/etc/systemd/system/multi-user.target.wants/canaveral-core.service",
+    "rollback_assets": "/var/lib/.canaveral-core-install-assets"
+  },
+  "config_sha256": "ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356",
+  "account": {
+    "uid": 600,
+    "gid": 600,
+    "marker": "1e1394fc-1558-478a-939c-457a9c5e0cb9"
+  },
+  "account_sha256": "ccf5a63f09e7ce95e5899d3d503c80b64e35eff1900e39a0c3beec1cadc8bf05",
+  "release": {
+    "version": "0.10.0",
+    "binary_sha256": "35d1d7ac8c36008f589250d219cddf3c1e3b969aaa35709ead7644a0bc86fe92",
+    "definition_sha256": "ba79e46cdba3cd7b353428ccb686017819bee1435ac7645bec214ce623baba1b",
+    "state_format": {
+      "schema": 50,
+      "raft": 47,
+      "snapshot": "CNVSNP42"
+    }
+  },
+  "active": true,
+  "enable_parent_owned": true,
+  "blobs": [
+    "35d1d7ac8c36008f589250d219cddf3c1e3b969aaa35709ead7644a0bc86fe92",
+    "ba79e46cdba3cd7b353428ccb686017819bee1435ac7645bec214ce623baba1b"
+  ],
+  "cleanup": false,
+  "operation": null
+}

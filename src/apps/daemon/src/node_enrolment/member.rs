@@ -101,6 +101,27 @@ impl MemberState {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn with_placement_checkpoint(mut self, checkpoint: Checkpoint) -> Self {
+        assert!(checkpoint.validates_pins(self.installation_id, &self.authorities));
+        self.checkpoint = Some(checkpoint);
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn vm_lab(
+        endpoint: SocketAddr,
+        certificate: Issued,
+        checkpoint: &Checkpoint,
+    ) -> Self {
+        let (endpoints, pins) = checkpoint.enrolment_material();
+        assert!(endpoints.contains(&endpoint));
+        assert_eq!(pins.len(), 4);
+        let mut state = Self::placement_fixture(endpoint, pins[0].clone(), certificate);
+        state.authorities = pins;
+        state.with_placement_checkpoint(checkpoint.clone())
+    }
+
     pub fn read(directory: &Path) -> Result<Option<Self>, Failure> {
         load(&directory.join(FILE))
     }
@@ -185,6 +206,10 @@ impl MemberState {
         let key = key_from_base64(&self.private_key)?;
         let subject = check_issued(self, &key, certificate, None)?.0;
         Ok((subject, key))
+    }
+
+    pub(crate) fn require_active(&self) -> Result<(), Failure> {
+        self.local_identity().map(|_| ())
     }
 
     pub(super) async fn control_admission(
@@ -1326,6 +1351,16 @@ pub(super) fn placement_server(
     authorities: &[PublicControlCa],
     checkpoint: Option<&Checkpoint>,
 ) -> Result<NodeActor, Failure> {
+    placement_voter(stream, installation, authorities, checkpoint, 1)
+}
+
+fn placement_voter(
+    stream: &Connection,
+    installation: Uuid,
+    authorities: &[PublicControlCa],
+    checkpoint: Option<&Checkpoint>,
+    expected: usize,
+) -> Result<NodeActor, Failure> {
     use rustls::client::{danger::ServerCertVerifier, WebPkiServerVerifier};
     use x509_parser::{extensions::GeneralName, parse_x509_certificate};
 
@@ -1349,7 +1384,7 @@ pub(super) fn placement_server(
         return Err(crypto_error());
     }
     let authority = if let Some(checkpoint) = checkpoint {
-        if !matches!(checkpoint.voter_sets.as_slice(), [sole] if sole.len() == 1 && sole.contains(&subject.node_id))
+        if !matches!(checkpoint.voter_sets.as_slice(), [voters] if voters.len() == expected && voters.contains(&subject.node_id))
         {
             return Err(Failure::Api(ErrorCode::Unavailable));
         }
@@ -1485,16 +1520,54 @@ pub(super) async fn contact_placement(
             }
             other => other,
         })?;
-        let serving = placement_server(
+        let expected = 1;
+        #[cfg(test)]
+        let expected = if matches!(
+            &request,
+            placement::Request::AuthorizeVm { .. } | placement::Request::ReportVmStop { .. }
+        ) && state.authorities.len() == 4
+            && state.checkpoint.as_ref().is_some_and(|checkpoint| {
+                checkpoint.validates_pins(state.installation_id, &state.authorities)
+            }) {
+            4
+        } else {
+            expected
+        };
+        let serving = placement_voter(
             &stream,
             state.installation_id,
             &state.authorities,
             state.checkpoint.as_ref(),
+            expected,
         )?;
         let claim = match &request {
             placement::Request::Authorize { claim } => Some(**claim),
             _ => None,
         };
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        let vm = match &request {
+            placement::Request::AuthorizeVm { claim } => Some(**claim),
+            _ => None,
+        };
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        let abandoned = match &request {
+            placement::Request::AbandonVmStart { nonce, .. } => Some(*nonce),
+            _ => None,
+        };
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        let vm_stop = match &request {
+            placement::Request::ReportVmStop { nonce, stop } => {
+                if state.checkpoint.is_none()
+                    || nonce.is_nil()
+                    || stop.work.node() != certificate.subject.actor()
+                {
+                    return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
+                }
+                Some((*nonce, stop.clone()))
+            }
+            _ => None,
+        };
+        let report = matches!(&request, placement::Request::Report { .. });
         let floor = match &request {
             placement::Request::FenceFloor { nonce, executions } => {
                 Some((*nonce, executions.clone()))
@@ -1577,15 +1650,48 @@ pub(super) async fn contact_placement(
             placement::REPLY_BYTES
         };
         match read_frame(&mut stream, reply_limit).await? {
+            #[cfg(any(test, feature = "native-host-fixture"))]
             Reply::PlacementV1 {
                 reply:
-                    placement::Reply::Dispatch {
+                    placement::Reply::VmStopped {
+                        nonce,
+                        controller,
+                        recipient,
+                        stop,
+                    },
+            } => {
+                if controller != serving
+                    || recipient != certificate.subject
+                    || !vm_stop.is_some_and(|(expected, sent)| nonce == expected && stop == sent)
+                {
+                    return Err(crypto_error());
+                }
+                Ok(placement::Reply::VmStopped {
+                    nonce,
+                    controller,
+                    recipient,
+                    stop,
+                })
+            }
+            Reply::PlacementV1 {
+                reply:
+                    reply @ placement::Reply::Dispatch {
                         controller: member, ..
                     },
-            } if controller != Some(member) => Err(crypto_error()),
+            } if controller == Some(member) => Ok(reply),
             Reply::PlacementV1 {
                 reply: placement::Reply::Authority { grant },
             } => {
+                #[cfg(any(test, feature = "native-host-fixture"))]
+                if let Some(vm) = vm {
+                    grant.verified_vm(
+                        vm,
+                        certificate.subject,
+                        serving,
+                        state.checkpoint.as_ref().ok_or_else(crypto_error)?,
+                    )?;
+                    return Ok(placement::Reply::Authority { grant });
+                }
                 grant.verify(
                     claim.ok_or_else(crypto_error)?,
                     certificate.subject,
@@ -1599,6 +1705,12 @@ pub(super) async fn contact_placement(
             } if claim.is_some_and(|claim| claim.nonce == nonce) => {
                 Err(local("host_executor_shared_container_host"))
             }
+            #[cfg(any(test, feature = "native-host-fixture"))]
+            Reply::PlacementV1 {
+                reply: reply @ placement::Reply::VmStartAbandoned { nonce, recipient },
+            } if abandoned == Some(nonce) && recipient == certificate.subject => Ok(reply),
+            #[cfg(any(test, feature = "native-host-fixture"))]
+            Reply::PlacementV1 { .. } if abandoned.is_some() => Err(crypto_error()),
             Reply::PlacementV1 {
                 reply:
                     placement::Reply::FenceFloor {
@@ -1691,15 +1803,9 @@ pub(super) async fn contact_placement(
                     snapshot,
                 })
             }
-            Reply::PlacementV1 { reply }
-                if claim.is_none()
-                    && floor.is_none()
-                    && endpoints.is_none()
-                    && project_endpoints.is_none()
-                    && network_sync.is_none() =>
-            {
-                Ok(reply)
-            }
+            Reply::PlacementV1 {
+                reply: reply @ placement::Reply::Reported { .. },
+            } if report => Ok(reply),
             Reply::Rejected { code } => Err(Failure::Api(code)),
             _ => Err(crypto_error()),
         }

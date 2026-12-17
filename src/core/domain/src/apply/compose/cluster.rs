@@ -250,6 +250,7 @@ fn fence(
     network::fence_node(plan, reader, node)?;
     let mut returned = <_>::default();
     for &workload in &exclusion.released {
+        permanent::retire_released_vm(plan, reader, workload, node)?;
         holds.fence(plan, &mut returned, reader, workload, node)?;
         plan.put(RecordKey::AssignmentRevision(workload), Record::Pruned);
         plan.put(RecordKey::PermanentReservation(workload), Record::Pruned);
@@ -272,6 +273,7 @@ fn unassign(
     let Some(mut plan) = mutation::unassign(reader, node, workload_id, revision, at)? else {
         return Ok(Plan::new(Applied::Empty));
     };
+    permanent::retire_released_vm(&mut plan, reader, workload_id, node)?;
     project_network::retire_member(&mut plan, reader, node, workload_id)?;
     Ok(plan)
 }

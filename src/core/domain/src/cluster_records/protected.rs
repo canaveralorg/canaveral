@@ -44,6 +44,56 @@ pub fn lease_admission(
         .map(|record| record.admission()))
 }
 
+/// Inspect one key of a complete transactional inventory. Check the permit
+/// index in both directions so an orphan cannot hide an execution. Emit each
+/// ledger once, including retired rows whose last grant can still be draining.
+pub fn lease_inventory_row(
+    reader: &dyn Reader,
+    key: &RecordKey,
+) -> StorageResult<Option<LeaseLedger>> {
+    let view = OwnerView::reader(reader);
+    match key {
+        RecordKey::LeaseAdmission(id) => {
+            let entry = view.get(id)?.ok_or(StoreError::Corrupt)?;
+            let admission = entry.admission();
+            if id.get() != admission.execution.execution_generation
+                || view.get(&PermitId::new(admission.permit_id))? != Some(id.get())
+            {
+                return Err(StoreError::Corrupt);
+            }
+            Ok(Some(entry))
+        }
+        RecordKey::LeasePermit(permit) => {
+            let id = view.get(permit)?.ok_or(StoreError::Corrupt)?;
+            let entry = ledger(&view, id)?.ok_or(StoreError::Corrupt)?;
+            if entry.admission().permit_id != permit.get() {
+                return Err(StoreError::Corrupt);
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// A restored grant must still name a live ledger and the same permit.
+/// Retired or superseded grants cannot be restored as active receipts.
+pub fn check_inventory_grant(
+    reader: &dyn Reader,
+    request: &LeaseRenewal,
+    term: u64,
+) -> StorageResult<()> {
+    let key = RecordKey::LeaseAdmission(AdmissionId::new(request.execution.execution_generation));
+    let entry = lease_inventory_row(reader, &key)?.ok_or(StoreError::Corrupt)?;
+    if entry.retired()
+        || entry.admission().execution != request.execution
+        || request.duration_nanos != LEASE_DURATION_NS
+        || !matches!(entry.record(request, term)?, Err(ErrorCode::AlreadyExists))
+    {
+        return Err(StoreError::Corrupt);
+    }
+    Ok(())
+}
+
 /// The lease ledger of an execution, retired or not.
 pub(crate) fn ledger(
     view: &OwnerView<'_>,
@@ -121,6 +171,55 @@ pub(crate) fn retire(
     )]))
 }
 
+/// A VM's assignment survives a move. Resolve only the immutable permit
+/// binding, then check every fact shared by the work and its admission.
+/// Detached cleanup may name an earlier permit than the current replica.
+pub(crate) fn live_vm_admission(
+    view: &OwnerView<'_>,
+    work: PermanentWork,
+) -> StorageResult<Option<LeaseLedger>> {
+    if !matches!(
+        work.object.collection,
+        Collection::Permanent {
+            resource_kind: PermanentKind::Vm,
+            ..
+        }
+    ) {
+        return Ok(None);
+    }
+    let Some(id) = view.get(&PermitId::new(work.permit.id))? else {
+        return Ok(None);
+    };
+    let entry = ledger(view, id)?.ok_or(StoreError::Corrupt)?;
+    let admission = entry.admission();
+    let execution = admission.execution;
+    if admission.binding != LeaseBinding::Vm
+        || admission.permit_id != work.permit.id
+        || execution.execution_generation != id
+        || execution.workload_id != permanent_assignment(work.object, work.replica)
+        || execution.node != work.node()
+        || execution.generation != work.generation()
+    {
+        return Err(StoreError::Corrupt);
+    }
+    Ok((!entry.retired()).then_some(entry))
+}
+
+pub(crate) fn vm_admission_retirement(
+    view: &OwnerView<'_>,
+    work: PermanentWork,
+) -> StorageResult<Option<Staged>> {
+    Ok(live_vm_admission(view, work)?.map(retire_ledger))
+}
+
+fn retire_ledger(mut entry: LeaseLedger) -> Staged {
+    entry.retire();
+    Staged::new(
+        AdmissionId::new(entry.admission().execution.execution_generation),
+        entry,
+    )
+}
+
 /// The permit port Container consumes: retires the live admission bound to
 /// this exact container work, if there is one.
 pub(crate) fn retire_for_work(
@@ -129,18 +228,47 @@ pub(crate) fn retire_for_work(
 ) -> StorageResult<Option<Staged>> {
     Ok(container_admission(view, work)?
         .filter(|entry| !entry.retired())
-        .map(|mut entry| {
-            entry.retire();
-            Staged::new(
-                AdmissionId::new(entry.admission().execution.execution_generation),
-                entry,
-            )
-        }))
+        .map(retire_ledger))
 }
 
 /// Stages an observed host contact under its node.
 pub(crate) fn stage_host_contact(contact: HostContact) -> Staged {
     Staged::new(ContactId::new(contact.node.node_id), contact)
+}
+
+/// Whether to apply the entire command at retirement durability. Node
+/// fences may release multiple VMs. An older permit can have a recorded
+/// stop and a live admission, so its release also needs this durability.
+/// Only actual ledger writes select signing evidence to remove.
+pub fn may_retire_vm(Command::V2(command): &Command) -> bool {
+    use crate::{PermanentObservationState, PermanentRunUpdate, ReplicaState};
+    let object = match &command.mutation {
+        Mutation::SetPlacementHold { hold, .. } => return hold.fenced,
+        Mutation::Unassign { .. } | Mutation::RetireProtectedExecution { .. } => return true,
+        Mutation::EditPermanent { object, .. }
+        | Mutation::ConfirmPermanentRemoval { object, .. }
+        | Mutation::PermitPermanentReport { object, .. }
+        | Mutation::FencePermanentExecution { object, .. } => object,
+        Mutation::ReportPermanent { object, report } if report.state == ReplicaState::Stopped => {
+            object
+        }
+        Mutation::UpdatePermanentRun {
+            work,
+            update: PermanentRunUpdate::Cleaned | PermanentRunUpdate::AbandonVmStart { .. },
+        } => &work.object,
+        Mutation::UpdatePermanentRun {
+            work,
+            update: PermanentRunUpdate::Observe(sample),
+        } if sample.state == PermanentObservationState::Absent => &work.object,
+        _ => return false,
+    };
+    matches!(
+        object.collection,
+        Collection::Permanent {
+            resource_kind: PermanentKind::Vm,
+            ..
+        }
+    )
 }
 
 /// Find a terminal remote report's exact protected execution. The caller
@@ -580,6 +708,34 @@ mod tests {
             required_revocation: 0,
             roster: position,
             voter_keys_digest: [15; 32],
+        }
+    }
+
+    #[test]
+    fn lease_inventory_checks_both_keys_and_retains_retired_rows() {
+        let admission = admission();
+        let id = admission.execution.execution_generation;
+        let key = RecordKey::LeaseAdmission(AdmissionId::new(id));
+        let index = RecordKey::LeasePermit(PermitId::new(admission.permit_id));
+        let mut ledger = LeaseLedger::new(admission);
+        for retired in [false, true] {
+            if retired {
+                ledger.retire();
+            }
+            let mut tx = rows();
+            tx.put(key.clone(), Record::LeaseLedger(Box::new(ledger)))
+                .unwrap();
+            assert_eq!(lease_inventory_row(&tx, &key), Err(StoreError::Corrupt));
+            tx.put(index.clone(), Record::LeaseExecution(id)).unwrap();
+            assert_eq!(lease_inventory_row(&tx, &key), Ok(Some(ledger)));
+            assert_eq!(lease_inventory_row(&tx, &index), Ok(None));
+            let alias = RecordKey::LeasePermit(PermitId::new(admission.permit_id + 1));
+            tx.put(alias.clone(), Record::LeaseExecution(id)).unwrap();
+            assert_eq!(lease_inventory_row(&tx, &alias), Err(StoreError::Corrupt));
+            tx.put(index.clone(), Record::LeaseExecution(Uuid::nil()))
+                .unwrap();
+            assert_eq!(lease_inventory_row(&tx, &key), Err(StoreError::Corrupt));
+            assert_eq!(lease_inventory_row(&tx, &index), Err(StoreError::Corrupt));
         }
     }
 

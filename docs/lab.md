@@ -588,6 +588,73 @@ This rehearsal exercises framework lifecycle observations on one Mac.
 Guest-side readiness, vsock listener provisioning and unattended
 first-boot setup are out of scope.
 
+## Check a planned VM move locally
+
+With the Rust dependencies cached, run the placement tests from the
+repository root. They need loopback sockets and start no lab guests.
+
+```sh
+cargo test --locked --offline -p canaverald --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests -- --test-threads=1
+```
+
+The single-voter move test enrols two host identities. It starts
+and renews a VM on the first host, commits a drain and lets the lease
+expire. Control refuses to release the reservation until it receives the
+matching stop report. The test then starts the same workload with a fresh
+permit and run UUID on the second host and retries the first report.
+
+The four-voter tests use four SQLite stores and two host identities.
+Each voter pins the same stable membership before launch. In the planned
+move, the test waits for the source to halt, opens an mTLS connection to
+the leader, then splits the Raft transport two against two. The leader fails
+a quorum read and must answer the stop request with `Unavailable`. Every
+replica retains the log position at which it confirmed the source admission.
+The other three voters elect a successor while the old leader remains
+isolated. The successor still requires the source stop before reassignment.
+After the destination renews, the old leader reconnects and the test checks
+both admissions on every replica.
+
+Three more tests partition the original leader while the source VM is still
+running. Add `--nocapture` after `--test-threads=1` to see voter indices,
+terms and simulated nanoseconds from each run's last granted heartbeat.
+The host clocks are independent. Compare the send and halt for the same
+run UUID.
+
+| Raft traffic cut | Expected observation |
+| --- | --- |
+| Both directions between the leader and all three peers | The old voter still considers itself leader. The other three elect a new leader in a higher term. |
+| Only traffic from the leader to its peers | The three peers elect a successor and the old voter steps down before the next heartbeat. |
+| Isolate two leaders in turn, restoring all links in between | The intermediate leader renews the same VM before losing its own majority. The VM runs past the first grant's deadline and stops at the second. |
+
+For each cut the host keeps an mTLS connection open to the old leader.
+The test allows four seconds for election and role checks so the heartbeat
+exchange fits in the six-second session. The supervisor then records a
+new challenge. The old leader
+must reply with a renewal refusal. The listener can refuse while loading
+its snapshot, so the test also sends the same challenge directly through
+the renewal handler with the pinned checkpoint. It checks that a quorum
+read fails, the signer stays idle and the grant cutoff is unchanged.
+
+For successive elections the host submits the first refused challenge
+to the new leader over mTLS. The test checks the signed grant against
+that voter's own committed record, including the term and pinned roster.
+All four stores must apply the renewal before the second cut. The host
+then sends a fresh challenge with the higher term as its floor. Both
+majorities must refuse to release the running VM's reservation.
+
+The test delivers the last successful grant one simulated second after
+the host sent its request. The supervisor still answers one nanosecond
+before the 90-second deadline measured from that send. It confirms the
+exact generation stopped at the deadline. The majority requires the stop
+report before releasing the reservation to move the VM.
+
+The tests select the elected endpoint for each host. Enrolment traffic
+uses loopback mTLS. Raft uses an in-memory transport, and the VM driver
+and its clock are simulated. The source remains available to report its
+halt. Real guest placement, host loss, nested KVM and failover timing
+still require separate rehearsals under D106.
+
 ## Rehearsal map
 
 In the two-guest topology, one guest can run several daemons on separate
@@ -612,9 +679,9 @@ the exact workload and timing requirements.
 | 1.1 Three voters, host power loss | Partly | `canaveral-store`, `canaveral-domain` scheduler, `canaverald` heartbeats, `canaveral-vm` | Guest A holds three separate voter processes and a replacement host, guest B the original KVM VM. Stop B abruptly. Voters share a physical failure domain. | [`cluster`](evidence.md#matrix), [`vm-qemu`](evidence.md#matrix) |
 | 1.2 Live partition, then paused and killed daemon | Partly | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon stopped by SIGSTOP and SIGKILL. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
 | 1.3 Sleep past deadline and wake | Partly | `canaveral-supervisor`, `canaveral-vm`, `canaveral-mesh` | Guest A holds control, B the VM. Exercise overdue resume with B's workload frozen and authority withdrawn. Real sleep, pre-sleep pause hooks, elapsed-time semantics and mesh re-admission need native suspend and integrated wiring. | [`lease`](evidence.md#matrix) |
-| 1.4 Deposed leader still receives heartbeats | Partly | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | Put the old voter and host in B, two voters in A. Cut old leader quorum traffic while leaving host-to-old-leader traffic. The pieces can be exercised independently. Show both refusal and a real VM stop once the transport, grants and supervisor are wired together. | [`cluster`](evidence.md#matrix), [`lease`](evidence.md#matrix) |
-| 1.5 Sequential leader losses and one-way split | Partly | `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | Run at least three voter processes across A and B. Drop selected directions at guest namespace boundaries and rotate the isolated voter. The model explores safety, but this arrangement shares failure domains and needs end-to-end VM replacement wiring. | [`cluster`](evidence.md#matrix) |
-| 1.6 Leader and membership change within one lease | Partly | `canaveral-store` replication and membership, `canaverald` heartbeats | Use isolated voter processes across A and B. Replace a voter and transfer leadership while a host in B holds a lease. Can exercise membership and lease decisions, with a timed live lost-node proof still requiring their integration. | [`cluster`](evidence.md#matrix) |
+| 1.4 Deposed leader still receives heartbeats | Partly | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | The [local tests](#check-a-planned-vm-move-locally) check refusal and simulated expiry. Repeat with a real VM. Put the old voter and host in B, two voters in A. Cut quorum traffic while keeping host-to-old-leader traffic. Record the last grant and confirmed halt on both sides. | [`cluster`](evidence.md#matrix), [`lease`](evidence.md#matrix) |
+| 1.5 Sequential leader losses and one-way split | Partly | `canaverald`, `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | The [local tests](#check-a-planned-vm-move-locally) cover successive elections and a separate one-way cut with a simulated VM. Repeat with at least three voter processes across A and B. Rotate the isolated voter, then drop selected directions at guest namespace boundaries. Show the real source stopped before its replacement ran. | [`cluster`](evidence.md#matrix) |
+| 1.6 Leader and membership change within one lease | Partly | `canaveral-store` replication and membership, `canaverald` heartbeats | The local VM tests pin one roster and refuse changes. This proof needs a membership transition. Replace a voter and transfer leadership while the host holds a lease. Record the last grant and show that no node is declared lost early. | [`cluster`](evidence.md#matrix) |
 | 1.7 Two-node recovery with approval | Partly | `src/core/cluster/models/lease`, `canaveral-store`, `canaveral-supervisor` | One voter and host per guest. Block both directions, power off B, approve recovery in A and boot B. The exact two-node guest layout fits, but operator recovery, return cleanup and duplicate-free workload restart need a complete end-to-end path. | [`cluster`](evidence.md#matrix) |
 | 1.8 Two of four voters lost; concurrent recovery | Partly | `src/core/cluster/models/lease`, `canaveral-store` replication and membership | Two voter processes per guest. Kill one per guest, exercise concurrent recovery in the survivors and crash an acknowledger. Old epoch, cleanup acknowledgement and incarnation checks can be rehearsed in the model. The lab cannot independently power off four machines, and the full recovery path needs integration. | [`cluster`](evidence.md#matrix) |
 | 1.9 Relay misses a revocation | Partly | `canaveral-mesh`, `canaverald` mesh control, `canaverald` heartbeats | Run relay in a guest namespace in B and peers across A and B. Block the control link delivering revocations to B, leave the data path up and test expiry then re-admission. The wire suite checks the closed relay boundary. A real control-plane revocation replay before forwarding needs integrated roles. | [`mesh`](evidence.md#matrix) |

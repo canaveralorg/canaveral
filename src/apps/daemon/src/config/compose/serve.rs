@@ -22,6 +22,7 @@ use std::{env, fs::File, net::SocketAddr, path::PathBuf, sync::Arc, time::Instan
 
 /// Every serve setting after flags, file and platform defaults are merged.
 pub(super) struct ResolvedServe {
+    installed_join: bool,
     snapshot_limits: SnapshotLimits,
     acme_directory: canaverald::acme::Directory,
     acme_enabled: bool,
@@ -165,6 +166,7 @@ impl ResolvedServe {
             .or(file.node_name)
             .unwrap_or_else(|| "Local node".into());
         Ok(Self {
+            installed_join: file.installed_join,
             snapshot_limits,
             acme_directory,
             acme_enabled,
@@ -185,6 +187,52 @@ impl ResolvedServe {
             node_name,
         })
     }
+}
+
+pub(super) async fn stage_join(resolved: ResolvedServe) -> Result<(), Failure> {
+    let ResolvedServe {
+        installed_join,
+        state,
+        control,
+        replication_bind,
+        ..
+    } = resolved;
+    if !installed_join {
+        return Err(local(
+            "join staging requires the managed joining configuration",
+        ));
+    }
+    let _state_lock = node_enrolment::lock_state(&state)?;
+    let member = installed_member(&state, control, replication_bind)?;
+    if control {
+        node_enrolment::BootstrapReplica::prepare_learner(
+            &state,
+            &local_status::store_path(&state)?,
+            replication_bind,
+            member,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn installed_member(
+    state: &std::path::Path,
+    control: bool,
+    replication_bind: Option<SocketAddr>,
+) -> Result<node_enrolment::MemberState, Failure> {
+    if node_enrolment::BootstrapReplica::is_first_voter(state)?
+        || control != replication_bind.is_some()
+        || (!control && node_enrolment::BootstrapReplica::has_provision(state)?)
+    {
+        return Err(local(
+            "joining configuration does not match local role or state",
+        ));
+    }
+    let member = node_enrolment::MemberState::read(state)?
+        .ok_or_else(|| local("installed joining service requires enrolment"))?;
+    member.require_active()?;
+    Ok(member)
 }
 
 impl Enrolment {
@@ -267,6 +315,7 @@ pub(super) async fn compose(
     signals: Signals,
 ) -> Result<Composition, Failure> {
     let ResolvedServe {
+        installed_join,
         snapshot_limits,
         acme_directory,
         acme_enabled,
@@ -287,7 +336,9 @@ pub(super) async fn compose(
         node_name,
     } = resolved;
     let state_lock = node_enrolment::lock_state(&state)?;
-    let member = if node_enrolment::BootstrapReplica::is_first_voter(&state)? {
+    let member = if installed_join {
+        Some(installed_member(&state, control, replication_bind)?)
+    } else if node_enrolment::BootstrapReplica::is_first_voter(&state)? {
         None
     } else {
         node_enrolment::MemberState::read(&state)?
@@ -682,7 +733,7 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 std::future::pending::<()>().await;
             };
             let result = tokio::select! {
-                _ = monitor.run(&store, Some(path.as_path())) => Err(local("local status monitor stopped")),
+                _ = monitor.run(&store, Some(path.as_path()), replication.is_some()) => Err(local("local status monitor stopped")),
                 result = control_plane => result,
                 result = inventory => result,
                 _ = replica_transport => Err(local("replication trust refresh stopped")),

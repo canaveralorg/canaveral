@@ -204,6 +204,12 @@ impl Replication {
         }
         let roster = self.signing_roster().await.map_err(|_| super::refused())?;
         let node = self.node()?;
+        // A break observed during the quorum read requires another barrier.
+        let interval = self
+            .database
+            .renewal_clock()
+            .begin_loss_barrier(self.options.gate.as_ref())
+            .ok_or_else(super::refused)?;
         let (barrier, _) = node
             .get_read_log_id(ReadPolicy::ReadIndex)
             .await
@@ -231,15 +237,25 @@ impl Replication {
             .run(move |handle| {
                 let tx = handle.connection.transaction().map_err(sql_error)?;
                 let gate = db.gate().ok_or(StoreError::Unavailable)?.1.as_ref();
-                let now = gate.renewal_clock();
-                let (cutoff_revision, _, _) = super::renewal::loss_cutoff(&tx, now, true)?;
-                let previous = anchor(&tx)?;
+                let observation = db.renewal_clock().sample(gate);
+                let now = observation
+                    .now
+                    .filter(|_| observation.generation == interval);
+                let (cutoff_revision, cutoff, has_grant) =
+                    super::renewal::loss_cutoff(&tx, now, true)?;
+                let now = now.filter(|sample| {
+                    !has_grant || cutoff.is_some_and(|grant| continuous(grant.at, *sample))
+                });
+                let previous = anchor(&tx)?.filter(|prior| {
+                    observation.installed
+                        && prior.authority == authority
+                        && now.is_some_and(|sample| continuous(prior.observed, sample))
+                });
+                if previous.is_none() && now.is_some() {
+                    super::loss_inventory::install(&tx)?;
+                }
                 let next = now.map(|observed| {
-                    let installation = previous
-                        .filter(|prior| {
-                            prior.authority == authority && continuous(prior.observed, observed)
-                        })
-                        .map_or(observed, |prior| prior.installation);
+                    let installation = previous.map_or(observed, |prior| prior.installation);
                     Anchor {
                         authority,
                         installation,
@@ -251,6 +267,7 @@ impl Replication {
                 });
                 save_anchor(&tx, next)?;
                 tx.commit().map_err(sql_error)?;
+                db.renewal_clock().mark_installed(observation.generation);
                 Ok(next.is_some())
             })
             .await
@@ -264,7 +281,7 @@ impl Replication {
 
 fn timed_admission(
     tx: &Connection,
-    gate: &dyn ConsensusGate,
+    db: &Database,
     request: &LeaderCommand,
     assigned: &AssignedConfiguration,
     phase: LeaderCommandPhase,
@@ -274,7 +291,9 @@ fn timed_admission(
     let Some(mut anchor) = anchor(tx)? else {
         return Ok(None);
     };
-    let Some(now) = gate.renewal_clock() else {
+    let gate = db.gate().ok_or(StoreError::Unavailable)?.1.as_ref();
+    let observation = db.renewal_clock().sample(gate);
+    let Some(now) = observation.now.filter(|_| observation.installed) else {
         save_anchor(tx, None)?;
         return Ok(None);
     };
@@ -309,7 +328,9 @@ fn timed_admission(
         #[cfg(test)]
         None,
     );
-    if !gate.authorize_timed_loss(&admission, request.command(), &rows) {
+    if !super::loss_inventory::drained(tx, &rows, gate, &admission, request.command())?
+        || !gate.authorize_timed_loss(&admission, request.command(), &rows)
+    {
         return Ok(None);
     }
     anchor.observed = now;
@@ -449,7 +470,7 @@ pub(crate) fn admit(
                 return Ok(false);
             }
             let Some(timing) =
-                timed_admission(tx, gate, request, &assigned, phase, subject, preflight)?
+                timed_admission(tx, db, request, &assigned, phase, subject, preflight)?
             else {
                 return Ok(false);
             };

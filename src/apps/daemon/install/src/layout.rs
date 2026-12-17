@@ -72,28 +72,28 @@ impl Platform {
 }
 
 impl Layout {
-    pub(crate) fn serve_args(self) -> [&'static str; 13] {
-        [
-            self.binary,
-            "serve",
-            "--system",
-            "--config",
-            self.config,
-            "--bind",
-            BIND,
-            "--state-dir",
-            self.state,
-            "--runtime-dir",
-            self.runtime,
-            "--origin",
-            "http://127.0.0.1:8080",
-        ]
+    pub(crate) fn serve_args(self, default_network: bool) -> Vec<&'static str> {
+        let mut args = vec![self.binary, "serve", "--system", "--config", self.config];
+        if default_network {
+            args.extend(["--bind", BIND]);
+        }
+        args.extend(["--state-dir", self.state, "--runtime-dir", self.runtime]);
+        if default_network {
+            args.extend(["--origin", "http://127.0.0.1:8080"]);
+        }
+        args
     }
 
-    pub(crate) fn definition(self) -> String {
+    pub(crate) fn definition(self, default_network: bool) -> String {
         match self.platform {
-            Platform::Linux => format!(
-                "[Unit]\nDescription=Canaveral Core\nAfter=network.target\n\n\
+            Platform::Linux => {
+                let network = if default_network {
+                    "After=network.target"
+                } else {
+                    "Wants=network-online.target\nAfter=network-online.target"
+                };
+                format!(
+                "[Unit]\nDescription=Canaveral Core\n{network}\n\n\
                  [Service]\nType=exec\nUser={}\nExecStart={}\nRestart=on-failure\nRestartSec=2s\n\
                  UMask=0077\nStateDirectory=canaveral-core\nStateDirectoryMode=0700\n\
                  RuntimeDirectory=canaveral-core\nRuntimeDirectoryMode=0700\n\
@@ -104,11 +104,12 @@ impl Layout {
                  CapabilityBoundingSet=\nAmbientCapabilities=\n\n\
                  [Install]\nWantedBy=multi-user.target\n",
                 self.account,
-                self.serve_args().join(" "),
-            ),
+                self.serve_args(default_network).join(" "),
+                )
+            }
             Platform::MacOs => {
                 let args: String = self
-                    .serve_args()
+                    .serve_args(default_network)
                     .iter()
                     .map(|arg| format!("        <string>{arg}</string>\n"))
                     .collect();

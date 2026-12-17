@@ -125,7 +125,11 @@ the organisation runtime VM and atomic ledger integration.
 
 Control allocates a unique permit ID for one replica, desired generation and
 node incarnation. Compute permits also bind the ledger reservation revision
-at assignment. Routine reports use that permit's generation, ID and sequence.
+at assignment. Each node maintains its own ledger. Two hosts can assign
+the same revision number to separate reservations when a replica moves.
+Control compares the node incarnation and revision together when checking
+for reservation reuse. Routine reports use the permit's generation, ID and
+sequence.
 A retiring permit remains valid for stop evidence at its own generation.
 A new permit requires proof that its predecessor stopped or was fenced.
 Neither removal nor a higher incarnation supplies that proof. A committed
@@ -265,6 +269,14 @@ resource, so every terminal receipt has a fixed size. A redundant report
 already fenced) and a rejected one write no receipt and no state; they are
 answered from existing state. A retry of the first completion with its
 operation ID still replays while that receipt lasts.
+
+**A VM admission survives uncertain observations.** An empty dispatch
+log alone cannot clear an admitted run. Its owner must settle any pending
+start before attesting to a stop or absence. An accepted terminal report
+retires the admission for that exact permit. A historical stop can still
+have a live admission. A new validated stop operation repairs it, as does
+release or replacement of the confirmed permit. Replaying a stored
+receipt remains read-only.
 
 **Capacity returns are always admitted.** No other command class can fill
 the terminal budget, so no volume of scheduler, observation or ordinary

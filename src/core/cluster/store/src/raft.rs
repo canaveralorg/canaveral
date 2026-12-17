@@ -860,7 +860,7 @@ fn apply_domain_command(
     let terminal_work = canaveral_domain::terminal_remote_work(&command);
     tx.execute_batch("SAVEPOINT control_command")
         .map_err(sql_error)?;
-    rows.track_node_writes();
+    rows.track_command_writes();
     let custom = loss
         .map(|(gate, evidence)| gate.apply_loss_command(evidence, &command, &mut rows))
         .transpose()?
@@ -888,9 +888,10 @@ fn apply_domain_command(
             Some(work) => canaveral_domain::retired_container_execution(&rows, work)?,
             None => retirement,
         };
-        if let Some(key) = retirement {
-            crate::replication::renewal::retire(tx, key)?;
-        }
+        crate::replication::renewal::retire(
+            tx,
+            rows.retired_vms().iter().copied().chain(retirement),
+        )?;
     }
     Ok(outcome)
 }
@@ -943,7 +944,8 @@ impl RaftStateMachine<Types> for Backend {
             entries.iter().all(|(entry, _)| {
                 matches!(&entry.payload, Payload::Normal(Prepared::Command { command, .. })
                     if gate.retired_renewal_execution_key(command).is_none()
-                        && canaveral_domain::terminal_remote_work(command).is_none())
+                        && canaveral_domain::terminal_remote_work(command).is_none()
+                        && !canaveral_domain::may_retire_vm(command))
             })
         });
         #[cfg(test)]
@@ -1208,6 +1210,9 @@ impl RaftStateMachine<Types> for Backend {
                 save_raft_state(&tx, APPLIED, &previous.ok_or(StoreError::Corrupt)?)?;
                 #[cfg(test)]
                 if let Some(fault) = handle.fault.as_ref() {
+                    if responses.iter().any(|(outcome, _)| outcome.is_some()) {
+                        fault.reach(crate::tests::Point::BeforeApplyCommit);
+                    }
                     if control_step == Some(crate::replication::MembershipStep::Final) {
                         fault.reach(crate::tests::Point::BeforeFinalCommit);
                     }
