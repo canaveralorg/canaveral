@@ -1213,6 +1213,23 @@ impl Replication {
             .map_err(|_| unavailable())
     }
 
+    /// The commit this leader already knows, while it still holds `vote`.
+    /// A new leader's Raft advertises no commit until an entry of its own
+    /// term commits, but an entry this node saw commit under an earlier
+    /// leader stays committed. A follower that missed that commit may need
+    /// it to apply a loss entry's predecessor before it can store the loss
+    /// entry, and the new leader may need that follower for any quorum.
+    async fn known_commit(&self, vote: Vote) -> io::Result<Option<crate::raft::LogId>> {
+        self.node()?
+            .with_raft_state(move |state| {
+                (state.server_state.is_leader() && state.vote_ref() == &vote)
+                    .then(|| state.local_committed().copied())
+                    .flatten()
+            })
+            .await
+            .map_err(|_| unavailable())
+    }
+
     async fn dispatch(
         self: &Arc<Self>,
         from: PeerIdentity,
@@ -1808,7 +1825,7 @@ impl RaftNetworkV2<Types> for Client {
 
     async fn append_entries(
         &mut self,
-        request: AppendEntriesRequest<Types>,
+        mut request: AppendEntriesRequest<Types>,
         option: RPCOption,
     ) -> Result<AppendResult<Types>, RPCError<Types>> {
         let lane = self
@@ -1822,6 +1839,13 @@ impl RaftNetworkV2<Types> for Client {
         let admit_learner = deadline(clock, ttl, lane.admits_learner(peer.identity, request.vote))
             .await
             .map_err(|_| Unreachable::from_string("Raft peer unavailable"))?;
+        let known = deadline(clock, ttl, lane.known_commit(request.vote))
+            .await
+            .map_err(|_| Unreachable::from_string("Raft peer unavailable"))?;
+        // The receiver takes at most the entries this request proves match.
+        if known > request.leader_commit {
+            request.leader_commit = known;
+        }
         let suffix = !request.entries.is_empty();
         let previous = request.prev_log_id;
         let sent: Vec<_> = request.entries.iter().map(|entry| entry.log_id).collect();
