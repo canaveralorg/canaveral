@@ -183,11 +183,11 @@ refuse to reserve a new execution. Only a `Prepared` reply with a heartbeat
 allows the daemon to request admission. A replacement passes the execution UUID
 from its committed reservation to Prepare.
 
-Ordinary grant records carry the original accepted minimum. The initial VM
-grant must carry a nonzero committed required revocation position. Control can
-use the admission apply index as a conservative bound on revocations it has
-seen. Current initial grants use zero, so production cannot start until B signs
-the new value. The watchdog remains armed if the daemon loses the socket.
+Renewal grants carry the original accepted minimum. For an initial protected VM
+grant, control records a nonzero committed read barrier position in admission
+and signs that minimum. The supervisor requires a live replicated mesh read-back
+at or above it before Start. The watchdog remains armed if the daemon loses the
+socket.
 
 ### Version 2 payloads
 
