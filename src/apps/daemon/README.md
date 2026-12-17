@@ -764,6 +764,8 @@ The enrolled member retains a bounded suffix of signed checkpoint proofs for
 VM renewal handoff. A bound supervisor verifies the chain, finds its durable
 pin, and installs the joint and final views in order on the owning thread.
 An unavailable or invalid path leaves the current pin and VM deadline in place.
+If the renewal transport reconnects with newer trust, its owning mailbox
+waits for the signed path before issuing another heartbeat challenge.
 The installed socket can relay proofs to an active binding when VM dispatch
 provides one. Control-side joint renewal and loss use the separate
 lease-aware membership change.
