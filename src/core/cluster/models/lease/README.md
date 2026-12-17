@@ -258,7 +258,9 @@ with old voters `{1,2,3}` and new voters `{2,3,4}`. The signing
 configuration models exact grant storage per voter, commitment by both
 lists, and local application before signing. It varies eligible and
 stale replies in a separate ReadIndex round, with observations of voter
-loss before and after replies. The turnover configuration takes a
+loss before and after replies. Witnesses reach signing with an old-list
+only leader and a new-list only leader, each with a fresh majority from
+both lists. The turnover configuration takes a
 completed storage exchange from one of two joint quorums as an input.
 Only members of that exchange acquire a cutoff on application. An
 elected successor can catch up from a certified committed prefix. A

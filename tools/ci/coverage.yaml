@@ -3490,6 +3490,8 @@ coverage:
           - lease-model::joint-signing/JointLeaseSigning/sign-inherited/SignatureSafe/SignatureSafe
           - lease-model::joint-signing/JointLeaseSigning/contact-as-grant-proof/Guarantee
           - lease-model::joint-signing/JointLeaseSigning/relax-signing/pass
+          - lease-model::joint-signing/JointLeaseSigning/none/NoOldOnlyIssuer/NoOldOnlyIssuer
+          - lease-model::joint-signing/JointLeaseSigning/none/NoNewOnlyIssuer/NoNewOnlyIssuer
   - capabilities:
       - feature:lease-model-mutation-membership-turnover
     checks:

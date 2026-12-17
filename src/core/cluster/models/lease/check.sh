@@ -641,6 +641,9 @@ joint_signing() {
     done
     check JointLeaseSigning JointLease contact-as-grant-proof Guarantee
     check JointLeaseSigning JointLease relax-signing pass
+    for witness in NoOldOnlyIssuer NoNewOnlyIssuer; do
+        check JointLeaseSigning JointLease none "$witness" "$witness"
+    done
 }
 
 joint_composition() {
