@@ -24,6 +24,47 @@ pub(super) struct Kvm {
 impl Guest for Kvm {
     type Backend = QemuDriver;
 
+    fn move_media() -> Option<[u8; 32]> {
+        // Hash the actual inputs before either owner is given work. The
+        // launcher keeps them immutable for the duration of both boots.
+        let mut identity = ring::digest::Context::new(&ring::digest::SHA256);
+        identity.update(b"canaveral-vm-move-v1\0");
+        for name in ["CNV_QEMU_BASE", "CNV_QEMU_KERNEL", "CNV_QEMU_INITRD"] {
+            let path = required_path(name);
+            assert_eq!(path.canonicalize().unwrap(), path);
+            let mut file = fs::File::open(&path).unwrap();
+            assert!(
+                rustix::fs::fstatvfs(&file)
+                    .unwrap()
+                    .f_flag
+                    .contains(rustix::fs::StatVfsMountFlags::RDONLY),
+                "mount the move inputs read-only before starting the supervisor"
+            );
+            let meta = file.metadata().unwrap();
+            assert!(meta.is_file() && meta.permissions().readonly());
+            assert!((1..=256 * 1024 * 1024).contains(&meta.len()));
+            let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+            let mut buffer = vec![0; 65536];
+            let mut remaining = meta.len();
+            while remaining > 0 {
+                let take = buffer.len().min(remaining as usize);
+                file.read_exact(&mut buffer[..take]).unwrap();
+                hash.update(&buffer[..take]);
+                remaining -= take as u64;
+            }
+            assert_eq!(file.read(&mut buffer[..1]).unwrap(), 0);
+            identity.update(hash.finish().as_ref());
+        }
+        for item in [
+            env::consts::ARCH.to_owned(),
+            env::var("CNV_QEMU_CMDLINE").unwrap(),
+            env::var("CNV_QEMU_SERIAL_MARKER").unwrap(),
+        ] {
+            identity.update(ring::digest::digest(&ring::digest::SHA256, item.as_bytes()).as_ref());
+        }
+        Some(identity.finish().as_ref().try_into().unwrap())
+    }
+
     fn setup(root: &Path, installation: Uuid) -> (Self, Self::Backend, VmSpec) {
         assert!(
             !rustix::process::getuid().is_root() && !rustix::process::geteuid().is_root(),
@@ -97,7 +138,7 @@ impl Guest for Kvm {
         )
     }
 
-    fn before_renewal(&self, driver: &Self::Backend, run: &RunRef, first: Deadline) {
+    fn before_renewal(&self, driver: &Self::Backend, run: &RunRef, first: Deadline) -> Option<u64> {
         let earliest_renewal = BootInstant(
             first
                 .sent
@@ -146,6 +187,7 @@ impl Guest for Kvm {
             }
             poll_pause(now, earliest_renewal);
         }
+        Some(observed.0)
     }
 
     fn after_disconnect(
@@ -155,7 +197,7 @@ impl Guest for Kvm {
         first: Deadline,
         renewed: Deadline,
         observe: impl FnOnce() -> Observation,
-    ) {
+    ) -> Option<NativeHalt> {
         loop {
             let now = self.now();
             assert!(now < renewed.due, "missed live observation window");
@@ -221,6 +263,11 @@ impl Guest for Kvm {
             "QEMU run {} halt record observed at boot-clock {} ns (renewed completion bound {} ns); Stopped observed at {} ns",
             run.generation, halt_observed.0, renewed.complete_by.0, stopped_observed.0
         );
+        Some(NativeHalt {
+            running_ns: running.0,
+            halt_record_ns: halt_observed.0,
+            stopped_ns: stopped_observed.0,
+        })
     }
 }
 

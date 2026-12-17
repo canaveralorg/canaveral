@@ -1543,17 +1543,32 @@ test('phase1 move probe checks all slots and inputs before dispatch', t => {
   assert.ok(!lab.calls().includes('/usr/bin/node'));
 });
 
-test('phase1 move probe rejects invalid ordering, identity, media, timing and failed guests', async t => {
-  const { lab, command, env, output, run } = moveFixture(t);
-  for (const name of ['crossed', 'order', 'media', 'late', 'failure', 'missing', 'old']) {
+function assertMoveRejections(t, cases) {
+  const { lab, output, run } = moveFixture(t);
+  for (const [name, diagnostic] of cases) {
     const result = run(name);
     assert.notEqual(result.status, 0);
-    if (name === 'old') assert.match(result.stderr, /cnv-lab-h2 failed preflight/);
-    else assert.match(result.stderr, ['failure', 'missing'].includes(name) ? /failed|refused/ : /Invalid move evidence/);
+    assert.match(result.stderr, diagnostic);
     assert.equal(result.stdout, '');
     assert.ok(!existsSync(join(output(name), 'move.json')));
     assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));
   }
+}
+
+test('phase1 move probe rejects invalid ordering, identity, media and timing', t => {
+  assertMoveRejections(t, ['crossed', 'order', 'media', 'late'].map(name => [name, /Invalid move evidence/]));
+});
+
+test('phase1 move probe rejects failed guests', t => {
+  assertMoveRejections(t, [
+    ['failure', /failed|refused/],
+    ['missing', /failed|refused/],
+    ['old', /cnv-lab-h2 failed preflight/],
+  ]);
+});
+
+test('phase1 move probe stops the guest unit on interruption', async t => {
+  const { lab, command, env, output } = moveFixture(t);
   const result = await lab.interrupt([...command, output('abort')], { ...env, LAB_TEST_MOVE_CASE: 'interrupt' });
   assert.notEqual(result.status, 0);
   assert.ok(!existsSync(lab.path('.canaveral-lab-lock')));

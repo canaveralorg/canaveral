@@ -330,7 +330,9 @@ coverage:
           - "lab::phase1 renewal probe binds the generation, times and test binaries to each owned host"
           - "lab::phase1 move probe relays half-closes and binds all three receipts"
           - "lab::phase1 move probe checks all slots and inputs before dispatch"
-          - "lab::phase1 move probe rejects invalid ordering, identity, media, timing and failed guests"
+          - "lab::phase1 move probe rejects invalid ordering, identity, media and timing"
+          - "lab::phase1 move probe rejects failed guests"
+          - "lab::phase1 move probe stops the guest unit on interruption"
           - "lab::phase1 move probe refuses overlapping cross-guest bounds and a changed boot"
           - "lab::phase1 move probe refuses unsupported guest clock settings"
           - "lab::phase1 clocks keep a five millisecond gap inconclusive across boot clock rounding"
@@ -405,7 +407,9 @@ coverage:
           - "lab::phase1 renewal probe binds the generation, times and test binaries to each owned host"
           - "lab::phase1 move probe relays half-closes and binds all three receipts"
           - "lab::phase1 move probe checks all slots and inputs before dispatch"
-          - "lab::phase1 move probe rejects invalid ordering, identity, media, timing and failed guests"
+          - "lab::phase1 move probe rejects invalid ordering, identity, media and timing"
+          - "lab::phase1 move probe rejects failed guests"
+          - "lab::phase1 move probe stops the guest unit on interruption"
           - "lab::phase1 move probe refuses overlapping cross-guest bounds and a changed boot"
           - "lab::phase1 move probe refuses unsupported guest clock settings"
           - "lab::phase1 clocks keep a five millisecond gap inconclusive across boot clock rounding"
@@ -5161,6 +5165,9 @@ coverage:
         commands:
           - cargo clippy -p canaveral-apple-native --all-targets --locked -- -D warnings
           - cargo test -p canaveral-apple-native --locked
+  # The test that macOS ACL entries with generic or unknown rights are refused
+  # exists only on macOS, and core/mobile-native lists its tests on Linux too,
+  # so the map does not name it.
   - capabilities:
       - feature:mobile-native-crates
     checks:
@@ -5168,6 +5175,24 @@ coverage:
         commands:
           - cargo clippy -p 'canaveral-mobile*' --all-targets --locked -- -D warnings
           - cargo test -p 'canaveral-mobile*' --locked
+        tests:
+          - canaveral_mobile::store::tests::records_go_to_the_checked_directory_when_another_takes_its_name
+          - canaveral_mobile::store::tests::roots_need_ancestors_that_nobody_else_can_change
+          - canaveral_mobile::store::tests::making_storage_private_changes_the_opened_directory_only
+          - canaveral_mobile::store::tests::a_tree_is_removed_only_through_the_directory_that_was_checked
+          - canaveral_mobile::removal::tests::a_directory_swapped_in_during_removal_is_never_deleted
+          - canaveral_mobile::removal::tests::only_the_registration_that_was_validated_is_deleted
+          - canaveral_mobile::store::tests::restrictive_modes_of_own_directories_are_repaired
+          - canaveral_mobile::store::tests::a_held_directory_is_never_renamed_over_another
+          - canaveral_mobile::store::tests::acl_entries_that_let_others_change_a_directory_are_refused
+          - android::a_directory_that_takes_the_storage_name_gets_nothing_and_launches_nothing
+          - android::startup_repairs_existing_roots_only_through_a_held_descriptor
+          - android::an_avd_home_that_takes_the_name_after_provisioning_launches_nothing
+          - canaveral_mobile::store::tests::directories_others_could_change_are_refused_before_any_repair
+          - canaveral_mobile::store::tests::records_of_another_account_are_refused
+          - android::startup_refuses_roots_that_others_could_change
+          - android::startup_upgrades_a_readable_root_to_private
+          - android::the_port_scan_refuses_endpoints_outside_private_storage
   - capabilities:
       - feature:swift-package-build
       - feature:swift-package-hosted-suites
@@ -8895,6 +8920,9 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::deposed_leader_refuses_a_live_vm_heartbeat_and_the_host_stops_at_the_last_grant
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::one_way_raft_cut_deposes_the_old_leader_before_the_live_vm_moves
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::live_vm_renews_between_two_elections_and_moves_only_after_the_second_deadline
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::endpoints::move_endpoints_require_private_distinct_sockets
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
           - canaverald::compute::protected::tests::renewal::a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge
@@ -10903,6 +10931,9 @@ coverage:
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::deposed_leader_refuses_a_live_vm_heartbeat_and_the_host_stops_at_the_last_grant
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::one_way_raft_cut_deposes_the_old_leader_before_the_live_vm_moves
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::live_vm_renews_between_two_elections_and_moves_only_after_the_second_deadline
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::endpoints::move_endpoints_require_private_distinct_sockets
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::move_rejects_crossed_roles_and_stale_runs_before_placement
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_renewed_vm_halt_after_transport_closes
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
       - job: core/foundation-store
@@ -12932,6 +12963,8 @@ unhosted:
     reason: Requires a single Linux voter to prove self-admission with the real Linux clock and mesh worker kernel gate, then rehearse complete daemon and supervisor process restarts and control loss during a running workload.
   - capability: vm-native-kvm-boot
     reason: Requires approved Linux KVM hardware and pinned native QEMU and boot inputs
+  - capability: vm-native-kvm-supervised-move
+    reason: The real_kvm_move_between_supervisors test requires two approved KVM workers, private management relays and pinned stateless guest media
   - capability: vm-native-kvm-supervised-renewal
     reason: The separate_supervisor_confirms_real_kvm_watchdog_halt test requires an approved KVM worker and pinned stateless guest media
   - capability: vm-native-firmware-tap-cgroup
