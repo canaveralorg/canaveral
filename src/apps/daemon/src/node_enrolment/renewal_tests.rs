@@ -974,7 +974,7 @@ async fn same_node_poll_requires_the_server_s_local_mesh_gate() {
     };
     listener.set_replicated();
     listener
-        .enable_ordinary_renewal(&fixture.store)
+        .enable_ordinary_renewal(&fixture.store, OrdinaryRenewal::FixedEpoch)
         .await
         .unwrap();
     listener.set_local_placement_probe(local_probe);

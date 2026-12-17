@@ -89,6 +89,31 @@ pub(super) fn valid_signatures(
     let Ok(bytes) = evidence.checkpoint_bytes(Some(predecessor)) else {
         return false;
     };
+    for (signer, signature) in signatures {
+        if !sets.iter().any(|set| set.contains(signer))
+            || !authorities
+                .get(signer)
+                .is_some_and(|authority| verify_control_signature(authority, &bytes, signature))
+        {
+            return false;
+        }
+    }
+    sets.iter()
+        .all(|set| set.iter().filter(|id| signatures.contains_key(id)).count() > set.len() / 2)
+}
+
+pub(super) fn verify_control_signature(
+    authority: &canaveral_domain::PublicControlCa,
+    bytes: &[u8],
+    signature: &[u8],
+) -> bool {
+    if signature.len() > 72 {
+        return false;
+    }
+    let der = authority.certificate_der();
+    let Ok(([], certificate)) = x509_parser::parse_x509_certificate(&der) else {
+        return false;
+    };
     let provider = rustls::crypto::ring::default_provider();
     let Some((_, [algorithm, ..])) = provider
         .signature_verification_algorithms
@@ -98,30 +123,13 @@ pub(super) fn valid_signatures(
     else {
         return false;
     };
-    for (signer, signature) in signatures {
-        if signature.len() > 72 || !sets.iter().any(|set| set.contains(signer)) {
-            return false;
-        }
-        let Some(authority) = authorities.get(signer) else {
-            return false;
-        };
-        let der = authority.certificate_der();
-        let Ok(([], certificate)) = x509_parser::parse_x509_certificate(&der) else {
-            return false;
-        };
-        if algorithm
-            .verify_signature(
-                &certificate.public_key().subject_public_key.data,
-                &bytes,
-                signature,
-            )
-            .is_err()
-        {
-            return false;
-        }
-    }
-    sets.iter()
-        .all(|set| set.iter().filter(|id| signatures.contains_key(id)).count() > set.len() / 2)
+    algorithm
+        .verify_signature(
+            &certificate.public_key().subject_public_key.data,
+            bytes,
+            signature,
+        )
+        .is_ok()
 }
 
 pub(super) fn missing_checkpoint(state: &ControlState) -> Option<LogPosition> {

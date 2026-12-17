@@ -645,6 +645,10 @@ impl RaftLogStorage<Types> for Backend {
                     fault.reach(crate::tests::Point::BeforeMembershipAppend);
                 }
                 let tx = handle.connection.transaction().map_err(sql_error)?;
+                if !crate::replication::membership_seal::admits(&db, &tx, &entries)? {
+                    db.mark_gate_fault();
+                    return Err(StoreError::Unavailable);
+                }
                 let gate_entries = db
                     .gate()
                     .map(|_| crate::replication::gate_entries(&entries));
@@ -1069,7 +1073,21 @@ impl RaftStateMachine<Types> for Backend {
                                         continue;
                                     }
                                 }
-                                let rows = Rows::new(&tx, #[cfg(test)] handle.fault.as_ref());
+                                let roster_evidence = if renewal && crate::replication::renewal::lease_aware(&database) {
+                                    let evidence = crate::replication::renewal::renewal_roster(&tx, &database, &request)?;
+                                    if evidence.is_none() {
+                                        crate::replication::renewal::discard_evidence(&tx, position)?;
+                                        pending = None;
+                                        changed_pending = true;
+                                        previous = Some(entry.log_id);
+                                        responses.push((Some(crate::replication::rejected_leader_command()), responder));
+                                        continue;
+                                    }
+                                    evidence
+                                } else {
+                                    None
+                                };
+                                let rows = Rows::new(&tx, #[cfg(test)] handle.fault.as_ref()).with_renewal_roster(roster_evidence);
                                 let loss_operation = crate::replication::loss_history::has_operation(&request.command);
                                 let renewal_key = renewal.then(|| gate.renewal_execution_key(&request.command)).flatten();
                                 let replay = if loss.is_some() && loss_operation {
@@ -1085,7 +1103,7 @@ impl RaftStateMachine<Types> for Backend {
                                 } else if let Some(subject) = loss {
                                     if !loss_operation || renewal
                                         || single_voter
-                                        || !crate::replication::loss_history::apply_eligible(&tx, subject)?
+                                        || !crate::replication::loss_history::loss_apply_eligible(&tx, &database, subject)?
                                         || !gate.validate_loss_target(subject, &request.command, &rows)
                                     {
                                         crate::replication::rejected_leader_command()

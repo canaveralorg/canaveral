@@ -2,6 +2,7 @@
 //! the receiver's promise journal remains in its own SQLite database.
 use super::{
     control, Configuration, ConsensusGate, GateState, LossSubject, PeerIdentity, RenewalInstant,
+    Revision,
 };
 use crate::{
     database::{raft_state, save_raft_state, sql_error},
@@ -20,10 +21,38 @@ pub(super) const MAX_RESERVATIONS: usize = 512;
 /// One complete voter list, including installation, epoch and incarnations.
 /// A joint configuration supplies two independent lists.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PromiseScope(Vec<PeerIdentity>);
+#[serde(untagged)]
+pub enum PromiseScope {
+    Legacy(Vec<PeerIdentity>),
+    Activation {
+        activation: Revision,
+        voters: Vec<PeerIdentity>,
+    },
+}
 
 impl PromiseScope {
     pub fn from_configuration(configuration: &Configuration, list: usize) -> Option<Self> {
+        Self::voters_in(configuration, list).map(Self::Legacy)
+    }
+
+    pub(super) fn activated(
+        configuration: &Configuration,
+        list: usize,
+        activation: Revision,
+    ) -> Option<Self> {
+        Some(Self::Activation {
+            activation,
+            voters: Self::voters_in(configuration, list)?,
+        })
+    }
+
+    pub(super) fn voters(&self) -> &[PeerIdentity] {
+        match self {
+            Self::Legacy(voters) | Self::Activation { voters, .. } => voters,
+        }
+    }
+
+    fn voters_in(configuration: &Configuration, list: usize) -> Option<Vec<PeerIdentity>> {
         let voters = configuration.voter_sets.get(list)?;
         if voters.is_empty() {
             return None;
@@ -31,8 +60,7 @@ impl PromiseScope {
         voters
             .iter()
             .map(|id| configuration.peers.get(id).map(|peer| peer.identity))
-            .collect::<Option<Vec<_>>>()
-            .map(Self)
+            .collect()
     }
 }
 
@@ -112,7 +140,7 @@ impl Journal {
             || request.challenge.is_nil()
             || request.sent.origin.is_nil()
             || !(1..=LEASE_DURATION_NS).contains(&request.duration_nanos)
-            || !request.scope.0.contains(&local)
+            || !request.scope.voters().contains(&local)
             || super::loss_history::pins_target(tx, request.target.node_id)?
         {
             return Ok(None);
@@ -120,11 +148,17 @@ impl Journal {
         let Some(membership) = raft_state::<Membership>(tx, MEMBERSHIP)? else {
             return Ok(None);
         };
-        let configuration =
-            control::trust_configuration(local, &membership, &control::control_state(tx)?);
-        if !(0..configuration.voter_sets.len()).any(|list| {
-            PromiseScope::from_configuration(&configuration, list).as_ref() == Some(&request.scope)
-        }) {
+        let state = control::control_state(tx)?;
+        let configuration = control::trust_configuration(local, &membership, &state);
+        let scopes = if gate.lease_aware_membership() {
+            scopes(&membership, &state, &configuration).unwrap_or_default()
+        } else {
+            (0..configuration.voter_sets.len())
+                .filter_map(|list| PromiseScope::from_configuration(&configuration, list))
+                .collect()
+        };
+        if !scopes.contains(&request.scope) || super::membership_seal::refuses(tx, &request.scope)?
+        {
             return Ok(None);
         }
         let Some(vote) = raft_state::<Vote>(tx, VOTE)? else {
@@ -169,10 +203,74 @@ pub(super) fn holds_target(tx: &Connection, target: Uuid) -> StorageResult<bool>
 }
 
 pub(super) fn scope_drained(tx: &Connection, scope: &PromiseScope) -> StorageResult<bool> {
-    Ok(!Journal::read(tx)?
-        .reservations
-        .iter()
-        .any(|hold| &hold.request.scope == scope))
+    Ok(!Journal::read(tx)?.reservations.iter().any(|hold| {
+        let held = &hold.request.scope;
+        held == scope
+            || (matches!(scope, PromiseScope::Activation { .. })
+                && (matches!(held, PromiseScope::Legacy(_)) || held.voters() == scope.voters()))
+    }))
+}
+
+#[test]
+fn recreated_list_drains_holds_from_its_previous_activation() {
+    let tx = Connection::open_in_memory().unwrap();
+    tx.execute_batch("CREATE TABLE raft_state (key TEXT PRIMARY KEY, data BLOB NOT NULL)")
+        .unwrap();
+    let node_id = Uuid::from_u128(1);
+    let voter = PeerIdentity {
+        installation_id: Uuid::from_u128(2),
+        node_id,
+        incarnation: 1,
+        epoch: 1,
+    };
+    let scope = |index, voter| PromiseScope::Activation {
+        activation: Revision {
+            index,
+            term: 1,
+            leader: node_id,
+        },
+        voters: vec![voter],
+    };
+    let journal = Journal {
+        reservations: vec![Reservation {
+            request: PromiseRequest {
+                target: LossSubject {
+                    node_id: Uuid::from_u128(3),
+                    incarnation: 1,
+                },
+                scope: scope(4, voter),
+                challenge: Uuid::from_u128(5),
+                sent: RenewalInstant {
+                    origin: Uuid::from_u128(6),
+                    elapsed_nanos: 0,
+                },
+                duration_nanos: 5,
+            },
+            started_at: 0,
+            hold_nanos: 10,
+        }],
+        ..Journal::default()
+    };
+    save_raft_state(&tx, KEY, &journal).unwrap();
+    assert!(!scope_drained(&tx, &scope(4, voter)).unwrap());
+    assert!(!scope_drained(&tx, &scope(8, voter)).unwrap());
+    let other = PeerIdentity {
+        incarnation: 2,
+        ..voter
+    };
+    assert!(scope_drained(&tx, &scope(8, other)).unwrap());
+}
+
+pub(super) fn scopes(
+    membership: &Membership,
+    state: &control::ControlState,
+    configuration: &Configuration,
+) -> Option<Vec<PromiseScope>> {
+    control::voter_activations(membership, state)?
+        .into_iter()
+        .enumerate()
+        .map(|(list, activation)| PromiseScope::activated(configuration, list, activation))
+        .collect()
 }
 
 /// Run under the authority guard, before rollback-only Raft admission.
@@ -204,6 +302,23 @@ pub(super) fn refresh(
 }
 
 impl SqliteStore {
+    /// Ordered scopes from the locally applied configuration. The incoming
+    /// scope retains its identity when the final configuration applies.
+    pub async fn applied_promise_scopes(&self) -> StorageResult<Vec<PromiseScope>> {
+        let local = PeerIdentity::from_marker(self.database.marker(), 1);
+        self.database
+            .run(move |handle| {
+                let tx = &handle.connection;
+                let Some(membership) = raft_state::<Membership>(tx, MEMBERSHIP)? else {
+                    return Ok(Vec::new());
+                };
+                let state = control::control_state(tx)?;
+                let configuration = control::trust_configuration(local, &membership, &state);
+                scopes(&membership, &state, &configuration).ok_or(StoreError::Unavailable)
+            })
+            .await
+    }
+
     /// Reserve before the local issuer can reply. Only an opted-in durable
     /// gate may authorize a promise. Success returns the exact reply inputs.
     pub async fn reserve_promise(

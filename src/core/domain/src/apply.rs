@@ -445,6 +445,12 @@ pub enum Record {
 pub trait Reader {
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>>;
 
+    /// Applied roster evidence supplied by the consensus adapter for this
+    /// renewal. Standalone callers continue to use the admission's roster.
+    fn renewal_roster(&self) -> Option<crate::persistence::RenewalRosterEvidence> {
+        None
+    }
+
     /// Whether this incarnation has a current protected admission.
     fn has_active_protected_execution(&self, node: NodeActor) -> StorageResult<bool>;
 
@@ -483,6 +489,10 @@ impl<T: Reader + ?Sized> Reader for &T {
 
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         T::get(self, key)
+    }
+
+    fn renewal_roster(&self) -> Option<crate::persistence::RenewalRosterEvidence> {
+        T::renewal_roster(self)
     }
 
     fn objects(

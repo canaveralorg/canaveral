@@ -196,7 +196,7 @@ impl Roster {
     }
 
     pub fn can_sign(&self, voter: Uuid) -> bool {
-        self.keys.contains_key(&voter) && self.voter_sets.iter().all(|set| set.contains(&voter))
+        self.keys.contains_key(&voter) && self.voter_sets.iter().any(|set| set.contains(&voter))
     }
 
     pub(crate) fn permits_successor(&self, next: &Self) -> bool {

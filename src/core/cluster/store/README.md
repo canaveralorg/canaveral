@@ -1235,11 +1235,37 @@ assigned voter lists. An uncertain sample leaves existing holds active.
 The first qualified sample after a break or process restart restarts the
 original full intervals, as specified in D113.
 
-For membership, call `refresh_promise_reservations` before attempting a
-seal. Inside the seal's writer transaction use
-`GateState::promise_scope_drained` with the exact old voter list. That check
-includes any reservation recorded between refresh and the seal transaction.
-The seal also needs to persist its issuance refusal in that transaction.
+Lease-aware membership refreshes local holds, then checks
+`GateState::promise_scope_drained` again in the seal's writer transaction.
+The seal persists a local issuance refusal before the voter replies with its
+signature over the exact joint cut. Final append requires valid old-list
+majority signatures. A successor confirms the joint prefix in its own term
+before it can finish the same transition. Snapshot installation retains the
+receiver's local seal, reservations and unresolved loss pins.
+
+D114 scopes promises to the activation that introduced their voter list.
+`applied_promise_scopes` returns the ordered scopes at the locally applied
+view. The incoming scope survives final application. Recreating the same
+list uses a new activation and needs new seals to retire it. The drain
+includes any remaining holds for the same list from an earlier activation,
+as well as unscoped D113 holds, through their full stop tails.
+
+### Lease-aware renewals and loss
+
+When every replica uses the lease-aware gate, renewal and loss use the exact
+applied view and wait for committed and effective Raft membership to agree.
+During a joint view, Raft commits with separate majorities of both lists.
+The renewal leader may belong to either list. It counts only replies from
+one same-term, exact-view round within D109's configured freshness bound.
+Each voter counts in each list that contains it, subject to unchanged
+observed-loss counters. The immutable admission identifies the execution and
+the retained confirmation carries the applied-roster evidence for its renewal.
+A replay from a previous view cannot be signed by the current leader.
+
+A fresh loss in a new term needs a new installation sample, even with an
+applied cutoff from a previous view. Inherited loss commitments use their
+stored exact-prefix admission. The membership command waits for the
+preceding log suffix to apply before it can introduce a new quorum.
 
 ### Signing renewals in a fixed epoch
 

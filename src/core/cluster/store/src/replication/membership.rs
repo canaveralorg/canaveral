@@ -508,6 +508,14 @@ impl Replication {
         step: MembershipStep,
         intent: Option<(&super::PendingMembership, Revision)>,
     ) -> Result<Revision, MembershipError> {
+        let seal = if step == MembershipStep::Final && self.options.gate.lease_aware_membership() {
+            if intent.is_none() {
+                return Err(MembershipError::PolicyRefused);
+            }
+            Some(self.collect_membership_seal(old).await?)
+        } else {
+            None
+        };
         let guard = deadline(self.clock(), RPC_TIMEOUT, async {
             Ok(self.authority.clone().lock_owned().await)
         })
@@ -522,6 +530,9 @@ impl Replication {
                 intent.map(|(pending, _)| &pending.intent),
             )?;
         }
+        let seal_term = seal
+            .as_ref()
+            .map(super::membership_seal::SealCertificate::term);
         let base = intent.map_or(Payload::Blank, |(pending, previous)| {
             Payload::ControlProposal(MembershipEffect {
                 operation_id: pending.intent.operation_id,
@@ -532,6 +543,9 @@ impl Replication {
                     .database
                     .membership_domain_effect()
                     .map(|effect| effect.version().to_owned()),
+                lease_seal: seal.map(Box::new),
+                seal_required: step == MembershipStep::Joint
+                    && self.options.gate.lease_aware_membership(),
             })
         });
         let entries = [GateEntry {
@@ -556,7 +570,10 @@ impl Replication {
             .with_raft_state(|state| *state.vote_ref())
             .await
             .map_err(|_| MembershipError::Unavailable)?;
-        if !vote.is_committed() || *vote.leader_id().node_id() != self.local.node_id {
+        if !vote.is_committed()
+            || *vote.leader_id().node_id() != self.local.node_id
+            || seal_term.is_some_and(|term| term != vote.leader_id().term())
+        {
             return Err(MembershipError::Unavailable);
         }
         if let Some((pending, _)) = intent {

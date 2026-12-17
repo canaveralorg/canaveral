@@ -573,8 +573,14 @@ pub(crate) fn check_renewal(
     {
         return Err(StoreError::Corrupt);
     }
-    if admission.roster != renewal.roster
-        || admission.voter_keys_digest != renewal.voter_keys_digest
+    let expected = reader
+        .renewal_roster()
+        .unwrap_or(crate::persistence::RenewalRosterEvidence {
+            position: admission.roster,
+            voter_keys_digest: admission.voter_keys_digest,
+        });
+    if expected.position != renewal.roster
+        || expected.voter_keys_digest != renewal.voter_keys_digest
     {
         return Ok(Err(LeaseRefusal::RosterMismatch));
     }

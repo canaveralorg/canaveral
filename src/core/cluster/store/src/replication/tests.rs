@@ -2,6 +2,7 @@ use super::*;
 mod grant_recovery;
 mod liveness;
 mod loss_inventory;
+mod membership_seals;
 mod mesh_fencing;
 mod promises;
 mod tls_processes;
@@ -285,6 +286,7 @@ impl ConsensusGate for ObserveAllow {}
 
 #[derive(Default)]
 struct TestGate {
+    seal_key: StateLock<Option<Vec<u8>>>,
     postpone_uniform: AtomicBool,
     postpone_joint: AtomicBool,
     postpone_campaign: AtomicBool,
@@ -319,6 +321,19 @@ struct TestGate {
 }
 
 impl ConsensusGate for TestGate {
+    fn lease_aware_membership(&self) -> bool {
+        self.seal_key.lock().unwrap().is_some()
+    }
+
+    fn sign_membership_seal(&self, message: &[u8]) -> Option<Vec<u8>> {
+        use rcgen::SigningKey;
+        let key = self.seal_key.lock().unwrap();
+        rcgen::KeyPair::try_from(key.as_deref()?)
+            .ok()?
+            .sign(message)
+            .ok()
+    }
+
     fn requires_leader_proof(&self, command: &Command) -> bool {
         // A protected renewal is confirmed by its leader as in the daemon.
         matches!(&command,
@@ -5986,6 +6001,8 @@ async fn control_proposal_is_refused_on_inbound_append() {
         previous: revision,
         step: MembershipStep::Joint,
         domain_effect: None,
+        lease_seal: None,
+        seal_required: false,
     });
     let from = group.identities[0];
     let request = Request::Append(
@@ -8713,6 +8730,8 @@ async fn membership_apply_refuses_a_final_step_with_an_unarchived_joint_checkpoi
                     previous: Revision::from_log_id(joint),
                     step,
                     domain_effect: None,
+                    lease_seal: None,
+                    seal_required: false,
                 },
             ))
         })

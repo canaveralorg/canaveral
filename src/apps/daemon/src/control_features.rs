@@ -6,18 +6,18 @@ use canaveral_store::{
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-/// A fixed roster must be agreed on all replicas before renewal is enabled.
-/// Each signing voter verifies its own durable pin.
+/// Each signing voter verifies applied authority before renewing a lease.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum OrdinaryRenewal {
     #[default]
     Disabled,
     FixedEpoch,
+    LeaseAware,
 }
 
 impl OrdinaryRenewal {
     pub fn enabled(self) -> bool {
-        self == Self::FixedEpoch
+        self != Self::Disabled
     }
 }
 
