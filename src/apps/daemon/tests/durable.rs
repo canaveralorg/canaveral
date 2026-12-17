@@ -2675,7 +2675,11 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         json!({"action":"prepare","expectedRevision":fixed,"change":change}),
     )
     .await;
-    assert_eq!(refused.status(), 403, "{}", refused.text().await.unwrap());
+    // Lease-aware mode reaches membership validation. The change still names
+    // the retired incarnation, which no longer belongs to the applied view.
+    assert_eq!(refused.status(), 400, "{}", refused.text().await.unwrap());
+    let problem: Value = refused.json().await.unwrap();
+    assert_eq!(problem["code"], "invalid_request");
     second.stop("-TERM").await;
     survivor.stop("-TERM").await;
     eprintln!(

@@ -25,7 +25,7 @@ const CORE: &str = "canaveral-core";
 fn ordinary_renewal(setting: Option<bool>, control: bool) -> Result<OrdinaryRenewal, Failure> {
     match (setting.unwrap_or(false), control) {
         (false, _) => Ok(OrdinaryRenewal::Disabled),
-        (true, true) => Ok(OrdinaryRenewal::FixedEpoch),
+        (true, true) => Ok(OrdinaryRenewal::LeaseAware),
         (true, false) => Err(local("ordinary_renewal_requires_control")),
     }
 }

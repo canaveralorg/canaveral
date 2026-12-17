@@ -96,7 +96,6 @@ pub(crate) fn apply_evidence(
         || assigned.installation_id != marker.installation_id
         || assigned.epoch != marker.epoch
         || assigned.configuration.revision != Some(request.authority.membership)
-        || super::renewal::fixed_configuration(tx, db)?.as_ref() != Some(&assigned.configuration)
     {
         return Err(StoreError::Corrupt);
     }
@@ -407,7 +406,7 @@ pub(crate) fn admit(
     }) {
         return Ok(false);
     }
-    let Some(configuration) = super::renewal::fixed_configuration(tx, db)? else {
+    let Some(configuration) = super::renewal::authority_configuration(tx, db)? else {
         return Ok(false);
     };
     let marker = db.marker();
@@ -429,7 +428,10 @@ pub(crate) fn admit(
             || subject.incarnation == 0
             || configuration.peers.contains_key(&subject.node_id)
             || configuration.revision != Some(request.authority.membership)
-            || !configuration.voter_sets[0].contains(&request.authority.leader.node_id)
+            || !configuration
+                .voter_sets
+                .iter()
+                .all(|voters| voters.contains(&request.authority.leader.node_id))
             || configuration
                 .peers
                 .get(&request.authority.leader.node_id)
@@ -663,9 +665,10 @@ pub(crate) fn committed(
     let mut covered = false;
     for row in rows {
         let assigned: AssignedConfiguration = decode(&row.map_err(sql_error)?)?;
-        if super::renewal::fixed_configuration(tx, db)?.as_ref() != Some(&assigned.configuration) {
-            // Raft has already committed. Applying a local refusal instead of
-            // failing closed could diverge from replicas with intact evidence.
+        let index = assigned.entry.position.index;
+        let entry = super::persistence::log_bytes(tx, index)?.ok_or(StoreError::Corrupt)?;
+        let log_id = decode::<Entry>(&entry)?.log_id;
+        if assigned.entry != entry_identity(log_id, &entry) {
             return Err(StoreError::Corrupt);
         }
         let confirmation = assigned.entry;
@@ -697,13 +700,30 @@ pub(crate) fn committed(
     Ok((commit_pending(tx)?, covered))
 }
 
+pub(crate) fn loss_apply_eligible(
+    tx: &Connection,
+    db: &Database,
+    subject: LossSubject,
+) -> StorageResult<bool> {
+    eligible_subject(tx, subject, super::renewal::lease_aware(db))
+}
+
 pub(crate) fn apply_eligible(tx: &Connection, subject: LossSubject) -> StorageResult<bool> {
+    eligible_subject(tx, subject, false)
+}
+
+fn eligible_subject(
+    tx: &Connection,
+    subject: LossSubject,
+    joint_allowed: bool,
+) -> StorageResult<bool> {
     let membership: Membership = raft_state(tx, MEMBERSHIP)?.ok_or(StoreError::Corrupt)?;
     Ok(!subject.node_id.is_nil()
         && subject.incarnation != 0
         && membership.get_node(&subject.node_id).is_none()
-        && membership.get_joint_config().as_slice().len() == 1
-        && super::control::control_state(tx)?.pending.is_none())
+        && (joint_allowed
+            || (membership.get_joint_config().as_slice().len() == 1
+                && super::control::control_state(tx)?.pending.is_none())))
 }
 
 impl SqliteStore {

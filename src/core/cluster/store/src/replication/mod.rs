@@ -79,6 +79,7 @@ pub use loss_history::{
 };
 pub use loss_retention::{LossRetentionHealth, LossRetentionLimits};
 mod membership;
+pub(crate) mod membership_seal;
 pub(crate) mod mesh_fencing;
 mod replacement;
 pub use canaveral_domain::MeshDrainBounds;
@@ -248,6 +249,17 @@ pub enum GateDecision {
 }
 
 pub trait ConsensusGate: Send + Sync {
+    /// Require activation-scoped seals for managed final configurations.
+    fn lease_aware_membership(&self) -> bool {
+        false
+    }
+
+    /// Sign a seal with this voter's checkpoint authority. The store supplies
+    /// the exact cut and publishes the signature only after its local commit.
+    fn sign_membership_seal(&self, _message: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+
     /// False opts out of durable admission and all persistence hooks. Only
     /// declare it when those hooks carry no policy, writes or observations.
     fn requires_durable_admission(&self) -> bool {
@@ -1102,6 +1114,10 @@ impl Replication {
         let renewal = commands_for_policy
             .clone()
             .any(|command| self.options.gate.is_renewal(command));
+        let joint_renewal_only = renewal::lease_aware(&self.database) && commands.iter().all(|entry| {
+            matches!(entry, Prepared::LeaderIntent(request) | Prepared::LeaderConfirmation { request, .. }
+                if self.options.gate.is_renewal(request.command()))
+        });
         let loss =
             commands_for_policy.any(|command| self.options.gate.loss_subject(command).is_some());
         if (single_voter || renewal || loss) && stamped.is_none() {
@@ -1139,7 +1155,7 @@ impl Replication {
                     state.log_ids.last().copied(),
                     state.server_state.is_leader()
                         && (voter_authority(local, state)
-                            || (archive_only && raft_voter(local, effective))),
+                            || ((archive_only || joint_renewal_only) && raft_voter(local, effective))),
                     effective.log_id().map(Revision::from_log_id),
                     stable_single,
                     pinned.is_none_or(|roster| renewal::agrees(state, &roster)),
@@ -1475,6 +1491,49 @@ impl Replication {
                     .await
                     .map_err(|_| unavailable())?;
                 Ok(Response::Voters { basis, voters })
+            }
+            Request::SealMembership { term, cut } => Ok(self
+                .seal_local(from, term, *cut)
+                .await?
+                .map_or(Response::Deferred, Response::MembershipSeal)),
+            Request::RenewalRound { term, membership } => {
+                let local = self.local;
+                let eligible = node
+                    .with_raft_state(move |state| {
+                        let (committed, effective) = memberships(state);
+                        let vote = state.vote_ref();
+                        vote.is_committed()
+                            && vote.leader_id().term() == term
+                            && *vote.leader_id().node_id() == from.node_id
+                            && raft_voter(from, committed)
+                            && raft_voter(local, committed)
+                            && committed == effective
+                            && committed.log_id().map(Revision::from_log_id) == Some(membership)
+                    })
+                    .await
+                    .map_err(|_| unavailable())?;
+                if !eligible {
+                    return Ok(Response::Deferred);
+                }
+                let applied = self
+                    .database
+                    .run(move |handle| {
+                        let current = crate::database::raft_state::<crate::raft::Membership>(
+                            &handle.connection,
+                            crate::raft::MEMBERSHIP,
+                        )?;
+                        Ok(current
+                            .as_ref()
+                            .and_then(|current| current.log_id().map(Revision::from_log_id))
+                            == Some(membership))
+                    })
+                    .await
+                    .map_err(crate::raft::io_error)?;
+                Ok(if applied {
+                    Response::RenewalRound
+                } else {
+                    Response::Deferred
+                })
             }
             Request::ActiveLeafPin => Ok(Response::ActiveLeafPin(
                 self.options.transport.active_leaf_pin(),
@@ -2147,6 +2206,8 @@ fn request_policy(request: &Request) -> (PeerRole, PeerRole, bool) {
         // Any member may ask; only a voter the asker trusts is believed.
         Request::Voters => (Connection, Consensus, false),
         Request::Barrier | Request::MeshReadBack { .. } => (Control, Control, false),
+        Request::SealMembership { .. } => (Consensus, Consensus, true),
+        Request::RenewalRound { .. } => (Consensus, Consensus, true),
         Request::Propose(_) => (Member, Control, false),
     }
 }

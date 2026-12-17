@@ -29,7 +29,7 @@ Carry == 10
 GrantDue == Send + Duration
 Horizon == 26
 NoRound == [start |-> 0, term |-> 0, replies |-> [v \in Voters |-> "none"], lost |-> {}]
-NoCertificate == [start |-> 0, signedAt |-> 0, issuerTerm |-> 0, voters |-> {}]
+NoCertificate == [start |-> 0, signedAt |-> 0, issuer |-> 0, issuerTerm |-> 0, voters |-> {}]
 NoLoss == [status |-> "none", origin |-> 0, view |-> "none",
            copies |-> {}, committedAs |-> 0]
 NoPromise == [voters |-> {}, view |-> "none"]
@@ -44,8 +44,9 @@ SigningSearch == Mode = "signing"
 RelaxSigning == Mutation = "relax-signing"
 
 Init ==
+    \E issuer \in (IF SigningSearch THEN Voters ELSE {2}):
     s = [now |-> IF SigningSearch THEN 1 ELSE GrantAppend,
-         term |-> 1, leader |-> 2, installed |-> 0,
+         term |-> 1, leader |-> issuer, installed |-> 0,
          cutoff |-> [v \in Voters |-> 0], appliedGrant |-> [v \in Voters |-> 0],
          grantCopies |-> {}, grantCommitted |-> FALSE, phase |-> "joint",
          signing |-> TRUE, round |-> NoRound, signed |-> FALSE,
@@ -140,7 +141,7 @@ Responders ==
         /\ v \notin s.round.lost \/ Mutation = "ignore-observed-loss"}
 
 Sign ==
-    /\ s.signing /\ s.phase = "joint" /\ LeaseLeader /\ s.now < GrantDue
+    /\ s.signing /\ s.phase = "joint" /\ s.leader \in Voters /\ s.now < GrantDue
     /\ (s.grantCommitted /\ s.appliedGrant[s.leader] > 0) \/ Mutation = "contact-as-grant-proof"
     /\ SigningSearch \/ s.now = GrantAppend
     /\ s.term = 1 \/ Mutation = "sign-inherited" \/ RelaxSigning
@@ -153,7 +154,7 @@ Sign ==
          [] OTHER -> Joint(Responders)
     /\ s' = [s EXCEPT !.signing = FALSE, !.round = NoRound, !.signed = TRUE,
           !.certificate = IF SigningSearch /\ ~RelaxSigning
-                          THEN [start |-> s.round.start, signedAt |-> s.now, issuerTerm |-> s.term,
+                          THEN [start |-> s.round.start, signedAt |-> s.now, issuer |-> s.leader, issuerTerm |-> s.term,
                                 voters |-> {v \in Voters \ s.round.lost: s.round.replies[v] = "exact"}]
                           ELSE NoCertificate]
 
@@ -358,6 +359,7 @@ SignatureSafe ==
     SigningSearch /\ s.signed =>
        LET issued == s.certificate IN
        /\ issued.issuerTerm = 1
+       /\ issued.issuer \in Voters
        /\ Received < issued.start
        /\ issued.signedAt <= issued.start + Freshness
        /\ Joint(issued.voters)
@@ -376,6 +378,8 @@ Guarantee ==
     => ~Live
 
 NoJointRenewal == s.delivered # "joint"
+NoOldOnlyIssuer == s.certificate.issuer \notin Old \ New
+NoNewOnlyIssuer == s.certificate.issuer \notin New \ Old
 NoDelayedAcrossCut == s.delivered # "new"
 NoResumedFinal == ~(s.resumed /\ s.phase = "new" /\ s.snapshotSeal /\ s.fault = "older-snapshot")
 NoRemovedLeader == ~(s.phase = "new" /\ s.term = 3)
@@ -390,4 +394,67 @@ NoOldOnlyWhileJoint == ~(s.loss.status = "pending" /\ s.loss.view = "joint" /\
                          MajorityOf(s.loss.copies, Old) /\ ~MajorityOf(s.loss.copies, New))
 NoNewOnlyWhileJoint == ~(s.loss.status = "pending" /\ s.loss.view = "joint" /\
                          MajorityOf(s.loss.copies, New) /\ ~MajorityOf(s.loss.copies, Old))
+
+(* D114 isolates scope identity from the timing and storage schedules above.
+   The four committed activations use Old, New, Old, New. Each handoff
+   preserves the incoming scope when it applies the final configuration.
+   Evidence of the exact joint cut and other loss waits are inputs here. *)
+ActivationVoters(a) == IF a % 2 = 1 THEN Old ELSE New
+UnscopedHold == [scope |-> 0, voters |-> {1,2}, through |-> 2]
+
+ActivationInit ==
+    s = [now |-> 0, active |-> 1, joint |-> FALSE, seals |-> {},
+         holds |-> {UnscopedHold}, issued |-> FALSE, replaced |-> FALSE]
+
+ActivationTick ==
+    /\ s.now < 5 /\ ~s.replaced
+    /\ s' = [s EXCEPT !.now = @+1, !.holds = {h \in @: h.through > s.now+1}]
+
+BeginActivation ==
+    /\ ~s.joint /\ s.active < 4 /\ ~s.replaced
+    /\ s' = [s EXCEPT !.joint = TRUE]
+
+ScopeHolds(v, a) ==
+    \E h \in s.holds:
+        v \in h.voters /\ (h.scope = a \/ (h.scope = 0 /\ Mutation # "ignore-unscoped-hold"))
+
+SealActivation(v) ==
+    /\ s.joint /\ v \in ActivationVoters(s.active) /\ <<s.active,v>> \notin s.seals
+    /\ ~ScopeHolds(v, s.active)
+    /\ s' = [s EXCEPT !.seals = @ \cup {<<s.active,v>>}]
+
+SealedVoters(a) ==
+    {v \in ActivationVoters(a):
+        \E seal \in s.seals:
+            seal[2] = v /\ (seal[1] = a \/
+                (Mutation = "list-only-seal" /\ ActivationVoters(seal[1]) = ActivationVoters(a)))}
+
+FinalizeActivation ==
+    /\ s.joint /\ MajorityOf(SealedVoters(s.active), ActivationVoters(s.active))
+    /\ s' = [s EXCEPT !.joint = FALSE, !.active = @+1]
+
+(* A repeated list may issue again without erasing any of the first list's
+   seals. Two voters can keep the target live, including its stop tail. *)
+PromiseRecreated(q) ==
+    /\ s.active = 3 /\ ~s.joint /\ ~s.issued /\ ~s.replaced
+    /\ s.now \in {2,3} /\ Blocking(q, Old)
+    /\ \A v \in q: <<s.active,v>> \notin s.seals
+    /\ s' = [s EXCEPT !.issued = TRUE,
+             !.holds = @ \cup {[scope |-> s.active, voters |-> q, through |-> s.now+2]}]
+
+ReplaceAfterActivation(q) ==
+    /\ s.active > 1 /\ ~s.joint /\ ~s.replaced
+    /\ q \subseteq ActivationVoters(s.active) /\ MajorityOf(q, ActivationVoters(s.active))
+    /\ \A h \in s.holds: h.voters \cap q = {}
+    /\ s' = [s EXCEPT !.replaced = TRUE]
+
+ActivationNext ==
+    \/ ActivationTick \/ BeginActivation \/ FinalizeActivation
+    \/ \E v \in Voters: SealActivation(v)
+    \/ \E q \in SUBSET Voters: PromiseRecreated(q) \/ ReplaceAfterActivation(q)
+
+ActivationSpec == ActivationInit /\ [][ActivationNext]_s
+ActivationGuarantee == s.replaced => s.holds = {}
+NoRecreatedPromise == ~s.issued
+NoRecreatedCut == ~(s.active = 4 /\ s.issued /\ s.replaced)
 =============================================================================

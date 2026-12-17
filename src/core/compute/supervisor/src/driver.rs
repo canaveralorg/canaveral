@@ -1,4 +1,4 @@
-use crate::renewal::{ConfigurationInput, Heartbeat, VerifiedEnvelope};
+use crate::renewal::{ConfigurationInput, Heartbeat, RenewalPolicy, VerifiedEnvelope};
 use crate::{
     Admission, AppliedPlacement, Command, Completion, Config, Decision, EmergencyStopResult, Event,
     Instant, Machine, Outcome, ProtectedLeaseExpired, Record, RecordError, Report, Request, Store,
@@ -313,6 +313,37 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
         if let Some(record) = self.machine.apply_renewal_trust(trust)? {
             self.save_renewal_state(record)?;
         }
+        Ok(())
+    }
+
+    pub fn pinned_renewal_policy(&self) -> Option<RenewalPolicy> {
+        self.machine.pinned_renewal_policy()
+    }
+
+    /// Activate one successor after the owning control client has verified
+    /// its committed checkpoint against the predecessor. Network renewal
+    /// clients cannot invoke this operation on the binding.
+    pub fn activate_renewal_configuration(
+        &mut self,
+        previous: ConfigurationInput<'_>,
+        next: ConfigurationInput<'_>,
+    ) -> Result<(), Outcome> {
+        if let Some(outcome) = self.offline {
+            return Err(outcome);
+        }
+        if !previous.roster.permits_successor(next.roster) {
+            return Err(Outcome::WrongRenewalPolicy);
+        }
+        let previous = previous.verify().map_err(|_| Outcome::WrongRenewalPolicy)?;
+        let next = next.verify().map_err(|_| Outcome::WrongRenewalPolicy)?;
+        let now = self.clock().inspect_err(|&outcome| {
+            self.disable(outcome);
+        })?;
+        let record = self
+            .machine
+            .prepare_renewal_activation(now, previous, next)?;
+        self.save_renewal_state(record)?;
+        self.machine.renewal_activation_committed(next);
         Ok(())
     }
 

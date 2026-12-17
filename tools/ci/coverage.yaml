@@ -1674,6 +1674,22 @@ coverage:
           - canaveral_store::replication::tests::renewal_confirmation_survives_sigkill_before_signing_and_retries_in_new_term
           - canaveral_store::replication::tests::renewal_apply_failure_preserves_the_previous_cutoff
   - capabilities:
+      - trait:ConsensusGate.lease_aware_membership
+      - trait:ConsensusGate.sign_membership_seal
+      - trait:Reader.renewal_roster
+      - renewal-op:read_renewal_admission
+      - renewal-op:renewal_leader_hint
+      - feature:lease-activation-scoped-membership
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::membership_seals::joint_seal_drains_resumes_and_preserves_a_recreated_list
+          - canaveral_store::replication::tests::membership_seals::final_append_refuses_a_signed_seal_for_a_different_retiring_list
+          - canaveral_store::replication::tests::membership_seals::joint_renewal_proves_its_own_roster_and_keeps_the_placement_admission
+          - canaveral_store::replication::tests::membership_seals::joint_loss_waits_for_both_lists_after_installation
+          - canaveral_store::replication::promises::recreated_list_drains_holds_from_its_previous_activation
+          - canaveral_store::replication::renewal::joint_contact_counts_each_voter_once_in_each_list
+  - capabilities:
       - trait:ConsensusGate.renewal_execution_key
       - trait:ConsensusGate.retired_renewal_execution_key
       - feature:active-execution-renewal-retention
@@ -3461,6 +3477,11 @@ coverage:
     checks:
       - job: core/lease-joint-composition
         tests:
+          - lease-model::joint-composition/JointLeaseActivation/none/pass
+          - lease-model::joint-composition/JointLeaseActivation/list-only-seal/ActivationGuarantee
+          - lease-model::joint-composition/JointLeaseActivation/ignore-unscoped-hold/ActivationGuarantee
+          - lease-model::joint-composition/JointLeaseActivation/none/NoRecreatedPromise/NoRecreatedPromise
+          - lease-model::joint-composition/JointLeaseActivation/none/NoRecreatedCut/NoRecreatedCut
           - lease-model::joint-composition/JointLease/none/pass
           - lease-model::joint-composition/JointLeaseSafety/receipt-deadline/OriginalDeadline/OriginalDeadline
           - lease-model::joint-composition/JointLeaseSafety/no-seal/Guarantee/Guarantee
@@ -3513,6 +3534,8 @@ coverage:
           - lease-model::joint-signing/JointLeaseSigning/sign-inherited/SignatureSafe/SignatureSafe
           - lease-model::joint-signing/JointLeaseSigning/contact-as-grant-proof/Guarantee
           - lease-model::joint-signing/JointLeaseSigning/relax-signing/pass
+          - lease-model::joint-signing/JointLeaseSigning/none/NoOldOnlyIssuer/NoOldOnlyIssuer
+          - lease-model::joint-signing/JointLeaseSigning/none/NoNewOnlyIssuer/NoNewOnlyIssuer
   - capabilities:
       - feature:lease-model-mutation-membership-turnover
     checks:
@@ -10811,6 +10834,21 @@ coverage:
       - job: core/host-supervisor
         tests: [supervision::renewal_tests::signed_envelope_goldens_and_refusals]
   - capabilities:
+      - feature:lease-authenticated-roster-activation
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - canaveral_supervisor::record::tests::interrupted_roster_activation_recovers_the_new_pin_and_refuses_rollback
+          - canaveral_supervisor::record::tests::reopened_renewal_floor_rejects_replaced_and_lower_index_policies
+          - supervision::renewal_tests::roster_activation_keeps_deadline_and_refuses_rollback_and_skipped_joint
+          - supervision::renewal_tests::joint_roster_binds_both_lists_and_accepts_either_lists_issuer
+      - job: core/foundation
+        tests:
+          - canaverald::control_proof::tests::renewal_handoff_authenticates_ordered_joint_and_final_checkpoints
+          - canaverald::compute::protected::tests::renewal::authenticated_mailbox_handoff_activates_joint_then_final_at_the_existing_deadline
+          - canaverald::compute::protected::tests::renewal::attaching_older_trust_preserves_the_active_pin_and_mailbox
+          - canaverald::compute::protected::tests::renewal::restarted_transport_can_activate_newer_trust_without_disabling_renewal
+  - capabilities:
       - supervisor-event:Renewal
       - supervisor-outcome:StaleRenewalTerm
       - feature:lease-node-retry-and-max-send-time
@@ -13276,7 +13314,7 @@ uncovered:
   - capability: feature:lease-maintenance-authority
     reason: Mixed authority and inherited activation pass with commit and apply as atomic inputs for a fixed roster. The all-host preparation boundary is an interpretation of phase 1 item 10 awaiting the owner. Acknowledgement transport, repeated activation across actual Raft terms and native installation still need integration.
   - capability: feature:lease-control-membership
-    reason: MembershipTurnover and JointLease check bounded transitions through joint authority, seal resumption, snapshot retention and new-only loss. Raft message handling, repeated transitions and native membership enforcement remain open.
+    reason: JointLease and in-memory Raft tests cover joint renewal and loss, seal resumption, and a recreated voter list. Native enforcement through the isolated VM service and the phase 1 stateless VM trial remain open.
   - capability: feature:lease-failover-execution
     reason: Controller authority does not yet compose with native physical stop, mesh, placement and storage fencing.
   - capability: feature:lease-recovery-and-return

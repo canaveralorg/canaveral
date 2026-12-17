@@ -314,7 +314,7 @@ impl Replication {
             .await
             .map_err(crate::raft::io_error)?
             {
-                if self.command_authority().await? != authority {
+                if receipt.authority != authority || self.command_authority().await? != authority {
                     return Err(unavailable());
                 }
                 return Ok(receipt);

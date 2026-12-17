@@ -732,11 +732,13 @@ impl BootstrapReplica {
                     .cloned(),
             );
         }
+        let seal_key = Arc::new(key_from_base64(&self.authority.private_key)?);
         let options = || {
             let mut options = ReplicationOptions::new(transport.clone());
-            options.gate = Arc::new(canaverald::control_renewal::ControlRenewalGate::new(
-                self.ordinary_renewal,
-            ));
+            options.gate = Arc::new(
+                canaverald::control_renewal::ControlRenewalGate::new(self.ordinary_renewal)
+                    .with_seal_key(seal_key.clone()),
+            );
             if self.provision.bind.port() != 0 {
                 options.advertised_addresses.push(self.provision.bind);
             }

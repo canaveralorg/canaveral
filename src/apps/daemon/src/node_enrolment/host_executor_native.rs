@@ -480,7 +480,7 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
             };
             listener.set_replicated();
             listener
-                .enable_ordinary_renewal(&control_store)
+                .enable_ordinary_renewal(&control_store, OrdinaryRenewal::FixedEpoch)
                 .await
                 .unwrap();
             listener.set_local_placement_probe(local_probe);

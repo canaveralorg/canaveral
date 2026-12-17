@@ -747,6 +747,16 @@ on its participating voters. Exact-prefix catch-up can later advance
 a successor's local cutoff. The following obligations remain for the
 Raft wire and store.
 
+D114 assigns a new scope when a voter list is introduced. Preserve
+that identity through joint and final application and through metadata
+changes that leave the list intact. Each retired scope keeps its own
+durable seals. A seal for a prior activation of the same voter identities
+can neither authorize finalization nor retire holds in the later scope.
+Read older unscoped reservations conservatively until their full holds
+drain. The original placement admission remains immutable. Check each
+renewal and its replay against that renewal's exact applied roster
+evidence in addition to the original execution admission.
+
 Derive both voter lists from the exact entry and configuration at the
 authority position. Joint renewal and loss each need a separate majority
 of each list. At signing, count only the leader and eligible responders
@@ -754,7 +764,9 @@ from one same-term, exact-configuration round started after the
 heartbeat arrived. The leader uses D109's configured bound (five seconds
 by default) and discards responders whose observed-loss counters changed
 since the round began. An overlapping voter may contribute to each list
-once with the same eligible reply. The protected host authenticates the
+once with the same eligible reply. The joint renewal issuer can be a
+current leader from either list. Its own vote counts only in the lists
+that include it. The protected host authenticates the
 cut, issuer and grant, and uses the heartbeat's original send deadline.
 
 Establish the producer and consumer of a durable old-list seal at the

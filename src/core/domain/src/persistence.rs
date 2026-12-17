@@ -33,6 +33,13 @@ pub use crate::apply::{
 pub use crate::cluster_records::{
     check_inventory_grant, lease_inventory_row, loss_timing_profile, protected_host_liveness,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RenewalRosterEvidence {
+    pub position: crate::LeasePosition,
+    pub voter_keys_digest: [u8; 32],
+}
+
 /// The sealed keys of Cluster's protected-execution records. Only Cluster
 /// builds them; the persistence adapter decodes and reads them.
 pub use crate::cluster_records::{

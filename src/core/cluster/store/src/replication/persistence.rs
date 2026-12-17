@@ -259,7 +259,7 @@ pub(super) async fn admit_local(
             })
             .collect::<Vec<_>>();
         super::loss_retention::admit_local(&tx, &entries, database.loss_retention_limits())?;
-        let allowed = super::loss_history::admit(
+        let allowed = super::membership_seal::admits(&database, &tx, &entries)? && super::loss_history::admit(
             &tx,
             &database,
             gate.as_ref(),
@@ -523,6 +523,18 @@ fn check_append(
     } else {
         (suffix, request.entries.len())
     };
+    let applied = raft::last_applied(tx)?;
+    // Let the joint prefix apply before checking a final certificate. Even
+    // an empty matched append can carry the leader's commit of that prefix.
+    let seal_boundary = suffix.iter().position(|entry| {
+        super::membership_seal::required_applied(entry)
+            .is_some_and(|required| applied.is_none_or(|through| through.index < required.index))
+    });
+    let (suffix, limit) = if let Some(kept) = seal_boundary {
+        (&suffix[..kept], limit - suffix.len() + kept)
+    } else {
+        (suffix, limit)
+    };
     let entries = gate_entries(suffix);
     let term = vote.leader_id().term;
     if ((entries.iter().any(|entry| entry.voter_sets.is_some())
@@ -532,6 +544,7 @@ fn check_append(
                 raft::Payload::Normal(raft::Prepared::MembershipIntent(_))
             )
         }))
+        && !super::renewal::lease_aware(db)
         && super::renewal::roster_pinned(tx)?)
         || gate.check(GateRequest::Append {
             leader,
@@ -571,7 +584,9 @@ fn check_append(
         if conflicting_previous.is_some() {
             return Ok(None);
         }
-        if !super::loss_history::admit(tx, db, gate, previous, suffix, Some(vote))? {
+        if !super::membership_seal::admits(db, tx, suffix)?
+            || !super::loss_history::admit(tx, db, gate, previous, suffix, Some(vote))?
+        {
             return Ok(Some(AppendRefusal::Deferred));
         }
         if !permits(

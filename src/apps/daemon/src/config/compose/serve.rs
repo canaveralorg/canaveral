@@ -664,7 +664,7 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 .await?;
         }
         if ordinary_renewal.enabled() {
-            enrolment.enable_ordinary_renewal(&store).await?;
+            enrolment.enable_ordinary_renewal(&store, ordinary_renewal).await?;
         }
         let first_host = replica.as_ref().filter(|replica| {
             replica.is_bootstrap()

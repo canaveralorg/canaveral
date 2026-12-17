@@ -18,8 +18,9 @@ use canaveral_supervisor::{
     Target as LeaseTarget,
 };
 use canaverald::{
-    control_features::OrdinaryRenewal, control_proof::CheckpointEvidence,
-    control_renewal::roster_from_verified_checkpoint,
+    control_features::OrdinaryRenewal,
+    control_proof::CheckpointEvidence,
+    control_renewal::{renewal_roster_from_verified_checkpoint, roster_from_verified_checkpoint},
 };
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -233,6 +234,7 @@ impl FixedRoster {
 
 pub(super) struct Lane {
     fixed_roster: Option<FixedRoster>,
+    feature: OrdinaryRenewal,
     capacity: Arc<tokio::sync::Semaphore>,
     serial: Arc<tokio::sync::Mutex<Option<Revision>>>,
     clock: Option<canaveral_supervisor::BootClock>,
@@ -262,6 +264,7 @@ impl Lane {
     pub(super) fn new(feature: OrdinaryRenewal) -> Self {
         Self {
             fixed_roster: None,
+            feature,
             capacity: Arc::new(tokio::sync::Semaphore::new(64)),
             serial: Arc::new(tokio::sync::Mutex::new(None)),
             clock: feature
@@ -277,6 +280,52 @@ impl Lane {
             #[cfg(test)]
             signing_calls: Default::default(),
         }
+    }
+
+    pub(super) async fn for_applied_roster(
+        store: &SqliteStore,
+        feature: OrdinaryRenewal,
+    ) -> Result<Self, StartupRefusal> {
+        if feature == OrdinaryRenewal::FixedEpoch {
+            return Self::for_fixed_roster(store).await;
+        }
+        let view = store
+            .view()
+            .await
+            .map_err(|_| StartupRefusal::RosterUnsettled)?;
+        if view.epoch != LEASE_EPOCH || view.committed != view.effective {
+            return Err(StartupRefusal::RosterUnsettled);
+        }
+        let revision = view
+            .committed
+            .revision
+            .ok_or(StartupRefusal::RosterUnsettled)?;
+        let checkpoint = CheckpointEvidence::committed_trust_evidence(store, revision.into())
+            .await
+            .map_err(|_| StartupRefusal::RosterUnsettled)?
+            .ok_or(StartupRefusal::RosterUnsettled)?;
+        let roster = renewal_roster_from_verified_checkpoint(&checkpoint)
+            .ok_or(StartupRefusal::RosterUnsettled)?;
+        if roster.voter_sets != view.committed.voter_sets
+            || !checkpoint
+                .authorities
+                .contains_key(&store.identity().node_id)
+        {
+            return Err(StartupRefusal::RequiresStableVoter);
+        }
+        let mut lane = Self::new(feature);
+        if lane.sample().is_err() {
+            return Err(StartupRefusal::ClockUnavailable);
+        }
+        store
+            .pin_renewal_roster(revision)
+            .await
+            .map_err(|error| match error {
+                RenewalError::RenewalMembershipChanged => StartupRefusal::MembershipChanged,
+                _ => StartupRefusal::RosterUnsettled,
+            })?;
+        lane.serial = Arc::new(tokio::sync::Mutex::new(Some(revision)));
+        Ok(lane)
     }
 
     pub(super) async fn for_fixed_roster(store: &SqliteStore) -> Result<Self, StartupRefusal> {
@@ -325,6 +374,10 @@ impl Lane {
 
     /// Match the checkpoint used for admission to the pinned voter keys.
     pub(super) fn permits_placement(&self, roster: &Roster, binding: LeaseBinding) -> bool {
+        if self.feature == OrdinaryRenewal::LeaseAware {
+            return roster.voter_sets.len() == 1
+                && (roster.keys.len() == 1 || binding == LeaseBinding::Vm);
+        }
         if let Some(fixed) = &self.fixed_roster {
             return fixed.unchanged().is_ok()
                 && (roster.keys.len() == 1 || binding == LeaseBinding::Vm)
@@ -335,6 +388,12 @@ impl Lane {
     }
 
     pub(super) async fn check_membership(&self, store: &SqliteStore) -> Result<(), Refused> {
+        if self.feature == OrdinaryRenewal::LeaseAware {
+            let view = store.view().await.map_err(|_| Refused::Unavailable)?;
+            if view.epoch != LEASE_EPOCH || view.committed != view.effective {
+                return Err(Refused::RenewalMembershipChanged);
+            }
+        }
         let Some(fixed) = &self.fixed_roster else {
             return Ok(());
         };
@@ -607,11 +666,28 @@ fn decode(envelope: &str, subject: SubjectId) -> Result<Heartbeat, Refused> {
     Ok(heartbeat)
 }
 
+#[cfg(test)]
 pub(super) fn prepare(
     request: Heartbeat,
     roster: &Roster,
     admission: LeaseAdmission,
     authority: LeaderCommandAuthority,
+) -> Result<Command, Refused> {
+    prepare_for_mode(
+        request,
+        roster,
+        admission,
+        authority,
+        OrdinaryRenewal::FixedEpoch,
+    )
+}
+
+fn prepare_for_mode(
+    request: Heartbeat,
+    roster: &Roster,
+    admission: LeaseAdmission,
+    authority: LeaderCommandAuthority,
+    feature: OrdinaryRenewal,
 ) -> Result<Command, Refused> {
     let execution = execution(request);
     let expected_policy = roster.policy(LeaseDuration(LEASE_DURATION_NS));
@@ -621,8 +697,10 @@ pub(super) fn prepare(
         || authority.membership.leader != roster.id.leader
         || roster.installation != authority.leader.installation_id
         || roster.epoch != authority.leader.epoch
-        || admission.roster != position(roster.id)
-        || admission.voter_keys_digest != expected_policy.voter_keys_digest
+        || !roster.can_sign(authority.leader.node_id)
+        || (feature != OrdinaryRenewal::LeaseAware
+            && (admission.roster != position(roster.id)
+                || admission.voter_keys_digest != expected_policy.voter_keys_digest))
     {
         return Err(Refused::RenewalMembershipChanged);
     }
@@ -674,9 +752,17 @@ pub(super) async fn answer(
         Ok(request) => request,
         Err(reason) => return reason.reply(),
     };
-    let leader = match store.leader_barrier().await {
-        Ok(leader) => leader.leader,
-        Err(_) => return Refused::Unavailable.reply(),
+    let leader = if feature == OrdinaryRenewal::LeaseAware {
+        store.renewal_leader_hint().await.ok()
+    } else {
+        store
+            .leader_barrier()
+            .await
+            .ok()
+            .map(|barrier| barrier.leader)
+    };
+    let Some(leader) = leader else {
+        return Refused::Unavailable.reply();
     };
     let Some(checkpoint) = checkpoint else {
         return Refused::Unavailable.reply();
@@ -727,8 +813,12 @@ pub(super) async fn grant(
         .map_err(|_| Refused::Busy)?;
     let mut pinned = Arc::clone(&lane.serial).lock_owned().await;
     lane.check_membership(store).await?;
-    let roster =
-        roster_from_verified_checkpoint(checkpoint).ok_or(Refused::RenewalMembershipChanged)?;
+    let roster = if lane.feature == OrdinaryRenewal::LeaseAware {
+        renewal_roster_from_verified_checkpoint(checkpoint)
+    } else {
+        roster_from_verified_checkpoint(checkpoint)
+    }
+    .ok_or(Refused::RenewalMembershipChanged)?;
     let authority = store.leader_command_authority().await.map_err(|error| {
         tracing::debug!(
             operation = "leader_command_authority",
@@ -741,28 +831,37 @@ pub(super) async fn grant(
     if attempt.term != authority.term {
         return Err(Refused::Unavailable);
     }
-    let stored = store
-        .read(Query {
-            actor: Actor::Internal,
-            at: 0,
-            kind: QueryKind::LeaseAdmission {
-                execution_generation: request.execution.generation,
-            },
-        })
-        .await
-        .map_err(|error| {
-            tracing::debug!(
-                operation = "read_lease_admission",
-                ?error,
-                "renewal store operation failed"
-            );
-            Refused::Unavailable
-        })?
-        .map_err(|_| Refused::NotAdmitted)?;
-    let View::LeaseAdmission(Some(admission)) = stored.value else {
-        return Err(Refused::NotAdmitted);
+    let admission = if lane.feature == OrdinaryRenewal::LeaseAware {
+        store
+            .read_renewal_admission(authority, request.execution.generation)
+            .await
+            .map_err(signing_error)?
+            .ok_or(Refused::NotAdmitted)?
+    } else {
+        let stored = store
+            .read(Query {
+                actor: Actor::Internal,
+                at: 0,
+                kind: QueryKind::LeaseAdmission {
+                    execution_generation: request.execution.generation,
+                },
+            })
+            .await
+            .map_err(|error| {
+                tracing::debug!(
+                    operation = "read_lease_admission",
+                    ?error,
+                    "renewal store operation failed"
+                );
+                Refused::Unavailable
+            })?
+            .map_err(|_| Refused::NotAdmitted)?;
+        let View::LeaseAdmission(Some(admission)) = stored.value else {
+            return Err(Refused::NotAdmitted);
+        };
+        admission
     };
-    let command = prepare(request, &roster, admission, authority)?;
+    let command = prepare_for_mode(request, &roster, admission, authority, lane.feature)?;
     let issuer = authority.leader.node_id;
     let key = key_from_base64(key).map_err(|_| Refused::Unavailable)?;
     if checkpoint.authorities.get(&issuer) != Some(ca)
