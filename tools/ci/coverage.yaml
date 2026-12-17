@@ -5161,6 +5161,9 @@ coverage:
         commands:
           - cargo clippy -p canaveral-apple-native --all-targets --locked -- -D warnings
           - cargo test -p canaveral-apple-native --locked
+  # The test that macOS ACL entries with generic or unknown rights are refused
+  # exists only on macOS, and core/mobile-native lists its tests on Linux too,
+  # so the map does not name it.
   - capabilities:
       - feature:mobile-native-crates
     checks:
@@ -5168,6 +5171,24 @@ coverage:
         commands:
           - cargo clippy -p 'canaveral-mobile*' --all-targets --locked -- -D warnings
           - cargo test -p 'canaveral-mobile*' --locked
+        tests:
+          - canaveral_mobile::store::tests::records_go_to_the_checked_directory_when_another_takes_its_name
+          - canaveral_mobile::store::tests::roots_need_ancestors_that_nobody_else_can_change
+          - canaveral_mobile::store::tests::making_storage_private_changes_the_opened_directory_only
+          - canaveral_mobile::store::tests::a_tree_is_removed_only_through_the_directory_that_was_checked
+          - canaveral_mobile::removal::tests::a_directory_swapped_in_during_removal_is_never_deleted
+          - canaveral_mobile::removal::tests::only_the_registration_that_was_validated_is_deleted
+          - canaveral_mobile::store::tests::restrictive_modes_of_own_directories_are_repaired
+          - canaveral_mobile::store::tests::a_held_directory_is_never_renamed_over_another
+          - canaveral_mobile::store::tests::acl_entries_that_let_others_change_a_directory_are_refused
+          - android::a_directory_that_takes_the_storage_name_gets_nothing_and_launches_nothing
+          - android::startup_repairs_existing_roots_only_through_a_held_descriptor
+          - android::an_avd_home_that_takes_the_name_after_provisioning_launches_nothing
+          - canaveral_mobile::store::tests::directories_others_could_change_are_refused_before_any_repair
+          - canaveral_mobile::store::tests::records_of_another_account_are_refused
+          - android::startup_refuses_roots_that_others_could_change
+          - android::startup_upgrades_a_readable_root_to_private
+          - android::the_port_scan_refuses_endpoints_outside_private_storage
   - capabilities:
       - feature:swift-package-build
       - feature:swift-package-hosted-suites
