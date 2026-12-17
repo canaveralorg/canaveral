@@ -209,7 +209,7 @@ fn owner<G: Guest>(rt: &Runtime) {
         assert_eq!(echo, session);
         (stream, setup)
     });
-    let trust = HostRenewalTrust::for_vm_lab(&setup.checkpoint).unwrap();
+    let trust = HostRenewalTrust::from_verified_checkpoint(&setup.checkpoint).unwrap();
     let report = run_guest::<G>(rt, &mut stream, setup, trust, Some(session));
     rt.block_on(send(&mut stream, &report));
 }

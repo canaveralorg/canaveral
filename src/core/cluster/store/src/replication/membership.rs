@@ -1111,6 +1111,12 @@ impl SqliteStore {
                 .then_some(pending.position)
                 .ok_or(MembershipError::IntentConflict);
         }
+        if super::renewal::membership_fenced(&self.database)
+            .await
+            .map_err(|_| MembershipError::Unavailable)?
+        {
+            return Err(MembershipError::PolicyRefused);
+        }
         let old = cluster.at_revision(intent.expected_revision).await?;
         if !control::trusted(&old)
             || old.get_joint_config().len() != 1

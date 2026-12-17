@@ -94,7 +94,7 @@ mod memory;
 pub(crate) mod persistence;
 pub(crate) mod renewal;
 pub use renewal::{
-    RenewalCommitEvidence, RenewalCutoff, RenewalError, RenewalInstant,
+    RenewalCommitEvidence, RenewalCutoff, RenewalError, RenewalInstant, RenewalRosterPin,
     MAX_ACTIVE_RENEWAL_CONFIRMATIONS,
 };
 mod session;
@@ -436,6 +436,8 @@ pub struct ReplicationOptions {
     pub advertised_addresses: Vec<SocketAddr>,
     pub snapshot_limits: SnapshotLimits,
     pub loss_retention: LossRetentionLimits,
+    /// Maximum suspend-inclusive age of the ReadIndex round at lease signing.
+    pub renewal_freshness: Duration,
     pub timing_seed: u64,
     /// Test only: never ask trusted voters to vouch.
     #[cfg(test)]
@@ -458,12 +460,15 @@ impl ReplicationOptions {
             advertised_addresses: Vec::new(),
             snapshot_limits: SnapshotLimits::default(),
             loss_retention: LossRetentionLimits::default(),
+            renewal_freshness: DEFAULT_RENEWAL_FRESHNESS,
             timing_seed: 0,
             #[cfg(test)]
             vouch_disabled: Arc::default(),
         }
     }
 }
+
+pub const DEFAULT_RENEWAL_FRESHNESS: Duration = Duration::from_secs(5);
 
 const WRITE_QUEUE: usize = 64;
 const WRITE_BATCH: usize = 32;
@@ -488,6 +493,7 @@ pub(crate) struct Replication {
     leader_command_slots: Arc<Semaphore>,
     last_contact: StateLock<Instant>,
     contacts: StateLock<std::collections::BTreeMap<Uuid, PeerContact>>,
+    renewal_peer_losses: StateLock<std::collections::BTreeMap<Uuid, u64>>,
     loss_release_observation: StateLock<loss_retention::Observation>,
     #[cfg(test)]
     pause_loss_release: StateLock<Option<tests::Pause>>,
@@ -504,6 +510,8 @@ pub(crate) struct Replication {
     pause_membership_submission: StateLock<Option<tests::Pause>>,
     #[cfg(test)]
     pause_leader_confirmation: StateLock<Option<tests::Pause>>,
+    #[cfg(test)]
+    pause_renewal_read: StateLock<Option<tests::Pause>>,
     #[cfg(test)]
     pause_loss_append_reply: StateLock<Option<tests::Pause>>,
     #[cfg(test)]
@@ -531,6 +539,9 @@ impl Replication {
         let marker = database.marker();
         let mut seeds = std::collections::BTreeSet::new();
         if !local.matches(marker)
+            || options.renewal_freshness.is_zero()
+            || options.renewal_freshness
+                >= Duration::from_nanos(canaveral_domain::LEASE_DURATION_NS)
             || options.seed_peers.len() >= MAX_PEERS
             || options
                 .bootstrap_ca
@@ -576,6 +587,7 @@ impl Replication {
             leader_command_slots: Arc::new(Semaphore::new(LEADER_COMMAND_CAPACITY)),
             last_contact: StateLock::new(started),
             contacts: StateLock::default(),
+            renewal_peer_losses: StateLock::default(),
             has_history: AtomicBool::new(false),
             vouched: StateLock::default(),
             refused_peer: AtomicBool::new(false),
@@ -585,6 +597,8 @@ impl Replication {
             pause_membership_submission: StateLock::default(),
             #[cfg(test)]
             pause_leader_confirmation: StateLock::default(),
+            #[cfg(test)]
+            pause_renewal_read: StateLock::default(),
             #[cfg(test)]
             pause_loss_append_reply: StateLock::default(),
             #[cfg(test)]
@@ -1067,6 +1081,13 @@ impl Replication {
         // Serialize with inbound Raft operations and membership changes
         // through submission. With a durable gate, hold through the append.
         let guard = self.authority.lock().await;
+        if commands
+            .iter()
+            .any(|command| matches!(command, Prepared::MembershipIntent(_)))
+            && renewal::membership_fenced(&self.database).await?
+        {
+            return Err(refused());
+        }
         let local = self.local;
         // A trust archive verifies against committed evidence when it applies,
         // so any Raft leader may append it, including one that leaves at the
@@ -1208,6 +1229,23 @@ impl Replication {
                     && state.vote_ref() == &vote
                     && is_learner(committed)
                     && is_learner(effective)
+            })
+            .await
+            .map_err(|_| unavailable())
+    }
+
+    /// The commit this leader already knows, while it still holds `vote`.
+    /// A new leader's Raft advertises no commit until an entry of its own
+    /// term commits, but an entry this node saw commit under an earlier
+    /// leader stays committed. A follower that missed that commit may need
+    /// it to apply a loss entry's predecessor before it can store the loss
+    /// entry, and the new leader may need that follower for any quorum.
+    async fn known_commit(&self, vote: Vote) -> io::Result<Option<crate::raft::LogId>> {
+        self.node()?
+            .with_raft_state(move |state| {
+                (state.server_state.is_leader() && state.vote_ref() == &vote)
+                    .then(|| state.local_committed().copied())
+                    .flatten()
             })
             .await
             .map_err(|_| unavailable())
@@ -1713,9 +1751,11 @@ impl Replication {
         request: Request,
         timeout: Duration,
     ) -> io::Result<Response> {
-        deadline(self.clock(), timeout, async {
+        let mut established = false;
+        let result = deadline(self.clock(), timeout, async {
             let (_, responder, _) = request_policy(&request);
             let session = self.sessions.connect(self, peer).await?;
+            established = true;
             let response = session.call(self, request, timeout).await?;
             self.authorize_role(peer.identity, responder).await?;
             if let Response::Append(_, applied) | Response::Progress(applied) = &response {
@@ -1723,7 +1763,21 @@ impl Replication {
             }
             Ok(response)
         })
-        .await
+        .await;
+        if established
+            && result
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::TimedOut)
+        {
+            self.record_renewal_peer_loss(peer.identity.node_id);
+        }
+        result
+    }
+
+    fn record_renewal_peer_loss(&self, peer: Uuid) {
+        if let Some(losses) = self.renewal_peer_losses.lock().unwrap().get_mut(&peer) {
+            *losses = losses.saturating_add(1);
+        }
     }
 
     pub(crate) fn stop(&self) {
@@ -1808,7 +1862,7 @@ impl RaftNetworkV2<Types> for Client {
 
     async fn append_entries(
         &mut self,
-        request: AppendEntriesRequest<Types>,
+        mut request: AppendEntriesRequest<Types>,
         option: RPCOption,
     ) -> Result<AppendResult<Types>, RPCError<Types>> {
         let lane = self
@@ -1822,6 +1876,13 @@ impl RaftNetworkV2<Types> for Client {
         let admit_learner = deadline(clock, ttl, lane.admits_learner(peer.identity, request.vote))
             .await
             .map_err(|_| Unreachable::from_string("Raft peer unavailable"))?;
+        let known = deadline(clock, ttl, lane.known_commit(request.vote))
+            .await
+            .map_err(|_| Unreachable::from_string("Raft peer unavailable"))?;
+        // The receiver takes at most the entries this request proves match.
+        if known > request.leader_commit {
+            request.leader_commit = known;
+        }
         let suffix = !request.entries.is_empty();
         let previous = request.prev_log_id;
         let sent: Vec<_> = request.entries.iter().map(|entry| entry.log_id).collect();

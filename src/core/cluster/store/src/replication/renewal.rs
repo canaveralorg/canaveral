@@ -10,7 +10,10 @@ use crate::{
     Database, SqliteStore,
 };
 use canaveral_domain::{Actor, Applied, Command, ErrorCode, Outcome, StorageResult, StoreError};
-use openraft::{vote::RaftLeaderId, RaftState, ReadPolicy};
+use openraft::{
+    async_runtime::watch::WatchReceiver, type_config::TypeConfigExt, vote::RaftLeaderId, RaftState,
+    ReadPolicy,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -37,6 +40,13 @@ pub struct RenewalCutoff {
     pub at: RenewalInstant,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenewalRosterPin {
+    pub revision: Revision,
+    pub membership_changed: bool,
+}
+
 /// The exact confirmation and the current-term quorum frontier that covers it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RenewalCommitEvidence {
@@ -51,6 +61,7 @@ pub struct RenewalCommitEvidence {
 pub enum RenewalError {
     Unavailable,
     SigningLaneTimeout,
+    MajorityContactStale,
     RenewalMembershipChanged,
     ClockUnavailable,
     ConfirmationUnavailable,
@@ -438,7 +449,7 @@ fn continuous(cutoff: RenewalInstant, now: RenewalInstant) -> bool {
 }
 
 enum SigningClock {
-    Advanced,
+    Advanced(u64),
     Stationary,
     Discontinuous,
 }
@@ -458,7 +469,7 @@ fn signing_clock(
     {
         SigningClock::Stationary
     } else {
-        SigningClock::Advanced
+        SigningClock::Advanced(after.elapsed_nanos - before.elapsed_nanos)
     }
 }
 
@@ -872,6 +883,22 @@ fn unavailable(_: impl std::fmt::Debug) -> RenewalError {
 }
 
 impl SqliteStore {
+    /// Read this replica's durable pin without Raft traffic or a clock sample.
+    pub async fn renewal_roster_pin(&self) -> Result<Option<RenewalRosterPin>, RenewalError> {
+        self.database
+            .run(|handle| {
+                let state = read(&handle.connection)?;
+                Ok(state.pinned.and_then(|roster| {
+                    roster.control.revision.map(|revision| RenewalRosterPin {
+                        revision,
+                        membership_changed: state.membership_changed,
+                    })
+                }))
+            })
+            .await
+            .map_err(unavailable)
+    }
+
     /// Pin exactly one stable, durably applied roster for this epoch.
     /// The first pin waits for pending membership to finish. Later calls
     /// preserve the pinned roster and any durable refusal.
@@ -1041,22 +1068,87 @@ impl SqliteStore {
             return Err(RenewalError::RenewalMembershipChanged);
         }
         through.ok_or(RenewalError::ConfirmationUnavailable)?;
+        let peers = pinned
+            .voter_ids()
+            .filter(|&voter| voter != local.node_id)
+            .collect::<Vec<_>>();
+        let majority = peers.len().div_ceil(2) + 1;
+        let losses_before = {
+            let mut observed = lane.renewal_peer_losses.lock().unwrap();
+            peers
+                .iter()
+                .copied()
+                .map(|voter| (voter, *observed.entry(voter).or_default()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let freshness = lane.options.renewal_freshness.as_nanos();
         let gate = lane.options.gate.clone();
         let first = self.database.renewal_clock().sample(gate.as_ref());
         if !first.continuous {
             return Err(RenewalError::ClockUnavailable);
         }
         let before = first.now;
-        super::timeout(lane, async {
-            let (boundary, _) = node
-                .get_read_log_id(ReadPolicy::ReadIndex)
-                .await
-                .map_err(|_| super::unavailable())?;
+        let acknowledged = super::timeout(lane, async {
+            let started_after = Types::now();
+            let read = node.get_read_log_id(ReadPolicy::ReadIndex);
+            #[cfg(test)]
+            let mut read = std::pin::pin!(read);
+            #[cfg(test)]
+            {
+                let paused = lane.pause_renewal_read.lock().unwrap().is_some();
+                if paused {
+                    // These current-thread tests park after queuing ReadIndex.
+                    assert!(futures_util::poll!(&mut read).is_pending());
+                    super::tests::pause(&lane.pause_renewal_read).await;
+                }
+            }
+            let (boundary, _) = read.await.map_err(|_| super::unavailable())?;
+            if boundary.committed_leader_id().term() != confirmation.term
+                || *boundary.committed_leader_id().node_id() != local.node_id
+            {
+                return Err(super::unavailable());
+            }
             node.wait(None)
                 .applied_index_at_least(Some(boundary.index()), "renewal signing boundary")
                 .await
                 .map_err(|_| super::unavailable())?;
-            Ok(())
+            // ReadIndex does not return voter IDs. OpenRaft's heartbeat
+            // progress records each acknowledged RPC's send time. Use it
+            // only to identify fresh responders in this term. The boot
+            // clock below still bounds the entire signing attempt.
+            if majority == 1 {
+                return Ok(Vec::new());
+            }
+            let mut metrics = node.metrics();
+            loop {
+                {
+                    let state = metrics.borrow_watched();
+                    if state.current_term > confirmation.term {
+                        return Err(super::unavailable());
+                    }
+                    if state.current_term == confirmation.term
+                        && state.current_leader == Some(local.node_id)
+                    {
+                        if let Some(heartbeats) = &state.heartbeat {
+                            let acknowledgements = peers
+                                .iter()
+                                .copied()
+                                .filter(|id| {
+                                    heartbeats
+                                        .get(id)
+                                        .copied()
+                                        .flatten()
+                                        .is_some_and(|sent| *sent > started_after)
+                                })
+                                .collect::<Vec<_>>();
+                            if acknowledgements.len() + 1 >= majority {
+                                return Ok(acknowledgements);
+                            }
+                        }
+                    }
+                }
+                metrics.changed().await.map_err(|_| super::unavailable())?;
+            }
         })
         .await
         .map_err(unavailable)?;
@@ -1096,6 +1188,7 @@ impl SqliteStore {
         }
         let progress = progress?;
         let db = self.database.clone();
+        let signing_lane = lane.clone();
         let (guard, result, clock_discontinuous) = node
             .with_raft_state(move |state| {
                 let (result, clock_discontinuous) = if !agrees(state, &pinned) {
@@ -1105,13 +1198,27 @@ impl SqliteStore {
                 {
                     (Err(RenewalError::ConfirmationUnavailable), false)
                 } else {
+                    let losses = signing_lane.renewal_peer_losses.lock().unwrap();
+                    let still_acknowledged = 1 + acknowledged
+                        .iter()
+                        .filter(|&voter| {
+                            let before = losses_before[voter];
+                            before != u64::MAX && losses.get(voter) == Some(&before)
+                        })
+                        .count();
                     // A concurrent cutoff read must not invalidate the
                     // interval between this observation and signing.
                     let mut history = db.renewal_clock().lock();
                     let last = history.sample(gate.as_ref());
                     let after = last.now.filter(|_| last.generation == first.generation);
                     match signing_clock(before, cutoff, after) {
-                        SigningClock::Advanced => (Ok(sign(evidence, &command, progress)), false),
+                        SigningClock::Advanced(age) => {
+                            if still_acknowledged < majority || u128::from(age) > freshness {
+                                (Err(RenewalError::MajorityContactStale), false)
+                            } else {
+                                (Ok(sign(evidence, &command, progress)), false)
+                            }
+                        }
                         SigningClock::Stationary => (Err(RenewalError::ClockUnavailable), false),
                         SigningClock::Discontinuous => (Err(RenewalError::ClockUnavailable), true),
                     }

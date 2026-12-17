@@ -873,6 +873,22 @@ enum ContactFailure {
 }
 
 impl HeartbeatWorker {
+    #[cfg(test)]
+    pub(super) fn check_transient_renewal_failure(&self) {
+        assert!(
+            !self.failures.is_empty()
+                && self.failures.keys().all(|failure| {
+                    matches!(
+                        failure,
+                        ContactFailure::Refused(renewal::Refused::Unavailable)
+                            | ContactFailure::Timeout
+                    )
+                }),
+            "unexpected renewal contact failures: {:?}",
+            self.failures
+        );
+    }
+
     fn condition(&mut self, condition: ContactFailure) {
         let count = self.failures.entry(condition).or_default();
         *count = count.saturating_add(1);
@@ -1351,7 +1367,12 @@ pub(super) fn placement_server(
     authorities: &[PublicControlCa],
     checkpoint: Option<&Checkpoint>,
 ) -> Result<NodeActor, Failure> {
-    placement_voter(stream, installation, authorities, checkpoint, 1)
+    if checkpoint.is_some_and(
+        |checkpoint| !matches!(checkpoint.voter_sets.as_slice(), [sole] if sole.len() == 1),
+    ) {
+        return Err(Failure::Api(ErrorCode::Unavailable));
+    }
+    placement_voter(stream, installation, authorities, checkpoint)
 }
 
 fn placement_voter(
@@ -1359,7 +1380,6 @@ fn placement_voter(
     installation: Uuid,
     authorities: &[PublicControlCa],
     checkpoint: Option<&Checkpoint>,
-    expected: usize,
 ) -> Result<NodeActor, Failure> {
     use rustls::client::{danger::ServerCertVerifier, WebPkiServerVerifier};
     use x509_parser::{extensions::GeneralName, parse_x509_certificate};
@@ -1384,7 +1404,7 @@ fn placement_voter(
         return Err(crypto_error());
     }
     let authority = if let Some(checkpoint) = checkpoint {
-        if !matches!(checkpoint.voter_sets.as_slice(), [voters] if voters.len() == expected && voters.contains(&subject.node_id))
+        if !matches!(checkpoint.voter_sets.as_slice(), [voters] if voters.contains(&subject.node_id))
         {
             return Err(Failure::Api(ErrorCode::Unavailable));
         }
@@ -1520,27 +1540,25 @@ pub(super) async fn contact_placement(
             }
             other => other,
         })?;
-        let expected = 1;
-        #[cfg(test)]
-        let expected = if matches!(
+        #[cfg(any(test, feature = "native-host-fixture"))]
+        let vm = matches!(
             &request,
             placement::Request::AuthorizeVm { .. }
                 | placement::Request::ReportVmStop { .. }
                 | placement::Request::AbandonVmStart { .. }
-        ) && state.authorities.len() == 4
-            && state.checkpoint.as_ref().is_some_and(|checkpoint| {
-                checkpoint.validates_pins(state.installation_id, &state.authorities)
-            }) {
-            4
+        );
+        #[cfg(not(any(test, feature = "native-host-fixture")))]
+        let vm = false;
+        let verify_voter = if vm {
+            placement_voter
         } else {
-            expected
+            placement_server
         };
-        let serving = placement_voter(
+        let serving = verify_voter(
             &stream,
             state.installation_id,
             &state.authorities,
             state.checkpoint.as_ref(),
-            expected,
         )?;
         let claim = match &request {
             placement::Request::Authorize { claim } => Some(**claim),
