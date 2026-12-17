@@ -206,7 +206,7 @@ fn open_driver(
 ) -> io::Result<NativeDriver> {
     QemuDriver::new(Config {
         installation,
-        root: root.join("qemu"),
+        root: root.into(),
         qemu_system: PathBuf::from(format!("/usr/bin/qemu-system-{}", std::env::consts::ARCH)),
         qemu_img: "/usr/bin/qemu-img".into(),
         helper: std::env::current_exe()?,
@@ -247,5 +247,50 @@ mod tests {
         assert!(pin.verify().is_ok());
         fs::write(&path, b"different bytes").unwrap();
         assert!(matches!(pin.verify(), Err(MediaRefusal::DigestMismatch)));
+    }
+    #[test]
+    fn qemu_media_requires_native_architecture_and_builds_without_network() {
+        use canaveral_domain::{ImageRef, Resources, VmBoot};
+        let root = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = root.path().join(name);
+            fs::write(&path, name.as_bytes()).unwrap();
+            let digest = ring::digest::digest(&ring::digest::SHA256, name.as_bytes())
+                .as_ref()
+                .try_into()
+                .unwrap();
+            PinnedFile { path, digest }
+        };
+        let media = LinuxMedia {
+            architecture: std::env::consts::ARCH.into(),
+            disk: file("disk"),
+            kernel: file("kernel"),
+            initrd: None,
+            command_line: "console=ttyS0".into(),
+        };
+        let mut spec = VmSpec {
+            architecture: media.architecture.clone(),
+            resources: Resources {
+                cpu_millicores: 1000,
+                memory_bytes: 128 << 20,
+                ..Resources::default()
+            },
+            boot: VmBoot::Linux {
+                image: ImageRef { id: Uuid::new_v4() },
+            },
+            volumes: vec![],
+            secrets: vec![],
+        };
+        assert_eq!(media.verify(&spec).unwrap().0.network, Network::None);
+        spec.architecture = if media.architecture == "aarch64" {
+            "x86_64"
+        } else {
+            "aarch64"
+        }
+        .into();
+        assert!(matches!(
+            media.verify(&spec),
+            Err(MediaRefusal::ArchitectureMismatch)
+        ));
     }
 }

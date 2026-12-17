@@ -1,5 +1,6 @@
 //! The installed QEMU adapter. Socket cancellation never cancels a driver call.
 use super::*;
+mod directories;
 #[cfg(target_os = "linux")]
 use crate::node_enrolment::supervisor::linux::generation_scope_empty;
 use crate::node_enrolment::supervisor::SignedRenewal;
@@ -108,7 +109,7 @@ impl Worker {
         let state = Live {
             journal,
             manifest,
-            directory: directory.join("executions"),
+            directory: directory.join("vm"),
             runs: BTreeMap::new(),
         };
         let (send, receive) = mpsc::sync_channel::<Job>(8);
@@ -223,14 +224,8 @@ impl Live {
                     .retire(exact, &evidence)
                     .map_err(|_| Failure::Network)?;
                 if matches!(result, Reply::Retired(_)) {
-                    let directory = private_run(&self.directory, exact.key.slot());
-                    match fs::remove_dir_all(&directory) {
-                        Ok(()) => fs::File::open(&self.directory)
-                            .and_then(|dir| dir.sync_all())
-                            .map_err(|_| Failure::Network)?,
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                        Err(_) => return Err(Failure::Network),
-                    }
+                    directories::retire(&self.directory, exact.key.slot())
+                        .map_err(|_| Failure::Network)?;
                 }
                 result
             }
@@ -279,7 +274,7 @@ impl Live {
                     generation,
                     media,
                     trust,
-                    &private_run(&self.directory, slot),
+                    &directories::prepare(&self.directory, slot).ok()?,
                 )
                 .ok()?;
                 let reserved = (run.exact.execution, run.heartbeat);
@@ -346,13 +341,6 @@ impl Live {
             .filter(|run| run.exact == exact)
             .map_or(Reply::Uncertain, |run| run.call(action)))
     }
-}
-
-fn private_run(root: &Path, slot: Slot) -> PathBuf {
-    root.join(format!(
-        "{}-{}-{}",
-        slot.installation, slot.epoch, slot.permit
-    ))
 }
 
 fn initial_grant(

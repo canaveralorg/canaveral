@@ -4651,8 +4651,10 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::retirement_requires_its_terminal_session_and_fences_replay_after_restart
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::an_exited_qemu_with_a_process_in_the_scope_remains_uncertain
           - canaverald::compute::protected::session_device::tests::pinned_media_refuses_missing_and_changed_bytes
+          - canaverald::compute::protected::session_device::tests::qemu_media_requires_native_architecture_and_builds_without_network
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::worker_negotiates_and_lists_without_a_provisioned_manifest
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::start_requires_the_pinned_roster_signature_exact_challenge_and_new_watermark
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::directories::tests::installed_scope_socket_paths_fit_and_cleanup_uses_exact_permit
 
   - capabilities:
       - feature:vm-linux-protected-scope-required
