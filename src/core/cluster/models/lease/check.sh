@@ -121,6 +121,8 @@ LossDrainTurnover inv:Guarantee spec:Spec
 LossDrainTurnoverWake inv:Guarantee spec:Spec
 LossDrainWake inv:Guarantee spec:Spec
 LossPhases inv:Assigned inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:PhasedSpec
+LossReplay inv:Assigned inv:Deferral inv:ExactCommit inv:ExactCredits inv:FreshRequiresContact inv:FullWait inv:GrantRecovered inv:GrantRequestExact inv:Guarantee inv:OriginalDeadline inv:PinsExact inv:PrefixAgreement inv:RecordsExact inv:SampleBound spec:ReplaySpec
+LossReplaySafety inv:ExactCommit inv:Guarantee spec:ReplaySpec
 LossTurnover inv:Assigned inv:ExactCommit inv:ExactCredits inv:FreshRequiresContact inv:GrantRequestExact inv:Guarantee inv:InstallationWait inv:LocalCutoffWait inv:OriginalDeadline inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:TurnoverSpec
 LossSample inv:Bound inv:Eligible inv:Stopped spec:Spec
 LossSampleStop inv:Stopped spec:Spec
@@ -310,6 +312,29 @@ proofs() {
     check LossTurnover LossTurnover confirm-before-apply Assigned
     for target in NoInstallationBoundTurnover NoCutoffBoundTurnover; do
         check LossTurnover LossTurnover none "$target" "$target"
+    done
+    check LossReplay LossReplay none pass
+    for mutation in lose-sample lose-pending torn-row; do
+        check LossReplay LossReplay "$mutation" GrantRecovered
+    done
+    check LossReplaySafety LossReplay lose-pending Guarantee
+    check LossReplay LossReplay first-cutoff FullWait
+    check LossReplay LossReplay count-catchup FullWait
+    check LossReplaySafety LossReplay count-catchup Guarantee
+    check LossReplay LossReplay reuse-sample SampleBound
+    check LossReplay LossReplay reuse-slot SampleBound
+    check LossReplay LossReplay keep-anchor FullWait
+    check LossReplay LossReplay short-receipt ExactCredits
+    check LossReplaySafety LossReplay short-receipt ExactCommit
+    for mutation in volatile-pin forget-overwrite; do
+        check LossReplay LossReplay "$mutation" PinsExact
+    done
+    check LossReplay LossReplay record-conflict RecordsExact
+    for mutation in unapplied-predecessor reuse-intent; do
+        check LossReplay LossReplay "$mutation" Assigned
+    done
+    for target in NoCrashBeforeRetry NoCrashAfterRetry NoRecoveredInheritance NoLiveRecovery; do
+        check LossReplay LossReplay none "$target" "$target"
     done
     check MembershipTurnover MembershipTurnover none pass
     for mutation in old-only new-only; do
