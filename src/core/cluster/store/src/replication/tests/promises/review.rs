@@ -56,17 +56,23 @@ async fn refresh_persists_a_generation_change_at_the_same_watermark() {
 
 #[tokio::test(start_paused = true)]
 async fn absent_and_nil_samples_persist_uncertainty() {
-    let group = Group::start_with_gate(review_seed(513), 1, GateMode::Test).await;
-    let promise = hold(&group).await;
-    for missing in [
-        None,
-        Some(RenewalInstant {
-            origin: Uuid::nil(),
-            elapsed_nanos: 100,
-        }),
-    ] {
+    let nil = RenewalInstant {
+        origin: Uuid::nil(),
+        elapsed_nanos: 100,
+    };
+    for (seed, missing) in [(520, None), (521, Some(nil))] {
+        let group = Group::start_with_gate(review_seed(seed), 1, GateMode::Test).await;
+        authorize(&group, 0);
+        let promise = request(&group, target()).await;
+        // The first observation cannot infer uncertainty from an older
+        // generation, so test the missing-sample branch directly.
         *group.gates[0].renewal_instant.lock().unwrap() = missing;
-        group.node(0).refresh_promise_reservations().await.unwrap();
+        assert!(group
+            .node(0)
+            .reserve_promise(promise.clone())
+            .await
+            .unwrap()
+            .is_none());
         let journal = group
             .node(0)
             .database
@@ -75,10 +81,9 @@ async fn absent_and_nil_samples_persist_uncertainty() {
             .unwrap()
             .unwrap();
         assert_eq!(journal["uncertain"], true, "{missing:?}");
-        assert!(!drained(group.node(0), &promise.scope).await);
-        sample(&group, 0, 100, 20).await;
+        assert!(drained(group.node(0), &promise.scope).await);
+        group.close().await;
     }
-    group.close().await;
 }
 
 #[tokio::test(start_paused = true)]
