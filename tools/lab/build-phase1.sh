@@ -25,7 +25,7 @@ cargo_home=${CARGO_HOME:-$HOME/.cargo}
 CARGO_ENCODED_RUSTFLAGS=$(printf '%s\037%s' "--remap-path-prefix=$cargo_home=/cargo" "--remap-path-prefix=$PWD=/canaveral")
 export CARGO_ENCODED_RUSTFLAGS
 export CFLAGS="-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$PWD=/canaveral"
-cargo build --locked --release -p canaverald -p canaveral-cli
+cargo build --locked --release -p canaverald -p canaveral-cli --features canaverald/lab-raft-faults
 cargo build --locked --release -p canaveral-vm --example qemu-helper
 cargo test --locked --release -p canaveral-vm --test native --no-run --message-format=json > "$build/artifacts.jsonl"
 native=$(jq -ser '

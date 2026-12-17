@@ -73,7 +73,7 @@ run_fault() {
   command -v node >/dev/null || die 'fault timestamps require Node.js'
   if [[ $mode == partition* ]]; then
     # Reserve the ordered pair. Each cut owns its own nftables table.
-    lock_lab_operation "partition-$name.$peer"
+    lock_partition "$name" "$peer"
   else
     lock_lab_operation "fault-$name"
   fi

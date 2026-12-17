@@ -174,6 +174,84 @@ signing, and refuses roster changes while the fixed-roster path is
 enabled. This unlocks the renewal wiring for proofs 4–5. Work package 8,
 **VM dispatch/move**, follows it and requires an owner decision.
 
+## Record the fault topology
+
+The [deployment preflight](#preflight-the-six-guest-deployment) records
+staged binaries and intended guest roles. Its `status: "blocked"` report
+supplies no live endpoints, so `lab fault-group` refuses it before
+contacting guests. Once the cluster is formed, save the fields below in
+`fault-topology.json`. Copy the `guest` and `expected_role` fields for
+each deployed slot from the preflight inventory. Take the remaining
+values from the live node inventory, daemon binds and mesh configuration
+before setting `status` to `"deployed"`.
+
+```json
+{
+  "status": "deployed",
+  "installation_id": "10000000-0000-0000-0000-000000000001",
+  "guests": [
+    {
+      "guest": "cnv-lab-c1",
+      "expected_role": "control",
+      "node_id": "10000000-0000-0000-0000-000000000002",
+      "management_ipv4": "192.168.104.21",
+      "raft_port": 7101,
+      "mesh": {
+        "namespace": "cnv-mesh",
+        "host_link": "cnv-mesh-host",
+        "interface": "cnvwg0",
+        "endpoint": "198.18.124.1",
+        "port": 51821
+      }
+    }
+  ]
+}
+```
+
+`raft_port` is the TCP listener bound to the slot's concrete user-v2
+IPv4 address. Use `null` for a host without a Raft store. The mesh endpoint
+is the routed IPv4 underlay address from mesh provisioning. Record the
+listen port of the named WireGuard interface in its network namespace.
+The lab checks the addresses, listener ports, root-owned mesh marker and
+live WireGuard peer endpoints and routes before starting the cut. This
+fixture covers the direct routed WireGuard paths from the recipe below.
+
+### Collect live evidence for the asymmetric cut
+
+Run this check on the formed, healthy four-voter fixture. Use a phase1
+build with the fault hook and opt in on each daemon unit. Record the
+leader, term, workload identity and healthy replication before the cut.
+
+1. With c1 leading, apply `raft-requests-one-way` from c1 to c2 for 60
+   seconds with `lab fault-group`. Capture a fresh write and c1's
+   `lab dropped outbound Raft request` event with `frame_type=Append`
+   for c2 and the cut ID.
+   Record the control and workload progress on the other nodes.
+2. With the cut still applied, exercise a leader transition to c2 while
+   keeping c1 running for the reverse exchange. Record a fresh write
+   under c2 and its `lab received a Raft AppendEntries suffix reply` event
+   with c1 as peer. That event follows receipt of an accepted reply to
+   an AppendEntries carrying entries. A successful
+   ping or TCP handshake alone does not establish reverse Raft delivery.
+3. Heal the cut by ID. Confirm that c1 can replicate to c2 again when
+   c1 leads. Save both daemon journals with UTC timestamps, the group
+   evidence, and both hosts' workload and supervisor timestamps.
+   Preserve the exact frame lists in `run.log`. `Append`, `Vote`,
+   `Progress`, `ActiveLeafPin`, `Barrier`, `Propose`, `Voters`,
+   `SnapshotBegin`, `SnapshotChunk` and `SnapshotFinish` are suppressed
+   c1→c2 and pass c2→c1. Replies `Vote`, `Append`, `Boundary`,
+   `Progress`, `ActiveLeafPin`, `Outcome`, `Voters`, `Snapshot`,
+   `Unit`, `Refused`, `Deferred`, `MissingHistory` and `Failed` pass in
+   both directions, as does `Keepalive`. Include each `lab sent permitted
+   Raft frame` event from c1 to show the actual reply and keepalive types
+   sent during the cut. Use the clock-offset bounds and the applied
+   interval to assess proof 5. An election that selects a different
+   leader leaves the reverse exchange unproven for this run.
+
+For proofs 7 and 8, use `paths` between c1,c2 and c3,c4,h1. Capture the
+counter evidence for the dedicated Raft and WireGuard rules alongside the
+recovery attempts. A successful cut alone supplies no failover result.
+
 ## Probe the stateless VM on both hosts
 
 Run this only with operator approval for a native Linux KVM rehearsal.
