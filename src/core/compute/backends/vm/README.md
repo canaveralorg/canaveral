@@ -135,6 +135,14 @@ watchdog into one child cgroup before allowing QEMU to launch in its sibling.
 The supervisor package owns unit and common-ancestor lifecycle policy.
 
 For supervised starts, call `start_paused`, `arm_deadline`, then `resume`.
+When control needs the run UUID before launch, create a `ReservedRun` for
+the prepared instance. Pass its reference to the supervisor and consume
+the reservation once with `start_reserved_paused`. Native Linux QEMU and
+the memory fixture require the instance's supervisor token and refuse
+adoption of an existing run. Other drivers, software emulation and
+Firecracker refuse this operation. A reservation carries no authority to
+resume. The supervisor still has to arm that exact generation.
+
 Use `continuous_now` and a same-boot deadline. The watchdog retains the deadline
 and highest fencing epoch it has accepted for this run. An older epoch cannot
 renew it. The private watchdog socket currently authenticates the effective
