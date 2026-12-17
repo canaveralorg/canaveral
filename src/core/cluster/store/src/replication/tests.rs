@@ -3195,6 +3195,51 @@ async fn frame_and_membership_identity_are_checked_before_dispatch() {
     group.close().await;
 }
 
+#[tokio::test]
+async fn snapshot_receiver_refuses_a_sender_from_another_epoch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::tests::create(&dir.path().join("store.db")).await;
+    crate::tests::bootstrap(&store).await;
+    let image = crate::snapshot::build(&store.database).await.unwrap();
+    let meta = image.meta;
+    let mut image = image.snapshot.into_file();
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut image, &mut bytes).unwrap();
+    assert!(!bytes.is_empty());
+    let marker = store.marker();
+    let sender = PeerIdentity {
+        installation_id: marker.installation_id,
+        node_id: marker.node_id,
+        incarnation: 1,
+        epoch: marker.epoch,
+    };
+    let now = Instant::now();
+    for (peer, accepted) in [(PeerIdentity { epoch: 2, ..sender }, false), (sender, true)] {
+        let mut pending = wire::ReceiveSnapshot::begin(
+            dir.path().into(),
+            Vote::new_committed(1, sender.node_id),
+            meta.clone(),
+            bytes.len() as u64,
+            now,
+        )
+        .await
+        .unwrap();
+        pending.write(0, &bytes, now).await.unwrap();
+        let received = pending
+            .finish(marker, peer, crate::SnapshotLimits::default(), now)
+            .await;
+        if accepted {
+            assert!(received.is_ok());
+        } else {
+            assert_eq!(
+                received.err().unwrap().to_string(),
+                "snapshot sender belongs to another installation or epoch"
+            );
+        }
+    }
+    store.shutdown().await.unwrap();
+}
+
 fn report(actor: canaveral_domain::Actor, node: canaveral_domain::NodeActor, at: u64) -> Command {
     use canaveral_domain::{CommandV2, HostPlatform, Mutation, NodeInventory};
     Command::V2(CommandV2 {
@@ -8136,6 +8181,119 @@ fn renewal_test_command() -> Command {
     };
     *session_id = Uuid::from_u128(6_202);
     Command::V2(command)
+}
+
+#[tokio::test]
+async fn apply_retains_identical_renewals_from_two_same_term_leaders() {
+    use crate::raft::{Backend, Entry, LogId, Member, Payload};
+    use crate::OpenMode;
+    use openraft::storage::{IOFlushed, RaftLogStorage, RaftStateMachine};
+    use openraft::type_config::TypeConfigExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let leaders = [Uuid::from_u128(1), Uuid::from_u128(2)];
+    let store = SqliteStore::create(
+        &path,
+        OpenOptions {
+            node_id: Some(leaders[0]),
+            ..OpenOptions::default()
+        },
+    )
+    .await
+    .unwrap();
+    bootstrap(&store).await;
+    let marker = store.marker();
+    // The test gate treats this idempotent internal command as an unkeyed renewal.
+    let command = heartbeat_fixture(&store, 9_500, "Same command");
+    let last_index = store.health().await.unwrap().last_applied.unwrap();
+    store.shutdown().await.unwrap();
+
+    let database = Database::open(path, OpenMode::Existing(marker.into()), false).unwrap();
+    let peer = |node_id| PeerIdentity {
+        node_id,
+        installation_id: marker.installation_id,
+        epoch: marker.epoch,
+        incarnation: 1,
+    };
+    database.set_gate(peer(leaders[0]), Arc::new(TestGate::default()));
+    let voters = leaders.into_iter().chain([Uuid::from_u128(3)]);
+    let membership = openraft::Membership::new(
+        vec![voters.clone().collect()],
+        voters
+            .map(|id| (id, Member::new(id)))
+            .collect::<BTreeMap<_, _>>(),
+    )
+    .unwrap();
+    let log_id = |term, leader, index| {
+        LogId::new(
+            Vote::new_committed(term, leader).leader_id().to_committed(),
+            index,
+        )
+    };
+    let membership_id = log_id(6, leaders[0], last_index + 1);
+    let mut entries = vec![Entry {
+        log_id: membership_id,
+        payload: Payload::Membership(membership),
+    }];
+    let mut expected = Vec::new();
+    for leader in leaders {
+        let intent_id = log_id(7, leader, membership_id.index + entries.len() as u64);
+        let confirmation_id = log_id(7, leader, intent_id.index + 1);
+        let intent = LogPosition::from_log_id(&intent_id);
+        let authority = LeaderCommandAuthority {
+            leader: peer(leader),
+            term: 7,
+            membership: Revision::from_log_id(membership_id),
+        };
+        let request = Box::new(LeaderCommand {
+            authority,
+            command: command.clone(),
+        });
+        entries.push(Entry {
+            log_id: intent_id,
+            payload: Payload::Normal(Prepared::LeaderIntent(request.clone())),
+        });
+        entries.push(Entry {
+            log_id: confirmation_id,
+            payload: Payload::Normal(Prepared::LeaderConfirmation { intent, request }),
+        });
+        expected.push((
+            authority,
+            intent,
+            LogPosition::from_log_id(&confirmation_id),
+        ));
+    }
+
+    let mut backend = Backend(database.clone());
+    let (flushed, received) = Types::oneshot();
+    backend
+        .append(entries.clone(), IOFlushed::signal(flushed))
+        .await
+        .unwrap();
+    received.await.unwrap().unwrap();
+    backend
+        .apply(futures_util::stream::iter(
+            entries.into_iter().map(|entry| Ok((entry, None))),
+        ))
+        .await
+        .unwrap();
+    for (authority, intent, confirmation) in expected {
+        let receipt = renewal::retained_confirmation(&database, authority, command.clone())
+            .await
+            .unwrap()
+            .unwrap_or_else(|| {
+                panic!("missing renewal receipt for {:?}", authority.leader.node_id)
+            });
+        assert_eq!(receipt.authority, authority);
+        assert_eq!(receipt.intent, intent);
+        assert_eq!(receipt.applied, confirmation);
+        assert_eq!(
+            receipt.outcome,
+            Outcome::V1(canaveral_domain::Applied::Empty)
+        );
+    }
+    database.close().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]

@@ -107,7 +107,7 @@ pub struct StoreMarker {
 }
 
 const fn initial_epoch() -> u64 {
-    1
+    canaveral_domain::INITIAL_EPOCH
 }
 
 /// Identity expected when reopening a store. Phase 0 callers can pass
@@ -239,6 +239,10 @@ pub enum OpenError {
         expected: u64,
         found: u64,
     },
+    EpochStateMismatch {
+        marker: u64,
+        committed: u64,
+    },
     NewerSchema {
         found: u32,
         supported: u32,
@@ -282,6 +286,12 @@ impl fmt::Display for OpenError {
             }
             Self::ForeignEpoch { expected, found } => {
                 write!(f, "store belongs to epoch {found}, expected {expected}")
+            }
+            Self::EpochStateMismatch { marker, committed } => {
+                write!(
+                    f,
+                    "store marker epoch {marker} disagrees with committed epoch {committed}"
+                )
             }
             Self::NewerSchema { found, supported } => {
                 write!(

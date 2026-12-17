@@ -17,6 +17,7 @@ async fn request(group: &Group, target: LossSubject) -> PromiseRequest {
     let view = group.node(0).view().await.unwrap();
     PromiseRequest {
         target,
+        execution: None,
         scope: PromiseScope::from_configuration(&view.committed, 0).unwrap(),
         challenge: Uuid::from_u128(235),
         sent: RenewalInstant {
@@ -73,7 +74,7 @@ async fn restart_before_reply_and_snapshot_keep_the_receivers_hold() {
         .lock()
         .unwrap() = Some(pause.clone());
     tokio::select! {
-        reply = store.reserve_promise(promise.clone()) => panic!("reply before crash: {reply:?}"),
+        reply = store.reserve_legacy_promise_fixture(promise.clone()) => panic!("reply before crash: {reply:?}"),
         seen = tokio::time::timeout(TEST_TIMEOUT, pause.entered.notified()) => seen.unwrap(),
     }
     assert!(!drained(store, &promise.scope).await);
@@ -102,7 +103,11 @@ async fn restart_before_reply_and_snapshot_keep_the_receivers_hold() {
     sender.target.node_id = Uuid::from_u128(238);
     *group.gates[1].promise_contact_term.lock().unwrap() = Some(old.term);
     assert_eq!(
-        group.node(1).reserve_promise(sender.clone()).await.unwrap(),
+        group
+            .node(1)
+            .reserve_legacy_promise_fixture(sender.clone())
+            .await
+            .unwrap(),
         Some(sender)
     );
     group.restart(0).await;
@@ -129,7 +134,7 @@ async fn a_discontinuity_restarts_each_original_hold_and_catch_up_earns_no_time(
     assert_eq!(
         group
             .node(0)
-            .reserve_promise(promise.clone())
+            .reserve_legacy_promise_fixture(promise.clone())
             .await
             .unwrap(),
         Some(promise.clone())
@@ -147,7 +152,7 @@ async fn a_discontinuity_restarts_each_original_hold_and_catch_up_earns_no_time(
     group.node(0).refresh_promise_reservations().await.unwrap();
     assert!(group
         .node(0)
-        .reserve_promise(promise.clone())
+        .reserve_legacy_promise_fixture(promise.clone())
         .await
         .unwrap()
         .is_none());
@@ -178,7 +183,7 @@ async fn exact_scope_and_challenge_bind_each_hold_and_fresh_contact_stops_issuan
     let store = group.node(0);
     let promise = request(&group, target()).await;
     assert!(store
-        .reserve_promise(promise.clone())
+        .reserve_legacy_promise_fixture(promise.clone())
         .await
         .unwrap()
         .is_none());
@@ -186,7 +191,7 @@ async fn exact_scope_and_challenge_bind_each_hold_and_fresh_contact_stops_issuan
     let term = store.leader_command_authority().await.unwrap().term;
     *group.gates[0].promise_contact_term.lock().unwrap() = Some(term);
     assert!(store
-        .reserve_promise(promise.clone())
+        .reserve_legacy_promise_fixture(promise.clone())
         .await
         .unwrap()
         .is_none());
@@ -200,10 +205,18 @@ async fn exact_scope_and_challenge_bind_each_hold_and_fresh_contact_stops_issuan
     let other_scope = PromiseScope::from_configuration(&configuration, 0).unwrap();
     let mut invalid = promise.clone();
     invalid.scope = other_scope.clone();
-    assert!(store.reserve_promise(invalid).await.unwrap().is_none());
+    assert!(store
+        .reserve_legacy_promise_fixture(invalid)
+        .await
+        .unwrap()
+        .is_none());
     let mut invalid = promise.clone();
     invalid.duration_nanos = u64::MAX;
-    assert!(store.reserve_promise(invalid).await.unwrap().is_none());
+    assert!(store
+        .reserve_legacy_promise_fixture(invalid)
+        .await
+        .unwrap()
+        .is_none());
     for invalid in [
         PromiseRequest {
             challenge: Uuid::nil(),
@@ -235,12 +248,16 @@ async fn exact_scope_and_challenge_bind_each_hold_and_fresh_contact_stops_issuan
             ..promise.clone()
         },
     ] {
-        assert!(store.reserve_promise(invalid).await.unwrap().is_none());
+        assert!(store
+            .reserve_legacy_promise_fixture(invalid)
+            .await
+            .unwrap()
+            .is_none());
     }
     // The writer remains available while admission holds the authority
     // guard. A promise must still wait for that guard before it can write.
     let guard = store.replication.as_ref().unwrap().authority.lock().await;
-    let mut pending = Box::pin(store.reserve_promise(promise.clone()));
+    let mut pending = Box::pin(store.reserve_legacy_promise_fixture(promise.clone()));
     tokio::select! {
         biased;
         reply = &mut pending => panic!("promise raced admission: {reply:?}"),
@@ -260,24 +277,34 @@ async fn exact_scope_and_challenge_bind_each_hold_and_fresh_contact_stops_issuan
     // can chain after ordinary authority has expired, with a different end.
     sample(&group, 0, 100, 15).await;
     assert_eq!(
-        store.reserve_promise(promise.clone()).await.unwrap(),
+        store
+            .reserve_legacy_promise_fixture(promise.clone())
+            .await
+            .unwrap(),
         Some(promise.clone())
     );
     let mut newer = promise.clone();
     newer.duration_nanos += 1;
-    assert!(store.reserve_promise(newer).await.unwrap().is_none());
+    assert!(store
+        .reserve_legacy_promise_fixture(newer)
+        .await
+        .unwrap()
+        .is_none());
     sample(&group, 0, 100, 10 + HOLD).await;
     assert!(drained(store, &promise.scope).await);
     let mut newer = promise.clone();
     newer.challenge = Uuid::from_u128(239);
     newer.sent.elapsed_nanos += 12;
     assert_eq!(
-        store.reserve_promise(newer.clone()).await.unwrap(),
+        store
+            .reserve_legacy_promise_fixture(newer.clone())
+            .await
+            .unwrap(),
         Some(newer)
     );
     *group.gates[0].promise_contact_term.lock().unwrap() = Some(term);
     assert!(store
-        .reserve_promise(promise.clone())
+        .reserve_legacy_promise_fixture(promise.clone())
         .await
         .unwrap()
         .is_none());
@@ -297,7 +324,7 @@ async fn a_shorter_later_round_cannot_shorten_an_earlier_hold() {
     let short = request(&group, target()).await;
     assert!(group
         .node(2)
-        .reserve_promise(short.clone())
+        .reserve_legacy_promise_fixture(short.clone())
         .await
         .unwrap()
         .is_none());
@@ -307,12 +334,20 @@ async fn a_shorter_later_round_cannot_shorten_an_earlier_hold() {
         ..short.clone()
     };
     assert_eq!(
-        group.node(0).reserve_promise(long.clone()).await.unwrap(),
+        group
+            .node(0)
+            .reserve_legacy_promise_fixture(long.clone())
+            .await
+            .unwrap(),
         Some(long)
     );
     sample(&group, 0, 100, 30).await;
     assert_eq!(
-        group.node(0).reserve_promise(short.clone()).await.unwrap(),
+        group
+            .node(0)
+            .reserve_legacy_promise_fixture(short.clone())
+            .await
+            .unwrap(),
         Some(short.clone())
     );
     sample(&group, 0, 100, 30 + HOLD).await;
@@ -335,7 +370,7 @@ async fn holds_defer_loss_and_unresolved_pins_refuse_only_the_target() {
         assert_eq!(
             group
                 .node(replica)
-                .reserve_promise(promise.clone())
+                .reserve_legacy_promise_fixture(promise.clone())
                 .await
                 .unwrap(),
             Some(promise.clone())
@@ -382,13 +417,16 @@ async fn holds_defer_loss_and_unresolved_pins_refuse_only_the_target() {
         later.challenge = Uuid::from_u128(241);
         later.sent.elapsed_nanos += 10;
         assert!(leader
-            .reserve_promise(later.clone())
+            .reserve_legacy_promise_fixture(later.clone())
             .await
             .unwrap()
             .is_none());
         later.target.node_id = Uuid::from_u128(242);
         assert_eq!(
-            leader.reserve_promise(later.clone()).await.unwrap(),
+            leader
+                .reserve_legacy_promise_fixture(later.clone())
+                .await
+                .unwrap(),
             Some(later)
         );
         loss_clock(&group.gates[2], 102, 10 + HOLD);
@@ -456,14 +494,20 @@ async fn committed_cutoff_refuses_promises_only_for_the_exact_incarnation() {
             .await
             .unwrap();
         assert_eq!(
-            store.reserve_promise(promise.clone()).await.unwrap(),
+            store
+                .reserve_legacy_promise_fixture(promise.clone())
+                .await
+                .unwrap(),
             (!close_authority).then(|| promise.clone())
         );
     }
     let mut next = promise;
     next.target.incarnation += 1;
     assert_eq!(
-        store.reserve_promise(next.clone()).await.unwrap(),
+        store
+            .reserve_legacy_promise_fixture(next.clone())
+            .await
+            .unwrap(),
         Some(next)
     );
     group.close().await;

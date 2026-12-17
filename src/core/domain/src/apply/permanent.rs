@@ -1515,7 +1515,7 @@ fn apply_run_update(
                 || execution.node != work.node()
                 || execution.workload_id != permanent_assignment(work.object, work.replica)
                 || execution.generation != work.generation()
-                || execution.epoch != LEASE_EPOCH
+                || execution.epoch != crate::persistence::installation_epoch(reader)?
                 || execution.execution_generation.is_nil()
                 || execution.boot_origin.is_nil()
                 || execution.supervisor_origin == 0

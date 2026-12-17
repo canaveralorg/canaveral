@@ -362,6 +362,7 @@ pub(super) async fn issue(
         || roster.id.term != authority.membership.term
         || roster.id.leader != authority.membership.leader
     {
+        tracing::debug!(leader = %authority.leader.node_id, term = authority.term, "placement roster or policy disagrees with current authority");
         return Err(Failure::Api(ErrorCode::Unavailable));
     }
     // Bind the entire permit and launch configuration to one committed view.
@@ -405,6 +406,14 @@ pub(super) async fn issue(
             .await
             .map_err(|error| store_unavailable("leader_barrier", error))?;
         if barrier.leader != authority.leader || barrier.through.term != authority.term {
+            tracing::debug!(
+                expected_leader = %authority.leader.node_id,
+                expected_term = authority.term,
+                leader = %barrier.leader.node_id,
+                term = barrier.through.term,
+                index = barrier.through.index,
+                "leadership changed at the admission barrier"
+            );
             return Err(Failure::Api(ErrorCode::Unavailable));
         }
         let admission = LeaseAdmission {

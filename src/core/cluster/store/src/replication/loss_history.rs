@@ -40,6 +40,15 @@ pub struct LossSubject {
     pub incarnation: u64,
 }
 
+impl From<canaveral_domain::NodeActor> for LossSubject {
+    fn from(node: canaveral_domain::NodeActor) -> Self {
+        Self {
+            node_id: node.node_id,
+            incarnation: node.incarnation,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HistoricalLossPin {
     pub subject: LossSubject,
@@ -470,7 +479,7 @@ pub(crate) fn admit(
             return Ok(false);
         }
         if let LeaderCommandPhase::Confirmation { intent } = phase {
-            if super::promises::holds_target(tx, subject.node_id)?
+            if super::promises::holds_target(tx, subject)?
                 || intent != predecessor.position
                 || !super::confirmed(
                     tx,
@@ -591,14 +600,14 @@ pub(crate) fn pins_in(tx: &Connection, first: u64, last: u64) -> StorageResult<b
     .map_err(sql_error)
 }
 
-pub(super) fn pins_target(tx: &Connection, node_id: Uuid) -> StorageResult<bool> {
+pub(super) fn pins_target(tx: &Connection, target: LossSubject) -> StorageResult<bool> {
     let mut statement = tx
         .prepare("SELECT evidence FROM loss_pins")
         .map_err(sql_error)?;
     let mut rows = statement.query([]).map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
         let pin: HistoricalLossPin = decode(&row.get::<_, Vec<u8>>(0).map_err(sql_error)?)?;
-        if pin.subject.node_id == node_id {
+        if pin.subject == target {
             return Ok(true);
         }
     }

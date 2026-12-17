@@ -146,6 +146,7 @@ async fn joint_seal_drains_resumes_and_preserves_a_recreated_list() {
     leader.pin_renewal_roster(original).await.unwrap();
     let old = leader.applied_promise_scopes().await.unwrap().remove(0);
     let promise = PromiseRequest {
+        execution: None,
         target: LossSubject {
             node_id: Uuid::from_u128(33_420),
             incarnation: 1,
@@ -166,7 +167,7 @@ async fn joint_seal_drains_resumes_and_preserves_a_recreated_list() {
         assert_eq!(
             group
                 .node(index)
-                .reserve_promise(legacy.clone())
+                .reserve_legacy_promise_fixture(legacy.clone())
                 .await
                 .unwrap(),
             Some(legacy)
@@ -199,14 +200,26 @@ async fn joint_seal_drains_resumes_and_preserves_a_recreated_list() {
         leader.apply_membership(intent.operation_id, joint).await,
         Err(MembershipError::InProgress)
     );
-    assert_eq!(leader.reserve_promise(promise.clone()).await.unwrap(), None);
+    assert_eq!(
+        leader
+            .reserve_legacy_promise_fixture(promise.clone())
+            .await
+            .unwrap(),
+        None
+    );
 
     let image = snapshot::build(&leader.database).await.unwrap();
     snapshot::install(&leader.database, image.meta, image.snapshot)
         .await
         .unwrap();
     assert_eq!(leader.applied_promise_scopes().await.unwrap(), joint_scopes);
-    assert_eq!(leader.reserve_promise(promise.clone()).await.unwrap(), None);
+    assert_eq!(
+        leader
+            .reserve_legacy_promise_fixture(promise.clone())
+            .await
+            .unwrap(),
+        None
+    );
 
     isolate(&group, 0, true);
     assert_eq!(group.leader(0).await, 1);
@@ -258,7 +271,7 @@ async fn joint_seal_drains_resumes_and_preserves_a_recreated_list() {
     assert_eq!(
         group
             .node(0)
-            .reserve_promise(promise.clone())
+            .reserve_legacy_promise_fixture(promise.clone())
             .await
             .unwrap(),
         None
@@ -268,13 +281,17 @@ async fn joint_seal_drains_resumes_and_preserves_a_recreated_list() {
         ..promise
     };
     assert_eq!(
-        group.node(0).reserve_promise(fresh.clone()).await.unwrap(),
+        group
+            .node(0)
+            .reserve_legacy_promise_fixture(fresh.clone())
+            .await
+            .unwrap(),
         Some(fresh)
     );
     group.close().await;
 }
 
-fn roster_digest(sets: &[BTreeSet<Uuid>], group: &Group) -> [u8; 32] {
+pub(super) fn roster_digest(sets: &[BTreeSet<Uuid>], group: &Group) -> [u8; 32] {
     let mut bytes = if sets.len() == 1 {
         b"canaveral/renewal/voter-keys/v1\0".to_vec()
     } else {

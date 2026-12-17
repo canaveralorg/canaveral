@@ -49,7 +49,7 @@ pub use canaveral_domain_cluster::{
     NodeState, NodeTenancy, PermanentProtection, PermanentWork, PlacementDecision, PlacementHold,
     PlacementRequest, ProtectedExecution, PublicControlCa, PublicNodeIdentity, ReportPermit,
     ReservationRequest, Resources, VirtualisationInventory, WorkloadKind,
-    CONTROL_ROLE_EFFECT_VERSION, LEASE_DURATION_NS, LEASE_EPOCH, MAX_API_INTEGER,
+    CONTROL_ROLE_EFFECT_VERSION, INITIAL_EPOCH, LEASE_DURATION_NS, LEASE_EPOCH, MAX_API_INTEGER,
     MAX_NODE_RESERVATIONS, MESH_ENDPOINT_PREFIX,
 };
 pub use canaveral_domain_environment::{
