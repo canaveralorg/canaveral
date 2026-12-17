@@ -152,9 +152,10 @@ so old peers receive an explicit refusal before installing state.
 The later runtime steps must move the remaining fixed epochs. These are
 `LEASE_EPOCH` in the daemon's `control_renewal.rs`,
 `compute/protected.rs` and `node_enrolment/renewal.rs`, `EPOCH` in
-`node_enrolment.rs`, the `create_replicated` bootstrap guard in the
-store's `lib.rs`, and the `OpenMode::EmptyMember` creation guard in
-`database.rs`.
+`node_enrolment.rs`, and the daemon's store open in `config.rs`, which
+refuses any marker outside epoch 1. In the store, these are the
+`create_replicated` bootstrap guard in `lib.rs` and the
+`OpenMode::EmptyMember` creation guard in `database.rs`.
 
 The enrolment certificate subject has no epoch. Rejoin must make old
 credentials ineligible and require a new incarnation and fresh key.
