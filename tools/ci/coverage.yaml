@@ -3405,6 +3405,66 @@ coverage:
           - canaveral_domain::apply::cluster_tests::loss_cutoff_apply_requires_committed_failover
           - canaveral_store::replication::tests::promises::committed_cutoff_refuses_promises_only_for_the_exact_incarnation
   - capabilities:
+      - feature:lease-model-two-voter-promises
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/TwoVoterPromises/none/pass
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/TwoVoterPromises/wrong-target/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-incarnation/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-execution/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-installation/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-epoch/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-activation/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/old-boot/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/old-challenge/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-send/BindingPolicy
+          - lease-model::mutations/TwoVoterPromisesSafety/reply-before-durable/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/receipt-clock/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-send/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/old-boot/pass
+          - lease-model::mutations/TwoVoterPromisesSafety/old-challenge/pass
+          - lease-model::mutations/TwoVoterPromises/late-stop/DeadlineSound
+          - lease-model::mutations/TwoVoterPromises/revive-stopped/NoRevival
+          - lease-model::mutations/TwoVoterPromises/loss-over-hold/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/promise-over-pin/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/forget-hold/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/no-rebase/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/commit-with-one-pin/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/commit-without-pins/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/peer-hold-skip/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/volatile-pin/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/skip-original-drain/NoDuplicate
+          - lease-model::mutations/TwoVoterPromises/replace-before-loss/NoDuplicate
+          - lease-model::mutations/TwoVoterPromises/global-pin/PinProgress
+          - lease-model::mutations/TwoVoterPromisesSafety/global-pin/pass
+          - lease-model::mutations/TwoVoterPromises/accept-expired/pass
+          - lease-model::mutations/TwoVoterPromises/reserve-without-clock/pass
+          - lease-model::mutations/TwoVoterPromises/reserve-with-fresh-contact/pass
+          - lease-model::mutations/TwoVoterPromises/reserve-after-loss/pass
+          - lease-model::mutations/TwoVoterPromises/rebase-retry/pass
+          - lease-model::mutations/TwoVoterPromises/commit-during-split/pass
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/TwoVoterPromises/none/NoBothContinue/NoBothContinue
+          - lease-model::witnesses/TwoVoterPromises/none/NoPinnedStops/NoPinnedStops
+          - lease-model::witnesses/TwoVoterPromises/none/NoSinglePinStops/NoSinglePinStops
+          - lease-model::witnesses/TwoVoterPromises/none/NoLostReplyRetry/NoLostReplyRetry
+          - lease-model::witnesses/TwoVoterPromises/none/NoReorderedReply/NoReorderedReply
+          - lease-model::witnesses/TwoVoterPromises/none/NoLateReply/NoLateReply
+          - lease-model::witnesses/TwoVoterPromises/none/NoVoterRetry/NoVoterRetry
+          - lease-model::witnesses/TwoVoterPromises/none/NoDurableRetryAfterCrash/NoDurableRetryAfterCrash
+          - lease-model::witnesses/TwoVoterPromises/none/NoReplyAcrossHostRestart/NoReplyAcrossHostRestart
+          - lease-model::witnesses/TwoVoterPromises/none/NoReservedReplyAcrossHostRestart/NoReservedReplyAcrossHostRestart
+          - lease-model::witnesses/TwoVoterPromises/none/NoReplyAfterHostClockBreak/NoReplyAfterHostClockBreak
+          - lease-model::witnesses/TwoVoterPromises/none/NoDrainThenReplace/NoDrainThenReplace
+          - lease-model::witnesses/TwoVoterPromises/none/NoClockDrainThenReplace/NoClockDrainThenReplace
+          - lease-model::witnesses/TwoVoterPromises/none/NoPeerHoldDrain/NoPeerHoldDrain
+          - lease-model::witnesses/TwoVoterPromises/none/NoSharedVoterPin/NoSharedVoterPin
+          - lease-model::witnesses/TwoVoterPromises/none/NoRestartedPinCommit/NoRestartedPinCommit
+  - capabilities:
       - feature:lease-model-composed-loss
     checks:
       - job: core/lease-loss-composition
@@ -8836,6 +8896,18 @@ coverage:
         tests:
           - http::permanent_cli_and_project_watch_use_the_same_resource_versions
   - capabilities:
+      - command:CreateClusterVm
+      - command:WithdrawUnadmittedVm
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::permanent_tests::cluster_vm_create_and_edit_require_stateless_linux
+          - canaveral_domain::apply::cluster_tests::permanent_tests::vm_protection_is_fixed_at_creation
+          - canaveral_domain::apply::cluster_tests::permanent_tests::assign_permanent_refuses_protected_non_vms
+          - canaveral_domain::apply::cluster_tests::permanent_tests::cluster_vm_assignment_uses_the_committed_host_only_vm_role
+          - canaveral_store::replication::tests::loss_inventory::replacement::a_dispatched_permit_without_an_admission_can_be_withdrawn
+          - canaveral_store::replication::tests::loss_inventory::replacement::legacy_vm_entries_and_snapshots_keep_local_placement
+  - capabilities:
       - command:CreatePermanent
       - command:EditPermanent
       - command:DeletePermanent
@@ -11269,8 +11341,10 @@ coverage:
           - canaveral_domain::apply::cluster_tests::loss_apply_requires_lab_mode_committed_at_bootstrap
           - canaveral_domain::apply::cluster_tests::loss_apply_refuses_a_superseded_timing_profile
           - canaveral_store::replication::tests::loss_inventory::replacement::replacement_apply_checks_mesh_proof_receipt_and_destination_generation
+          - canaveral_store::replication::tests::loss_inventory::replacement::cluster_vm_replacement_skips_a_dual_role_destination
           - canaveral_store::replication::tests::loss_inventory::replacement::committed_joint_loss_closes_authority_with_mixed_local_settings
           - canaveral_store::replication::tests::loss_inventory::replacement::legacy_initialise_entry_and_reopened_store_default_failover_off
+          - canaveral_store::replication::tests::loss_inventory::replacement::lost_vm_delete_and_edit_release_without_placing_the_old_generation
   - capabilities:
       - feature:lease-control-heartbeat-mtls
       - feature:lease-control-same-term-transport-retry

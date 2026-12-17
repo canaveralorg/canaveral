@@ -10,4 +10,7 @@ use super::*;
 
 pub(super) mod cluster;
 mod replace_vm;
-pub use replace_vm::{replace_stateless_vm, replacement_receipt, StatelessReplacement};
+pub use replace_vm::{
+    lost_vm_needs_release, release_lost_vm, replace_stateless_vm, replacement_receipt,
+    StatelessReplacement,
+};

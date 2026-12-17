@@ -25,7 +25,9 @@ use crate::{
 };
 use uuid::Uuid;
 
-pub use crate::apply::compose::{replace_stateless_vm, replacement_receipt};
+pub use crate::apply::compose::{
+    lost_vm_needs_release, release_lost_vm, replace_stateless_vm, replacement_receipt,
+};
 pub use crate::apply::{
     PruneTarget, Reader, ReceiptBudget, ReceiptKey, ReceiptPrincipal, Record, RecordKey,
     SetupRecord, Transaction,

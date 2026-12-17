@@ -1866,6 +1866,8 @@ fn access_case(mutation: &Mutation) -> Option<AccessCase> {
         | Mutation::ClearVolumeHold { .. }
         | Mutation::DiscardVolumeCopy { .. }
         | Mutation::CreatePermanent { .. }
+        | Mutation::CreateClusterVm { .. }
+        | Mutation::WithdrawUnadmittedVm { .. }
         | Mutation::EditPermanent { .. }
         | Mutation::DeletePermanent { .. }
         | Mutation::ManagePermanent { .. }

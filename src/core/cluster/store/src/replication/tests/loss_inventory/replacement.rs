@@ -11,41 +11,68 @@ use canaveral_domain::{
 
 #[tokio::test(start_paused = true)]
 async fn replacement_apply_checks_mesh_proof_receipt_and_destination_generation() {
-    let (group, authority) = make_loss_group(review_seed(551), tempfile::tempdir().unwrap()).await;
+    replacement_applies_with_committed_placement_class(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn cluster_vm_replacement_skips_a_dual_role_destination() {
+    replacement_applies_with_committed_placement_class(true).await;
+}
+
+async fn replacement_applies_with_committed_placement_class(clustered: bool) {
+    use canaveral_domain::{HostRole, NodeRoles};
+
+    let (group, authority) = make_loss_group(
+        review_seed(551 + u64::from(clustered)),
+        tempfile::tempdir().unwrap(),
+    )
+    .await;
     let store = group.node(0);
-    let [vm, ..] = host::placed(store).await;
-    let destination =
+    let [vm, ..] = if clustered {
+        host::placed_cluster(store).await
+    } else {
+        host::placed(store).await
+    };
+    let dual_role =
+        super::super::mesh_fencing::enrol_host(store, 90, 1, "replacement-dual-role").await;
+    let host_only =
         super::super::mesh_fencing::enrol_host(store, 91, 1, "replacement-survivor").await;
+    let destination = if clustered { host_only } else { dual_role };
     let snapshot = store.read_control_snapshot().await.unwrap().unwrap();
-    let node = snapshot
-        .nodes
-        .iter()
-        .find(|node| node.id == destination.node_id)
-        .unwrap();
-    assert!(matches!(
-        store
-            .propose(command(
-                operator(),
-                91_001,
-                Some(node.version),
-                Mutation::ConfigureNode {
-                    node: destination,
-                    name: None,
-                    roles: None,
-                    tenancy: None,
-                    budgets: Some(NodeBudgets {
-                        permanent: Resources {
-                            cpu_millicores: 100,
-                            ..Resources::default()
-                        },
-                        ..NodeBudgets::default()
-                    }),
-                }
-            ))
-            .await
-            .unwrap(),
-        Outcome::V1(Applied::Resource(_))
-    ));
+    for candidate in [dual_role, host_only] {
+        let node = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == candidate.node_id)
+            .unwrap();
+        assert!(matches!(
+            store
+                .propose(command(
+                    operator(),
+                    91_001 + u64::from(candidate == dual_role),
+                    Some(node.version),
+                    Mutation::ConfigureNode {
+                        node: candidate,
+                        name: None,
+                        roles: Some(NodeRoles {
+                            control: candidate == dual_role,
+                            host: [HostRole::Vm].into()
+                        }),
+                        tenancy: None,
+                        budgets: Some(NodeBudgets {
+                            permanent: Resources {
+                                cpu_millicores: 100,
+                                ..Resources::default()
+                            },
+                            ..NodeBudgets::default()
+                        }),
+                    }
+                ))
+                .await
+                .unwrap(),
+            Outcome::V1(Applied::Resource(_))
+        ));
+    }
 
     let position = |index| LeasePosition {
         index,
@@ -166,12 +193,28 @@ async fn replacement_apply_checks_mesh_proof_receipt_and_destination_generation(
         .await
         .unwrap()
         .is_none());
+    let release_current: MeshFenceCommand = serde_json::from_value(serde_json::json!({
+        "ReleaseLostVm": { "authority": authority, "target": target, "loss": loss,
+            "revocation": revocation, "profile_version": 1, "source": source, "mesh": ack() }
+    }))
+    .unwrap();
+    assert_eq!(
+        store
+            .write_mesh_fence(release_current.clone())
+            .await
+            .unwrap(),
+        Applied::Rejected(canaveral_domain::ErrorCode::PermanentPlacementStale).into()
+    );
     let outcome = submit(loss, revocation, ack()).await;
     let Outcome::V1(Applied::StatelessReplacement(receipt)) = outcome else {
         panic!("replacement refused: {outcome:?}");
     };
     assert_eq!(receipt.work.node(), destination);
     assert_eq!(submit(loss, revocation, ack()).await, outcome);
+    assert_eq!(
+        store.write_mesh_fence(release_current).await.unwrap(),
+        Applied::Rejected(canaveral_domain::ErrorCode::OperationConflict).into()
+    );
     for (other_loss, other_revocation) in [
         (position(loss.index - 1), revocation),
         (loss, revocation + 1),
@@ -461,4 +504,503 @@ async fn legacy_initialise_entry_and_reopened_store_default_failover_off() {
     group.restart(0).await;
     assert!(!group.node(0).protected_host_failover().await.unwrap());
     group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn lost_vm_delete_and_edit_release_without_placing_the_old_generation() {
+    for delete in [true, false] {
+        let (group, authority) = make_loss_group(
+            review_seed(560 + u64::from(delete)),
+            tempfile::tempdir().unwrap(),
+        )
+        .await;
+        let store = group.node(0);
+        let [vm, ..] = host::placed_cluster(store).await;
+        let source = Uuid::from_u128(92_001);
+        let sequence = ProtectedSequence::new(
+            store.identity().installation_id,
+            &vm,
+            source,
+            LeasePosition {
+                index: authority.membership.index,
+                term: authority.membership.term,
+                leader: authority.membership.leader,
+            },
+        );
+        assert_eq!(
+            store
+                .propose(sequence.admit(10, Uuid::from_u128(92_002)))
+                .await
+                .unwrap(),
+            Applied::Empty.into()
+        );
+        let version = match execution(store, vm.work()).await {
+            View::PermanentExecution(view) => view.resource.version,
+            _ => panic!("missing VM"),
+        };
+        let mutation = if delete {
+            Mutation::DeletePermanent { object: vm.object }
+        } else {
+            Mutation::EditPermanent {
+                object: vm.object,
+                patch: serde_json::json!({"workload": {"config": {"resources": {"cpuMillicores": 20}}}}),
+                manager: canaveral_domain::PermanentManager::Direct,
+            }
+        };
+        assert!(matches!(
+            store
+                .propose(command(operator(), 92_003, Some(version), mutation))
+                .await
+                .unwrap(),
+            Outcome::V1(Applied::Resource(_))
+        ));
+        let loss = LeasePosition {
+            index: store.health().await.unwrap().last_applied.unwrap(),
+            term: authority.term,
+            leader: authority.leader.node_id,
+        };
+        for replica in 0..3 {
+            group.applied(replica, loss.index).await;
+            let follower = group.node(replica);
+            let request = seed_loss(follower, vm.node, source).await;
+            follower
+                .database
+                .run(move |handle| {
+                    let tx = handle
+                        .connection
+                        .transaction()
+                        .map_err(crate::database::sql_error)?;
+                    let mut rows = crate::records::Rows::new(&tx, None);
+                    assert_eq!(
+                        record_protected_host_loss(&mut rows, &request, loss)?,
+                        Applied::Empty.into()
+                    );
+                    tx.commit().map_err(crate::database::sql_error)
+                })
+                .await
+                .unwrap();
+        }
+        let mut observation = ReplacementObservation::default();
+        assert_eq!(
+            store
+                .advance_stateless_replacement(vm.node, &mut observation)
+                .await
+                .unwrap(),
+            ReplacementStep::Revoked
+        );
+        let revocation = store
+            .mesh_exclusion(vm.node, || None)
+            .await
+            .unwrap()
+            .unwrap()
+            .revision;
+        let release = |loss, revocation, mesh| {
+            serde_json::from_value::<MeshFenceCommand>(serde_json::json!({
+                "ReleaseLostVm": { "authority": authority, "target": vm.node, "loss": loss,
+                    "revocation": revocation, "profile_version": 1, "source": source, "mesh": mesh }
+            }))
+            .unwrap()
+        };
+        use canaveral_domain::ErrorCode;
+        let ack = || serde_json::json!("Acknowledged");
+        let too_early = serde_json::json!({"Drained": {
+            "start": {"origin": Uuid::from_u128(92_009), "elapsed_nanos": 1},
+            "end": {"origin": Uuid::from_u128(92_009), "elapsed_nanos": 2}
+        }});
+        for (request, code) in [
+            (release(loss, revocation, ack()), ErrorCode::VersionConflict),
+            (
+                release(loss, revocation, too_early),
+                ErrorCode::VersionConflict,
+            ),
+            (
+                release(
+                    LeasePosition {
+                        index: loss.index - 1,
+                        ..loss
+                    },
+                    revocation,
+                    ack(),
+                ),
+                ErrorCode::NotFound,
+            ),
+            (
+                release(loss, revocation + 1, ack()),
+                ErrorCode::VersionConflict,
+            ),
+        ] {
+            assert_eq!(
+                store.write_mesh_fence(request).await.unwrap(),
+                Applied::Rejected(code).into()
+            );
+        }
+        assert_eq!(
+            apply_without_failover(store, release(loss, revocation, ack())).await,
+            Applied::Rejected(ErrorCode::Forbidden).into()
+        );
+        let View::PermanentExecution(before) = execution(store, vm.work()).await else {
+            panic!("missing source");
+        };
+        assert_eq!(before.permit, Some(vm.permit));
+        assert_eq!(before.reservation.unwrap().node, vm.node);
+        for node in store.read_control_snapshot().await.unwrap().unwrap().nodes {
+            if node.id != vm.node.node_id {
+                let survivor = canaveral_domain::NodeActor {
+                    node_id: node.id,
+                    incarnation: node.cluster.incarnation,
+                };
+                assert_eq!(
+                    store.acknowledge_mesh(survivor, revocation).await.unwrap(),
+                    Applied::Empty.into()
+                );
+            }
+        }
+        assert_eq!(
+            store
+                .advance_stateless_replacement(vm.node, &mut observation)
+                .await
+                .unwrap(),
+            ReplacementStep::Released,
+            "a stale or deleting VM must release its lost reservation"
+        );
+        assert_eq!(
+            store
+                .advance_stateless_replacement(vm.node, &mut observation)
+                .await
+                .unwrap(),
+            ReplacementStep::Complete
+        );
+        let View::PermanentExecution(after) = execution(store, vm.work()).await else {
+            panic!("missing source");
+        };
+        assert!(after.reservation.is_none());
+        assert!(!after.runnable);
+        assert!(store
+            .stateless_replacement_receipt(source)
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            store
+                .read(Query {
+                    actor: Actor::Internal,
+                    at: 10,
+                    kind: QueryKind::LeaseAdmission {
+                        execution_generation: source
+                    },
+                })
+                .await
+                .unwrap()
+                .unwrap()
+                .value,
+            View::LeaseAdmission(None)
+        );
+        let controller = canaveral_domain::NodeActor {
+            node_id: authority.leader.node_id,
+            incarnation: authority.leader.incarnation,
+        };
+        if delete {
+            assert_eq!(
+                store
+                    .propose(command(
+                        Actor::Node(controller),
+                        92_016,
+                        None,
+                        Mutation::ConfirmPermanentRemoval { object: vm.object }
+                    ))
+                    .await
+                    .unwrap(),
+                Applied::Empty.into()
+            );
+        } else {
+            let generation = after.resource.generation;
+            assert_eq!(generation, vm.generation + 1);
+            let destination =
+                super::super::mesh_fencing::enrol_host(store, 93, 1, "edited-vm-survivor").await;
+            let snapshot = store.read_control_snapshot().await.unwrap().unwrap();
+            let node = snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == destination.node_id)
+                .unwrap();
+            let Outcome::V1(Applied::Resource(canaveral_domain::Resource::Node(node))) = store
+                .propose(command(
+                    operator(),
+                    92_017,
+                    Some(node.version),
+                    Mutation::ConfigureNode {
+                        node: destination,
+                        name: None,
+                        roles: None,
+                        tenancy: None,
+                        budgets: Some(NodeBudgets {
+                            permanent: Resources {
+                                cpu_millicores: 100,
+                                ..Resources::default()
+                            },
+                            ..NodeBudgets::default()
+                        }),
+                    },
+                ))
+                .await
+                .unwrap()
+            else {
+                panic!("failed to provision the destination");
+            };
+            assert!(matches!(
+                store
+                    .propose(command(
+                        Actor::Node(controller),
+                        92_018,
+                        None,
+                        Mutation::AssignPermanent {
+                            object: vm.object,
+                            replica: 0,
+                            generation,
+                            node: destination,
+                            expected_revision: node.cluster.ledger_revision,
+                        }
+                    ))
+                    .await
+                    .unwrap(),
+                Outcome::V1(Applied::Resource(_))
+            ));
+            assert!(matches!(
+                store.propose(command(Actor::Node(controller), 92_019, None, Mutation::PermitPermanentReport {
+                    object: vm.object, replica: 0, generation, node: destination,
+                })).await.unwrap(),
+                Outcome::V1(Applied::PermanentPermit(permit))
+                    if permit.node == destination && permit.generation == generation && permit.id != vm.permit.id
+            ));
+        }
+        group.close().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dispatched_permit_without_an_admission_can_be_withdrawn() {
+    let (group, authority) = make_loss_group(review_seed(562), tempfile::tempdir().unwrap()).await;
+    let store = group.node(0);
+    let [vm, admitted, _] = host::placed_cluster(store).await;
+    let withdraw = |work, id| {
+        command(
+            Actor::Node(canaveral_domain::NodeActor {
+                node_id: authority.leader.node_id,
+                incarnation: authority.leader.incarnation,
+            }),
+            id,
+            None,
+            Mutation::WithdrawUnadmittedVm { work },
+        )
+    };
+    let admit = |vm, id| {
+        ProtectedSequence::new(
+            store.identity().installation_id,
+            vm,
+            Uuid::from_u128(id),
+            LeasePosition {
+                index: authority.membership.index,
+                term: authority.membership.term,
+                leader: authority.membership.leader,
+            },
+        )
+        .admit(10, Uuid::from_u128(id + 10))
+    };
+    use canaveral_domain::ErrorCode;
+    assert_eq!(
+        store
+            .propose(command(
+                Actor::Node(vm.node),
+                92_030,
+                None,
+                Mutation::WithdrawUnadmittedVm { work: vm.work() },
+            ))
+            .await
+            .unwrap(),
+        Applied::Rejected(ErrorCode::Forbidden).into()
+    );
+    let mut stale = vm.work();
+    stale.permit.id += 1;
+    assert_eq!(
+        store.propose(withdraw(stale, 92_004)).await.unwrap(),
+        Applied::Rejected(ErrorCode::PermanentPlacementStale).into()
+    );
+    let request = withdraw(vm.work(), 92_005);
+    let outcome = store.propose(request.clone()).await.unwrap();
+    assert!(
+        matches!(outcome, Outcome::V1(Applied::Recorded { .. })),
+        "{outcome:?}"
+    );
+    assert!(matches!(
+        store
+            .database
+            .snapshot(move |rows| canaveral_domain::persistence::Reader::get(
+                rows,
+                &RecordKey::PermanentExecutionFence(vm.permit.id)
+            ))
+            .await
+            .unwrap(),
+        Some(Record::ExecutionRevision(_))
+    ));
+    assert_eq!(store.propose(request).await.unwrap(), outcome);
+    assert_eq!(
+        store.propose(withdraw(vm.work(), 92_033)).await.unwrap(),
+        Applied::Rejected(ErrorCode::PermanentPlacementStale).into()
+    );
+    assert_eq!(
+        store.propose(admit(&vm, 92_006)).await.unwrap(),
+        Applied::Rejected(ErrorCode::InvalidRequest).into()
+    );
+    assert_eq!(
+        store.propose(admit(&admitted, 92_007)).await.unwrap(),
+        Applied::Empty.into()
+    );
+    let before = execution(store, admitted.work()).await;
+    assert_eq!(
+        store
+            .propose(withdraw(admitted.work(), 92_008))
+            .await
+            .unwrap(),
+        Applied::Rejected(ErrorCode::PermanentBusy).into()
+    );
+    assert_eq!(execution(store, admitted.work()).await, before);
+    assert_eq!(
+        store
+            .propose(command(
+                Actor::Internal,
+                92_031,
+                None,
+                Mutation::RetireProtectedExecution {
+                    execution_generation: Uuid::from_u128(92_007),
+                }
+            ))
+            .await
+            .unwrap(),
+        Applied::Empty.into()
+    );
+    assert_eq!(
+        store
+            .propose(withdraw(admitted.work(), 92_032))
+            .await
+            .unwrap(),
+        Applied::Rejected(ErrorCode::PermanentBusy).into()
+    );
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn legacy_vm_entries_and_snapshots_keep_local_placement() {
+    use crate::{database::decode, raft::Backend};
+    use canaveral_domain::{persistence::Reader, PermanentProtection, PermanentWork, Subject};
+    use openraft::storage::RaftStateMachine;
+    use std::io::{Seek, Write};
+
+    let work: PermanentWork = decode(include_bytes!("legacy-vm/work.json")).unwrap();
+    let entries: Vec<crate::raft::Entry> =
+        decode(include_bytes!("legacy-vm/entries.json")).unwrap();
+    let meta = decode(include_bytes!("legacy-vm/meta.json")).unwrap();
+    let mut image = tempfile::tempfile().unwrap();
+    image
+        .write_all(include_bytes!("legacy-vm/before.cnvsnp42"))
+        .unwrap();
+    image.rewind().unwrap();
+
+    let receiver = tempfile::tempdir().unwrap();
+    let db = crate::database::Database::open(
+        receiver.path().join("legacy.sqlite"),
+        crate::OpenMode::EmptyMember(StoreMarker {
+            installation_id: Uuid::from_u128(50_563),
+            node_id: Uuid::from_u128(101),
+            epoch: 1,
+        }),
+        true,
+    )
+    .unwrap();
+    snapshot::install(&db, meta, image).await.unwrap();
+    Backend(db.clone())
+        .apply(futures_util::stream::iter(
+            entries.into_iter().map(|entry| Ok((entry, None))),
+        ))
+        .await
+        .unwrap();
+    let admission = db
+        .snapshot(move |rows| {
+            assert!(rows
+                .get(&RecordKey::PermanentProtection(work.object))?
+                .is_none());
+            let View::PermanentExecution(execution) = canaveral_domain::read_view(
+                rows,
+                Query {
+                    actor: Actor::Node(work.node()),
+                    at: 10,
+                    kind: QueryKind::PermanentExecution {
+                        object: work.object,
+                        replica: work.replica,
+                    },
+                },
+            )?
+            .unwrap()
+            .value
+            else {
+                panic!("missing legacy execution");
+            };
+            assert_eq!(execution.protection, PermanentProtection::Local);
+            assert!(execution.runnable);
+            assert_eq!(execution.permit, Some(work.permit));
+            let View::LeaseAdmission(Some(admission)) = canaveral_domain::read_view(
+                rows,
+                Query {
+                    actor: Actor::Internal,
+                    at: 10,
+                    kind: QueryKind::LeaseAdmission {
+                        execution_generation: Uuid::from_u128(5631),
+                    },
+                },
+            )?
+            .unwrap()
+            .value
+            else {
+                panic!("missing legacy admission");
+            };
+            assert_eq!(admission.permit_id, work.permit.id);
+            Ok(admission)
+        })
+        .await
+        .unwrap();
+
+    db.run(move |handle| {
+        let tx = handle
+            .connection
+            .transaction()
+            .map_err(crate::database::sql_error)?;
+        let mut rows = crate::records::Rows::new(&tx, None);
+        let controller = canaveral_domain::NodeActor {
+            node_id: Uuid::from_u128(100),
+            incarnation: 1,
+        };
+        assert_eq!(
+            canaveral_domain::apply(
+                &mut rows,
+                command(
+                    Actor::Node(controller),
+                    92_035,
+                    None,
+                    Mutation::WithdrawUnadmittedVm { work }
+                )
+            )?,
+            Applied::Rejected(canaveral_domain::ErrorCode::PermanentPlacementStale).into()
+        );
+
+        // A stale admission naming a missing resource must not obstruct the scan.
+        let key = RecordKey::Subject(Subject::Object(work.object));
+        rows.put(key, Record::Pruned)?;
+        assert_eq!(
+            canaveral_domain::persistence::lost_vm_needs_release(&rows, admission)?,
+            None
+        );
+        tx.rollback().map_err(crate::database::sql_error)
+    })
+    .await
+    .unwrap();
+    db.close().await.unwrap();
 }
