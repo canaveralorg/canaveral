@@ -181,9 +181,10 @@ async fn listener_cluster(
     if listener.replicated
         && listener.renewal == OrdinaryRenewal::LeaseAware
         && store
-            .protected_host_failover()
+            .promise_roster()
             .await
             .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
+            .is_some()
     {
         // Keep TLS available at a minority voter, including after restart.
         // Each request still performs its own authority check.
