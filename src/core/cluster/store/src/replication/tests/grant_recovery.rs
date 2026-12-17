@@ -4,7 +4,8 @@ const WAIT: u64 = 5;
 
 #[tokio::test(start_paused = true)]
 async fn signing_refuses_an_aged_round_or_observed_voter_loss() {
-    let (group, authority) = make_loss_group(319, tempfile::tempdir().unwrap()).await;
+    let (mut group, authority) = make_loss_group(319, tempfile::tempdir().unwrap()).await;
+    group.stop(2).await;
     let store = group.node(0);
     let lane = store.replication.as_ref().unwrap();
     let gate = &group.gates[0];
@@ -32,7 +33,6 @@ async fn signing_refuses_an_aged_round_or_observed_voter_loss() {
             .sign_renewal_with_check(
                 &grant,
                 async {
-                    // This hook runs only once a new quorum round completed.
                     if lose_reply {
                         group.network.cut(from, to, true);
                         let reply = lane
@@ -53,6 +53,90 @@ async fn signing_refuses_an_aged_round_or_observed_voter_loss() {
         );
         assert_eq!(store.renewal_cutoff().await.unwrap(), cutoff);
     }
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn signing_samples_clock_and_losses_before_read_index() {
+    let (mut group, authority) = make_loss_group(320, tempfile::tempdir().unwrap()).await;
+    group.stop(2).await;
+    let leader = group.node(0);
+    let lane = leader.replication.as_ref().unwrap();
+    let gate = &group.gates[0];
+    let grant = leader
+        .propose_leader_command(
+            authority,
+            heartbeat_fixture(leader, 9_551, "In-flight ReadIndex"),
+        )
+        .await
+        .unwrap();
+    let quorum_peer = group.id(1);
+    let issuer = group.id(0);
+    let bound = u64::try_from(DEFAULT_RENEWAL_FRESHNESS.as_nanos()).unwrap();
+
+    for (iteration, jump) in [true, false].into_iter().enumerate() {
+        let start = 100 + iteration as u64 * (bound + 2);
+        loss_clock(gate, 100, start);
+        let pause = Pause::default();
+        *lane.pause_renewal_read.lock().unwrap() = Some(pause.clone());
+        group.network.cut(quorum_peer, issuer, true);
+        let (result, ()) = tokio::join!(
+            leader.sign_renewal_with_check(
+                &grant,
+                async {
+                    let advance = if jump { bound + 2 } else { 2 };
+                    loss_clock(gate, 100, start + advance);
+                    Ok(())
+                },
+                |_, _, ()| (),
+            ),
+            async {
+                pause.entered.notified().await;
+                // The only available follower has no reply path yet.
+                if jump {
+                    loss_clock(gate, 100, start + bound + 1);
+                } else {
+                    lane.record_renewal_peer_loss(quorum_peer);
+                    loss_clock(gate, 100, start + 1);
+                }
+                group.network.cut(quorum_peer, issuer, false);
+                pause.resume.notify_one();
+            }
+        );
+        assert_eq!(
+            result,
+            Err(RenewalError::MajorityContactStale),
+            "forward clock jump: {jump}"
+        );
+    }
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn signing_with_one_stopped_voter_survives_repeated_reply_cuts() {
+    let (mut group, authority) = make_loss_group(321, tempfile::tempdir().unwrap()).await;
+    group.stop(2).await;
+    let store = group.node(0);
+    let gate = &group.gates[0];
+    let grant = store
+        .propose_leader_command(authority, heartbeat_fixture(store, 9_552, "Flapping voter"))
+        .await
+        .unwrap();
+    gate.renewal_clock_step.store(1, Ordering::Release);
+    let follower = group.id(1);
+    let leader = group.id(0);
+    for _ in 0..3 {
+        for _ in 0..3 {
+            store.sign_renewal(&grant, |_, _| ()).await.unwrap();
+        }
+        group.network.cut(follower, leader, true);
+        assert!(store
+            .sign_renewal(&grant, |_, _| panic!("no acknowledging majority"))
+            .await
+            .is_err());
+        group.network.cut(follower, leader, false);
+    }
+    store.sign_renewal(&grant, |_, _| ()).await.unwrap();
     group.close().await;
 }
 

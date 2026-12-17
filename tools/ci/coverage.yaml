@@ -10965,6 +10965,9 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::grant_recovery::signing_refuses_an_aged_round_or_observed_voter_loss
+          - canaveral_store::replication::tests::grant_recovery::signing_samples_clock_and_losses_before_read_index
+          - canaveral_store::replication::tests::grant_recovery::signing_with_one_stopped_voter_survives_repeated_reply_cuts
+          - canaveral_store::replication::tests::tls_processes::stopped_tls_voter_does_not_block_durable_renewal
   - capabilities:
       - feature:lease-control-boot-origin-clock
     checks:

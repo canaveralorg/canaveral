@@ -730,8 +730,9 @@ workloads, run `canaverald status --local` on every voter and match the exact
 check. Authenticated activation is deferred with lease-aware membership.
 
 The signer commits the exact heartbeat in its term, then starts a fresh
-ReadIndex quorum round. It checks the term, the roster, elapsed clock
-continuity and each voter's observed transport losses before signing. Set
+ReadIndex quorum round. At signing the term and roster must still agree,
+the clock must be continuous, and a majority must have acknowledged without
+an observed loss of contact. Set
 `--renewal-freshness-seconds`, `CANAVERAL_CORE_RENEWAL_FRESHNESS_SECONDS`,
 or `"renewal_freshness_seconds"` to a positive whole number of seconds below
 the 90-second lease duration. The default is five seconds, one heartbeat

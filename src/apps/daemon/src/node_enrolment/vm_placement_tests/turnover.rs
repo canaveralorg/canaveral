@@ -51,7 +51,15 @@ impl Partition<'_> {
 
             let state = MemberState::vm_lab(self.endpoint, self.source.1.clone(), self.checkpoint);
             let before = calls.load(Ordering::SeqCst);
-            let verified = await_renewal(&state, self.source.0, request, clock).await;
+            let verified = member::submit_heartbeat(
+                &state,
+                self.source.0,
+                request,
+                Some(clock),
+                &mut member::HeartbeatWorker::default(),
+            )
+            .await
+            .expect("elected leader did not return a verified renewal");
             assert_eq!(calls.load(Ordering::SeqCst), before + 1);
             verified
         })

@@ -511,6 +511,8 @@ pub(crate) struct Replication {
     #[cfg(test)]
     pause_leader_confirmation: StateLock<Option<tests::Pause>>,
     #[cfg(test)]
+    pause_renewal_read: StateLock<Option<tests::Pause>>,
+    #[cfg(test)]
     pause_loss_append_reply: StateLock<Option<tests::Pause>>,
     #[cfg(test)]
     test_progress: StateLock<Option<crate::raft::LogId>>,
@@ -595,6 +597,8 @@ impl Replication {
             pause_membership_submission: StateLock::default(),
             #[cfg(test)]
             pause_leader_confirmation: StateLock::default(),
+            #[cfg(test)]
+            pause_renewal_read: StateLock::default(),
             #[cfg(test)]
             pause_loss_append_reply: StateLock::default(),
             #[cfg(test)]
@@ -1724,11 +1728,11 @@ impl Replication {
         request: Request,
         timeout: Duration,
     ) -> io::Result<Response> {
+        let mut established = false;
         let result = deadline(self.clock(), timeout, async {
             let (_, responder, _) = request_policy(&request);
-            let session = self.sessions.connect(self, peer).await.inspect_err(|_| {
-                self.record_renewal_peer_loss(peer.identity.node_id);
-            })?;
+            let session = self.sessions.connect(self, peer).await?;
+            established = true;
             let response = session.call(self, request, timeout).await?;
             self.authorize_role(peer.identity, responder).await?;
             if let Response::Append(_, applied) | Response::Progress(applied) = &response {
@@ -1737,9 +1741,10 @@ impl Replication {
             Ok(response)
         })
         .await;
-        if result
-            .as_ref()
-            .is_err_and(|error| error.kind() == io::ErrorKind::TimedOut)
+        if established
+            && result
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::TimedOut)
         {
             self.record_renewal_peer_loss(peer.identity.node_id);
         }

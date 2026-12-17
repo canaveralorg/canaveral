@@ -356,6 +356,12 @@ async fn tls_child() {
         replication.bootstrap_ca = Some(control_ca(0));
         replication.membership_domain_effect = Some(Arc::new(DomainRemovalFixture));
     }
+    if directory.parent().unwrap().join("renewal").is_file() {
+        let gate = Arc::new(TestGate::default());
+        loss_clock(&gate, identity.node_id.as_u128(), 10);
+        gate.renewal_clock_step.store(1, Ordering::Release);
+        replication.gate = gate;
+    }
     let state_dir = directory.join("state");
     std::fs::create_dir_all(&state_dir).unwrap();
     let db = state_dir.join("store.db");
@@ -407,6 +413,32 @@ async fn tls_child() {
         let request: Value = serde_json::from_str(&line).unwrap();
         let result = match request["action"].as_str().unwrap() {
             "unknownIssuerRejections" => json!(tls.unknown_issuer_rejections()),
+            "pinRenewal" => {
+                let revision = store.view().await.unwrap().committed.revision.unwrap();
+                store.pin_renewal_roster(revision).await.unwrap();
+                json!(revision)
+            }
+            "renewWithStoppedVoter" => {
+                use rcgen::SigningKey;
+                let authority = store.leader_command_authority().await.unwrap();
+                let receipt = store
+                    .propose_leader_command(authority, renewal_test_command())
+                    .await
+                    .unwrap();
+                for _ in 0..10 {
+                    let key = KeyPair::try_from(control_fixture_keys()[0].as_slice()).unwrap();
+                    let signature = store
+                        .sign_renewal(&receipt, move |evidence, command| {
+                            let message =
+                                serde_json::to_vec(&(evidence.confirmation, command)).unwrap();
+                            key.sign(&message).unwrap()
+                        })
+                        .await
+                        .unwrap();
+                    assert!(!signature.is_empty());
+                }
+                json!(store.renewal_cutoff().await.unwrap().unwrap().through)
+            }
             "bootstrap" => {
                 bootstrap(&store).await;
                 json!({"ok":true})
@@ -641,8 +673,7 @@ async fn measure_three_tls_processes() {
     tls_trial(true, SEED).await;
 }
 
-async fn tls_trial(measure: bool, crash_seed: u64) {
-    let mut fixture = Fixture::new();
+async fn start_three_voters(fixture: &Fixture) -> (Process, Process, Process) {
     let mut first = fixture.start(0, "bootstrap", None, &[]).await;
     first.ask(json!({"action":"bootstrap"})).await;
     let mut second = fixture
@@ -675,6 +706,30 @@ async fn tls_trial(measure: bool, crash_seed: u64) {
             .ask(json!({"action":"wait","index":promoted["index"]}))
             .await;
     }
+    (first, second, third)
+}
+
+#[tokio::test]
+async fn stopped_tls_voter_does_not_block_durable_renewal() {
+    let fixture = Fixture::new();
+    write_private(&fixture.directory.path().join("renewal"), b"");
+    let (mut leader, mut follower, mut stopped) = start_three_voters(&fixture).await;
+    let revision = leader.ask(json!({"action":"pinRenewal"})).await;
+    assert_eq!(follower.ask(json!({"action":"pinRenewal"})).await, revision);
+    assert_eq!(stopped.ask(json!({"action":"pinRenewal"})).await, revision);
+    stopped.kill().await;
+    let grant = leader.ask(json!({"action":"renewWithStoppedVoter"})).await;
+    follower
+        .ask(json!({"action":"wait","index":grant["index"]}))
+        .await;
+    assert!(grant["index"].as_u64().unwrap() > revision["index"].as_u64().unwrap());
+    follower.close().await;
+    leader.close().await;
+}
+
+async fn tls_trial(measure: bool, crash_seed: u64) {
+    let mut fixture = Fixture::new();
+    let (mut first, mut second, mut third) = start_three_voters(&fixture).await;
     let initial = first.edit_receipt(1).await;
     let start = Instant::now();
     let count = if measure { 1000 } else { 6 };
