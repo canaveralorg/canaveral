@@ -139,6 +139,102 @@ async fn apply_test_membership(
     }
 }
 
+/// Prepare and apply a managed change through `store` as the leader, waiting
+/// out lease lapses (see [`apply_served_membership`]) for up to 60 seconds.
+async fn commit_test_membership(
+    store: &SqliteStore,
+    intent: MembershipIntent,
+) -> MembershipReceipt {
+    let mut stage = String::from("prepare");
+    let mut barrier = None;
+    let committed = tokio::time::timeout(Duration::from_secs(60), async {
+        prepare_served_membership(store, intent.clone(), &mut barrier).await?;
+        apply_served_membership(
+            store,
+            intent.operation_id,
+            intent.expected_revision,
+            &mut stage,
+            &mut barrier,
+        )
+        .await
+    })
+    .await;
+    match committed {
+        Ok(Ok(receipt)) => receipt,
+        Ok(Err(error)) => panic!("membership {intent:?} failed at {stage}: {error:?}"),
+        Err(_) => panic!("membership {intent:?} stuck at {stage}; last barrier {barrier:?}"),
+    }
+}
+
+/// Prepare a managed change through `store` as the leader, waiting out lease
+/// lapses as [`apply_served_membership`] does. A retried intent returns the
+/// pending position it already committed.
+async fn prepare_served_membership(
+    store: &SqliteStore,
+    intent: MembershipIntent,
+    barrier: &mut Option<Result<LeaderBarrier, LeaderBarrierError>>,
+) -> Result<LogPosition, MembershipError> {
+    loop {
+        match store.prepare_membership(intent.clone()).await {
+            Err(MembershipError::Unavailable) => lease_renewed(store, barrier).await,
+            result => return result,
+        }
+    }
+}
+
+/// Apply a prepared change through `store` as the leader. Under load the
+/// leader's Raft lease can lapse before the voters it just promoted
+/// acknowledge a heartbeat. Its writes then return `Unavailable` until a later
+/// heartbeat round renews the lease. Each such refusal waits until this same
+/// leader confirms a quorum read, then retries from the committed revision.
+/// Other errors are returned. `stage` and `barrier` record progress for the
+/// caller's timeout message.
+async fn apply_served_membership(
+    store: &SqliteStore,
+    operation: Uuid,
+    mut revision: Revision,
+    stage: &mut String,
+    barrier: &mut Option<Result<LeaderBarrier, LeaderBarrierError>>,
+) -> Result<MembershipReceipt, MembershipError> {
+    loop {
+        *stage = String::from("apply");
+        let step = match store.apply_membership(operation, revision).await {
+            Err(MembershipError::CheckpointRequired(position)) => {
+                *stage = format!("archive {position:?}");
+                archive_test_checkpoint(store, position)
+                    .await
+                    .map(|()| None)
+            }
+            result => result.map(Some),
+        };
+        match step {
+            Ok(Some(receipt)) => return Ok(receipt),
+            Ok(None) => {}
+            Err(MembershipError::Unavailable) => lease_renewed(store, barrier).await,
+            Err(error) => return Err(error),
+        }
+        // A refused apply can still have committed the joint configuration.
+        revision = store.view().await?.committed.revision.unwrap();
+    }
+}
+
+async fn lease_renewed(
+    store: &SqliteStore,
+    barrier: &mut Option<Result<LeaderBarrier, LeaderBarrierError>>,
+) {
+    let local = store.marker().node_id;
+    let mut poll = tokio::time::interval(Duration::from_millis(20));
+    loop {
+        poll.tick().await;
+        let result = store.leader_barrier().await;
+        let served = result.is_ok_and(|observed| observed.leader.node_id == local);
+        *barrier = Some(result);
+        if served {
+            return;
+        }
+    }
+}
+
 fn log_position(revision: Revision) -> LogPosition {
     LogPosition {
         term: revision.term,
