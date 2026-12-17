@@ -105,6 +105,15 @@ case $verb in
       exit "$LAB_TEST_COMMAND_STATUS"
     fi
     if [[ $1 == --start=false && $2 == --reconnect=false && $3 == --workdir && $4 == /opt/canaveral-lab ]]; then
+      if [[ $6 == /usr/bin/node ]]; then
+        [[ $# == 10 && $7 == --input-type=module && $8 == -e && -f $LAB_TEST_MOVE ]] || exit 2
+        if [[ ${LAB_TEST_MOVE_CASE:-} == old && $5 == cnv-lab-h2 ]]; then exit 127; fi
+        fail move-probe
+        cd "$LIMA_HOME/$5"
+        # Exercise the streamed guest code with local files, simulated Linux
+        # metadata and a fake systemd runner. No guest program is executed.
+        exec node --import "$LAB_TEST_MOVE" --input-type=module -e "${9/\/opt\/canaveral-lab/$PWD}" "${10}"
+      fi
       if [[ $9 == boot-guest ]]; then
         probe=boot-probe
         evidence='{}'

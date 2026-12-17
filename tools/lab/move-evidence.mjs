@@ -1,0 +1,121 @@
+const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const nil = '00000000-0000-0000-0000-000000000000';
+const maxU64 = 0xffffffffffffffffn;
+const lease = 90_000_000_000n;
+const positions = [
+  'source_grant', 'after_source_retirement', 'after_destination_permit',
+  'destination_grant', 'after_destination_release',
+];
+const identities = [
+  'run', 'workload', 'source', 'destination', 'source_boot', 'destination_boot',
+  'source_run', 'destination_run',
+];
+const permits = ['source_permit', 'destination_permit'];
+const ownerTimes = [
+  'first_sent_ns', 'first_due_ns', 'marker_ns', 'renewed_sent_ns',
+  'renewed_due_ns', 'complete_by_ns', 'confirmed_ns',
+];
+const haltTimes = ['running_ns', 'halt_record_ns', 'stopped_ns'];
+
+function requireEvidence(condition, field) {
+  if (!condition) throw new Error(`Invalid move evidence: ${field}.`);
+}
+
+function isUuid(value) {
+  return typeof value === 'string' && value.length === 36 && uuidPattern.test(value) && value !== nil;
+}
+
+function hasFields(value, fields) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+    Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field));
+}
+
+function parseReceipt(raw, role) {
+  requireEvidence(typeof raw === 'string', `${role} receipt`);
+  try {
+    return JSON.parse(raw, (_key, value, context) => {
+      if (typeof value !== 'number') return value;
+      // Read the Rust u64 token before JavaScript can round it.
+      const { source } = context;
+      requireEvidence(/^(?:0|[1-9][0-9]{0,19})$/.test(source), `${role} integer`);
+      const integer = BigInt(source);
+      requireEvidence(integer <= maxU64, `${role} integer`);
+      return integer;
+    });
+  } catch {
+    throw new Error(`Invalid move evidence: ${role} JSON.`);
+  }
+}
+
+function checkMedia(bytes, pin, field) {
+  requireEvidence(Array.isArray(bytes) && bytes.length === 32 &&
+    bytes.every((byte, i) => byte === BigInt(parseInt(pin.slice(i * 2, i * 2 + 2), 16))), field);
+  return bytes.map(Number);
+}
+
+function checkPositions(control) {
+  let previous;
+  for (const field of positions) {
+    const position = control[field];
+    requireEvidence(hasFields(position, ['term', 'leader', 'index']), field);
+    const { term, leader, index } = position;
+    requireEvidence(typeof term === 'bigint' && term > 0n && isUuid(leader) &&
+      typeof index === 'bigint' && index > 0n, field);
+    requireEvidence(!previous || (index > previous.index &&
+      (term > previous.term || (term === previous.term && leader === previous.leader))), field);
+    previous = { term, leader, index };
+    const exact = value => value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : String(value);
+    control[field] = { term: exact(term), leader, index: exact(index) };
+  }
+}
+
+function checkOwner(owner, role, control, media) {
+  requireEvidence(hasFields(owner, [
+    'session', 'host', 'boot', 'workload', 'execution', 'permit', 'native_halt', ...ownerTimes,
+  ]), role);
+  const { session, native_halt: halt } = owner;
+  requireEvidence(hasFields(session, ['run', 'slot', 'media']) &&
+    session.run === control.run && session.slot === role, `${role} session`);
+  session.media = checkMedia(session.media, media, `${role} media`);
+  requireEvidence(owner.host === control[role] && owner.boot === control[`${role}_boot`] &&
+    owner.workload === control.workload && owner.execution === control[`${role}_run`] &&
+    owner.permit === control[`${role}_permit`], `${role} identity`);
+
+  requireEvidence(hasFields(halt, haltTimes) &&
+    ownerTimes.every(field => typeof owner[field] === 'bigint') &&
+    haltTimes.every(field => typeof halt[field] === 'bigint'), `${role} timestamps`);
+  const [start, first, marker, sent, due, bound, confirmed] = ownerTimes.map(field => owner[field]);
+  const [running, recorded, stopped] = haltTimes.map(field => halt[field]);
+  requireEvidence(first === start + lease && marker >= start && marker < start + 30_000_000_000n &&
+    sent >= marker && sent >= start + 12_000_000_000n && sent < first &&
+    due === sent + lease && bound === due + 2_200_000_000n &&
+    running > first && running < due && recorded >= due && recorded <= stopped &&
+    stopped <= bound && confirmed >= due && confirmed <= bound, `${role} timing`);
+
+  for (const field of ownerTimes) owner[field] = String(owner[field]);
+  for (const field of haltTimes) halt[field] = String(halt[field]);
+  return owner;
+}
+
+export function moveEvidence(options) {
+  const { run, media, receipts } = options ?? {};
+  requireEvidence(isUuid(run), 'run');
+  requireEvidence(typeof media === 'string' && media.length === 64 && /^[0-9a-f]+$/.test(media), 'media pin');
+  requireEvidence(hasFields(receipts, ['control', 'source', 'destination']), 'receipts');
+
+  const control = parseReceipt(receipts.control, 'control');
+  requireEvidence(hasFields(control, ['media', ...identities, ...permits, ...positions]), 'control');
+  const ids = identities.map(field => control[field]);
+  requireEvidence(control.run === run && ids.every(isUuid) &&
+    new Set(ids).size === ids.length, 'control identities');
+  requireEvidence(permits.every(key => typeof control[key] === 'bigint' && control[key] > 0n) &&
+    control.source_permit !== control.destination_permit, 'control permits');
+  control.media = checkMedia(control.media, media, 'control media');
+  checkPositions(control);
+  const source = checkOwner(parseReceipt(receipts.source, 'source'), 'source', control, media);
+  const destination = checkOwner(parseReceipt(receipts.destination, 'destination'), 'destination', control, media);
+  for (const [role, receipt] of Object.entries({ source, destination })) {
+    control[`${role}_permit`] = receipt.permit = String(receipt.permit);
+  }
+  return { control, source, destination };
+}
