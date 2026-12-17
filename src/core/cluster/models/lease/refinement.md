@@ -748,7 +748,9 @@ from one same-term, exact-configuration round started after the
 heartbeat arrived. The leader uses D109's configured bound (five seconds
 by default) and discards responders whose observed-loss counters changed
 since the round began. An overlapping voter may contribute to each list
-once with the same eligible reply. The protected host authenticates the
+once with the same eligible reply. The joint renewal issuer can be a
+current leader from either list. Its own vote counts only in the lists
+that include it. The protected host authenticates the
 cut, issuer and grant, and uses the heartbeat's original send deadline.
 
 Establish the producer and consumer of a durable old-list seal at the

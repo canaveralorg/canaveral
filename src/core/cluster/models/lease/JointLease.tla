@@ -29,7 +29,7 @@ Carry == 10
 GrantDue == Send + Duration
 Horizon == 26
 NoRound == [start |-> 0, term |-> 0, replies |-> [v \in Voters |-> "none"], lost |-> {}]
-NoCertificate == [start |-> 0, signedAt |-> 0, issuerTerm |-> 0, voters |-> {}]
+NoCertificate == [start |-> 0, signedAt |-> 0, issuer |-> 0, issuerTerm |-> 0, voters |-> {}]
 NoLoss == [status |-> "none", origin |-> 0, view |-> "none",
            copies |-> {}, committedAs |-> 0]
 NoPromise == [voters |-> {}, view |-> "none"]
@@ -44,8 +44,9 @@ SigningSearch == Mode = "signing"
 RelaxSigning == Mutation = "relax-signing"
 
 Init ==
+    \E issuer \in (IF SigningSearch THEN Voters ELSE {2}):
     s = [now |-> IF SigningSearch THEN 1 ELSE GrantAppend,
-         term |-> 1, leader |-> 2, installed |-> 0,
+         term |-> 1, leader |-> issuer, installed |-> 0,
          cutoff |-> [v \in Voters |-> 0], appliedGrant |-> [v \in Voters |-> 0],
          grantCopies |-> {}, grantCommitted |-> FALSE, phase |-> "joint",
          signing |-> TRUE, round |-> NoRound, signed |-> FALSE,
@@ -140,7 +141,7 @@ Responders ==
         /\ v \notin s.round.lost \/ Mutation = "ignore-observed-loss"}
 
 Sign ==
-    /\ s.signing /\ s.phase = "joint" /\ LeaseLeader /\ s.now < GrantDue
+    /\ s.signing /\ s.phase = "joint" /\ s.leader \in Voters /\ s.now < GrantDue
     /\ (s.grantCommitted /\ s.appliedGrant[s.leader] > 0) \/ Mutation = "contact-as-grant-proof"
     /\ SigningSearch \/ s.now = GrantAppend
     /\ s.term = 1 \/ Mutation = "sign-inherited" \/ RelaxSigning
@@ -153,7 +154,7 @@ Sign ==
          [] OTHER -> Joint(Responders)
     /\ s' = [s EXCEPT !.signing = FALSE, !.round = NoRound, !.signed = TRUE,
           !.certificate = IF SigningSearch /\ ~RelaxSigning
-                          THEN [start |-> s.round.start, signedAt |-> s.now, issuerTerm |-> s.term,
+                          THEN [start |-> s.round.start, signedAt |-> s.now, issuer |-> s.leader, issuerTerm |-> s.term,
                                 voters |-> {v \in Voters \ s.round.lost: s.round.replies[v] = "exact"}]
                           ELSE NoCertificate]
 
@@ -358,6 +359,7 @@ SignatureSafe ==
     SigningSearch /\ s.signed =>
        LET issued == s.certificate IN
        /\ issued.issuerTerm = 1
+       /\ issued.issuer \in Voters
        /\ Received < issued.start
        /\ issued.signedAt <= issued.start + Freshness
        /\ Joint(issued.voters)
@@ -376,6 +378,8 @@ Guarantee ==
     => ~Live
 
 NoJointRenewal == s.delivered # "joint"
+NoOldOnlyIssuer == s.certificate.issuer \notin Old \ New
+NoNewOnlyIssuer == s.certificate.issuer \notin New \ Old
 NoDelayedAcrossCut == s.delivered # "new"
 NoResumedFinal == ~(s.resumed /\ s.phase = "new" /\ s.snapshotSeal /\ s.fault = "older-snapshot")
 NoRemovedLeader == ~(s.phase = "new" /\ s.term = 3)
