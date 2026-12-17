@@ -760,6 +760,21 @@ container executor's placement and project-endpoint operations still require
 one voter. The production setup is in
 [Enrolled Linux host supervisor](../../core/compute/backends/container/guide.md#enrolled-linux-host-supervisor).
 
+The control leader records protected-host silence in Raft. Three complete
+five-second intervals without an accepted renewal mark the incarnation
+suspect. An accepted renewal resets the intervals. Elections preserve
+completed intervals and sample unfinished intervals again.
+
+Use `serve --loss-timing-profile PATH`, `CANAVERAL_CORE_LOSS_TIMING_PROFILE`
+or the `loss_timing_profile` configuration field to submit a JSON timing
+profile from a replicated control node. The leader commits newer versions.
+Equal versions with different contents conflict. The data includes a
+positive `version`, `provenance` (`measured-native`, `measured-lab` or
+`unqualified`), an `evidence` reference and an `executions` map keyed by
+execution-generation UUID. Each entry supplies `slowHostPpm`,
+`fastControllerPpm`, `stopHostNs`, `lostHostNs`, `initiationRealNs` and
+`controllerErrorNs`. See [the loss timing contract](../../core/cluster/models/lease/refinement.md#loss-declaration-and-revocation).
+
 For staged VM execution, `ProtectedVmHost::prepare_for_renewal` pins the
 verified fixed roster and lease duration when it creates the
 supervisor record. An interrupted prepare can reuse only the exact initial

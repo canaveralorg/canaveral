@@ -581,6 +581,14 @@ pub enum Mutation {
     AdmitProtectedExecution {
         admission: crate::LeaseAdmission,
     },
+    ObserveProtectedHostSilence {
+        node: NodeActor,
+        execution: Uuid,
+        expected: crate::ProtectedHostLiveness,
+    },
+    SetLossTimingProfile {
+        profile: Box<crate::LossTimingProfile>,
+    },
     RenewProtectedExecution {
         renewal: crate::LeaseRenewal,
         committing_term: u64,

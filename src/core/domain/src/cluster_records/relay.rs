@@ -236,6 +236,8 @@ fn credential_authorized(mutation: &Mutation) -> bool {
         | Mutation::ConfirmControlSet { .. }
         | Mutation::AdmitProtectedExecution { .. }
         | Mutation::RenewProtectedExecution { .. }
+        | Mutation::ObserveProtectedHostSilence { .. }
+        | Mutation::SetLossTimingProfile { .. }
         | Mutation::RetireProtectedExecution { .. }
         | Mutation::ReportInventory { .. }
         | Mutation::ActivateNode { .. }

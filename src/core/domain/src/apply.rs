@@ -189,6 +189,8 @@ pub enum RecordKey {
     HostContact(crate::cluster_records::protected::ContactId),
     LeaseAdmission(crate::cluster_records::protected::AdmissionId),
     LeasePermit(crate::cluster_records::protected::PermitId),
+    ProtectedHostLiveness(NodeActor),
+    LossTimingProfile,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -430,12 +432,17 @@ pub enum Record {
     HostContact(HostContact),
     LeaseLedger(Box<LeaseLedger>),
     LeaseExecution(Uuid),
+    ProtectedHostLiveness(crate::ProtectedHostLiveness),
+    LossTimingProfile(Box<crate::LossTimingProfile>),
 }
 
 /// The caller supplies one transaction/snapshot for the entire call. Results
 /// must follow the ordering documented on each method.
 pub trait Reader {
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>>;
+
+    /// Whether this incarnation has a current protected admission.
+    fn has_active_protected_execution(&self, node: NodeActor) -> StorageResult<bool>;
 
     /// Rows (including tombstones) in `collection`, in ascending UUID byte
     /// order, strictly after `after` if supplied, with at most `limit` rows.
@@ -466,6 +473,10 @@ pub trait Reader {
 }
 
 impl<T: Reader + ?Sized> Reader for &T {
+    fn has_active_protected_execution(&self, node: NodeActor) -> StorageResult<bool> {
+        T::has_active_protected_execution(self, node)
+    }
+
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         T::get(self, key)
     }
