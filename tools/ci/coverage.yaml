@@ -1653,6 +1653,7 @@ coverage:
           - canaveral_store::replication::tests::loss_inventory::promises::execution_bound_promise_requires_committed_authority_and_replays_without_a_hold
           - canaveral_store::replication::tests::loss_inventory::promises::retiring_voter_cannot_reserve_in_an_unsealed_joint_transition
           - canaveral_store::replication::tests::loss_inventory::promises::sealed_joint_promise_replies_keep_independent_list_streams
+          - canaveral_store::replication::tests::loss_inventory::promises::sealed_retiring_voter_refuses_a_bound_promise_before_final_apply
           - canaveral_store::replication::tests::loss_inventory::promises::restarted_voter_requires_a_seal_until_its_bound_hold_drains
           - canaveral_store::replication::tests::loss_inventory::promises::voter_reenabled_after_restart_cannot_promise_across_an_unapplied_transition
           - canaveral_store::replication::tests::loss_inventory::promises::ordinary_membership_is_legacy_only_for_lease_aware_voters
@@ -1667,6 +1668,18 @@ coverage:
           - canaveral_store::replication::tests::promises::review::refresh_persists_a_generation_change_at_the_same_watermark
           - canaveral_store::replication::tests::promises::review::absent_and_nil_samples_persist_uncertainty
           - canaveral_store::replication::tests::promises::review::duration_and_journal_capacity_are_enforced_by_the_store
+  - capabilities:
+      - feature:authenticated-two-voter-promise-continuation
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut
+          - canaverald-bin::node_enrolment::control::renewal_replication_tests::promise::promise_wire_is_versioned_and_never_uses_ordinary_renewal
+      - job: core/host-supervisor
+        tests:
+          - canaveral_supervisor::promise::tests::stable_pair_requires_applied_activations_and_original_send_time
+          - canaveral_supervisor::promise::tests::promise_rejects_mismatched_execution_scope_clock_and_challenge
+          - canaveral_supervisor::promise::tests::joint_promises_count_each_signer_once_and_only_in_its_list
   - capabilities:
       - trait:ConsensusGate.is_renewal
       - trait:ConsensusGate.renewal_clock
@@ -1717,6 +1730,7 @@ coverage:
           - canaveral_store::replication::tests::membership_seals::joint_renewal_proves_its_own_roster_and_keeps_the_placement_admission
           - canaveral_store::replication::tests::membership_seals::joint_loss_waits_for_both_lists_after_installation
           - canaveral_store::replication::promises::recreated_list_drains_holds_from_its_previous_activation
+          - canaveral_store::replication::promises::live_stream_capacity_is_shared_by_host_incarnations
           - canaveral_store::replication::renewal::joint_contact_counts_each_voter_once_in_each_list
   - capabilities:
       - trait:ConsensusGate.renewal_execution_key

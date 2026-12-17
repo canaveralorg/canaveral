@@ -631,7 +631,7 @@ async fn voter_reenabled_after_restart_cannot_promise_across_an_unapplied_transi
 
 #[tokio::test(start_paused = true)]
 async fn reply_capacity_preserves_live_rows_and_prunes_a_retired_execution() {
-    // Use real reply keys and backing grant rows without provisioning 512 VMs.
+    // Use real reply keys and grants across hosts without provisioning 512 VMs.
     const CAPACITY: i64 = 512;
     let group = Group::start(review_seed(560), 2).await;
     let (authority, run, request) = admit_for_promise(&group).await;
@@ -659,7 +659,9 @@ async fn reply_capacity_preserves_live_rows_and_prunes_a_retired_execution() {
             for offset in 0..CAPACITY {
                 let generation = Uuid::from_u128(56_000 + offset as u128);
                 let execution = reply.execution.as_mut().unwrap();
+                execution.node.node_id = Uuid::from_u128(57_000 + offset as u128);
                 execution.execution_generation = generation;
+                reply.target = execution.node.into();
                 let Command::V2(body) = &mut command;
                 let canaveral_domain::Mutation::RenewProtectedExecution { renewal, .. } =
                     &mut body.mutation
@@ -788,4 +790,53 @@ async fn ordinary_membership_is_legacy_only_for_lease_aware_voters() {
         assert_eq!(allowed, expected);
         group.close().await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn sealed_retiring_voter_refuses_a_bound_promise_before_final_apply() {
+    let group = Group::start_config(review_seed(563), 3, 2, GateMode::Test, true).await;
+    let (authority, run, mut request) = admit_for_promise(&group).await;
+    commit_ordinary_grant(&group, authority, run).await;
+    let retiring = group.node(1);
+    enable_failover_fixture(retiring).await;
+    assert_eq!(
+        retiring.reserve_promise(request.clone()).await.unwrap(),
+        Some(request.clone())
+    );
+    let (_, joint) = replace_voter_in_joint(&group, authority.membership).await;
+    let scopes = retiring.applied_promise_scopes().await.unwrap();
+    let cut: super::super::super::membership_seal::Cut =
+        serde_json::from_value(serde_json::json!({
+            "installation": authority.leader.installation_id,
+            "epoch": authority.leader.epoch,
+            "revision": joint,
+            "retiring": scopes[0],
+            "incoming": scopes[1],
+        }))
+        .unwrap();
+    let replica = retiring.replication.as_ref().unwrap();
+    assert!(replica
+        .seal_local(authority.leader, authority.term, cut.clone())
+        .await
+        .unwrap()
+        .is_none());
+
+    loss_clock(&group.gates[1], 101, 11 + LEASE_DURATION_NS);
+    assert!(replica
+        .seal_local(authority.leader, authority.term, cut)
+        .await
+        .unwrap()
+        .is_some());
+    // A retiring voter with unapplied final membership can still see the
+    // old activation and the old execution. Its durable seal closes both
+    // fresh challenges and retries in the retiring activation.
+    assert_eq!(retiring.applied_promise_scopes().await.unwrap(), scopes);
+    assert_eq!(
+        retiring.reserve_promise(request.clone()).await.unwrap(),
+        None
+    );
+    request.challenge = Uuid::from_u128(55_524);
+    request.sent.elapsed_nanos += 1;
+    assert_eq!(retiring.reserve_promise(request).await.unwrap(), None);
+    group.close().await;
 }

@@ -171,14 +171,28 @@ review and 0.41 seconds after it. The focused mutation run went from
   live grants in applied activations retain their reply history. At
   capacity the voter prunes retired scopes and executions and refuses
   new streams if all rows are still needed. It also refuses reservations
-  while a membership entry is durably present beyond its applied prefix.
+  while a membership or control entry is durably present beyond its
+  applied prefix.
   Membership append preflight advances the durable hold clock, including
-  on a voter that restarted with lease awareness disabled. The
-  journal has no production caller, and the
-  authorization hook still defaults to refusal and receives a term
-  number only. The versioned transport must require execution-bound
-  requests and the production authorization path must check qualified
-  bounds and fresh majority evidence.
+  on a voter that restarted with lease awareness disabled.
+- The enrolment channel has a separate `promise_v1` request and reply.
+  Hosts can verify a majority of voter attestations per applied list to
+  pin its activation without changing existing checkpoint signatures.
+  The production voter checks the authenticated host, the applied
+  revision and qualified timing. It probes for majority contact in that
+  exact configuration for up to two seconds and also checks recent
+  authenticated voter contact. A stream coalesces its live hold, keeping
+  its older full duration if a later profile supplies a smaller bound.
+  The voter caps live streams and retained replies per host across
+  incarnations. After contact returns it serves
+  eligible exact retries from the journal and refuses new reservations.
+  The host-side verifier takes the original challenge and clock sample
+  and verifies the raw signed replies against the roster again.
+- The live session still needs to record the outstanding challenge,
+  retain the activation attestations and let the supervisor apply the
+  verified deadline only to a currently running execution. The
+  in-process transport fixture checks the exchange over a split and
+  restart. It does not substitute for the live-session or native proof.
 - Membership application introduces the incoming list's activation at
   the joint entry. Final apply retains it after the retiring list is
   sealed. The store test for a joint checkpoint keeps the assertion

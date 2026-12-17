@@ -23,6 +23,9 @@ const REPLY_PREFIX: &str = "promise_latest_reply/";
 // ASCII '0' immediately follows '/'. Bound the range on raft_state's key index.
 const REPLY_END: &str = "promise_latest_reply0";
 pub(super) const MAX_RESERVATIONS: usize = 512;
+// Bound each host's share even when it has multiple executions or activations.
+const MAX_HOST_STREAMS: usize = 32;
+const MAX_PROMISE_PROBE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// One complete voter list, including installation, epoch and incarnations.
 /// A joint configuration supplies two independent lists.
@@ -100,6 +103,12 @@ struct Journal {
     clock_generation: Option<(Uuid, u64)>,
 }
 
+#[derive(Clone, Copy)]
+struct ContactRound {
+    revision: Revision,
+    majority: bool,
+}
+
 impl Journal {
     fn read(tx: &Connection) -> StorageResult<Self> {
         Ok(raft_state(tx, KEY)?.unwrap_or_default())
@@ -143,6 +152,7 @@ impl Journal {
         gate: &dyn ConsensusGate,
         request: PromiseRequest,
         now: RenewalInstant,
+        contact: Option<ContactRound>,
     ) -> StorageResult<Option<PromiseRequest>> {
         if request.target.node_id.is_nil()
             || request.target.incarnation == 0
@@ -157,6 +167,11 @@ impl Journal {
         let Some(membership) = raft_state::<Membership>(tx, MEMBERSHIP)? else {
             return Ok(None);
         };
+        if contact.is_some_and(|round| {
+            membership.log_id().map(Revision::from_log_id) != Some(round.revision)
+        }) {
+            return Ok(None);
+        }
         let state = control::control_state(tx)?;
         let configuration = control::trust_configuration(local, &membership, &state);
         let lease_aware = gate.lease_aware_membership();
@@ -234,22 +249,54 @@ impl Journal {
                 return Ok((known == &request).then(|| known.clone()));
             }
         }
-        // Never evict an active hold to make room for a new challenge.
-        if self.reservations.len() >= MAX_RESERVATIONS {
+        if contact.is_some_and(|round| round.majority) {
+            return Ok(None);
+        }
+        let existing = request.execution.and_then(|_| {
+            self.reservations
+                .iter()
+                .position(|hold| hold.request.same_stream(&request))
+        });
+        if existing.is_none() && !self.has_room_for_stream(&request) {
             return Ok(None);
         }
         if let Some(key) = &reply_key {
-            if latest.is_none() && !room_for_reply(tx, &scopes)? {
-                return Ok(None);
+            if latest.is_none() {
+                let first = format!("{REPLY_PREFIX}{}/", request.target.node_id);
+                let end = format!("{REPLY_PREFIX}{}0", request.target.node_id);
+                if !room_for_reply(tx, &scopes, [&first, &end], MAX_HOST_STREAMS)?
+                    || !room_for_reply(tx, &scopes, [REPLY_PREFIX, REPLY_END], MAX_RESERVATIONS)?
+                {
+                    return Ok(None);
+                }
             }
             save_raft_state(tx, key, &request)?;
         }
-        self.reservations.push(Reservation {
+        let mut reservation = Reservation {
             request: request.clone(),
             started_at: now.elapsed_nanos,
             hold_nanos,
-        });
+        };
+        if let Some(index) = existing {
+            // Keep at least the full older hold from the newer start, even
+            // when the committed timing profile has since been shortened.
+            reservation.hold_nanos = hold_nanos.max(self.reservations[index].hold_nanos);
+            self.reservations[index] = reservation;
+        } else {
+            self.reservations.push(reservation);
+        }
         Ok(Some(request))
+    }
+
+    fn has_room_for_stream(&self, request: &PromiseRequest) -> bool {
+        self.reservations.len() < MAX_RESERVATIONS
+            && (request.execution.is_none()
+                || self
+                    .reservations
+                    .iter()
+                    .filter(|hold| hold.request.target.node_id == request.target.node_id)
+                    .count()
+                    < MAX_HOST_STREAMS)
     }
 }
 
@@ -320,23 +367,27 @@ fn has_committed_execution(tx: &Connection, execution: ProtectedExecution) -> St
     Ok(canaveral_domain::check_lease_renewal(&rows, &renewal)?.is_ok())
 }
 
-fn room_for_reply(tx: &Connection, scopes: &[PromiseScope]) -> StorageResult<bool> {
-    const RANGE: [&str; 2] = [REPLY_PREFIX, REPLY_END];
+fn room_for_reply(
+    tx: &Connection,
+    scopes: &[PromiseScope],
+    range: [&str; 2],
+    limit: usize,
+) -> StorageResult<bool> {
     let count: i64 = tx
         .query_row(
             "SELECT count(*) FROM raft_state WHERE key >= ?1 AND key < ?2",
-            RANGE,
+            range,
             |row| row.get(0),
         )
         .map_err(sql_error)?;
-    if count < MAX_RESERVATIONS as i64 {
+    if count < limit as i64 {
         return Ok(true);
     }
     let mut statement = tx
         .prepare("SELECT key, data FROM raft_state WHERE key >= ?1 AND key < ?2")
         .map_err(sql_error)?;
     let mut stale = Vec::new();
-    let mut rows = statement.query(RANGE).map_err(sql_error)?;
+    let mut rows = statement.query(range).map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
         let data: Vec<u8> = row.get(1).map_err(sql_error)?;
         let reply: PromiseRequest = crate::database::decode(&data)?;
@@ -353,7 +404,7 @@ fn room_for_reply(tx: &Connection, scopes: &[PromiseScope]) -> StorageResult<boo
         tx.execute("DELETE FROM raft_state WHERE key = ?1", [key])
             .map_err(sql_error)?;
     }
-    Ok(count.saturating_sub(stale.len() as i64) < MAX_RESERVATIONS as i64)
+    Ok(count.saturating_sub(stale.len() as i64) < limit as i64)
 }
 
 pub(super) fn activation_hold(tx: &Connection) -> StorageResult<Option<LossSubject>> {
@@ -390,6 +441,70 @@ pub(super) fn scope_hold(
                     && (matches!(held, PromiseScope::Legacy(_)) || held.voters() == scope.voters()))
         })
         .map(|hold| hold.request.target))
+}
+
+#[test]
+fn live_stream_capacity_is_shared_by_host_incarnations() {
+    let node_id = Uuid::from_u128(1);
+    let boot = Uuid::from_u128(2);
+    let execution = ProtectedExecution {
+        node: canaveral_domain::NodeActor {
+            node_id,
+            incarnation: 1,
+        },
+        installation_id: Uuid::from_u128(3),
+        workload_id: Uuid::from_u128(4),
+        generation: 1,
+        execution_generation: Uuid::from_u128(5),
+        epoch: 1,
+        boot_origin: boot,
+        supervisor_origin: 1,
+    };
+    let request = |execution: ProtectedExecution| PromiseRequest {
+        target: execution.node.into(),
+        execution: Some(execution),
+        scope: PromiseScope::Activation {
+            activation: Revision {
+                index: 1,
+                term: 1,
+                leader: Uuid::from_u128(6),
+            },
+            voters: vec![],
+        },
+        challenge: Uuid::from_u128(7),
+        sent: RenewalInstant {
+            origin: boot,
+            elapsed_nanos: 0,
+        },
+        duration_nanos: LEASE_DURATION_NS,
+    };
+    let journal = Journal {
+        reservations: (0..MAX_HOST_STREAMS)
+            .map(|stream| Reservation {
+                request: request(ProtectedExecution {
+                    execution_generation: Uuid::from_u128(100 + stream as u128),
+                    ..execution
+                }),
+                started_at: 0,
+                hold_nanos: LEASE_DURATION_NS,
+            })
+            .collect(),
+        ..Journal::default()
+    };
+    assert!(!journal.has_room_for_stream(&request(ProtectedExecution {
+        node: canaveral_domain::NodeActor {
+            node_id,
+            incarnation: 2
+        },
+        ..execution
+    })));
+    assert!(journal.has_room_for_stream(&request(ProtectedExecution {
+        node: canaveral_domain::NodeActor {
+            node_id: Uuid::from_u128(8),
+            incarnation: 1
+        },
+        ..execution
+    })));
 }
 
 #[test]
@@ -483,6 +598,82 @@ pub(super) fn refresh(
     Ok(())
 }
 
+impl super::Replication {
+    async fn promise_majority(
+        self: &std::sync::Arc<Self>,
+        revision: Revision,
+    ) -> StorageResult<bool> {
+        use super::wire::{Request, Response};
+        use futures_util::{stream::FuturesUnordered, StreamExt};
+        let roster = self
+            .database
+            .run(move |handle| raft_state::<Membership>(&handle.connection, MEMBERSHIP))
+            .await?
+            .filter(|membership| membership.log_id().map(Revision::from_log_id) == Some(revision))
+            .ok_or(StoreError::Unavailable)?;
+        let local = self.local;
+        let mut contacted = self.recent_promise_contacts(&roster);
+        let budget = self.options.renewal_freshness.min(MAX_PROMISE_PROBE);
+        if has_majorities(&roster, &contacted) {
+            return Ok(true);
+        }
+        let mut pending = FuturesUnordered::new();
+        for voter in roster.voter_ids().filter(|id| *id != local.node_id) {
+            let known = roster
+                .get_node(&voter)
+                .ok_or(StoreError::Corrupt)?
+                .peer(local);
+            let peer = self.routed_peer(&known);
+            pending.push(async move {
+                match self.rpc(&peer, Request::Voters, budget).await {
+                    Ok(Response::Voters {
+                        basis: Some(basis), ..
+                    }) if Revision::from_log_id(basis) == revision => {
+                        self.record_contact(peer.identity, None);
+                        Some(voter)
+                    }
+                    _ => None,
+                }
+            });
+        }
+        while let Some(reply) = pending.next().await {
+            if let Some(voter) = reply {
+                contacted.insert(voter);
+                if has_majorities(&roster, &contacted) {
+                    return Ok(true);
+                }
+            }
+        }
+        // Include authenticated Raft contact received while the probe ran.
+        contacted.extend(self.recent_promise_contacts(&roster));
+        Ok(has_majorities(&roster, &contacted))
+    }
+
+    fn recent_promise_contacts(&self, roster: &Membership) -> std::collections::BTreeSet<Uuid> {
+        let now = self.clock().now();
+        let contacts = self.contacts.lock().unwrap();
+        roster
+            .voter_ids()
+            .filter(|id| {
+                *id == self.local.node_id
+                    || contacts.get(id).is_some_and(|contact| {
+                        now.saturating_duration_since(contact.at) < self.options.renewal_freshness
+                            && roster.get_node(id).is_some_and(|member| {
+                                member.peer(self.local).identity == contact.identity
+                            })
+                    })
+            })
+            .collect()
+    }
+}
+
+fn has_majorities(roster: &Membership, contacted: &std::collections::BTreeSet<Uuid>) -> bool {
+    roster
+        .get_joint_config()
+        .iter()
+        .all(|list| list.intersection(contacted).count() > list.len() / 2)
+}
+
 impl SqliteStore {
     /// Ordered scopes from the locally applied configuration. The incoming
     /// scope retains its identity when the final configuration applies.
@@ -501,6 +692,64 @@ impl SqliteStore {
             .await
     }
 
+    /// Authority for the versioned enrolment channel. Read the scopes and
+    /// their exact applied revision in one transaction.
+    pub async fn promise_roster(&self) -> StorageResult<Option<(Revision, Vec<PromiseScope>)>> {
+        let local = PeerIdentity::from_marker(self.database.marker(), 1);
+        let Some((_, gate)) = self.database.gate() else {
+            return Ok(None);
+        };
+        if !gate.lease_aware_membership() {
+            return Ok(None);
+        }
+        self.database
+            .run(move |handle| {
+                let tx = &handle.connection;
+                let Some(membership) = raft_state::<Membership>(tx, MEMBERSHIP)? else {
+                    return Ok(None);
+                };
+                let state = control::control_state(tx)?;
+                let configuration = control::trust_configuration(local, &membership, &state);
+                let rows = Rows::new(
+                    tx,
+                    #[cfg(test)]
+                    None,
+                );
+                if !control::trusted(&membership)
+                    || !configuration
+                        .voter_sets
+                        .iter()
+                        .any(|voters| voters.contains(&local.node_id))
+                    || !eligible_roster(&configuration)
+                    || (configuration.voter_sets.len() == 2 && !state.seal_required)
+                    || !protected_host_failover(&rows)?
+                {
+                    return Ok(None);
+                }
+                Ok(configuration
+                    .revision
+                    .zip(scopes(&membership, &state, &configuration)))
+            })
+            .await
+    }
+
+    /// Issue against the roster verified by the channel. A contact round
+    /// with all required majorities stops new minority reservations. The
+    /// writer rechecks the full applied roster revision at reservation.
+    pub async fn reserve_channel_promise(
+        &self,
+        request: PromiseRequest,
+        revision: Revision,
+    ) -> StorageResult<Option<PromiseRequest>> {
+        let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
+        if request.execution.is_none() {
+            return Ok(None);
+        }
+        let majority = lane.promise_majority(revision).await?;
+        self.reserve_promise_inner(request, Some(ContactRound { revision, majority }))
+            .await
+    }
+
     /// Reserve before the local issuer can reply. Only an opted-in durable
     /// gate may authorize a promise. Success returns the exact reply inputs.
     pub async fn reserve_promise(
@@ -510,7 +759,7 @@ impl SqliteStore {
         if request.execution.is_none() {
             return Ok(None);
         }
-        self.reserve_promise_inner(request).await
+        self.reserve_promise_inner(request, None).await
     }
 
     /// Exercise the pre-binding journal and seal fixtures without admitting
@@ -521,26 +770,39 @@ impl SqliteStore {
         request: PromiseRequest,
     ) -> StorageResult<Option<PromiseRequest>> {
         assert!(request.execution.is_none());
-        self.reserve_promise_inner(request).await
+        self.reserve_promise_inner(request, None).await
     }
 
     async fn reserve_promise_inner(
         &self,
         request: PromiseRequest,
+        contact: Option<ContactRound>,
     ) -> StorageResult<Option<PromiseRequest>> {
         let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
         let (local, gate) = self.database.gate().ok_or(StoreError::Unavailable)?;
         let (local, gate) = (*local, gate.clone());
         let guard = lane.authority.clone().lock_owned().await;
         let database = self.database.clone();
+        let contact_lane = lane.clone();
         let result = self
             .database
             .run(move |handle| {
                 let _guard = guard;
                 let tx = handle.connection.transaction().map_err(sql_error)?;
+                let contact = contact
+                    .map(|mut round| {
+                        let roster: Option<Membership> = raft_state(&tx, MEMBERSHIP)?;
+                        round.majority |= roster.is_some_and(|roster| {
+                            has_majorities(&roster, &contact_lane.recent_promise_contacts(&roster))
+                        });
+                        Ok::<_, StoreError>(round)
+                    })
+                    .transpose()?;
                 let mut journal = Journal::read(&tx)?;
                 let result = match journal.observe(&database, gate.as_ref()) {
-                    Some(now) => journal.reserve(&tx, local, gate.as_ref(), request, now)?,
+                    Some(now) => {
+                        journal.reserve(&tx, local, gate.as_ref(), request, now, contact)?
+                    }
                     None => None,
                 };
                 save_raft_state(&tx, KEY, &journal)?;
