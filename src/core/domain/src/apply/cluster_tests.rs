@@ -5029,6 +5029,41 @@ fn renewal_after_each_sample_cancels_the_sampled_silence() {
 }
 
 #[test]
+fn second_admission_preserves_suspect_liveness_while_execution_is_active() {
+    let (mut tx, _) = fixture();
+    let first = admitted_protected_execution(&mut tx);
+    assert_eq!(renew(&mut tx, first, 1), Applied::Empty);
+
+    // Reserve the second VM while placement still sees a healthy host.
+    let vm = place_liveness_vm(&mut tx, id(101));
+    let second = crate::testing::ProtectedSequence::new(id(90), &vm, id(102), first.roster);
+    for _ in 0..3 {
+        let expected = crate::protected_host_liveness(&tx, HOST).unwrap();
+        assert_eq!(
+            report_protected_silence(&mut tx, first.execution.execution_generation, expected),
+            Applied::Empty
+        );
+    }
+    let suspect = crate::protected_host_liveness(&tx, HOST).unwrap();
+    assert!(suspect.suspect());
+
+    assert_eq!(
+        internal(
+            &mut tx,
+            Mutation::AdmitProtectedExecution {
+                admission: second.admission
+            }
+        ),
+        Applied::Empty
+    );
+    assert_eq!(
+        crate::protected_host_liveness(&tx, HOST).unwrap(),
+        suspect,
+        "admitting a second execution while the first is active must preserve liveness"
+    );
+}
+
+#[test]
 fn first_new_admission_after_retirement_requires_three_new_silent_intervals() {
     let (mut tx, _) = fixture();
     let renewal = admitted_protected_execution(&mut tx);
