@@ -311,9 +311,10 @@ pub fn private_child(parent: &File, name: &str) -> Result<File> {
 /// Makes an existing directory of this account in a checked parent private and returns it
 /// checked. Its mode is only ever changed through a descriptor held on the directory, so a
 /// link is never followed and the name is never resolved again. When no descriptor can be
-/// had, as for a macOS directory of mode `0000`, it is refused as not private. Only an
-/// owner mode that is too restrictive is repaired: a directory that group or others could
-/// enter or change may already hold what they put there, so it is refused, never repaired.
+/// had, as for a macOS directory of mode `0000`, it is refused as not private. Before
+/// anything changes, a directory that group or others could write, or that an ACL opens to
+/// others, is refused: it may already hold what they put there. One that others could only
+/// read or enter, such as `0755` from before the store held descriptors, is tightened.
 fn make_private_at(parent: &File, name: &OsStr) -> Result<File> {
     let inspected = |error| io_error("Device storage cannot be inspected", error);
     let directory = match open_repairable_at(parent, name) {
@@ -326,7 +327,7 @@ fn make_private_at(parent: &File, name: &OsStr) -> Result<File> {
     };
     let found = directory.metadata().map_err(inspected)?;
     if !owned_by_us(found.uid())
-        || found.mode() & 0o077 != 0
+        || found.mode() & 0o022 != 0
         || acl::allows(&directory, acl::Rights::Any)?
     {
         return private_directory_required();
@@ -1311,15 +1312,15 @@ mod tests {
     #[test]
     fn making_storage_private_changes_the_opened_directory_only() {
         let root = temp();
-        // An own directory that only its owner can reach is made private.
-        let closed = root.join("closed");
-        fs::create_dir(&closed).unwrap();
-        chmod(&closed, 0o500);
-        private_dir(&closed).unwrap();
-        assert_eq!(mode(&closed), 0o700);
+        // An own directory that others could only enter is made private, as before.
+        let open = root.join("open");
+        fs::create_dir(&open).unwrap();
+        chmod(&open, 0o755);
+        private_dir(&open).unwrap();
+        assert_eq!(mode(&open), 0o700);
         let child = private_dir(&root.join("parent")).unwrap();
         fs::create_dir(root.join("parent/child")).unwrap();
-        chmod(&root.join("parent/child"), 0o300);
+        chmod(&root.join("parent/child"), 0o750);
         private_child(&child, "child").unwrap();
         assert_eq!(mode(&root.join("parent/child")), 0o700);
 
@@ -1341,13 +1342,13 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// A directory that group or others could enter or change may already hold what they
-    /// put there, so it is refused before any repair and keeps its mode and contents.
+    /// A directory that group or others could change may already hold what they put there,
+    /// so it is refused before any repair and keeps its mode and contents.
     #[test]
-    fn directories_others_could_reach_are_refused_before_any_repair() {
+    fn directories_others_could_change_are_refused_before_any_repair() {
         let root = temp();
         let parent = private_dir(&root.join("parent")).unwrap();
-        for reachable in [0o777, 0o770, 0o707, 0o720, 0o702, 0o755, 0o750, 0o705] {
+        for reachable in [0o777, 0o770, 0o707, 0o775, 0o757, 0o720, 0o702] {
             let name = format!("d{reachable:o}");
             for (path, by_parent) in [
                 (root.join(&name), false),

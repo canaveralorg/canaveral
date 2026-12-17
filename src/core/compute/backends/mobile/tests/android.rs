@@ -1351,13 +1351,13 @@ fn an_avd_home_that_takes_the_name_after_provisioning_launches_nothing() {
         .any(|call| call.iter().any(|arg| arg.contains("supervise"))));
 }
 
-/// An existing storage or journals root that group or others could enter or change is
-/// refused at driver construction before any repair, so nothing they put there before
-/// is ever taken over as private.
+/// An existing storage or journals root that group or others could change is refused at
+/// driver construction before any repair, so nothing they put there before is ever taken
+/// over as private.
 #[test]
-fn startup_refuses_roots_that_others_could_reach() {
+fn startup_refuses_roots_that_others_could_change() {
     use std::os::unix::fs::PermissionsExt;
-    for reachable in [0o777, 0o770, 0o707, 0o755] {
+    for reachable in [0o777, 0o770, 0o707, 0o775, 0o757] {
         for root in ["d", "j"] {
             let world = World::new();
             let path = world.root.join(root);
@@ -1396,4 +1396,27 @@ fn the_port_scan_refuses_endpoints_outside_private_storage() {
     assert!(!lab.file(&mine, "endpoint.json").exists());
     assert!(!lab.file(&mine, "launch.json").exists());
     assert!(lab.world.state().processes.is_empty());
+}
+
+/// A storage or journals root from an earlier release, owned by the daemon and readable
+/// but not writable by others, is tightened to `0700` at driver construction and keeps
+/// what it holds.
+#[test]
+fn startup_upgrades_a_readable_root_to_private() {
+    use std::os::unix::fs::PermissionsExt;
+    for readable in [0o755, 0o750, 0o705] {
+        for root in ["d", "j"] {
+            let world = World::new();
+            let path = world.root.join(root);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("kept"), "ours").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(readable)).unwrap();
+            let shown = format!("{root} {readable:o}");
+            AndroidDriver::new(config(&world), world.clone(), world.clone())
+                .unwrap_or_else(|error| panic!("{shown}: {error:?}"));
+            let mode = fs::metadata(&path).unwrap().mode() & 0o7777;
+            assert_eq!(mode, 0o700, "{shown}");
+            assert!(path.join("kept").exists(), "{shown}");
+        }
+    }
 }

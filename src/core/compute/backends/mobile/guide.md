@@ -105,11 +105,12 @@ later use on that same directory.
   directory. macOS holds a directory for search, or for reading when the
   owner's search bit is missing, so `0300` or `0600` is repaired. A directory
   that can be held neither way, such as one of mode `0000`, is refused as not
-  private and keeps its mode. Only a too-restrictive owner mode is repaired: a
-  directory that group or others could enter or change may already hold what
-  they put there, so it is refused before any repair and keeps its mode and
-  contents. Driver construction repairs or refuses existing storage and
-  journal roots the same way.
+  private and keeps its mode. Before anything changes, a directory that group
+  or others could write, or that an ACL opens to others, is refused and keeps
+  its mode and contents: it may already hold what they put there. One that
+  others could only read or enter, such as a `0755` root from an earlier
+  release, is tightened to `0700`. Driver construction repairs or refuses
+  existing storage and journal roots the same way.
 - **Removal.** One journal directory is held from the first look to the
   completion. The Android driver reads the registration in the held AVD home
   and hands that directory and the identity of the file it read to the
