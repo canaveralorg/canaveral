@@ -1549,6 +1549,20 @@ async fn connection(
     write_frame(&mut stream, &reply, REPLY_LIMIT).await
 }
 
+async fn require_cluster_vm_dispatch(services: &Services<'_>) -> Result<(), Failure> {
+    if !services.replicated
+        || !services.renewal.enabled()
+        || !services
+            .store
+            .vm_dispatch_enabled()
+            .await
+            .map_err(|_| Failure::Network)?
+    {
+        return Err(Failure::Api(ErrorCode::Unavailable));
+    }
+    Ok(())
+}
+
 async fn placement_reply(
     stream: &mut tokio_rustls::server::TlsStream<TcpStream>,
     services: Services<'_>,
@@ -1802,16 +1816,33 @@ async fn placement_reply(
                 recipient: subject,
             }
         }
-        placement::Request::VmSpec { nonce, work } => {
-            if !services.replicated
-                || !services.renewal.enabled()
-                || !store
-                    .vm_dispatch_enabled()
-                    .await
-                    .map_err(|_| Failure::Network)?
-            {
-                return Err(Failure::Api(ErrorCode::Unavailable));
+        placement::Request::VmOffers { nonce, after } => {
+            require_cluster_vm_dispatch(&services).await?;
+            if nonce.is_nil() {
+                return Err(Failure::Api(ErrorCode::InvalidRequest));
             }
+            let reply = store
+                .read(Query {
+                    actor: Actor::Node(subject.actor()),
+                    at: 0,
+                    kind: QueryKind::ClusterVmOffers { after },
+                })
+                .await
+                .map_err(|_| Failure::Network)?
+                .map_err(Failure::Api)?;
+            let View::ClusterVmOffers { offer, next_after } = reply.value else {
+                return Err(crypto_error());
+            };
+            placement::Reply::VmOffers {
+                nonce,
+                controller,
+                recipient: subject,
+                offer,
+                next_after,
+            }
+        }
+        placement::Request::VmSpec { nonce, work } => {
+            require_cluster_vm_dispatch(&services).await?;
             if nonce.is_nil() {
                 return Err(Failure::Api(ErrorCode::InvalidRequest));
             }

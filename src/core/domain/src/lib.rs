@@ -108,13 +108,13 @@ pub use model::{
     CLOCK_TICK_CAP,
 };
 pub use permanent::{
-    ImageRef, PermanentCondition, PermanentConditionType, PermanentConfig, PermanentExecution,
-    PermanentExit, PermanentHold, PermanentKind, PermanentManager, PermanentObservation,
-    PermanentObservationState, PermanentReconcileItem, PermanentReservation, PermanentResolution,
-    PermanentResource, PermanentRun, PermanentRunUpdate, PermanentSlot, PermanentSpec,
-    PermanentState, PlacementBlockReason, RemotePlacementStep, ReplicaReport, ReplicaState,
-    ReplicaSteps, RouteAudience, RouteBackend, RouteListener, RouteSpec, SecretRef, StopEvidence,
-    VolumeRef,
+    ClusterVmOffer, ImageRef, PermanentCondition, PermanentConditionType, PermanentConfig,
+    PermanentExecution, PermanentExit, PermanentHold, PermanentKind, PermanentManager,
+    PermanentObservation, PermanentObservationState, PermanentReconcileItem, PermanentReservation,
+    PermanentResolution, PermanentResource, PermanentRun, PermanentRunUpdate, PermanentSlot,
+    PermanentSpec, PermanentState, PlacementBlockReason, RemotePlacementStep, ReplicaReport,
+    ReplicaState, ReplicaSteps, RouteAudience, RouteBackend, RouteListener, RouteSpec, SecretRef,
+    StopEvidence, VolumeRef,
 };
 pub use remote_service::{
     PlacementTime, RemoteDispatch, RemotePlacement, RemoteProgress, RemoteRefusal, RemoteResult,

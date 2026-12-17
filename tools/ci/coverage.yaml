@@ -8961,6 +8961,9 @@ coverage:
           - http::permanent_cli_and_project_watch_use_the_same_resource_versions
   - capabilities:
       - command:CreateClusterVm
+      - query:ClusterVmOffers
+      - query:PlanClusterVm
+
       - command:WithdrawUnadmittedVm
     checks:
       - job: core/foundation-store
@@ -8969,6 +8972,7 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::vm_protection_is_fixed_at_creation
           - canaveral_domain::apply::cluster_tests::permanent_tests::assign_permanent_refuses_protected_non_vms
           - canaveral_domain::apply::cluster_tests::permanent_tests::cluster_vm_assignment_uses_the_committed_host_only_vm_role
+          - canaveral_domain::apply::cluster_tests::permanent_tests::cluster_vm_planning_requires_recent_contact_and_linux_host_only_capacity
           - canaveral_store::replication::tests::loss_inventory::replacement::a_dispatched_permit_without_an_admission_can_be_withdrawn
           - canaveral_store::replication::tests::loss_inventory::replacement::legacy_vm_entries_and_snapshots_keep_local_placement
   - capabilities:

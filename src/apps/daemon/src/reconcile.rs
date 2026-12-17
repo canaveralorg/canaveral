@@ -754,6 +754,9 @@ impl<D: WorkloadDriver, A: AttachmentPort> Reconciler<D, A> {
         replica: u16,
         view: PermanentExecution,
     ) -> Result<ReconcileStep> {
+        if view.protection == PermanentProtection::FailoverProtected {
+            return Err(ReconcileError::ProtectionUnavailable);
+        }
         let revision = view.resource.version;
         let generation = view.resource.generation;
         let workload_id = permanent_assignment(object, replica);

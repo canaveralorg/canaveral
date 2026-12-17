@@ -1209,6 +1209,8 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             let mut value = required(reader, object)?;
             project_member_name(reader, &mut value).map_err(projection_failure)?;
             if let Resource::Permanent(permanent) = &mut value {
+                permanent::project_cluster_vm_wait(reader, object, permanent, query.at)
+                    .map_err(projection_failure)?;
                 container::placement::project_status(
                     reader,
                     &environment::Quota,
@@ -1311,6 +1313,26 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             controller,
             time,
         )?,
+        QueryKind::ClusterVmOffers { after } => {
+            permanent::cluster_vm_offer(reader, identity, after)?
+        }
+        QueryKind::PlanClusterVm {
+            object,
+            generation,
+            observed_at,
+        } => {
+            scheduler_control(reader, identity)?;
+            let vm = permanent::row(reader, object)?;
+            if vm.generation != generation {
+                return Err(ErrorCode::PermanentPlacementStale.into());
+            }
+            View::PlacementDecision(permanent::plan_cluster_vm(
+                reader,
+                object,
+                &vm,
+                observed_at,
+            )?)
+        }
         QueryKind::PlanPlacement {
             workload_id,
             request,
