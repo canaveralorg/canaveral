@@ -130,6 +130,9 @@ pub enum PermanentRunUpdate {
     /// The supervised VM owner irreversibly abandoned this exact start before dispatch.
     AbandonVmStart {
         execution: ProtectedExecution,
+        /// Older committed commands did not carry the start challenge.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_challenge: Option<u64>,
     },
     Cleaned,
 }
