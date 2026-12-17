@@ -46,6 +46,14 @@ fn user(name: &str) -> io::Result<User> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "service account unavailable"))
 }
 
+pub(super) fn socket_identity() -> io::Result<(&'static str, u32)> {
+    let owner = user(SUPERVISOR)?;
+    if owner.uid.is_root() || owner.uid == rustix::process::geteuid() {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    Ok((SOCKET, owner.uid.as_raw()))
+}
+
 async fn service() -> io::Result<()> {
     fence_installed_scopes().await?;
     let supervisor = user(SUPERVISOR)?;

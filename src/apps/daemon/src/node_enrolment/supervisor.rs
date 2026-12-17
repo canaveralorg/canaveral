@@ -23,7 +23,7 @@ const FRAME_LIMIT: usize = super::REPLY_LIMIT * 2;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(any(target_os = "linux", test))]
-mod sessions;
+pub(super) mod sessions;
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::service_command;
