@@ -123,10 +123,20 @@ or an earlier request. A connection loss, timeout, malformed reply or unconfirme
 driver effect is always uncertain. Reconcile through List or Observe. Do not
 withdraw a permit or submit another start on the strength of a transport error.
 
-The session inventory can negotiate version 2 and return recovered state before
-the QEMU adapter is wired. That endpoint cannot reserve a new execution or
-begin dispatch. Callers must get an actual `Prepared` reply with its heartbeat
-before asking control for admission.
+The Linux worker reads its initial checkpoint, enrolled host identity and pinned
+Linux media manifest from its own mode-0600 `placement.json` in the supervisor
+state directory. Entries bind project, image ID and native architecture to
+verified disk, kernel and optional initrd files. The directory and pins must be
+provisioned before offering work. Expose inventory when the pin is absent and
+refuse to reserve a new execution. Only a `Prepared` reply with a heartbeat
+allows the daemon to request admission. A replacement passes the execution UUID
+from its committed reservation to Prepare.
+
+Ordinary grant records carry the original accepted minimum. The initial VM
+grant must carry a nonzero committed required revocation position. Control can
+use the admission apply index as a conservative bound on revocations it has
+seen. Current initial grants use zero, so production cannot start until B signs
+the new value. The watchdog remains armed if the daemon loses the socket.
 
 ## Stop, restart and retirement
 

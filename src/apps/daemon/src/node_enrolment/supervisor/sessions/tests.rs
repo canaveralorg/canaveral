@@ -11,7 +11,7 @@ use canaveral_supervisor::{
 use std::os::unix::fs::PermissionsExt;
 use tokio::io::AsyncWriteExt;
 
-fn fixture(permit: u64, boot: Uuid, state: State) -> Entry {
+pub(super) fn fixture(permit: u64, boot: Uuid, state: State) -> Entry {
     let id = Uuid::from_u128;
     let object = Object {
         collection: Collection::Permanent {
@@ -203,6 +203,7 @@ async fn recovery_voids_prepared_and_reports_exact_stops() {
             request(Operation::Prepare {
                 key: entry.exact.key,
                 spec: entry.spec,
+                replacement: None,
             }),
         )
         .await;
@@ -240,6 +241,7 @@ async fn prepare_deduplicates_before_effect_and_keeps_uncertain_transport() {
         &request(Operation::Prepare {
             key,
             spec: entry.spec.clone(),
+            replacement: None,
         }),
         FRAME_LIMIT,
     )
@@ -422,6 +424,18 @@ async fn unverified_start_and_retirement_leave_the_exact_journal_intact() {
         &mut journal,
         request(Operation::Start {
             exact,
+            launch: entry.launch,
+            mesh: MeshReadBack {
+                installation: exact.key.installation,
+                epoch: exact.key.epoch,
+                host: exact.execution.node,
+                challenge: entry.heartbeat.request,
+                boot: exact.execution.boot_origin,
+                sampled: Instant(21),
+                open_until: Instant(100),
+                gate_open: true,
+                revision: 0,
+            },
             admission: Box::new(LeaseAdmission {
                 execution: exact.execution,
                 binding: LeaseBinding::Vm,
@@ -441,14 +455,139 @@ async fn unverified_start_and_retirement_leave_the_exact_journal_intact() {
     assert!(matches!(reply.reply, Reply::Refused(Refusal::InvalidGrant)));
     let mut restarted = recover(temporary.path());
     assert!(matches!(
-        exchange(&mut restarted, request(Operation::Retire { exact }))
-            .await
-            .reply,
-        Reply::Uncertain
+        exchange(
+            &mut restarted,
+            request(Operation::Retire {
+                exact,
+                evidence: Box::new(Retirement::Withdrawal {
+                    key: exact.key,
+                    position: LeasePosition {
+                        index: 0,
+                        ..position
+                    }
+                })
+            })
+        )
+        .await
+        .reply,
+        Reply::Refused(Refusal::InvalidRequest)
     ));
     assert!(
         matches!(exchange(&mut restarted, request(Operation::Observe { exact })).await.reply,
         Reply::Observation(view) if view.exact == exact && view.state == State::NeverStarted)
     );
     assert!(Journal::path(temporary.path(), exact.key.slot()).is_file());
+}
+
+#[test]
+fn start_readback_refuses_an_old_revision_closed_gate_or_wrong_origin() {
+    let entry = fixture(1, Uuid::new_v4(), State::Prepared);
+    let exact = entry.exact;
+    let challenge = entry.heartbeat.request;
+    let evidence = MeshReadBack {
+        installation: exact.key.installation,
+        epoch: exact.key.epoch,
+        host: exact.execution.node,
+        challenge,
+        boot: exact.execution.boot_origin,
+        sampled: Instant(25),
+        open_until: Instant(40),
+        gate_open: true,
+        revision: 12,
+    };
+    assert!(evidence.current(exact, challenge, Instant(30), 12));
+    assert!(!evidence.current(exact, challenge, Instant(30), 13));
+    assert!(!evidence.current(exact, challenge, Instant(30), 0));
+    assert!(!evidence.current(exact, challenge, Instant(40), 12));
+    for wrong in [
+        MeshReadBack {
+            gate_open: false,
+            ..evidence
+        },
+        MeshReadBack {
+            sampled: Instant(19),
+            ..evidence
+        },
+        MeshReadBack {
+            sampled: Instant(31),
+            ..evidence
+        },
+        MeshReadBack {
+            boot: Uuid::new_v4(),
+            ..evidence
+        },
+        MeshReadBack {
+            host: NodeActor {
+                incarnation: evidence.host.incarnation - 1,
+                ..evidence.host
+            },
+            ..evidence
+        },
+        MeshReadBack {
+            challenge: Request {
+                challenge: challenge.challenge - 1,
+                ..challenge
+            },
+            ..evidence
+        },
+    ] {
+        assert!(!wrong.current(exact, challenge, Instant(30), 12));
+    }
+}
+
+#[test]
+fn retirement_requires_its_terminal_session_and_fences_replay_after_restart() {
+    use canaveral_domain::LeasePosition;
+    let temporary = temporary();
+    let entry = fixture(1, Uuid::new_v4(), State::Prepared);
+    let exact = entry.exact;
+    let mut journal = recover(temporary.path());
+    let evidence = Retirement::Terminal {
+        execution: exact.execution,
+        permit: exact.key.work.permit.id,
+        position: LeasePosition {
+            term: 1,
+            index: 10,
+            leader: Uuid::new_v4(),
+        },
+    };
+    journal
+        .prepare(exact.key, entry.spec.clone(), || {
+            Some((exact.execution, entry.heartbeat))
+        })
+        .unwrap();
+    assert!(matches!(
+        journal.retire(exact, &evidence).unwrap(),
+        Reply::Uncertain
+    ));
+    journal.state(exact, State::Stopped).unwrap();
+    let wrong = Retirement::Revocation {
+        installation: exact.key.installation,
+        epoch: exact.key.epoch,
+        host: NodeActor {
+            incarnation: 1,
+            ..exact.execution.node
+        },
+        position: LeasePosition {
+            term: 1,
+            index: 11,
+            leader: Uuid::new_v4(),
+        },
+    };
+    assert!(matches!(
+        journal.retire(exact, &wrong).unwrap(),
+        Reply::Refused(Refusal::InvalidRequest)
+    ));
+    assert!(
+        matches!(journal.retire(exact, &evidence).unwrap(), Reply::Retired(result) if result == exact)
+    );
+    let mut reopened = recover(temporary.path());
+    assert!(matches!(reopened.list(None), Reply::Sessions { sessions, .. } if sessions.is_empty()));
+    assert!(matches!(
+        reopened.prepare(exact.key, entry.spec, || panic!("retired permit")),
+        Ok(Reply::Refused(Refusal::Conflict))
+    ));
+    assert!(
+        matches!(reopened.retire(exact, &evidence).unwrap(), Reply::Retired(result) if result == exact)
+    );
 }

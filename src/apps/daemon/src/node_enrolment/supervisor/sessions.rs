@@ -5,7 +5,7 @@ use crate::{local_cli::Failure, private_file};
 use canaveral_domain::{
     Fingerprint, LeaseAdmission, PermanentWork, ProtectedExecution, StopEvidence, VmSpec,
 };
-use canaveral_supervisor::renewal::Heartbeat;
+use canaveral_supervisor::{renewal::Heartbeat, Deadline, Instant, Request};
 
 use canaverald::compute::spec::vm_launch_digest;
 use canaverald::control_renewal::RosterHandoff;
@@ -64,6 +64,7 @@ enum State {
     Running,
     NeverStarted,
     Stopped,
+    Retired,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -195,7 +196,7 @@ impl Journal {
             let terminal = match entry.state {
                 State::Prepared => State::NeverStarted,
                 State::Running | State::Uncertain => State::Stopped,
-                State::Stopped | State::NeverStarted => entry.state,
+                State::Stopped | State::NeverStarted | State::Retired => entry.state,
             };
             if terminal != entry.state {
                 entry.state = terminal;
@@ -232,6 +233,7 @@ impl Journal {
             .range((after.map_or(Unbounded, Excluded), Unbounded));
         let sessions: Vec<_> = matching
             .by_ref()
+            .filter(|(_, entry)| entry.state != State::Retired)
             .take(PAGE_SIZE)
             .map(|(_, entry)| SessionView::from(entry))
             .collect();
@@ -262,15 +264,19 @@ impl Journal {
         let slot = key.slot();
         let launch = vm_launch_digest(&spec);
         if let Some(entry) = self.entries.get(&slot) {
-            return Ok(if entry.exact.key == key && entry.launch == launch {
-                Reply::Prepared {
-                    session: entry.into(),
-                    launch,
-                    heartbeat: (entry.state == State::Prepared).then(|| Box::new(entry.heartbeat)),
-                }
-            } else {
-                Reply::Refused(Refusal::Conflict)
-            });
+            return Ok(
+                if entry.exact.key == key && entry.launch == launch && entry.state != State::Retired
+                {
+                    Reply::Prepared {
+                        session: entry.into(),
+                        launch,
+                        heartbeat: (entry.state == State::Prepared)
+                            .then(|| Box::new(entry.heartbeat)),
+                    }
+                } else {
+                    Reply::Refused(Refusal::Conflict)
+                },
+            );
         }
         if self.prepare_blocked {
             return Ok(Reply::Uncertain);
@@ -303,6 +309,57 @@ impl Journal {
         self.entries.insert(slot, entry);
         Ok(reply)
     }
+    fn find(&self, exact: Exact) -> Option<&Entry> {
+        self.entries
+            .get(&exact.key.slot())
+            .filter(|entry| entry.exact == exact)
+    }
+
+    fn state(&mut self, exact: Exact, state: State) -> io::Result<SessionView> {
+        let mut entry = self.find(exact).cloned().ok_or(io::ErrorKind::NotFound)?;
+        entry.state = state;
+        let slot = exact.key.slot();
+        Self::save(&Self::path(&self.root, slot), &entry, true)?;
+        let view = (&entry).into();
+        self.entries.insert(slot, entry);
+        Ok(view)
+    }
+
+    fn retire(&mut self, exact: Exact, evidence: &Retirement) -> io::Result<Reply> {
+        let Some(entry) = self.find(exact) else {
+            return Ok(Reply::Refused(Refusal::InvalidRequest));
+        };
+        if !evidence.matches(exact) {
+            return Ok(Reply::Refused(Refusal::InvalidRequest));
+        }
+        match entry.state {
+            State::Retired => {}
+            State::Stopped | State::NeverStarted => {
+                self.state(exact, State::Retired)?;
+            }
+            _ => return Ok(Reply::Uncertain),
+        }
+        Ok(Reply::Retired(exact))
+    }
+
+    fn inventory(&mut self, operation: Operation) -> Result<Reply, Failure> {
+        Ok(match operation {
+            Operation::List { after } => self.list(after),
+            Operation::Observe { exact } => self.observe(exact),
+            Operation::Stop { exact } => match self.observe(exact) {
+                Reply::Observation(view) if view.stop_evidence.is_none() => Reply::Uncertain,
+                terminal => terminal,
+            },
+            Operation::Prepare { key, spec, .. } => self
+                .prepare(key, spec, || None)
+                .map_err(|_| Failure::Network)?,
+            Operation::Start { .. } => Reply::Refused(Refusal::InvalidGrant),
+            Operation::Retire { exact, evidence } => self
+                .retire(exact, &evidence)
+                .map_err(|_| Failure::Network)?,
+            _ => Reply::Uncertain,
+        })
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -333,6 +390,8 @@ enum Operation {
     Prepare {
         key: Key,
         spec: VmSpec,
+        #[serde(default)]
+        replacement: Option<Uuid>,
     },
     List {
         after: Option<Slot>,
@@ -343,6 +402,8 @@ enum Operation {
     Start {
         exact: Exact,
         admission: Box<LeaseAdmission>,
+        mesh: MeshReadBack,
+        launch: Fingerprint,
         signed: super::SignedRenewal,
     },
     Stop {
@@ -362,7 +423,88 @@ enum Operation {
     },
     Retire {
         exact: Exact,
+        evidence: Box<Retirement>,
     },
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct MeshReadBack {
+    installation: Uuid,
+    epoch: u64,
+    host: canaveral_domain::NodeActor,
+    challenge: Request,
+    boot: Uuid,
+    sampled: Instant,
+    open_until: Instant,
+    gate_open: bool,
+    revision: u64,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl MeshReadBack {
+    fn current(self, execution: Exact, challenge: Request, now: Instant, required: u64) -> bool {
+        self.installation == execution.key.installation
+            && self.epoch == execution.key.epoch
+            && self.host == execution.execution.node
+            && self.challenge == challenge
+            && self.boot == challenge.origin.boot
+            && self.boot == execution.execution.boot_origin
+            && self.sampled >= challenge.sent
+            && self.sampled <= now
+            && self.gate_open
+            && now < self.open_until
+            && required != 0
+            && self.revision >= required
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Retirement {
+    Terminal {
+        execution: ProtectedExecution,
+        permit: u64,
+        position: canaveral_domain::LeasePosition,
+    },
+    Withdrawal {
+        key: Key,
+        position: canaveral_domain::LeasePosition,
+    },
+    Revocation {
+        installation: Uuid,
+        epoch: u64,
+        host: canaveral_domain::NodeActor,
+        position: canaveral_domain::LeasePosition,
+    },
+}
+
+impl Retirement {
+    fn matches(&self, exact: Exact) -> bool {
+        match *self {
+            Self::Terminal {
+                execution,
+                permit,
+                position,
+            } => {
+                position.is_valid()
+                    && execution == exact.execution
+                    && permit == exact.key.work.permit.id
+            }
+            Self::Withdrawal { key, position } => position.is_valid() && key == exact.key,
+            Self::Revocation {
+                installation,
+                epoch,
+                host,
+                position,
+            } => {
+                position.is_valid()
+                    && installation == exact.key.installation
+                    && epoch == exact.key.epoch
+                    && host == exact.execution.node
+            }
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -388,6 +530,14 @@ enum Reply {
         next: Option<Slot>,
     },
     Observation(SessionView),
+    Live {
+        session: SessionView,
+        deadline: Option<Deadline>,
+    },
+    Heartbeat(Box<Heartbeat>),
+    Delivered,
+    Activated,
+    Retired(Exact),
     // No terminal effect is known. The client must Observe or List.
     Uncertain,
 }
@@ -403,10 +553,22 @@ enum Refusal {
     ImageMismatch,
 }
 
-pub(super) async fn answer(
-    mut connection: UnixStream,
+#[cfg(test)]
+async fn answer(
+    connection: UnixStream,
     daemon_uid: u32,
     journal: &mut Journal,
+) -> Result<(), Failure> {
+    exchange_operation(connection, daemon_uid, async |operation| {
+        journal.inventory(operation)
+    })
+    .await
+}
+
+async fn exchange_operation(
+    mut connection: UnixStream,
+    daemon_uid: u32,
+    handle: impl AsyncFnOnce(Operation) -> Result<Reply, Failure>,
 ) -> Result<(), Failure> {
     tokio::time::timeout(EXCHANGE, async {
         if connection.peer_cred().map_err(|_| Failure::Network)?.uid() != daemon_uid {
@@ -432,25 +594,7 @@ pub(super) async fn answer(
                 let Versioned {
                     request, operation, ..
                 } = *call;
-                let reply = match operation {
-                    Operation::List { after } => journal.list(after),
-                    Operation::Observe { exact } => journal.observe(exact),
-                    Operation::Stop { exact } => match journal.observe(exact) {
-                        Reply::Observation(view) if view.stop_evidence.is_none() => {
-                            Reply::Uncertain
-                        }
-                        terminal => terminal,
-                    },
-                    Operation::Prepare { key, spec } => {
-                        // The live QEMU adapter supplies the verified image and
-                        // owns the real reservation. This inventory never mints one.
-                        journal
-                            .prepare(key, spec, || None)
-                            .map_err(|_| Failure::Network)?
-                    }
-                    Operation::Start { .. } => Reply::Refused(Refusal::InvalidGrant),
-                    _ => Reply::Uncertain,
-                };
+                let reply = handle(operation).await?;
                 (Some(request), reply)
             }
         };
@@ -468,6 +612,9 @@ pub(super) async fn answer(
     .await
     .map_err(|_| Failure::Network)?
 }
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) mod live;
 
 #[cfg(test)]
 mod tests;

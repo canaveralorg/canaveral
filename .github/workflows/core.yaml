@@ -56,6 +56,11 @@ jobs:
           cargo test --locked -p canaverald --features native-host-fixture --bin canaverald -- --ignored --exact "$freeze_test" "$halt_test" |
             tee "$RUNNER_TEMP/supervisor-cgroup-tests.log"
           grep -Fq 'test result: ok. 2 passed; 0 failed' "$RUNNER_TEMP/supervisor-cgroup-tests.log"
+      - name: Restart the supervisor with a populated systemd scope
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p canaverald --bin canaverald
+          bash tools/ci/check-supervisor-systemd.sh target/debug/canaverald
       - name: Check the assembled API contract
         run: cargo test -p canaveral-api-gen -p canaveral-api -p canaveral-contract-probe --all-features --locked
       - name: Report the RFB parser seed

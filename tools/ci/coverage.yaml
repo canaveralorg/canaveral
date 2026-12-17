@@ -4647,6 +4647,12 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::interruption_after_fence_never_exposes_an_unwritten_stop
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::a_prepare_with_an_uncertain_write_blocks_further_reservations
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::unverified_start_and_retirement_leave_the_exact_journal_intact
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::start_readback_refuses_an_old_revision_closed_gate_or_wrong_origin
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::retirement_requires_its_terminal_session_and_fences_replay_after_restart
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::an_exited_qemu_with_a_process_in_the_scope_remains_uncertain
+          - canaverald::compute::protected::session_device::tests::pinned_media_refuses_missing_and_changed_bytes
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::worker_negotiates_and_lists_without_a_provisioned_manifest
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::start_requires_the_pinned_roster_signature_exact_challenge_and_new_watermark
 
   - capabilities:
       - feature:vm-linux-protected-scope-required

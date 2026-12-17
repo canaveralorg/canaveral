@@ -212,17 +212,19 @@ async fn worker() -> io::Result<()> {
         Ok(())
     })
     .await?;
-    let mut journal = sessions::Journal::recover(
+    let journal = sessions::Journal::recover(
         Path::new("/var/lib/canaveral-supervisor/sessions"),
         sessions::FencedSlice::from_startup_broker(),
     )?;
+    let sessions =
+        sessions::live::Worker::spawn(Path::new("/var/lib/canaveral-supervisor"), journal)?;
     let listener = bind(Path::new(SOCKET), daemon.gid)?;
     use std::io::Write;
     std::io::stdout().write_all(&[1])?;
     std::io::stdout().flush()?;
     loop {
         let (connection, _) = listener.accept().await?;
-        let _ = sessions::answer(connection, daemon.uid.as_raw(), &mut journal).await;
+        let _ = sessions.answer(connection, daemon.uid.as_raw()).await;
     }
 }
 
@@ -239,6 +241,15 @@ fn bind(path: &Path, daemon_group: Gid) -> io::Result<UnixListener> {
     chown(path, None, Some(daemon_group))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
     Ok(listener)
+}
+
+pub(super) fn generation_scope_empty(generation: Uuid) -> io::Result<bool> {
+    let root = Path::new(CGROUP_ROOT);
+    if rustix::fs::statfs(root)?.f_type != libc::CGROUP2_SUPER_MAGIC {
+        return Err(io::Error::other("protected VM scopes require cgroup v2"));
+    }
+    let scope = root.join(&VM_SLICE_CGROUP[1..]).join(vm_scope(generation));
+    super::populated(&scope).map(|populated| !populated)
 }
 
 async fn fence_installed_scopes() -> io::Result<()> {

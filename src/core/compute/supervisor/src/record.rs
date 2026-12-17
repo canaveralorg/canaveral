@@ -202,6 +202,10 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl Record {
+    /// Configuration pinned by placement or a verified roster handoff.
+    pub fn pinned_renewal_policy(&self) -> Option<RenewalPolicy> {
+        self.renewal_policy
+    }
     pub fn encode(&self) -> Result<Vec<u8>, RecordError> {
         if !self.valid() {
             return Err(RecordError::Malformed);
