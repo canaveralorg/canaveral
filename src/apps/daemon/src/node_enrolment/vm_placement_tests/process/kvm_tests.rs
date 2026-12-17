@@ -124,7 +124,8 @@ impl Guest for Kvm {
                 memory_mib: 2048,
             },
         })
-        .expect("configure the native QEMU driver");
+        .expect("configure the native QEMU driver")
+        .with_unscoped_fixture();
         let probe = driver.probe().expect("probe native QEMU");
         assert!(probe.accelerator_present, "the current user needs /dev/kvm");
         assert!(probe.architectures.contains(&architecture));

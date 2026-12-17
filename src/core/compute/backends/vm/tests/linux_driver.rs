@@ -2475,6 +2475,10 @@ mod linux {
     }
 
     const CASES: &[(&str, fn())] = &[
+        (
+            "protected start requires scope broker",
+            protected_start_requires_scope_broker,
+        ),
         ("driver conformance", || {
             driver_conformance(&FixtureState::new())
         }),
@@ -2618,6 +2622,21 @@ mod linux {
         ),
         ("QMP transport faults and S3", qmp_faults),
     ];
+
+    fn protected_start_requires_scope_broker() {
+        let fixture = FixtureState::new();
+        let id = Uuid::new_v4();
+        let staged = fixture.driver();
+        let owned = staged.for_supervisor(&fixture.supervisor);
+        let handle = owned.prepare(id, &fixture.spec(id)).unwrap().instance;
+        let strict = QemuDriver::new(config(fixture.root(), fixture.install)).unwrap();
+        let owned = strict.for_supervisor(&fixture.supervisor);
+        assert_eq!(
+            owned.start_paused(&handle),
+            Err(DriverError::Refused(ErrorCode::CannotLaunchWatchdog))
+        );
+        assert!(!strict.instance_directory(id).join("run.json").exists());
+    }
 
     pub fn main() {
         let arguments: Vec<_> = std::env::args_os().skip(1).collect();
