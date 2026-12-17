@@ -439,6 +439,9 @@ pub enum Record {
 pub trait Reader {
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>>;
 
+    /// Whether this incarnation has a current protected admission.
+    fn has_active_protected_execution(&self, node: NodeActor) -> StorageResult<bool>;
+
     /// Rows (including tombstones) in `collection`, in ascending UUID byte
     /// order, strictly after `after` if supplied, with at most `limit` rows.
     fn objects(
@@ -468,6 +471,10 @@ pub trait Reader {
 }
 
 impl<T: Reader + ?Sized> Reader for &T {
+    fn has_active_protected_execution(&self, node: NodeActor) -> StorageResult<bool> {
+        T::has_active_protected_execution(self, node)
+    }
+
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         T::get(self, key)
     }

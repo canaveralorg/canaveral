@@ -108,6 +108,19 @@ impl Rows<'_> {
 }
 
 impl Reader for Rows<'_> {
+    fn has_active_protected_execution(
+        &self,
+        node: canaveral_domain::NodeActor,
+    ) -> StorageResult<bool> {
+        self.visit_lease_inventory(|ledger| {
+            let execution = ledger.admission().execution;
+            Ok(ledger.retired()
+                || execution.node != node
+                || execution.epoch != canaveral_domain::LEASE_EPOCH)
+        })
+        .map(|scanned_all| !scanned_all)
+    }
+
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         self.connection
             .query_row(

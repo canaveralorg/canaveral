@@ -832,6 +832,10 @@ struct Counted<'a> {
 }
 
 impl Reader for Counted<'_> {
+    fn has_active_protected_execution(&self, node: crate::NodeActor) -> StorageResult<bool> {
+        self.rows.has_active_protected_execution(node)
+    }
+
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         self.rows.get(key)
     }
