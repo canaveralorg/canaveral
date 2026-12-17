@@ -158,12 +158,16 @@ review and 0.41 seconds after it. The focused mutation run went from
 
 ## Implementation differences to resolve
 
-- The [promise journal](../../store/src/replication/promises.rs) has no
-  production caller. Its authorization defaults to refusal, its request
-  lacks an execution generation, and its legacy scope path can use a
-  voter list without an activation. The production path needs explicit
-  D115 and continuing-execution checks and exact activated scopes. The
-  authorization hook currently receives a term number only.
+- The [promise journal](../../store/src/replication/promises.rs) binds
+  execution requests to exact applied activations, checks the committed
+  execution and bootstrap policy, and keeps the latest receipt after a
+  hold drains. The receipt key lives beside the hold journal in local
+  Raft state. Older writers can drain the existing holds while leaving
+  the receipt key intact. The journal has no production caller, and the
+  authorization hook still defaults to refusal and receives a term
+  number only. The versioned transport must require execution-bound
+  requests and the production authorization path must check qualified
+  bounds and fresh majority evidence.
 - Membership application introduces the incoming list's activation at
   the joint entry. Final apply retains it after the retiring list is
   sealed. The store test for a joint checkpoint keeps the assertion
@@ -173,7 +177,7 @@ review and 0.41 seconds after it. The focused mutation run went from
   index, including when a different entry commits there. The model
   has one loss entry per target, so conflicting apply is covered by
   the store and loss pin checks. [Raft apply](../../store/src/raft.rs)
-- Current hold and pin queries group by node ID, while the D115 cutoff
-  uses the exact node incarnation. The runtime must reconcile those
-  keys and the execution set without leaving a held incarnation
-  unprotected. [Loss history](../../store/src/replication/loss_history.rs)
+- The voter hold, pin and D115 cutoff now use the same node ID and
+  incarnation. The receiving supervisor must bind that exact target
+  and execution generation to its already-running execution.
+  [Loss history](../../store/src/replication/loss_history.rs)

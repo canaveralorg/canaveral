@@ -10,12 +10,16 @@ use crate::{
     records::Rows,
     Database, SqliteStore,
 };
-use canaveral_domain::{StorageResult, StoreError, LEASE_DURATION_NS};
+use canaveral_domain::{
+    persistence::{protected_host_failover, RenewalRosterEvidence},
+    ProtectedExecution, StorageResult, StoreError, LEASE_DURATION_NS,
+};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const KEY: &str = "promise_reservations";
+const LATEST_KEY: &str = "promise_latest_replies";
 pub(super) const MAX_RESERVATIONS: usize = 512;
 
 /// One complete voter list, including installation, epoch and incarnations.
@@ -69,6 +73,9 @@ impl PromiseScope {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PromiseRequest {
     pub target: LossSubject,
+    /// Old journals contain unbound holds. Those holds still drain normally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<ProtectedExecution>,
     pub scope: PromiseScope,
     pub challenge: Uuid,
     pub sent: RenewalInstant,
@@ -85,6 +92,11 @@ struct Reservation {
 #[derive(Default, Serialize, Deserialize)]
 struct Journal {
     reservations: Vec<Reservation>,
+    /// Latest reply for each admitted execution and activation. Retain it
+    /// after the hold drains so replay cannot start the hold again. Use a
+    /// separate key so an older writer refreshing holds leaves replies intact.
+    #[serde(skip)]
+    latest: Vec<PromiseRequest>,
     watermark: Option<RenewalInstant>,
     /// Once uncertain, even catching up to the old watermark earns no time.
     uncertain: bool,
@@ -141,7 +153,7 @@ impl Journal {
             || request.sent.origin.is_nil()
             || !(1..=LEASE_DURATION_NS).contains(&request.duration_nanos)
             || !request.scope.voters().contains(&local)
-            || super::loss_history::pins_target(tx, request.target.node_id)?
+            || super::loss_history::pins_target(tx, request.target)?
         {
             return Ok(None);
         }
@@ -150,7 +162,7 @@ impl Journal {
         };
         let state = control::control_state(tx)?;
         let configuration = control::trust_configuration(local, &membership, &state);
-        let scopes = if gate.lease_aware_membership() {
+        let scopes = if request.execution.is_some() || gate.lease_aware_membership() {
             scopes(&membership, &state, &configuration).unwrap_or_default()
         } else {
             (0..configuration.voter_sets.len())
@@ -178,6 +190,15 @@ impl Journal {
         )? {
             return Ok(None);
         }
+        if let Some(execution) = request.execution {
+            if !eligible_roster(&configuration)
+                || !request.matches_execution(execution)
+                || !protected_host_failover(&rows)?
+                || !has_committed_execution(tx, execution)?
+            {
+                return Ok(None);
+            }
+        }
         let Some(hold_nanos) = gate
             .authorize_promise(&request, vote.leader_id().term, &GateState::new(tx), &rows)
             .map_err(|_| StoreError::Unavailable)?
@@ -185,14 +206,42 @@ impl Journal {
         else {
             return Ok(None);
         };
-        if let Some(known) = self.reservations.iter().find(|hold| {
-            hold.request.target == request.target && hold.request.challenge == request.challenge
-        }) {
-            return Ok((known.request == request).then_some(request));
+        if let Some(known) = self
+            .reservations
+            .iter()
+            .map(|hold| &hold.request)
+            .find(|known| known.same_stream(&request) && known.challenge == request.challenge)
+        {
+            return Ok((known == &request).then_some(request));
+        }
+        let latest = self
+            .latest
+            .iter()
+            .position(|known| known.same_stream(&request));
+        if let Some(index) = latest {
+            let known = &self.latest[index];
+            if known.challenge == request.challenge
+                || known.sent.elapsed_nanos >= request.sent.elapsed_nanos
+            {
+                return Ok((known == &request).then_some(request));
+            }
         }
         // Never evict an active hold to make room for a new challenge.
         if self.reservations.len() >= MAX_RESERVATIONS {
             return Ok(None);
+        }
+        if request.execution.is_some() {
+            if let Some(index) = latest {
+                self.latest[index] = request.clone();
+            } else {
+                if self.latest.len() >= MAX_RESERVATIONS {
+                    prune_replies(&mut self.latest, tx, &scopes)?;
+                    if self.latest.len() >= MAX_RESERVATIONS {
+                        return Ok(None);
+                    }
+                }
+                self.latest.push(request.clone());
+            }
         }
         self.reservations.push(Reservation {
             request: request.clone(),
@@ -203,12 +252,78 @@ impl Journal {
     }
 }
 
+fn eligible_roster(configuration: &Configuration) -> bool {
+    match configuration.voter_sets.as_slice() {
+        [voters] => voters.len() == 2,
+        [_, _] => true,
+        _ => false,
+    }
+}
+
+impl PromiseRequest {
+    fn same_stream(&self, other: &Self) -> bool {
+        self.target == other.target
+            && self.execution == other.execution
+            && (self.execution.is_none() || self.scope == other.scope)
+    }
+
+    fn matches_execution(&self, execution: ProtectedExecution) -> bool {
+        self.target == LossSubject::from(execution.node)
+            && self.sent.origin == execution.boot_origin
+            && self.duration_nanos == LEASE_DURATION_NS
+            && matches!(&self.scope, PromiseScope::Activation { voters, .. }
+                if voters.iter().all(|voter| voter.installation_id == execution.installation_id
+                    && voter.epoch == execution.epoch))
+    }
+}
+
+fn has_committed_execution(tx: &Connection, execution: ProtectedExecution) -> StorageResult<bool> {
+    let Some((_, renewal, _)) =
+        super::renewal::protected_grant(tx, execution.execution_generation)?
+    else {
+        return Ok(false);
+    };
+    if renewal.execution != execution {
+        return Ok(false);
+    }
+    // The local applied scope check authorizes the promise list. The original
+    // grant's roster is used only to validate the committed execution.
+    let rows = Rows::new(
+        tx,
+        #[cfg(test)]
+        None,
+    )
+    .with_renewal_roster(Some(RenewalRosterEvidence {
+        position: renewal.roster,
+        voter_keys_digest: renewal.voter_keys_digest,
+    }));
+    Ok(canaveral_domain::check_lease_renewal(&rows, &renewal)?.is_ok())
+}
+
+fn prune_replies(
+    replies: &mut Vec<PromiseRequest>,
+    tx: &Connection,
+    scopes: &[PromiseScope],
+) -> StorageResult<()> {
+    for reply in std::mem::take(replies) {
+        if let Some(execution) = reply.execution {
+            if scopes.contains(&reply.scope)
+                && super::renewal::protected_grant(tx, execution.execution_generation)?
+                    .is_some_and(|(_, renewal, _)| renewal.execution == execution)
+            {
+                replies.push(reply);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Only consulted for a newly written loss, including the leader's own copy.
-pub(super) fn holds_target(tx: &Connection, target: Uuid) -> StorageResult<bool> {
+pub(super) fn holds_target(tx: &Connection, target: LossSubject) -> StorageResult<bool> {
     Ok(Journal::read(tx)?
         .reservations
         .iter()
-        .any(|hold| hold.request.target.node_id == target))
+        .any(|hold| hold.request.target == target))
 }
 
 pub(super) fn scope_drained(tx: &Connection, scope: &PromiseScope) -> StorageResult<bool> {
@@ -243,6 +358,7 @@ fn recreated_list_drains_holds_from_its_previous_activation() {
     let journal = Journal {
         reservations: vec![Reservation {
             request: PromiseRequest {
+                execution: None,
                 target: LossSubject {
                     node_id: Uuid::from_u128(3),
                     incarnation: 1,
@@ -345,11 +461,17 @@ impl SqliteStore {
                 let _guard = guard;
                 let tx = handle.connection.transaction().map_err(sql_error)?;
                 let mut journal = Journal::read(&tx)?;
+                if request.execution.is_some() {
+                    journal.latest = raft_state(&tx, LATEST_KEY)?.unwrap_or_default();
+                }
                 let result = match journal.observe(&database, gate.as_ref()) {
                     Some(now) => journal.reserve(&tx, local, gate.as_ref(), request, now)?,
                     None => None,
                 };
                 save_raft_state(&tx, KEY, &journal)?;
+                if !journal.latest.is_empty() {
+                    save_raft_state(&tx, LATEST_KEY, &journal.latest)?;
+                }
                 tx.commit().map_err(sql_error)?;
                 Ok(result)
             })

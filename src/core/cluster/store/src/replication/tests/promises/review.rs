@@ -196,6 +196,12 @@ async fn a_new_list_only_voter_refuses_a_promise_for_a_pinned_target() {
         .await
         .unwrap()
         .is_none());
+    let mut successor = promise.clone();
+    successor.target.incarnation += 1;
+    assert_eq!(
+        store.reserve_promise(successor.clone()).await.unwrap(),
+        Some(successor)
+    );
     let mut unrelated = promise;
     unrelated.target.node_id = Uuid::from_u128(29);
     assert_eq!(

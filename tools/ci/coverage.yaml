@@ -1636,11 +1636,13 @@ coverage:
   - capabilities:
       - trait:ConsensusGate.authorize_promise
       - feature:durable-promise-reservations
+      - feature:execution-bound-promise-reservations
       - feature:promise-scope-drain
     checks:
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::promises::restart_before_reply_and_snapshot_keep_the_receivers_hold
+          - canaveral_store::replication::tests::loss_inventory::promises::execution_bound_promise_requires_committed_authority_and_replays_without_a_hold
           - canaveral_store::replication::tests::promises::a_discontinuity_restarts_each_original_hold_and_catch_up_earns_no_time
           - canaveral_store::replication::tests::promises::a_shorter_later_round_cannot_shorten_an_earlier_hold
           - canaveral_store::replication::tests::promises::exact_scope_and_challenge_bind_each_hold_and_fresh_contact_stops_issuance

@@ -17,6 +17,7 @@ async fn request(group: &Group, target: LossSubject) -> PromiseRequest {
     let view = group.node(0).view().await.unwrap();
     PromiseRequest {
         target,
+        execution: None,
         scope: PromiseScope::from_configuration(&view.committed, 0).unwrap(),
         challenge: Uuid::from_u128(235),
         sent: RenewalInstant {

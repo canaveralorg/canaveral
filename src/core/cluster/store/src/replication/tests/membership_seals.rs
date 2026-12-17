@@ -146,6 +146,7 @@ async fn joint_seal_drains_resumes_and_preserves_a_recreated_list() {
     leader.pin_renewal_roster(original).await.unwrap();
     let old = leader.applied_promise_scopes().await.unwrap().remove(0);
     let promise = PromiseRequest {
+        execution: None,
         target: LossSubject {
             node_id: Uuid::from_u128(33_420),
             incarnation: 1,
