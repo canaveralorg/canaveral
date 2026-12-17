@@ -77,33 +77,33 @@ fn interrupted_prepare_cannot_change_or_drop_the_renewal_pin() {
 #[test]
 fn a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge() {
     let control = Control::new();
-    let rig = pinned(&control);
-    rig.prepare_renewable(&control).unwrap();
-    rig.supervise(|binding| {
-        assert_eq!(
-            rig.host.launch(binding, rig.work, |_| panic!(
-                "legacy launch reached control"
-            )),
-            Err(ProtectedRefusal::AdmissionMismatch)
-        );
-        let mut previous = None;
-        for attempt in 0..3 {
+    for attempt in 0..3 {
+        let rig = pinned(&control);
+        rig.prepare_renewable(&control).unwrap();
+        let mut reserved = None;
+        rig.supervise(|binding| {
+            assert_eq!(
+                rig.host.launch(binding, rig.work, |_| panic!(
+                    "legacy launch reached control"
+                )),
+                Err(ProtectedRefusal::AdmissionMismatch)
+            );
             let refused =
                 rig.host
                     .launch_with_renewal(binding, rig.work, &control.trust, |heartbeat| {
+                        reserved = Some(heartbeat);
+                        assert_eq!(
+                            rig.host.abandoned_start(rig.work),
+                            Err(ProtectedRefusal::Storage)
+                        );
                         let mut live = rig.admission;
                         live.execution.execution_generation = heartbeat.execution.generation;
                         live.execution.supervisor_origin = heartbeat.request.origin.supervisor;
                         let mut signed = heartbeat;
                         match attempt {
-                            0 => {
-                                previous = Some(heartbeat);
-                                return None;
-                            }
-                            1 => signed.request = previous.unwrap().request,
-                            _ => {
-                                signed.execution.generation = previous.unwrap().execution.generation
-                            }
+                            0 => return None,
+                            1 => signed.request.challenge += 1,
+                            _ => signed.execution.generation = Uuid::new_v4(),
                         }
                         Some((live, control.grant(signed)))
                     });
@@ -120,15 +120,31 @@ fn a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge
                 Some(Outcome::StartRefused)
             );
             assert_eq!(binding.report().inventory.state(), VmState::Stopped);
-            assert!(rig.host.runs(rig.work).unwrap().is_empty());
-        }
+        });
+        assert_eq!(rig.host.abandoned_start(rig.work), Ok(reserved));
+        assert!(rig.host.runs(rig.work).unwrap().is_empty());
+        rig.supervise(|binding| {
+            assert_eq!(
+                rig.host
+                    .launch_with_renewal(binding, rig.work, &control.trust, |_| panic!(
+                        "recovered an abandoned reservation"
+                    )),
+                Err(ProtectedRefusal::AlreadyPlaced)
+            );
+        });
+    }
+
+    let rig = pinned(&control);
+    rig.prepare_renewable(&control).unwrap();
+    rig.supervise(|binding| {
         let live = rig.launch_renewable(binding, &control);
+        assert_eq!(rig.host.abandoned_start(rig.work), Ok(None));
         let next = binding.renewal_client().record_request(None).unwrap();
         assert_eq!(
             next.execution.generation,
             live.execution.execution_generation
         );
-        assert!(next.term_floor > previous.unwrap().term_floor);
+        assert!(next.term_floor > live.admission.term);
         rig.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
         assert_eq!(
             binding.dispatch(Event::Tick).report.inventory.state(),
@@ -421,7 +437,17 @@ async fn refused_mailbox_keeps_ticking_and_reports_unconfirmed_stop() {
         )
         .unwrap();
         let mut live = host.launch_renewable(&mut binding, &control);
+        let correct = live;
+        assert_eq!(
+            host.host
+                .confirmed_stop(&binding, host.work, &correct, None),
+            Ok(None)
+        );
         live.execution.supervisor_origin += 1;
+        assert_eq!(
+            host.host.confirmed_stop(&binding, host.work, &live, None),
+            Err(ProtectedRefusal::AdmissionMismatch)
+        );
         // Cross the deadline before the first tick. Otherwise an
         // in-flight observation can confirm the driver's own halt
         // before the supervisor attempts the injected stop.
@@ -435,6 +461,11 @@ async fn refused_mailbox_keeps_ticking_and_reports_unconfirmed_stop() {
         let exit =
             host.host
                 .drive_renewals(&mut binding, host.work, &live, &control.trust, receiver);
+        assert_eq!(
+            host.host
+                .confirmed_stop(&binding, host.work, &correct, None),
+            Ok(None)
+        );
         let _ = done.send(exit);
         binding.dispatch(Event::Tick).report.inventory.state()
     });

@@ -272,16 +272,21 @@ fn save_active(tx: &Connection, key: Uuid, grant: &Grant) -> StorageResult<()> {
     Ok(())
 }
 
-pub(crate) fn retire(tx: &Connection, key: Uuid) -> StorageResult<()> {
-    let Some(grant) = active_grant(tx, key)? else {
-        return Ok(());
-    };
-    tx.execute(
-        "DELETE FROM renewal_confirmations WHERE execution_id = ?1",
-        [key.as_bytes().as_slice()],
-    )
-    .map_err(sql_error)?;
-    discard_evidence(tx, grant.confirmation)
+/// A node fence may retire several executions. Read and persist the
+/// shared quorum evidence at most once for this command.
+pub(crate) fn retire(tx: &Connection, keys: impl Iterator<Item = Uuid>) -> StorageResult<()> {
+    let mut positions = Vec::new();
+    for key in keys {
+        if let Some(grant) = active_grant(tx, key)? {
+            tx.execute(
+                "DELETE FROM renewal_confirmations WHERE execution_id = ?1",
+                [key.as_bytes().as_slice()],
+            )
+            .map_err(sql_error)?;
+            positions.push(grant.confirmation);
+        }
+    }
+    discard_confirmations(tx, &positions)
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -315,8 +320,93 @@ fn applied_roster(tx: &Connection, db: &Database) -> StorageResult<Option<Roster
         .transpose()
 }
 
+// Sampling is synchronous even in the final Raft callback. Record any
+// break before returning to an awaiter that may already be cancelled.
+// These counters only qualify a local loss anchor. Startup discards that
+// anchor, so neither the observations nor the counters need persistence.
+#[derive(Default)]
+pub(crate) struct ClockHistory(std::sync::Mutex<ClockState>);
+
+#[derive(Default)]
+struct ClockState {
+    last: Option<RenewalInstant>,
+    generation: u64,
+    anchor_generation: u64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Observation {
+    pub(super) now: Option<RenewalInstant>,
+    pub(super) generation: u64,
+    pub(super) installed: bool,
+    continuous: bool,
+}
+
+impl ClockHistory {
+    #[cfg(test)]
+    pub(super) fn sampling_locked(&self) -> bool {
+        matches!(self.0.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ClockState> {
+        self.0.lock().unwrap_or_else(|poisoned| {
+            let mut state = poisoned.into_inner();
+            state.generation = u64::MAX;
+            state
+        })
+    }
+
+    pub(super) fn sample(&self, gate: &dyn super::ConsensusGate) -> Observation {
+        self.lock().sample(gate)
+    }
+
+    pub(super) fn begin_loss_barrier(&self, gate: &dyn super::ConsensusGate) -> Option<u64> {
+        let mut state = self.lock();
+        let sample = state.sample(gate);
+        // A new origin can start a fresh interval. A lower reading in the
+        // same origin must catch up before the quorum read starts.
+        (sample.now.is_some() && sample.now == state.last && sample.generation != u64::MAX)
+            .then_some(sample.generation)
+    }
+
+    pub(super) fn mark_installed(&self, generation: u64) {
+        self.lock().anchor_generation = generation;
+    }
+
+    fn invalidate(&self) {
+        let mut state = self.lock();
+        state.generation = state.generation.saturating_add(1);
+    }
+}
+
+impl ClockState {
+    fn sample(&mut self, gate: &dyn super::ConsensusGate) -> Observation {
+        let now = gate.renewal_clock();
+        let valid = self.generation != u64::MAX
+            && now.is_some_and(|sample| self.last.is_none_or(|last| continuous(last, sample)));
+        if !valid {
+            self.generation = self.generation.saturating_add(1);
+        }
+        // Keep the high-water mark through missing and regressed samples.
+        // Catching up in the same origin cannot count as elapsed time.
+        if let Some(sample) = now.filter(|sample| {
+            self.last.is_none_or(|last| {
+                last.origin != sample.origin || last.elapsed_nanos <= sample.elapsed_nanos
+            })
+        }) {
+            self.last = Some(sample);
+        }
+        Observation {
+            now,
+            generation: self.generation,
+            installed: self.generation == self.anchor_generation && self.generation != u64::MAX,
+            continuous: valid,
+        }
+    }
+}
+
 fn clock(db: &Database) -> Option<RenewalInstant> {
-    db.gate()?.1.renewal_clock()
+    db.renewal_clock().sample(db.gate()?.1.as_ref()).now
 }
 
 fn continuous(cutoff: RenewalInstant, now: RenewalInstant) -> bool {
@@ -573,13 +663,25 @@ pub(crate) fn observe_applied(tx: &Connection, db: &Database) -> StorageResult<(
 }
 
 pub(crate) fn discard_evidence(tx: &Connection, position: LogPosition) -> StorageResult<()> {
+    discard_confirmations(tx, &[position])
+}
+
+fn discard_confirmations(tx: &Connection, positions: &[LogPosition]) -> StorageResult<()> {
+    if positions.is_empty() {
+        return Ok(());
+    }
     let mut state = read(tx)?;
-    if state
-        .evidence
-        .get(&position.index)
-        .is_some_and(|proof| proof.confirmation == position)
-    {
-        state.evidence.remove(&position.index);
+    let previous = state.evidence.len();
+    for &position in positions {
+        if state
+            .evidence
+            .get(&position.index)
+            .is_some_and(|proof| proof.confirmation == position)
+        {
+            state.evidence.remove(&position.index);
+        }
+    }
+    if previous != state.evidence.len() {
         save_raft_state(tx, STATE, &state)?;
     }
     Ok(())
@@ -823,6 +925,7 @@ impl SqliteStore {
     /// Run a short, synchronous local signer after a fresh quorum read and
     /// the final Raft leadership check. The exact applied command is supplied
     /// by the store. Timeout or leadership change requires a fresh renewal.
+    /// The signer runs under the clock lock and must not reenter the store.
     pub async fn sign_renewal<T: Send + 'static>(
         &self,
         receipt: &LeaderCommandReceipt,
@@ -836,6 +939,7 @@ impl SqliteStore {
 
     /// Run a bounded local check after quorum and durable confirmation checks,
     /// then revalidate authority and invoke the signer synchronously.
+    /// Only the signer runs under the clock lock. It must not reenter the store.
     pub async fn sign_renewal_with_check<P: Send + 'static, T: Send + 'static>(
         &self,
         receipt: &LeaderCommandReceipt,
@@ -870,7 +974,12 @@ impl SqliteStore {
             return Err(RenewalError::RenewalMembershipChanged);
         }
         through.ok_or(RenewalError::ConfirmationUnavailable)?;
-        let before = clock(&self.database);
+        let gate = lane.options.gate.clone();
+        let first = self.database.renewal_clock().sample(gate.as_ref());
+        if !first.continuous {
+            return Err(RenewalError::ClockUnavailable);
+        }
+        let before = first.now;
         super::timeout(lane, async {
             let (boundary, _) = node
                 .get_read_log_id(ReadPolicy::ReadIndex)
@@ -897,11 +1006,15 @@ impl SqliteStore {
                 let tx = handle.connection.transaction().map_err(sql_error)?;
                 let mut state = read(&tx)?;
                 observe(&mut state, applied_roster(&tx, &db)?.as_ref());
-                let result = if recover(&mut state, clock(&db)) {
-                    prepare_signing(&tx, &db, &state, authority, intent, confirmation)?
-                } else {
-                    Err(RenewalError::ClockUnavailable)
-                };
+                let sample = db
+                    .renewal_clock()
+                    .sample(db.gate().ok_or(StoreError::Unavailable)?.1.as_ref());
+                let result =
+                    if recover(&mut state, sample.now) && sample.generation == first.generation {
+                        prepare_signing(&tx, &db, &state, authority, intent, confirmation)?
+                    } else {
+                        Err(RenewalError::ClockUnavailable)
+                    };
                 save_raft_state(&tx, STATE, &state)?;
                 tx.commit().map_err(sql_error)?;
                 Ok(result)
@@ -910,7 +1023,11 @@ impl SqliteStore {
             .map_err(unavailable)??;
         let progress = super::timeout(lane, async { Ok(check.await) })
             .await
-            .map_err(unavailable)??;
+            .map_err(unavailable)?;
+        if matches!(progress, Err(RenewalError::ClockUnavailable)) {
+            self.database.renewal_clock().invalidate();
+        }
+        let progress = progress?;
         let db = self.database.clone();
         let (guard, result, clock_discontinuous) = node
             .with_raft_state(move |state| {
@@ -921,7 +1038,12 @@ impl SqliteStore {
                 {
                     (Err(RenewalError::ConfirmationUnavailable), false)
                 } else {
-                    match signing_clock(before, cutoff, clock(&db)) {
+                    // A concurrent cutoff read must not invalidate the
+                    // interval between this observation and signing.
+                    let mut history = db.renewal_clock().lock();
+                    let last = history.sample(gate.as_ref());
+                    let after = last.now.filter(|_| last.generation == first.generation);
+                    match signing_clock(before, cutoff, after) {
                         SigningClock::Advanced => (Ok(sign(evidence, &command, progress)), false),
                         SigningClock::Stationary => (Err(RenewalError::ClockUnavailable), false),
                         SigningClock::Discontinuous => (Err(RenewalError::ClockUnavailable), true),

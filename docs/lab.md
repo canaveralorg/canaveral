@@ -152,7 +152,7 @@ has 4 vCPUs, 6 GiB of RAM and a 30 GiB sparse disk.
 
 - Free memory, from `memory_pressure` and `hw.memsize`, is at least 8 GiB
   for the host plus the memory of each guest about to boot: this guest in
-  the default profile, the remaining cluster guests in the cluster profile.
+  the default profile, the remaining slots in the cluster and phase1 profiles.
 - The one-minute load average is below 12.
 - Free space on the Lima volume covers the maximum disk size of every
   instance in the lab home, as Lima reports it, plus the requested disk,
@@ -162,6 +162,45 @@ has 4 vCPUs, 6 GiB of RAM and a 30 GiB sparse disk.
 - At most two guests are active in the default profile. The cluster
   profile allows three, all created with that profile in a dedicated home,
   and leaves four logical CPUs for the host after every active VM.
+
+### Phase 1 nested KVM profile
+
+Opt in with `CANAVERAL_LAB_PROFILE=phase1` and a short, absolute
+`CANAVERAL_LAB_HOME` that does not exist yet. The harness creates a
+private home dedicated to this profile. Use the same values for
+`start`, `stop`, `list`, `clean` and `destroy`. The phase1 home
+cannot be used with the default or cluster profile, and phase1 cannot
+use their homes. Every slot requires nested virtualisation.
+
+| Slots | Intended role | vCPUs each | RAM each | Sparse disk each |
+| --- | --- | --- | --- | --- |
+| `cnv-lab-c1` through `cnv-lab-c4` | Control voter | 1 | 2 GiB | 16 GiB |
+| `cnv-lab-h1`, `cnv-lab-h2` | Host only | 2 | 4 GiB | 16 GiB |
+
+These shapes are unmeasured. Provisioning includes QEMU and network
+tools and skips the Node and Rust downloads. Use prebuilt Linux ARM64 binaries and keep
+builds outside these guests. Role metadata identifies each slot for the
+harness. Runtime setup must enrol each guest in its intended role.
+
+Before creating or starting a guest, the harness budgets for all six
+slots even when the rehearsal uses five. On an otherwise idle Mac with a
+fresh Lima home, the minimum is 12 logical CPUs, 24 GiB of free memory,
+146 GiB free on the Lima volume and one-minute load below 12. The CPU
+check counts active Lima guests across homes and leaves four logical CPUs
+free. The memory check adds stopped and uncreated slots to the 8 GiB
+host reserve. The disk check credits allocated blocks of existing slot
+disks against their maxima and leaves a 50 GiB margin. Missing,
+inconsistent or unreadable inventory refuses the boot. These are checks
+at create or start time, so avoid starting other VMs during setup.
+
+See the [phase 1 setup](../tools/lab/cluster.md#phase-1-capacity-preflight)
+for commands and the limits of the rehearsal evidence. Use
+[`lab stage`](../tools/lab/cluster.md#stage-the-phase-1-runtime) to deliver
+the same pinned Linux ARM64 runtime to every slot without a native build
+in a guest. It verifies the daemon, CLI, QEMU helper and native boot
+test. With separate operator approval, [`lab boot-probe`](../tools/lab/cluster.md#probe-the-stateless-vm-on-both-hosts)
+boots the same stateless VM on each workload host and checks the serial
+marker, pause, resume and stop. The probe leaves the control slots alone.
 
 ### Recovery states
 

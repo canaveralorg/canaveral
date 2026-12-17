@@ -10,9 +10,15 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+#[derive(Default)]
+struct CommandWrites {
+    nodes: BTreeMap<Uuid, Option<Node>>,
+    retired_vms: Vec<Uuid>,
+}
+
 pub(crate) struct Rows<'db> {
     connection: &'db Connection,
-    node_writes: Option<BTreeMap<Uuid, Option<Node>>>,
+    writes: Option<CommandWrites>,
     #[cfg(test)]
     fault: Option<&'db crate::tests::Fault>,
 }
@@ -24,19 +30,28 @@ impl<'db> Rows<'db> {
     ) -> Self {
         Self {
             connection,
-            node_writes: None,
+            writes: None,
             #[cfg(test)]
             fault,
         }
     }
 
-    pub(crate) fn track_node_writes(&mut self) {
-        self.node_writes = Some(BTreeMap::new());
+    pub(crate) fn track_command_writes(&mut self) {
+        self.writes = Some(CommandWrites::default());
+    }
+
+    /// Actual retirement staged by this apply, never inferred from an
+    /// accepted receipt or version-conflict response.
+    pub(crate) fn retired_vms(&self) -> &[Uuid] {
+        self.writes
+            .as_ref()
+            .map_or(&[], |writes| &writes.retired_vms)
     }
 
     pub(crate) fn node_writes(&self) -> Option<&BTreeMap<Uuid, Option<Node>>> {
-        self.node_writes
+        self.writes
             .as_ref()
+            .map(|writes| &writes.nodes)
             .filter(|writes| !writes.is_empty())
     }
 
@@ -174,15 +189,28 @@ impl Transaction for Rows<'_> {
         })) = &key
         {
             if self
-                .node_writes
+                .writes
                 .as_ref()
-                .is_some_and(|writes| !writes.contains_key(id))
+                .is_some_and(|writes| !writes.nodes.contains_key(id))
             {
                 let before = self.node(*id)?;
-                self.node_writes
+                self.writes
                     .as_mut()
-                    .expect("tracking node writes")
+                    .expect("tracking command writes")
+                    .nodes
                     .insert(*id, before);
+            }
+        }
+        if let (Some(writes), RecordKey::LeaseAdmission(id), Record::LeaseLedger(ledger)) =
+            (&mut self.writes, &key, &record)
+        {
+            if ledger.retired() && ledger.admission().binding == canaveral_domain::LeaseBinding::Vm
+            {
+                let generation = ledger.admission().execution.execution_generation;
+                if generation != id.get() {
+                    return Err(StoreError::Corrupt);
+                }
+                writes.retired_vms.push(generation);
             }
         }
         let encoded_key = encode(&key)?;
