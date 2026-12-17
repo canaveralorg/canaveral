@@ -1069,7 +1069,10 @@ that restarts below the durable grant reading in the same clock origin must
 catch up before it can establish the new barrier. If the next grant applies
 without a clock reading, the optional local `pending_watermark` field keeps
 the previous reading across restart. It cannot authorize signing or supply
-the missing cutoff. Recovery must sample and persist a new cutoff.
+the missing cutoff. Recovery must sample and persist a new cutoff. An older
+binary ignores the field, so a node rolled back below this version loses the
+watermark. Once loss is enabled in production, such a rollback must either
+restart every loss wait or be refused.
 
 Use a suspend-counting clock that reports uncertainty and changes origin whenever
 elapsed continuity is lost. Each replica persists its own cutoff and revision
