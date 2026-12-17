@@ -24,7 +24,7 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         ..
     } = RenewalFixture::start().await;
     let endpoint = listener.local_addr().unwrap();
-    let lane = Arc::new(renewal::Lane::for_single_voter(&store).await.unwrap());
+    let lane = Arc::new(renewal::Lane::for_fixed_roster(&store).await.unwrap());
     let state = MemberState::placement_fixture(endpoint, authority.certificate, issued)
         .with_placement_checkpoint(checkpoint.clone());
     let object = host_vm(subject, 0);
@@ -54,7 +54,7 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         subject,
     };
     let (terminal, next, admission, retry) =
-        supervise(&store, &client, &checkpoint, work, false).await;
+        supervise(&store, &client, &checkpoint, work, false, async |_| {}).await;
     let generation = terminal.execution.execution_generation;
     let report = terminal.report;
     assert_eq!(report.exits, 1);
@@ -166,7 +166,7 @@ async fn a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart() {
         ..
     } = RenewalFixture::start().await;
     let endpoint = listener.local_addr().unwrap();
-    let lane = Arc::new(renewal::Lane::for_single_voter(&store).await.unwrap());
+    let lane = Arc::new(renewal::Lane::for_fixed_roster(&store).await.unwrap());
     let state = MemberState::placement_fixture(endpoint, authority.certificate, issued)
         .with_placement_checkpoint(checkpoint.clone());
     let object = host_vm(subject, 0);
@@ -553,6 +553,7 @@ async fn supervise(
     checkpoint: &Checkpoint,
     work: PermanentWork,
     drain: bool,
+    before_expiry: impl AsyncFnOnce(Heartbeat),
 ) -> (placement::VmStop, Heartbeat, LeaseAdmission, VmClaim) {
     let directory = tempfile::tempdir().unwrap();
     let subject = client.subject;
@@ -597,16 +598,6 @@ async fn supervise(
         serial_log: false,
         agent_channel: true,
         additional_devices: vec![],
-    };
-    let trust = if trust.configuration().roster.keys.len() == 4 {
-        // The ordinary setup must still reject even a valid four-voter checkpoint.
-        assert!(host
-            .prepare_for_renewal(&*driver, work, &spec, &trust)
-            .is_err());
-        assert!(driver.list().unwrap().is_empty());
-        HostRenewalTrust::for_vm_lab(checkpoint).unwrap()
-    } else {
-        trust
     };
     host.prepare_for_renewal(&*driver, work, &spec, &trust)
         .unwrap();
@@ -783,6 +774,7 @@ async fn supervise(
             // The owner continues to hold this execution until expiry.
             transport.record_request(None).await.unwrap().unwrap();
         }
+        before_expiry(renewed).await;
         drop(transport);
         driver.advance(Duration::from_nanos(advance));
         (completion.await.unwrap(), next)
@@ -913,11 +905,11 @@ async fn drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_sto
         .await
         .work();
     let destination_revision = ensure_vm_capacity(&store, operator, destination.subject).await;
-    let lane = Arc::new(renewal::Lane::for_single_voter(&store).await.unwrap());
+    let lane = Arc::new(renewal::Lane::for_fixed_roster(&store).await.unwrap());
     let (stop, server) =
         serve_renewal_listener(listener, store.clone(), directory.path().to_owned(), lane);
     let (first, renewed, admitted, first_claim) =
-        supervise(&store, &source, &checkpoint, work, true).await;
+        supervise(&store, &source, &checkpoint, work, true, async |_| {}).await;
     let authority = store.leader_command_authority().await.unwrap();
     let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
     let command = renewal::prepare(renewed, &roster, admitted, authority).unwrap();
@@ -1007,8 +999,15 @@ async fn drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_sto
     assert_eq!(store.renewal_cutoff().await.unwrap(), Some(cutoff));
     assert!(source.authorize(first_claim).await.is_err());
     let replacement = move_stopped(&store, &source, &destination, work, destination_revision).await;
-    let (second, renewed, current, _) =
-        supervise(&store, &destination, &checkpoint, replacement, false).await;
+    let (second, renewed, current, _) = supervise(
+        &store,
+        &destination,
+        &checkpoint,
+        replacement,
+        false,
+        async |_| {},
+    )
+    .await;
     let authority = store.leader_command_authority().await.unwrap();
     let command = renewal::prepare(renewed, &roster, current, authority).unwrap();
     let destination_receipt = store
@@ -1132,11 +1131,7 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
     let mut listeners = Vec::new();
     let mut addresses = Vec::new();
     for (store, voter) in stores.iter().zip(&mut voters) {
-        assert!(matches!(
-            renewal::Lane::for_single_voter(store).await,
-            Err(renewal::StartupRefusal::RequiresSingleVoter)
-        ));
-        let lane = renewal::Lane::for_vm_lab(store).await.unwrap();
+        let lane = renewal::Lane::for_fixed_roster(store).await.unwrap();
         assert!(lane.permits_placement(&roster, LeaseBinding::Vm));
         for different in &changed {
             assert!(!lane.permits_placement(different, LeaseBinding::Vm));
@@ -1146,7 +1141,7 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
             LeaseBinding::Container {
                 work,
                 launch: Fingerprint::of(b"container"),
-            }
+            },
         ));
         let listener = voter.listener.take().unwrap();
         addresses.push(listener.local_addr().unwrap());
@@ -1167,9 +1162,65 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
     for (address, voter) in addresses.iter().zip(&voters) {
         drop(connect_heartbeat(*address, &voter.ca.certificate, (&source.key, &issued)).await);
     }
-    let (first, renewed, admitted, first_claim) =
-        supervise(store, &source, &checkpoint, work, true).await;
     let authority = store.leader_command_authority().await.unwrap();
+    let refuse_through_one_way_split = async |request: Heartbeat| {
+        use super::super::renewal_replication_tests::send_heartbeat;
+        use canaveral_store::replication::{
+            ControlEndpoints, MembershipChange, MembershipError, MembershipIntent,
+        };
+        assert_eq!(
+            store
+                .prepare_membership(MembershipIntent {
+                    operation_id: Uuid::new_v4(),
+                    expected_revision: authority.membership,
+                    change: MembershipChange::UpdateEndpoints {
+                        identity: voters[old].subject.replication_identity(),
+                        endpoints: ControlEndpoints::default(),
+                        leaf_spki: None,
+                    },
+                })
+                .await,
+            Err(MembershipError::PolicyRefused)
+        );
+        let mut stream = connect_heartbeat(
+            addresses[old],
+            &voters[old].ca.certificate,
+            (&source.key, &issued),
+        )
+        .await;
+        let leader = voters[old].subject.node_id;
+        let followers = voters
+            .iter()
+            .map(|voter| voter.subject.node_id)
+            .filter(|&id| id != leader);
+        for id in followers.clone() {
+            network.cut(id, leader, true);
+        }
+        let attempt = renewal::Attempt::new(authority.term, false);
+        send_heartbeat(&mut stream, request, Some(attempt)).await;
+        let reply = read_frame::<Reply>(&mut stream, REPLY_LIMIT).await.unwrap();
+        for id in followers {
+            network.cut(id, leader, false);
+        }
+        assert!(matches!(
+            reply,
+            Reply::RenewalRefused {
+                reason: renewal::Refused::Unavailable,
+                ..
+            } | Reply::Rejected {
+                code: ErrorCode::Unavailable
+            }
+        ));
+    };
+    let (first, renewed, admitted, first_claim) = supervise(
+        store,
+        &source,
+        &checkpoint,
+        work,
+        true,
+        refuse_through_one_way_split,
+    )
+    .await;
     let command = renewal::prepare(renewed, &roster, admitted, authority).unwrap();
     let receipt = store
         .lookup_renewal_confirmation(authority.term, &command)
@@ -1291,8 +1342,15 @@ async fn four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_l
         state: MemberState::vm_lab(addresses[new], other, &checkpoint),
     };
     let replacement = move_stopped(successor, &source, &destination, work, revision).await;
-    let (second, next, current, _) =
-        supervise(successor, &destination, &checkpoint, replacement, false).await;
+    let (second, next, current, _) = supervise(
+        successor,
+        &destination,
+        &checkpoint,
+        replacement,
+        false,
+        async |_| {},
+    )
+    .await;
     assert_eq!(first.execution.workload_id, second.execution.workload_id);
     assert_ne!(
         first.execution.execution_generation,

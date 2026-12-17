@@ -486,7 +486,13 @@ fn check_append(
     };
     let entries = gate_entries(suffix);
     let term = vote.leader_id().term;
-    if (entries.iter().any(|entry| entry.voter_sets.is_some())
+    if ((entries.iter().any(|entry| entry.voter_sets.is_some())
+        || suffix.iter().any(|entry| {
+            matches!(
+                entry.payload,
+                raft::Payload::Normal(raft::Prepared::MembershipIntent(_))
+            )
+        }))
         && super::renewal::roster_pinned(tx)?)
         || gate.check(GateRequest::Append {
             leader,

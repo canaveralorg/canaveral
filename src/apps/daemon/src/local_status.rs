@@ -1,6 +1,6 @@
 use crate::{local, local_cli::Failure, private_file};
 use canaveral_domain::{Actor, CredentialKind, Query, QueryKind, Store, View};
-use canaveral_store::SqliteStore;
+use canaveral_store::{replication::RenewalRosterPin, SqliteStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -28,6 +28,8 @@ struct Report {
     raft_running: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     raft_leader: Option<RaftLeader>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    renewal_roster_pin: Option<RenewalRosterPin>,
     #[serde(default)]
     member: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -121,7 +123,7 @@ impl Monitor {
                 tracing::error!("local Raft has stopped");
                 stopped_logged = true;
             }
-            let (installation_name, raft_leader) = tokio::join!(
+            let (installation_name, raft_leader, renewal_roster_pin) = tokio::join!(
                 async {
                     if running == Some(true) {
                         installation_status(store, setup_file).await
@@ -130,6 +132,13 @@ impl Monitor {
                     }
                 },
                 observe_leader(store, replicated, running),
+                async {
+                    if replicated {
+                        store.renewal_roster_pin().await.ok().flatten()
+                    } else {
+                        None
+                    }
+                },
             );
             let report = Report {
                 state_directory: self.state_directory.clone(),
@@ -142,6 +151,7 @@ impl Monitor {
                 snapshot_last_index: health.and_then(|health| health.snapshot_last_index),
                 raft_running: running,
                 raft_leader: Some(raft_leader),
+                renewal_roster_pin,
                 member: false,
                 installation_name,
             };
@@ -166,6 +176,7 @@ impl Monitor {
             raft_leader: Some(RaftLeader::Unknown {
                 reason: LeaderUnknown::NotReplicated,
             }),
+            renewal_roster_pin: None,
             member: true,
             installation_name: None,
         };
@@ -290,6 +301,7 @@ pub(crate) fn inspect(state: &Path, runtime: &Path) -> Result<Value, Failure> {
         "daemonRunning": daemon_running,
         "raftRunning": report.as_ref().filter(|_| live).and_then(|report| report.raft_running),
         "raftLeader": raft_leader,
+        "renewalRosterPin": report.as_ref().filter(|_| live).and_then(|report| report.renewal_roster_pin),
         "mesh": crate::node_enrolment::mesh::status(runtime, state, live),
     });
     if let Some(name) = report

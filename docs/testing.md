@@ -327,6 +327,15 @@ node tools/ci/check-coverage.mjs
 
 ## Time, seeds and flakes
 
+The fixed-roster renewal fixtures use directed in-memory Raft links and real
+loopback enrolment TLS. They exercise a deposed issuer across two elections,
+an observed clock-origin change, and a one-way reply cut while a memory-backed
+VM runs under its supervisor. The store fixture advances its injected clock
+and drops one voter's replies after ReadIndex to test both signing guards
+independently. The durable daemon fixture checks cold-start pin reports on
+promoted voters. The native Phase 1 timing and replacement trials remain in
+the [cluster rehearsal](../tools/lab/cluster.md).
+
 Use logical or injected clocks for expiry, backoff and retries. For
 multi-process tests, wait for a readiness line, acknowledgement, socket
 frame or other observable transition. If no event is available, poll the

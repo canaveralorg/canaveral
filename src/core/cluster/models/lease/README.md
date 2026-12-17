@@ -1335,6 +1335,14 @@ distinct TLC states unless the entry is marked native or contract-only.
 
 ### Order for clearing the remaining packages
 
+The fixed-roster daemon path uses a fresh ReadIndex round in the
+confirmation term, bounds the round with the suspend-counting clock
+and refuses when a pinned voter's observed-loss counter changes.
+The [implementation checks](refinement.md#required-implementation-tests)
+exercise the two rules independently. The [operator pin check](../../../../apps/daemon/README.md#protected-execution-heartbeats)
+precedes protected placement. Authenticated roster activation and
+lease-aware membership remain separate work.
+
 The model and interface work for (e) can proceed alongside the
 composed proof for (d). Once both are available, fixed-roster failover
 can be checked alongside membership. Joint recovery remains refused.

@@ -28,3 +28,6 @@ one pinned roster. The supervisor persists outstanding requests before sending
 and retains the greatest valid send-time deadline. The report carries a durable
 `ProtectedLeaseExpired` occurrence per expired execution. The daemon owns
 transport, control signing, and API and dashboard projection.
+If control cannot supply a valid grant, including when a former leader
+still answers connections, the supervisor stops the workload by the existing
+deadline and records expiry for that execution.

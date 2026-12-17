@@ -2,6 +2,60 @@ use super::*;
 
 const WAIT: u64 = 5;
 
+#[tokio::test(start_paused = true)]
+async fn signing_refuses_an_aged_round_or_observed_voter_loss() {
+    let (group, authority) = make_loss_group(319, tempfile::tempdir().unwrap()).await;
+    let store = group.node(0);
+    let lane = store.replication.as_ref().unwrap();
+    let gate = &group.gates[0];
+    let grant = store
+        .propose_leader_command(
+            authority,
+            heartbeat_fixture(store, 9_550, "Fresh ReadIndex"),
+        )
+        .await
+        .unwrap();
+    let cutoff = store.renewal_cutoff().await.unwrap();
+    let from = group.id(1);
+    let to = group.id(0);
+    let bound = u64::try_from(DEFAULT_RENEWAL_FRESHNESS.as_nanos()).unwrap();
+
+    for (offset, elapsed, lose_reply, expected) in [
+        (0, bound, false, Ok(())),
+        (1, bound + 1, false, Err(RenewalError::MajorityContactStale)),
+        (2, 1, true, Err(RenewalError::MajorityContactStale)),
+        (3, 1, false, Ok(())),
+    ] {
+        let start = 100 + offset * (bound + 2);
+        loss_clock(gate, 100, start);
+        let result = store
+            .sign_renewal_with_check(
+                &grant,
+                async {
+                    // This hook runs only once a new quorum round completed.
+                    if lose_reply {
+                        group.network.cut(from, to, true);
+                        let reply = lane
+                            .rpc(&group.peer(1), Request::Progress, Duration::from_millis(20))
+                            .await;
+                        group.network.cut(from, to, false);
+                        assert!(reply.is_err());
+                    }
+                    loss_clock(gate, 100, start + elapsed);
+                    Ok(())
+                },
+                |_, _, ()| (),
+            )
+            .await;
+        assert_eq!(
+            result, expected,
+            "age {elapsed}, observed loss {lose_reply}"
+        );
+        assert_eq!(store.renewal_cutoff().await.unwrap(), cutoff);
+    }
+    group.close().await;
+}
+
 async fn assert_loss_wait(group: &Group, voter: usize, cutoff: RenewalCutoff, start: u64) {
     let store = group.node(voter);
     let gate = &group.gates[voter];

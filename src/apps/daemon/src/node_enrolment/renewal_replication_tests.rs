@@ -715,6 +715,9 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
     let checkpoint = control_proof::current(&stores[old]).await.unwrap();
     let client = voters[0].subject;
     let endpoints = voters.iter().map(TestVoter::address).collect::<Vec<_>>();
+    for store in &stores {
+        renewal::Lane::for_fixed_roster(store).await.unwrap();
+    }
     let follower = (old + 1) % voters.len();
     let mut servers = vec![voters[follower].serve(stores[follower].clone())];
     assert_follower_refuses(
@@ -752,15 +755,51 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
         .lookup_renewal_confirmation(old_authority.term, &command)
         .await
         .unwrap();
+    let mut lane = renewal::Lane::for_fixed_roster(&stores[old]).await.unwrap();
+    let samples = AtomicU64::new(0);
+    lane.test_clock = Some(Arc::new(move || {
+        let next = samples.fetch_add(1, Ordering::AcqRel);
+        (
+            Uuid::from_u128(100 + u128::from(next)),
+            canaveral_supervisor::Instant(next),
+        )
+    }));
+    let signer = &voters[old].ca;
+    assert!(matches!(
+        renewal::grant(
+            &stores[old],
+            &checkpoint,
+            heartbeat,
+            (&signer.certificate, &signer.private_key),
+            renewal::Attempt::new(old_authority.term, true),
+            &Arc::new(lane),
+        )
+        .await,
+        Err(renewal::Refused::ClockUnavailable)
+    ));
     let mut stream =
         heartbeat_connection(endpoints[old], &voters[old].ca.certificate, &voters[0]).await;
-    let old_id = voters[old].subject.node_id;
-    for (index, voter) in voters.iter().enumerate() {
-        if index != old {
-            network.cut(old_id, voter.subject.node_id, true);
-            network.cut(voter.subject.node_id, old_id, true);
+    let ids = voters
+        .iter()
+        .map(|voter| voter.subject.node_id)
+        .collect::<Vec<_>>();
+    let partition = |target: usize, outgoing: bool, incoming: bool| {
+        let id = ids[target];
+        for (index, &peer) in ids.iter().enumerate() {
+            if index != target {
+                network.cut(id, peer, outgoing);
+                network.cut(peer, id, incoming);
+            }
         }
-    }
+    };
+    // The local term and committed receipt still agree. The leader can send
+    // Raft frames, but a fresh round cannot receive a majority of replies.
+    partition(old, false, true);
+    assert!(stores[old]
+        .sign_renewal(&old_receipt, |_, _| panic!("one-way split reached signing"))
+        .await
+        .is_err());
+    partition(old, true, true);
     let new = elected(&voters, &stores, Some(old)).await;
     assert!(stores[old]
         .sign_renewal(&old_receipt, |_, _| {
@@ -819,9 +858,10 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
             ..
         }
     ));
-    if new != follower {
-        servers.push(voters[new].serve(stores[new].clone()));
-    }
+    let third = (0..voters.len())
+        .find(|&index| index != old && index != follower)
+        .unwrap();
+    servers.push(voters[third].serve(stores[third].clone()));
     let stale = heartbeat_exchange(
         endpoints[new],
         &voters[new].ca.certificate,
@@ -855,6 +895,26 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
     assert!(after.renewal.term > before.renewal.term);
     assert!(after.renewal.index > before.renewal.index);
     assert_eq!(after.issuer, voters[new].subject.node_id);
+
+    // An alternate majority forms when the first leader returns and the
+    // successor loses contact. The same heartbeat has the same expiry.
+    partition(old, false, false);
+    partition(new, true, true);
+    let last = elected(&voters, &stores, Some(new)).await;
+    let grant = verified_grant(
+        propose_over_mtls(
+            &voters,
+            last,
+            endpoints[last],
+            heartbeat,
+            Some(after.renewal.term),
+        )
+        .await,
+        &checkpoint,
+    );
+    assert_eq!(grant.heartbeat, heartbeat);
+    assert!(grant.renewal.term > after.renewal.term);
+    assert_eq!(grant.issuer, voters[last].subject.node_id);
     for (stop, server) in servers {
         stop.send(()).unwrap();
         server.await.unwrap();

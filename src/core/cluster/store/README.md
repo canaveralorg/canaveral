@@ -1251,6 +1251,10 @@ and its local attribution, obtains a fresh ReadIndex, and rechecks leadership,
 roster, applied boundary and clock before calling the local signer with the
 original command. The sample immediately before signing must advance past
 both the sample before ReadIndex and the durable cutoff in the same origin.
+The elapsed interval from before ReadIndex through signing must stay within
+`ReplicationOptions::renewal_freshness`. The round carries the receipt's term
+and signing refuses any observed loss of contact with a pinned voter during
+that interval, even if a majority is still reachable.
 An equal sample refuses signing and preserves the cutoff. Recovery accepts
 nondecreasing samples. An inherited confirmation may apply and be found in
 history. Signing requires a confirmation committed in the current term.
@@ -1277,7 +1281,8 @@ proposals and physical stop validation remain outside this fixture.
 `sign_renewal_with_check` gives the daemon a bounded local check after the
 quorum read and confirmation validation. The store rechecks leadership,
 membership, the committed frontier and clock continuity before calling the
-synchronous signer.
+synchronous signer. Use `renewal_roster_pin` for a read-only local diagnostic
+of the pin revision and any persisted membership refusal.
 
 The lane clock drives these timings and compaction retries. Openraft's
 leader lease, last-quorum-acknowledged time and metrics use Tokio's monotonic

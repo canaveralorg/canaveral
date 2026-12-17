@@ -258,8 +258,9 @@ impl Session {
         let mut stop_reader = stop.clone();
         let mut stop_writer = stop.clone();
         let local = lane.local;
+        let reader_owner = owner.clone();
         tokio::spawn(async move {
-            let _ = async {
+            let result = async {
                 loop {
                     let frame = tokio::select! {
                         _ = stop_reader.wait_for(|closed| *closed) => break,
@@ -299,9 +300,15 @@ impl Session {
                 Ok::<_, io::Error>(())
             }
             .await;
+            if result.is_err() {
+                if let Some(lane) = reader_owner.upgrade() {
+                    lane.record_renewal_peer_loss(reader.peer.node_id);
+                }
+            }
             reader.stop();
         });
         let clock = lane.options.clock.clone();
+        let writer_owner = owner.clone();
         tokio::spawn(async move {
             let mut output = output;
             loop {
@@ -318,6 +325,9 @@ impl Session {
                     result = deadline(clock.as_ref(), FRAME_TIMEOUT, send.send(frame)) => result,
                 };
                 if sent.is_err() {
+                    if let Some(lane) = writer_owner.upgrade() {
+                        lane.record_renewal_peer_loss(writer.peer.node_id);
+                    }
                     break;
                 }
             }
