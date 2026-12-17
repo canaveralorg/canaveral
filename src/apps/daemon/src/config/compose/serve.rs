@@ -682,7 +682,7 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 std::future::pending::<()>().await;
             };
             let result = tokio::select! {
-                _ = monitor.run(&store, Some(path.as_path())) => Err(local("local status monitor stopped")),
+                _ = monitor.run(&store, Some(path.as_path()), replication.is_some()) => Err(local("local status monitor stopped")),
                 result = control_plane => result,
                 result = inventory => result,
                 _ = replica_transport => Err(local("replication trust refresh stopped")),
