@@ -1,10 +1,11 @@
 use crate::SqliteStore;
 use canaveral_domain::persistence::{
-    lab_loss_timing, loss_timing_profile, node_row, protected_host_liveness, protected_host_loss,
+    installation_epoch, lab_loss_timing, loss_timing_profile, node_row, protected_host_liveness,
+    protected_host_loss,
 };
 use canaveral_domain::{
     LossTimingProfile, NodeActor, NodeState, ProtectedHostLiveness, ProtectedHostLoss,
-    StorageResult, LEASE_EPOCH,
+    StorageResult, StoreError,
 };
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -37,16 +38,20 @@ impl SqliteStore {
         Option<LossTimingProfile>,
         bool,
     )> {
-        let installation = self.identity().installation_id;
+        let marker = self.marker();
         self.database
             .snapshot(move |rows| {
+                let epoch = installation_epoch(rows)?;
+                if epoch != marker.epoch {
+                    return Err(StoreError::Corrupt);
+                }
                 let profile = loss_timing_profile(rows)?;
                 let mut hosts = BTreeMap::<NodeActor, HostInventory>::new();
                 rows.visit_lease_inventory(|ledger| {
                     let execution = ledger.admission().execution;
                     let host = hosts.entry(execution.node).or_default();
-                    let same_epoch =
-                        execution.epoch == LEASE_EPOCH && execution.installation_id == installation;
+                    let same_epoch = execution.epoch == epoch
+                        && execution.installation_id == marker.installation_id;
                     if same_epoch && !ledger.retired() {
                         host.active.get_or_insert(execution.execution_generation);
                     }

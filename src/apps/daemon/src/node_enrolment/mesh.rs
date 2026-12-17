@@ -1311,7 +1311,7 @@ pub(super) async fn drive<F, Fut>(
                     // Burn the provisioning permission before any revision
                     // can be reserved in the local journal.
                     identity.published(directory)?;
-                    lane.apply(plan).await
+                    lane.apply(plan, turn).await
                 }
                 Ok(Err(Failure::Api(ErrorCode::InvalidCredentials))) => lane.fence().await,
                 _ => lane.status().await,

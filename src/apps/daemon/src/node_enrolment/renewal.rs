@@ -829,6 +829,12 @@ pub(super) async fn grant(
     })?;
     lane.check_position(authority.membership)?;
     if attempt.term != authority.term {
+        tracing::debug!(
+            expected_term = attempt.term,
+            leader = %authority.leader.node_id,
+            term = authority.term,
+            "leadership changed before renewal proposal"
+        );
         return Err(Refused::Unavailable);
     }
     let admission = if lane.feature == OrdinaryRenewal::LeaseAware {

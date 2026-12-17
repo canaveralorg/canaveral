@@ -1384,6 +1384,7 @@ pub(super) async fn exchange(
             Reply::Checkpoint { .. }
             | Reply::Renewal { .. }
             | Reply::RenewalReady { .. }
+            | Reply::PromiseV1 { .. }
             | Reply::RenewalRefused { .. }
             | Reply::MeshV1 { .. }
             | Reply::IngressV1 { .. }

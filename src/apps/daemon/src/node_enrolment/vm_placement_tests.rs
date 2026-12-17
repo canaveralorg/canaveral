@@ -1243,8 +1243,10 @@ async fn move_stopped(
     PermanentWork { permit, ..work }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn four_voters_accept_abandonment_after_the_initial_grant() {
+    use tracing_subscriber::{filter::filter_fn, prelude::*};
+
     let _cluster = CLUSTER.lock().await;
     let (mut voters, stores, _network, operator) = four_vm_voters().await;
     let leader = elected(&voters, &stores, None).await;
@@ -1265,6 +1267,18 @@ async fn four_voters_accept_abandonment_after_the_initial_grant() {
     let voter = &mut voters[leader];
     let listener = voter.listener.take().unwrap();
     let endpoint = listener.local_addr().unwrap();
+    let trace = tracing_subscriber::fmt::layer()
+        .without_time()
+        .with_ansi(false)
+        .with_test_writer()
+        .with_filter(filter_fn(|metadata| {
+            let target = metadata.target();
+            target == "canaveral_store::replication::renewal"
+                || target.ends_with("::node_enrolment::first_placement")
+                || target.ends_with("::node_enrolment::renewal")
+        }));
+    // The listener's connection tasks run on this test thread too.
+    let subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(trace));
     let lane = Arc::new(renewal::Lane::for_fixed_roster(store).await.unwrap());
     let (stop, server) = serve_renewal_listener(
         listener,
@@ -1285,10 +1299,32 @@ async fn four_voters_accept_abandonment_after_the_initial_grant() {
         heartbeat,
         retry: false,
     };
-    assert!(matches!(
-        client.authorize(claim).await.unwrap(),
-        placement::Reply::Authority { .. }
-    ));
+    let reply = match client.authorize(claim).await {
+        Ok(reply) => reply,
+        Err(error) => {
+            let leader = store
+                .renewal_leader_hint()
+                .await
+                .ok()
+                .map(|peer| peer.node_id);
+            let term = match stores
+                .iter()
+                .find(|peer| Some(peer.marker().node_id) == leader)
+            {
+                Some(peer) => peer
+                    .leader_command_authority()
+                    .await
+                    .ok()
+                    .map(|authority| authority.term),
+                None => None,
+            };
+            panic!(
+                "initial VM authorization failed: {error:?}; observed leader={leader:?}, term={term:?}"
+            );
+        }
+    };
+    drop(subscriber);
+    assert!(matches!(reply, placement::Reply::Authority { .. }));
     let execution_generation = heartbeat.execution.generation;
     assert!(admission_for_execution(store, execution_generation)
         .await
