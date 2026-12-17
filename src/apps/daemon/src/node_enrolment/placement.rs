@@ -57,6 +57,12 @@ pub(super) enum Request {
     AuthorizeVm {
         claim: Box<super::first_placement::VmClaim>,
     },
+    #[cfg(any(test, feature = "native-host-fixture"))]
+    AbandonVmStart {
+        nonce: Uuid,
+        work: PermanentWork,
+        heartbeat: Box<canaveral_supervisor::renewal::Heartbeat>,
+    },
     FenceFloor {
         nonce: Uuid,
         executions: Vec<Uuid>,
@@ -119,6 +125,11 @@ pub(super) enum Reply {
     },
     Authority {
         grant: Box<super::first_placement::Grant>,
+    },
+    #[cfg(any(test, feature = "native-host-fixture"))]
+    VmStartAbandoned {
+        nonce: Uuid,
+        recipient: SubjectId,
     },
     SharedContainerHost {
         nonce: Uuid,
@@ -1140,6 +1151,7 @@ mod tests {
                     }
                 }
                 Request::AuthorizeVm { .. }
+                | Request::AbandonVmStart { .. }
                 | Request::Authorize { .. }
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }
@@ -1213,6 +1225,7 @@ mod tests {
             let mut exchange = |request, _: mesh::Probe| {
                 ready(match request {
                     Request::AuthorizeVm { .. }
+                    | Request::AbandonVmStart { .. }
                     | Request::Authorize { .. }
                     | Request::FenceFloor { .. }
                     | Request::ServiceEndpoints { .. }
@@ -1369,6 +1382,7 @@ mod tests {
         let mut exchange = |request, _: mesh::Probe| {
             ready(Ok(match request {
                 Request::AuthorizeVm { .. }
+                | Request::AbandonVmStart { .. }
                 | Request::Authorize { .. }
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }
@@ -1574,6 +1588,7 @@ mod tests {
         let mut exchange = |request, _: mesh::Probe| {
             ready(match request {
                 Request::AuthorizeVm { .. }
+                | Request::AbandonVmStart { .. }
                 | Request::Authorize { .. }
                 | Request::FenceFloor { .. }
                 | Request::ServiceEndpoints { .. }

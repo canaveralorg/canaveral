@@ -1187,7 +1187,11 @@ The store keeps one successful confirmation per active execution across
 restart and snapshot install. A later successful renewal for that execution
 replaces its prior confirmation. Successful retirement removes the receipt
 and its local quorum attribution in the same apply transaction as the
-domain changes. Other executions leave it intact. The store supports up to
+domain changes. For VMs the store tracks the actual retired ledger writes
+during replicated apply. A node fence may retire several executions in
+one FULL transaction. Receipt replay and rejected reports cannot select
+new confirmations for deletion. Retirement preserves the global renewal
+cutoff and other executions' evidence. The store supports up to
 `MAX_ACTIVE_RENEWAL_CONFIRMATIONS` (512) such records per epoch, at 16 KiB
 per encoded record. At capacity a new key returns `ReceiptQuotaExceeded`
 before the domain writes its grant. Unkeyed renewal commands use a separate
