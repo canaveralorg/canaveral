@@ -652,6 +652,8 @@ MUTATIONS
         check RecoveryContestSafety RecoveryContest "$mutation" pass
     done
     check RecoveryContest RecoveryContest convert-after-receipt pass
+    check RecoveryContestSafety RecoveryContest missing-receipt SingleRecovery
+    check RecoveryContestSafety RecoveryContest forget-pledge SingleRecovery
     check RecoveryContest RecoveryContest skip-drain NoPrematureSeed
     check RecoveryContest RecoveryContest duplicate-start SingleExecution
     check TimingWide4 HostTiming none NoAwakeReplacement NoAwakeReplacement

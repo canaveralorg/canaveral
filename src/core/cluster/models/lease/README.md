@@ -59,10 +59,11 @@ execution while recovery starts another generation on the same host.
 The check abstracts finalization and the elapsed drain.
 
 `RecoveryContest` begins with the two other voters already fenced. It
-models authentic immutable messages and an otherwise identical
-manifest. Delivery and failure interleavings are exhaustive for its two
-survivors and bounded clocks. The race witness includes both self-pledges,
-a lost surrender receipt, a restart and one published candidate.
+assumes a valid stable four-voter cut, authentic immutable messages and
+an otherwise identical manifest. The model exhausts delivery and failure
+interleavings for its two survivors and bounded clocks. The race witness
+includes both self-pledges, a lost surrender receipt, a restart and one
+published candidate.
 `convert-without-self-proof` and `convert-both-directions` lead to
 irreversible pledge cycles. They fail `RecoveryRemainsPossible` and pass
 the separate safety checks. Removing the no-other-receipt guard produces
@@ -70,10 +71,16 @@ no violation in this cut. The only other survivor is the intended lower
 candidate, whose self-pledge rules out a receipt surrendering to the
 higher one. The guard remains part of the design. `skip-drain` seeds
 while old execution can still be live. `duplicate-start` creates two
-generations on the same host.
+generations on the same host. `missing-receipt` and `forget-pledge`
+both violate `SingleRecovery`.
 
 These are bounded protocol models. The log histories are scripts and
 the freeze/receipt abstraction is shared by contract between models.
+The pair frontier's `SingleExecution` holds by construction since the
+old execution is absent. The membership frontier baseline refuses to
+seed when it sees a joint entry. Its overlap trace requires
+`ignore-membership`. `SurrenderFences` restates the shutdown and restart
+guards in the contest.
 The checks do not prove general Raft leader completeness, production
 storage and membership integration, or progress under perpetual faults.
 See the [runtime refinement obligations](refinement.md#recovery).
@@ -471,21 +478,33 @@ illustrative budgets; native trials must measure both.
 
 ## Recovery and return
 
+Phase 1 enables only recovery with one survivor of a stable pair or two
+survivors of a stable four-voter group. With three survivors, 1 and 2 can
+self-pledge while 3 pledges to 2. Once 2 records 3's receipt it cannot
+convert, and 1 cannot collect every receipt. The guards permit this
+permanent impasse.
+
+When two of three control nodes are lost, the single survivor does not
+intersect every write majority, so recovery could lose an acknowledged
+write. Phase 1 refuses that cut. The architecture lists it as
+recoverable, and reconciling the two awaits the owner's decision.
+
 Correct-list safety assumes a stable, authenticated physical fence
 covering every listed control node, including restart until new
 enrolment. Every survivor freezes its old authority before sending
 its durable response. An old promise already delivered to a remote
 host remains valid until its own elapsed bound; surrender cannot
 retroactively recall it. The new group requires every reply and waits out
-the maximum grant, promise and physical stop window. The wait starts
-when approval durably surrenders the candidate's old authority. With a
+the maximum grant, promise and physical stop window. The protocol
+starts the wait after all surrender receipts are durable. With a
 fixed roster of size `n` and at least `ceil(n/2)` genuinely fenced voters,
 the remaining unpledged survivors number less than `ceil(n/2)` after that
 surrender. They cannot sign a new blocking set or commit a new grant
 behind a fresh heartbeat. Authorities signed earlier have a send-time
-deadline bounded by the wait. Under these assumptions the last-reply
-time adds no safety margin. `DelayedSurrender` checks the case where the
-last reply arrives at the end of the drain and seeding can proceed.
+deadline bounded by the wait. The later anchor is conservative, and
+the safety checks do not need it. The older `DelayedSurrender` witness
+uses the self-surrender anchor and receives the last reply at the end
+of the drain.
 The timed induction records the last old renewal. A renewal can
 extend old execution only while one eligible list still has a blocking
 set of unpledged, physically unfenced signers, and existing execution
@@ -493,19 +512,21 @@ is still usable. The candidate must demonstrate the cut when it
 self-surrenders. Induction then ensures no later old renewal. Other candidates use their own
 elapsed clock and can start later. The eligibility condition is fewer
 than a blocking set of possible signers after that self-surrender; the
-model no longer uses a half-listed approval predicate. Snapshot rank
-is a separate data-consistency obligation. The scheduled wire model
-chooses the highest committed reply position and starts a fresh epoch
-with its own index origin.
+model no longer uses a half-listed approval predicate. For the seed,
+select the complete frozen log and snapshot base with the greatest
+full OpenRaft log ID, ordered by term, leader node ID, then index.
+`RecoveryLogOrder` and `RecoveryFrontier` check preservation of
+acknowledged writes when numeric term, index or a survivor's applied
+position gives an incomplete picture.
 
-Both recovery layers check `SingleRecovery`: at most one candidate
-boots a new group. `Guarantee` alone cannot say this, because its
-physical set holds host IDs, so two groups that have not started, or
-two starts on one host, count once. `RecoveryCrash` includes competing
+The recovery layers check `SingleRecovery`: at most one candidate
+seeds a new group. The older `Guarantee` checks count host IDs.
+`RecoveryContest` counts host and generation, so duplicate starts on
+the same host are visible. `RecoveryCrash` includes competing
 approvals, a durable surrender followed by crash and restart, and a
-successful recovery from the higher survivor snapshot on the
-noncompeting branch. A timed mutation allowing a missing reply boots
-competing groups and fails `SingleRecovery` directly in both
+successful recovery on the noncompeting branch. Its abstract reply
+positions are historical witness data. A timed mutation allowing a
+missing reply boots competing groups and fails `SingleRecovery` in both
 `RecoveryCrash` and `RecoverySingle`. `RecoveryCrashSafety` is the same
 schedule checking `Guarantee` alone, so the same mutation still reaches
 the later duplicate execution as a separate run. `ReturnVoter` raises the incarnation, rejects
@@ -1472,8 +1493,8 @@ distinct TLC states unless the entry is marked native or contract-only.
 | P4. Deposed leader still receives heartbeats | RaftLease / DeposedHeartbeat; three voters, eight ticks. LossDrain / `stale-sign`; PrefixMatchRun / `stale-match` | Schedule 52 distinct / 00s passes, and accepting the deposed leader's stale-term append (`stale-append`) fails `Guarantee`. `LossDrain` gives a deposed issuer's reply no grant by construction; `stale-sign` shows `Guarantee` depends on that but does not check signer eligibility. `stale-match` shows a single receipt credited at another term fails `PrefixMatchRun/Inv`. **Open** for unrestricted term composition and the native run. | unrestricted store and renewal, declaring loss (d) |
 | P5. Repeated leader turnover and one-way split | LossDrain / LossDrainTurnover; one workload, leader count saturating after two changes; RaftLease / RaftProjectionPairSix, LossComposition | **Open.** `LossComposition` checks durable loss and pin safety through two elections. `LossDrainTurnover` passes `Guarantee` with unbounded elections, renewals and directed cuts that leave a host reaching only the deposed issuer, and `NoTurnoverRace` reaches two changes, a deposed request, two renewals and replacement. Leaders are a counter, not identities; commit and apply are atomic inputs; packets are not reordered independently. The bounded wire projection covers follower storage at 1,049,038 distinct / 91s. Native directed cuts and physical replacement remain open. | unrestricted renewal and failover (d, g) |
 | P6. Leader change and membership inside one lease | RaftLease / JointAbort, JointLeaderLoss, MembershipTurnover, JointLease | **Open.** Bounded checks cover joint renewal and loss, old-list sealing, snapshots, and resumption. The stateless-VM trial and Raft seal protocol remain open. | membership, failover |
-| P7. Two-voter split, pin isolation, recovery and return | RecoveryEpoch / TwoSplit, ReturnVoter; RaftLease / TargetPin; eight ticks | Schedules 12 distinct / 00s, 14 distinct / 00s, and witness 32 distinct / 00s. **Open** for composed admission and native trials. | failover, recovery, return |
-| P8. Two survivors compete, restart and old incarnation | RecoveryProof / RecoveryProofInduction and RecoveryWeakCut; EpochAdmission / EpochAdmission | **Open.** Stable induction 85,488 distinct / 04s includes `SingleRecovery`, cut mutant 38,759 distinct / 00s, and receiver check 49 distinct / 00s. No composed new-group voting, durable re-enrolment or native return. | recovery, return |
+| P7. Two-voter split, pin isolation, recovery and return | RecoveryFrontier / RecoveryFrontierPair; RecoveryEpoch / TwoSplit, ReturnVoter; RaftLease / TargetPin | The pair frontier preserves an acknowledged write and reaches a seed despite lagging commit knowledge after a one-way split. **Open** for composed admission and native trials. | failover, recovery, return |
+| P8. Two survivors compete, restart and old incarnation | RecoveryContest; RecoveryLogOrder; RecoveryFrontier / RecoveryFrontierMembership; RecoveryProof / RecoveryProofInduction and RecoveryWeakCut; EpochAdmission | The contest checks `SingleRecovery` under the assumed stable four-voter cut and reaches one boot after competing approvals, loss and restart. Frontier checks cover log ranking and joint evidence. **Open** for composed new-group voting, durable re-enrolment and native return. | recovery, return |
 | P9. Relay or ingress expires, then applies missed revocation | EpochAdmission / EpochAdmission; two-host receiver | Workload replay 49 distinct / 00s. **Open** for actual mesh forwarding and revocation enforcement. | return, failover |
 | P10a. Planned maintenance and crashes before commit or installation | MaintenanceInstall; one controller, two hosts, unit clocks. MaintenanceRaftTiming; two hosts, rates 1–2 | **Open.** Under the models' assumption that activation follows every named host's preparation acknowledgement (an interpretation of item 10 awaiting the owner), `LeaseUnchanged` holds through a crash before commit and a crash after one of two acknowledgements, and `commit-arms` and `partial-ack` fail it. A planned shutdown needs every installation confirmation and enough outage coverage; `missing-shutdown-ack` and `expired-shutdown-ack` fail `SafePlannedShutdown`. Acknowledgement transport, the owner's boundary and a native planned outage remain open. | maintenance (e), failover (g) |
 | P10b. Single controller stopped without warning longer than the lease, then restarted | HostTiming / TimingWide4; one grant; RaftLease / RaftSmallFree; one voter, four actions | **Open.** Stop timing has evidence 95,040 distinct / 03s. Restart, current-term reauthorization, and safe start of the expired workload are uncomposed and need the native run. | automatic restart and return (g, h) |
@@ -1489,7 +1510,7 @@ distinct TLC states unless the entry is marked native or contract-only.
 | Ledger: missed revocation, actual cleanup, automatic return | EpochAdmission / EpochAdmission; RecoveryEpoch / ReturnVoter | Bounded receiver and return trace 14 distinct / 00s. Authenticated cleanup, mesh and new-group voting not established. | return |
 | Ledger: maintenance grant and install acknowledgment | MaintenanceInstall, MaintenanceRaftTiming | **Open.** Phases distinguish offer preparation, acknowledgement and active authority. `replay-ack` (a replaced offer's preparation counted for its successor) fails `ExactInstallation`, which constrains states after arming only; no delivered acknowledgement is replayed. `forget-inherited-hold` fails `Guarantee` after an election. The acknowledgement boundary is the models' interpretation of item 10. Integration with the actual wire and mixed authority remains open. | maintenance (e), failover (g) |
 | Ledger: timed stable and joint recovery plus cross-group transfer | RecoveryProof / RecoveryJointInduction and RecoveryWeakCut; old/new lists, two genuine fences, four ticks | **Open.** Induction 170,736 distinct / 08s now uses actual possible signers and last renewal. The cut mutant fails 38,759 distinct / 00s. Wire roster discovery and new-group voting remain open. | recovery, membership, return |
-| Ledger: highest committed recovery snapshot payload | RecoveryEpoch / RecoveryCrash; four voters, one higher reply | Witness 52 distinct / 00s. Native proof of highest committed payload versus longer uncommitted suffix open. | recovery |
+| Ledger: complete frozen log and snapshot base with the greatest full log ID | RecoveryLogOrder, RecoveryLogOrderLaterTerm; RecoveryFrontier / RecoveryFrontierPair | `AcknowledgedWriteSurvives` rejects term/index, index-only and highest-applied selection in bounded histories. Native replay and snapshot integrity remain open. | recovery |
 | Ledger: majority contact when a grant is sent | RaftLease / StaleGrant, SameTickGrant and GrantRace; two and three voters, eight ticks | **Open beyond the schedules.** `FreshMajority` guards the grant at clock-reading granularity; `StaleGrant` passes `NoIsolatedGrant` at 15 distinct / 00s, `stale-sign` violates it, and `GrantRace / NoRenewal` shows a fresh grant still renews. `SameTickGrant` witnesses that a cut within one reading is not distinguished and passes `Guarantee` through delivery and replacement at 52 distinct / 00s. No unrestricted two-voter grant check, no freshness bound, no composition with `OrdinaryRenewal`, no native evidence. | unrestricted renewal and failover (d, g) |
 | Ledger: network availability, pinned target and fresh contact | FreshContactSafety and FreshContactProgress; AdapterAdmission | **Open.** For one fixed two-voter group, `FreshBound` and `ExactMatch` pass, and `Progress` holds from stabilization under weak fairness and bounded stable delivery. Directional cuts can expire contact without guaranteeing a retry. The follower-solicited proof is an integration obligation. | promises (e) |
 | Ledger: retryable pre-consumption admission, repeat-vote and covered snapshots | FreshContact, AdapterAdmission | **Open.** The exact retry and independent prefix probe pass in the two-voter abstraction (`stale-retry` and `probe-acks-loss` fail `ExactMatch`). Real durability, snapshot fast paths and authenticated Raft dispatch still need integration. | loss enablement (d), promises (e), recovery (h) |
@@ -1530,7 +1551,7 @@ can be checked alongside membership. Joint recovery remains refused.
 | (e) Promises and maintenance after (d) | Fixed two-voter mixed authority and bounded transport progress pass at the model level. Refine both to actual Raft and three-voter transport, and settle the maintenance acknowledgement boundary with the owner. | Supply authenticated follower-solicited quorum proof, exact deferred retries, and durable maintenance hold application. | Enable only after store integration and measured drift, contact and a native outage. |
 | (f) Membership after (d) and (e) | Refine the bounded D112 composition and extend it to repeated authority and membership changes. | Membership prepare/apply/withdraw and trust evidence exist. The store must consume the old-list seal at the exact cut before activating the new-only list. Supervisors and mesh must learn the authenticated view. | Hosted checks can clear a build. Exercise a real directed partition and membership change during live authority before enabling. |
 | (g) Failover after (d) and (e), plus (f) if enabled | Compose loss, physical stop, replacement and fencing across the `RaftLease` and `HostTiming` boundary. | Consume durable loss and revocation. Require mesh session exclusion and storage writer exclusion before scheduler admission. Protected start and resume use the independent supervisor. | Hosted checks can clear a restricted orchestrator build. Enable after Mac/Linux physical-stop and mesh trials, with separate writer-exclusion evidence for each storage engine. |
-| (h) Recovery and return after (g)'s fence and (f)'s promotion path | Refine `RecoveryProof`, `RecoveryEpoch`, and `EpochAdmission` through authentic stable-roster cuts, new-group voting, revocation catch-up and new incarnation. | Supply durable exclusive surrender, committed snapshot selection, fresh-group boot and enrollment hooks. Require cleanup and mesh catch-up before promotion. | Hosted checks can clear implementation behind a disabled entry point. Prove isolation, competing recovery, stale-incarnation refusal and return on real machines before enabling. |
+| (h) Recovery and return after (g)'s fence and (f)'s promotion path | Refine the bounded recovery and epoch models through authentic stable-roster cuts, new-group voting, revocation catch-up and new incarnation. | Supply durable surrender, full-log-ID selection of the complete frozen log and snapshot base, fresh-group boot and enrollment hooks. Require cleanup and mesh catch-up before promotion. | Hosted checks can clear implementation behind a disabled entry point. Prove isolation, competing recovery, stale-incarnation refusal and return on real machines before enabling. |
 
 ## Measured results
 

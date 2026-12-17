@@ -19,7 +19,8 @@ Init ==
          raced |-> FALSE, dropped |-> FALSE, restarted |-> FALSE]
 
 Self(v) == s.pledge[v] = v
-Complete(v) == Self(v) /\ s.receipts[v] = Survivors \ {v}
+ReadyToRecover(v) ==
+    Self(v) /\ (s.receipts[v] = Survivors \ {v} \/ Mutation = "missing-receipt")
 
 Shutdown(v) ==
     /\ v \in s.up \ s.stopped
@@ -61,6 +62,7 @@ Receive(m) ==
 Crash(v) ==
     /\ v \in s.up
     /\ s' = [s EXCEPT !.up = @ \ {v},
+                      !.pledge[v] = IF Mutation = "forget-pledge" THEN NoPledge ELSE @,
                       !.age[v] = IF v \notin s.seeded THEN NoAnchor ELSE @]
 
 Restart(v) ==
@@ -76,7 +78,7 @@ ExtendOld ==
     /\ s' = [s EXCEPT !.oldTail = Tail]
 
 Anchor(v) ==
-    /\ v \in s.up /\ Complete(v) /\ s.age[v] = NoAnchor
+    /\ v \in s.up /\ ReadyToRecover(v) /\ s.age[v] = NoAnchor
     /\ s' = [s EXCEPT !.age[v] = 0]
 
 Tick ==
@@ -85,7 +87,7 @@ Tick ==
                         IF v \in s.up /\ age \in 0..(Tail - 1) THEN age + 1 ELSE age]]
 
 Seed(v) ==
-    /\ v \in s.up /\ Complete(v) /\ v \notin s.seeded
+    /\ v \in s.up /\ ReadyToRecover(v) /\ v \notin s.seeded
     /\ s.age[v] = Tail \/ Mutation = "skip-drain"
     /\ s' = [s EXCEPT !.seeded = @ \cup {v}]
 

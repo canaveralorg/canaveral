@@ -4181,6 +4181,8 @@ coverage:
           - lease-model::mutations/RecoveryContest/convert-both-directions/RecoveryRemainsPossible
           - lease-model::mutations/RecoveryContestSafety/convert-both-directions/pass
           - lease-model::mutations/RecoveryContest/convert-after-receipt/pass
+          - lease-model::mutations/RecoveryContestSafety/missing-receipt/SingleRecovery
+          - lease-model::mutations/RecoveryContestSafety/forget-pledge/SingleRecovery
           - lease-model::mutations/RecoveryContest/skip-drain/NoPrematureSeed
           - lease-model::mutations/RecoveryContest/duplicate-start/SingleExecution
   - capabilities:

@@ -42,8 +42,14 @@ Canaveral uses OpenRaft's `leader_id_adv`. Its leadership checks bind the
 term to the leader node ID. Read each model term as one OpenRaft leadership
 `(term, leader node ID)`, ordered by that pair. Several leaders can be
 elected in one numeric term. At most one can commit in that term. Mapping
-the ordered leaderships to model terms is a refinement argument based on
-these rules. The checker does not verify the mapping mechanically.
+the ordered leaderships to model terms is a refinement argument. A
+higher-ID candidate campaigns at its local vote term plus one, so it
+cannot already hold the lower leader's entry from the campaign term.
+A voter in both the lower leader's write quorum and the higher leader's
+election quorum either grants the higher vote first and rejects the
+lower append, or stores the lower entry first and rejects the higher
+candidate's less fresh log. The checker does not verify this argument
+mechanically.
 
 Recovery compares uncommitted tails across survivors. Two leaders of the
 same numeric term can leave entries in those tails, so recovery compares
@@ -84,30 +90,49 @@ order. `RecoveryLogOrder` checks that case explicitly.
 
 ## Recovery
 
+Phase 1 enables recovery only in a stable pair with one survivor or a
+stable four-voter group with two survivors. With three survivors, 1 and
+2 can both self-pledge while 3 pledges to 2. Once 2 records 3's receipt,
+2 cannot convert and 1 cannot collect every receipt. Every guard can
+hold in this permanent impasse.
+
+Phase 1 refuses recovery when two of three control nodes are lost. The
+single survivor does not intersect every write majority, so recovery
+could lose an acknowledged write. The architecture lists this case as
+recoverable. Reconciling that difference awaits the owner's decision.
+
 | Model action | Local inputs | Required persistence and ordering |
 | --- | --- | --- |
 | `Fence`, `Approve` | Exact stable roster and external attestation that named machines are powered off, or cut off from every host and running no protected execution. Recovery candidate's current epoch and own surrender journal. | Authenticate the offline approval and bind it to installation, epoch, candidate and lost/survivor lists. No process reads live peer or model fence state. Test loss of reachability without actual fencing and power-on of a fenced controller. |
 | `Shutdown`, `Pledge`, `Receive` | Authenticated approval, old-group identity and the stopped store's frozen log and snapshot base. Candidate receives a reply from one survivor. | Shut down the old store, then persist the exclusive surrender and frozen frontier in one FULL transaction before replying. Read the journal before starting Raft. Retry the same surrender idempotently and durably record receipts before using them. |
 | `Convert` | Its own self-pledge and the lower candidate's authenticated durable self-pledge for an otherwise identical manifest. | Convert the self-pledge once, before recording a receipt from anyone else or seeding. Persist that decision before sending the new receipt. A converted survival pledge cannot become a self-pledge again. |
 | `Promise`, `Fault` | Old epoch authority and local pledge/fence status. | A surviving voter cannot grant renewed old authority after surrender, even following restart. Previously delivered host authority may remain physically live until its original deadline and stop tail. |
-| `Anchor`, `Seed`, `Publish`, `Start` | Complete durable surrender set, frozen suffixes and snapshot bases, stable-roster evidence and local elapsed bound. | Start the conservative wait after all receipts are durable. Restart the full wait after uncertain clock continuity. Require a survivor cut intersecting every write majority of one stable configuration. Refuse joint or later membership evidence and two-of-three. Select the complete frozen log and snapshot base with the greatest full OpenRaft log ID, using vote freshness order. Replay with replies and signing disabled. Journal the selected image and new epoch durably before exposing placement authority. |
+| `Anchor`, `Seed`, `Publish`, `Start` | Complete durable surrender set, frozen suffixes and snapshot bases, stable-roster evidence and local elapsed bound. | Start the conservative wait after all receipts are durable. Restart the full wait after uncertain clock continuity. Require a survivor cut intersecting every write majority of one stable configuration. Refuse joint or later membership evidence. Select the complete frozen log and snapshot base with the greatest full OpenRaft log ID, using vote freshness order. Replay with replies and signing disabled. Journal the selected image and new epoch durably before exposing placement authority. |
 | `Join`, `Clean`, `Promote`, `OldCommand` | New group's committed admission, local incarnation and epoch, revocation and cleanup results. | Persist the new epoch and a higher incarnation before accepting new commands. Discard old vote/lease authority and complete revocation catch-up before new-group promotion. Reject old-epoch commands after reboot. Verify joint promotion and surviving old processes on real multi-controller runs. |
 
 `RecoveryFrontier` checks a one-way split with a follower that durably
 stored an acknowledged write whose commit it never learned. It also
 checks the intersection witness for a joint entry with both write
 majorities, including evidence compacted into a snapshot base.
-`RecoveryContest` checks the stable four-voter cut with two survivors
-and arbitrary interleavings of its bounded actions, including lossy
+`RecoveryContest` assumes the stable four-voter cut with two survivors.
+It searches interleavings of its bounded actions, including lossy
 proof and receipt delivery, crashes and retries. It counts physical
 executions by host and generation. Its progress property checks for an
 irreversible pledge impasse. It does not assume eventual delivery or
 prove recovery under indefinite crash or packet loss. The two-voter
 frontier completion check assumes fair drain and seeding once frozen.
+The pair's `SingleExecution` holds by construction because the original
+execution is absent. In the membership frontier, the baseline refuses to
+seed when it sees the joint entry. The overlap becomes reachable only
+with `ignore-membership`. `SurrenderFences` restates the model guard that
+a voter shuts down before pledging and stays shut down across restart.
 
 The older `RecoveryProof` timing model assumes an approval-time
 anchor and covers a joint cut given independent authentication of both
-lists. The later complete-receipt anchor preserves that wait bound.
+lists. Under the assumed cut and real fencing, self-surrender already
+blocks a new old-epoch authority. The wait from the final durable receipt
+is conservative. The safety checks require the drain and do not depend
+on using that later anchor.
 The joint result does not authorize joint recovery. Neither model
 constructs the production roster certificate or proves new-group Raft
 admission, cryptography, snapshot installation, or native execution
