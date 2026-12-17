@@ -14,7 +14,7 @@ const readYaml = path => parse(read(path));
 const caller = 'core';
 const foundation = 'core/foundation';
 const foundationStore = 'core/foundation-store';
-const leaseModes = ['proofs', 'projection', 'mutations', 'witnesses'];
+const leaseModes = ['proofs', 'loss-composition', 'projection', 'mutations', 'witnesses'];
 const leaseJobs = leaseModes.map(mode => `core/lease-${mode}`);
 const domain = 'src/core/domain/src';
 const daemon = 'src/apps/daemon/src';
@@ -558,8 +558,8 @@ export function parseLeaseInventory(output) {
   const names = output.trim().split('\n');
   const modes = new Set();
   for (const name of names) {
-    const match = /^lease-model::(proofs|projection|mutations|witnesses)\/\w+\/[\w-]+\/\w+(?:\/\w+)?$/.exec(name);
-    if (!match) throw new Error(`Invalid lease inventory entry ${name}`);
+    const match = /^lease-model::([a-z-]+)\/\w+\/[\w-]+\/\w+(?:\/\w+)?$/.exec(name);
+    if (!match || !leaseModes.includes(match[1])) throw new Error(`Invalid lease inventory entry ${name}`);
     modes.add(match[1]);
   }
   if (new Set(names).size !== names.length || modes.size !== leaseModes.length) {

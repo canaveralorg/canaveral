@@ -1120,14 +1120,14 @@ mod tests {
 
     async fn probing(
         probe: &mesh::Probe,
-        rx: &mut tokio::sync::mpsc::Receiver<(Uuid, tokio::sync::oneshot::Sender<Option<u64>>)>,
+        rx: &mut tokio::sync::mpsc::Receiver<mesh::ProbeRequest>,
     ) {
         let (node, reply) = tokio::time::timeout(Duration::from_secs(3), rx.recv())
             .await
             .expect("final mesh gate was not checked")
             .unwrap();
         assert_eq!(node, control().node_id);
-        assert!(reply.send(Some(15_000)).is_ok());
+        assert!(reply.send(Some(mesh::placement_test_grant(15_000))).is_ok());
         assert!(!probe.is_closed());
     }
 

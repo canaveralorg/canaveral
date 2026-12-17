@@ -406,9 +406,12 @@ orders of the final leader's installation and last local grant application.
 locally. [LossReplay](LossReplay.tla) combines two grants with a follower
 restart, clock catch-up and a third election. Its [scheduled cases](README.md#loss-recovery-through-a-third-election)
 cover a majority-stored confirmation and a minority confirmation that
-the successor overwrites. General restart and snapshot behavior,
-asynchronous contact rounds and the complete store refinement remain
-open. This section describes the restricted build.
+the successor overwrites. [LossComposition](LossComposition.tla) lets
+two renewals, two elections and one voter crash or snapshot interleave
+with a durable loss majority, including an inherited confirmation and
+retry after an overwrite. It checks the fixed-roster model boundary for
+Phase 1 package 9. Package 10 still needs a production loss detector and
+the implementation checks below.
 
 **Intended scope once cleared.** Record an inert loss for a host-only
 incarnation in a fixed roster and epoch. Refuse a target that holds a
@@ -490,6 +493,14 @@ time horizon and a fixed roster.
    loss timer on application. A locally stored or overwritten suffix
    authorizes nothing. Keep independent prefix probes available while
    a suffix is deferred.
+
+### Bounded loss composition
+
+| Boundary | Checked in `LossComposition` | Remaining implementation obligation |
+| --- | --- | --- |
+| Ordinary grants | Commit, local application and own-term signing can be separated by ticks and elections. A reply is conservatively considered usable through its original send deadline and stop tail. A deposed issuer can sign an already-applied grant until it learns the new term or that grant expires. The installation wait covers a preexisting grant newer than the successor’s initial local cutoff sample. Later log grants update each voter’s sample on application. | Check asynchronously collected contact, delayed and reordered traffic, complete protected-host inventory, independent clock rates, clock-origin changes, wake behavior and the measured stop tail. The proposed D109 five-second signing freshness bound is outside this model. |
+| Durability | A loss becomes durable on each voter independently. A distinct exact-match majority is required for commitment, including under a successor. Loss application and replacement authorization are separate steps. A blocking set can extend an already-running host after the ordinary grant expires. Each voter retains its earlier reservations through their tails, and unresolved pins exclude that voter from new promise rounds. | Provide actual term- and prefix-bound acknowledgements, including barrier commitment, independent probes, retries, and joint or changing rosters. Both promise rounds are atomic and use an eligible blocking set as input. The model assumes a common committed prefix and models grant and intent writes as durably replicated to all voters in one step. |
+| Recovery | One atomic crash/restart or exact-prefix snapshot at a voter with an unresolved pin, or at a leader with a pending grant application. Snapshot apply retires only covered slots. Historical pins for unresolved slots survive overwrite and recovery. | Check atomic storage and reply behavior, torn transactions, multiple faults, snapshot bytes, compaction, and retention across epochs and membership changes. Native watchdog, fencing, and replacement execution remain open. |
 
 ### Store requirements for the loss induction
 

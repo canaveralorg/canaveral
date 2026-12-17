@@ -957,13 +957,15 @@ async fn same_node_poll_requires_the_server_s_local_mesh_gate() {
     let local_worker = tokio::spawn(async move {
         while let Some((node, reply)) = local_requests.recv().await {
             assert_eq!(node, subject.node_id);
-            let _ = reply.send(Some(observed.load(Ordering::Acquire)));
+            let _ = reply.send(Some(mesh::placement_test_grant(
+                observed.load(Ordering::Acquire),
+            )));
         }
     });
     let (client_probe, mut client_requests) = mesh::probe_channel();
     let client = tokio::spawn(async move {
         while let Some((_, reply)) = client_requests.recv().await {
-            let _ = reply.send(Some(15_000));
+            let _ = reply.send(Some(mesh::placement_test_grant(15_000)));
         }
     });
     let mut listener = Listener {
@@ -2146,6 +2148,13 @@ async fn ingress_snapshot_uses_authenticated_ingress_node_over_mtls() {
             code: ErrorCode::InvalidCredentials
         }
     ));
+    let before = store
+        .read_control_snapshot()
+        .await
+        .unwrap()
+        .unwrap()
+        .applied
+        .index;
     let (nonce, authenticated) = fetch(Some((&key, &leaf))).await;
     let reply = match authenticated {
         Reply::IngressV1 { reply } => reply,
@@ -2153,6 +2162,8 @@ async fn ingress_snapshot_uses_authenticated_ingress_node_over_mtls() {
         _ => panic!("unexpected authenticated projection reply"),
     };
     assert!(reply.matches(nonce, leaf.subject, authority.node, true));
+    // This fixture makes no other writes between the reads and the request.
+    assert_eq!(reply.mesh_revision, Some(before + 1));
     let projection = reply.projection.unwrap();
     assert_eq!(projection.node, leaf.subject.actor());
     assert!(projection.publications.is_empty());
