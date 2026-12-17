@@ -24,20 +24,26 @@ pub struct MeshReadBack {
 }
 
 impl MeshFences {
+    pub const MAX_REVOCATIONS: usize = 1_024;
+    pub const MAX_READ_BACK: usize = 1_024;
+
     pub(crate) fn valid(&self) -> bool {
-        self.revocations.iter().all(|(&index, fence)| {
-            index != 0
-                && !fence.target.node_id.is_nil()
-                && fence.target.incarnation != 0
-                && !fence.public_key.is_empty()
-                && fence.cleaned.is_none_or(|cleaned| {
-                    cleaned.node_id == fence.target.node_id
-                        && cleaned.incarnation > fence.target.incarnation
-                })
-        }) && self
-            .read_back
-            .iter()
-            .all(|(id, read)| !id.is_nil() && read.incarnation != 0 && read.through != 0)
+        self.revocations.len() <= Self::MAX_REVOCATIONS
+            && self.read_back.len() <= Self::MAX_READ_BACK
+            && self.revocations.iter().all(|(&index, fence)| {
+                index != 0
+                    && !fence.target.node_id.is_nil()
+                    && fence.target.incarnation != 0
+                    && !fence.public_key.is_empty()
+                    && fence.cleaned.is_none_or(|cleaned| {
+                        cleaned.node_id == fence.target.node_id
+                            && cleaned.incarnation > fence.target.incarnation
+                    })
+            })
+            && self
+                .read_back
+                .iter()
+                .all(|(id, read)| !id.is_nil() && read.incarnation != 0 && read.through != 0)
     }
 
     pub fn allows(&self, actor: NodeActor, public_key: &str) -> bool {

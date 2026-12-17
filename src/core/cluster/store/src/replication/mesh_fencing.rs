@@ -6,8 +6,8 @@ use crate::{
 };
 use canaveral_domain::{
     persistence::{mesh_fences, Record, RecordKey, Transaction},
-    Applied, ErrorCode, MeshReadBack, MeshRevocation, NodeActor, NodeState, Outcome, StorageResult,
-    StoreError,
+    Applied, ErrorCode, MeshFences, MeshReadBack, MeshRevocation, NodeActor, NodeState, Outcome,
+    StorageResult, StoreError,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,8 @@ pub(crate) enum MeshFenceCommand {
         survivor: NodeActor,
         through: u64,
     },
+    /// Commits cleanup evidence. The caller must first confirm mesh exclusion
+    /// through the gate, including read-back or deadline drain for every survivor.
     Cleaned {
         target: NodeActor,
         successor: NodeActor,
@@ -54,6 +56,9 @@ pub(crate) fn apply(
                 .any(|fence| fence.target == target)
             {
                 return Ok(Applied::Empty.into());
+            }
+            if fences.revocations.len() >= MeshFences::MAX_REVOCATIONS {
+                return Ok(Applied::Rejected(ErrorCode::Unavailable).into());
             }
             // A joint configuration, an outstanding membership operation,
             // voters and learners all stay outside this host-only path.
@@ -114,6 +119,11 @@ pub(crate) fn apply(
             if !fences.needs_ack(survivor, through) {
                 return Ok(Applied::Empty.into());
             }
+            if fences.read_back.len() >= MeshFences::MAX_READ_BACK
+                && !fences.read_back.contains_key(&survivor.node_id)
+            {
+                return Ok(Applied::Rejected(ErrorCode::Unavailable).into());
+            }
             fences.read_back.insert(
                 survivor.node_id,
                 MeshReadBack {
@@ -160,6 +170,9 @@ pub(crate) fn apply(
 }
 
 /// Deployment-qualified clock bounds for a survivor's mesh packet deadline.
+/// Zero clock-loss and observer-error inputs represent exact simulated clocks
+/// in this inert path. There is no production profile. A future caller must
+/// supply measured conservative allowances, including uncertainty across wake.
 #[derive(Clone, Copy, Debug)]
 pub struct MeshDrainBounds {
     pub slow_survivor_ppm: u32,
@@ -187,6 +200,10 @@ impl MeshDrainBounds {
 /// Observation of one committed revocation. A sample is taken after a
 /// linearizable read. An older mesh plan's challenge must predate that
 /// revocation, so a full drain from this sample bounds every old grant.
+/// The acknowledgement shortcut requires a report from every other recorded
+/// node, including Removed and Joining rows. Any recorded incarnation above
+/// one requires a full drain: an earlier incarnation of any survivor may
+/// still hold a grant, and the current incarnation cannot acknowledge for it.
 pub struct MeshExclusion {
     installation: Uuid,
     epoch: u64,
@@ -237,7 +254,8 @@ impl SqliteStore {
     }
 
     /// Trusted recovery entry point. The caller must have verified the
-    /// successor's cleanup against the committed assignments before calling.
+    /// successor's cleanup against the committed assignments and confirmed
+    /// the target's mesh exclusion with the gate before calling.
     pub async fn confirm_mesh_cleanup(
         &self,
         target: NodeActor,
