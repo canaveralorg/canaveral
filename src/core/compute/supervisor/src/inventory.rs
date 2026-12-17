@@ -200,7 +200,7 @@ impl Inventory {
         at: Instant,
     ) {
         if operation == Dispatched::Start {
-            *self = Self::fresh(VmState::LaunchUnknown, None, Some(at));
+            *self = Self::fresh(VmState::LaunchUnknown, generation, Some(at));
             self.0.uncertain = Some(operation);
             self.0.dispatched_at = Some(at);
             return;
@@ -255,6 +255,12 @@ impl Inventory {
         self.set(state, at);
     }
 
+    /// A displaced run is no longer the current launch. Keep its identity
+    /// and pending operation while its physical state remains unknown.
+    pub(crate) fn supersede(&mut self) {
+        self.set(VmState::Unknown, self.0.observed_at);
+    }
+
     /// An escalation result names its own generation and carries no clock.
     pub(crate) fn escalated(&mut self, generation: Option<Uuid>, halted: bool) {
         self.scope(generation);
@@ -305,7 +311,10 @@ impl Inventory {
         (!has_run_evidence || named)
             && match self.0.uncertain {
                 Some(Dispatched::Start) => {
-                    !named
+                    // Reserved starts already know their UUID. Neither
+                    // form carries evidence from a previous run.
+                    !has_run_evidence
+                        && self.0.generation.is_none_or(|id| !id.is_nil())
                         && self.0.dispatched_at.is_some()
                         && matches!(self.0.state, VmState::Unknown | VmState::LaunchUnknown)
                 }

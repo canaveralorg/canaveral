@@ -2,7 +2,8 @@
 
 use canaveral_vm::{
     qemu::{Config, QemuDriver},
-    Architecture, Boot, BootDisk, Driver, InstanceHandle, Limits, Network, RunRef, VmSpec, VmState,
+    Architecture, Boot, BootDisk, Driver, DriverError, ErrorCode, InstanceHandle, Limits, Network,
+    Observation, ReservedRun, RunRef, StopOutcome, SupervisorToken, VmSpec, VmState,
 };
 use std::{
     env, fs,
@@ -13,7 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 
-struct Running<'a>(&'a QemuDriver, InstanceHandle, Option<RunRef>);
+struct Running<'a>(&'a dyn Driver, InstanceHandle, Option<RunRef>);
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
@@ -97,17 +98,66 @@ fn real_qemu_kvm_boot() {
     }
     let marker = env::var("CNV_QEMU_SERIAL_MARKER").expect("set CNV_QEMU_SERIAL_MARKER");
     assert!(!marker.is_empty());
-    let limit = Instant::now() + Duration::from_secs(30);
-    while !String::from_utf8_lossy(&fs::read(&serial).unwrap()).contains(&marker) {
-        assert!(Instant::now() < limit, "serial boot marker did not arrive");
-        thread::sleep(Duration::from_millis(100));
-    }
+    wait_for_marker(&serial, &marker);
     driver.pause(run).unwrap();
     assert_eq!(driver.observe(&vm.1).unwrap().state, VmState::Paused);
     driver.resume(run).unwrap();
     assert_eq!(driver.observe(&vm.1).unwrap().state, VmState::Running);
     driver.force_stop(run).unwrap();
     assert_eq!(driver.observe(&vm.1).unwrap().state, VmState::Stopped);
+    drop(vm);
+
+    let supervisor = driver.for_supervisor(&SupervisorToken::issue());
+    let prepared = supervisor.prepare(Uuid::new_v4(), &spec).unwrap();
+    let reserved_serial = prepared.serial_log.unwrap();
+    let reserved = ReservedRun::new(prepared.instance.clone());
+    let expected = reserved.reference().clone();
+    let vm = Running(
+        supervisor.as_ref(),
+        prepared.instance,
+        Some(expected.clone()),
+    );
+    assert_eq!(
+        supervisor.start_reserved_paused(reserved),
+        Ok(expected.clone())
+    );
+    assert_eq!(
+        supervisor.observe(&vm.1).unwrap(),
+        Observation::new(VmState::Paused, Some(expected.generation))
+    );
+    assert_eq!(
+        supervisor.start_reserved_paused(ReservedRun::new(vm.1.clone())),
+        Err(DriverError::Refused(ErrorCode::InstanceAlreadyRunning))
+    );
+    assert_eq!(
+        supervisor.resume(&expected),
+        Err(DriverError::Refused(ErrorCode::DeadlineRequired))
+    );
+    let due = supervisor
+        .continuous_now()
+        .unwrap()
+        .checked_add(Duration::from_secs(40))
+        .unwrap();
+    supervisor.arm_deadline(&expected, due, 1).unwrap();
+    supervisor.resume(&expected).unwrap();
+    wait_for_marker(&reserved_serial, &marker);
+    assert_eq!(
+        supervisor.observe(&vm.1).unwrap(),
+        Observation::new(VmState::Running, Some(expected.generation))
+    );
+    assert_eq!(supervisor.force_stop(&expected), Ok(StopOutcome::Stopped));
+    assert_eq!(
+        supervisor.observe(&vm.1).unwrap(),
+        Observation::new(VmState::Stopped, Some(expected.generation))
+    );
+}
+
+fn wait_for_marker(serial: &std::path::Path, marker: &str) {
+    let limit = Instant::now() + Duration::from_secs(30);
+    while !String::from_utf8_lossy(&fs::read(serial).unwrap()).contains(marker) {
+        assert!(Instant::now() < limit, "serial boot marker did not arrive");
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 fn assert_cgroup_layout(driver: &QemuDriver, run: &RunRef, subtree: PathBuf) {
