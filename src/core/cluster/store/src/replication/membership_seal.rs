@@ -123,8 +123,13 @@ pub(crate) fn admits(db: &Database, tx: &Connection, entries: &[Entry]) -> Stora
         };
         let state = control::control_state(tx)?;
         let current = raft_state::<Membership>(tx, MEMBERSHIP)?;
-        let sealed_change = opted_in || state.seal_required;
-        if sealed_change && effect.is_none() && current.as_ref().is_some_and(control::trusted) {
+        // A restart can change the local opt-in while a host still relies on
+        // a promise. Only a durable drain can remove that obligation.
+        let held = super::promises::activation_held(tx)?;
+        let sealed_change = opted_in || state.seal_required || held;
+        if effect.is_none()
+            && (held || (sealed_change && current.as_ref().is_some_and(control::trusted)))
+        {
             return Ok(false);
         }
         let Some(effect) = effect else { continue };

@@ -261,7 +261,7 @@ fn eligible_roster(configuration: &Configuration) -> bool {
 impl PromiseRequest {
     /// One row per target, execution generation and applied activation.
     /// Retain the latest reply after the hold drains to reject stale retries.
-    fn reply_key(&self) -> Option<String> {
+    pub(super) fn reply_key(&self) -> Option<String> {
         let execution = self.execution?;
         let PromiseScope::Activation { activation, .. } = &self.scope else {
             return None;
@@ -352,6 +352,13 @@ fn room_for_reply(tx: &Connection, scopes: &[PromiseScope]) -> StorageResult<boo
             .map_err(sql_error)?;
     }
     Ok(count.saturating_sub(stale.len() as i64) < MAX_RESERVATIONS as i64)
+}
+
+pub(super) fn activation_held(tx: &Connection) -> StorageResult<bool> {
+    Ok(Journal::read(tx)?
+        .reservations
+        .iter()
+        .any(|hold| matches!(hold.request.scope, PromiseScope::Activation { .. })))
 }
 
 /// Only consulted for a newly written loss, including the leader's own copy.

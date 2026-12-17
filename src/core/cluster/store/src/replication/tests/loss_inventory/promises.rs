@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    database::{encode, sql_error},
+    database::{encode, raft_state, sql_error},
     raft::{Entry, LogId, Payload},
     replication::{loss_history, promises::holds_target},
 };
@@ -403,5 +403,199 @@ async fn execution_bound_promise_refuses_a_stable_three_voter_roster() {
     let store = group.node(0);
     enable_failover_fixture(store).await;
     assert_eq!(store.reserve_promise(request).await.unwrap(), None);
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn restarted_voter_requires_a_seal_until_its_bound_hold_drains() {
+    let mut group = Group::start_config(review_seed(559), 3, 2, GateMode::Test, true).await;
+    let (authority, run, request) = admit_for_promise(&group).await;
+    commit_ordinary_grant(&group, authority, run).await;
+    let retiring = group.node(1);
+    enable_failover_fixture(retiring).await;
+    assert_eq!(
+        retiring.reserve_promise(request.clone()).await.unwrap(),
+        Some(request)
+    );
+
+    group.stop(1).await;
+    *group.gates[1].seal_key.lock().unwrap() = None;
+    group.restart(1).await;
+    let retiring = group.node(1);
+    assert!(!retiring.read_control_state().await.unwrap().seal_required);
+    assert!(!group.gates[1].lease_aware_membership());
+
+    let intent = MembershipIntent {
+        operation_id: Uuid::from_u128(55_523),
+        expected_revision: authority.membership,
+        change: MembershipChange::Transition {
+            voters: [group.id(0), group.id(2)].into(),
+            departing: [(group.id(1), DepartingVoter::Remove)].into(),
+        },
+    };
+    let prepared = group
+        .node(0)
+        .prepare_membership(intent.clone())
+        .await
+        .unwrap();
+    group.applied(1, prepared.index).await;
+    let database = retiring.database.clone();
+    let admits = || {
+        let database = database.clone();
+        let intent = intent.clone();
+        async move {
+            let admission = database.clone();
+            database
+                .run(move |handle| {
+                    let tx = &handle.connection;
+                    let membership = raft_state(tx, crate::raft::MEMBERSHIP)?.unwrap();
+                    let (step, target) = super::super::super::control::next_config(
+                        &membership,
+                        &intent.change,
+                        authority.leader,
+                    )
+                    .unwrap();
+                    assert_eq!(step, MembershipStep::Joint);
+                    let entry = Entry {
+                        log_id: LogId::new(
+                            *crate::raft::last_applied(tx)?
+                                .unwrap()
+                                .committed_leader_id(),
+                            prepared.index + 1,
+                        ),
+                        payload: Payload::Control(
+                            target,
+                            MembershipEffect {
+                                operation_id: intent.operation_id,
+                                intent_position: prepared,
+                                previous: authority.membership,
+                                step,
+                                seal_required: false,
+                                domain_effect: None,
+                                lease_seal: None,
+                            },
+                        ),
+                    };
+                    super::super::super::membership_seal::admits(&admission, tx, &[entry])
+                })
+                .await
+                .unwrap()
+        }
+    };
+    assert!(!admits().await);
+
+    let first = 20 + LEASE_DURATION_NS;
+    loss_clock(&group.gates[1], 101, first);
+    retiring.refresh_promise_reservations().await.unwrap();
+    assert!(!admits().await);
+    loss_clock(&group.gates[1], 101, first + LEASE_DURATION_NS + 1);
+    retiring.refresh_promise_reservations().await.unwrap();
+    assert!(admits().await);
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn reply_capacity_preserves_live_rows_and_prunes_a_retired_execution() {
+    // Use real reply keys and backing grant rows without provisioning 512 VMs.
+    const CAPACITY: i64 = 512;
+    let group = Group::start(review_seed(560), 2).await;
+    let (authority, run, request) = admit_for_promise(&group).await;
+    let mut command = run.renew(10, Uuid::from_u128(55_504));
+    commit_ordinary_grant(&group, authority, run).await;
+    enable_seals(&group);
+    let voter = group.node(1);
+    enable_failover_fixture(voter).await;
+    let fixture = request.clone();
+    let (first_key, last_key, first_generation) = voter
+        .database
+        .run(move |handle| {
+            let tx = handle.connection.transaction().map_err(sql_error)?;
+            let mut reply = fixture;
+            let original = reply.execution.unwrap().execution_generation;
+            let data: Vec<u8> = tx
+                .query_row(
+                    "SELECT grant FROM renewal_confirmations WHERE execution_id = ?1",
+                    [original.as_bytes().as_slice()],
+                    |row| row.get(0),
+                )
+                .map_err(sql_error)?;
+            let mut grant: serde_json::Value = crate::database::decode(&data)?;
+            let mut keys = Vec::new();
+            for offset in 0..CAPACITY {
+                let generation = Uuid::from_u128(56_000 + offset as u128);
+                let execution = reply.execution.as_mut().unwrap();
+                execution.execution_generation = generation;
+                let Command::V2(body) = &mut command;
+                let canaveral_domain::Mutation::RenewProtectedExecution { renewal, .. } =
+                    &mut body.mutation
+                else {
+                    unreachable!()
+                };
+                renewal.execution = *execution;
+                grant["command"] = serde_json::to_value(&command).unwrap();
+                tx.execute(
+                    "INSERT INTO renewal_confirmations VALUES (?1, ?2, ?3)",
+                    rusqlite::params![
+                        generation.as_bytes().as_slice(),
+                        56_000 + offset,
+                        encode(&grant)?
+                    ],
+                )
+                .map_err(sql_error)?;
+                let key = reply.reply_key().unwrap();
+                crate::database::save_raft_state(&tx, &key, &reply)?;
+                keys.push(key);
+            }
+            tx.commit().map_err(sql_error)?;
+            Ok((
+                keys[0].clone(),
+                keys.pop().unwrap(),
+                Uuid::from_u128(56_000),
+            ))
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(voter.reserve_promise(request.clone()).await.unwrap(), None);
+    let stale_key = first_key.clone();
+    voter
+        .database
+        .run(move |handle| {
+            let tx = &handle.connection;
+            assert!(raft_state::<PromiseRequest>(tx, &stale_key)?.is_some());
+            assert_eq!(
+                tx.execute(
+                    "DELETE FROM renewal_confirmations WHERE execution_id = ?1",
+                    [first_generation.as_bytes().as_slice()],
+                )
+                .map_err(sql_error)?,
+                1
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        voter.reserve_promise(request.clone()).await.unwrap(),
+        Some(request)
+    );
+    voter
+        .database
+        .run(move |handle| {
+            let tx = &handle.connection;
+            assert!(raft_state::<PromiseRequest>(tx, &first_key)?.is_none());
+            assert!(raft_state::<PromiseRequest>(tx, &last_key)?.is_some());
+            let count: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM raft_state WHERE key GLOB 'promise_latest_reply/*'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(sql_error)?;
+            assert_eq!(count, CAPACITY);
+            Ok(())
+        })
+        .await
+        .unwrap();
     group.close().await;
 }
