@@ -12,6 +12,7 @@ the evidence each participant can actually obtain.
 | [PinProof](PinProof.tla) and [LossPins](LossPins.tla) | **Proven by finite induction** for two target hosts, logs of length at most two and three term values. Local overwrite cannot release a pin. The exact merge, fresh-loss detection, and storage/application pin functions are used by the executable Raft layer. |
 | [HostTiming](HostTiming.tla) | **Proven by finite induction** at both checked clock ratios, for one grant and the finite clock domains below. The composed controller, host, pause and watchdog check establishes a proposal-time stop permit. The continuous timing formula has a separate arithmetic check. |
 | [PromiseTiming](PromiseTiming.tla) | **Proven by finite induction** for one challenge on the wide clock lattice. A voter starts its local hold when signing. For the upper bound, the host may use the promise deadline from the earlier challenge send. |
+| [TwoVoterPromises](two-voter-promises.md) | Bounded safety checks and progress witnesses for two running workloads with one reachable voter per host. |
 | [StoreRefinement](StoreRefinement.tla) | **Proven by finite one-step enumeration** for the shared follower-write primitive, starting in arbitrary pending kernel states. Concrete append/election and membership protocol composition remains open. |
 | [RecoveryProof](RecoveryProof.tla) | **Proven by finite induction** for fixed, genuinely fenced two- and four-voter rosters, including one authenticated joint cut. Real time bounds old execution independently of recovery. Each candidate waits on its own elapsed clock before seeding. |
 | [DecisionRefinement](DecisionRefinement.tla) | Arbitrary-state commit, conflict and local application for one immutable epoch/index key. |
@@ -20,7 +21,7 @@ the evidence each participant can actually obtain.
 | [MembershipTurnover](MembershipTurnover.tla) | A timed election during one membership change. Checks joint loss and final activation under old-list seals on two alternative suffixes. |
 | [EpochAdmission](EpochAdmission.tla) | Exhaustive receiver-boundary replay check against `Guarantee` using versioned authenticated input classes. |
 | [AdapterAdmission](AdapterAdmission.tla) | Exhaustive local enabledness and replay-fencing check for a two-target retryable adapter. |
-| [RecoveryEpoch](RecoveryEpoch.tla) | **Scripted witnesses.** These exercise waiting, the race, snapshot selection, old-epoch refusal and the return to a recovered voter set. Promotion represents an authenticated committed membership update in the new group. No recovered-group Raft admission refinement is proved. |
+| [RecoveryEpoch](RecoveryEpoch.tla) | **Scripted witnesses.** These exercise waiting, the race, old-epoch refusal and the return to a recovered voter set. Its reply positions are historical witness data. [RecoveryLogOrder](RecoveryLogOrder.tla) and [RecoveryFrontier](RecoveryFrontier.tla) check frozen-log selection. Promotion assumes an authenticated committed membership update in the new group. |
 | [RecoveryLogOrder](RecoveryLogOrder.tla) | Two frozen four-voter histories compare complete log IDs, with a different leader in the same term and with a later term. Selecting by term and index alone or by index alone loses an acknowledged write. |
 | [RecoveryFrontier](RecoveryFrontier.tla) | Two-voter recovery after a one-way split preserves an acknowledged write despite lagging follower commit knowledge. The four-voter cut checks the durable joint-membership witness and physical overlap if it is ignored. |
 | [RecoveryContest](RecoveryContest.tla) | Exhaustive interleavings for two surviving candidates, including proof and receipt drops, durable surrender and conversion, crashes, the wait after all receipts, and execution generations on the same host. |
@@ -77,10 +78,9 @@ both violate `SingleRecovery`.
 These are bounded protocol models. The log histories are scripts and
 the freeze/receipt abstraction is shared by contract between models.
 The pair frontier's `SingleExecution` holds by construction since the
-old execution is absent. The membership frontier baseline refuses to
-seed when it sees a joint entry. Its overlap trace requires
-`ignore-membership`. `SurrenderFences` restates the shutdown and restart
-guards in the contest.
+old execution is absent. The `RecoveryFrontierMembership` baseline never
+seeds. Its overlap trace requires `ignore-membership`. `SurrenderFences`
+restates the shutdown and restart guards in the contest.
 The checks do not prove general Raft leader completeness, production
 storage and membership integration, or progress under perpetual faults.
 See the [runtime refinement obligations](refinement.md#recovery).
