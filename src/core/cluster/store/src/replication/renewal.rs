@@ -334,11 +334,10 @@ async fn snapshot_retains_identical_renewals_from_two_same_term_leaders() {
         .await
         .unwrap();
     for authority in authorities {
-        let restored =
-            retained_confirmation(&target, move |stored| stored == authority, command.clone())
-                .await
-                .unwrap()
-                .unwrap();
+        let restored = retained_confirmation(&target, authority, command.clone())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(restored.authority, authority);
     }
     target.close().await.unwrap();
@@ -1196,7 +1195,10 @@ pub(super) fn agrees(state: &RaftState<Types>, roster: &Membership) -> bool {
 }
 
 async fn wait_for_fresh_heartbeats(
-    mut metrics: openraft::type_config::alias::WatchReceiverOf<Types, openraft::RaftMetrics<Types>>,
+    metrics: &mut openraft::type_config::alias::WatchReceiverOf<
+        Types,
+        openraft::RaftMetrics<Types>,
+    >,
     pinned: &Membership,
     local: Uuid,
     term: u64,
@@ -1276,9 +1278,9 @@ async fn heartbeat_wait_exits_on_same_term_leader_change() {
     );
     let mut metrics = openraft::RaftMetrics::<Types>::new_initial(local);
     metrics.current_term = 7;
-    let (publish, watch) = Types::watch_channel(metrics.clone());
+    let (publish, mut watch) = Types::watch_channel(metrics.clone());
     let peers = [other];
-    let wait = wait_for_fresh_heartbeats(watch, &roster, local, 7, &peers, Types::now());
+    let wait = wait_for_fresh_heartbeats(&mut watch, &roster, local, 7, &peers, Types::now());
     let mut wait = std::pin::pin!(wait);
     assert!(futures_util::poll!(&mut wait).is_pending());
     metrics.current_leader = Some(local);
@@ -1573,7 +1575,7 @@ impl SqliteStore {
         term: u64,
         command: &Command,
     ) -> Result<LeaderCommandReceipt, RenewalError> {
-        retained_confirmation(
+        find_retained_confirmation(
             &self.database,
             move |stored| stored.term == term,
             command.clone(),
@@ -1708,8 +1710,9 @@ impl SqliteStore {
             if contacted_majorities(&pinned, local.node_id, []) {
                 return Ok(Vec::new());
             }
+            let mut metrics = node.metrics();
             wait_for_fresh_heartbeats(
-                node.metrics(),
+                &mut metrics,
                 &pinned,
                 local.node_id,
                 confirmation.term,
@@ -1828,6 +1831,21 @@ impl SqliteStore {
 }
 
 pub(super) async fn retained_confirmation(
+    database: &Database,
+    authority: LeaderCommandAuthority,
+    command: Command,
+) -> StorageResult<Option<LeaderCommandReceipt>> {
+    // Keep a receipt from this leadership visible to the caller so it can
+    // refuse retries from a roster that is no longer active.
+    find_retained_confirmation(
+        database,
+        move |stored| stored.term == authority.term && stored.leader == authority.leader,
+        command,
+    )
+    .await
+}
+
+async fn find_retained_confirmation(
     database: &Database,
     matches_authority: impl Fn(LeaderCommandAuthority) -> bool + Send + 'static,
     command: Command,
