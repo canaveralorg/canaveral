@@ -16,7 +16,10 @@ use canaveral_store::{
 };
 use canaveral_supervisor::renewal::{Heartbeat, Message};
 use canaverald::{control_renewal::ControlRenewalGate, ControlDomainEffect};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 const SEED: u64 = 9077;
 const HELD_FRAME: Duration = Duration::from_secs(31);
@@ -45,6 +48,55 @@ impl Clock for FollowerDelay {
         } else {
             TokioClock.sleep(duration)
         }
+    }
+}
+
+#[derive(Default)]
+struct WakeProbeState {
+    stop: AtomicBool,
+    peak_lateness_ns: AtomicU64,
+}
+
+impl WakeProbeState {
+    fn lateness(&self) -> Duration {
+        Duration::from_nanos(self.peak_lateness_ns.load(Ordering::Relaxed))
+    }
+}
+
+struct WakeProbe {
+    state: Arc<WakeProbeState>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl WakeProbe {
+    fn start() -> Self {
+        const INTERVAL: Duration = Duration::from_millis(1);
+        let state = Arc::<WakeProbeState>::default();
+        let probe = state.clone();
+        let thread = std::thread::spawn(move || {
+            while !probe.stop.load(Ordering::Relaxed) {
+                let due = std::time::Instant::now() + INTERVAL;
+                std::thread::sleep(INTERVAL);
+                let late = u64::try_from(due.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                probe.peak_lateness_ns.fetch_max(late, Ordering::Relaxed);
+            }
+        });
+        Self {
+            state,
+            thread: Some(thread),
+        }
+    }
+
+    fn finish(mut self) -> Duration {
+        self.state.stop.store(true, Ordering::Relaxed);
+        self.thread.take().unwrap().join().unwrap();
+        self.state.lateness()
+    }
+}
+
+impl Drop for WakeProbe {
+    fn drop(&mut self) {
+        self.state.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -854,6 +906,10 @@ async fn disabled_voter_applies_renewal_and_refuses_heartbeat_authority() {
 #[tokio::test]
 async fn delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer() {
     const HOST_BUDGET: Duration = Duration::from_millis(1583);
+    const SHORT_BUDGET: Duration = Duration::from_millis(75);
+    const ATTEMPT_BUDGET: Duration = HOST_BUDGET.checked_sub(SHORT_BUDGET).unwrap();
+    const LATE_CAP: Duration = Duration::from_millis(250);
+    const BURST_TIMEOUT: Duration = HOST_BUDGET.checked_add(LATE_CAP).unwrap();
     let _cluster = CLUSTER.lock().await;
     let delay = Arc::new(FollowerDelay::default());
     // Measure the injected quorum delay independently of shared runner disk
@@ -886,9 +942,9 @@ async fn delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer
     .await;
     let mut lane = renewal::Lane::new(OrdinaryRenewal::FixedEpoch);
     let fault = network.clone();
-    let first = std::sync::atomic::AtomicBool::new(true);
+    let first = AtomicBool::new(true);
     lane.before_write = Some(Arc::new(move || {
-        if first.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        if first.swap(false, Ordering::AcqRel) {
             fault
                 .fault_next(follower, leader_id, FaultAction::Delay(HELD_FRAME))
                 .unwrap();
@@ -921,11 +977,7 @@ async fn delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer
     send_heartbeat(
         &mut first,
         first_request,
-        Some(renewal::Attempt::with_budget(
-            term,
-            false,
-            HOST_BUDGET - Duration::from_millis(75),
-        )),
+        Some(renewal::Attempt::with_budget(term, false, ATTEMPT_BUDGET)),
     )
     .await;
     tokio::time::timeout(HOST_BUDGET, delay.entered.notified())
@@ -950,110 +1002,142 @@ async fn delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer
     // outside this runtime, measures by how much, so a daemon that holds up the runtime
     // is not excused by it. An answer can be late by that twice, for the server's budget
     // to fire and for the client to read the reply, and never by more than LATE_CAP.
-    const LATE_CAP: Duration = Duration::from_millis(250);
-    // Stops the probe also when an assertion below fails.
-    struct Stop(Arc<std::sync::atomic::AtomicBool>);
-    impl Drop for Stop {
-        fn drop(&mut self) {
-            self.0.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-    let quiet = Stop(Arc::default());
-    let probe = std::thread::spawn({
-        let stop = quiet.0.clone();
-        move || {
-            let mut late = Duration::ZERO;
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let due = std::time::Instant::now() + Duration::from_millis(1);
-                std::thread::sleep(Duration::from_millis(1));
-                late = late.max(due.elapsed());
-            }
-            late
-        }
-    });
+    let probe = WakeProbe::start();
     let mut requests = JoinSet::new();
     for (index, (mut stream, heartbeat)) in streams.into_iter().enumerate() {
         let checkpoint = checkpoint.clone();
+        let probe = probe.state.clone();
         requests.spawn(async move {
             let budget = if index == 0 {
-                Duration::from_millis(75)
+                SHORT_BUDGET
             } else {
-                HOST_BUDGET - Duration::from_millis(75)
+                ATTEMPT_BUDGET
             };
             let sent = tokio::time::Instant::now();
-            let reply = tokio::time::timeout(HOST_BUDGET + LATE_CAP, async {
+            let timing = || {
+                format!(
+                    "elapsed {:?}, attempt budget {budget:?}, host bound {HOST_BUDGET:?}, \
+                     client timeout {BURST_TIMEOUT:?}, lateness cap {LATE_CAP:?}, \
+                     peak probe wake lateness {:?}",
+                    sent.elapsed(),
+                    probe.lateness(),
+                )
+            };
+            let reply = tokio::time::timeout(BURST_TIMEOUT, async {
                 send_heartbeat(
                     &mut stream,
                     heartbeat,
                     Some(renewal::Attempt::with_budget(term, false, budget)),
                 )
                 .await;
-                read_frame::<Reply>(&mut stream, REPLY_LIMIT).await.unwrap()
+                read_frame::<Reply>(&mut stream, REPLY_LIMIT).await
             })
             .await
-            .expect("seed 9077: host got neither grant nor refusal inside its budget");
+            .unwrap_or_else(|_| panic!("seed {SEED}: host {index} timed out ({})", timing()))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "seed {SEED}: host {index} could not read reply ({})",
+                    timing()
+                )
+            });
             let waited = sent.elapsed();
-            let granted = match reply {
+            let refusal = match reply {
                 Reply::Renewal { .. } => {
                     assert_eq!(verified_grant(reply, &checkpoint).heartbeat, heartbeat);
-                    true
+                    None
                 }
                 Reply::RenewalRefused {
-                    reason: renewal::Refused::Unavailable | renewal::Refused::Busy,
+                    reason: reason @ (renewal::Refused::Unavailable | renewal::Refused::Busy),
+                    not_submitted,
                     ..
-                } => false,
-                _ => panic!("seed 9077: host got a non-retryable response"),
+                } => Some((reason, not_submitted)),
+                reply => panic!(
+                    "seed {SEED}: host {index} got {} ({})",
+                    renewal_reply_summary(&reply),
+                    timing(),
+                ),
             };
-            (index, granted, waited)
+            (index, budget, refusal, waited)
         });
     }
     // Keep the delayed frame held until one short-budget caller is explicitly
     // refused. The other callers may then be served or refused by their deadline.
     let mut waits = Vec::new();
     while let Some(answer) = requests.join_next().await {
-        let (index, granted, waited) = answer.unwrap();
+        let (index, budget, refusal, waited) = answer.unwrap();
         if index == 0 {
-            assert!(!granted);
+            assert!(
+                refusal.is_some(),
+                "seed {SEED}: host {index} unexpectedly got a grant after {waited:?}, \
+                 attempt budget {budget:?}, host bound {HOST_BUDGET:?}, \
+                 client timeout {BURST_TIMEOUT:?}, lateness cap {LATE_CAP:?}, \
+                 peak probe wake lateness {:?}",
+                probe.state.lateness(),
+            );
             delay.release.notify_one();
         }
-        waits.push((index, waited));
+        waits.push((index, budget, refusal, waited));
     }
-    drop(quiet);
-    let late = probe.join().unwrap();
+    let late = probe.finish();
+    let bound = HOST_BUDGET + (late * 2).min(LATE_CAP);
     assert_eq!(waits.len(), 16);
-    for (index, waited) in waits {
+    for (index, budget, refusal, waited) in waits {
         assert!(
-            waited <= HOST_BUDGET + (late * 2).min(LATE_CAP),
-            "seed 9077: host {index} got no answer inside its budget: {waited:?}, threads late by {late:?}"
+            waited <= bound,
+            "seed {SEED}: host {index} answered after {waited:?}, beyond {bound:?} \
+             (attempt budget {budget:?}, host bound {HOST_BUDGET:?}, client timeout {BURST_TIMEOUT:?}, \
+             lateness cap {LATE_CAP:?}, peak probe wake lateness {late:?}, \
+             refusal (reason, not_submitted) {refusal:?})",
         );
     }
     let mut next = connect_heartbeat(endpoint, certificate, (&next_key, &next_issued)).await;
+    let probe = WakeProbe::start();
     let started = tokio::time::Instant::now();
     let mut drained = None;
-    let granted = tokio::time::timeout(HOST_BUDGET, async {
+    let mut sent = None;
+    let reply = tokio::time::timeout(HOST_BUDGET, async {
         // A refusal can reach its caller while the store still owns the
         // writer. Observe its release inside the same recovery deadline.
         lane.drain().await;
         drained = Some(started.elapsed());
-        assert_eq!(lane.available(), 64, "seed 9077: renewal slots still held");
+        assert_eq!(
+            lane.available(),
+            64,
+            "seed {SEED}: renewal slots still held after drain at {drained:?}, \
+             recovery bound {HOST_BUDGET:?}, peak probe wake lateness {:?}",
+            probe.state.lateness(),
+        );
+        sent = Some(tokio::time::Instant::now());
         send_heartbeat(
             &mut next,
             next_request,
-            Some(renewal::Attempt::with_budget(
-                term,
-                true,
-                HOST_BUDGET - Duration::from_millis(75),
-            )),
+            Some(renewal::Attempt::with_budget(term, true, ATTEMPT_BUDGET)),
         )
         .await;
-        read_frame::<Reply>(&mut next, REPLY_LIMIT).await.unwrap()
+        read_frame::<Reply>(&mut next, REPLY_LIMIT).await
     })
-    .await
-    .unwrap_or_else(|_| panic!("seed {SEED}: renewal timed out, writer drained at {drained:?}"));
-    if let Reply::RenewalRefused { reason, .. } = &granted {
-        let elapsed = started.elapsed();
-        let current = store.leader_command_authority().await.map(|a| a.term);
-        panic!("seed {SEED}: {reason:?} after {elapsed:?}, sent term {term}, now {current:?}");
+    .await;
+    let finished = tokio::time::Instant::now();
+    let recovery_late = probe.finish();
+    let timing = || {
+        format!(
+            "elapsed {:?}, writer drained at {drained:?}, request elapsed {:?}, \
+             attempt budget {ATTEMPT_BUDGET:?}, recovery bound {HOST_BUDGET:?}, \
+             peak probe wake lateness {recovery_late:?}, sent term {term}",
+            finished - started,
+            sent.map(|at| finished - at),
+        )
+    };
+    let granted = reply
+        .unwrap_or_else(|_| panic!("seed {SEED}: recovery timed out ({})", timing()))
+        .unwrap_or_else(|_| panic!("seed {SEED}: recovery could not read reply ({})", timing()));
+    if !matches!(granted, Reply::Renewal { .. }) {
+        let current = store.leader_command_authority().await.ok().map(|a| a.term);
+        panic!(
+            "seed {SEED}: recovery got {} ({}, current term {current:?})",
+            renewal_reply_summary(&granted),
+            timing(),
+        );
     }
     assert_eq!(verified_grant(granted, &checkpoint).heartbeat, next_request);
     stop.send(()).unwrap();
@@ -1065,6 +1149,22 @@ async fn delayed_quorum_does_not_drop_mtls_renewals_or_release_the_active_writer
             .shutdown()
             .await
             .unwrap();
+    }
+}
+
+fn renewal_reply_summary(reply: &Reply) -> String {
+    match reply {
+        Reply::RenewalRefused {
+            reason,
+            not_submitted,
+            leader,
+        } => format!(
+            "refusal {reason:?} (not_submitted {not_submitted}, leader hint present {})",
+            leader.is_some(),
+        ),
+        Reply::Rejected { code } => format!("rejection {code:?}"),
+        Reply::RenewalReady { term } => format!("renewal ready for term {term}"),
+        _ => "unexpected reply kind".into(),
     }
 }
 
