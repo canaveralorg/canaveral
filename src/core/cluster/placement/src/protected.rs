@@ -125,6 +125,12 @@ impl LeaseLedger {
         self.last.is_some()
     }
 
+    /// Whether a grant was recorded for a challenge other than the start.
+    pub fn renewed_after_start(&self, start_challenge: u64) -> bool {
+        self.last
+            .is_some_and(|last| last.challenge != start_challenge)
+    }
+
     /// Marks the execution retired.
     pub fn retire(&mut self) {
         self.retired = true;

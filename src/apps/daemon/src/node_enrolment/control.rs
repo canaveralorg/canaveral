@@ -1686,7 +1686,8 @@ async fn placement_reply(
             if !services.replicated || !services.renewal.enabled() {
                 return Err(Failure::Api(ErrorCode::Unavailable));
             }
-            if nonce.is_nil() || work.node() != subject.actor() {
+            if nonce.is_nil() || work.node() != subject.actor() || heartbeat.request.challenge == 0
+            {
                 return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
             }
             let execution = renewal::execution(*heartbeat);
@@ -1703,7 +1704,10 @@ async fn placement_reply(
                 Actor::Node(subject.actor()),
                 Mutation::UpdatePermanentRun {
                     work,
-                    update: canaveral_domain::PermanentRunUpdate::AbandonVmStart { execution },
+                    update: canaveral_domain::PermanentRunUpdate::AbandonVmStart {
+                        execution,
+                        start_challenge: Some(heartbeat.request.challenge),
+                    },
                 },
                 Some(Operation { id, fingerprint }),
             )
