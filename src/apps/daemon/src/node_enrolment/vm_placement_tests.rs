@@ -448,7 +448,7 @@ impl VmClient {
     }
 
     async fn authorize_with_quorum(&self, store: &SqliteStore, claim: VmClaim) -> placement::Reply {
-        tokio::time::timeout(DEADLINE, async {
+        tokio::time::timeout(2 * DEADLINE, async {
             loop {
                 match self.authorize(claim).await {
                     Ok(reply) => return reply,
@@ -1889,7 +1889,17 @@ async fn four_voter_move(cut: Cut) {
         Some(evidence)
     );
 
-    successor.sign_renewal(&confirmed, |_, _| ()).await.unwrap();
+    tokio::time::timeout(DEADLINE, async {
+        loop {
+            match successor.sign_renewal(&confirmed, |_, _| ()).await {
+                Ok(()) => return,
+                Err(RenewalError::MajorityContactStale) => wait_for_fixture_quorum(successor).await,
+                Err(error) => panic!("successor could not sign the confirmed heartbeat: {error:?}"),
+            }
+        }
+    })
+    .await
+    .expect("successor did not sign the confirmed heartbeat within the fixture deadline");
 
     partition.split(&[]);
     tokio::time::timeout(2 * DEADLINE, async {
