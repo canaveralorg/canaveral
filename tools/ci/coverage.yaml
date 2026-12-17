@@ -3234,6 +3234,43 @@ coverage:
           - lease-model::witnesses/LossTurnover/none/NoInstallationBoundTurnover/NoInstallationBoundTurnover
           - lease-model::witnesses/LossTurnover/none/NoCutoffBoundTurnover/NoCutoffBoundTurnover
   - capabilities:
+      - feature:lease-model-scheduled-loss-recovery
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/LossReplay/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-loss-recovery
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossReplay/lose-sample/GrantRecovered
+          - lease-model::mutations/LossReplay/lose-pending/GrantRecovered
+          - lease-model::mutations/LossReplay/torn-row/GrantRecovered
+          - lease-model::mutations/LossReplaySafety/lose-pending/Guarantee
+          - lease-model::mutations/LossReplay/first-cutoff/FullWait
+          - lease-model::mutations/LossReplay/count-catchup/FullWait
+          - lease-model::mutations/LossReplaySafety/count-catchup/Guarantee
+          - lease-model::mutations/LossReplay/reuse-sample/SampleBound
+          - lease-model::mutations/LossReplay/reuse-slot/SampleBound
+          - lease-model::mutations/LossReplay/keep-anchor/FullWait
+          - lease-model::mutations/LossReplay/short-receipt/ExactCredits
+          - lease-model::mutations/LossReplaySafety/short-receipt/ExactCommit
+          - lease-model::mutations/LossReplay/volatile-pin/PinsExact
+          - lease-model::mutations/LossReplay/forget-overwrite/PinsExact
+          - lease-model::mutations/LossReplay/record-conflict/RecordsExact
+          - lease-model::mutations/LossReplay/unapplied-predecessor/Assigned
+          - lease-model::mutations/LossReplay/reuse-intent/Assigned
+  - capabilities:
+      - feature:lease-model-witness-loss-recovery
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossReplay/none/NoCrashBeforeRetry/NoCrashBeforeRetry
+          - lease-model::witnesses/LossReplay/none/NoCrashAfterRetry/NoCrashAfterRetry
+          - lease-model::witnesses/LossReplay/none/NoRecoveredInheritance/NoRecoveredInheritance
+          - lease-model::witnesses/LossReplay/none/NoLiveRecovery/NoLiveRecovery
+  - capabilities:
       - feature:lease-model-scheduled-membership-turnover
     checks:
       - job: core/lease-proofs
@@ -12797,7 +12834,7 @@ unhosted:
 uncovered:
   # These packages remain gated in the lease acceptance table.
   - capability: feature:lease-declare-loss
-    reason: LossCommit checks timed quorum commitment and independent pin retirement in a bounded log. LossSample assumes commitment for both phases. LossPhases covers a two-phase retry. LossTurnover checks four orders of two renewals and two elections. Store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
+    reason: LossCommit checks timed quorum commitment and exact pin retirement. LossReplay combines two renewals, restart and two-phase loss through inheritance or retry in scheduled runs. General store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority

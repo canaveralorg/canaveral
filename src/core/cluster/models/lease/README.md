@@ -620,6 +620,7 @@ applied, within the same bounds.
 | `LossCommit`, `LossCommitInherited`, `LossCommitOverwrite`, `LossCommitRenewed` | Three voters in one epoch, one protected host, one renewal, at most four entries. | The host must have stopped by the first durable majority for loss. Durable prefix reports count once per voter. Application resolves only the pins at the applied position. | The free run has one leader. Three fixed schedules exercise a second term. The store’s two-phase command is projected to one entry. |
 | `LossPhases` | One five-entry schedule with separate intent and confirmation, one election, no renewal. | Each voter applies the predecessor before storing a classified entry. An overwritten confirmation has no effect. | One fixed operation. Does not check arbitrary retries or clock changes. |
 | `LossTurnover` | Seven entries, two renewals, two elections and a one-way cut. | A delayed grant keeps its send-time deadline. The old leader refuses the next request. Fresh loss waits for both local bounds. | Four scheduled orders with variable rates during the wait. Contact and election rounds are atomic. |
+| `LossReplay` | Three voters, two grants, three elections, two restarts and up to nine entries. | The recovered leader waits after clock catch-up. The successor either commits an inherited confirmation through its barrier or overwrites it and retries. | 48 scheduled cases with a single host execution. Durable writes, elections and contact rounds are atomic. |
 | `LossSample`, `LossSampleStop` | One installation, two protected runs, one unprotected run, one two-phase operation, one change of timing or log identity between sampling and append. | `Bound` checks the sampled identity, both drain windows, the complete inventory and host-only target at append. `Stopped` checks the protected countdowns independently. `Eligible` checks the application outcome against the current role. | The inventory and its completeness are inputs. Both local apply steps take commitment as an input. No actual log, store or clock. |
 | `MaintenanceInstall` | One controller, two hosts, one offer, unit clocks, nine ticks. Ordinary deadline at tick 3, maintenance duration 5, stop tail 2, planned outage 2. | `LeaseUnchanged`: until both preparation acknowledgements are held, both hosts keep the ordinary deadline. `Guarantee`: a loss is declared only after every host's deadline plus the tail. `SafePlannedShutdown`: a planned shutdown needs both installation confirmations and deadlines beyond the outage. `commit-arms` and `partial-ack` fail `LeaseUnchanged`; `ignore-tail` fails `Guarantee`; `missing-shutdown-ack` and `expired-shutdown-ack` fail `SafePlannedShutdown`. | After both preparation acknowledgements the model permits activation, one host installing while the other has not, and a crash before either installation confirmation; only `Guarantee` and `SafePlannedShutdown` constrain those states. Commitment is atomic. No Raft, promises or drifting clocks. |
 | `MaintenanceRaftTiming` | Two hosts, host and controller rates of 1 or 2 per tick, one forward wake error of 2 per installation interval, at most two offers and one activation. `D=3`, `M=5`, `S=1`, `L=1`, outage 1. Offer and activation commit and apply are atomic actions. | `ExactInstallation`: whenever a host has armed the maintenance deadline, every host has prepared the current offer. `Guarantee`: after loss no host has a deadline or tail. `SafePlannedShutdown`. `forget-inherited-hold` and `unscaled-maintenance` fail `Guarantee`; `replay-ack`, which lets a preparation of a replaced offer count as an acknowledgement of its successor, fails `ExactInstallation`; the two shutdown mutations fail `SafePlannedShutdown`. | `ExactInstallation` constrains only states after arming. The stale pool holds preparations of replaced offers; no delivered acknowledgement message is replayed. No acknowledgement transport, repeated activation across real Raft terms, or native outage. |
@@ -703,6 +704,42 @@ confirmation and retire its pin. The witnesses reach both orders of the
 local samples. These schedules assume atomic contact rounds and durable
 writes. They leave message races within a round, clock recovery, crashes
 and arbitrary election sequences open.
+
+#### Loss recovery through a third election
+
+[LossReplay](LossReplay.tla) follows one host-only incarnation across
+four terms in one epoch. Voter 1 signs two grants before a one-way cut.
+Voter 3 restarts immediately before or after applying the second grant.
+It wins the next election after voter 2. A delayed grant reaches the
+live host and the deposed issuer refuses the next request.
+
+Voter 3 applies the grants at local readings 16 and 18. Its first read
+at installation is 6. With both samples available it also tries 16.
+Neither reading may start the wait. If the second sample was unavailable,
+the previous floor of 16 survives until the clock recovers at 18.
+Catch-up consumes no physical time. A fresh quorum read at 18 starts a
+full 12-unit wait. Clock continuity can also break after preflight of
+either phase. The append must refuse the old authorization, take a new
+barrier and wait again. A separate attempt presents the spent intent
+authorization for confirmation, changing both phase and predecessor.
+
+| What voter 2 kept at election | What happens in term 4 |
+| --- | --- |
+| The exact confirmation at 7, already stored on two voters | Its barrier at 8 commits the inherited prefix. Both voters apply the loss at installation age zero. |
+| Only the applied intent at 6 | Its barrier overwrites 7. Voter 3 keeps the pin through restart and defers the new intent until it applies the conflict. A delayed match for 7 cannot commit 8. Only the new confirmation at 9 records loss. |
+
+The 48 initial states vary both restart positions, sample availability,
+the clock interruption and the outcome at 7. The host advances one unit
+per tick. Controllers advance two units except during the term-3 waits,
+where the shared rate varies from one to two. The horizon is 33 ticks.
+Deadlock checking requires every scheduled branch to reach its expected
+record and clear its pins. The safety-only configuration omits earlier
+diagnostic invariants to expose a live host at the first durable loss
+majority or a commit with only one exact match.
+
+The model assumes atomic local transactions and read barriers. It
+does not check general restart order, snapshots, production clock
+behavior or multiple executions on the same host.
 
 For a real durable log, project an absolute interval after an
 authenticated checkpoint to local indexes 1 through its length.
@@ -918,8 +955,8 @@ violation of `Progress`.
 
 ### Measurements
 
-The current inventory has 92 proofs, 3 projections, 202 mutations and 82
-witnesses. The `LossSample`, `LossCommit`, `LossPhases`, `LossTurnover`
+The current inventory has 93 proofs, 3 projections, 219 mutations and 86
+witnesses. The `LossSample`, `LossCommit`, `LossPhases`, `LossTurnover`, `LossReplay`
 and `MembershipTurnover` rows were measured locally
 on an arm64 Mac with the pinned TLC build, Java 21, two workers and a
 2 GiB heap. The earlier baseline below predates these checks.
@@ -936,6 +973,28 @@ this section's modules follow. A single check runs as
 
 | Suite | Configuration | Mutation or target | Distinct states | TLC time | Trace states |
 | --- | --- | --- | ---: | ---: | ---: |
+| `proofs` | `LossReplay` | `pass` | 90,888 | 05s | — |
+| `mutations` | `LossReplay` | `lose-sample → GrantRecovered` | 1,923 | 00s | 41 |
+| `mutations` | `LossReplay` | `lose-pending → GrantRecovered` | 1,979 | 00s | 42 |
+| `mutations` | `LossReplay` | `torn-row → GrantRecovered` | 1,924 | 00s | 41 |
+| `mutations` | `LossReplaySafety` | `lose-pending → Guarantee` | 11,109 | 00s | 89 |
+| `mutations` | `LossReplay` | `first-cutoff → FullWait` | 4,887 | 00s | 78 |
+| `mutations` | `LossReplay` | `count-catchup → FullWait` | 3,418 | 00s | 72 |
+| `mutations` | `LossReplaySafety` | `count-catchup → Guarantee` | 5,996 | 00s | 89 |
+| `mutations` | `LossReplay` | `reuse-sample → SampleBound` | 5,524 | 00s | 79 |
+| `mutations` | `LossReplay` | `reuse-slot → SampleBound` | 14,945 | 01s | 92 |
+| `mutations` | `LossReplay` | `keep-anchor → FullWait` | 7,114 | 00s | 82 |
+| `mutations` | `LossReplay` | `short-receipt → ExactCredits` | 59,050 | 03s | 122 |
+| `mutations` | `LossReplaySafety` | `short-receipt → ExactCommit` | 60,627 | 03s | 123 |
+| `mutations` | `LossReplay` | `volatile-pin → PinsExact` | 23,446 | 01s | 99 |
+| `mutations` | `LossReplay` | `forget-overwrite → PinsExact` | 23,508 | 01s | 99 |
+| `mutations` | `LossReplay` | `record-conflict → RecordsExact` | 63,610 | 04s | 125 |
+| `mutations` | `LossReplay` | `unapplied-predecessor → Assigned` | 54,202 | 03s | 119 |
+| `mutations` | `LossReplay` | `reuse-intent → Assigned` | 49,194 | 03s | 116 |
+| `witnesses` | `LossReplay` | `NoCrashBeforeRetry` | 87,192 | 05s | 155 |
+| `witnesses` | `LossReplay` | `NoCrashAfterRetry` | 87,074 | 05s | 155 |
+| `witnesses` | `LossReplay` | `NoRecoveredInheritance` | 58,534 | 03s | 122 |
+| `witnesses` | `LossReplay` | `NoLiveRecovery` | 3,084 | 00s | 65 |
 | `proofs` | `MembershipTurnover` | `pass` | 462,774 | 06s | — |
 | `mutations` | `MembershipTurnover` | `old-only → JointEvidence` | 42 | 00s | 4 |
 | `mutations` | `MembershipTurnover` | `new-only → JointEvidence` | 48 | 00s | 4 |
@@ -963,7 +1022,7 @@ this section's modules follow. A single check runs as
 | `proofs` | `LossTurnover` | `pass` | 14,148 | 00s | — |
 | `proofs` | `LossSample` | `pass` | 2,220 | 00s | — |
 | `mutations` | `LossCommit` | `skip-install-wait → Guarantee` | 92 | 00s | 3 |
-| `mutations` | `LossCommit` | `ignore-grant-cutoff → Guarantee` | 891 | 36s | 21 |
+| `mutations` | `LossCommit` | `ignore-grant-cutoff → Guarantee` | 1,600,920 | 37s | 22 |
 | `mutations` | `LossCommit` | `omit-stop-tail → Guarantee` | 4,052 | 00s | 8 |
 | `mutations` | `LossCommit` | `omit-wake-error → Guarantee` | 4,398 | 00s | 8 |
 | `mutations` | `LossCommit` | `duplicate-receipt → ExactCommit` | 6,379 | 00s | 8 |
@@ -999,7 +1058,7 @@ this section's modules follow. A single check runs as
 | `mutations` | `LossSample` | `skip-role → Eligible` | 1,455 | 00s | 13 |
 | `witnesses` | `LossCommit` | `NoDelayedRenewal` | 73,323 | 02s | 15 |
 | `witnesses` | `LossCommit` | `NoWakeInTail` | 522 | 00s | 6 |
-| `witnesses` | `LossCommit` | `NoDrainedRenewedCommit` | 169 | 01min 30s | 27 |
+| `witnesses` | `LossCommit` | `NoDrainedRenewedCommit` | 3,254,949 | 01min 32s | 27 |
 | `witnesses` | `LossCommitInherited` | `NoInheritedCommit` | 17 | 00s | 17 |
 | `witnesses` | `LossCommitInherited` | `NoInheritedApply` | 23 | 00s | 23 |
 | `witnesses` | `LossCommitOverwrite` | `NoOldReceipt` | 11 | 00s | 11 |
@@ -1268,7 +1327,7 @@ distinct TLC states unless the entry is marked native or contract-only.
 | Supervisor 7. Measured rate, latency, stop and wake budgets | TimingBound / BoundRealistic; 90s lease example | Arithmetic 9,229 distinct / 00s. Parameters illustrative until measured. | physical failover acceptance (g) |
 | Supervisor 8. Refusal of promise, membership, recovery and maintenance grants | — | **Contract only.** Unsupported native input tests pending. | promises, membership and recovery (e, f, h) |
 | Timing sufficiency versus tightness | PromiseTiming / PromiseTimingSafety and JointTiming / JointTiming; coarse integer lattices | **Sufficient, tightness open.** One unit short also passes 617,076 distinct / 03s and 6,848 distinct / 00s. The retained conservative margin can delay release. | loss and promises (d, e) |
-| Package (d) declaring loss | LossCommit, LossPhases, LossTurnover, LossSample, PrefixMatch, AdjacentApply and LossDrain | **Not cleared.** Timed commitment and exact pin retirement pass in a bounded single-entry projection. Separate schedules cover a two-phase retry and two elections. Check recovery and the store across both before building inert records for a host-only target. | **Gated:** recording loss at all, then mesh or storage enforcement, voter targets, starts, readmission, and (e)–(h). Enforcement belongs to (g) and needs (h) readmission or an explicit operator restoration path, and reachable Raft transport or durable vote removal first. |
+| Package (d) declaring loss | LossCommit, LossPhases, LossTurnover, LossReplay, LossSample, PrefixMatch, AdjacentApply and LossDrain | **Not cleared.** Scheduled recovery covers inheritance and overwrite after two grants. Check both outcomes through store restart, snapshot installation and complete host inventory before building inert records for a host-only target. | **Gated:** recording loss at all, then mesh or storage enforcement, voter targets, starts, readmission, and (e)–(h). Enforcement belongs to (g) and needs (h) readmission or an explicit operator restoration path, and reachable Raft transport or durable vote removal first. |
 | Package (e) promises and maintenance | RepeatedCarry, MaintenanceRaftTiming, MixedAuthority, FreshContact | **Open.** `Guarantee` passes for fixed two-voter mixed authority at fixed rate extremes, and `Progress` holds for bounded stable retry. The maintenance acknowledgement boundary is an interpretation awaiting the owner. Implement the authenticated follower-solicited proof and exact durable retry. Three-voter and joint wire evidence and native enablement remain open. | promises and maintenance |
 | Package (f) control membership | RaftLease / UnsealedFinal, MembershipTurnover | **Open.** Bind the bounded seal check to Raft messages, apply, restart and snapshot installation. Exercise repeated transitions with stale-view traffic. | membership |
 | Package (g) failover execution | Derived from loss, timing, fencing and resume gates | **Open.** Compose the controller proof with physical stop, placement, mesh and native storage fencing. | failover |
