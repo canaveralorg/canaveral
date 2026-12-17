@@ -93,8 +93,9 @@ async fn all_voters_must_upgrade_before_a_new_entry_can_be_emitted() {
         1
     );
     group.converge(0).await;
+    let restored_dir = tempfile::tempdir().unwrap();
     let restored = crate::database::Database::open(
-        group.directory.path().join("activated-snapshot.db"),
+        restored_dir.path().join("activated-snapshot.db"),
         crate::OpenMode::EmptyMember(group.node(2).marker()),
         true,
     )
@@ -141,7 +142,7 @@ async fn an_old_learner_cannot_enter_the_voter_set_after_activation() {
         membership
             .nodes()
             .map(|(id, member)| (*id, member.clone()))
-            .collect(),
+            .collect::<BTreeMap<_, _>>(),
     )
     .unwrap();
     assert_eq!(

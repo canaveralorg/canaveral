@@ -11368,6 +11368,9 @@ coverage:
           - canaveral_store::replication::tests::loss_inventory::replacement::lost_vm_delete_and_edit_release_without_placing_the_old_generation
   - capabilities:
       - feature:cluster-vm-dispatch-version-gate
+      - trait:SendFrames.supports_vm_dispatch
+      - trait:Transport.supports_vm_dispatch
+
     checks:
       - job: core/foundation-store
         tests:
