@@ -29,6 +29,7 @@ const CA_FILE: &str = "control-ca.json";
 
 mod endpoints_control;
 mod ingress_control;
+pub(crate) mod loss_detector;
 #[path = "replica.rs"]
 pub(super) mod replica;
 #[cfg(any(test, feature = "native-host-fixture"))]

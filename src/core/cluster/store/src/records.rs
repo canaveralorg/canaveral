@@ -1,6 +1,6 @@
 use crate::database::{decode, encode, sql_error, sql_index};
 use canaveral_domain::persistence::{
-    node_row, object_index, Reader, Record, RecordKey, Transaction,
+    lease_inventory_row, node_row, object_index, Reader, Record, RecordKey, Transaction,
 };
 use canaveral_domain::{
     Change, ChangeRecord, Collection, Cursor, Node, Object, StorageResult, StoreError, Subject,
@@ -61,6 +61,37 @@ impl<'db> Rows<'db> {
 }
 
 impl Rows<'_> {
+    /// Traverse both sides of the committed lease index. A visitor can stop
+    /// after a refusal. Unknown inventory is a storage error.
+    pub(crate) fn visit_lease_inventory(
+        &self,
+        mut visit: impl FnMut(canaveral_domain::persistence::LeaseLedger) -> StorageResult<bool>,
+    ) -> StorageResult<bool> {
+        // The pinned JSON key format puts both lease_admission and lease_permit
+        // in this byte range. Stream the primary index without scanning unrelated
+        // collections or using the caller's claimed list as an inventory.
+        let mut statement = self
+            .connection
+            .prepare("SELECT key FROM records WHERE key >= ?1 AND key < ?2")
+            .map_err(sql_error)?;
+        let mut keys = statement
+            .query([
+                br#"{"kind":"lease_"#.as_slice(),
+                br#"{"kind":"lease`"#.as_slice(),
+            ])
+            .map_err(sql_error)?;
+        while let Some(row) = keys.next().map_err(sql_error)? {
+            let key: RecordKey = decode(&row.get::<_, Vec<u8>>(0).map_err(sql_error)?)?;
+            let Some(ledger) = lease_inventory_row(self, &key)? else {
+                continue;
+            };
+            if !visit(ledger)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     pub(crate) fn control_state(&self) -> StorageResult<crate::replication::ControlState> {
         crate::replication::control_state(self.connection)
     }

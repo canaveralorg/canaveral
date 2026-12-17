@@ -11040,6 +11040,15 @@ coverage:
           - canaveral_store::tests::duplicate_protected_commands_never_apply_twice
           - canaveral_store::replication::tests::protected_renewal_across_a_leader_change_applies_at_most_once
   - capabilities:
+      - command:ObserveProtectedHostSilence
+      - command:SetLossTimingProfile
+      - feature:lease-protected-host-liveness
+      - feature:lease-loss-timing-profile
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::loss_detector::tests::protected_suspicion_survives_election_and_committed_renewal_clears_it
+  - capabilities:
       - feature:lease-control-heartbeat-mtls
       - feature:lease-control-same-term-transport-retry
       - feature:lease-control-follower-leader-hint

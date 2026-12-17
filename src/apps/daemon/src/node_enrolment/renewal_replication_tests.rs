@@ -381,7 +381,7 @@ async fn commit_membership(
     }
 }
 
-async fn three_fixed_voters() -> (
+pub(super) async fn three_fixed_voters() -> (
     Vec<TestVoter>,
     Vec<Arc<SqliteStore>>,
     MemoryNetwork,

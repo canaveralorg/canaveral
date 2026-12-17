@@ -188,6 +188,8 @@ pub enum RecordKey {
     HostContact(crate::cluster_records::protected::ContactId),
     LeaseAdmission(crate::cluster_records::protected::AdmissionId),
     LeasePermit(crate::cluster_records::protected::PermitId),
+    ProtectedHostLiveness(NodeActor),
+    LossTimingProfile,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -428,6 +430,8 @@ pub enum Record {
     HostContact(HostContact),
     LeaseLedger(Box<LeaseLedger>),
     LeaseExecution(Uuid),
+    ProtectedHostLiveness(crate::ProtectedHostLiveness),
+    LossTimingProfile(Box<crate::LossTimingProfile>),
 }
 
 /// The caller supplies one transaction/snapshot for the entire call. Results

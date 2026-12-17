@@ -1820,6 +1820,8 @@ fn access_case(mutation: &Mutation) -> Option<AccessCase> {
         Mutation::ObserveHost { .. }
         | Mutation::AdmitProtectedExecution { .. }
         | Mutation::RenewProtectedExecution { .. }
+        | Mutation::ObserveProtectedHostSilence { .. }
+        | Mutation::SetLossTimingProfile { .. }
         | Mutation::RetireProtectedExecution { .. }
         | Mutation::Initialise { .. }
         | Mutation::RefreshOperatorSetup { .. }

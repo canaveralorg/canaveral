@@ -60,8 +60,10 @@ pub use archive::TrustCheckpointArchive;
 mod control;
 mod diagnostics;
 mod leader_command;
+mod loss_detector;
 pub(crate) mod loss_history;
 mod loss_inventory;
+pub use loss_detector::ProtectedHostObservation;
 pub use loss_inventory::LossTiming;
 pub(crate) mod loss_retention;
 pub(crate) use leader_command::{

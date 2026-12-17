@@ -283,7 +283,9 @@ pub(crate) fn key_owner(key: &RecordKey) -> Owner {
         | K::JoinBinding(_)
         | K::HostContact(_)
         | K::LeaseAdmission(_)
-        | K::LeasePermit(_) => Owner::Cluster,
+        | K::LeasePermit(_)
+        | K::ProtectedHostLiveness(_)
+        | K::LossTimingProfile => Owner::Cluster,
         K::EphemeralAssignment(_)
         | K::EphemeralPolicy(_)
         | K::EphemeralCeiling(_)
@@ -459,6 +461,8 @@ pub(crate) fn handler_owner(mutation: &Mutation) -> Owner {
         | M::EditNode { .. }
         | M::AdmitProtectedExecution { .. }
         | M::RenewProtectedExecution { .. }
+        | M::ObserveProtectedHostSilence { .. }
+        | M::SetLossTimingProfile { .. }
         | M::RetireProtectedExecution { .. } => Owner::Cluster,
         // The tenant composition forgets Network permissions of a demoted or
         // removed member and every owner's rows of a deleted project.

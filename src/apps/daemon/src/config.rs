@@ -135,6 +135,9 @@ pub struct Settings {
     /// Enable execution renewal on the enrolled single-voter control store.
     #[arg(long, env = "CANAVERAL_CORE_ORDINARY_RENEWAL", action = clap::ArgAction::Set)]
     pub ordinary_renewal: Option<bool>,
+    /// JSON profile to commit as versioned cluster loss timing configuration.
+    #[arg(long, env = "CANAVERAL_CORE_LOSS_TIMING_PROFILE")]
+    pub loss_timing_profile: Option<PathBuf>,
     #[arg(long, env = "CANAVERAL_CORE_HOST", action = clap::ArgAction::Set)]
     pub host: Option<bool>,
     #[arg(long, env = "CANAVERAL_CORE_INSTALLATION_NAME")]
