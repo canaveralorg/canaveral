@@ -117,6 +117,7 @@ async fn signing_with_one_stopped_voter_survives_repeated_reply_cuts() {
     let (mut group, authority) = make_loss_group(321, tempfile::tempdir().unwrap()).await;
     group.stop(2).await;
     let store = group.node(0);
+    let lane = store.replication.as_ref().unwrap();
     let gate = &group.gates[0];
     let grant = store
         .propose_leader_command(authority, heartbeat_fixture(store, 9_552, "Flapping voter"))
@@ -125,9 +126,22 @@ async fn signing_with_one_stopped_voter_survives_repeated_reply_cuts() {
     gate.renewal_clock_step.store(1, Ordering::Release);
     let follower = group.id(1);
     let leader = group.id(0);
+    let stopped = group.id(2);
     for _ in 0..3 {
         for _ in 0..3 {
-            store.sign_renewal(&grant, |_, _| ()).await.unwrap();
+            store
+                .sign_renewal_with_check(
+                    &grant,
+                    async {
+                        // A failed dial to the stopped voter during signing
+                        // cannot invalidate the two voters that replied.
+                        lane.record_renewal_peer_loss(stopped);
+                        Ok(())
+                    },
+                    |_, _, ()| (),
+                )
+                .await
+                .unwrap();
         }
         group.network.cut(follower, leader, true);
         assert!(store

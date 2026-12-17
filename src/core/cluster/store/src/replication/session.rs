@@ -160,6 +160,7 @@ impl Sessions {
             lane.options.transport.open(&lane.routed_peer(&target)),
         )
         .await
+        .inspect_err(|_| lane.record_renewal_peer_loss(peer.identity.node_id))
         .and_then(|channel| {
             if channel.peer != peer.identity {
                 return Err(refused());
