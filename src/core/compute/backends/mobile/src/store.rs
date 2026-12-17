@@ -85,6 +85,26 @@ pub fn read_at<T: DeserializeOwned>(directory: &File, name: &str) -> Result<Opti
     decode_record(read_regular_at(directory, name, RECORD_LIMIT))
 }
 
+/// Like [`read_at`], for a record that something else may have put there: one that this
+/// account does not own is refused as foreign.
+pub fn read_owned_at<T: DeserializeOwned>(directory: &File, name: &str) -> Result<Option<T>> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = match open_at(directory, name, flags, Mode::empty()) {
+        Ok(file) => file,
+        Err(error) => return decode_record(Err(error)),
+    };
+    let found = file
+        .metadata()
+        .map_err(|error| io_error("A device record cannot be read", error))?;
+    if !owned_by_us(found.uid()) {
+        return refuse(
+            Code::Ownership,
+            "A device record belongs to another account.",
+        );
+    }
+    decode_record(bounded_record(file, RECORD_LIMIT))
+}
+
 /// Reads a bounded regular file in a held directory without following a final link.
 pub fn read_regular_at(directory: &File, name: &str, limit: u64) -> io::Result<Vec<u8>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
@@ -157,7 +177,7 @@ pub fn confirm_private_child(parent: &File, name: &str) -> Result<File> {
     checked_private(open_directory_at(parent, name))
 }
 
-fn checked_private(directory: io::Result<File>) -> Result<File> {
+pub fn checked_private(directory: io::Result<File>) -> Result<File> {
     let directory = match directory {
         Ok(directory) => directory,
         Err(error) if not_a_directory(&error) => return private_directory_required(),
@@ -185,6 +205,10 @@ fn private_directory_required<T>() -> Result<T> {
 }
 
 fn owned_by_us(uid: u32) -> bool {
+    #[cfg(test)]
+    if let Some(account) = tests::ACCOUNT.get() {
+        return uid == account;
+    }
     uid == unsafe { libc::geteuid() }
 }
 
@@ -287,7 +311,9 @@ pub fn private_child(parent: &File, name: &str) -> Result<File> {
 /// Makes an existing directory of this account in a checked parent private and returns it
 /// checked. Its mode is only ever changed through a descriptor held on the directory, so a
 /// link is never followed and the name is never resolved again. When no descriptor can be
-/// had, as for a macOS directory of mode `0000`, it is refused as not private.
+/// had, as for a macOS directory of mode `0000`, it is refused as not private. Only an
+/// owner mode that is too restrictive is repaired: a directory that group or others could
+/// enter or change may already hold what they put there, so it is refused, never repaired.
 fn make_private_at(parent: &File, name: &OsStr) -> Result<File> {
     let inspected = |error| io_error("Device storage cannot be inspected", error);
     let directory = match open_repairable_at(parent, name) {
@@ -299,7 +325,10 @@ fn make_private_at(parent: &File, name: &OsStr) -> Result<File> {
         Err(error) => return Err(inspected(error)),
     };
     let found = directory.metadata().map_err(inspected)?;
-    if !owned_by_us(found.uid()) {
+    if !owned_by_us(found.uid())
+        || found.mode() & 0o077 != 0
+        || acl::allows(&directory, acl::Rights::Any)?
+    {
         return private_directory_required();
     }
     if found.mode() & 0o7777 != 0o700 {
@@ -1108,6 +1137,11 @@ mod tests {
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
 
+    thread_local! {
+        /// The account this thread's store acts as, instead of the effective user.
+        pub static ACCOUNT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    }
+
     /// Test access by path, through the same descriptor-relative calls the store uses.
     fn parent_of(path: &Path) -> (File, &str) {
         let directory = open_unlinked(path.parent().unwrap()).unwrap();
@@ -1277,15 +1311,15 @@ mod tests {
     #[test]
     fn making_storage_private_changes_the_opened_directory_only() {
         let root = temp();
-        // An own directory that others could enter is made private, as before.
-        let open = root.join("open");
-        fs::create_dir(&open).unwrap();
-        chmod(&open, 0o755);
-        private_dir(&open).unwrap();
-        assert_eq!(mode(&open), 0o700);
+        // An own directory that only its owner can reach is made private.
+        let closed = root.join("closed");
+        fs::create_dir(&closed).unwrap();
+        chmod(&closed, 0o500);
+        private_dir(&closed).unwrap();
+        assert_eq!(mode(&closed), 0o700);
         let child = private_dir(&root.join("parent")).unwrap();
         fs::create_dir(root.join("parent/child")).unwrap();
-        chmod(&root.join("parent/child"), 0o750);
+        chmod(&root.join("parent/child"), 0o300);
         private_child(&child, "child").unwrap();
         assert_eq!(mode(&root.join("parent/child")), 0o700);
 
@@ -1304,6 +1338,54 @@ mod tests {
             Code::Ownership
         );
         assert_eq!(mode(&target), 0o755);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A directory that group or others could enter or change may already hold what they
+    /// put there, so it is refused before any repair and keeps its mode and contents.
+    #[test]
+    fn directories_others_could_reach_are_refused_before_any_repair() {
+        let root = temp();
+        let parent = private_dir(&root.join("parent")).unwrap();
+        for reachable in [0o777, 0o770, 0o707, 0o720, 0o702, 0o755, 0o750, 0o705] {
+            let name = format!("d{reachable:o}");
+            for (path, by_parent) in [
+                (root.join(&name), false),
+                (root.join("parent").join(&name), true),
+            ] {
+                fs::create_dir(&path).unwrap();
+                fs::write(path.join("planted"), "theirs").unwrap();
+                chmod(&path, reachable);
+                let made = match by_parent {
+                    true => private_child(&parent, &name),
+                    false => private_dir(&path),
+                };
+                let shown = format!("{reachable:o} {}", path.display());
+                assert_eq!(made.unwrap_err().code, Code::Ownership, "{shown}");
+                assert_eq!(mode(&path), reachable, "{shown}");
+                assert!(path.join("planted").exists(), "{shown}");
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A record that another account owns is foreign where something else may have put
+    /// it, even in a directory of this account.
+    #[test]
+    fn records_of_another_account_are_refused() {
+        let root = temp();
+        let directory = private_dir(&root.join("storage")).unwrap();
+        save_at(&directory, "record.json".as_ref(), &json!({"port": 5554})).unwrap();
+        let read = || read_owned_at::<Value>(&directory, "record.json");
+        assert_eq!(read().unwrap(), Some(json!({"port": 5554})));
+        assert_eq!(
+            read_owned_at::<Value>(&directory, "absent.json").unwrap(),
+            None
+        );
+        ACCOUNT.set(Some(unsafe { libc::geteuid() } + 1));
+        let foreign = read();
+        ACCOUNT.set(None);
+        assert_eq!(foreign.unwrap_err().code, Code::Ownership);
         fs::remove_dir_all(root).unwrap();
     }
 

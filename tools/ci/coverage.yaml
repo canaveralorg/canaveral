@@ -5014,6 +5014,10 @@ coverage:
           - android::a_directory_that_takes_the_storage_name_gets_nothing_and_launches_nothing
           - android::startup_repairs_existing_roots_only_through_a_held_descriptor
           - android::an_avd_home_that_takes_the_name_after_provisioning_launches_nothing
+          - canaveral_mobile::store::tests::directories_others_could_reach_are_refused_before_any_repair
+          - canaveral_mobile::store::tests::records_of_another_account_are_refused
+          - android::startup_refuses_roots_that_others_could_reach
+          - android::the_port_scan_refuses_endpoints_outside_private_storage
   - capabilities:
       - feature:swift-package-build
       - feature:swift-package-hosted-suites

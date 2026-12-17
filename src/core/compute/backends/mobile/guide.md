@@ -96,14 +96,19 @@ later use on that same directory.
 - **Held descriptors.** Finding or opening storage returns the checked
   directory itself, not a path. Every record, owner receipt, lock, fence and
   journal is read, written and deleted relative to a held directory. This also
-  covers the port reservation and its listing, and the AVD's disk size. A
+  covers the port reservation, the AVD's disk size and the listing of
+  reservations, which reads endpoint records only from private device
+  directories and refuses one that another account owns. A
   directory is made private only by changing the mode of a descriptor held on
   it, never by name. On Linux that goes through its `/proc/self/fd` link, so
   any mode is repaired. Without `/proc`, the owner needs read access to the
   directory. macOS holds a directory for search, or for reading when the
   owner's search bit is missing, so `0300` or `0600` is repaired. A directory
   that can be held neither way, such as one of mode `0000`, is refused as not
-  private and keeps its mode. Driver construction repairs existing storage and
+  private and keeps its mode. Only a too-restrictive owner mode is repaired: a
+  directory that group or others could enter or change may already hold what
+  they put there, so it is refused before any repair and keeps its mode and
+  contents. Driver construction repairs or refuses existing storage and
   journal roots the same way.
 - **Removal.** One journal directory is held from the first look to the
   completion. The Android driver reads the registration in the held AVD home

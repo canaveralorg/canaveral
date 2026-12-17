@@ -5,9 +5,9 @@ use crate::host::{Command, CommandRunner, Host, Platform, RunFailure, Supervisor
 use crate::lease::{self, Grant, GrantSource, Launch, Lease, SupervisorRecord};
 use crate::removal::{HeldRegistration, Registration, Removal};
 use crate::store::{
-    entries, exists_at, inspect_at, open_at, open_directory_at, private_child, private_dir,
-    read_at, read_identified_at, read_regular_at, root_directory, Binding, Directory, FileLock,
-    Layout, Stored,
+    checked_private, entries, exists_at, inspect_at, open_at, open_directory_at, private_child,
+    private_dir, read_identified_at, read_owned_at, read_regular_at, root_directory, Binding,
+    Directory, FileLock, Layout, Stored,
 };
 use crate::{AndroidDevice, Arch, Assignment, Code, MobileError, Result};
 use rustix::fs::{FileType, Mode, OFlags};
@@ -613,13 +613,14 @@ impl AndroidDriver {
             }
         }
         for name in devices {
+            // Only private storage of this account, and endpoint records it owns, reserve
+            // a port: anything else in the root is foreign.
             let device = match open_directory_at(root, name.as_str()) {
-                Ok(device) => device,
                 // Removed since the listing.
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return refuse(Code::Ownership, "Device storage holds a foreign entry."),
+                opened => checked_private(opened)?,
             };
-            if let Some(endpoint) = read_at::<Endpoint>(&device, ENDPOINT)? {
+            if let Some(endpoint) = read_owned_at::<Endpoint>(&device, ENDPOINT)? {
                 reserved.insert(endpoint.port);
             }
         }

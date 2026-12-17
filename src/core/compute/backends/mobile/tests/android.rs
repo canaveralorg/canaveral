@@ -1350,3 +1350,50 @@ fn an_avd_home_that_takes_the_name_after_provisioning_launches_nothing() {
         .iter()
         .any(|call| call.iter().any(|arg| arg.contains("supervise"))));
 }
+
+/// An existing storage or journals root that group or others could enter or change is
+/// refused at driver construction before any repair, so nothing they put there before
+/// is ever taken over as private.
+#[test]
+fn startup_refuses_roots_that_others_could_reach() {
+    use std::os::unix::fs::PermissionsExt;
+    for reachable in [0o777, 0o770, 0o707, 0o755] {
+        for root in ["d", "j"] {
+            let world = World::new();
+            let path = world.root.join(root);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("planted"), "theirs").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(reachable)).unwrap();
+            let made = AndroidDriver::new(config(&world), world.clone(), world.clone());
+            let shown = format!("{root} {reachable:o}");
+            assert_eq!(code(made.map(|_| ())), Code::Ownership, "{shown}");
+            let mode = fs::metadata(&path).unwrap().mode() & 0o7777;
+            assert_eq!(mode, reachable, "{shown}");
+            assert!(path.join("planted").exists(), "{shown}");
+        }
+    }
+}
+
+/// The port scan reads endpoint records only from private storage of this account. A
+/// device directory in the storage root that others could reach is foreign, and the
+/// launch stops before reserving a port from it.
+#[test]
+fn the_port_scan_refuses_endpoints_outside_private_storage() {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = lab();
+    let (mine, lease) = leased();
+    let storage = lab.world.root.join("d");
+    fs::create_dir(&storage).unwrap();
+    fs::set_permissions(&storage, fs::Permissions::from_mode(0o700)).unwrap();
+    let planted = storage.join(Uuid::new_v4().to_string());
+    fs::create_dir(&planted).unwrap();
+    fs::write(planted.join("endpoint.json"), r#"{"port":5554}"#).unwrap();
+    fs::set_permissions(&planted, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        code(lab.run(&mine, grant(lease, 1, 240.0))),
+        Code::Ownership
+    );
+    assert!(!lab.file(&mine, "endpoint.json").exists());
+    assert!(!lab.file(&mine, "launch.json").exists());
+    assert!(lab.world.state().processes.is_empty());
+}
