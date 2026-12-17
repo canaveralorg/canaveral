@@ -631,14 +631,17 @@ applied, within the same bounds.
 
 ### Bounded loss composition
 
-[LossComposition](LossComposition.tla) explores up to two renewal proposals
-after an initial grant, two elections among three symmetric voters, five
-log positions and six physical ticks. It allows one blocking promise
-round and one crash/restart or snapshot at a voter with unresolved pins
+[LossComposition](LossComposition.tla) explores up to two renewal proposals, two elections among three symmetric
+voters, five log positions and six physical ticks. It starts with an active
+lease and a preexisting grant awaiting signature. It allows two blocking promise rounds
+and one crash/restart or snapshot at a voter with unresolved pins
 or a leader with pending grant application. Within those bounds, it explores
 all enabled orders. The model keeps the same target, incarnation and epoch
 throughout. It uses unit-rate clocks and saturates each local age at the
-required wait.
+required wait. An old issuer can sign a cached committed grant until it
+observes the new term or the grant expires. The initial local sample of
+a successor can predate the first issuer’s in-flight grant. The installation
+wait covers that distinction.
 
 An independent lease envelope covers potentially delivered grants and
 promises through their stop tails. The model checks it against the first
@@ -646,27 +649,36 @@ durable loss majority, the recorded loss, and replacement authorization.
 An independent admission journal checks current and historical pins
 against the locally applied slot. The completion witnesses exercise a
 historical pin through each recovery path, inheritance across two elections,
-and a deferred loss write that later succeeds. See the [refinement
-boundary](refinement.md#bounded-loss-composition) for the assumptions.
+a deferred loss write, a chained promise, a promise refused by a pin, and
+a grant signed by the deposed issuer. Each witness reaches replacement
+authorization. See the [refinement boundary](refinement.md#bounded-loss-composition)
+for the assumptions.
 
-Measured on arm64 macOS with Java 21 and the repository-pinned TLC. The
-safety run used four workers and a 2 GiB heap. Diagnostic runs used two
-workers and a 1 GiB heap. Their counts stop at the first matching trace.
+Measured on arm64 macOS with Java 21, the repository-pinned TLC and two
+workers. The safety run used a 2 GiB heap. Diagnostic runs used a 1 GiB
+heap and their counts stop at the first matching trace.
 
 | Check | Case | Distinct states | TLC time | Trace states |
 | --- | --- | ---: | ---: | ---: |
-| Safety | LossComposition | 12,555,642 | 02min 29s | — |
-| Mutation | `omit-tail` → `ReplacementAfterDrain` | 141 | 00s | 12 |
-| Mutation | `old-cutoff` → `ReplacementAfterDrain` | 22,181 | 01s | 17 |
-| Mutation | `ignore-reservation` → `ReplacementAfterDrain` | 433 | 00s | 14 |
-| Mutation | `minority-commit` → `CompletedExactCommit` | 89 | 00s | 11 |
-| Mutation | `volatile-pin` → `CompletedPinsExact` | 237 | 00s | 14 |
-| Mutation | `drop-overwritten-pin` → `CompletedPinsExact` | 4,551 | 00s | 22 |
-| Mutation | `snapshot-drops-history` → `CompletedPinsExact` | 4,818 | 00s | 23 |
-| Witness | `NoDeferredLoss` | 22,236 | 01s | 16 |
-| Witness | `NoInheritedLoss` | 225,466 | 04s | 26 |
-| Witness | `NoCrashRetry` | 239,995 | 03s | 26 |
-| Witness | `NoSnapshotRetry` | 374,056 | 04s | 33 |
+| Safety | LossComposition | 24,752,021 | 07min 15s | — |
+| Mutation | `promise-ignores-pins` → `MajorityAfterDrain` | 2,230 | 00s | 15 |
+| Mutation | `promise-ignores-pins` → `ReplacementAfterDrain` | 3,594 | 00s | 18 |
+| Mutation | `skip-install` → `MajorityAfterDrain` | 113 | 00s | 11 |
+| Mutation | `skip-install` → `ReplacementAfterDrain` | 217 | 00s | 14 |
+| Mutation | `omit-tail` → `ReplacementAfterDrain` | 413 | 00s | 13 |
+| Mutation | `old-cutoff` → `ReplacementAfterDrain` | 36,726 | 02s | 18 |
+| Mutation | `ignore-reservation` → `ReplacementAfterDrain` | 2,338 | 00s | 14 |
+| Mutation | `minority-commit` → `CompletedExactCommit` | 106 | 00s | 11 |
+| Mutation | `volatile-pin` → `CompletedPinsExact` | 325 | 00s | 14 |
+| Mutation | `drop-overwritten-pin` → `CompletedPinsExact` | 9,667 | 00s | 22 |
+| Mutation | `snapshot-drops-history` → `CompletedPinsExact` | 10,208 | 00s | 23 |
+| Witness | `NoPinnedPromise` | 45,858 | 01s | 18 |
+| Witness | `NoChainedPromise` | 45,777 | 01s | 17 |
+| Witness | `NoDeposedGrant` | 25,011 | 01s | 15 |
+| Witness | `NoDeferredLoss` | 33,857 | 01s | 16 |
+| Witness | `NoInheritedLoss` | 257,737 | 07s | 27 |
+| Witness | `NoCrashRetry` | 263,557 | 07s | 26 |
+| Witness | `NoSnapshotRetry` | 406,199 | 07s | 33 |
 
 ### Fixed-roster loss is not cleared
 
@@ -1367,7 +1379,7 @@ distinct TLC states unless the entry is marked native or contract-only.
 | Supervisor 7. Measured rate, latency, stop and wake budgets | TimingBound / BoundRealistic; 90s lease example | Arithmetic 9,229 distinct / 00s. Parameters illustrative until measured. | physical failover acceptance (g) |
 | Supervisor 8. Refusal of promise, membership, recovery and maintenance grants | — | **Contract only.** Unsupported native input tests pending. | promises, membership and recovery (e, f, h) |
 | Timing sufficiency versus tightness | PromiseTiming / PromiseTimingSafety and JointTiming / JointTiming; coarse integer lattices | **Sufficient, tightness open.** One unit short also passes 617,076 distinct / 03s and 6,848 distinct / 00s. The retained conservative margin can delay release. | loss and promises (d, e) |
-| Package (d) declaring loss | LossComposition, LossReplay, LossCommit, LossPhases, LossTurnover, LossSample, PrefixMatch, AdjacentApply and LossDrain | **Production gate open.** Bounded composition covers two renewals and two elections through inheritance and overwrite, with one voter recovery fault. The detector still needs the implementation checks for current authority, complete inventory and durable store integration. | **Gated:** recording loss at all, then mesh or storage enforcement, voter targets, starts, readmission, and (e)–(h). Enforcement belongs to (g) and needs (h) readmission or an explicit operator restoration path, and reachable Raft transport or durable vote removal first. |
+| Package (d) declaring loss | LossComposition, LossReplay, LossCommit, LossPhases, LossTurnover, LossSample, PrefixMatch, AdjacentApply and LossDrain | **Production gate open.** Bounded composition covers two renewals, two elections, chained promises, asynchronous observation of a new term by one old issuer, and one voter recovery fault. The detector still needs the implementation checks for current authority, complete inventory and durable store integration. | **Gated:** recording loss at all, then mesh or storage enforcement, voter targets, starts, readmission, and (e)–(h). Enforcement belongs to (g) and needs (h) readmission or an explicit operator restoration path, and reachable Raft transport or durable vote removal first. |
 | Package (e) promises and maintenance | RepeatedCarry, MaintenanceRaftTiming, MixedAuthority, FreshContact | **Open.** `Guarantee` passes for fixed two-voter mixed authority at fixed rate extremes, and `Progress` holds for bounded stable retry. The maintenance acknowledgement boundary is an interpretation awaiting the owner. Implement the authenticated follower-solicited proof and exact durable retry. Three-voter and joint wire evidence and native enablement remain open. | promises and maintenance |
 | Package (f) control membership | RaftLease / UnsealedFinal, MembershipTurnover | **Open.** Bind the bounded seal check to Raft messages, apply, restart and snapshot installation. Exercise repeated transitions with stale-view traffic. | membership |
 | Package (g) failover execution | Derived from loss, timing, fencing and resume gates | **Open.** Compose the controller proof with physical stop, placement, mesh and native storage fencing. | failover |

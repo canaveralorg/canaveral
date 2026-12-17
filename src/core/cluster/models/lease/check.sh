@@ -316,6 +316,10 @@ proofs() {
         check LossTurnover LossTurnover none "$target" "$target"
     done
     check LossComposition LossComposition none pass
+    for mutation in promise-ignores-pins skip-install; do
+        check LossCompositionCompletion LossComposition "$mutation" MajorityAfterDrain MajorityAfterDrain
+        check LossCompositionCompletion LossComposition "$mutation" ReplacementAfterDrain ReplacementAfterDrain
+    done
     for mutation in omit-tail old-cutoff ignore-reservation; do
         check LossCompositionCompletion LossComposition "$mutation" ReplacementAfterDrain ReplacementAfterDrain
     done
@@ -323,7 +327,8 @@ proofs() {
     for mutation in volatile-pin drop-overwritten-pin snapshot-drops-history; do
         check LossCompositionCompletion LossComposition "$mutation" CompletedPinsExact CompletedPinsExact
     done
-    for target in NoCrashRetry NoSnapshotRetry NoInheritedLoss NoDeferredLoss; do
+    for target in NoCrashRetry NoSnapshotRetry NoInheritedLoss NoDeferredLoss \
+            NoPinnedPromise NoChainedPromise NoDeposedGrant; do
         check LossCompositionCompletion LossComposition none "$target" "$target"
     done
     check LossReplay LossReplay none pass

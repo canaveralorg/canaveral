@@ -74,16 +74,19 @@ give the reproducible check names and counterexample lengths.
 | Guard | Model check |
 | --- | --- |
 | Fresh loss drains the latest applied renewal and the physical stop tail | `old-cutoff` and `omit-tail` violate `ReplacementAfterDrain` after applying loss and authorizing a replacement. |
-| A live promise reservation defers new durable loss storage for its target | `ignore-reservation` violates `ReplacementAfterDrain`. One complete blocking set is atomic. |
+| A successor waits from installation when its local sample predates an earlier issuer’s grant | `skip-install` violates `MajorityAfterDrain` after the deposed issuer signs and before the original stop tail drains. `NoDeposedGrant` reaches replacement with the guard in place. |
+| A pin blocks a new promise for its target, including continuation after ordinary expiry | `promise-ignores-pins` violates `MajorityAfterDrain` after a pinned voter joins a second promise round. `NoPinnedPromise` and `NoChainedPromise` reach replacement after a refusal and a legal continuation, respectively. |
+| A live promise reservation defers new durable loss storage for its target | `ignore-reservation` violates `ReplacementAfterDrain`. Each of the two blocking sets is atomic. Earlier reservations persist through their tails. |
 | Commitment requires fresh exact-slot matches from distinct voters after election | `minority-commit` violates `CompletedExactCommit`. Each loss voter writes independently. A current-term barrier and its exact prefix are abstracted into current-term match evidence. |
 | A stored confirmation pins its slot until local apply covers it | `volatile-pin`, `drop-overwritten-pin` and `snapshot-drops-history` violate `CompletedPinsExact`. The loss and replacement complete while the affected voter still owes application of the slot. |
 
 `LossComposition` checks each intermediate state in the unmutated model.
 The diagnostic configuration restricts each search to the paths relevant
-to its guard or reachability target. Its mutation invariants fail at
-replacement authorization, so every counterexample reaches completion. The [refinement
-boundary](refinement.md#bounded-loss-composition) lists the store and
-timing assumptions.
+to its guard or reachability target. The two majority-safety mutations fail
+at the first durable loss majority.
+Separate diagnostic runs reach replacement authorization for every
+mutation and every reachability witness. See the
+[refinement boundary](refinement.md#bounded-loss-composition).
 
 The old accepted-ID and commit-time term, phase, revision and expiry
 checks disappeared with the commit oracle. Raft term and prefix identity

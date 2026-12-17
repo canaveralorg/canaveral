@@ -3319,6 +3319,10 @@ coverage:
     checks:
       - job: core/lease-mutations
         tests:
+          - lease-model::mutations/LossCompositionCompletion/promise-ignores-pins/MajorityAfterDrain/MajorityAfterDrain
+          - lease-model::mutations/LossCompositionCompletion/promise-ignores-pins/ReplacementAfterDrain/ReplacementAfterDrain
+          - lease-model::mutations/LossCompositionCompletion/skip-install/MajorityAfterDrain/MajorityAfterDrain
+          - lease-model::mutations/LossCompositionCompletion/skip-install/ReplacementAfterDrain/ReplacementAfterDrain
           - lease-model::mutations/LossCompositionCompletion/omit-tail/ReplacementAfterDrain/ReplacementAfterDrain
           - lease-model::mutations/LossCompositionCompletion/old-cutoff/ReplacementAfterDrain/ReplacementAfterDrain
           - lease-model::mutations/LossCompositionCompletion/ignore-reservation/ReplacementAfterDrain/ReplacementAfterDrain
@@ -3335,6 +3339,9 @@ coverage:
           - lease-model::witnesses/LossCompositionCompletion/none/NoSnapshotRetry/NoSnapshotRetry
           - lease-model::witnesses/LossCompositionCompletion/none/NoInheritedLoss/NoInheritedLoss
           - lease-model::witnesses/LossCompositionCompletion/none/NoDeferredLoss/NoDeferredLoss
+          - lease-model::witnesses/LossCompositionCompletion/none/NoPinnedPromise/NoPinnedPromise
+          - lease-model::witnesses/LossCompositionCompletion/none/NoChainedPromise/NoChainedPromise
+          - lease-model::witnesses/LossCompositionCompletion/none/NoDeposedGrant/NoDeposedGrant
   - capabilities:
       - feature:lease-model-scheduled-loss-recovery
     checks:
