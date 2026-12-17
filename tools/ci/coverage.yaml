@@ -1684,6 +1684,7 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::membership_seals::joint_seal_drains_resumes_and_preserves_a_recreated_list
+          - canaveral_store::replication::tests::membership_seals::final_append_refuses_a_signed_seal_for_a_different_retiring_list
           - canaveral_store::replication::tests::membership_seals::joint_renewal_proves_its_own_roster_and_keeps_the_placement_admission
           - canaveral_store::replication::tests::membership_seals::joint_loss_waits_for_both_lists_after_installation
           - canaveral_store::replication::promises::recreated_list_drains_holds_from_its_previous_activation

@@ -56,7 +56,9 @@ impl Cut {
         })
     }
 
-    fn message(&self) -> StorageResult<Vec<u8>> {
+    pub(super) fn message(&self) -> StorageResult<Vec<u8>> {
+        // Keep the term out of the signed cut so a successor can reuse its
+        // signature. The durable seal and `refuses` close the scope in every term.
         let mut bytes = CONTEXT.to_vec();
         serde_json::to_writer(&mut bytes, self).map_err(|_| StoreError::Corrupt)?;
         Ok(bytes)

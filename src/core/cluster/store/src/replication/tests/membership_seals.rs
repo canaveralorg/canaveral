@@ -25,6 +25,108 @@ fn isolate(group: &Group, isolated: usize, cut: bool) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn final_append_refuses_a_signed_seal_for_a_different_retiring_list() {
+    use super::super::membership_seal::Cut;
+
+    let group = Group::start_group(review_seed(562), 4, GateMode::Test, true).await;
+    for (index, gate) in group.gates.iter().enumerate() {
+        *gate.seal_key.lock().unwrap() = Some(control_fixture_keys()[index].clone());
+    }
+    let leader = group.node(0);
+    let from = group.identities[0];
+    let stable = leader.view().await.unwrap().committed.revision.unwrap();
+    let intent = transition(&group, stable, true);
+    let prepared = leader.prepare_membership(intent.clone()).await.unwrap();
+    assert!(matches!(
+        leader.apply_membership(intent.operation_id, stable).await,
+        Err(MembershipError::CheckpointRequired(_))
+    ));
+    let joint = leader.view().await.unwrap().committed.revision.unwrap();
+    group.applied(1, joint.index).await;
+
+    let follower = group.node(1);
+    let scopes = follower.applied_promise_scopes().await.unwrap();
+    let [PromiseScope::Activation { activation, voters }, incoming] = scopes.as_slice() else {
+        panic!("the follower must have applied the joint configuration");
+    };
+    assert_eq!(voters.len(), 4);
+    let cut: Cut = serde_json::from_value(serde_json::json!({
+        "installation": from.installation_id,
+        "epoch": from.epoch,
+        "revision": joint,
+        "retiring": PromiseScope::Activation {
+            activation: *activation,
+            voters: vec![from],
+        },
+        "incoming": incoming,
+    }))
+    .unwrap();
+    let signature = group.gates[0]
+        .sign_membership_seal(&cut.message().unwrap())
+        .unwrap();
+    let authority = leader.leader_command_authority().await.unwrap();
+    let seal = serde_json::from_value(serde_json::json!({
+        "cut": cut,
+        "term": authority.term,
+        "signatures": BTreeMap::from([(from.node_id, signature)]),
+    }))
+    .unwrap();
+
+    let operation = intent.operation_id;
+    let (previous, target) = follower
+        .database
+        .run(move |handle| {
+            let tx = &handle.connection;
+            let membership: crate::raft::Membership =
+                crate::database::raft_state(tx, crate::raft::MEMBERSHIP)?.unwrap();
+            let (step, target) =
+                super::super::control::next_config(&membership, &intent.change, from).unwrap();
+            assert_eq!(step, MembershipStep::Final);
+            Ok((crate::raft::durable_tail(tx)?.unwrap(), target))
+        })
+        .await
+        .unwrap();
+    let final_entry = crate::raft::Entry {
+        log_id: crate::raft::LogId::new(*previous.committed_leader_id(), previous.index + 1),
+        payload: crate::raft::Payload::Control(
+            target,
+            MembershipEffect {
+                operation_id: operation,
+                intent_position: prepared,
+                previous: joint,
+                step: MembershipStep::Final,
+                domain_effect: None,
+                lease_seal: Some(Box::new(seal)),
+                seal_required: false,
+            },
+        ),
+    };
+    let request = Request::Append(
+        AppendEntriesRequest {
+            vote: Vote::new_committed(authority.term, from.node_id),
+            prev_log_id: Some(previous),
+            entries: vec![final_entry],
+            leader_commit: None,
+        },
+        false,
+    );
+    let lane = follower.replication.as_ref().unwrap();
+    let response = lane.dispatch(from, request, &mut None).await.unwrap();
+    match response {
+        Response::Deferred => {}
+        Response::Append(..) => {
+            panic!("accepted a final entry sealed for a different retiring list")
+        }
+        _ => panic!("expected the follower to defer the final entry at admission"),
+    }
+    assert_eq!(
+        follower.raft.metrics().borrow_watched().last_log_index,
+        Some(previous.index)
+    );
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn joint_seal_drains_resumes_and_preserves_a_recreated_list() {
     let group = Group::start_group(review_seed(558), 4, GateMode::Test, true).await;
     for (index, gate) in group.gates.iter().enumerate() {
