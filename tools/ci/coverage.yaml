@@ -7615,6 +7615,14 @@ coverage:
       - job: core/host-supervisor
         tests: [supervision::earlier_records_are_refused_and_fence]
   - capabilities:
+      - feature:supervisor-record-version-upgrade
+      - supervisor-record-error:WrittenByNewerSupervisor
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - canaveral_supervisor::record::tests::cnvs_golden
+          - canaveral_supervisor::record::tests::file_store_upgrades_v6_through_the_existing_receipt
+  - capabilities:
       - feature:supervisor-oracle-escalated-halt-time
     checks:
       - job: core/host-supervisor
