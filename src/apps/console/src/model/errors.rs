@@ -616,6 +616,10 @@ fn known(code: &ErrorCode) -> Option<Wording> {
             "The installation is holding too much unconfirmed state to accept changes.",
             ASK_OPERATOR,
         ),
+        MeshFenceCapacity => w(
+            "The installation has reached a limit for mesh fencing records.",
+            "Check the control node logs and report the capacity error to the Canaveral maintainers.",
+        ),
         ControlMembershipRequired => w(
             "Control authority changes only through the control membership.",
             "Change the control membership instead.",
