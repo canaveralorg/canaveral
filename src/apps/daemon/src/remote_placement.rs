@@ -645,11 +645,15 @@ impl PlacementReconciler {
         signal: Option<&ChangeSignal>,
         mutation: Mutation,
     ) -> Result<Applied, Failure> {
+        let id = Uuid::new_v4();
         let (_, Outcome::V1(applied)) = store
             .propose_local_with_index(Command::V2(CommandV2 {
                 actor: Actor::Node(self.controller),
                 at: 0,
-                operation: None,
+                operation: Some(Operation {
+                    id,
+                    fingerprint: Fingerprint::of(id.as_bytes()),
+                }),
                 if_match: None,
                 mutation,
             }))
