@@ -732,9 +732,9 @@ Snapshot installation must retain the local seal and unresolved
 historical pins, and preserve the applied grant cutoff or conservatively
 re-anchor it if its clock origin changed. A local overwrite cannot
 retire a pin. Retire a pin on applying the committed entry or conflict
-at its exact position. On restart discard incomplete exchanges while
-recovering durable reservations. A clock-origin change restarts the
-active hold in full under D113.
+at its exact position. On restart discard incomplete exchanges and
+recover durable reservations. If the clock origin changed, restart each
+active hold in full.
 
 A fresh loss under a successor waits from the later of its installation
 sample and its applied grant cutoff, with the established stop margin.

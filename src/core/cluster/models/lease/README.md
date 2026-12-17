@@ -267,12 +267,14 @@ delivered grant keeps its original host deadline across finalization.
 The signing-authority check inspects the emitted certificate. Removing
 either list's fresh contact check, removing the own-term restriction,
 and letting a round start early or age beyond five seconds each violate
-that check. Relaxing those five restrictions together still passes
-physical safety in the bounded signing configuration. Exact joint
-grant commitment, local application, the original deadline and the
-loss waits remain in force in that test. Treating fresh contact as a
-substitute for the committed, applied grant does violate the physical
-invariant.
+that check. The `relax-signing` run uses only the signing configuration.
+It relaxes all five restrictions together and still passes the physical
+invariant. This result means joint-majority signing adds no physical
+protection within this bounded model, where the controller and host
+share a single clock. Exact joint grant commitment, local application,
+the original deadline and the loss waits remain in force in that test.
+Treating fresh contact as a substitute for the committed, applied
+grant violates the physical invariant.
 
 The incumbent can leave a partly sealed cut. Its successor confirms
 the same joint prefix in a new term and resumes using any exact seals
@@ -288,7 +290,7 @@ The joint election can select any voter eligible at the modelled prefix.
 An old-only leader can finish the transition. A new-list election then
 replaces it. A restart discards a pending promise exchange at the
 restarting voter and discards its signing round. Its durable holds
-survive. A changed clock origin restarts each active hold in full (D113).
+survive. A changed clock origin restarts each active hold in full.
 Older snapshots preserve local seals, reservations, and unresolved pins.
 
 Loss admission, per-voter storage, commitment, application and
@@ -307,12 +309,14 @@ bounded physical invariant has no counterexample for either mutation.
 The search uses ticks 1–26, elections at scheduled times (4 or 15),
 one restart or snapshot install, one transition and one protected host.
 Election certificates, exact-prefix proof collection and promise
-delivery after durable reservation are abstract inputs. The model
-shares a controller and host time scale. Separate timing layers cover
-bounded drift and wake. The old issuer observes an election in the
-signing search. Cached replies can arrive after the cut. Arbitrary wire
-schedules, transitions to a different cut after sealing, repeated grant
-and membership cycles, and native stop timing remain open. See the
+delivery after durable reservation are abstract inputs. Separate timing
+layers cover bounded drift and wake. The single-clock signing result
+leaves D109 freshness under drift and suspend open. Physical safety
+under those conditions may still depend on a fresh majority round.
+The old issuer observes an election in the signing search. Cached
+replies can arrive after the cut. Arbitrary wire schedules, transitions
+to a different cut after sealing, repeated grant and membership cycles,
+and native stop timing remain open. See the
 [refinement contract](refinement.md#lease-aware-membership).
 
 ## Induction
