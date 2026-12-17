@@ -394,9 +394,12 @@ applied-predecessor gate on one two-phase retry without a renewal.
 elections and two-phase loss in four scheduled orders. It checks both
 orders of the final leader's installation and last local grant application.
 [LossSample](LossSample.tla) models the intent and confirmation checks
-locally. Recovery across these transitions, asynchronous contact rounds
-and the complete store refinement remain open. This section describes
-the restricted build.
+locally. [LossReplay](LossReplay.tla) combines two grants with a follower
+restart, clock catch-up and a third election. Its [scheduled cases](README.md#loss-recovery-through-a-third-election)
+cover a majority-stored confirmation and a minority confirmation that
+the successor overwrites. General restart and snapshot behavior,
+asynchronous contact rounds and the complete store refinement remain
+open. This section describes the restricted build.
 
 **Intended scope once cleared.** Record an inert loss for a host-only
 incarnation in a fixed roster and epoch. Refuse a target that holds a

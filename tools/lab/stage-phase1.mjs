@@ -5,13 +5,14 @@ import { join } from 'node:path';
 import { checkExecutable, checkPlatformFloor, parseRecord, parseStateFormat } from '../release/package.mjs';
 import { parseVersion } from '../release/version.mjs';
 
-const names = ['canaverald', 'canaveral', 'qemu-helper', 'qemu-native'];
+const baseNames = ['canaverald', 'canaveral', 'qemu-helper', 'qemu-native'];
 const target = 'linux-arm64';
 
 async function stage(guest, directory, commit, pin) {
   const manifest = read(join(directory, 'phase1.json'), 65536);
   if (digest(manifest) !== pin) throw new Error('The phase1.json digest differs from the builder pin.');
   const record = parseRecord(manifest);
+  const names = record.binaries?.length === 5 ? [...baseNames, 'vm-supervisor'] : baseNames;
   if (record.commit !== commit || record.target !== target || 'test_data' in record ||
       !Array.isArray(record.binaries) || record.binaries.length !== names.length ||
       !/^[0-9a-f]{64}$/.test(record.openapi_sha256)) throw new Error('Wrong phase 1 build record.');
