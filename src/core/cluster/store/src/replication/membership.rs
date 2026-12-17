@@ -636,7 +636,13 @@ impl Replication {
                 )],
             )
             .await
-            .map_err(|_| MembershipError::Unavailable)?
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::WouldBlock {
+                    MembershipError::InProgress
+                } else {
+                    MembershipError::Unavailable
+                }
+            })?
             .ok_or(MembershipError::Unavailable)?
         } else {
             let tail = self
@@ -754,7 +760,11 @@ impl SqliteStore {
                 else {
                     return Err(StoreError::Corrupt);
                 };
-                if installation_id != local.installation_id || position.index > applied.index {
+                let epoch = canaveral_domain::persistence::installation_epoch(rows)?;
+                if installation_id != local.installation_id
+                    || epoch != local.epoch
+                    || position.index > applied.index
+                {
                     return Err(StoreError::Corrupt);
                 }
                 let control = rows.control_state()?;
@@ -764,7 +774,7 @@ impl SqliteStore {
                     voters: membership.get_joint_config().clone(),
                     peers: control::trust_configuration(local, &membership, &control).peers,
                     installation_id,
-                    epoch: local.epoch,
+                    epoch,
                     cursor: observation.cursor,
                     nodes,
                     mesh_fences: canaveral_domain::persistence::mesh_fences(rows)?,

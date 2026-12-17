@@ -249,7 +249,7 @@ pub fn protected_host_loss_target(
     reader: &dyn Reader,
     command: &crate::Command,
 ) -> StorageResult<bool> {
-    use crate::{Command, Mutation, NodeState, LEASE_EPOCH};
+    use crate::{Command, Mutation, NodeState};
     let Command::V2(body) = command;
     let Mutation::DeclareProtectedHostLost {
         node,
@@ -262,6 +262,7 @@ pub fn protected_host_loss_target(
         return Ok(false);
     };
     let lab = lab_loss_timing(reader)?;
+    let epoch = crate::persistence::installation_epoch(reader)?;
     Ok(bound_loss_operation(body)
         && (!close_authority || protected_host_failover(reader)?)
         && expected.suspect()
@@ -275,7 +276,7 @@ pub fn protected_host_loss_target(
                 && !row.cluster.roles.host.is_empty()
         })
         && super::lease_admission(reader, execution)?.is_some_and(|admission| {
-            admission.execution.node == node && admission.execution.epoch == LEASE_EPOCH
+            admission.execution.node == node && admission.execution.epoch == epoch
         })
         && loss_timing_profile(reader)?.is_some_and(|profile| {
             profile.version == profile_version

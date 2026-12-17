@@ -21,6 +21,7 @@ use std::{
 };
 use tempfile::tempdir;
 
+mod epoch;
 mod replay;
 
 const AT: u64 = 10;
@@ -2032,7 +2033,7 @@ async fn empty_member_startup_and_identity() {
     let id = StoreMarker {
         installation_id: Uuid::new_v4(),
         node_id: Uuid::new_v4(),
-        epoch: 7,
+        epoch: canaveral_domain::INITIAL_EPOCH,
     };
     fs::write(dir.path().join("unrelated"), b"occupied").unwrap();
     assert_eq!(
@@ -2065,12 +2066,12 @@ async fn empty_member_startup_and_identity() {
     }
     store.shutdown().await.unwrap();
 
-    let wrong = StoreMarker { epoch: 8, ..id };
+    let wrong = StoreMarker { epoch: 2, ..id };
     assert_eq!(
         SqliteStore::open(&path, wrong).await.err(),
         Some(OpenError::ForeignEpoch {
-            expected: 8,
-            found: 7
+            expected: 2,
+            found: canaveral_domain::INITIAL_EPOCH
         })
     );
     let wrong = StoreMarker {
@@ -2345,34 +2346,27 @@ async fn rejects_invalid_snapshots_without_replacing_state() {
         );
         assert_eq!(read_installation(&source).await, before);
     }
-    for marker in [
-        StoreMarker {
-            epoch: 2,
-            ..source.marker()
-        },
-        StoreMarker {
-            installation_id: Uuid::new_v4(),
-            ..source.marker()
-        },
-    ] {
-        let target = tempdir().unwrap();
-        let receiver = SqliteStore::create_empty_member(target.path().join("store.db"), marker)
-            .await
-            .unwrap();
-        assert!(snapshot::install(
-            &receiver.database,
-            fresh.meta.clone(),
-            copy_snapshot(&mut fresh.snapshot)
-        )
+    let foreign = StoreMarker {
+        installation_id: Uuid::new_v4(),
+        ..source.marker()
+    };
+    let target = tempdir().unwrap();
+    let receiver = SqliteStore::create_empty_member(target.path().join("store.db"), foreign)
         .await
-        .is_err());
-        assert_eq!(receiver.health().await.unwrap().last_applied, None);
-        assert!(snapshot::current(&receiver.database)
-            .await
-            .unwrap()
-            .is_none());
-        receiver.shutdown().await.unwrap();
-    }
+        .unwrap();
+    assert!(snapshot::install(
+        &receiver.database,
+        fresh.meta.clone(),
+        copy_snapshot(&mut fresh.snapshot)
+    )
+    .await
+    .is_err());
+    assert_eq!(receiver.health().await.unwrap().last_applied, None);
+    assert!(snapshot::current(&receiver.database)
+        .await
+        .unwrap()
+        .is_none());
+    receiver.shutdown().await.unwrap();
     source.shutdown().await.unwrap();
 }
 
@@ -2811,7 +2805,7 @@ async fn snapshot_install_preserves_renewal_identity_and_retirement() {
 }
 
 /// A store with a VM placed on its node and one protected execution of it.
-async fn protected_store(
+pub(super) async fn protected_store(
     path: &Path,
 ) -> (SqliteStore, canaveral_domain::testing::ProtectedSequence) {
     let store = create(path).await;

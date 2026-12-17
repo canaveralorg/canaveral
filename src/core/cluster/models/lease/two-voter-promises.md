@@ -71,7 +71,7 @@ gates that precede replacement.
 
 | Removed or changed guard | TLC result |
 | --- | --- |
-| `wrong-target`, `wrong-incarnation`, `wrong-execution`, `wrong-installation`, `wrong-epoch`, `wrong-activation`, `wrong-send` | `BindingPolicy` fails for each. |
+| `wrong-target`, `wrong-incarnation`, `wrong-execution`, `wrong-installation`, `wrong-epoch`, `wrong-activation`, `wrong-send` | `BindingPolicy` fails for each. Each also fails `PromiseBacked` in the safety-only configuration because its cached reply has no hold for the resulting deadline in the current target context. |
 | `old-boot`, `old-challenge` | `BindingPolicy` fails. Both pass the safety-only configuration. On the shared model clock their reservations still cover the installed deadline. |
 | `reply-before-durable`, `receipt-clock`, `wrong-send` | `PromiseBacked` fails. The cached wrong stamp in this schedule has no matching hold for the resulting deadline. |
 | `late-stop` | `DeadlineSound` fails. The late stop also moves the end of its physical tail later. |
@@ -116,20 +116,26 @@ review and 0.41 seconds after it. The focused mutation run went from
    membership, use the separate D112 thresholds for the exact old and
    new lists. Reject mismatched scope and keep larger rosters out of the
    single-promise path.
-2. The voter refuses any scope other than its current applied activation
-   and refuses sealed scopes. The host checks that the reply activation
-   matches its request. Activation changes require the old holds to
-   drain and the old scope to be sealed.
+2. A voter accepts an unsealed applied activation it belongs to. During
+   joint membership it can accept either applied activation it belongs
+   to, and hosts count replies separately per list. The host checks that
+   the reply activation matches its request. The final configuration
+   needs the old scope sealed after its holds drain. A joint
+   configuration never rolls back to the old list. Rollback could bypass
+   a hold issued by an incoming-only voter.
 3. Count durable acknowledgements for the exact loss log entry. Persist
    the pin before acknowledging and release it only on contiguous
-   committed apply of that entry. Retain the pin through time, restart,
-   overwrite and leader changes. A successor repeats the installation
-   wait for a fresh loss.
+   committed apply at the pinned index, whichever entry commits there.
+   Retain the pin through time, restart, local overwrite and leader
+   changes. A successor repeats the installation wait for a fresh loss.
 4. Use one target key for the request, reservation, pin, cutoff and
    supervisor execution set. Keep holds per target and retain every
    undrained hold.
 5. Check the target's hold and store its pin in one transaction at each
-   voter, including the leader's own copy.
+   voter, including the leader's own copy. A voter refuses new reservations
+   for a pinned target inside the reservation transaction. It replies only
+   after the reservation's SQLite FULL commit. A retry of the same
+   challenge returns the stored reply without extending the hold.
 6. Bind the reply to the challenge, clock origin, send time, installation,
    epoch, activation, incarnation and execution generation. Add the
    generation to `PromiseRequest` or restrict extensions to executions
@@ -152,23 +158,51 @@ review and 0.41 seconds after it. The focused mutation run went from
 
 ## Implementation differences to resolve
 
-- The [promise journal](../../store/src/replication/promises.rs) has no
-  production caller. Its authorization defaults to refusal, its request
-  lacks an execution generation, and its legacy scope path can use a
-  voter list without an activation. The production path needs explicit
-  D115 and continuing-execution checks and exact activated scopes. The
-  authorization hook currently receives a term number only.
-- Current membership application introduces the incoming list's activation
-  when the joint entry applies. The final configuration retains that
-  activation after the retiring list is sealed. Requirement 2 must
-  distinguish issuing the joint activation from authorizing it as the
-  sole list. [Membership apply](../../store/src/replication/control.rs)
-- Current Raft apply resolves a historical pin when it contiguously
-  applies any committed entry at the pinned index, including a different
-  entry. Requirement 3's exact-entry release rule is stricter. The model
-  has one loss entry per target and does not settle this conflict.
-  [Raft apply](../../store/src/raft.rs)
-- Current hold and pin queries group by node ID, while the D115 cutoff
-  uses the exact node incarnation. The runtime must reconcile those
-  keys and the execution set without leaving a held incarnation
-  unprotected. [Loss history](../../store/src/replication/loss_history.rs)
+- The [promise journal](../../store/src/replication/promises.rs) binds
+  execution requests to exact applied activations, checks the committed
+  execution and bootstrap policy, and keeps the latest receipt after a
+  hold drains. Voters must enable lease-aware membership. During a joint
+  configuration, admission also requires the committed seal requirement.
+  The store refuses new unbound reservations and continues to drain
+  persisted unbound holds. Latest replies have individual local Raft
+  state rows by target, execution and activation. A reservation updates
+  only its reply row, and exact retries do not rewrite reply rows.
+  A voter shares its 512 reply rows across all hosts. Rows backed by
+  live grants in applied activations retain their reply history. At
+  capacity the voter prunes retired scopes and executions and refuses
+  new streams if all rows are still needed. It also refuses reservations
+  while a membership or control entry is durably present beyond its
+  applied prefix.
+  Membership append preflight advances the durable hold clock, including
+  on a voter that restarted with lease awareness disabled.
+- The enrolment channel has a separate `promise_v1` request and reply.
+  Hosts can verify a majority of voter attestations per applied list to
+  pin its activation without changing existing checkpoint signatures.
+  The production voter checks the authenticated host, the applied
+  revision and qualified timing. It probes for majority contact in that
+  exact configuration for up to two seconds and also checks recent
+  authenticated voter contact. A stream coalesces its live hold, keeping
+  its older full duration if a later profile supplies a smaller bound.
+  The voter caps live streams and retained replies per host across
+  incarnations. After contact returns it serves
+  eligible exact retries from the journal and refuses new reservations.
+  The host-side verifier takes the original challenge and clock sample
+  and verifies the raw signed replies against the roster again.
+- The live session still needs to record the outstanding challenge,
+  retain the activation attestations and let the supervisor apply the
+  verified deadline only to a currently running execution. The
+  in-process transport fixture checks the exchange over a split and
+  restart. It does not substitute for the live-session or native proof.
+- Membership application introduces the incoming list's activation at
+  the joint entry. Final apply retains it after the retiring list is
+  sealed. The store test for a joint checkpoint keeps the assertion
+  that abort cannot return to the old list.
+  [Membership apply](../../store/src/replication/control.rs)
+- Contiguous Raft apply resolves historical pins at the committed
+  index, including when a different entry commits there. The model
+  has one loss entry per target, so conflicting apply is covered by
+  the store and loss pin checks. [Raft apply](../../store/src/raft.rs)
+- The voter hold, pin and D115 cutoff now use the same node ID and
+  incarnation. The receiving supervisor must bind that exact target
+  and execution generation to its already-running execution.
+  [Loss history](../../store/src/replication/loss_history.rs)

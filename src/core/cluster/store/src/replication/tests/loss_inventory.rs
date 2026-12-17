@@ -4,6 +4,7 @@ use canaveral_domain::{
     LEASE_DURATION_NS,
 };
 mod host;
+mod promises;
 mod replacement;
 mod replay;
 

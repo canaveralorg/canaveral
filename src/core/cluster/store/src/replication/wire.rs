@@ -371,9 +371,16 @@ impl ReceiveSnapshot {
     pub async fn finish(
         mut self,
         marker: StoreMarker,
+        sender: PeerIdentity,
         limits: SnapshotLimits,
         now: Instant,
     ) -> io::Result<(Vote, Snapshot)> {
+        if sender.installation_id != marker.installation_id || sender.epoch != marker.epoch {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "snapshot sender belongs to another installation or epoch",
+            ));
+        }
         if now.duration_since(self.started) >= SNAPSHOT_TIMEOUT || self.written != self.size {
             return Err(invalid());
         }
