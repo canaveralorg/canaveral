@@ -1528,6 +1528,19 @@ coverage:
           - canaveral_store::replication::tests::fresh_loss_waits_from_each_new_leaders_installation
           - canaveral_store::replication::tests::a_regaining_leader_restarts_the_loss_wait_without_a_clock_restart
   - capabilities:
+      - trait:ConsensusGate.loss_timing
+      - feature:loss-protected-execution-inventory
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::cluster_records::protected::tests::lease_inventory_checks_both_keys_and_retains_retired_rows
+          - canaveral_store::replication::tests::loss_inventory::loss_wait_rounds_once_and_rejects_unqualified_limits
+          - canaveral_store::replication::tests::loss_inventory::loss_checks_every_protected_admission_on_one_host
+          - canaveral_store::replication::tests::loss_inventory::loss_keeps_the_retired_grant_tail_and_the_unrenewed_admission
+          - canaveral_store::replication::tests::loss_inventory::loss_after_writer_restart_requires_a_full_wait_for_the_same_admissions
+          - canaveral_store::replication::tests::loss_inventory::snapshot_refuses_a_protected_grant_without_its_inventory
+          - canaveral_store::replication::tests::loss_inventory::loss_flush_rechecks_the_bounds_after_confirmation_preflight
+  - capabilities:
       - feature:loss-wait-after-grant-recovery
     checks:
       - job: core/foundation-store
@@ -4327,6 +4340,26 @@ coverage:
           - install_commands::installer_commands_report_unsupported_without_touching_state
           - install_commands::installer_commands_are_advertised_only_when_enabled
   - capabilities:
+      - installer-cli:install --mode
+      - installer-cli:install --network-config
+      - installer-cli:install --stage
+    checks:
+      - job: core/installer
+        tests:
+          - canaverald-bin::install_cli::tests::install_dispatches_the_staged_role_and_network
+  - capabilities:
+      - installer-phase:AwaitJoin
+      - installer-change:Staged
+      - feature:installer-joining-services
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::joining_services_stage_and_recover_at_each_journal_boundary
+      - job: core/foundation
+        tests:
+          - durable::three_daemons_grow_and_fence_lost_quorum
+          - durable::joined_daemon_reports_over_mtls_and_survives_restart
+  - capabilities:
       - installer-cli:install --allow-state-format-change
     checks:
       - job: core/installer
@@ -4449,6 +4482,24 @@ coverage:
       - job: core/installer
         tests:
           - canaveral_install::tests::failed_first_activation_can_be_replaced
+  - capabilities:
+      - installer-error:JoinProbe
+      - installer-error:JoinActivation
+      - feature:installer-join-failure-recovery
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::join_probe_preserves_bounded_stderr
+          - canaveral_install::tests::failed_first_join_activation_keeps_identity_for_retry
+  - capabilities:
+      - feature:installer-role-configuration-and-compatibility
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::invalid_deployment_settings_are_refused
+          - canaveral_install::tests::tls_service_health_skips_plain_http_probe
+          - canaveral_install::tests::distributed_bootstrap_writes_config_and_waits_for_network
+          - canaveral_install::tests::verifies_release_with_literal_0_10_0_manifest
   - capabilities:
       - installer-error:Io
       - installer-phase:Prepare
@@ -8560,6 +8611,7 @@ coverage:
           - canaveral_domain::apply::cluster_tests::permanent_tests::node_reenrolment_clears_previous_incarnation_cleanup_runs
           - canaveral_domain::apply::cluster_tests::permanent_tests::routine_observations_leave_receipts_for_stop_and_release_needs_unassign
           - canaveral_domain::apply::cluster_tests::permanent_tests::permit_pins_its_compute_reservation_and_not_a_reused_one
+          - canaveral_domain::apply::cluster_tests::permanent_tests::stopped_vm_can_move_to_a_host_with_the_same_reservation_revision
           - canaveral_domain::apply::cluster_tests::permanent_tests::terminal_reports_record_each_fact_once_and_leave_budgets_free
   - capabilities:
       - error:node_has_direct_reservations
@@ -8800,6 +8852,9 @@ coverage:
           - canaverald::compute::protected::tests::a_refused_record_may_only_stop_a_surviving_run
           - canaverald::compute::protected::tests::an_admission_for_another_execution_is_refused
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_stop
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
           - canaverald::compute::protected::tests::renewal::a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge
           - canaverald::compute::protected::tests::renewal::interrupted_prepare_cannot_change_or_drop_the_renewal_pin
           - canaverald::compute::protected::tests::renewal::only_the_admitted_live_generation_can_open_the_mailbox
@@ -10800,6 +10855,9 @@ coverage:
         tests:
           - canaverald-bin::node_enrolment::control::renewal_tests::signing_rechecks_retired_admission_after_confirmation
           - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_stop
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_move_a_drained_vm_across_an_election_and_catch_up_the_old_leader
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::vm_stop_acknowledgment_binds_the_host_request_and_controller
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::protected_admission_is_internal_immutable_and_bound_to_the_active_execution

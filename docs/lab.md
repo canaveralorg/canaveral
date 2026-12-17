@@ -585,6 +585,39 @@ This rehearsal exercises framework lifecycle observations on one Mac.
 Guest-side readiness, vsock listener provisioning and unattended
 first-boot setup are out of scope.
 
+## Check a planned VM move locally
+
+With the Rust dependencies cached, run the placement tests from the
+repository root. They need loopback sockets and start no lab guests.
+
+```sh
+cargo test --locked --offline -p canaverald --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests -- --test-threads=1
+```
+
+The single-voter move test enrols two host identities. It starts
+and renews a VM on the first host, commits a drain and lets the lease
+expire. Control refuses to release the reservation until it receives the
+matching stop report. The test then starts the same workload with a fresh
+permit and run UUID on the second host and retries the first report.
+
+The four-voter test repeats the planned move with four SQLite stores and
+two host identities. Each voter pins the same stable membership before
+launch. After the source halts, the test opens an mTLS connection to the
+leader, then splits the Raft transport two against two. The leader fails
+a quorum read and must answer the stop request with `Unavailable`. Every
+replica retains the log position at which it confirmed the source admission.
+The other three voters elect a successor while the old leader remains
+isolated. The successor still requires the source stop before reassignment.
+After the destination renews, the old leader reconnects and the test checks
+both admissions on every replica.
+
+The test selects the elected endpoint for each host. Enrolment traffic
+uses loopback mTLS. Raft uses an in-memory transport, and the VM driver
+and its clock are simulated. This exercises an election after a planned
+halt. Real guest placement, host loss during execution, nested KVM and
+failover timing still require separate rehearsals.
+
 ## Rehearsal map
 
 In the two-guest topology, one guest can run several daemons on separate

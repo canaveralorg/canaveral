@@ -1,0 +1,177 @@
+//! Local, fixed-epoch drain checks for a classified loss append.
+use super::{renewal, ConsensusGate, LogPosition, LossAdmission, RenewalCutoff, RenewalInstant};
+use crate::database::{decode, encode, sql_error};
+use canaveral_domain::{
+    persistence::{lease_inventory_row, Reader, RecordKey},
+    Command, ErrorCode, StorageResult, LEASE_DURATION_NS,
+};
+use rusqlite::{Connection, OptionalExtension};
+use uuid::Uuid;
+
+/// Bounds supplied by the deployment for one execution. Rates are parts per
+/// million of real time. Include wake error and timer quantization in the
+/// controller allowance. This type does not establish platform eligibility.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LossTiming {
+    pub slow_host_ppm: u32,
+    pub fast_controller_ppm: u32,
+    pub stop_host_ns: u64,
+    pub lost_host_ns: u64,
+    pub initiation_real_ns: u64,
+    pub controller_error_ns: u64,
+}
+
+impl LossTiming {
+    pub(super) fn wait_ns(self) -> Option<u64> {
+        const NOMINAL: u128 = 1_000_000;
+        let a = u128::from(self.slow_host_ppm);
+        let b = u128::from(self.fast_controller_ppm);
+        if a == 0 || a > NOMINAL || b < NOMINAL || self.stop_host_ns == 0 {
+            return None;
+        }
+        // ceil(b/a * (D + S + lost) + b * L + E). With a <= 10^6,
+        // b < 2^32 and u64 times the combined numerator fits in u128.
+        let host = u128::from(LEASE_DURATION_NS)
+            + u128::from(self.stop_host_ns)
+            + u128::from(self.lost_host_ns);
+        let scaled = b * (host * NOMINAL + a * u128::from(self.initiation_real_ns));
+        u64::try_from(scaled.div_ceil(a * NOMINAL))
+            .ok()?
+            .checked_add(self.controller_error_ns)
+    }
+}
+
+// The durable global floor protects restart. The writer only needs more
+// precise local samples for grants applied AFTER this leadership anchor.
+// The TEMP projection participates in apply rollback and lasts for exactly
+// this connection. Startup and snapshot installation discard the anchor.
+pub(super) fn install(tx: &Connection) -> StorageResult<()> {
+    tx.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS loss_cutoffs (
+            execution BLOB PRIMARY KEY, sample BLOB NOT NULL
+         ) WITHOUT ROWID;
+         DELETE FROM temp.loss_cutoffs;",
+    )
+    .map_err(sql_error)
+}
+
+pub(super) fn record(
+    tx: &Connection,
+    execution: Uuid,
+    through: LogPosition,
+    at: Option<RenewalInstant>,
+) -> StorageResult<()> {
+    if super::loss_history::anchor(tx)?.is_none() {
+        return Ok(());
+    }
+    let Some(at) = at else {
+        return super::loss_history::save_anchor(tx, None);
+    };
+    tx.execute(
+        "INSERT INTO temp.loss_cutoffs VALUES (?1, ?2)
+         ON CONFLICT(execution) DO UPDATE SET sample = excluded.sample",
+        rusqlite::params![
+            execution.as_bytes(),
+            encode(&RenewalCutoff { through, at })?
+        ],
+    )
+    .map_err(sql_error)?;
+    Ok(())
+}
+
+fn cutoff(tx: &Connection, execution: Uuid) -> StorageResult<Option<RenewalCutoff>> {
+    let bytes: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT sample FROM temp.loss_cutoffs WHERE execution = ?1",
+            [execution.as_bytes()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    bytes.as_deref().map(decode).transpose()
+}
+
+pub(super) fn drained(
+    tx: &Connection,
+    rows: &dyn Reader,
+    gate: &dyn ConsensusGate,
+    loss: &LossAdmission<'_>,
+    command: &Command,
+) -> StorageResult<bool> {
+    // The pinned JSON key format puts both lease_admission and lease_permit
+    // in this byte range. Stream the primary index without scanning unrelated
+    // collections or using the caller's claimed list as an inventory.
+    let mut statement = tx
+        .prepare("SELECT key FROM records WHERE key >= ?1 AND key < ?2")
+        .map_err(sql_error)?;
+    let mut keys = statement
+        .query([
+            br#"{"kind":"lease_"#.as_slice(),
+            br#"{"kind":"lease`"#.as_slice(),
+        ])
+        .map_err(sql_error)?;
+    while let Some(row) = keys.next().map_err(sql_error)? {
+        let key: RecordKey = decode(&row.get::<_, Vec<u8>>(0).map_err(sql_error)?)?;
+        let Some(ledger) = lease_inventory_row(rows, &key)? else {
+            continue;
+        };
+        let admission = ledger.admission();
+        let run = admission.execution;
+        if run.node.node_id != loss.subject.node_id {
+            continue;
+        }
+        if run.node.incarnation != loss.subject.incarnation {
+            if ledger.retired() {
+                continue;
+            }
+            return Ok(false);
+        }
+        if run.installation_id != loss.assigned.installation_id || run.epoch != loss.assigned.epoch
+        {
+            return Ok(false);
+        }
+        let local = cutoff(tx, run.execution_generation)?;
+        let mut start = loss.installation.elapsed_nanos;
+        if let Some(sample) = local {
+            if !ledger.renewed() || sample.at.origin != loss.sampled_at.origin {
+                return Ok(false);
+            }
+            start = start.max(sample.at.elapsed_nanos);
+        }
+        let Some(elapsed) = loss.sampled_at.elapsed_nanos.checked_sub(start) else {
+            return Ok(false);
+        };
+        if ledger.renewed() {
+            let Some(cutoff) = loss.grant_cutoff else {
+                return Ok(false);
+            };
+            // Retirement removes the keyed receipt but preserves the floor.
+            if !ledger.retired() {
+                let Some((at, request, term)) =
+                    renewal::protected_grant(tx, run.execution_generation)?
+                else {
+                    return Ok(false);
+                };
+                if at.index > cutoff.through.index
+                    || local.is_some_and(|c| c.through != at)
+                    || (at.index == cutoff.through.index && at != cutoff.through)
+                    || request.execution != run
+                    || request.duration_nanos != LEASE_DURATION_NS
+                    || !matches!(
+                        ledger.record(&request, term)?,
+                        Err(ErrorCode::AlreadyExists)
+                    )
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        let wait = gate
+            .loss_timing(command, &admission)
+            .and_then(LossTiming::wait_ns);
+        if wait.is_none_or(|bound| elapsed < bound) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}

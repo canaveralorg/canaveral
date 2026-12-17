@@ -57,6 +57,9 @@ struct FakeState {
     foreign_account: bool,
     loaded: bool,
     running: bool,
+    join_verified: bool,
+    join_stderr: Vec<u8>,
+    api_probes: usize,
     foreign_service: bool,
     systemd_drop_ins: String,
     image: Vec<u8>,
@@ -759,6 +762,26 @@ impl Host for Fake {
     ) -> Result<Output> {
         assert_eq!(program, self.layout.binary);
         assert_eq!(owner, (self.uid(), self.gid()));
+        if args.last() == Some(&"--stage-join") {
+            assert_eq!(
+                args,
+                [&self.layout.serve_args(false)[1..], &["--stage-join"]].concat()
+            );
+            assert!(!self.path(self.layout.definition).exists());
+            let config: serde_json::Value =
+                serde_json::from_slice(&fs::read(self.path(self.layout.config))?).unwrap();
+            let expected = if config["control"] == true {
+                service::CONTROL_ADMISSION_TIMEOUT
+            } else {
+                service::STATUS_TIMEOUT
+            };
+            assert_eq!(timeout, expected);
+            let state = self.state.borrow();
+            assert!(!state.running);
+            let mut probe = output(if state.join_verified { 0 } else { 2 }, "");
+            probe.stderr.clone_from(&state.join_stderr);
+            return Ok(probe);
+        }
         assert!(timeout <= service::STATUS_TIMEOUT);
         assert_eq!(
             args,
@@ -780,9 +803,18 @@ impl Host for Fake {
         if let Some(daemon) = &self.daemon {
             return daemon.status(&self.path(program), args);
         }
-        Ok(output(0, serde_json::to_vec(&serde_json::json!({
-            "daemonRunning": state.running, "raftRunning": state.running, "installationName": INSTALLATION
-        })).unwrap()))
+        let config: serde_json::Value =
+            serde_json::from_slice(&fs::read(self.path(self.layout.config))?).unwrap();
+        let host_only = config["control"] == false;
+        let ready = state.running && fs::read(self.path(self.layout.binary))? != state.fail_health;
+        Ok(output(
+            0,
+            serde_json::to_vec(&serde_json::json!({
+                "daemonRunning": ready, "raftRunning": (!host_only).then_some(ready),
+                "memberRunning": ready && host_only, "installationName": INSTALLATION
+            }))
+            .unwrap(),
+        ))
     }
 
     fn plist_json(&self, bytes: &[u8]) -> Result<Vec<u8>> {
@@ -816,12 +848,19 @@ impl Host for Fake {
         MARKER.into()
     }
 
-    fn api_ready(&self, _deadline: std::time::Instant) -> bool {
+    fn api_ready(&self, _address: std::net::SocketAddr, _deadline: std::time::Instant) -> bool {
         #[cfg(feature = "testing")]
         if let Some(daemon) = &self.daemon {
             return daemon.api_ready(_deadline);
         }
-        let state = self.state.borrow();
+        let config = fs::read_to_string(self.path(self.layout.config)).unwrap();
+        assert_ne!(
+            serde_json::from_str::<serde_json::Value>(&config).unwrap()["control"],
+            false,
+            "host-only health must never probe the API"
+        );
+        let mut state = self.state.borrow_mut();
+        state.api_probes += 1;
         !state.unopenable
             && fs::read(self.path(self.layout.binary)).is_ok_and(|bytes| bytes != state.fail_health)
     }
@@ -922,7 +961,7 @@ fn boot_release(host: &Fake) -> Option<(String, String)> {
 
 #[cfg(test)]
 fn new_release(host: &Fake) -> (String, String) {
-    (hash(NEW), hash(host.layout.definition().as_bytes()))
+    (hash(NEW), hash(host.layout.definition(true).as_bytes()))
 }
 
 /// Invariant II: boot starts nothing, or one listed release whose state
@@ -968,7 +1007,7 @@ fn fresh_install() {
         for (path, data, mode, uid, gid) in [
             (l.binary, OLD, 0o755, 0, 0),
             (l.definition, unit, 0o644, 0, 0),
-            (l.config, CONFIG, 0o644, 0, 0),
+            (l.config, b"{}\n", 0o644, 0, 0),
         ] {
             expected.insert(
                 path.to_owned(),
@@ -1121,6 +1160,341 @@ fn interrupted_install_retry() {
             );
         }
     }
+}
+
+#[test]
+fn joining_services_stage_and_recover_at_each_journal_boundary() {
+    for platform in PLATFORMS {
+        for mode in [InstallMode::HostJoin, InstallMode::ControlJoin] {
+            let options = InstallOptions {
+                deployment: Some(Deployment {
+                    mode,
+                    network: Network {
+                        replication_bind: (mode == InstallMode::ControlJoin)
+                            .then(|| "127.0.0.1:8081".parse().unwrap()),
+                        ..Network::default()
+                    },
+                }),
+                stage: true,
+                ..InstallOptions::default()
+            };
+            let stage = |host: &Fake| {
+                host.installer()
+                    .install_with_options("1.0.0", options.clone())
+            };
+            let expected = Fake::new(platform);
+            assert_eq!(stage(&expected).unwrap().change, InstallChange::Staged);
+            let stage_steps = expected.state.borrow().mutations;
+            assert!(boot_release(&expected).is_none());
+            assert!(matches!(
+                expected.installer().install("1.0.0"),
+                Err(Error::JoinProbe(_))
+            ));
+            assert!(boot_release(&expected).is_none());
+            expected.state.borrow_mut().join_verified = true;
+            let installed = expected.installer().install("1.0.0").unwrap();
+            assert_eq!(installed.change, InstallChange::Installed);
+            assert!(installed.setup_credential_file.is_none());
+            let steps = expected.state.borrow().mutations;
+            let release = boot_release(&expected).unwrap();
+            let snapshot = expected.snapshot();
+
+            for step in 1..=steps {
+                let host = Fake::new(platform);
+                host.state.borrow_mut().fail_after = Some(step);
+                if step <= stage_steps {
+                    assert!(stage(&host).is_err());
+                    assert!(boot_release(&host).is_none());
+                    stage(&host).unwrap();
+                } else {
+                    stage(&host).unwrap();
+                    host.state.borrow_mut().join_verified = true;
+                    assert!(
+                        host.installer().install("1.0.0").is_err(),
+                        "missed cut {step}"
+                    );
+                    assert_boot_consistent(
+                        &host,
+                        std::slice::from_ref(&release),
+                        &format!("cut {step}"),
+                    );
+                }
+                host.state.borrow_mut().join_verified = true;
+                host.installer().install("1.0.0").unwrap();
+                assert!(host.state.borrow().running);
+                assert!(
+                    host.snapshot() == snapshot,
+                    "{platform:?} {mode:?} cut {step}"
+                );
+            }
+
+            let installer = expected.installer();
+            assert!(stage(&expected).is_err());
+            assert!(matches!(
+                installer.install_with_options(
+                    "1.0.0",
+                    InstallOptions {
+                        deployment: Some(Deployment::default()),
+                        ..InstallOptions::default()
+                    }
+                ),
+                Err(Error::Invalid(_))
+            ));
+            expected.state.borrow_mut().image = NEW.into();
+            expected.state.borrow_mut().fail_health = NEW.into();
+            assert!(matches!(installer.install("1.1.0"), Err(Error::RolledBack)));
+            assert_eq!(boot_release(&expected), Some(release));
+            installer.uninstall(Removal::KeepState).unwrap();
+            assert!(boot_release(&expected).is_none());
+            expected.state.borrow_mut().image = OLD.into();
+            installer.install("1.0.0").unwrap();
+            installer.uninstall(Removal::DeleteAllState).unwrap();
+            assert!(!expected.path(expected.layout.state).exists());
+        }
+    }
+}
+
+#[test]
+fn failed_first_join_activation_keeps_identity_for_retry() {
+    for platform in PLATFORMS {
+        for mode in [InstallMode::HostJoin, InstallMode::ControlJoin] {
+            let host = Fake::new(platform);
+            let installer = host.installer();
+            installer
+                .install_with_options(
+                    "1.0.0",
+                    InstallOptions {
+                        stage: true,
+                        deployment: Some(Deployment {
+                            mode,
+                            network: Network {
+                                replication_bind: (mode == InstallMode::ControlJoin)
+                                    .then(|| "127.0.0.1:8081".parse().unwrap()),
+                                ..Network::default()
+                            },
+                        }),
+                        ..InstallOptions::default()
+                    },
+                )
+                .unwrap();
+            let enrolment = format!("{}/node-enrolment.json", host.layout.state);
+            let identity = b"fixture enrolled node";
+            host.file(&enrolment, identity, 0o600, host.uid(), host.gid());
+            host.state.borrow_mut().join_verified = true;
+            host.state.borrow_mut().fail_health = OLD.into();
+
+            let error = installer.install("1.0.0").unwrap_err();
+            assert!(
+                matches!(error, Error::JoinActivation(ref cause) if matches!(**cause, Error::Unhealthy))
+            );
+            assert!(error
+                .to_string()
+                .contains("Retry install, or retire the member before purge"));
+            assert!(!host.state.borrow().running);
+            assert!(boot_release(&host).is_none());
+            installer.uninstall(Removal::KeepState).unwrap();
+            assert_eq!(host.read(&enrolment, 100).unwrap(), identity);
+            let manifest = installer.load().unwrap().unwrap();
+            assert_eq!(manifest.deployment.mode, mode);
+            assert!(manifest.operation.is_none());
+
+            host.state.borrow_mut().fail_health.clear();
+            let installed = installer.install("1.0.0").unwrap();
+            assert_eq!(installed.change, InstallChange::Installed);
+            assert!(installed.setup_credential_file.is_none());
+            assert!(host.state.borrow().running);
+            assert_eq!(host.read(&enrolment, 100).unwrap(), identity);
+        }
+    }
+}
+
+#[test]
+fn join_probe_preserves_bounded_stderr() {
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    let stderr = format!("admission refused\npeer: {}TAIL", "é".repeat(1024));
+    host.state.borrow_mut().join_stderr = stderr.into_bytes();
+    let error = installer
+        .install_with_options(
+            "1.0.0",
+            InstallOptions {
+                deployment: Some(Deployment {
+                    mode: InstallMode::ControlJoin,
+                    network: Network {
+                        replication_bind: Some("127.0.0.1:8081".parse().unwrap()),
+                        ..Network::default()
+                    },
+                }),
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap_err();
+    let Error::JoinProbe(detail) = error else {
+        panic!("unexpected admission error: {error}");
+    };
+    assert!(detail.starts_with("admission refused peer: "));
+    assert!(detail.ends_with('…'));
+    assert!(detail.len() <= service::JOIN_DIAGNOSTIC_LIMIT + '…'.len_utf8());
+    assert!(!detail.contains("TAIL"));
+    assert!(boot_release(&host).is_none());
+}
+
+#[test]
+fn invalid_deployment_settings_are_refused() {
+    let address = "127.0.0.1:8081";
+    let host_refusal = "host-join accepts only mesh settings";
+    let address_refusal = "installation addresses must be concrete with nonzero ports";
+    let tls_refusal = "a TLS listener requires absolute certificate and key paths";
+    for (mode, network, message) in [
+        (
+            "host-join",
+            serde_json::json!({"bind":address}),
+            host_refusal,
+        ),
+        (
+            "host-join",
+            serde_json::json!({"api_advertise":address}),
+            host_refusal,
+        ),
+        (
+            "host-join",
+            serde_json::json!({"tls_cert":"cert.pem"}),
+            host_refusal,
+        ),
+        (
+            "host-join",
+            serde_json::json!({"tls_key":"key.pem"}),
+            host_refusal,
+        ),
+        (
+            "host-join",
+            serde_json::json!({"replication_bind":address}),
+            host_refusal,
+        ),
+        (
+            "host-join",
+            serde_json::json!({"enrolment_bind":address}),
+            host_refusal,
+        ),
+        (
+            "control-join",
+            serde_json::json!({}),
+            "control-join requires replication_bind",
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"replication_bind":address}),
+            "replicated bootstrap requires enrolment_bind",
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"replication_bind":address,"enrolment_bind":"0.0.0.0:1234"}),
+            address_refusal,
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"replication_bind":address,"enrolment_bind":"127.0.0.1:0"}),
+            address_refusal,
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"tls_cert":std::env::temp_dir().join("cert.pem")}),
+            tls_refusal,
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"tls_cert":"cert.pem","tls_key":"key.pem"}),
+            tls_refusal,
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"bind":"192.0.2.10:8443"}),
+            "a non-loopback API listener requires TLS",
+        ),
+    ] {
+        let deployment: Deployment =
+            serde_json::from_value(serde_json::json!({ "mode":mode, "network":network })).unwrap();
+        assert!(
+            matches!(deployment.validate(), Err(Error::Invalid(reason)) if reason == message),
+            "{deployment:?}"
+        );
+    }
+}
+
+#[test]
+fn tls_service_health_skips_plain_http_probe() {
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    installer
+        .install_with_options(
+            "1.0.0",
+            InstallOptions {
+                deployment: Some(Deployment {
+                    mode: InstallMode::Bootstrap,
+                    network: Network {
+                        bind: Some("192.0.2.10:8443".parse().unwrap()),
+                        tls_cert: Some(host.disk.path().join("cert.pem")),
+                        tls_key: Some(host.disk.path().join("key.pem")),
+                        ..Network::default()
+                    },
+                }),
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        installer.install("1.0.0").unwrap().change,
+        InstallChange::Verified
+    );
+    assert_eq!(host.state.borrow().api_probes, 0);
+}
+
+#[test]
+fn distributed_bootstrap_writes_config_and_waits_for_network() {
+    let host = Fake::new(Platform::Linux);
+    host.installer()
+        .install_with_options(
+            "1.0.0",
+            InstallOptions {
+                deployment: Some(Deployment {
+                    mode: InstallMode::Bootstrap,
+                    network: Network {
+                        enrolment_bind: Some("192.0.2.10:8082".parse().unwrap()),
+                        replication_bind: Some("192.0.2.10:8081".parse().unwrap()),
+                        ..Network::default()
+                    },
+                }),
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        host.read(host.layout.config, DOCUMENT_LIMIT).unwrap(),
+        br#"{"control":true,"enrolment_bind":"192.0.2.10:8082","host":false,"installed_join":false,"replication_bind":"192.0.2.10:8081"}"#,
+    );
+    let unit = fs::read_to_string(host.path(host.layout.definition)).unwrap();
+    assert!(unit.starts_with(
+        "[Unit]\nDescription=Canaveral Core\nWants=network-online.target\nAfter=network-online.target\n",
+    ));
+}
+
+#[test]
+fn verifies_release_with_literal_0_10_0_manifest() {
+    let host = Fake::new(Platform::Linux);
+    host.state.borrow_mut().candidate_format =
+        StateFormat::parse("schema=50 raft=47 snapshot=CNVSNP42");
+    let installer = host.installer();
+    installer.install("0.10.0").unwrap();
+    let fixture = include_bytes!("../fixtures/manifest-0.10.0.json");
+    host.file(host.layout.manifest, fixture, 0o600, 0, 0);
+    assert_eq!(
+        installer.install("0.10.0").unwrap().change,
+        InstallChange::Verified
+    );
+    assert_eq!(
+        host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap(),
+        fixture
+    );
 }
 
 #[test]
@@ -1526,6 +1900,7 @@ fn state_format_gate_refuses_before_stopping_and_allows_explicit_override() {
                         "1.1.0",
                         InstallOptions {
                             allow_state_format_change: true,
+                            ..InstallOptions::default()
                         }
                     )
                     .unwrap()
@@ -1606,6 +1981,7 @@ fn interrupted_rollback_retries_to_the_previous_release() {
 fn interrupted_migrating_upgrade_converges_and_rolls_back_with_its_state() {
     let allow = InstallOptions {
         allow_state_format_change: true,
+        ..InstallOptions::default()
     };
     for platform in PLATFORMS {
         for healthy in [true, false] {
@@ -1617,7 +1993,10 @@ fn interrupted_migrating_upgrade_converges_and_rolls_back_with_its_state() {
                 }
                 host
             };
-            let run = |host: &Fake| host.installer().install_with_options("1.1.0", allow);
+            let run = |host: &Fake| {
+                host.installer()
+                    .install_with_options("1.1.0", allow.clone())
+            };
             let baseline = setup();
             let old = baseline.snapshot();
             let releases = [boot_release(&baseline).unwrap(), new_release(&baseline)];
@@ -1656,6 +2035,7 @@ fn interrupted_migrating_upgrade_converges_and_rolls_back_with_its_state() {
 fn rollback_restores_state_saved_before_a_migrating_upgrade() {
     let allow = InstallOptions {
         allow_state_format_change: true,
+        ..InstallOptions::default()
     };
     for platform in PLATFORMS {
         let host = Fake::new(platform);
@@ -1665,7 +2045,7 @@ fn rollback_restores_state_saved_before_a_migrating_upgrade() {
         host.offer(NEW, Some(format(2)));
         host.state.borrow_mut().fail_health = NEW.into();
         assert!(matches!(
-            installer.install_with_options("1.1.0", allow),
+            installer.install_with_options("1.1.0", allow.clone()),
             Err(Error::RolledBack)
         ));
         // The new release migrated the store before failing its health
@@ -1686,7 +2066,7 @@ fn rollback_restores_state_saved_before_a_migrating_upgrade() {
             probe.state.borrow_mut().fail_after = Some(base + step);
             assert!(probe
                 .installer()
-                .install_with_options("1.1.0", allow)
+                .install_with_options("1.1.0", allow.clone())
                 .is_err());
             assert!(probe.state.borrow().fail_after.is_none(), "no Start phase");
             let journal = probe.installer().load().unwrap().unwrap();
@@ -1710,7 +2090,7 @@ fn rollback_restores_state_saved_before_a_migrating_upgrade() {
                 .is_some());
             probe
                 .installer()
-                .install_with_options("1.1.0", allow)
+                .install_with_options("1.1.0", allow.clone())
                 .unwrap();
             probe.installer().uninstall(Removal::KeepState).unwrap();
             assert_eq!(probe.stored_schema(), Some(2));
@@ -1724,6 +2104,7 @@ fn rollback_restores_state_saved_before_a_migrating_upgrade() {
 fn keep_state_uninstall_refuses_after_upgrade_definition_is_published() {
     let allow = InstallOptions {
         allow_state_format_change: true,
+        ..InstallOptions::default()
     };
     for platform in PLATFORMS {
         for step in 1.. {
@@ -1735,7 +2116,7 @@ fn keep_state_uninstall_refuses_after_upgrade_definition_is_published() {
             host.state.borrow_mut().fail_after = Some(start + step);
             assert!(
                 matches!(
-                    installer.install_with_options("1.1.0", allow),
+                    installer.install_with_options("1.1.0", allow.clone()),
                     Err(Error::Io(_))
                 ),
                 "{platform:?}: missed the interruption after definition publication"
@@ -1764,7 +2145,7 @@ fn keep_state_uninstall_refuses_after_upgrade_definition_is_published() {
 
             host.state.borrow_mut().fail_health = NEW.into();
             assert!(matches!(
-                installer.install_with_options("1.1.0", allow),
+                installer.install_with_options("1.1.0", allow.clone()),
                 Err(Error::RolledBack)
             ));
             assert_eq!(host.stored_schema(), Some(1));
@@ -1778,6 +2159,7 @@ fn keep_state_uninstall_refuses_after_upgrade_definition_is_published() {
 fn interrupted_rollback_keeps_writes_made_after_the_restore() {
     let allow = InstallOptions {
         allow_state_format_change: true,
+        ..InstallOptions::default()
     };
     for platform in PLATFORMS {
         let mut found = false;
@@ -1788,7 +2170,9 @@ fn interrupted_rollback_keeps_writes_made_after_the_restore() {
             host.state.borrow_mut().fail_health = NEW.into();
             let start = host.state.borrow().mutations;
             host.state.borrow_mut().fail_after = Some(start + step);
-            let _ = host.installer().install_with_options("1.1.0", allow);
+            let _ = host
+                .installer()
+                .install_with_options("1.1.0", allow.clone());
             if host.state.borrow().fail_after.is_some() {
                 // The run completed before reaching this step.
                 break;
@@ -1809,7 +2193,8 @@ fn interrupted_rollback_keeps_writes_made_after_the_restore() {
             let written = format!("{}/written-after-boot", host.layout.state);
             host.file(&written, b"acknowledged", 0o600, host.uid(), host.gid());
             assert!(matches!(
-                host.installer().install_with_options("1.1.0", allow),
+                host.installer()
+                    .install_with_options("1.1.0", allow.clone()),
                 Err(Error::RolledBack)
             ));
             assert_eq!(host.read(&written, 16).unwrap(), b"acknowledged");
