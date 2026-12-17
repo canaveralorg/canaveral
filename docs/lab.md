@@ -198,7 +198,10 @@ for commands and the limits of the rehearsal evidence. Use
 [`lab stage`](../tools/lab/cluster.md#stage-the-phase-1-runtime) to deliver
 the same pinned Linux ARM64 runtime to every slot without a native build
 in a guest. It verifies the daemon, CLI, QEMU helper and native boot
-test. With separate operator approval, [`lab boot-probe`](../tools/lab/cluster.md#probe-the-stateless-vm-on-both-hosts)
+test. [`lab deploy`](../tools/lab/cluster.md#preflight-the-six-guest-deployment)
+rechecks the staged files in all six slots and reports the deployment
+blockers before it changes services. With separate operator approval,
+[`lab boot-probe`](../tools/lab/cluster.md#probe-the-stateless-vm-on-both-hosts)
 boots the same stateless VM on each workload host and checks the serial
 marker, pause, resume and stop. The probe leaves the control slots alone.
 

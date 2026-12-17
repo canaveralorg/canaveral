@@ -261,6 +261,7 @@ coverage:
       - feature:lab_linux_cluster_profile
       - feature:lab_linux_phase1_profile
       - feature:lab_linux_phase1_runtime_staging
+      - feature:lab_linux_phase1_deploy_preflight
       - feature:lab_linux_phase1_boot_probe
       - feature:lab_linux_phase1_renewal_probe
       - feature:lab_linux_phase1_move_probe
@@ -316,6 +317,8 @@ coverage:
           - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
           - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
+          - "lab::phase1 deploy reports verified staged runtimes and stops before service changes"
+          - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 boot media is reproducible with a serial userspace marker and static ARM64 inputs"
           - "lab::phase1 boot probe binds both host slots to the staged runtime and identical media"
           - "lab::phase1 boot probe refuses altered hosts, media and stale receipts and handles cancellation"
@@ -391,6 +394,8 @@ coverage:
           - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
           - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
           - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
+          - "lab::phase1 deploy reports verified staged runtimes and stops before service changes"
+          - "lab::phase1 deploy checks all six guests before reading staged files and refuses altered bytes"
           - "lab::phase1 boot media is reproducible with a serial userspace marker and static ARM64 inputs"
           - "lab::phase1 boot probe binds both host slots to the staged runtime and identical media"
           - "lab::phase1 boot probe refuses altered hosts, media and stale receipts and handles cancellation"
