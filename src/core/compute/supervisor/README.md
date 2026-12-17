@@ -196,9 +196,10 @@ The control signer must meet these obligations:
    to nodes before emitting a new version. Unknown versions fail closed
    with `UnsupportedVersion`.
 
-The mesh gate needs a verified mapping from committed revocation positions
-to enforced revisions, plus a deadline in the same local boot clock. Mesh
-owns packet enforcement.
+The [protected VM dispatch contract](../../../../docs/vm-dispatch.md#revocation-watermark)
+uses the Raft apply index for both committed revocations and replicated mesh
+plan revisions. Check the worker's live gate and deadline in the same local
+boot clock. Mesh owns packet enforcement.
 
 ## Timing and durable ordering
 

@@ -5222,6 +5222,41 @@ async fn raft_applies_higher_vote_from_rejected_append() {
     group.close().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn deferred_vote_returns_a_higher_same_term_leader() {
+    let group = Group::start(367, 3).await;
+    let receiver = group.node(2).replication.as_ref().unwrap();
+    let higher = group.identities[1];
+    let lower = group.id(0);
+    assert!(lower < higher.node_id);
+    let vote = Vote::new_committed(900, higher.node_id);
+    let update = AppendEntriesRequest {
+        vote,
+        prev_log_id: None,
+        entries: Vec::new(),
+        leader_commit: None,
+    };
+    assert!(matches!(
+        receiver
+            .dispatch(higher, Request::Append(update, false), &mut None)
+            .await,
+        Ok(Response::Append(Ok(_), _))
+    ));
+
+    assert!(matches!(
+        receiver.deferred_vote(Vote::new(900, lower)).await.unwrap(),
+        Response::Vote(rejection) if rejection.vote == vote && !rejection.vote_granted
+    ));
+    assert!(matches!(
+        receiver
+            .deferred_vote(Vote::new(900, higher.node_id))
+            .await
+            .unwrap(),
+        Response::Deferred
+    ));
+    group.close().await;
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Pause {
     entered: Arc<tokio::sync::Notify>,

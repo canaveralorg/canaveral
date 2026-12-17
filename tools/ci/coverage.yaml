@@ -1683,6 +1683,15 @@ coverage:
           - canaveral_store::replication::tests::renewal_lookup_keeps_interleaved_confirmations_and_refuses_after_prune
           - canaveral_store::replication::tests::renewal_confirmation_survives_sigkill_before_signing_and_retries_in_new_term
           - canaveral_store::replication::tests::renewal_apply_failure_preserves_the_previous_cutoff
+          - canaveral_store::replication::renewal::renewal_commit_evidence_refuses_another_leader_in_the_same_term
+  - capabilities:
+      - feature:raft-same-term-leader-turnover
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::raft::advanced_vote_and_log_order_include_the_same_term_leader
+          - canaveral_store::raft::unmatched_refuses_another_leader_in_the_same_term
+          - canaveral_store::replication::tests::deferred_vote_returns_a_higher_same_term_leader
   - capabilities:
       - trait:ConsensusGate.lease_aware_membership
       - trait:ConsensusGate.sign_membership_seal
@@ -4712,6 +4721,14 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::tests::killed_supervisor_fences_the_journaled_generation_before_readmission
           - canaverald-bin::node_enrolment::supervisor::tests::restart_without_empty_slice_proof_refuses_admission
           - canaverald-bin::node_enrolment::supervisor::tests::renewal_rejects_a_mismatched_daemon_uid_before_reading
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::recovery_voids_prepared_and_reports_exact_stops
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::prepare_deduplicates_before_effect_and_keeps_uncertain_transport
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::socket_gates_uid_version_framing_and_timeout
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::list_uses_an_exclusive_bounded_cursor
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::interruption_after_fence_never_exposes_an_unwritten_stop
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::a_prepare_with_an_uncertain_write_blocks_further_reservations
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::unverified_start_and_retirement_leave_the_exact_journal_intact
+
   - capabilities:
       - feature:vm-linux-protected-scope-required
     checks:
@@ -11346,7 +11363,7 @@ coverage:
           - canaveral_domain::apply::cluster_tests::loss_apply_requires_lab_mode_committed_at_bootstrap
           - canaveral_domain::apply::cluster_tests::loss_apply_refuses_a_superseded_timing_profile
           - canaveral_store::replication::tests::loss_inventory::replacement::replacement_apply_checks_mesh_proof_receipt_and_destination_generation
-          - canaveral_store::replication::tests::loss_inventory::replacement::cluster_vm_replacement_skips_a_dual_role_destination
+          - canaveral_store::replication::tests::loss_inventory::replacement::cluster_vm_replacement_skips_a_stale_candidate_and_dual_role_destination
           - canaveral_store::replication::tests::loss_inventory::replacement::committed_joint_loss_closes_authority_with_mixed_local_settings
           - canaveral_store::replication::tests::loss_inventory::replacement::legacy_initialise_entry_and_reopened_store_default_failover_off
           - canaveral_store::replication::tests::loss_inventory::replacement::lost_vm_delete_and_edit_release_without_placing_the_old_generation
