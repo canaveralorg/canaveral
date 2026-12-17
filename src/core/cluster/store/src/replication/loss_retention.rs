@@ -260,8 +260,11 @@ impl Replication {
                 }
                 let membership: Membership =
                     raft_state(tx, MEMBERSHIP)?.ok_or(StoreError::Corrupt)?;
-                let Some(roster) = super::renewal::fixed_configuration(tx, &database)?
-                    .filter(|roster| roster.revision == Some(authority.membership))
+                let Some(roster) =
+                    super::renewal::authority_configuration(tx, &database)?.filter(|roster| {
+                        roster.revision == Some(authority.membership)
+                            && roster.voter_sets.len() == 1
+                    })
                 else {
                     return Ok(None);
                 };

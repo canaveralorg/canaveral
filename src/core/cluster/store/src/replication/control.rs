@@ -327,6 +327,14 @@ pub(crate) struct MembershipEffect {
     pub(super) previous: Revision,
     pub(crate) step: MembershipStep,
     pub(crate) domain_effect: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) lease_seal: Option<Box<super::membership_seal::SealCertificate>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) seal_required: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -345,6 +353,10 @@ pub(crate) struct ControlState {
     endpoint_overrides: BTreeMap<Uuid, ControlEndpoints>,
     pin_overrides: BTreeMap<Uuid, Vec<u8>>,
     retiring_leaf_pins: BTreeMap<Uuid, (Revision, Vec<u8>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) voter_activations: Vec<Revision>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(super) seal_required: bool,
 }
 
 impl ControlState {
@@ -355,6 +367,21 @@ impl ControlState {
         membership: &Membership,
     ) -> bool {
         if self.evidence.len() > RETAINED_EVIDENCE || self.receipts.len() > RETAINED_RECEIPTS {
+            return false;
+        }
+        if !self.voter_activations.is_empty()
+            && (self.voter_activations.len() != membership.get_joint_config().len()
+                || self.voter_activations.iter().any(|activation| {
+                    membership.log_id().is_none_or(|id| {
+                        activation.index > id.index
+                            || activation.term > id.committed_leader_id().term
+                    })
+                })
+                || self
+                    .voter_activations
+                    .windows(2)
+                    .any(|pair| pair[0].index >= pair[1].index))
+        {
             return false;
         }
         if self.retiring_leaf_pins.iter().any(|(id, (rotation, pin))| {
@@ -432,7 +459,7 @@ impl ControlState {
             {
                 return false;
             }
-        } else if last.final_disposition.is_some() {
+        } else if last.final_disposition.is_some() || self.seal_required {
             return false;
         }
         self.pending.as_ref().is_none_or(|pending| {
@@ -457,6 +484,32 @@ pub(crate) fn control_state(db: &Connection) -> StorageResult<ControlState> {
 
 pub(crate) fn save_control_state(db: &Connection, state: &ControlState) -> StorageResult<()> {
     save_raft_state(db, CONTROL, state)
+}
+
+/// A pre-upgrade stable view starts at its applied revision. A pre-upgrade
+/// joint view derives its two scopes from its committed predecessor and cut.
+pub(super) fn voter_activations(
+    membership: &Membership,
+    state: &ControlState,
+) -> Option<Vec<Revision>> {
+    if !state.voter_activations.is_empty() {
+        return (state.voter_activations.len() == membership.get_joint_config().len())
+            .then(|| state.voter_activations.clone());
+    }
+    let revision = membership.log_id().map(Revision::from_log_id)?;
+    match membership.get_joint_config().as_slice() {
+        [_] => Some(vec![revision]),
+        [_, _] => {
+            let old = state
+                .evidence
+                .get(&revision.index)?
+                .predecessor
+                .as_ref()?
+                .revision?;
+            Some(vec![old, revision])
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn configuration(local: PeerIdentity, membership: &Membership) -> Configuration {
@@ -999,6 +1052,11 @@ pub(crate) fn apply_control_membership(
         if step != effect.step || membership.membership() != &expected {
             return Err(StoreError::Corrupt);
         }
+        if (effect.seal_required && step != MembershipStep::Joint)
+            || (step == MembershipStep::Final && state.seal_required && effect.lease_seal.is_none())
+        {
+            return Err(StoreError::Corrupt);
+        }
         if let MembershipChange::Transition { voters, departing } = &pending.intent.change {
             if voters
                 .iter()
@@ -1056,7 +1114,9 @@ pub(crate) fn apply_control_membership(
             .retain(|id| membership.get_node(id).is_some());
         if step == MembershipStep::Joint {
             pending.joint = Some(Revision::from_log_id(id));
+            state.seal_required = effect.seal_required;
         } else {
+            state.seal_required = false;
             state.complete(id, false)?;
         }
     } else if old.as_ref().is_some_and(trusted) {
@@ -1064,6 +1124,25 @@ pub(crate) fn apply_control_membership(
     }
 
     if trusted(membership) {
+        let revision = Revision::from_log_id(id);
+        state.voter_activations = match old.as_ref() {
+            None => vec![revision],
+            Some(old) => {
+                let prior = voter_activations(old, &state).ok_or(StoreError::Corrupt)?;
+                match (
+                    old.get_joint_config().as_slice(),
+                    membership.get_joint_config().as_slice(),
+                    prior.as_slice(),
+                ) {
+                    ([before], [next], [active]) if before == next => vec![*active],
+                    ([before], [retained, _], [active]) if before == retained => {
+                        vec![*active, revision]
+                    }
+                    ([_, target], [next], [_, incoming]) if target == next => vec![*incoming],
+                    _ => return Err(StoreError::Corrupt),
+                }
+            }
+        };
         state.evidence.insert(
             position.index,
             CommittedTrustEvidence {

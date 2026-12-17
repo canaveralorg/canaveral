@@ -9,7 +9,11 @@ use crate::{
     records::Rows,
     Database, SqliteStore,
 };
-use canaveral_domain::{Actor, Applied, Command, ErrorCode, Outcome, StorageResult, StoreError};
+use canaveral_domain::{
+    persistence::RenewalRosterEvidence, Actor, Applied, Command, ErrorCode, Fingerprint,
+    LeaseAdmission, LeasePosition, Outcome, Query, QueryKind, StorageResult, StoreError, View,
+};
+use futures_util::{stream::FuturesUnordered, StreamExt};
 use openraft::{
     async_runtime::watch::WatchReceiver, type_config::TypeConfigExt, vote::RaftLeaderId, RaftState,
     ReadPolicy,
@@ -67,7 +71,7 @@ pub enum RenewalError {
     ConfirmationUnavailable,
 }
 
-#[derive(Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 struct Roster {
     raft: Membership,
     control: Configuration,
@@ -80,6 +84,8 @@ struct Grant {
     confirmation: LogPosition,
     command: Command,
     outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    roster: Option<RenewalRosterEvidence>,
 }
 
 impl Grant {
@@ -94,6 +100,13 @@ impl Grant {
 
     fn bounded(&self) -> bool {
         super::wire::encode(self, MAX_CONFIRMATION_BYTES).is_ok()
+    }
+
+    fn exact_roster(&self) -> bool {
+        self.roster.is_none_or(|roster| {
+            roster.position == lease_position(self.authority.membership)
+                && command_roster(&self.command) == Some(roster)
+        })
     }
 }
 
@@ -143,6 +156,7 @@ impl History {
                 && body.actor == Actor::Internal
                 && !matches!(grant.outcome, Outcome::V1(Applied::Rejected(_)))
                 && grant.bounded()
+                && grant.exact_roster()
         })
     }
 
@@ -355,6 +369,78 @@ fn applied_roster(tx: &Connection, db: &Database) -> StorageResult<Option<Roster
         .transpose()
 }
 
+fn lease_position(revision: Revision) -> LeasePosition {
+    LeasePosition {
+        index: revision.index,
+        term: revision.term,
+        leader: revision.leader,
+    }
+}
+
+fn command_roster(Command::V2(body): &Command) -> Option<RenewalRosterEvidence> {
+    let canaveral_domain::Mutation::RenewProtectedExecution { renewal, .. } = &body.mutation else {
+        return None;
+    };
+    Some(RenewalRosterEvidence {
+        position: renewal.roster,
+        voter_keys_digest: renewal.voter_keys_digest,
+    })
+}
+
+pub(crate) fn renewal_roster(
+    tx: &Connection,
+    db: &Database,
+    request: &LeaderCommand,
+) -> StorageResult<Option<RenewalRosterEvidence>> {
+    let Some(claimed) = command_roster(&request.command) else {
+        return Ok(None);
+    };
+    let Some(applied) = applied_roster(tx, db)? else {
+        return Ok(None);
+    };
+    if applied.control.revision != Some(request.authority.membership)
+        || claimed.position != lease_position(request.authority.membership)
+        || !super::raft_voter(request.authority.leader, &applied.raft)
+        || !super::control::trusted(&applied.raft)
+    {
+        return Ok(None);
+    }
+    let sets = &applied.control.voter_sets;
+    let mut bytes = if sets.len() == 1 {
+        b"canaveral/renewal/voter-keys/v1\0".to_vec()
+    } else {
+        let mut bytes = b"canaveral/renewal/joint-voter-keys/v1\0".to_vec();
+        for voters in sets {
+            bytes.extend_from_slice(&(voters.len() as u64).to_be_bytes());
+            for voter in voters {
+                bytes.extend_from_slice(voter.as_bytes());
+            }
+        }
+        bytes
+    };
+    for voter in sets.iter().flatten().copied().collect::<BTreeSet<_>>() {
+        let Some(ca) = applied
+            .raft
+            .get_node(&voter)
+            .and_then(|member| member.ca.as_ref())
+        else {
+            return Ok(None);
+        };
+        let der = ca.certificate_der();
+        let Ok(([], certificate)) = x509_parser::parse_x509_certificate(&der) else {
+            return Ok(None);
+        };
+        let key = certificate.public_key().subject_public_key.data.as_ref();
+        if key.len() != 65 || key.first() != Some(&4) || !super::archive::can_sign_checkpoints(ca) {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(voter.as_bytes());
+        bytes.extend_from_slice(&(key.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(key);
+    }
+    Ok((Fingerprint::of(&bytes).bytes() == claimed.voter_keys_digest).then_some(claimed))
+}
+
 // Sampling is synchronous even in the final Raft callback. Record any
 // break before returning to an awaiter that may already be cancelled.
 // The generation qualifies the local loss anchor and lets the promise
@@ -555,7 +641,15 @@ pub(super) fn loss_cutoff(
     Ok((state.cutoff_revision, cutoff, state.floor.is_some()))
 }
 
-fn observe(state: &mut State, applied: Option<&Roster>) {
+pub(crate) fn lease_aware(db: &Database) -> bool {
+    db.gate()
+        .is_some_and(|(_, gate)| gate.lease_aware_membership())
+}
+
+fn observe(db: &Database, state: &mut State, applied: Option<&Roster>) {
+    if lease_aware(db) {
+        return;
+    }
     if let Some(pinned) = &state.pinned {
         state.membership_changed |= applied != Some(pinned)
             || state
@@ -574,7 +668,11 @@ pub(crate) async fn startup(db: &Database) -> StorageResult<()> {
             if state.pinned.is_some() && database.gate().is_none() {
                 return Err(canaveral_domain::StoreError::Unavailable);
             }
-            observe(&mut state, applied_roster(&tx, &database)?.as_ref());
+            observe(
+                &database,
+                &mut state,
+                applied_roster(&tx, &database)?.as_ref(),
+            );
             // Seed the same-origin watermark before taking the first sample.
             // Catching up after a restart cannot pay for a fresh loss wait.
             database.renewal_clock().lock().last = state.cutoff.or(state.pending_watermark);
@@ -587,11 +685,16 @@ pub(crate) async fn startup(db: &Database) -> StorageResult<()> {
     .await
 }
 
-pub(super) fn fixed_configuration(
+pub(super) fn authority_configuration(
     tx: &Connection,
     db: &Database,
 ) -> StorageResult<Option<Configuration>> {
     let state = read(tx)?;
+    if lease_aware(db) && !state.membership_changed {
+        return Ok(applied_roster(tx, db)?
+            .filter(|r| super::control::trusted(&r.raft))
+            .map(|r| r.control));
+    }
     let Some(pinned) = state.pinned else {
         return Ok(None);
     };
@@ -610,6 +713,9 @@ pub(super) fn roster_pinned(tx: &Connection) -> StorageResult<bool> {
 }
 
 pub(super) async fn membership_fenced(db: &Database) -> std::io::Result<bool> {
+    if lease_aware(db) {
+        return Ok(false);
+    }
     db.run(|handle| roster_pinned(&handle.connection))
         .await
         .map_err(crate::raft::io_error)
@@ -643,7 +749,10 @@ pub(crate) fn appended(tx: &Connection, db: &Database, entries: &[Entry]) -> Sto
         return Ok(false);
     }
     let mut state = read(tx)?;
-    let fence = state.pinned.is_some() && membership_changed && !state.membership_changed;
+    let fence = state.pinned.is_some()
+        && membership_changed
+        && !state.membership_changed
+        && !lease_aware(db);
     if candidates.is_empty() && !fence {
         return Ok(false);
     }
@@ -722,7 +831,7 @@ pub(crate) fn committed(tx: &Connection, upto: LogId) -> StorageResult<bool> {
 pub(crate) fn observe_applied(tx: &Connection, db: &Database) -> StorageResult<()> {
     if let Some(mut state) = raft_state::<State>(tx, STATE)? {
         let prior = state.membership_changed;
-        observe(&mut state, applied_roster(tx, db)?.as_ref());
+        observe(db, &mut state, applied_roster(tx, db)?.as_ref());
         if prior != state.membership_changed {
             save_raft_state(tx, STATE, &state)?;
         }
@@ -764,7 +873,7 @@ pub(crate) fn installed(
 ) -> StorageResult<()> {
     let mut state = read(tx)?;
     let image = roster(tx, db, membership.clone())?;
-    observe(&mut state, Some(&image));
+    observe(db, &mut state, Some(&image));
     state.installed = Some(image);
     // A snapshot can cover grants this replica never applied. Charge the
     // receiver a full wait from installation using its own elapsed clock.
@@ -813,7 +922,10 @@ pub(crate) fn replay(
     key: Option<Uuid>,
     request: &LeaderCommand,
 ) -> StorageResult<Option<Outcome>> {
-    Ok(exact(tx, key, request.authority.term, &request.command)?.map(|grant| grant.outcome))
+    let grant = exact(tx, key, request.authority.term, &request.command)?;
+    Ok(grant
+        .filter(|grant| grant.authority == request.authority && grant.exact_roster())
+        .map(|grant| grant.outcome))
 }
 
 /// False means the keyed receipt would exceed its quota. The caller must
@@ -848,6 +960,11 @@ pub(crate) fn applied(
         confirmation,
         command: request.command.clone(),
         outcome: outcome.clone(),
+        roster: if lease_aware(db) && command_roster(&request.command).is_some() {
+            Some(renewal_roster(tx, db, request)?.ok_or(StoreError::Corrupt)?)
+        } else {
+            None
+        },
     };
     let removed = if let Some(key) = key {
         if !grant.bounded() {
@@ -878,6 +995,47 @@ pub(super) fn agrees(state: &RaftState<Types>, roster: &Membership) -> bool {
         && state.membership_state.committed().as_ref() == roster
 }
 
+fn contacted_majorities(
+    membership: &Membership,
+    leader: Uuid,
+    responders: impl IntoIterator<Item = Uuid>,
+) -> bool {
+    let responders: BTreeSet<_> = responders.into_iter().chain([leader]).collect();
+    membership
+        .get_joint_config()
+        .iter()
+        .all(|voters| voters.intersection(&responders).count() > voters.len() / 2)
+}
+
+#[test]
+fn joint_contact_counts_each_voter_once_in_each_list() {
+    let voter = Uuid::from_u128;
+    let sets = vec![
+        [voter(1), voter(2), voter(3)].into(),
+        [voter(2), voter(3), voter(4)].into(),
+    ];
+    let nodes = (1..=4)
+        .map(|id| (voter(id), crate::raft::Member::new(voter(id))))
+        .collect::<BTreeMap<_, _>>();
+    let roster = Membership::new(None, crate::raft::Voters::new(sets, nodes).unwrap());
+    assert!(!contacted_majorities(
+        &roster,
+        voter(2),
+        [voter(1), voter(1)]
+    ));
+    assert!(!contacted_majorities(
+        &roster,
+        voter(2),
+        [voter(4), voter(4)]
+    ));
+    assert!(contacted_majorities(&roster, voter(2), [voter(3)]));
+    assert!(contacted_majorities(
+        &roster,
+        voter(2),
+        [voter(1), voter(4)]
+    ));
+}
+
 fn frontier(
     state: &RaftState<Types>,
     local: PeerIdentity,
@@ -902,12 +1060,116 @@ fn unavailable(_: impl std::fmt::Debug) -> RenewalError {
 }
 
 impl SqliteStore {
+    /// Find a candidate contact from the exact committed and effective view.
+    /// This hint carries no authority to admit or sign a renewal.
+    pub async fn renewal_leader_hint(&self) -> Result<PeerIdentity, RenewalError> {
+        let lane = self.replication.as_ref().ok_or(RenewalError::Unavailable)?;
+        let local = lane.local;
+        let voter = lane
+            .node()
+            .map_err(unavailable)?
+            .with_raft_state(move |state| {
+                let membership = state.membership_state.committed();
+                let vote = state.vote_ref();
+                if !vote.is_committed() || !agrees(state, membership) {
+                    return None;
+                }
+                let leader = vote.leader_id().node_id();
+                let identity = membership.get_node(leader)?.peer(local).identity;
+                super::raft_voter(identity, membership).then_some(identity)
+            })
+            .await
+            .map_err(unavailable)?;
+        voter.ok_or(RenewalError::Unavailable)
+    }
+
+    /// Read the immutable placement admission through the renewal leader's
+    /// joint ReadIndex proof. The write and signing paths check it again.
+    pub async fn read_renewal_admission(
+        &self,
+        authority: LeaderCommandAuthority,
+        execution: Uuid,
+    ) -> Result<Option<LeaseAdmission>, RenewalError> {
+        let lane = self.replication.as_ref().ok_or(RenewalError::Unavailable)?;
+        if !lease_aware(&self.database)
+            || lane.command_authority().await.map_err(unavailable)? != authority
+        {
+            return Err(RenewalError::Unavailable);
+        }
+        let node = lane.node().map_err(unavailable)?;
+        let roster = lane.signing_roster().await?;
+        super::timeout(lane, async {
+            let (boundary, _) = node
+                .get_read_log_id(ReadPolicy::ReadIndex)
+                .await
+                .map_err(std::io::Error::other)?;
+            let log = boundary.log_id().committed_leader_id();
+            if log.term != authority.term || log.node_id != authority.leader.node_id {
+                return Err(super::refused());
+            }
+            node.wait(None)
+                .applied_index_at_least(Some(boundary.index()), "renewal admission boundary")
+                .await
+                .map_err(std::io::Error::other)?;
+            let matching = node
+                .with_raft_state(move |state| agrees(state, &roster))
+                .await
+                .map_err(std::io::Error::other)?;
+            if !matching || lane.command_authority().await? != authority {
+                return Err(super::refused());
+            }
+            Ok(())
+        })
+        .await
+        .map_err(unavailable)?;
+        let db = self.database.clone();
+        self.database
+            .run(move |handle| {
+                let tx = &handle.connection;
+                if authority_configuration(tx, &db)?.and_then(|roster| roster.revision)
+                    != Some(authority.membership)
+                {
+                    return Ok(Err(RenewalError::RenewalMembershipChanged));
+                }
+                let rows = Rows::new(
+                    tx,
+                    #[cfg(test)]
+                    None,
+                );
+                let query = Query {
+                    actor: Actor::Internal,
+                    at: 0,
+                    kind: QueryKind::LeaseAdmission {
+                        execution_generation: execution,
+                    },
+                };
+                Ok(match canaveral_domain::read_view(&rows, query)? {
+                    Ok(view) => match view.value {
+                        View::LeaseAdmission(admission) => Ok(admission),
+                        _ => return Err(StoreError::Corrupt),
+                    },
+                    Err(_) => Err(RenewalError::Unavailable),
+                })
+            })
+            .await
+            .map_err(unavailable)?
+    }
+
     /// Read this replica's durable pin without Raft traffic or a clock sample.
     pub async fn renewal_roster_pin(&self) -> Result<Option<RenewalRosterPin>, RenewalError> {
+        let database = self.database.clone();
         self.database
-            .run(|handle| {
+            .run(move |handle| {
                 let state = read(&handle.connection)?;
-                Ok(state.pinned.and_then(|roster| {
+                let roster = if state.pinned.is_some()
+                    && lease_aware(&database)
+                    && !state.membership_changed
+                {
+                    applied_roster(&handle.connection, &database)?
+                } else {
+                    state.pinned
+                };
+                Ok(roster.and_then(|roster| {
                     roster.control.revision.map(|revision| RenewalRosterPin {
                         revision,
                         membership_changed: state.membership_changed,
@@ -927,13 +1189,15 @@ impl SqliteStore {
             return Err(RenewalError::Unavailable);
         }
         let guard = lane.authority.clone().lock_owned().await;
+        let aware = lease_aware(&self.database);
         let engine = lane
             .node()
             .map_err(unavailable)?
-            .with_raft_state(|state| {
+            .with_raft_state(move |state| {
                 let effective = state.membership_state.effective();
-                (effective.get_joint_config().as_slice().len() == 1 && agrees(state, effective))
-                    .then(|| effective.as_ref().clone())
+                ((aware || effective.get_joint_config().as_slice().len() == 1)
+                    && agrees(state, effective))
+                .then(|| effective.as_ref().clone())
             })
             .await
             .map_err(unavailable)?;
@@ -944,12 +1208,13 @@ impl SqliteStore {
                 let tx = handle.connection.transaction().map_err(sql_error)?;
                 let mut state = read(&tx)?;
                 let applied = applied_roster(&tx, &db)?;
-                observe(&mut state, applied.as_ref());
+                observe(&db, &mut state, applied.as_ref());
                 let matches = applied.as_ref().is_some_and(|roster| {
                     Some(&roster.raft) == engine.as_ref()
                         && roster.control.revision == Some(expected)
                 });
-                if state.pinned.is_some()
+                if !aware
+                    && state.pinned.is_some()
                     && state.pinned.as_ref().map(|r| &r.raft) != engine.as_ref()
                 {
                     state.membership_changed = true;
@@ -958,7 +1223,7 @@ impl SqliteStore {
                     Err(RenewalError::RenewalMembershipChanged)
                 } else if matches {
                     if state.pinned.is_none() {
-                        if control_state(&tx)?.pending.is_some() {
+                        if !aware && control_state(&tx)?.pending.is_some() {
                             return Ok(Err(RenewalError::Unavailable));
                         }
                         // A pre-pin image can precede legitimately applied
@@ -966,7 +1231,9 @@ impl SqliteStore {
                         // this pin onward.
                         state.installed = None;
                     }
-                    state.pinned = applied;
+                    if !aware || state.pinned.is_none() {
+                        state.pinned = applied;
+                    }
                     Ok(())
                 } else {
                     Err(RenewalError::Unavailable)
@@ -1091,7 +1358,6 @@ impl SqliteStore {
             .voter_ids()
             .filter(|&voter| voter != local.node_id)
             .collect::<Vec<_>>();
-        let majority = peers.len().div_ceil(2) + 1;
         let losses_before = {
             let mut observed = lane.renewal_peer_losses.lock().unwrap();
             peers
@@ -1131,11 +1397,14 @@ impl SqliteStore {
                 .applied_index_at_least(Some(boundary.index()), "renewal signing boundary")
                 .await
                 .map_err(|_| super::unavailable())?;
+            if pinned.get_joint_config().len() == 2 {
+                return lane.joint_renewal_round(&pinned, authority).await;
+            }
             // ReadIndex does not return voter IDs. OpenRaft's heartbeat
             // progress records each acknowledged RPC's send time. Use it
             // only to identify fresh responders in this term. The boot
             // clock below still bounds the entire signing attempt.
-            if majority == 1 {
+            if contacted_majorities(&pinned, local.node_id, []) {
                 return Ok(Vec::new());
             }
             let mut metrics = node.metrics();
@@ -1160,7 +1429,11 @@ impl SqliteStore {
                                         .is_some_and(|sent| *sent > started_after)
                                 })
                                 .collect::<Vec<_>>();
-                            if acknowledgements.len() + 1 >= majority {
+                            if contacted_majorities(
+                                &pinned,
+                                local.node_id,
+                                acknowledgements.iter().copied(),
+                            ) {
                                 return Ok(acknowledgements);
                             }
                         }
@@ -1183,7 +1456,7 @@ impl SqliteStore {
             .run(move |handle| {
                 let tx = handle.connection.transaction().map_err(sql_error)?;
                 let mut state = read(&tx)?;
-                observe(&mut state, applied_roster(&tx, &db)?.as_ref());
+                observe(&db, &mut state, applied_roster(&tx, &db)?.as_ref());
                 let sample = db
                     .renewal_clock()
                     .sample(db.gate().ok_or(StoreError::Unavailable)?.1.as_ref());
@@ -1218,13 +1491,13 @@ impl SqliteStore {
                     (Err(RenewalError::ConfirmationUnavailable), false)
                 } else {
                     let losses = signing_lane.renewal_peer_losses.lock().unwrap();
-                    let still_acknowledged = 1 + acknowledged
+                    let still_acknowledged = acknowledged
                         .iter()
                         .filter(|&voter| {
                             let before = losses_before[voter];
                             before != u64::MAX && losses.get(voter) == Some(&before)
                         })
-                        .count();
+                        .copied();
                     // A concurrent cutoff read must not invalidate the
                     // interval between this observation and signing.
                     let mut history = db.renewal_clock().lock();
@@ -1232,7 +1505,9 @@ impl SqliteStore {
                     let after = last.now.filter(|_| last.generation == first.generation);
                     match signing_clock(before, cutoff, after) {
                         SigningClock::Advanced(age) => {
-                            if still_acknowledged < majority || u128::from(age) > freshness {
+                            if !contacted_majorities(&pinned, local.node_id, still_acknowledged)
+                                || u128::from(age) > freshness
+                            {
                                 (Err(RenewalError::MajorityContactStale), false)
                             } else {
                                 (Ok(sign(evidence, &command, progress)), false)
@@ -1287,6 +1562,7 @@ pub(super) async fn retained_confirmation(
     database
         .run(move |handle| {
             Ok(exact(&handle.connection, key, term, &command)?
+                .filter(Grant::exact_roster)
                 .as_ref()
                 .map(Grant::receipt))
         })
@@ -1312,9 +1588,14 @@ fn prepare_signing(
     if state.membership_changed {
         return Ok(Err(RenewalError::RenewalMembershipChanged));
     }
+    let roster = if lease_aware(db) {
+        applied_roster(tx, db)?
+    } else {
+        state.pinned.clone()
+    };
     let (Some(grant), Some(roster), Some(applied), Some(evidence)) = (
         confirmation_at(tx, confirmation)?,
-        &state.pinned,
+        roster,
         crate::raft::last_applied(tx)?,
         state.evidence.get(&confirmation.index).copied(),
     ) else {
@@ -1334,11 +1615,28 @@ fn prepare_signing(
     let Some(cutoff) = state.cutoff else {
         return Ok(Err(RenewalError::ClockUnavailable));
     };
+    let roster_evidence = if lease_aware(db) {
+        let evidence = renewal_roster(
+            tx,
+            db,
+            &LeaderCommand {
+                authority,
+                command: grant.command.clone(),
+            },
+        )?;
+        if evidence.is_none() || (grant.roster.is_some() && grant.roster != evidence) {
+            return Ok(Err(RenewalError::ConfirmationUnavailable));
+        }
+        evidence
+    } else {
+        None
+    };
     let rows = Rows::new(
         tx,
         #[cfg(test)]
         None,
-    );
+    )
+    .with_renewal_roster(roster_evidence);
     if !db
         .gate()
         .is_some_and(|(_, gate)| gate.validate_renewal_signing(&grant.command, &rows))
@@ -1355,12 +1653,56 @@ fn prepare_signing(
 }
 
 impl Replication {
+    async fn joint_renewal_round(
+        self: &std::sync::Arc<Self>,
+        roster: &Membership,
+        authority: LeaderCommandAuthority,
+    ) -> std::io::Result<Vec<Uuid>> {
+        use super::wire::{Request, Response};
+        let local = self.local;
+        let mut pending = FuturesUnordered::new();
+        for id in roster.voter_ids().filter(|id| *id != local.node_id) {
+            let peer = roster
+                .get_node(&id)
+                .ok_or_else(super::unavailable)?
+                .peer(local);
+            let peer = self.routed_peer(&peer);
+            pending.push(async move {
+                let request = Request::RenewalRound {
+                    term: authority.term,
+                    membership: authority.membership,
+                };
+                matches!(
+                    self.rpc(&peer, request, super::RPC_TIMEOUT).await,
+                    Ok(Response::RenewalRound)
+                )
+                .then_some(id)
+            });
+        }
+        let mut acknowledged = Vec::new();
+        while let Some(response) = pending.next().await {
+            if let Some(voter) = response {
+                acknowledged.push(voter);
+                if contacted_majorities(roster, local.node_id, acknowledged.iter().copied()) {
+                    return Ok(acknowledged);
+                }
+            }
+        }
+        Err(super::unavailable())
+    }
+
     pub(super) async fn signing_roster(&self) -> Result<Membership, RenewalError> {
+        let db = self.database.clone();
         self.database
-            .run(|handle| {
+            .run(move |handle| {
                 let state = read(&handle.connection)?;
                 Ok(if state.membership_changed {
                     Err(RenewalError::RenewalMembershipChanged)
+                } else if lease_aware(&db) {
+                    applied_roster(&handle.connection, &db)?
+                        .filter(|r| super::control::trusted(&r.raft))
+                        .map(|r| r.raft)
+                        .ok_or(RenewalError::Unavailable)
                 } else {
                     state
                         .pinned
@@ -1373,6 +1715,9 @@ impl Replication {
     }
 
     pub(super) async fn refuse_renewal(&self) -> Result<(), RenewalError> {
+        if lease_aware(&self.database) {
+            return Ok(());
+        }
         self.database
             .run(|handle| {
                 let mut state = read(&handle.connection)?;

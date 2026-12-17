@@ -272,6 +272,8 @@ mod tests {
             previous: revision,
             step,
             domain_effect: None,
+            lease_seal: None,
+            seal_required: false,
         };
         let leader = super::super::PeerIdentity {
             installation_id: Uuid::from_u128(1),

@@ -23,11 +23,13 @@ use canaveral_supervisor::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io;
+use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
 pub struct ControlRenewalGate {
     feature: OrdinaryRenewal,
     clock: Option<BootClock>,
+    seal_key: Option<Arc<rcgen::KeyPair>>,
 }
 
 impl ControlRenewalGate {
@@ -35,13 +37,22 @@ impl ControlRenewalGate {
         Self {
             feature,
             clock: BootClock::open(),
+            seal_key: None,
         }
+    }
+
+    pub fn with_seal_key(mut self, key: Arc<rcgen::KeyPair>) -> Self {
+        self.seal_key = Some(key);
+        self
     }
 
     fn admit_entries(&self, entries: &[GateEntry<'_>], local_term: Option<u64>) -> GateDecision {
         for entry in entries {
             let proposing = entry.index.is_none();
-            if proposing && self.feature.enabled() && entry.voter_sets.is_some() {
+            if proposing
+                && self.feature == OrdinaryRenewal::FixedEpoch
+                && entry.voter_sets.is_some()
+            {
                 return GateDecision::Refuse;
             }
             if proposing && !self.feature.enabled() && entry.command.is_some_and(admission_command)
@@ -68,6 +79,15 @@ impl ControlRenewalGate {
 }
 
 impl ConsensusGate for ControlRenewalGate {
+    fn lease_aware_membership(&self) -> bool {
+        self.feature == OrdinaryRenewal::LeaseAware
+    }
+
+    fn sign_membership_seal(&self, message: &[u8]) -> Option<Vec<u8>> {
+        use rcgen::SigningKey;
+        self.seal_key.as_ref()?.sign(message).ok()
+    }
+
     fn check(&self, request: GateRequest<'_>) -> GateDecision {
         let (peer, entries, term) = match request {
             GateRequest::Campaign { local, .. } => (local, &[][..], None),

@@ -54,6 +54,14 @@ pub(super) enum Request {
         bytes: Vec<u8>,
     },
     SnapshotFinish,
+    SealMembership {
+        term: u64,
+        cut: Box<super::membership_seal::Cut>,
+    },
+    RenewalRound {
+        term: u64,
+        membership: super::Revision,
+    },
 }
 
 impl Request {
@@ -67,6 +75,8 @@ impl Request {
             | Self::ActiveLeafPin
             | Self::Propose(_)
             | Self::MeshReadBack { .. }
+            | Self::SealMembership { .. }
+            | Self::RenewalRound { .. }
             | Self::Voters => false,
         }
     }
@@ -93,6 +103,8 @@ pub(super) enum Response {
     Deferred,
     MissingHistory,
     Failed,
+    MembershipSeal(Vec<u8>),
+    RenewalRound,
 }
 
 pub(super) struct Envelope {

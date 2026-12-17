@@ -1,6 +1,6 @@
 use crate::database::{decode, encode, sql_error, sql_index};
 use canaveral_domain::persistence::{
-    node_row, object_index, Reader, Record, RecordKey, Transaction,
+    node_row, object_index, Reader, Record, RecordKey, RenewalRosterEvidence, Transaction,
 };
 use canaveral_domain::{
     Change, ChangeRecord, Collection, Cursor, Node, Object, StorageResult, StoreError, Subject,
@@ -19,6 +19,7 @@ struct CommandWrites {
 pub(crate) struct Rows<'db> {
     connection: &'db Connection,
     writes: Option<CommandWrites>,
+    renewal_roster: Option<RenewalRosterEvidence>,
     #[cfg(test)]
     fault: Option<&'db crate::tests::Fault>,
 }
@@ -31,9 +32,15 @@ impl<'db> Rows<'db> {
         Self {
             connection,
             writes: None,
+            renewal_roster: None,
             #[cfg(test)]
             fault,
         }
+    }
+
+    pub(crate) fn with_renewal_roster(mut self, evidence: Option<RenewalRosterEvidence>) -> Self {
+        self.renewal_roster = evidence;
+        self
     }
 
     pub(crate) fn track_command_writes(&mut self) {
@@ -77,6 +84,10 @@ impl Rows<'_> {
 }
 
 impl Reader for Rows<'_> {
+    fn renewal_roster(&self) -> Option<RenewalRosterEvidence> {
+        self.renewal_roster
+    }
+
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         self.connection
             .query_row(

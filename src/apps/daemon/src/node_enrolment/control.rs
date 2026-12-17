@@ -543,6 +543,7 @@ impl Listener {
     pub(crate) async fn enable_ordinary_renewal(
         &mut self,
         store: &SqliteStore,
+        feature: OrdinaryRenewal,
     ) -> Result<(), Failure> {
         if !self.replicated {
             return Err(local("ordinary_renewal_requires_replicated_store"));
@@ -550,10 +551,10 @@ impl Listener {
         if self.bound_address().is_none() {
             return Err(local("ordinary_renewal_requires_enrolment_listener"));
         }
-        let lane = renewal::Lane::for_fixed_roster(store)
+        let lane = renewal::Lane::for_applied_roster(store, feature)
             .await
             .map_err(|error| local(error.condition()))?;
-        self.renewal = OrdinaryRenewal::FixedEpoch;
+        self.renewal = feature;
         self.renewal_lane = Some(Arc::new(lane));
         Ok(())
     }

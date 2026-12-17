@@ -455,15 +455,15 @@ fn roster_activation_keeps_deadline_and_refuses_rollback_and_skipped_joint() {
 }
 
 #[test]
-fn joint_roster_binds_both_lists_and_rejects_an_old_only_signer() {
+fn joint_roster_binds_both_lists_and_accepts_either_lists_issuer() {
     let control = ScriptedControl::new();
+    let new_control = ScriptedControl::with_other_key();
     let joiner = Uuid::from_u128(11);
     let mut joint = control.roster.clone();
     joint.voter_sets.push([joiner].into());
-    joint.keys.insert(
-        joiner,
-        ScriptedControl::with_other_key().roster.keys[&ISSUER].clone(),
-    );
+    joint
+        .keys
+        .insert(joiner, new_control.roster.keys[&ISSUER].clone());
     let mut other = joint.clone();
     other.voter_sets.swap(0, 1);
     assert_ne!(joint.policy(POLICY.duration), other.policy(POLICY.duration));
@@ -481,15 +481,30 @@ fn joint_roster_binds_both_lists_and_rejects_an_old_only_signer() {
         policy: joint.policy(POLICY.duration),
         term_floor: 1,
     };
-    let bytes = Message::Grant(grant(heartbeat, 1)).encode().unwrap();
-    let signature = control
-        .key
-        .sign(&SystemRandom::new(), &Message::signing_bytes(&bytes))
-        .unwrap();
-    assert_eq!(
-        VerifiedEnvelope::verify(&bytes, signature.as_ref(), &joint),
-        Err(WireError::WrongIssuer)
-    );
+    for (issuer, signer) in [(ISSUER, &control), (joiner, &new_control)] {
+        let mut reply = grant(heartbeat, 1);
+        reply.issuer = issuer;
+        reply.renewal.leader = issuer;
+        let bytes = Message::Grant(reply).encode().unwrap();
+        let signature = signer
+            .key
+            .sign(&SystemRandom::new(), &Message::signing_bytes(&bytes))
+            .unwrap();
+        assert!(VerifiedEnvelope::verify(&bytes, signature.as_ref(), &joint).is_ok());
+        let wrong = if issuer == ISSUER {
+            &new_control
+        } else {
+            &control
+        };
+        let signature = wrong
+            .key
+            .sign(&SystemRandom::new(), &Message::signing_bytes(&bytes))
+            .unwrap();
+        assert_eq!(
+            VerifiedEnvelope::verify(&bytes, signature.as_ref(), &joint),
+            Err(WireError::BadSignature)
+        );
+    }
 }
 
 fn reserved_start(

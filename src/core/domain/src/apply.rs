@@ -437,6 +437,12 @@ pub enum Record {
 pub trait Reader {
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>>;
 
+    /// Applied roster evidence supplied by the consensus adapter for this
+    /// renewal. Standalone callers continue to use the admission's roster.
+    fn renewal_roster(&self) -> Option<crate::persistence::RenewalRosterEvidence> {
+        None
+    }
+
     /// Rows (including tombstones) in `collection`, in ascending UUID byte
     /// order, strictly after `after` if supplied, with at most `limit` rows.
     fn objects(
@@ -468,6 +474,10 @@ pub trait Reader {
 impl<T: Reader + ?Sized> Reader for &T {
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         T::get(self, key)
+    }
+
+    fn renewal_roster(&self) -> Option<crate::persistence::RenewalRosterEvidence> {
+        T::renewal_roster(self)
     }
 
     fn objects(
