@@ -301,13 +301,13 @@ group_check() {
     ss -H -4 -ltn | awk -v endpoint="$direct:$raft" '$4 == endpoint { found=1 } END { exit !found }' ||
       refuse 'deployed Raft listener is missing'
   fi
-  if [[ $mode == raft-append-one-way ]]; then
+  if [[ $mode == raft-requests-one-way ]]; then
     validate_daemon_target
     identity=$(daemon_identity) || exit 1
     pid=${identity##* }
     grep -zFxq CANAVERAL_LAB_RAFT_CUTS=1 "/proc/$pid/environ" ||
       refuse 'running phase1 daemon must opt in to lab Raft faults'
-    grep -aFq 'lab dropped outbound Raft AppendEntries' "/proc/$pid/exe" ||
+    grep -aFq 'lab dropped outbound Raft request' "/proc/$pid/exe" ||
       refuse 'running daemon was not built with the phase1 Raft fault hook'
   else
     command -v nft >/dev/null || refuse 'install nftables in the guest before partitioning'
@@ -401,7 +401,7 @@ RULES
 
 group_worker() {
   local marker expiry node path
-  if [[ $mode == raft-append-one-way ]]; then
+  if [[ $mode == raft-requests-one-way ]]; then
     expiry=$(awk -v seconds="$seconds" '{printf "%.2f\n", $1+seconds}' /proc/uptime)
     for node in "${peer_nodes[@]}"; do
       path="/run/canaveral-lab-raft-cuts/$installation/$node"
@@ -440,13 +440,13 @@ group_start() {
   local state unit="canaveral-lab-cut-$id.service" table="cnv_lab_fault_$id" i
   local local_direct local_raft mesh_link local_mesh local_port namespace wireguard
   local -a peer_nodes=() peer_direct=() peer_raft=() peer_mesh=() peer_ports=() rules=()
-  [[ $mode == paths || $mode == paths-one-way || $mode == raft-append-one-way ]] || refuse 'invalid cut mode'
+  [[ $mode == paths || $mode == paths-one-way || $mode == raft-requests-one-way ]] || refuse 'invalid cut mode'
   [[ $seconds =~ ^[1-9][0-9]{0,2}$ && $seconds -le 300 ]] || refuse 'invalid cut duration'
   group_uuid "$installation" || refuse 'invalid installation'
   group_plan "$plan"
   verify_group_routes
   state=$(mktemp -d /run/canaveral-lab-cut.XXXXXXXX)
-  if [[ $mode != raft-append-one-way ]]; then
+  if [[ $mode != raft-requests-one-way ]]; then
     for i in "${!peer_direct[@]}"; do
       rules+=("${peer_direct[i]}" "${peer_raft[i]}" "${peer_mesh[i]}" "${peer_ports[i]}")
     done

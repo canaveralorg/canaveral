@@ -171,7 +171,7 @@ case "$verb" in
     [[ $# == 7 && $2 =~ ^cnv-lab-[ch][1-4](,cnv-lab-[ch][1-4])*$ &&
        $3 =~ ^cnv-lab-[ch][1-4](,cnv-lab-[ch][1-4])*$ && $6 != -* && -n $6 &&
        $7 =~ ^[1-9][0-9]{0,2}$ && $7 -le 300 ]] || bad_usage 'invalid fault-group arguments; see --help'
-    case $4 in paths|paths-one-way|raft-append-one-way) ;; *) bad_usage 'unknown fault-group mode' ;; esac
+    case $4 in paths|paths-one-way|raft-requests-one-way) ;; *) bad_usage 'unknown fault-group mode' ;; esac
     ;;
   fault-heal) [[ $# == 2 && $2 =~ ^[0-9a-f]{32}$ ]] || bad_usage 'fault-heal requires a cut ID' ;;
 esac

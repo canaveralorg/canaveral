@@ -147,9 +147,10 @@ Run this check on the formed, healthy four-voter fixture. Use a phase1
 build with the fault hook and opt in on each daemon unit. Record the
 leader, term, workload identity and healthy replication before the cut.
 
-1. With c1 leading, apply `raft-append-one-way` from c1 to c2 for 60
+1. With c1 leading, apply `raft-requests-one-way` from c1 to c2 for 60
    seconds with `lab fault-group`. Capture a fresh write and c1's
-   `lab dropped outbound Raft AppendEntries` event for c2 with the cut ID.
+   `lab dropped outbound Raft request` event with `frame_type=Append`
+   for c2 and the cut ID.
    Record the control and workload progress on the other nodes.
 2. With the cut still applied, exercise a leader transition to c2 while
    keeping c1 running for the reverse exchange. Record a fresh write
@@ -159,9 +160,17 @@ leader, term, workload identity and healthy replication before the cut.
    ping or TCP handshake alone does not establish reverse Raft delivery.
 3. Heal the cut by ID. Confirm that c1 can replicate to c2 again when
    c1 leads. Save both daemon journals with UTC timestamps, the group
-   evidence, and both hosts' workload and supervisor timestamps. Use
-   the clock-offset bounds and the interval in which the cut was
-   applied to assess proof 5. An election that selects a different
+   evidence, and both hosts' workload and supervisor timestamps.
+   Preserve the exact frame lists in `run.log`. `Append`, `Vote`,
+   `Progress`, `ActiveLeafPin`, `Barrier`, `Propose`, `Voters`,
+   `SnapshotBegin`, `SnapshotChunk` and `SnapshotFinish` are suppressed
+   c1→c2 and pass c2→c1. Replies `Vote`, `Append`, `Boundary`,
+   `Progress`, `ActiveLeafPin`, `Outcome`, `Voters`, `Snapshot`,
+   `Unit`, `Refused`, `Deferred`, `MissingHistory` and `Failed` pass in
+   both directions, as does `Keepalive`. Include each `lab sent permitted
+   Raft frame` event from c1 to show the actual reply and keepalive types
+   sent during the cut. Use the clock-offset bounds and the applied
+   interval to assess proof 5. An election that selects a different
    leader leaves the reverse exchange unproven for this run.
 
 For proofs 7 and 8, use `paths` between c1,c2 and c3,c4,h1. Capture the

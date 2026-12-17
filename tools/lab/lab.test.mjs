@@ -449,7 +449,7 @@ test('group cuts reserve every cross pair and heal only the selected cut', async
     assert.match(legacy.stderr, /another partition-cnv-lab-h1.cnv-lab-c2/);
     assert.deepEqual(lab.calls().slice(before), []);
     assert.deepEqual(labLocks(lab.home), locksBefore);
-    other = lab.background(args(['c3'], ['c4'], 'raft-append-one-way', 'other'), env);
+    other = lab.background(args(['c3'], ['c4'], 'raft-requests-one-way', 'other'), env);
     otherId = await activeGroup(lab, 'other', ['c3']);
     const heal = lab.run(['fault-heal', groupId], env);
     assert.equal(heal.status, 0, heal.stderr);
@@ -457,7 +457,13 @@ test('group cuts reserve every cross pair and heal only the selected cut', async
     assert.equal(labLocks(lab.home).length, 1);
     assert.match(read(join(lab.root, 'group', 'cnv-lab-h1.log')), /T10:00:00\.000000000Z .*peer_finished/);
     assert.match(read(join(lab.root, 'group', 'cnv-lab-c2.log')), /cleanup_finished/);
-    assert.match(read(join(lab.root, 'other', 'run.log')), /reverse AppendEntries and their replies/);
+    const report = read(join(lab.root, 'other', 'run.log'));
+    const requestFrames = 'Append,Vote,Progress,ActiveLeafPin,Barrier,Propose,Voters,SnapshotBegin,SnapshotChunk,SnapshotFinish';
+    const fields = report.split('\n');
+    assert.ok(fields.includes(`actor_to_peer_suppressed_requests=${requestFrames}`));
+    assert.ok(fields.includes(`peer_to_actor_passing_requests=${requestFrames}`));
+    assert.ok(fields.includes('bidirectional_passing_responses=Vote,Append,Boundary,Progress,ActiveLeafPin,Outcome,Voters,Snapshot,Unit,Refused,Deferred,MissingHistory,Failed'));
+    assert.ok(fields.includes('bidirectional_passing_control_frame=Keepalive'));
   } finally {
     if (groupId && existsSync(lab.path(`cut-${groupId}-cnv-lab-c1`))) lab.run(['fault-heal', groupId], env);
     if (otherId) assert.equal(lab.run(['fault-heal', otherId], env).status, 0);
@@ -482,6 +488,19 @@ test('group cut interruption stops submitted guest workers and releases every re
   assert.match(read(join(lab.root, 'cut', 'run.log')), /cleanup_status=0\nstatus=143/);
   assert.match(read(join(lab.root, 'cut', 'cnv-lab-c1.log')), /cleanup_finished/);
   assert.match(read(join(lab.root, 'cut', 'cnv-lab-c3.log')), /peer_finished/);
+});
+
+test('group interruption times out a hung start and still releases the reservation', async t => {
+  const { lab, env, args } = groupFixture(t);
+  const cut = args(['c1'], ['c3'], 'paths-one-way', 'cut');
+  const result = await lab.interrupt(cut, { ...env, LAB_TEST_HANG: 'group-start-cnv-lab-c1' });
+  assert.equal(result.status, 143, result.stderr);
+  assert.match(result.stderr, /cnv-lab-c1 group-start timed out; terminated local SSH job/);
+  assert.match(read(join(lab.root, 'cut', 'run.log')), /cnv-lab-c1 group-start timed_out/);
+  assert.match(read(join(lab.root, 'cut', 'run.log')), /cleanup_status=1\nstatus=143/);
+  assert.match(read(join(lab.root, 'cut', 'cnv-lab-c1.log')), /cleanup_finished/);
+  assert.deepEqual(labLocks(lab.home), []);
+  assert.ok(!readdirSync(lab.home).some(name => name.startsWith('cut-')));
 });
 
 test('group firewall covers the Raft listener and routed WireGuard endpoints with timed sets', () => {

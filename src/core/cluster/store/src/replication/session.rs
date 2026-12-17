@@ -218,10 +218,52 @@ type Reply = oneshot::Sender<io::Result<Response>>;
 pub(super) struct Session {
     peer: PeerIdentity,
     preferred: bool,
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: mpsc::Sender<OutboundFrame>,
     closed: watch::Sender<bool>,
     next: AtomicU64,
     replies: Mutex<HashMap<u64, Reply>>,
+}
+
+struct OutboundFrame {
+    bytes: Vec<u8>,
+    #[cfg(feature = "lab-raft-faults")]
+    kind: lab_fault::FrameKind,
+}
+
+impl OutboundFrame {
+    fn request(
+        id: u64,
+        local: PeerIdentity,
+        peer: PeerIdentity,
+        request: Request,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            #[cfg(feature = "lab-raft-faults")]
+            kind: lab_fault::FrameKind::request(&request),
+            bytes: Envelope::encode_request(id, local, peer, request)?,
+        })
+    }
+
+    fn response(
+        id: u64,
+        local: PeerIdentity,
+        peer: PeerIdentity,
+        response: Response,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            #[cfg(feature = "lab-raft-faults")]
+            kind: lab_fault::FrameKind::response(&response),
+            bytes: Envelope::encode_response(id, local, peer, response)?,
+        })
+    }
+
+    fn keepalive(local: PeerIdentity, peer: PeerIdentity) -> Self {
+        Self {
+            #[cfg(feature = "lab-raft-faults")]
+            kind: lab_fault::FrameKind::Keepalive,
+            bytes: Envelope::keepalive(local, peer),
+        }
+    }
 }
 
 struct Reservation<'a> {
@@ -273,7 +315,7 @@ impl Session {
                                 let _ = reply.send(Err(error));
                             }
                         } else {
-                            let response = Envelope::encode_response(
+                            let response = OutboundFrame::response(
                                 envelope.id,
                                 local,
                                 reader.peer,
@@ -304,21 +346,53 @@ impl Session {
         let clock = lane.options.clock.clone();
         tokio::spawn(async move {
             let mut output = output;
+            let mut keepalive_at = clock.now() + FRAME_TIMEOUT / 3;
             loop {
                 let frame = tokio::select! {
+                    biased;
                     _ = stop_writer.wait_for(|closed| *closed) => break,
+                    _ = clock.sleep(keepalive_at.saturating_duration_since(clock.now())) => {
+                        Some(OutboundFrame::keepalive(local, writer.peer))
+                    }
                     result = output.recv() => result,
-                    _ = clock.sleep(FRAME_TIMEOUT / 3) => Some(Envelope::keepalive(local, writer.peer)),
                 };
                 let Some(frame) = frame else {
                     break;
                 };
+                #[cfg(feature = "lab-raft-faults")]
+                let cut = lab_fault::active_peer_cut(writer.peer).await;
+                #[cfg(feature = "lab-raft-faults")]
+                if let Some(cut) = &cut {
+                    if frame.kind.suppressed() {
+                        tracing::info!(
+                            cut = %cut.to_string_lossy(),
+                            local = %local.node_id,
+                            peer = %writer.peer.node_id,
+                            frame_type = frame.kind.name(),
+                            "lab dropped outbound Raft request"
+                        );
+                        continue;
+                    }
+                }
                 let sent = tokio::select! {
                     _ = stop_writer.wait_for(|closed| *closed) => break,
-                    result = deadline(clock.as_ref(), FRAME_TIMEOUT, send.send(frame)) => result,
+                    result = deadline(clock.as_ref(), FRAME_TIMEOUT, send.send(frame.bytes)) => result,
                 };
                 if sent.is_err() {
                     break;
+                }
+                // Suppressed requests leave this deadline intact.
+                keepalive_at = clock.now() + FRAME_TIMEOUT / 3;
+                #[cfg(feature = "lab-raft-faults")]
+                if let Some(cut) = cut {
+                    tracing::info!(
+                        cut = %cut.to_string_lossy(),
+                        local = %local.node_id,
+                        peer = %writer.peer.node_id,
+                        frame_class = frame.kind.class(),
+                        frame_type = frame.kind.name(),
+                        "lab sent permitted Raft frame"
+                    );
                 }
             }
             writer.stop();
@@ -376,9 +450,8 @@ impl Session {
                         Response::Failed
                     }
                 });
-                let sent =
-                    Envelope::encode_response(envelope.id, lane.local, session.peer, response)
-                        .and_then(|bytes| session.tx.try_send(bytes).map_err(|_| unavailable()));
+                let sent = OutboundFrame::response(envelope.id, lane.local, session.peer, response)
+                    .and_then(|bytes| session.tx.try_send(bytes).map_err(|_| unavailable()));
                 if sent.is_err() {
                     session.stop();
                 }
@@ -406,11 +479,6 @@ impl Session {
             Request::Append(request, _) => Some(!request.entries.is_empty()),
             _ => None,
         };
-        #[cfg(feature = "lab-raft-faults")]
-        if append.is_some() && lab_fault::drop_append(self.peer, &request).await {
-            lane.clock().sleep(timeout).await;
-            return Err(io::Error::from(io::ErrorKind::TimedOut));
-        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (reply, response) = oneshot::channel();
         {
@@ -421,7 +489,7 @@ impl Session {
             pending.insert(id, reply);
         }
         let _reservation = Reservation { session: self, id };
-        let frame = Envelope::encode_request(id, lane.local, self.peer, request)?;
+        let frame = OutboundFrame::request(id, lane.local, self.peer, request)?;
         self.tx.try_send(frame).map_err(|_| unavailable())?;
         let response = deadline(lane.clock(), timeout, async {
             response.await.map_err(|_| unavailable())?

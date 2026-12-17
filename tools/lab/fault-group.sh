@@ -3,6 +3,7 @@
 
 group_started=()
 group_children=()
+group_actions=()
 group_witnesses=()
 group_id=
 group_evidence=
@@ -35,21 +36,50 @@ group_topology() {
       (.mesh.endpoint | ipv4 and (startswith("192.168.104.") | not)) and (.mesh.port | port))) |
     .guests |= map(select(.guest as $guest | $selected | index($guest))) |
     select((.guests | length) == ($selected | length) and
-      ($mode != "raft-append-one-way" or all(.guests[]; .expected_role == "control")))
+      ($mode != "raft-requests-one-way" or all(.guests[]; .expected_role == "control")))
   ' "$4"
+}
+
+launch_group_guest() {
+  local evidence=$group_evidence
+  group_actions+=("$1 $2")
+  fault_guest "$@" >> "$evidence/$1.log" 2>&1 &
+  group_children+=("$!")
+}
+
+wait_group_guests() {
+  local deadline=$((SECONDS + $1)) index pid stamp status=0
+  for index in "${!group_children[@]}"; do
+    pid=${group_children[index]}
+    while kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do sleep 0.1; done
+    if kill -0 "$pid" 2>/dev/null; then
+      # Job control puts the wrapper, limactl and SSH in the same process
+      # group. Killing only the wrapper would leave SSH behind.
+      kill -KILL -- "-$pid" 2>/dev/null || true
+      stamp=$(fault_stamp) || stamp=timestamp_unavailable
+      printf '%s %s timed_out\n' "$stamp" "${group_actions[index]}" >> "$group_evidence/run.log"
+      printf 'lab: %s timed out; terminated local SSH job\n' "${group_actions[index]}" >&2
+      status=1
+    else
+      wait "$pid" || status=1
+    fi
+  done
+  group_children=()
+  group_actions=()
+  return "$status"
 }
 
 stop_group_fault() {
   local guest stamp status=0
   local evidence=$group_evidence
-  for guest in ${group_children[@]+"${group_children[@]}"}; do
-    wait "$guest" || status=1
-  done
-  group_children=()
+  wait_group_guests 3 || status=1
   # The host lists actors before sending start. Stop is safe even if a
   # submission failed or the sender lost its connection after submission.
   for guest in ${group_started[@]+"${group_started[@]}"}; do
-    fault_guest "$guest" group-stop "$group_id" >> "$evidence/$guest.log" 2>&1 || status=1
+    launch_group_guest "$guest" group-stop "$group_id"
+  done
+  wait_group_guests 20 || status=1
+  for guest in ${group_started[@]+"${group_started[@]}"}; do
     if grep -q "id=$group_id ready$" "$evidence/$guest.log" &&
        ! grep -q "id=$group_id cleanup_finished$" "$evidence/$guest.log"; then
       status=1
@@ -58,8 +88,9 @@ stop_group_fault() {
   group_started=()
   if $group_ready; then
     for guest in "${group_witnesses[@]}"; do
-      fault_guest "$guest" mark "$group_id" peer_finished >> "$evidence/$guest.log" 2>&1 || status=1
+      launch_group_guest "$guest" mark "$group_id" peer_finished
     done
+    wait_group_guests 10 || status=1
     group_ready=false
   fi
   if [[ -n $evidence && -f $evidence/run.log ]]; then
@@ -104,16 +135,24 @@ run_group_fault() {
   evidence=$(cd -- "$evidence" && pwd -P)
   [[ $evidence != *$'\n'* ]] || die 'evidence path must not contain a newline'
   group_evidence=$evidence
+  # Put each background guest call in its own local process group.
+  set -m
   printf '%s\n' "$evidence" > "$held_lab_lock/evidence"
   printf '%s\n' "$record" > "$evidence/topology.json"
   case $mode in
     paths) semantics='bidirectional user-v2 IPv4 and routed WireGuard UDP, including the recorded Raft TCP listeners' ;;
     paths-one-way) semantics='actor-to-peer packets on user-v2 IPv4 and routed WireGuard UDP; TCP and WireGuard may lose both directions' ;;
-    raft-append-one-way) semantics='drop new actor-to-peer outbound Raft AppendEntries requests including heartbeats; reverse AppendEntries and their replies, other frames, TCP and WireGuard pass' ;;
+    raft-requests-one-way) semantics='suppress actor-to-peer requests before transmission; peer-to-actor requests, their replies, and bidirectional keepalives pass on the shared session' ;;
   esac
   stamp=$(fault_stamp) || die 'cannot record fault start time'
   printf 'id=%s\nmode=%s\nfrom=%s\nto=%s\nseconds=%s\nstarted=%s\nsemantics=%s\n' \
     "$group_id" "$mode" "$from" "$to" "$seconds" "$stamp" "$semantics" > "$evidence/run.log"
+  if [[ $mode == raft-requests-one-way ]]; then
+    local request_frames=Append,Vote,Progress,ActiveLeafPin,Barrier,Propose,Voters,SnapshotBegin,SnapshotChunk,SnapshotFinish
+    local response_frames=Vote,Append,Boundary,Progress,ActiveLeafPin,Outcome,Voters,Snapshot,Unit,Refused,Deferred,MissingHistory,Failed
+    printf 'actor_to_peer_suppressed_requests=%s\npeer_to_actor_passing_requests=%s\nbidirectional_passing_responses=%s\nbidirectional_passing_control_frame=Keepalive\n' \
+      "$request_frames" "$request_frames" "$response_frames" >> "$evidence/run.log"
+  fi
   printf 'lab: fault %s evidence in %s\n' "$group_id" "$evidence" >&2
 
   # Verify all owned targets before opening a single guest shell.
@@ -133,14 +172,16 @@ run_group_fault() {
        .mesh.endpoint, .mesh.port] | @tsv
     ' <<< "$record") || exit 1
     IFS=$'\t' read -ra own_args <<< "$row"
-    fault_guest "$guest" group-check "$group_id" "$mode" "${interfaces[index]}" "$installation" "${own_args[@]}" \
+    launch_group_guest "$guest" group-check "$group_id" "$mode" "${interfaces[index]}" "$installation" "${own_args[@]}" \
       "${CANAVERAL_LAB_FAULT_DAEMON_UNIT:-canaveral-core.service}" \
-      "${CANAVERAL_LAB_FAULT_DAEMON_BINARY:-/usr/lib/canaveral-core/canaverald}" \
-      >> "$evidence/$guest.log" 2>&1 || die "deployment preflight failed on $guest; see its evidence log"
-    fault_guest "$guest" mark "$group_id" peer_ready >> "$evidence/$guest.log" 2>&1 ||
-      die "cannot record readiness on $guest"
+      "${CANAVERAL_LAB_FAULT_DAEMON_BINARY:-/usr/lib/canaveral-core/canaverald}"
     index=$((index + 1))
   done
+  wait_group_guests 20 || die 'deployment preflight failed; see the guest logs'
+  for guest in "${all[@]}"; do
+    launch_group_guest "$guest" mark "$group_id" peer_ready
+  done
+  wait_group_guests 10 || die 'cannot record guest readiness; see the guest logs'
   group_witnesses=("${all[@]}")
   group_ready=true
 
@@ -157,24 +198,19 @@ run_group_fault() {
        [.node_id, .management_ipv4, (.raft_port // 0), .mesh.endpoint, .mesh.port] | @tsv)
     ' <<< "$record") || exit 1
     plans+=("$target")
-    fault_guest "$guest" group-routes "$group_id" "${interfaces[index]}" "$installation" "$target" \
-      >> "$evidence/$guest.log" 2>&1 || die "cut routes did not pass preflight on $guest"
+    launch_group_guest "$guest" group-routes "$group_id" "${interfaces[index]}" "$installation" "$target"
     index=$((index + 1))
   done
+  wait_group_guests 20 || die 'cut routes did not pass preflight; see the guest logs'
 
   index=0
   for actor in "${actors[@]}"; do
     [[ ! -e $held_lab_lock/heal ]] || break
     group_started+=("$actor")
-    fault_guest "$actor" group-start "$group_id" "$mode" "$seconds" "${interfaces[index]}" "$installation" "${plans[index]}" \
-      >> "$evidence/$actor.log" 2>&1 &
-    group_children+=("$!")
+    launch_group_guest "$actor" group-start "$group_id" "$mode" "$seconds" "${interfaces[index]}" "$installation" "${plans[index]}"
     index=$((index + 1))
   done
-  for actor in ${group_children[@]+"${group_children[@]}"}; do
-    wait "$actor" || status=1
-  done
-  group_children=()
+  wait_group_guests 20 || status=1
   if (( status == 0 )); then
     # Guest deadlines start on injection. The host can request earlier cleanup.
     local deadline=$((SECONDS + seconds + 1))

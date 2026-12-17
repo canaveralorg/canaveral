@@ -386,7 +386,18 @@ tools/lab/lab fault-group cnv-lab-c1,cnv-lab-c2 cnv-lab-c3,cnv-lab-c4,cnv-lab-h1
 | --- | --- |
 | `paths` | Block both directions on the selected user-v2 address pairs and on the recorded WireGuard UDP paths. Raft listener traffic has dedicated counters. Other pairs keep their paths. |
 | `paths-one-way` | Block packets from the first group to the second on the same paths. Losing TCP acknowledgments or WireGuard handshakes can still break application delivery in both directions. |
-| `raft-append-one-way` | Control slots only. Suppress new outbound Raft AppendEntries requests from the first group to the second while the cut is active, including empty heartbeats and requests with entries. The caller hits its normal timeout. Reverse requests and replies, other Raft messages, and the underlying TLS, TCP and WireGuard links continue under their usual rules. |
+| `raft-requests-one-way` | Control slots only. Suppress every application request from the first group (A) to the second (B) before transmission while the cut is active. B can still request work from A and receive replies over the shared session. |
+
+| Frame | Direction and effect |
+| --- | --- |
+| Requests `Append`, `Vote`, `Progress`, `ActiveLeafPin`, `Barrier`, `Propose`, `Voters`, `SnapshotBegin`, `SnapshotChunk`, `SnapshotFinish` | Suppressed A→B. All ten continue B→A. This includes AppendEntries heartbeats and snapshot bytes. Suppressed calls hit their normal timeout. |
+| Replies `Vote`, `Append`, `Boundary`, `Progress`, `ActiveLeafPin`, `Outcome`, `Voters`, `Snapshot`, `Unit`, `Refused`, `Deferred`, `MissingHistory`, `Failed` | Pass in both directions. A→B replies complete requests that B initiated. |
+| `Keepalive` | Passes in both directions to keep the shared session open. |
+
+The actor daemon journals each A→B frame it passes while the cut is
+active, with the cut ID, peer, frame class, type and UTC timestamp.
+Suppressed requests also produce per-frame journal entries. TLS, TCP and
+WireGuard carry the permitted traffic under their usual rules.
 
 Use a phase1 build that includes `lab-raft-faults` for the message cut.
 Set `CANAVERAL_LAB_RAFT_CUTS=1` in the control daemon units before starting
@@ -398,13 +409,16 @@ The transient units remove only their own rules or markers.
 Use the cut ID printed by the command to request early recovery from a
 second terminal with the same lab profile and home. The command waits for
 the original controller to confirm cleanup. SIGINT and SIGTERM to the
-controller also stop its submitted workers and release its reservations.
+controller also attempt to stop its submitted workers and release its
+reservations. The controller bounds the wait for each batch of guest
+calls, terminates timed-out local SSH jobs and records the timeout.
 
 ```bash
 tools/lab/lab fault-heal "$CUT_ID"
 ```
 
-Save `run.log`, `topology.json`, and all slot logs with the proof. They
+Save `run.log`, `topology.json`, all slot logs, and the daemon journals for
+message cuts with the proof. The harness logs and topology
 contain the exact selection and semantics, host timestamps for SSH calls,
 guest UTC and uptime markers, and the available rule counters. The
 controller releases reservations after cleanup has been attempted. If a
