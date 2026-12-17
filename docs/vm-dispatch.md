@@ -45,16 +45,28 @@ verified placement and admission. `Machine::reserved_authority` then constructs
 generation, roster and signed revocation requirement. Keep
 `PlacementAuthority` free of a deserialization path.
 
-The grant signs `required_revocation`, the minimum committed revocation watermark
-the host must have applied. It does not sign the host's applied watermark. The
-supervisor obtains that evidence directly from the trusted local mesh worker and
-binds it to the exact host incarnation, boot origin and live enforcement gate.
-The worker's applied-plan read-back is the source of the watermark. Refuse start
-if the signed requirement is missing, the evidence is absent or stale, the
-watermark falls below the signed requirement, or the host has been revoked.
-The fixture path currently accepts only a zero required watermark and supplies
-zero for the applied watermark. C must wire the local evidence and B must sign
-the required committed watermark before enabling production dispatch.
+The initial grant signs `required_revocation`, the minimum committed watermark.
+The worker endpoint is `mesh-worker`'s `Status` RPC on `$RUNTIME/mesh.sock`
+(the daemon's configured `mesh_socket`). Its current response is diagnostic.
+The worker and daemon share a UID, and the worker accepts unsigned `Apply`
+requests from that UID. Neither peer UID nor a worker response can establish
+that a revision is committed and enforced. Do not use the reported
+`grant_revision`, the status file or any value forwarded by the daemon as
+start evidence.
+
+The protected read-back must come from an enforcement path whose identity and
+inputs the daemon cannot replace. Authenticate the worker through a
+root-controlled endpoint or broker and require that it verifies a control
+attestation for the exact applied plan before reporting the live kernel gate.
+Bind the revision and read-back to the installation, epoch, host incarnation
+and boot origin. A read-back before the start challenge was sent is stale.
+Refuse if the signed requirement or authenticated read-back is absent, the
+revision is too low, the gate is closed or expired, or the host was revoked.
+A compromised daemon can withhold work and cause unavailability. It cannot
+establish a required revision, fabricate applied enforcement, or start a VM
+with a stale grant or read-back. The existing worker cannot provide this
+proof yet. Production start stays refused until B signs the required value
+and the enforcement path provides authenticated read-back.
 
 ## Session protocol
 
@@ -125,18 +137,28 @@ supervisor to retire after it verifies the committed receipt. A withdrawn permit
 can have no admission. The supervisor still proves the execution never started
 and its scope is empty, then verifies committed withdrawal before retiring it.
 
-Control may refuse reports from a revoked incarnation. In that case the
-supervisor independently verifies committed revocation and execution-authority
-closure for its exact incarnation, fences and proves its own scope empty, and
-journals the result. It can retire locally through that verified fence without
-an old-incarnation report. Control releases lost assignments through the
-committed loss and mesh proof, and a returning host still passes re-enrolment
-cleanup. A generation change by itself supplies no proof of stop.
+Control may refuse reports from a revoked incarnation. The alternative route
+requires supervisor-verifiable evidence of committed revocation and execution
+closure for the exact incarnation, plus an empty scope and a durable terminal
+result. Control releases lost assignments through the committed loss and mesh
+proof, and a returning host still passes re-enrolment cleanup. A generation
+change by itself supplies no proof of stop.
 
-Delete the session journal only after confirmed stop or confirmed never-started
-absence and either a verified committed terminal receipt or the verified
-withdrawal or revocation route. Keep durable retirement information sufficient
-to reject replay of the retired permit and execution.
+The store has committed withdrawal, loss closure and revocation transitions.
+It does not export a signed receipt or an independently verifiable applied
+proof for this socket. The supervisor must refuse retirement when the only
+receipt is a daemon assertion or a revision number. A future receipt must bind
+the exact installation, epoch, incarnation and permit or execution to the
+committed transition. A transport-authenticated daemon reply does not supply
+that proof. The same verification requirement applies to a normal committed
+terminal receipt. Until a verifier has the right artifact, keep the exact
+terminal journal and allow it to be observed again.
+
+Delete the session journal only after the scope proof is durable and a
+committed terminal receipt, withdrawal or revocation is independently
+verified. Release private artifacts and media pins only for the exact retired
+execution. Keep durable retirement information sufficient to reject replay of
+its permit and execution.
 
 Linux starts protected QEMU in the generation scope through the installed broker
 with its scope and PID checks. Firecracker bypasses that broker and is refused.
