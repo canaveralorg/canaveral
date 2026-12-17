@@ -64,13 +64,14 @@ sudo chmod 0444 "$root/disk" "$root/initrd"
 
 sudo install -D -m 755 "$binary" "$installed"
 sudo install -m 644 "$fixture_unit" "$unit"
+sudo install -o root -g root -m 0555 "$test_binary" "$root/vm-lifecycle-test"
 sudo install -d -o canaveral-core -g canaveral-core -m 0755 "$root/fixture"
 sudo install -d -o canaveral-supervisor -g canaveral-supervisor -m 0700 "$state"
 sudo systemctl daemon-reload
 # The outer runner owns the log outside the isolated daemon account.
 # shellcheck disable=SC2024
 sudo -n -u canaveral-core env CANAVERAL_CI_VM_LIFECYCLE="$root" CANAVERAL_CI_VM_CONSOLE="$serial" \
-  timeout 210s "$test_binary" installed_supervisor_creates_and_deletes_one_kvm_guest --nocapture > "$root/test.log" 2>&1 &
+  timeout 210s "$root/vm-lifecycle-test" installed_supervisor_creates_and_deletes_one_kvm_guest --nocapture > "$root/test.log" 2>&1 &
 child=$!
 for _ in {1..300}; do
   if [[ -f $root/fixture/placement.json ]]; then break; fi
