@@ -6,11 +6,13 @@
 
 mod control;
 pub(crate) mod host_contact;
+mod loss_detector;
 pub(crate) mod protected;
 mod relay;
 mod standing;
 
 pub use control::*;
+pub use loss_detector::*;
 pub use protected::*;
 pub use relay::*;
 pub(crate) use standing::{container_admission_retirement, execution_standing, slot_reservation};

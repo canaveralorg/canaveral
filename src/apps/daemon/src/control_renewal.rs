@@ -43,6 +43,18 @@ impl ControlRenewalGate {
             {
                 return GateDecision::Refuse;
             }
+            if let Some(command) = entry.command.filter(|command| detector_command(command)) {
+                let Command::V2(body) = command;
+                if body.actor != Actor::Internal
+                    || body
+                        .operation
+                        .as_ref()
+                        .is_none_or(|operation| operation.id.is_nil())
+                    || entry.leader_command.is_none()
+                {
+                    return GateDecision::Refuse;
+                }
+            }
             if let Some((actor, renewal, committing_term)) = entry.command.and_then(renewal_command)
             {
                 if (proposing && !self.feature.enabled())
@@ -126,6 +138,7 @@ impl ConsensusGate for ControlRenewalGate {
     fn requires_leader_proof(&self, command: &Command) -> bool {
         let Command::V2(body) = command;
         admission_command(command)
+            || detector_command(command)
             || matches!(
                 body.mutation,
                 Mutation::RemotePlacement { .. }
@@ -153,6 +166,13 @@ impl ConsensusGate for ControlRenewalGate {
             && matches!(renewal_command(command), Some((Actor::Internal, renewal, _))
                 if matches!(check_lease_renewal(reader, renewal), Ok(Ok(()))))
     }
+}
+
+fn detector_command(Command::V2(body): &Command) -> bool {
+    matches!(
+        body.mutation,
+        Mutation::ObserveProtectedHostSilence { .. } | Mutation::SetLossTimingProfile { .. }
+    )
 }
 
 fn admission_command(Command::V2(body): &Command) -> bool {
