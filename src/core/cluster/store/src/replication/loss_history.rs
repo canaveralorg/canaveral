@@ -437,7 +437,8 @@ pub(crate) fn admit(
             return Ok(false);
         }
         if let LeaderCommandPhase::Confirmation { intent } = phase {
-            if intent != predecessor.position
+            if super::promises::holds_target(tx, subject.node_id)?
+                || intent != predecessor.position
                 || !super::confirmed(
                     tx,
                     entry.log_id,
@@ -497,17 +498,34 @@ pub(crate) fn admit(
             "INSERT INTO loss_positions (position, evidence, confirmation, timing) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(position) DO UPDATE SET evidence = excluded.evidence, confirmation = excluded.confirmation, timing = excluded.timing, commit_evidence = NULL",
             params![position, encode(&assigned)?, confirmation, timing],
         ).map_err(sql_error)?;
-        if confirmation && configuration.voter_sets[0].contains(&marker.node_id) {
-            let digest = assigned.entry.digest.bytes();
-            let pin = HistoricalLossPin { subject, assigned };
-            tx.execute(
-                "INSERT INTO loss_pins VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
-                params![position, digest.as_slice(), encode(&pin)?],
-            )
-            .map_err(sql_error)?;
+        if confirmation {
+            pin_confirmation(tx, marker.node_id, HistoricalLossPin { subject, assigned })?;
         }
     }
     Ok(true)
+}
+
+pub(super) fn pin_confirmation(
+    tx: &Connection,
+    local: Uuid,
+    pin: HistoricalLossPin,
+) -> StorageResult<()> {
+    if pin
+        .assigned
+        .configuration
+        .voter_sets
+        .iter()
+        .any(|voters| voters.contains(&local))
+    {
+        let position = sql_index(pin.assigned.entry.position.index)?;
+        let digest = pin.assigned.entry.digest.bytes();
+        tx.execute(
+            "INSERT INTO loss_pins VALUES (?1, ?2, ?3) ON CONFLICT DO NOTHING",
+            params![position, digest.as_slice(), encode(&pin)?],
+        )
+        .map_err(sql_error)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn truncate_evidence(tx: &Connection, keep: Option<u64>) -> StorageResult<()> {
@@ -538,6 +556,20 @@ pub(crate) fn pins_in(tx: &Connection, first: u64, last: u64) -> StorageResult<b
         |row| row.get(0),
     )
     .map_err(sql_error)
+}
+
+pub(super) fn pins_target(tx: &Connection, node_id: Uuid) -> StorageResult<bool> {
+    let mut statement = tx
+        .prepare("SELECT evidence FROM loss_pins")
+        .map_err(sql_error)?;
+    let mut rows = statement.query([]).map_err(sql_error)?;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let pin: HistoricalLossPin = decode(&row.get::<_, Vec<u8>>(0).map_err(sql_error)?)?;
+        if pin.subject.node_id == node_id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Only contiguous committed local apply resolves a slot, including conflicts.

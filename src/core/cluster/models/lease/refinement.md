@@ -637,6 +637,35 @@ applied committed conflict releases the loss slot, so a new activation
 can bind a later prefix. Do not retroactively revoke a valid activation
 already in that committed prefix.
 
+## Durable promise reservations
+
+D113 implements the `Held` exclusion in `LossComposition` with a
+replica-local journal. It records a qualified hold including the stop
+tail before the issuer can reply. A local loss append and a newly written
+follower confirmation consult the same journal before accepting the loss.
+An unresolved pin for the target prevents a later reservation, including
+after a log splice. A snapshot leaves the receiver's journal in place.
+
+`LossComposition` uses a continuous voter clock, including across restart.
+With continuous time the runtime retires each hold only after its full
+original interval. After a process restart, origin change or observed
+break in continuity it keeps the outstanding rows and starts each full
+interval again at the first qualified sample. A previous process may
+have observed a break before persisting it. A return to a same-origin
+watermark starts that interval with zero elapsed time. The host deadline still runs
+from the original challenge send. Thus the runtime on a changed clock
+may defer a loss write or a seal after the continuous-clock model would
+permit it. It cannot grant an earlier write, make a usable promise last
+longer, or make a smaller set sufficient to commit a loss. The existing
+model can represent each extra deferral by leaving the corresponding
+storage or seal action unscheduled. This uses the model's continuous-time
+lower bound without adding a clock-reset action. Progress after a clock
+change requires a subsequent continuous interval.
+
+The store gate consumes verified eligibility and timing. The authenticated
+follower-solicited contact proof and host-side promise use remain required
+for enablement.
+
 ## Fresh majority contact and retry
 
 1. A voter seeking fresh contact records a unique nonce and its own
@@ -685,13 +714,30 @@ with prefix progress, and retries across overwrite. In a bounded
 two-way test, verify that the final reservation drains and that the
 exact blocked suffix commits without reissuing a promise.
 
-## First dependency for lease-aware membership
+## Lease-aware membership
 
 [MembershipTurnover](README.md#timed-membership-change) checks one
 inherited joint entry with a local seal producer, a timed carry and
-two possible loss positions. It assumes atomic elections and matching
-prefix evidence. The following obligations remain for the Raft wire
-and store.
+two possible loss positions. [JointLease](README.md#joint-lease-composition)
+adds D112's joint signing round, partial seal resumption, snapshot
+retention, and loss admission across the cut. Election certificates and
+exact-prefix certification are model inputs. The signing configuration
+models each voter's durable grant acknowledgement, joint commitment,
+and local application. The turnover configuration takes a completed
+grant replication exchange as an input and advances the cutoff only
+on its participating voters. Exact-prefix catch-up can later advance
+a successor's local cutoff. The following obligations remain for the
+Raft wire and store.
+
+Derive both voter lists from the exact entry and configuration at the
+authority position. Joint renewal and loss each need a separate majority
+of each list. At signing, count only the leader and eligible responders
+from one same-term, exact-configuration round started after the
+heartbeat arrived. The leader uses D109's configured bound (five seconds
+by default) and discards responders whose observed-loss counters changed
+since the round began. An overlapping voter may contribute to each list
+once with the same eligible reply. The protected host authenticates the
+cut, issuer and grant, and uses the heartbeat's original send deadline.
 
 Establish the producer and consumer of a durable old-list seal at the
 exact configuration cut. Derive the old and new lists at that Raft
@@ -705,13 +751,24 @@ final configuration entry before Raft can make its new-only list
 effective. Store trust evidence supplies membership identity. It
 does not itself stop old promise authority.
 
-Start the model from the fixed-roster prefix and timed authority
-checks. Prove that activation without both historical evidence and
-the seal cannot succeed, and witness stale old replies, blocked
-minority storage, inherited joint entries and final activation. When
-a seal survives an abandoned transition, safety requires retaining
-it. Progress needs a specified resumption path before membership can
-be enabled. Joint recovery remains refused.
+If the leader abandons finalization after a partial seal, preserve each
+voter's durable refusal to issue old-scope promises. A successor
+re-establishes the joint prefix in its own term and resumes at the same
+cut. Proof of the exact cut can reuse a retained seal for that cut.
+Snapshot installation must retain the local seal and unresolved
+historical pins, and preserve the applied grant cutoff or conservatively
+re-anchor it if its clock origin changed. A local overwrite cannot
+retire a pin. Retire a pin on applying the committed entry or conflict
+at its exact position. On restart discard incomplete exchanges and
+recover durable reservations. If the clock origin changed, restart each
+active hold in full.
+
+A fresh loss under a successor waits from the later of its installation
+sample and its applied grant cutoff, with the established stop margin.
+An inherited loss applies under its original admission after current
+Raft exact-prefix certification. Joint recovery remains refused. Before
+enablement, check durable seal production and admission, retries and
+resumption through leader changes, and wire recovery from snapshots.
 
 ## Store adapter contract
 

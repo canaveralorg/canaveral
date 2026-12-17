@@ -251,6 +251,74 @@ slot, no competing suffix, and no new-list promises. It leaves network
 reordering, seal recovery from snapshots, abandoned transitions, repeated
 authority and the native stateless-VM trial open.
 
+### Joint lease composition
+
+[`JointLease`](JointLease.tla) checks D112 from a committed joint view
+with old voters `{1,2,3}` and new voters `{2,3,4}`. The signing
+configuration models exact grant storage per voter, commitment by both
+lists, and local application before signing. It varies eligible and
+stale replies in a separate ReadIndex round, with observations of voter
+loss before and after replies. The turnover configuration takes a
+completed storage exchange from one of two joint quorums as an input.
+Only members of that exchange acquire a cutoff on application. An
+elected successor can catch up from a certified committed prefix. A
+delivered grant keeps its original host deadline across finalization.
+
+The signing-authority check inspects the emitted certificate. Removing
+either list's fresh contact check, removing the own-term restriction,
+and letting a round start early or age beyond five seconds each violate
+that check. The `relax-signing` run uses only the signing configuration.
+It relaxes all five restrictions together and still passes the physical
+invariant. This result means joint-majority signing adds no physical
+protection within this bounded model, where the controller and host
+share a single clock. Exact joint grant commitment, local application,
+the original deadline and the loss waits remain in force in that test.
+Treating fresh contact as a substitute for the committed, applied
+grant violates the physical invariant.
+
+The incumbent can leave a partly sealed cut. Its successor confirms
+the same joint prefix in a new term and resumes using any exact seals
+already issued. The first final append requires that term's prefix
+evidence and the old-list seal majority. A voter can recover its
+local seal from durable state on snapshot installation. Stale
+old-list and current new-list carries are explored as alternative
+scopes, with a second promise round when a loss slot is unresolved.
+Each reservation covers the physical stop tail, and each historical
+pin excludes new promises until the slot resolves.
+
+The joint election can select any voter eligible at the modelled prefix.
+An old-only leader can finish the transition. A new-list election then
+replaces it. A restart discards a pending promise exchange at the
+restarting voter and discards its signing round. Its durable holds
+survive. A changed clock origin restarts each active hold in full.
+Older snapshots preserve local seals, reservations, and unresolved pins.
+
+Loss admission, per-voter storage, commitment, application and
+replacement are distinct steps. A new loss uses the maximum of the
+local installation time and applied grant cutoff. A successor can
+commit and apply an inherited loss with its original admission
+before its own wait elapses. Alternatively it can overwrite a minority
+suffix. An older snapshot preserves the unresolved pin, and applying
+a committed conflict at that index retires it. The physical invariant
+checks the first durable loss majority as well as recording and
+replacement. Other invariants check the authority and persistence
+rules directly. Reusing an earlier term's proof of the same cut and
+dropping an overwritten pin violate their protocol invariants. The
+bounded physical invariant has no counterexample for either mutation.
+
+The search uses ticks 1–26, elections at scheduled times (4 or 15),
+one restart or snapshot install, one transition and one protected host.
+Election certificates, exact-prefix proof collection and promise
+delivery after durable reservation are abstract inputs. Separate timing
+layers cover bounded drift and wake. The single-clock signing result
+leaves D109 freshness under drift and suspend open. Physical safety
+under those conditions may still depend on a fresh majority round.
+The old issuer observes an election in the signing search. Cached
+replies can arrive after the cut. Arbitrary wire schedules, transitions
+to a different cut after sealing, repeated grant and membership cycles,
+and native stop timing remain open. See the
+[refinement contract](refinement.md#lease-aware-membership).
+
 ## Induction
 
 TLC checks a base configuration with only stuttering after Init.
@@ -511,7 +579,7 @@ TLA+ tools license as MIT, and bundled dependencies carry their own licenses.
 
 To repin, download the source archive for the new full commit SHA,
 compute its SHA-256, update both values in `check.sh` and here, and run
-all four CI suites from an empty cache.
+the CI suites from an empty cache.
 
 ```sh
 lease_cache=$(mktemp -d)
@@ -522,17 +590,19 @@ LEASE_CACHE_DIR="$lease_cache" src/core/cluster/models/lease/check.sh full
 
 Use Java 21 and have curl, tar and Apache Ant available for a cold cache.
 The runner defaults to two workers and a 1 GiB
-heap. Full runs `proofs`, `loss-composition` and `projection`: unmutated configurations
-expected to pass, including the unrestricted one- and two-voter step
-checks. Mutations check intentionally broken guards; a few diagnostic
+heap. Full runs `proofs`, `loss-composition`, `joint-composition`,
+`joint-signing` and `projection`, including the unrestricted one- and
+two-voter step checks. Joint composition runs safety, mutations and
+witnesses. Joint signing checks the grant storage and signing steps.
+Mutations check intentionally broken guards; a few diagnostic
 mutations are expected to pass.
 Witnesses check reachability by negating the target predicate. Fast runs the routine proofs, mutations and witnesses and omits the
 largest step-limited Raft projections.
 
-The five required lease jobs run `proofs`, `loss-composition`,
-`projection`, `mutations` and `witnesses` in parallel on Linux with Java
-21, two workers and a 2 GiB heap per job. `loss-composition` runs the
-composed safety check in its own 15-minute job. The runner verifies the artifact checksum
+The seven required lease jobs run `proofs`, `loss-composition`,
+`joint-composition`, `joint-signing`, `projection`, `mutations` and
+`witnesses` in parallel on Linux with Java 21, two workers and a 2 GiB
+heap per job. Each has a 15-minute budget. The runner verifies the artifact checksum
 on both cache hits and downloads. `check.sh inventory` lists the
 exact check IDs without Java or a download. Every listed configuration
 must declare exactly the specification, invariants and properties
@@ -1346,7 +1416,7 @@ distinct TLC states unless the entry is marked native or contract-only.
 | P3. Expired sleep, overdue wake, mesh closed | HostTiming / TimingWide4; one grant, five ticks | Timing 95,040 distinct / 03s. **Open** for driver wake and mesh native tests. | failover execution and return (g, h) |
 | P4. Deposed leader still receives heartbeats | RaftLease / DeposedHeartbeat; three voters, eight ticks. LossDrain / `stale-sign`; PrefixMatchRun / `stale-match` | Schedule 52 distinct / 00s passes, and accepting the deposed leader's stale-term append (`stale-append`) fails `Guarantee`. `LossDrain` gives a deposed issuer's reply no grant by construction; `stale-sign` shows `Guarantee` depends on that but does not check signer eligibility. `stale-match` shows a single receipt credited at another term fails `PrefixMatchRun/Inv`. **Open** for unrestricted term composition and the native run. | unrestricted store and renewal, declaring loss (d) |
 | P5. Repeated leader turnover and one-way split | LossDrain / LossDrainTurnover; one workload, leader count saturating after two changes; RaftLease / RaftProjectionPairSix, LossComposition | **Open.** `LossComposition` checks durable loss and pin safety through two elections. `LossDrainTurnover` passes `Guarantee` with unbounded elections, renewals and directed cuts that leave a host reaching only the deposed issuer, and `NoTurnoverRace` reaches two changes, a deposed request, two renewals and replacement. Leaders are a counter, not identities; commit and apply are atomic inputs; packets are not reordered independently. The bounded wire projection covers follower storage at 1,049,038 distinct / 91s. Native directed cuts and physical replacement remain open. | unrestricted renewal and failover (d, g) |
-| P6. Leader change and membership inside one lease | RaftLease / JointAbort, JointLeaderLoss, MembershipTurnover | **Open.** One timed change from three to two voters checks joint and new-only loss. The stateless-VM trial and Raft seal protocol remain open. | membership, failover |
+| P6. Leader change and membership inside one lease | RaftLease / JointAbort, JointLeaderLoss, MembershipTurnover, JointLease | **Open.** Bounded checks cover joint renewal and loss, old-list sealing, snapshots, and resumption. The stateless-VM trial and Raft seal protocol remain open. | membership, failover |
 | P7. Two-voter split, pin isolation, recovery and return | RecoveryEpoch / TwoSplit, ReturnVoter; RaftLease / TargetPin; eight ticks | Schedules 12 distinct / 00s, 14 distinct / 00s, and witness 32 distinct / 00s. **Open** for composed admission and native trials. | failover, recovery, return |
 | P8. Two survivors compete, restart and old incarnation | RecoveryProof / RecoveryProofInduction and RecoveryWeakCut; EpochAdmission / EpochAdmission | **Open.** Stable induction 85,488 distinct / 04s includes `SingleRecovery`, cut mutant 38,759 distinct / 00s, and receiver check 49 distinct / 00s. No composed new-group voting, durable re-enrolment or native return. | recovery, return |
 | P9. Relay or ingress expires, then applies missed revocation | EpochAdmission / EpochAdmission; two-host receiver | Workload replay 49 distinct / 00s. **Open** for actual mesh forwarding and revocation enforcement. | return, failover |
@@ -1381,7 +1451,7 @@ distinct TLC states unless the entry is marked native or contract-only.
 | Timing sufficiency versus tightness | PromiseTiming / PromiseTimingSafety and JointTiming / JointTiming; coarse integer lattices | **Sufficient, tightness open.** One unit short also passes 617,076 distinct / 03s and 6,848 distinct / 00s. The retained conservative margin can delay release. | loss and promises (d, e) |
 | Package (d) declaring loss | LossComposition, LossReplay, LossCommit, LossPhases, LossTurnover, LossSample, PrefixMatch, AdjacentApply and LossDrain | **Restricted implementation.** The daemon records inert host-only loss in a fixed roster with a qualified committed profile. An in-memory Raft test exercises per-execution cut-offs, installation wait, overwrite of a pinned confirmation, and receipt recovery after election. Native profiles remain unset. | **Gated:** mesh or storage enforcement, voter targets, starts, readmission, and (e)–(h). Enforcement belongs to (g) and needs (h) readmission or an explicit operator restoration path, and reachable Raft transport or durable vote removal first. |
 | Package (e) promises and maintenance | RepeatedCarry, MaintenanceRaftTiming, MixedAuthority, FreshContact | **Open.** `Guarantee` passes for fixed two-voter mixed authority at fixed rate extremes, and `Progress` holds for bounded stable retry. The maintenance acknowledgement boundary is an interpretation awaiting the owner. Implement the authenticated follower-solicited proof and exact durable retry. Three-voter and joint wire evidence and native enablement remain open. | promises and maintenance |
-| Package (f) control membership | RaftLease / UnsealedFinal, MembershipTurnover | **Open.** Bind the bounded seal check to Raft messages, apply, restart and snapshot installation. Exercise repeated transitions with stale-view traffic. | membership |
+| Package (f) control membership | RaftLease / UnsealedFinal, MembershipTurnover, JointLease | **Open.** Refine the bounded seal, joint grant/loss and pin checks into Raft messages, apply, restart and snapshot installation. Exercise repeated transitions with stale-view traffic. | membership |
 | Package (g) failover execution | Derived from loss, timing, fencing and resume gates | **Open.** Compose the controller proof with physical stop, placement, mesh and native storage fencing. | failover |
 | Package (h) recovery and return | RecoveryProof / RecoveryJointInduction; EpochAdmission / EpochAdmission | **Open.** Cut evidence is abstract. Prove the authentic roster and actual new-group voting and return in the same execution. | recovery, return |
 
@@ -1403,7 +1473,7 @@ can be checked alongside membership. Joint recovery remains refused.
 | --- | --- | --- | --- |
 | (d) Loss first | Refine the bounded timed quorum and pin checks to the two-phase store under leadership changes, retries and recovery. | Validate the host-only target and refuse a voter or promoting learner at proposal and apply. | Inert records require a qualified timing profile. Enforcement, starts and readmission stay gated. |
 | (e) Promises and maintenance after (d) | Fixed two-voter mixed authority and bounded transport progress pass at the model level. Refine both to actual Raft and three-voter transport, and settle the maintenance acknowledgement boundary with the owner. | Supply authenticated follower-solicited quorum proof, exact deferred retries, and durable maintenance hold application. | Enable only after store integration and measured drift, contact and a native outage. |
-| (f) Membership after (d) and (e) | First produce the exact old-list seal and prove final activation rejects missing or stale seals. Then compose with joint quorum and repeated authority. | Membership prepare/apply/withdraw and trust evidence exist. The store must consume the old-list seal at the exact cut before activating the new-only list. Supervisors and mesh must learn the authenticated view. | Hosted checks can clear a build. Exercise a real directed partition and membership change during live authority before enabling. |
+| (f) Membership after (d) and (e) | Refine the bounded D112 composition and extend it to repeated authority and membership changes. | Membership prepare/apply/withdraw and trust evidence exist. The store must consume the old-list seal at the exact cut before activating the new-only list. Supervisors and mesh must learn the authenticated view. | Hosted checks can clear a build. Exercise a real directed partition and membership change during live authority before enabling. |
 | (g) Failover after (d) and (e), plus (f) if enabled | Compose loss, physical stop, replacement and fencing across the `RaftLease` and `HostTiming` boundary. | Consume durable loss and revocation. Require mesh session exclusion and storage writer exclusion before scheduler admission. Protected start and resume use the independent supervisor. | Hosted checks can clear a restricted orchestrator build. Enable after Mac/Linux physical-stop and mesh trials, with separate writer-exclusion evidence for each storage engine. |
 | (h) Recovery and return after (g)'s fence and (f)'s promotion path | Refine `RecoveryProof`, `RecoveryEpoch`, and `EpochAdmission` through authentic stable-roster cuts, new-group voting, revocation catch-up and new incarnation. | Supply durable exclusive surrender, committed snapshot selection, fresh-group boot and enrollment hooks. Require cleanup and mesh catch-up before promotion. | Hosted checks can clear implementation behind a disabled entry point. Prove isolation, competing recovery, stale-incarnation refusal and return on real machines before enabling. |
 

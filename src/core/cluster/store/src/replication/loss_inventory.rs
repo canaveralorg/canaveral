@@ -22,15 +22,19 @@ pub struct LossTiming {
 
 impl LossTiming {
     pub(super) fn wait_ns(self) -> Option<u64> {
+        self.hold_ns(LEASE_DURATION_NS)
+    }
+
+    pub(super) fn hold_ns(self, duration_nanos: u64) -> Option<u64> {
         const NOMINAL: u128 = 1_000_000;
         let a = u128::from(self.slow_host_ppm);
         let b = u128::from(self.fast_controller_ppm);
-        if a == 0 || a > NOMINAL || b < NOMINAL || self.stop_host_ns == 0 {
+        if a == 0 || a > NOMINAL || b < NOMINAL || self.stop_host_ns == 0 || duration_nanos == 0 {
             return None;
         }
         // ceil(b/a * (D + S + lost) + b * L + E). With a <= 10^6,
         // b < 2^32 and u64 times the combined numerator fits in u128.
-        let host = u128::from(LEASE_DURATION_NS)
+        let host = u128::from(duration_nanos)
             + u128::from(self.stop_host_ns)
             + u128::from(self.lost_host_ns);
         let scaled = b * (host * NOMINAL + a * u128::from(self.initiation_real_ns));
