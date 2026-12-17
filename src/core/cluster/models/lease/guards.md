@@ -18,6 +18,9 @@ give the reproducible check names and counterexample lengths.
 | Old-list signatures remain scoped | `untagged` fails both kernel checks | Proven by finite induction. |
 | Scope seal precedes new-only authority, and sealed voters do not issue old promises | `no-seal` and `unsealed` fail both kernel checks | Proven by finite induction. Actual Raft membership cut projection is assumed. |
 | Joint choice requires independent majorities | `old-only` fails both kernel checks | Proven by finite induction. |
+| Joint barrier and local waits | `old-only` and `new-only` fail `MembershipTurnover/JointEvidence`. `skip-install` and `skip-cutoff` fail `LocalWait`. | Historical matches are fixed at barrier commitment. The successor applies the grant on either side of installation. |
+| Old-list seal identity and persistence | `wrong-cut` and `wrong-epoch` fail `FinalEvidence`. `forget-seal` fails `SealPersistence`. `early-seal` and `promise-after-seal` fail `SealDrain`. | One exact membership transition and one seal issuer restart. |
+| No loss while execution or its stop tail is live | `no-seal`, `short-reserve`, `no-wait`, `ignore-reserve` and `new-only-loss` fail `MembershipTurnoverSafety/Guarantee`. | Checks the first durable quorum, commitment and application. A new-only decision while joint can cross a live old-list carry. |
 | A fresh loss follows the ordinary execution window | `early-append` fails both kernel checks | Proven by finite induction at the elapsed-time interface. |
 | Fresh loss waits from the local applied grant cutoff | `ignore-grant-cutoff` fails `GrantRaceSafety/Guarantee` | Wire regression under exact clocks. |
 | Repeated ordinary grants drain before loss, given the exact commit position | `ignore-grant-cutoff`, `skip-install-wait`, `equal-rates`, `omit-stop-tail`, `omit-wake-error`, `reuse-clock-origin` and `stale-sign` fail `LossDrain/Guarantee` | Bounded search: one target, one pending grant, one packet slot, one unresolved loss, rates 1–2, ages saturating at the wait and a leader counter saturating after one change. Grant commit is a separate step from application; loss resolution commits and applies in one action. The exact-prefix boundary is assumed, not checked. `stale-sign` gives a deposed issuer's reply a grant; signer eligibility is not modelled. |
@@ -137,8 +140,9 @@ count as passed guard checks.
   acknowledgements remain assumptions in this local abstraction.
 - `RetryLaterIndex` checks abort, renewal and a later replacement while the
   first voter's pin persists. `UnsealedFinal` witnesses a missing seal
-  refusal and stores from a new-only quorum. No final activation path is
-  implemented, so a mutant of wire seal verification cannot be claimed.
+  refusal and stores from a new-only quorum. `MembershipTurnover` checks
+  activation separately, with atomic matches. Wire seal verification
+  remains open.
 - One-short diagnostics pass both promise clocks. Unscaled holds fail.
   The chosen bound is sufficient at this resolution and has no demonstrated
   tightness. Reducing the real bound is outside the checked contract.

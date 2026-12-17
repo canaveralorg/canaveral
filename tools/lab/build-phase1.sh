@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Run on a trusted Linux arm64 builder, outside the rehearsal slots.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/../.."
+[[ $# == 1 && $1 =~ ^[0-9a-f]{40}$ ]] || { echo 'usage: bash tools/lab/build-phase1.sh FULL_COMMIT' >&2; exit 2; }
+[[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || { echo 'requires a Linux ARM64 builder' >&2; exit 1; }
+check_source() {
+  local current changes
+  current=$(git rev-parse HEAD)
+  changes=$(git status --porcelain --untracked-files=normal)
+  [[ $current == "$1" && -z $changes ]] || { echo 'expected a clean checkout at FULL_COMMIT' >&2; exit 1; }
+}
+check_source "$1"
+mkdir -p target
+build=$(mktemp -d "$PWD/target/phase1.XXXXXXXX")
+out="$build/runtime"
+mkdir "$out"
+export CARGO_TARGET_DIR="$build/cargo" CARGO_BUILD_JOBS=2
+cargo_home=${CARGO_HOME:-$HOME/.cargo}
+CARGO_ENCODED_RUSTFLAGS=$(printf '%s\037%s' "--remap-path-prefix=$cargo_home=/cargo" "--remap-path-prefix=$PWD=/canaveral")
+export CARGO_ENCODED_RUSTFLAGS
+export CFLAGS="-ffile-prefix-map=$cargo_home=/cargo -ffile-prefix-map=$PWD=/canaveral"
+cargo build --locked --release -p canaverald -p canaveral-cli
+cargo build --locked --release -p canaveral-vm --example qemu-helper
+cargo test --locked --release -p canaveral-vm --test native --no-run --message-format=json > "$build/artifacts.jsonl"
+native=$(jq -ser '
+  [.[] | select(.reason == "compiler-artifact" and .target.name == "native" and
+                 .target.kind == ["test"] and .executable != null) | .executable]
+  | select(length == 1) | .[0]' "$build/artifacts.jsonl")
+cp "$CARGO_TARGET_DIR/release/"{canaverald,canaveral,examples/qemu-helper} "$out/"
+cp "$native" "$out/qemu-native"
+check_source "$1"
+# The release describer checks the CLI and daemon for private paths.
+# Check the lab-only executables too, including the build output path.
+for binary in "$out/qemu-helper" "$out/qemu-native"; do
+  for private in "$HOME" "$PWD" "$CARGO_TARGET_DIR" "$cargo_home"; do
+    if LC_ALL=C grep -aFq -- "$private" "$binary"; then
+      echo 'a lab executable contains a builder path' >&2
+      exit 1
+    else
+      [[ $? == 1 ]] || exit 1
+    fi
+  done
+done
+node tools/release/cli.mjs describe --build "$out" --target linux-arm64 >/dev/null
+cd "$out"
+./canaverald --openapi | cmp - "$OLDPWD/src/core/api/openapi.json"
+./qemu-native --list | grep -Fx 'real_qemu_kvm_boot: test'
+sha() { sha256sum "$1" | cut -d' ' -f1; }
+jq --arg commit "$1" --arg api "$(sha "$OLDPWD/src/core/api/openapi.json")" \
+  --arg helper "$(sha qemu-helper)" --argjson helper_size "$(stat -c %s qemu-helper)" \
+  --arg probe "$(sha qemu-native)" --argjson probe_size "$(stat -c %s qemu-native)" -e '
+  select(.commit == $commit and .target == "linux-arm64" and .versions.canaveral == .versions.canaverald)
+  | .openapi_sha256 = $api
+  | .binaries += [{name:"qemu-helper", sha256:$helper, size:$helper_size},
+                  {name:"qemu-native", sha256:$probe, size:$probe_size}]
+  | select((.binaries | map(.size) | add) <= 268435456)
+' build.json > phase1.json
+printf 'directory=%s\ncommit=%s\n' "$out" "$1"
+sha256sum phase1.json

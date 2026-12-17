@@ -39,11 +39,23 @@ inventory() {
     home=${BASH_REMATCH[1]}
     guest=${BASH_REMATCH[2]}
     entry=$(LIMA_HOME="$home" limactl --tty=false list --json "$guest" 2>/dev/null) || return 2
-    row=$(jq -esr --arg guest "$guest" 'select(length == 1) | .[0] |
-      select(.name == $guest and (.cpus | type) == "number" and (.memory | type) == "number") |
-      [.name, .cpus, .memory, .vmType] | @tsv' <<< "$entry") || return 2
-    printf 'Active Lima guest (name, CPUs, memory bytes, driver): %s\n' "$row"
     directory=$(cd "$home/$guest" && pwd -P) || return 2
+    if [[ $1 == json ]]; then
+      # Keep the physical path so equal names in separate Lima homes count
+      # independently. Never return an empty row for a live host agent.
+      jq -ce -s --arg name "$guest" --arg dir "$directory" '
+        select(length == 1) | .[0] |
+        select(.name == $name and .dir == $dir and .status == "Running") |
+        select(all(.cpus, .memory; type == "number" and . > 0 and . == floor)) |
+        select(.vmType | type == "string" and length > 0) |
+        {dir: $dir, cpus, memory, vmType}
+      ' <<< "$entry" || return 2
+    else
+      row=$(jq -esr --arg guest "$guest" 'select(length == 1) | .[0] |
+        select(.name == $guest and (.cpus | type) == "number" and (.memory | type) == "number") |
+        [.name, .cpus, .memory, .vmType] | @tsv' <<< "$entry") || return 2
+      printf 'Active Lima guest (name, CPUs, memory bytes, driver): %s\n' "$row"
+    fi
     lima_dirs+=("$directory")
   done <<< "$snapshot"
   while read -r pid command; do
@@ -62,13 +74,13 @@ inventory() {
       return 1
     fi
   done <<< "$snapshot"
-  if [[ ${#lima_dirs[@]} == 0 ]]; then printf '%s\n' 'No other VM detected.'; fi
+  if [[ $1 == text && ${#lima_dirs[@]} == 0 ]]; then printf '%s\n' 'No other VM detected.'; fi
 }
 
 installer_cpu_budget() {
   local logical guests
   logical=$(sysctl -n hw.logicalcpu) || logical=''
-  if ! guests=$(inventory); then
+  if ! guests=$(inventory text); then
     [[ -z $guests ]] || printf '%s\n' "$guests"
     printf 'CPU budget unavailable: cannot account for active VMs. Logical CPUs: %s. Guest: %s vCPUs. Host reserve: 4.\n' "${logical:-unknown}" "$1" >&2
     return 1
@@ -179,7 +191,8 @@ installer_plan() {
 case ${1:-} in
   budget) budget "$2" "$3" "$4" "$5" ;;
   sample) sample "$2" ;;
-  inventory) inventory ;;
+  inventory) inventory text ;;
+  inventory-json) inventory json ;;
   installer-plan)
     shift
     plan=macos-split-plan
