@@ -6,12 +6,13 @@
 //! return typed [`Staged`] writes in a fixed order or a refusal. The keys
 //! themselves are sealed in [`records`].
 use crate::apply::{OwnerView, Staged};
+use crate::persistence::installation_epoch;
 use crate::{
     permanent_assignment, Collection, Command, ErrorCode, Fingerprint, HostContact, HostRole,
     LeaseAdmission, LeaseBinding, LeaseLedger, LeaseRefusal, LeaseRenewal, Mutation, Node,
     NodeActor, NodeState, Object, PermanentKind, PermanentProtection, PermanentState,
     PermanentWork, ProjectScope, Reader, Record, RecordKey, RemotePlacement, RemoteResult,
-    Resource, StorageResult, StoreError, Subject, Version, LEASE_DURATION_NS, LEASE_EPOCH,
+    Resource, StorageResult, StoreError, Subject, Version, LEASE_DURATION_NS,
 };
 use uuid::Uuid;
 
@@ -82,10 +83,11 @@ pub(crate) fn active_protected_execution_in_keys<'a>(
     keys: impl Iterator<Item = &'a RecordKey>,
     node: NodeActor,
 ) -> StorageResult<bool> {
+    let epoch = installation_epoch(reader)?;
     for key in keys {
         if lease_inventory_row(reader, key)?.is_some_and(|ledger| {
             let execution = ledger.admission().execution;
-            !ledger.retired() && execution.node == node && execution.epoch == LEASE_EPOCH
+            !ledger.retired() && execution.node == node && execution.epoch == epoch
         }) {
             return Ok(true);
         }
@@ -104,6 +106,7 @@ pub fn check_inventory_grant(
     let entry = lease_inventory_row(reader, &key)?.ok_or(StoreError::Corrupt)?;
     if entry.retired()
         || entry.admission().execution != request.execution
+        || request.execution.epoch != installation_epoch(reader)?
         || request.duration_nanos != LEASE_DURATION_NS
         || !matches!(entry.record(request, term)?, Err(ErrorCode::AlreadyExists))
     {
@@ -423,7 +426,7 @@ pub(crate) fn check_admission(
     bindings: &dyn ExecutionBindings,
 ) -> StorageResult<Result<(), LeaseRefusal>> {
     let execution = admission.execution;
-    if execution.epoch != LEASE_EPOCH {
+    if execution.epoch != installation_epoch(reader)? {
         return Ok(Err(LeaseRefusal::UnsupportedEpoch));
     }
     if super::protected_host_authority_closed(reader, execution.node)? {
@@ -568,7 +571,7 @@ pub(crate) fn check_renewal(
     renewal: &LeaseRenewal,
     bindings: &dyn ExecutionBindings,
 ) -> StorageResult<Result<(), LeaseRefusal>> {
-    if renewal.execution.epoch != LEASE_EPOCH {
+    if renewal.execution.epoch != installation_epoch(reader)? {
         return Ok(Err(LeaseRefusal::UnsupportedEpoch));
     }
     if renewal.challenge == 0 || renewal.duration_nanos != LEASE_DURATION_NS {
@@ -735,7 +738,7 @@ mod tests {
                 node: ACTOR,
                 generation: 9,
                 execution_generation: Uuid::from_u128(12),
-                epoch: LEASE_EPOCH,
+                epoch: crate::INITIAL_EPOCH,
                 boot_origin: Uuid::from_u128(13),
                 supervisor_origin: 14,
             },
@@ -802,5 +805,71 @@ mod tests {
             Err(LeaseRefusal::ExecutionMismatch)
         );
         assert_eq!(fact.asked.get(), 0);
+    }
+
+    #[test]
+    fn admission_and_renewal_follow_committed_epoch() {
+        let mut tx = rows();
+        let mut admission = admission();
+        let fact = Scripted {
+            answer: true,
+            asked: Cell::new(0),
+        };
+        assert_eq!(check_admission(&tx, &admission, &fact).unwrap(), Ok(()));
+        tx.put(RecordKey::InstallationEpoch, Record::InstallationEpoch(2))
+            .unwrap();
+        assert_eq!(
+            check_admission(&tx, &admission, &fact).unwrap(),
+            Err(LeaseRefusal::UnsupportedEpoch)
+        );
+        let renewal = LeaseRenewal {
+            execution: admission.execution,
+            challenge: 1,
+            sent_nanos: 1,
+            roster: admission.roster,
+            voter_keys_digest: admission.voter_keys_digest,
+            duration_nanos: LEASE_DURATION_NS,
+            term_floor: admission.roster.term,
+            permit_id: admission.permit_id,
+            admission: admission.admission,
+            required_revocation: admission.required_revocation,
+        };
+        let id = admission.execution.execution_generation;
+        let key = RecordKey::LeaseAdmission(AdmissionId::new(id));
+        tx.put(
+            RecordKey::LeasePermit(PermitId::new(admission.permit_id)),
+            Record::LeaseExecution(id),
+        )
+        .unwrap();
+        let old = LeaseLedger::new(admission)
+            .record(&renewal, 1)
+            .unwrap()
+            .unwrap();
+        tx.put(key.clone(), Record::LeaseLedger(Box::new(old)))
+            .unwrap();
+        assert!(!tx.has_active_protected_execution(ACTOR).unwrap());
+        assert_eq!(
+            check_inventory_grant(&tx, &renewal, 1),
+            Err(StoreError::Corrupt)
+        );
+        assert_eq!(
+            check_renewal(&tx, &renewal, &fact).unwrap(),
+            Err(LeaseRefusal::UnsupportedEpoch)
+        );
+        assert_eq!(fact.asked.get(), 1);
+        admission.execution.epoch = 2;
+        let renewal = LeaseRenewal {
+            execution: admission.execution,
+            ..renewal
+        };
+        let current = LeaseLedger::new(admission)
+            .record(&renewal, 1)
+            .unwrap()
+            .unwrap();
+        tx.put(key, Record::LeaseLedger(Box::new(current))).unwrap();
+        assert!(tx.has_active_protected_execution(ACTOR).unwrap());
+        assert_eq!(check_inventory_grant(&tx, &renewal, 1), Ok(()));
+        assert_eq!(check_renewal(&tx, &renewal, &fact).unwrap(), Ok(()));
+        assert_eq!(fact.asked.get(), 2);
     }
 }

@@ -6,7 +6,9 @@ use crate::{ErrorCode, Fingerprint, NodeActor, PermanentWork, StorageResult, Sto
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const LEASE_EPOCH: u64 = 1;
+pub const INITIAL_EPOCH: u64 = 1;
+// Compatibility name for host and daemon paths until they use the committed epoch.
+pub use INITIAL_EPOCH as LEASE_EPOCH;
 pub const LEASE_DURATION_NS: u64 = 90_000_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]

@@ -21,7 +21,7 @@
 
 use crate::{
     CapacityLedger, Collection, Installation, MeshFences, Node, Object, Resource, StorageResult,
-    StoreError, StoredLedgerFault, Subject, Version,
+    StoreError, StoredLedgerFault, Subject, Version, INITIAL_EPOCH,
 };
 use uuid::Uuid;
 
@@ -59,6 +59,20 @@ pub fn installation_row(reader: &dyn Reader) -> StorageResult<Option<Installatio
         None => Ok(None),
         _ => Err(StoreError::Corrupt),
     }
+}
+
+/// Epoch committed for this installation. The original state has no epoch
+/// row. Only a later recovery can establish an explicit, noninitial epoch.
+pub fn installation_epoch(reader: &dyn Reader) -> StorageResult<u64> {
+    match reader.get(&RecordKey::InstallationEpoch)? {
+        None => Ok(INITIAL_EPOCH),
+        Some(Record::InstallationEpoch(epoch)) if valid_epoch_record(epoch) => Ok(epoch),
+        _ => Err(StoreError::Corrupt),
+    }
+}
+
+fn valid_epoch_record(epoch: u64) -> bool {
+    epoch > INITIAL_EPOCH && i64::try_from(epoch).is_ok()
 }
 
 /// The node row with this id. A deleted node reads as absent; any other
@@ -112,6 +126,11 @@ pub fn check_snapshot_row(
         check_snapshot_ledger(ledger)?;
     }
     match (key, record) {
+        (RecordKey::InstallationEpoch, Record::InstallationEpoch(epoch))
+            if valid_epoch_record(*epoch) => {}
+        (RecordKey::InstallationEpoch, _) | (_, Record::InstallationEpoch(_)) => {
+            return Err("invalid installation epoch row in snapshot");
+        }
         (RecordKey::MeshFences, Record::MeshFences(fences)) if fences.valid() => {}
         (RecordKey::MeshFences, _) | (_, Record::MeshFences(_)) => {
             return Err("invalid mesh fencing row in snapshot");

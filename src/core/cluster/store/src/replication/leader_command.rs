@@ -306,13 +306,10 @@ impl Replication {
                 return Err(unavailable());
             }
             self.signing_roster().await.map_err(|_| refused())?;
-            if let Some(receipt) = super::renewal::retained_confirmation(
-                &self.database,
-                authority.term,
-                command.clone(),
-            )
-            .await
-            .map_err(crate::raft::io_error)?
+            if let Some(receipt) =
+                super::renewal::retained_confirmation(&self.database, authority, command.clone())
+                    .await
+                    .map_err(crate::raft::io_error)?
             {
                 if receipt.authority != authority || self.command_authority().await? != authority {
                     return Err(unavailable());
@@ -345,7 +342,7 @@ impl Replication {
             if renewal && !matches!(&proof.response, Some(Outcome::V1(Applied::Rejected(_)))) {
                 super::renewal::retained_confirmation(
                     &self.database,
-                    authority.term,
+                    authority,
                     request.command.clone(),
                 )
                 .await
@@ -359,7 +356,7 @@ impl Replication {
                     outcome: proof.response.ok_or_else(unavailable)?,
                 }
             };
-        if self.command_authority().await? != authority {
+        if receipt.authority != authority || self.command_authority().await? != authority {
             return Err(unavailable());
         }
         Ok(receipt)

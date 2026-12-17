@@ -1191,6 +1191,10 @@ coverage:
           - canaveral_store::snapshot::format_version_is_checked_independently_of_checksum
           - canaveral_store::tests::independently_applied_log_produces_identical_snapshot
           - canaveral_store::tests::replay::first_release_snapshot_is_byte_stable
+          - canaveral_store::tests::epoch::snapshot_epoch_matches_record_identity_and_local_marker
+          - canaveral_store::replication::tests::snapshot_receiver_refuses_a_sender_from_another_epoch
+          - canaveral_store::replication::renewal::snapshot_renewal_history_checks_epoch_and_full_leadership
+          - canaveral_store::replication::renewal::snapshot_retains_identical_renewals_from_two_same_term_leaders
   - capabilities:
       - feature:first-release-transcript
     checks:
@@ -1302,6 +1306,10 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::tests::empty_member_startup_and_identity
+          - canaveral_store::tests::epoch::committed_epoch_must_match_marker_at_open
+          - canaveral_store::tests::epoch::normal_entries_cannot_write_or_prune_epoch
+          - canaveral_store::tests::epoch::committed_forwarded_entry_requires_the_installation_epoch
+          - canaveral_store::tests::epoch::protected_inventory_and_loss_observations_require_the_current_epoch
   - capabilities:
       - feature:snapshot-build-backoff
     checks:
@@ -1674,6 +1682,9 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
+          - canaveral_store::replication::renewal::freshness_wait_exits_for_another_leader_in_the_same_term
+          - canaveral_store::replication::renewal::heartbeat_wait_exits_on_same_term_leader_change
+          - canaveral_store::replication::tests::apply_retains_identical_renewals_from_two_same_term_leaders
           - canaveral_store::replication::tests::renewal_signing_uses_durable_same_term_prefix_and_receiver_clock
           - canaveral_store::replication::tests::renewal_lookup_keeps_interleaved_confirmations_and_refuses_after_prune
           - canaveral_store::replication::tests::renewal_confirmation_survives_sigkill_before_signing_and_retries_in_new_term
@@ -3407,6 +3418,8 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::loss_cutoff_replaces_inert_authority_and_keeps_its_receipt
+          - canaveral_domain::apply::cluster_tests::committed_epoch_fences_host_loss
+          - canaveral_domain::apply::cluster_tests::committed_epoch_fences_host_silence
           - canaveral_domain::apply::cluster_tests::loss_cutoff_apply_requires_committed_failover
           - canaveral_store::replication::tests::promises::committed_cutoff_refuses_promises_only_for_the_exact_incarnation
   - capabilities:
@@ -9295,6 +9308,7 @@ coverage:
           - canaveral_domain::apply::compute::compute_tests::cleaning_an_unobserved_admitted_vm_requires_absence_evidence
           - canaveral_domain::apply::compute::compute_tests::abandonment_accepts_the_initial_grant_but_refuses_a_later_renewal
           - canaveral_domain::apply::compute::compute_tests::abandonment_before_admission_closes_the_permit_to_a_delayed_request
+          - canaveral_domain::apply::compute::compute_tests::abandonment_requires_the_committed_epoch
   - capabilities:
       - feature:compute-acceptance-uncertain-start
     checks:
@@ -11319,6 +11333,7 @@ coverage:
           - canaveral_domain::apply::compute::compute_tests::a_service_behind_the_workload_is_refused
           - canaveral_domain::apply::compute::compute_tests::renewal_after_a_vm_edit_is_refused
           - canaveral_domain::cluster_records::protected::tests::admission_asks_the_binding_fact_once
+          - canaveral_domain::cluster_records::protected::tests::admission_and_renewal_follow_committed_epoch
           - command_roundtrip::command_roundtrip
           - canaveral_store::tests::snapshot_install_preserves_renewal_identity_and_retirement
           - canaveral_domain::apply::scope::tests::protected_execution::rejection_after_early_stage_commits_nothing

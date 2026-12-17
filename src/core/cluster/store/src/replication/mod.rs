@@ -1652,6 +1652,7 @@ impl Replication {
                 let image = transfer
                     .finish(
                         self.marker,
+                        from,
                         self.database.snapshot_limits(),
                         self.clock().now(),
                     )
