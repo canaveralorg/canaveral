@@ -3415,6 +3415,12 @@ coverage:
           - lease-model::mutations/TwoVoterPromisesSafety/reply-before-durable/PromiseBacked
           - lease-model::mutations/TwoVoterPromisesSafety/receipt-clock/PromiseBacked
           - lease-model::mutations/TwoVoterPromisesSafety/wrong-send/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-target/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-incarnation/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-execution/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-installation/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-epoch/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-activation/PromiseBacked
           - lease-model::mutations/TwoVoterPromisesSafety/old-boot/pass
           - lease-model::mutations/TwoVoterPromisesSafety/old-challenge/pass
           - lease-model::mutations/TwoVoterPromises/late-stop/DeadlineSound
