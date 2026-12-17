@@ -4728,6 +4728,7 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::new_prepares_use_the_verified_roster_after_rotation_and_restart
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::an_unknown_operation_closes_without_a_reply
           - canaverald-bin::node_enrolment::mesh::tests::legacy_cursor_does_not_become_a_replicated_revocation_readback
+          - canaverald-bin::node_enrolment::mesh::worker::tests::legacy_worker_keeps_forwarding_without_replicated_provenance
           - canaverald-bin::node_enrolment::supervisor::sessions::live::directories::tests::installed_scope_socket_paths_fit_and_cleanup_uses_exact_permit
 
   - capabilities:

@@ -213,9 +213,11 @@ Retire only after the supervisor journal records a confirmed stop or a proven
 never-started result for the exact execution. Both require its scope to be
 empty. Check that the relayed evidence names the exact execution or permit, or
 that a revocation names its exact host incarnation. A stale or wrong receipt
-can cost bookkeeping but cannot release a live scope or permit replay. Persist
-a retirement record that rejects that permit and execution before deleting
-session details or releasing private artifacts and media pins. Release only
+can cost bookkeeping but cannot release a live scope or permit replay. Before
+deleting session details or releasing private artifacts and media pins, persist
+a retirement record that blocks replay of that permit and Start for its exact
+execution, with reuse of the execution UUID under a new permit allowed at
+Prepare and refused at control admission. Release only
 artifacts or pins owned by the retired execution.
 
 Linux starts protected QEMU in the generation scope through the installed broker
