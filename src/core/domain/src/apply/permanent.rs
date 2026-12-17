@@ -2335,6 +2335,9 @@ pub(super) fn prepare(
         SetPermanentProtection {
             protection: class, ..
         } => {
+            if kind == PermanentKind::Vm {
+                return Err(ErrorCode::InvalidRequest.into());
+            }
             if value.state != PermanentState::Desired {
                 return Err(ErrorCode::PermanentBusy.into());
             }

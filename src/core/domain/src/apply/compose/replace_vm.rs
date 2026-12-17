@@ -197,16 +197,16 @@ fn replace(
 pub fn lost_vm_needs_release(
     reader: &impl Reader,
     admission: LeaseAdmission,
-) -> StorageResult<bool> {
+) -> StorageResult<Option<bool>> {
     let source = admission.execution;
     let Some(reservation) = mutation::replacement_reservation(reader, source.workload_id)? else {
-        return Ok(false);
+        return Ok(None);
     };
-    let value = permanent::row(reader, reservation.object).map_err(|error| match error {
-        Failure::Store(error) => error,
-        Failure::Rejected(_) => StoreError::Corrupt,
-    })?;
-    Ok(obsolete(&value, source.generation))
+    match permanent::row(reader, reservation.object) {
+        Ok(value) => Ok(Some(obsolete(&value, source.generation))),
+        Err(Failure::Rejected(_)) => Ok(None),
+        Err(Failure::Store(error)) => Err(error),
+    }
 }
 
 /// Release a superseded or deleting VM under the store's verified loss and

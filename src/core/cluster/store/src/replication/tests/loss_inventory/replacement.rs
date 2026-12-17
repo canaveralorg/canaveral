@@ -199,7 +199,10 @@ async fn replacement_applies_with_committed_placement_class(clustered: bool) {
     }))
     .unwrap();
     assert_eq!(
-        store.write_mesh_fence(release_current).await.unwrap(),
+        store
+            .write_mesh_fence(release_current.clone())
+            .await
+            .unwrap(),
         Applied::Rejected(canaveral_domain::ErrorCode::PermanentPlacementStale).into()
     );
     let outcome = submit(loss, revocation, ack()).await;
@@ -208,6 +211,10 @@ async fn replacement_applies_with_committed_placement_class(clustered: bool) {
     };
     assert_eq!(receipt.work.node(), destination);
     assert_eq!(submit(loss, revocation, ack()).await, outcome);
+    assert_eq!(
+        store.write_mesh_fence(release_current).await.unwrap(),
+        Applied::Rejected(canaveral_domain::ErrorCode::OperationConflict).into()
+    );
     for (other_loss, other_revocation) in [
         (position(loss.index - 1), revocation),
         (loss, revocation + 1),
@@ -883,96 +890,117 @@ async fn a_dispatched_permit_without_an_admission_can_be_withdrawn() {
 
 #[tokio::test(start_paused = true)]
 async fn legacy_vm_entries_and_snapshots_keep_local_placement() {
-    use crate::raft::Backend;
-    use openraft::storage::{RaftLogReader, RaftStateMachine};
+    use crate::{database::decode, raft::Backend};
+    use canaveral_domain::{persistence::Reader, PermanentProtection, PermanentWork, Subject};
+    use openraft::storage::RaftStateMachine;
+    use std::io::{Seek, Write};
 
-    let seed = review_seed(563);
-    let (writer, _) = make_loss_group(seed, tempfile::tempdir().unwrap()).await;
-    let store = writer.node(0);
-    let before = snapshot::build(&store.database).await.unwrap();
-    let next = before.meta.last_log_id.unwrap().index + 1;
-    let [vm, ..] = host::placed(store).await;
-    let expected = execution(store, vm.work()).await;
-    let after = snapshot::build(&store.database).await.unwrap();
-    let entries = Backend(store.database.clone())
-        .try_get_log_entries(next..=after.meta.last_log_id.unwrap().index)
+    let work: PermanentWork = decode(include_bytes!("legacy-vm/work.json")).unwrap();
+    let entries: Vec<crate::raft::Entry> =
+        decode(include_bytes!("legacy-vm/entries.json")).unwrap();
+    let meta = decode(include_bytes!("legacy-vm/meta.json")).unwrap();
+    let mut image = tempfile::tempfile().unwrap();
+    image
+        .write_all(include_bytes!("legacy-vm/before.cnvsnp42"))
+        .unwrap();
+    image.rewind().unwrap();
+
+    let receiver = tempfile::tempdir().unwrap();
+    let db = crate::database::Database::open(
+        receiver.path().join("legacy.sqlite"),
+        crate::OpenMode::EmptyMember(StoreMarker {
+            installation_id: Uuid::from_u128(50_563),
+            node_id: Uuid::from_u128(101),
+            epoch: 1,
+        }),
+        true,
+    )
+    .unwrap();
+    snapshot::install(&db, meta, image).await.unwrap();
+    Backend(db.clone())
+        .apply(futures_util::stream::iter(
+            entries.into_iter().map(|entry| Ok((entry, None))),
+        ))
         .await
         .unwrap();
-    assert!(entries.iter().any(|entry| matches!(&entry.payload,
-        crate::raft::Payload::Normal(Prepared::Command { command, .. })
-            if matches!(command.as_ref(), Command::V2(body)
-                if matches!(body.mutation, Mutation::CreatePermanent { .. }))
-    )));
-    let entries: Vec<crate::raft::Entry> =
-        crate::database::decode(&crate::database::encode(&entries).unwrap()).unwrap();
-    assert_eq!(
-        store
-            .propose(command(
-                Actor::Node(canaveral_domain::NodeActor {
-                    node_id: store.identity().node_id,
-                    incarnation: 1
-                }),
-                92_035,
-                None,
-                Mutation::WithdrawUnadmittedVm { work: vm.work() },
-            ))
-            .await
-            .unwrap(),
-        Applied::Rejected(canaveral_domain::ErrorCode::PermanentPlacementStale).into()
-    );
-
-    for (index, image) in [before, after].into_iter().enumerate() {
-        let receiver = tempfile::tempdir().unwrap();
-        let db = crate::database::Database::open(
-            receiver.path().join("legacy.sqlite"),
-            crate::OpenMode::EmptyMember(StoreMarker {
-                installation_id: store.identity().installation_id,
-                node_id: writer.id(index + 1),
-                epoch: 1,
-            }),
-            true,
-        )
-        .unwrap();
-        snapshot::install(&db, image.meta, image.snapshot)
-            .await
-            .unwrap();
-        if index == 0 {
-            Backend(db.clone())
-                .apply(futures_util::stream::iter(
-                    entries.iter().cloned().map(|entry| Ok((entry, None))),
-                ))
-                .await
-                .unwrap();
-        }
-        let work = vm.work();
-        assert_eq!(
-            work.permit.protection,
-            canaveral_domain::PermanentProtection::Local
-        );
-        let observed = db
-            .snapshot(move |rows| {
-                use canaveral_domain::persistence::Reader;
-                assert!(rows
-                    .get(&RecordKey::PermanentProtection(work.object))?
-                    .is_none());
-                Ok(canaveral_domain::read_view(
-                    rows,
-                    Query {
-                        actor: Actor::Node(work.node()),
-                        at: 10,
-                        kind: QueryKind::PermanentExecution {
-                            object: work.object,
-                            replica: work.replica,
-                        },
+    let admission = db
+        .snapshot(move |rows| {
+            assert!(rows
+                .get(&RecordKey::PermanentProtection(work.object))?
+                .is_none());
+            let View::PermanentExecution(execution) = canaveral_domain::read_view(
+                rows,
+                Query {
+                    actor: Actor::Node(work.node()),
+                    at: 10,
+                    kind: QueryKind::PermanentExecution {
+                        object: work.object,
+                        replica: work.replica,
                     },
-                )?
-                .unwrap()
-                .value)
-            })
-            .await
-            .unwrap();
-        assert_eq!(observed, expected);
-        db.close().await.unwrap();
-    }
-    writer.close().await;
+                },
+            )?
+            .unwrap()
+            .value
+            else {
+                panic!("missing legacy execution");
+            };
+            assert_eq!(execution.protection, PermanentProtection::Local);
+            assert!(execution.runnable);
+            assert_eq!(execution.permit, Some(work.permit));
+            let View::LeaseAdmission(Some(admission)) = canaveral_domain::read_view(
+                rows,
+                Query {
+                    actor: Actor::Internal,
+                    at: 10,
+                    kind: QueryKind::LeaseAdmission {
+                        execution_generation: Uuid::from_u128(5631),
+                    },
+                },
+            )?
+            .unwrap()
+            .value
+            else {
+                panic!("missing legacy admission");
+            };
+            assert_eq!(admission.permit_id, work.permit.id);
+            Ok(admission)
+        })
+        .await
+        .unwrap();
+
+    db.run(move |handle| {
+        let tx = handle
+            .connection
+            .transaction()
+            .map_err(crate::database::sql_error)?;
+        let mut rows = crate::records::Rows::new(&tx, None);
+        let controller = canaveral_domain::NodeActor {
+            node_id: Uuid::from_u128(100),
+            incarnation: 1,
+        };
+        assert_eq!(
+            canaveral_domain::apply(
+                &mut rows,
+                command(
+                    Actor::Node(controller),
+                    92_035,
+                    None,
+                    Mutation::WithdrawUnadmittedVm { work }
+                )
+            )?,
+            Applied::Rejected(canaveral_domain::ErrorCode::PermanentPlacementStale).into()
+        );
+
+        // A stale admission naming a missing resource must not obstruct the scan.
+        let key = RecordKey::Subject(Subject::Object(work.object));
+        rows.put(key, Record::Pruned)?;
+        assert_eq!(
+            canaveral_domain::persistence::lost_vm_needs_release(&rows, admission)?,
+            None
+        );
+        tx.rollback().map_err(crate::database::sql_error)
+    })
+    .await
+    .unwrap();
+    db.close().await.unwrap();
 }

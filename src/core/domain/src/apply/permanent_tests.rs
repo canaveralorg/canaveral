@@ -164,8 +164,112 @@ fn cluster_vm_create_and_edit_require_stateless_linux() {
 }
 
 #[test]
-fn cluster_vm_assignment_uses_the_committed_host_only_vm_role() {
+fn vm_protection_is_fixed_at_creation() {
     let (mut tx, _, owner, project) = fixture_with_project();
+    for (index, (clustered, macos)) in [(false, false), (true, false), (false, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let object = object(project, PermanentKind::Vm, 1000 + index as u128);
+        let mut vm = spec(PermanentKind::Vm, 10);
+        if let PermanentConfig::Vm(vm) = &mut vm.workload {
+            vm.secrets.clear();
+            if macos {
+                vm.boot = VmBoot::Macos {
+                    image: ImageRef { id: id(990) },
+                };
+            }
+        }
+        let create = if clustered {
+            Mutation::CreateClusterVm {
+                object,
+                spec: Box::new(vm),
+                manager: PermanentManager::Direct,
+            }
+        } else {
+            create(object, vm, PermanentManager::Direct)
+        };
+        let created = resource_reply(run(
+            &mut tx,
+            command(owner, 60 + index as u64, None, create),
+        ));
+        let before = permanent::protection(&tx, object).unwrap();
+        let protection = if clustered {
+            PermanentProtection::Local
+        } else {
+            PermanentProtection::FailoverProtected
+        };
+        assert_eq!(
+            run(
+                &mut tx,
+                command(
+                    Actor::Node(CONTROL),
+                    63 + index as u64,
+                    None,
+                    Mutation::SetPermanentProtection { object, protection }
+                )
+            ),
+            Applied::Rejected(ErrorCode::InvalidRequest)
+        );
+        assert_eq!(permanent::protection(&tx, object).unwrap(), before);
+        assert_eq!(stored(&tx, object), created);
+    }
+}
+
+#[test]
+fn assign_permanent_refuses_protected_non_vms() {
+    let (mut tx, _, owner, project) = fixture_with_project();
+    for (index, kind) in [PermanentKind::Service, PermanentKind::Route]
+        .into_iter()
+        .enumerate()
+    {
+        let object = object(project, kind, 1010 + index as u128);
+        resource_reply(run(
+            &mut tx,
+            command(
+                owner,
+                70 + index as u64,
+                None,
+                create(object, spec(kind, 10), PermanentManager::Direct),
+            ),
+        ));
+        let protected = resource_reply(run(
+            &mut tx,
+            command(
+                Actor::Node(CONTROL),
+                72 + index as u64,
+                None,
+                Mutation::SetPermanentProtection {
+                    object,
+                    protection: PermanentProtection::FailoverProtected,
+                },
+            ),
+        ));
+        let revision = fixture_node(&tx, HOST).cluster.ledger_revision;
+        assert_eq!(
+            run(
+                &mut tx,
+                command(
+                    Actor::Node(CONTROL),
+                    74 + index as u64,
+                    None,
+                    Mutation::AssignPermanent {
+                        object,
+                        replica: 0,
+                        generation: protected.generation,
+                        node: HOST,
+                        expected_revision: revision
+                    }
+                )
+            ),
+            Applied::Rejected(ErrorCode::PermanentReportStale)
+        );
+    }
+}
+
+#[test]
+fn cluster_vm_assignment_uses_the_committed_host_only_vm_role() {
+    let (mut tx, operator, owner, project) = fixture_with_project();
     let object = object(project, PermanentKind::Vm, 995);
     let mut vm = spec(PermanentKind::Vm, 10);
     if let PermanentConfig::Vm(vm) = &mut vm.workload {
@@ -211,6 +315,59 @@ fn cluster_vm_assignment_uses_the_committed_host_only_vm_role() {
         run(&mut tx, command(Actor::Node(CONTROL), 53, None, assign())),
         Applied::Resource(Resource::Node(_))
     ));
+    let host = fixture_node(&tx, HOST);
+    for (index, roles) in [
+        NodeRoles {
+            control: true,
+            ..host.cluster.roles.clone()
+        },
+        NodeRoles {
+            control: false,
+            host: BTreeSet::new(),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            run(
+                &mut tx,
+                command(
+                    operator,
+                    54 + index as u64,
+                    Some(host.version),
+                    Mutation::ConfigureNode {
+                        node: HOST,
+                        name: None,
+                        roles: Some(roles),
+                        budgets: None,
+                        tenancy: None,
+                    }
+                )
+            ),
+            Applied::Rejected(ErrorCode::RoleHasReservations)
+        );
+        assert_eq!(fixture_node(&tx, HOST), host);
+    }
+    let permit = permit(&mut tx, object, HOST, 0, created.generation, 56);
+    let read = |tx: &MemoryTransaction| {
+        let View::PermanentExecution(view) = read_as(
+            tx,
+            Actor::Node(HOST),
+            QueryKind::PermanentExecution { object, replica: 0 },
+        )
+        .unwrap() else {
+            panic!("expected execution");
+        };
+        assert_eq!(view.permit, Some(permit));
+        view.runnable
+    };
+    assert!(read(&tx));
+    // Exercise the runtime check independently of the role-transition guard.
+    let mut invalid = host;
+    invalid.cluster.roles.control = true;
+    put_node(&mut tx, invalid);
+    assert!(!read(&tx));
 }
 
 fn assign(

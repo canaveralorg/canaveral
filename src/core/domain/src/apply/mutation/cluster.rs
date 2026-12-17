@@ -536,6 +536,27 @@ pub(in crate::apply) fn prepare(
             }
             let mut ledger = node_ledger(reader, node.node_id)?;
             if let Some(roles) = roles {
+                if roles.control && !value.cluster.roles.control {
+                    for (&workload, reservation) in &ledger.reservations {
+                        if reservation.role != HostRole::Vm {
+                            continue;
+                        }
+                        let Some(slot) = replacement_reservation(reader, workload)? else {
+                            continue;
+                        };
+                        if matches!(
+                            slot.object.collection,
+                            Collection::Permanent {
+                                resource_kind: PermanentKind::Vm,
+                                ..
+                            }
+                        ) && permanent::protection(reader, slot.object)?
+                            == PermanentProtection::FailoverProtected
+                        {
+                            return Err(ErrorCode::RoleHasReservations.into());
+                        }
+                    }
+                }
                 if !roles.control {
                     protect_control(reader, &value)?;
                     value.cluster.control_ca = None;

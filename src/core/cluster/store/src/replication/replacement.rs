@@ -245,7 +245,9 @@ impl SqliteStore {
                         && admission.execution.node == target
                         && admission.binding == LeaseBinding::Vm
                     {
-                        let release_only = lost_vm_needs_release(rows, admission)?;
+                        let Some(release_only) = lost_vm_needs_release(rows, admission)? else {
+                            return Ok(true);
+                        };
                         if source.is_none() || release_only {
                             source = Some((admission.execution.execution_generation, release_only));
                         }
