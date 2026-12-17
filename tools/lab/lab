@@ -56,6 +56,8 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab clean NAME
        tools/lab/lab stage NAME BUILD_DIR COMMIT SHA256
        tools/lab/lab boot-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256
+       tools/lab/lab renewal-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON
+       tools/lab/lab move-probe CONTROL BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON EVIDENCE_DIR
        tools/lab/lab sync NAME WORKTREE [REF]
        tools/lab/lab run NAME [--root] -- COMMAND [ARG...]
        tools/lab/lab forward NAME HOST_PORT GUEST_PORT
@@ -63,6 +65,7 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab networks-native NAME WORKTREE REF
        tools/lab/lab mesh-native NAME WORKTREE REF
        tools/lab/lab executor-native NAME WORKTREE REF
+       tools/lab/lab fault NAME PEER MODE EVIDENCE_DIR [SECONDS]
        tools/lab/lab cluster
        tools/lab/lab --help
 
@@ -87,6 +90,12 @@ Forward runs until stopped and binds only to 127.0.0.1 on the Mac.
 Cluster prints the rehearsal recipe without creating guests.
 Networks-native, mesh-native and executor-native check that REF holds
 their suite, then sync it and run that suite in a running guest.
+Fault targets two distinct ready, running lab guests. Modes are partition,
+partition-one-way (NAME to PEER), daemon-pause, daemon-kill, guest-power-off,
+and vm-pause (a dedicated nested QEMU fixture). Partition and pause require
+SECONDS (1–300). Use a new directory for the evidence from both guests.
+CANAVERAL_LAB_FAULT_DAEMON_UNIT and CANAVERAL_LAB_FAULT_DAEMON_BINARY
+override the daemon service name and absolute executable path.
 HELP
 }
 
@@ -111,9 +120,9 @@ if [[ $verb == cluster && ( $# == 1 || ( $# == 2 && $2 == --help ) ) ]]; then
   exit
 fi
 case "$verb" in
-  create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native)
+  create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native|fault)
     if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
-  stage|boot-probe) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
+  stage|boot-probe|renewal-probe|move-probe) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
   *) bad_usage "unknown verb: $verb" ;;
 esac
 create_options=(--nested-virt=true)
@@ -129,11 +138,22 @@ case "$verb" in
     ;;
   list) [[ $# == 1 ]] || bad_usage 'list takes no arguments' ;;
   start|stop|destroy|clean|container-runtime) [[ $# == 2 ]] || bad_usage "$verb requires NAME" ;;
-  boot-probe)
-    [[ $# == 7 && $3 =~ ^[0-9a-f]{64}$ && $5 =~ ^[0-9a-f]{64}$ && $7 =~ ^[0-9a-f]{64}$ ]] ||
-      bad_usage 'boot-probe requires NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256'
+  move-probe)
+    [[ $# == 9 && -f $8 && -n $9 && $3 =~ ^[0-9a-f]{64}$ && $5 =~ ^[0-9a-f]{64}$ && $7 =~ ^[0-9a-f]{64}$ ]] ||
+      bad_usage 'move-probe requires CONTROL BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256 PHASE1_JSON EVIDENCE_DIR'
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 && $2 == cnv-lab-c[1-4] ]] ||
+      bad_usage 'move-probe requires a phase1 control slot'
+    ;;
+  boot-probe|renewal-probe)
+    if [[ $verb == renewal-probe ]]; then
+      [[ $# == 8 && -f $8 ]] || bad_usage 'renewal-probe requires the pinned phase1.json after the media arguments'
+    else
+      [[ $# == 7 ]] || bad_usage 'boot-probe requires NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256'
+    fi
+    [[ $3 =~ ^[0-9a-f]{64}$ && $5 =~ ^[0-9a-f]{64}$ && $7 =~ ^[0-9a-f]{64}$ ]] ||
+      bad_usage "$verb requires three SHA256 digests"
     [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 && $2 == cnv-lab-h[12] ]] ||
-      bad_usage 'boot-probe requires a phase1 host slot'
+      bad_usage "$verb requires a phase1 host slot"
     ;;
   stage)
     [[ $# == 5 && -d $3 && $4 =~ ^[0-9a-f]{40}$ && $5 =~ ^[0-9a-f]{64}$ ]] ||
@@ -144,6 +164,7 @@ case "$verb" in
   networks-native|mesh-native|executor-native) [[ $# == 4 && -n $4 ]] || bad_usage "$verb requires NAME WORKTREE REF" ;;
   run) [[ $# -ge 4 ]] || bad_usage 'run requires NAME [--root] -- COMMAND [ARG...]' ;;
   forward) [[ $# == 4 ]] || bad_usage 'forward requires NAME HOST_PORT GUEST_PORT' ;;
+  fault) [[ $# == 5 || $# == 6 ]] || bad_usage 'fault requires NAME PEER MODE EVIDENCE_DIR [SECONDS]' ;;
 esac
 name=${2:-}
 shift "$(($# < 2 ? $# : 2))"
@@ -169,6 +190,17 @@ if [[ $verb == run ]]; then
   fi
   [[ $# -ge 2 && $1 == -- && -n $2 ]] || bad_usage 'run requires -- followed by a command'
   shift
+fi
+if [[ $verb == fault ]]; then
+  valid_name "$1" && [[ $1 != "$name" ]] || bad_usage 'fault requires a different, valid peer guest name'
+  [[ -n $3 && $3 != -* ]] || bad_usage 'fault requires a new evidence directory'
+  case $2 in
+    partition|partition-one-way|daemon-pause|vm-pause)
+      [[ $# == 4 && $4 =~ ^[1-9][0-9]{0,2}$ ]] || bad_usage 'duration must be 1–300 seconds'
+      (( $4 <= 300 )) || bad_usage 'duration must be 1–300 seconds' ;;
+    daemon-kill|guest-power-off) [[ $# == 3 ]] || bad_usage "$2 takes no duration" ;;
+    *) bad_usage 'unknown fault mode' ;;
+  esac
 fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
@@ -388,20 +420,15 @@ limactl() { command limactl --tty=false "$@"; }
 # Supervised steps run the binary directly, so an interrupt signals limactl itself.
 limactl_bin=$(type -P limactl)
 
-lock_held=false
+# shellcheck source=tools/lab/locks.sh
+source "$script_dir/locks.sh"
 cleanup=()
 on_exit() {
   local path
   for path in ${cleanup[@]+"${cleanup[@]}"}; do rm -rf -- "$path"; done
-  if $lock_held; then rmdir "$LIMA_HOME/.canaveral-lab-lock" 2>/dev/null || true; fi
+  unlock_lab
 }
 trap on_exit EXIT
-
-lock_lifecycle() {
-  mkdir "$LIMA_HOME/.canaveral-lab-lock" 2>/dev/null ||
-    die "another lab lifecycle command is active (if none is, remove $LIMA_HOME/.canaveral-lab-lock)"
-  lock_held=true
-}
 
 # Invariant III: run a lifecycle step as a child so an interrupt can end it
 # and then recover before releasing the lock.
@@ -533,7 +560,7 @@ validate_effective() {
     description=$(jq -ce -s --arg name "$name" --arg dir "$instance" '
       select(length == 1) | .[0] | select(.name == $name and .dir == $dir)
     ' <<< "$description") || die "cannot verify the effective Lima configuration of $name"
-    if [[ $verb == stage || $verb == boot-probe ]]; then
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe ]]; then
       jq -e '.status == "Running" and .sshAddress == "127.0.0.1"' <<< "$description" >/dev/null ||
         die "$verb requires a running guest with loopback SSH: $name"
     fi
@@ -543,7 +570,7 @@ validate_effective() {
   violations=$(effective_violations "$expected" <<< "$description") ||
     die "cannot read the effective Lima configuration of $name"
   if [[ -n $violations ]]; then
-    if [[ $verb == stage || $verb == boot-probe ]]; then die "$verb refuses an altered guest configuration: $name"; fi
+    if [[ $verb == stage || $verb == boot-probe || $verb == renewal-probe || $verb == move-probe ]]; then die "$verb refuses an altered guest configuration: $name"; fi
     write_state config-refused
     die "refusing to boot $name: its effective Lima configuration differs from the lab template in: ${violations//$'\n'/, }"
   fi
@@ -909,13 +936,31 @@ case "$verb" in
       printf '%s\tpending\t%s\tclean with lab clean %s\n' "$other_name" "$(field state "$record")" "$other_name"
     done
     ;;
-  stage|boot-probe)
+  move-probe)
+    lock_lifecycle
+    control=$name
+    for name in "$control" cnv-lab-h1 cnv-lab-h2; do
+      instance="$LIMA_HOME/$name"
+      owner="$instance/$owner_name"
+      role=$(phase1_role "$name")
+      check_owner
+      [[ $(state_of "$instance") == ready && -f $instance/$provisioned_name && ! -L $instance/$provisioned_name ]] ||
+        die "$verb requires a provisioned, ready guest: $name"
+      validate_effective
+    done
+    supervise node "$script_dir/move-phase1.mjs" "$control" "$@"
+    ;;
+  stage|boot-probe|renewal-probe)
     lock_lifecycle
     check_owner
     [[ $(state_of "$instance") == ready && -f $instance/$provisioned_name && ! -L $instance/$provisioned_name ]] ||
       die "$verb requires a provisioned, ready guest: $name"
     validate_effective
-    supervise node "$script_dir/$verb-phase1.mjs" "$name" "$@"
+    if [[ $verb == stage ]]; then
+      supervise node "$script_dir/stage-phase1.mjs" "$name" "$@"
+    else
+      supervise node "$script_dir/boot-probe-phase1.mjs" "$verb" "$name" "$@"
+    fi
     ;;
   sync)
     worktree=$(cd "$1" && pwd -P) || die 'cannot open worktree'
@@ -1000,5 +1045,10 @@ case "$verb" in
       trap '\''rmdir -- "$scratch"'\'' EXIT
       TMPDIR="$scratch" bash "$1/host-executor-fixture.sh"
     ' -- "$ci"
+    ;;
+  fault)
+    # shellcheck source=tools/lab/fault.sh
+    source "$script_dir/fault.sh"
+    run_fault "$@"
     ;;
 esac

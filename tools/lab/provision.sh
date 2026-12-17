@@ -6,16 +6,16 @@ lab=/opt/canaveral-lab
 profile=${1:-default}
 packages=(
   build-essential ca-certificates curl xz-utils git jq pkg-config
-  iproute2 iputils-ping kmod tcpdump wireguard-tools xxd
+  iproute2 iputils-ping kmod nftables tcpdump wireguard-tools xxd
   qemu-system-arm qemu-utils busybox-static cpio
 )
 if [[ ${1:-default} == cluster ]]; then
-  packages+=(e2fsprogs util-linux nftables conntrack iputils-arping)
+  packages+=(e2fsprogs util-linux conntrack iputils-arping)
 fi
 if [[ $profile == phase1 ]]; then
   # Phase 1 uses prebuilt binaries. Leave compilers and SDKs off the small disks.
   packages=(ca-certificates curl jq iproute2 iputils-ping kmod nftables wireguard-tools
-            qemu-system-arm qemu-utils busybox-static cpio e2fsprogs util-linux)
+            qemu-system-arm qemu-utils busybox-static cpio e2fsprogs util-linux nodejs)
 fi
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update
 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
@@ -59,4 +59,6 @@ if [[ ! -x "$CARGO_HOME/bin/rustup" ]]; then
   curl -fsSL --retry 3 -o "$download/rustup.sh" https://sh.rustup.rs
   bash "$download/rustup.sh" -y --profile minimal --default-toolchain none --no-modify-path
 fi
+# Only guests provisioned for fault rehearsals accept the streamed helper.
+sudo -n install -m 0600 /dev/null /etc/canaveral-lab-guest
 printf '%s\n' 'Canaveral lab tools ready. Cargo reads rust-toolchain.toml from the synced tree.'

@@ -293,26 +293,7 @@ pub(super) async fn place_host_vm(
     subject: SubjectId,
     slot: u128,
 ) -> VmExecutionFixture {
-    let node = async || {
-        let View::Resource(Resource::Node(node)) = store
-            .read(Query {
-                actor: operator,
-                at: now(),
-                kind: QueryKind::Get(Subject::Object(Object {
-                    collection: Collection::Nodes,
-                    id: subject.node_id,
-                })),
-            })
-            .await
-            .unwrap()
-            .unwrap()
-            .value
-        else {
-            panic!("no host node");
-        };
-        node
-    };
-    let host = node().await;
+    let host = fixture_node(store, subject.node_id).await;
     let plan = VmExecutionPlan {
         object: host_vm(subject, slot),
         owner: operator,
@@ -331,8 +312,35 @@ pub(super) async fn place_host_vm(
             "{applied:?}"
         );
     }
+    configure_vm_capacity(store, operator, subject, &host, plan.object.id).await;
+    let applied = settle(store, plan.create()).await;
+    assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+    let revision = vm_host_revision(store, subject).await;
+    let applied = settle(store, plan.assign(revision)).await;
+    assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
+    let Applied::PermanentPermit(permit) = settle(store, plan.permit()).await else {
+        panic!("no VM permit");
+    };
+    plan.placed(permit)
+}
+
+/// Gives an enrolled host the fixture VM's permanent budget and returns the
+/// current revision to use for placement.
+async fn ensure_vm_capacity(store: &SqliteStore, operator: Actor, subject: SubjectId) -> Version {
+    let host = fixture_node(store, subject.node_id).await;
+    configure_vm_capacity(store, operator, subject, &host, host_vm(subject, 0).id).await;
+    vm_host_revision(store, subject).await
+}
+
+async fn configure_vm_capacity(
+    store: &SqliteStore,
+    operator: Actor,
+    subject: SubjectId,
+    host: &Node,
+    vm_id: Uuid,
+) {
     if host.cluster.budgets.permanent.cpu_millicores < 1_000 {
-        let id = Uuid::from_u128(plan.object.id.as_u128() ^ 6);
+        let id = Uuid::from_u128(vm_id.as_u128() ^ 6);
         let applied = settle(
             store,
             Command::V2(CommandV2 {
@@ -361,34 +369,35 @@ pub(super) async fn place_host_vm(
         .await;
         assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
     }
-    let applied = settle(store, plan.create()).await;
-    assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
-    let revision = node().await.cluster.ledger_revision;
-    let applied = settle(store, plan.assign(revision)).await;
-    assert!(matches!(applied, Applied::Resource(_)), "{applied:?}");
-    let Applied::PermanentPermit(permit) = settle(store, plan.permit()).await else {
-        panic!("no VM permit");
-    };
-    plan.placed(permit)
 }
 
-/// The store's own node, which holds the control role in these fixtures.
-async fn store_controller(store: &SqliteStore) -> NodeActor {
+async fn vm_host_revision(store: &SqliteStore, subject: SubjectId) -> Version {
+    fixture_node(store, subject.node_id)
+        .await
+        .cluster
+        .ledger_revision
+}
+
+async fn fixture_node(store: &SqliteStore, node_id: Uuid) -> Node {
     let View::Resource(Resource::Node(node)) = store
         .read(Query {
             actor: Actor::Internal,
             at: now(),
-            kind: QueryKind::LocalNode {
-                node_id: store.identity().node_id,
-            },
+            kind: QueryKind::LocalNode { node_id },
         })
         .await
         .unwrap()
         .unwrap()
         .value
     else {
-        panic!("no local node");
+        panic!("no fixture node");
     };
+    node
+}
+
+/// The store's own node, which holds the control role in these fixtures.
+async fn store_controller(store: &SqliteStore) -> NodeActor {
+    let node = fixture_node(store, store.identity().node_id).await;
     NodeActor {
         node_id: node.id,
         incarnation: node.cluster.incarnation,
@@ -1489,6 +1498,27 @@ pub(super) async fn enrol_renewal_hosts(
     checkpoint: &Checkpoint,
     count: u128,
 ) -> Vec<(KeyPair, Issued, Heartbeat)> {
+    let enrolled = enrol_vm_hosts(store, operator, issuer, directory, count).await;
+    let mut hosts = Vec::with_capacity(enrolled.len());
+    for (index, (client_key, issued)) in enrolled.into_iter().enumerate() {
+        let subject = issued.subject;
+        let vm = place_host_vm(store, operator, subject, 0).await;
+        let mut heartbeat = heartbeat_for(subject, checkpoint);
+        heartbeat.execution.generation = Uuid::from_u128(30_000 + index as u128);
+        admit_with_permit(store, subject, heartbeat, vm.permit.id).await;
+        hosts.push((client_key, issued, heartbeat));
+    }
+    hosts
+}
+
+/// Enrols and activates host-only VM peers with independent credentials.
+async fn enrol_vm_hosts(
+    store: &SqliteStore,
+    operator: Actor,
+    issuer: &Authority,
+    directory: &Path,
+    count: u128,
+) -> Vec<(KeyPair, Issued)> {
     let issuer_subject = SubjectId {
         installation_id: issuer.installation,
         node_id: issuer.node.node_id,
@@ -1574,14 +1604,12 @@ pub(super) async fn enrol_renewal_hosts(
                 panic!("host {index} enrolment operation {sequence} did not settle")
             })
             .unwrap();
-            assert!(!matches!(outcome, Outcome::V1(Applied::Rejected(_))));
+            if let Outcome::V1(Applied::Rejected(code)) = outcome {
+                panic!("host {index} enrolment operation {sequence} refused: {code:?}");
+            }
         }
-        let vm = place_host_vm(store, operator, subject, 0).await;
-        let mut heartbeat = heartbeat_for(subject, checkpoint);
-        heartbeat.execution.generation = Uuid::from_u128(30_000 + index);
-        admit_with_permit(store, subject, heartbeat, vm.permit.id).await;
         let issued = issuer.issue(subject, &client_key, 600).unwrap();
-        hosts.push((client_key, issued, heartbeat));
+        hosts.push((client_key, issued));
     }
     hosts
 }

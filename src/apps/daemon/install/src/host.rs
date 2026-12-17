@@ -80,7 +80,7 @@ pub trait Host {
     /// running image.
     fn source_image(&self) -> Result<Vec<u8>>;
     fn new_marker(&self) -> String;
-    fn api_ready(&self, deadline: Instant) -> bool;
+    fn api_ready(&self, address: std::net::SocketAddr, deadline: Instant) -> bool;
     fn pause(&self);
     fn confirm(&self, name: &str) -> Result<bool>;
     fn setup_file(&self, layout: Layout, owner: (u32, u32)) -> Result<bool>;

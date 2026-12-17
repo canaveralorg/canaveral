@@ -283,3 +283,14 @@ macOS imports a hidden Open Directory user with a preselected unused UID, an own
 The automated fixture runs the installed daemon with the generated service arguments against a temporary root and an ephemeral loopback port. These trials establish whether the local account database and service manager accept the definitions, whether a cold boot preserves the setup handoff, and whether the native service actually runs with its intended permissions. If account provisioning fails on a Mac, use foreground `canaverald serve` under a non-root account while investigating the Directory Services failure. The system service requires its dedicated account.
 
 The host role currently reports inventory. Future Linux virtualisation will need access to `/dev/kvm`, which the unit deliberately hides. Apple virtualisation will need an appropriately signed and entitled executable. A separately managed helper can own only those privileges and expose a constrained local interface. The API process can keep its current account and sandbox.
+
+## Cluster service trial
+
+The commands above are the single-node Phase 0 trial. Keep separate records
+for [staged cluster services](INTEGRATION.md#install-a-member-into-an-existing-cluster).
+For a host and a control learner, confirm the definition is absent while
+staged and after an activation attempt without enrolment or admission. After
+successful activation and reboot, record the same member identity, a live
+member report without a Raft store on the host, and Raft catch-up on the
+learner. Exercise keep-state removal and reinstall for both roles. Retire
+the membership through the cluster before purging the local state.

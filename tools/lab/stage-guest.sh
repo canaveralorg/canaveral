@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run with bash -c in the phase1 guest's /opt/canaveral-lab. Stdin carries
-# phase1.json, then the four binaries in manifest order without separators.
+# phase1.json, then the four or five binaries in manifest order without separators.
 set -euo pipefail
 export LC_ALL=C
 umask 077
@@ -10,12 +10,14 @@ die() {
   exit 1
 }
 
-[[ $# == 7 ]] || die 'expected commit, build digest and five byte lengths'
+[[ $# == 7 || $# == 8 ]] || die 'expected commit, build digest and five or six byte lengths'
 [[ $1 =~ ^[0-9a-f]{40}$ && $2 =~ ^[0-9a-f]{64}$ ]] || die 'invalid commit or build digest'
 for size in "${@:3}"; do
   [[ $size =~ ^[1-9][0-9]{0,8}$ ]] || die 'invalid byte length'
 done
-(( $3 <= 65536 && $4 + $5 + $6 + $7 <= 268435456 )) || die 'byte length exceeds its limit'
+(( $3 <= 65536 && $4 + $5 + $6 + $7 + ${8:-0} <= 268435456 )) || die 'byte length exceeds its limit'
+programs=(canaverald canaveral qemu-helper qemu-native)
+if [[ $# == 8 ]]; then programs+=(vm-supervisor); fi
 [[ $(uname -s) == Linux && $(uname -m) == aarch64 ]] || die 'requires a Linux aarch64 guest'
 
 mkdir -p -m 0700 runtimes
@@ -46,14 +48,15 @@ check_digest() {
 
 receive phase1.json "$3"
 check_digest phase1.json "$build_sha256"
-metadata=$(jq -ser --arg commit "$commit" --arg target "$target" --argjson sizes "[$4,$5,$6,$7]" '
+sizes=$(IFS=,; echo "${*:4}")
+metadata=$(jq -ser --arg commit "$commit" --arg target "$target" --argjson sizes "[$sizes]" --arg names "${programs[*]}" '
   def digest: type == "string" and test("\\A[0-9a-f]{64}\\z");
   def state_number: type == "number" and . >= 1 and . <= 9999999999 and . == floor;
   select(length == 1) | .[0] |
   select(.commit == $commit and .target == $target and (has("test_data") | not)) |
   select((.versions.canaverald | type == "string" and test("\\A[^[:space:][:cntrl:]]+\\z")) and
          .versions.canaveral == .versions.canaverald) |
-  select((.binaries | map(.name)) == ["canaverald","canaveral","qemu-helper","qemu-native"] and
+  select((.binaries | map(.name)) == ($names | split(" ")) and
          (.binaries | map(.size)) == $sizes and all(.binaries[]; .sha256 | digest) and (.openapi_sha256 | digest)) |
   select(.state_format | (.schema | state_number) and (.raft | state_number) and
          (.snapshot | type == "string" and test("\\A[A-Z0-9]{1,16}\\z"))) |
@@ -64,14 +67,13 @@ metadata=$(jq -ser --arg commit "$commit" --arg target "$target" --argjson sizes
 IFS=$'\t' read -r version api_sha256 state_format <<< "$metadata"
 
 shift 3
-programs=(canaverald canaveral qemu-helper qemu-native)
 for name in "${programs[@]}"; do
   receive "$name" "$1"
   check_digest "$name" "$(jq -er --arg name "$name" '.binaries[] | select(.name == $name) | .sha256' "$incoming/phase1.json")"
   shift
 done
 dd bs=1 count=1 status=none > "$incoming/probe.out" || die 'cannot verify end of input'
-[[ ! -s $incoming/probe.out ]] || die 'unexpected bytes after qemu-native'
+[[ ! -s $incoming/probe.out ]] || die 'unexpected bytes after runtime'
 
 probe() {
   local name=$1 argument=$2 expected=$3
@@ -90,6 +92,12 @@ check_digest probe.out "$api_sha256"
 timeout -k 5s 30s env -i "$incoming/qemu-native" --list </dev/null > "$incoming/probe.out" ||
   die 'qemu-native --list failed'
 grep -Fxq 'real_qemu_kvm_boot: test' "$incoming/probe.out" || die 'missing native KVM boot test'
+if [[ -f $incoming/vm-supervisor ]]; then
+  test_name=node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_real_kvm_watchdog_halt
+  timeout -k 5s 30s env -i "$incoming/vm-supervisor" --ignored --list --exact "$test_name" </dev/null > "$incoming/probe.out" ||
+    die 'vm-supervisor --list failed'
+  grep -Fxq "$test_name: test" "$incoming/probe.out" || die 'missing supervised KVM expiry test'
+fi
 rm -- "$incoming/probe.out"
 
 # Both paths share a parent. GNU mv uses a no-replace rename on Linux.
@@ -99,7 +107,7 @@ if [[ -e $incoming ]]; then
   [[ -d $destination && ! -L $destination ]] || die 'published runtime is not a directory'
   shopt -s dotglob nullglob
   entries=("$destination"/*)
-  [[ ${#entries[@]} == 5 ]] ||
+  [[ ${#entries[@]} == $((1 + ${#programs[@]})) ]] ||
     die 'published runtime has unexpected contents'
   for name in phase1.json "${programs[@]}"; do
     path="$destination/$name"

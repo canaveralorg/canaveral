@@ -56,6 +56,16 @@ Keep the commit and the printed SHA-256 of `phase1.json` with the build
 evidence. The digest identifies trusted output. It cannot authenticate
 an unknown builder.
 
+To include the [renewal probe](#check-renewal-and-watchdog-expiry-on-both-hosts),
+use the following build command instead. The reviewed commit must contain
+both the lab harness and the separate-process supervisor test. The builder
+requires the exact ignored test in the daemon test binary. It leaves the
+release daemon and CLI unchanged.
+
+```bash
+bash tools/lab/build-phase1.sh "$COMMIT" --supervised
+```
+
 Copy the printed runtime directory to the Mac. Use the commit and digest
 from the trusted build log as `COMMIT` and `PIN`. Set `BUILD_DIR` to the
 local directory. Reuse the profile, home and running guests from the
@@ -77,8 +87,8 @@ binary="$runtime/canaverald"
 
 Staging requires a running, owned, provisioned slot with its recorded
 role and effective configuration. The Mac checks the pinned record, all
-four file sizes and digests, Linux ARM64 headers and the glibc 2.36
-floor. The record is limited to 64 KiB and the four executables together
+file sizes and digests, Linux ARM64 headers and the glibc 2.36
+floor. The record is limited to 64 KiB and all executables together
 to 256 MiB. The guest verifies all bytes before running version, state
 format, OpenAPI and test inventory probes as the lab user. It publishes
 the directory only after every check passes. A replay verifies the
@@ -147,6 +157,115 @@ placement, movement and failover still require integrated runs. D106 also
 requires fault evidence and timestamps from both sides. D104 still governs
 release trials.
 
+## Check renewal and watchdog expiry on both hosts
+
+Use the supervised build above. Stage that build on both hosts and run
+the boot probe first. With operator approval for this KVM rehearsal,
+reuse the same media, manifest, pins and evidence directory. Run the
+hosts in sequence.
+
+```bash
+set -euo pipefail
+renewal=$(mktemp -d "$evidence/renewal.XXXXXXXX")
+for host in cnv-lab-h1 cnv-lab-h2; do
+  "$lab" renewal-probe "$host" "$PIN" "$IMAGE" "$IMAGE_SHA256" \
+    "$BUSYBOX" "$BUSYBOX_SHA256" "$BUILD_DIR/phase1.json" > "$renewal/$host.json"
+done
+jq -se --arg commit "$COMMIT" --arg pin "$PIN" '
+  length == 2 and (map(.guest) | sort == ["cnv-lab-h1","cnv-lab-h2"]) and
+  all(.[]; .commit == $commit and .build_sha256 == $pin and
+           (.result | endswith("::separate_supervisor_confirms_real_kvm_watchdog_halt passed")) and
+           .generation != null and .boot_clock_ns.halt_record != null) and
+  (map(.run_id) | unique | length == 2) and
+  (map(.generation) | unique | length == 2) and
+  (map([.kernel_sha256,.busybox_sha256,.initrd_sha256,.base_sha256,.marker,
+        .supervisor_sha256,.helper_sha256]) | unique | length == 1)
+' "$renewal/cnv-lab-h1.json" "$renewal/cnv-lab-h2.json"
+```
+
+The parent runs one SQLite voter and forwards grants over a local socket.
+The child supervises one stateless VM. After a successful renewal the
+parent closes its grant channel and stays alive to report the halt.
+Both test processes must pass. The parent checks that Control keeps the
+reservation until it commits the matching stop.
+
+The Mac checks the test and helper digests against the pinned manifest.
+Each receipt names the VM generation and stores boot-clock nanoseconds as
+decimal strings to preserve precision. Compare times within one receipt.
+
+| Observation | Check |
+| --- | --- |
+| Boot and renewal | The marker arrives within 30 seconds. At least 12 seconds separate the initial and renewal requests. |
+| Running | QEMU confirms that generation is running after the first deadline and before the renewed deadline, 90 seconds after the renewal request. |
+| Halt | With supervisor ticks withheld, the child sees the watchdog halt record and confirms the same generation stopped by the renewed deadline plus 2.2 seconds. These are observation times. |
+
+The transient service has a 420-second limit plus five seconds for
+shutdown. The host allows 510 seconds including transfer. On interruption
+check `canaveral-lab-renewal-<run_id>.service` in the guest. The worker's
+private `/tmp` maps to a per-run `.renewal-*` directory in the lab root.
+Keep any remaining state private for recovery and verify cleanup before
+reusing the guest. The probe exercises one local voter and an independent
+watchdog on each host. Neither run moves a workload between hosts or
+tests daemon death, partitions or failover.
+
+## Move the stateless VM between workers
+
+This rehearsal needs approval for a native KVM run. Use the same
+supervised build, manifest, media and pins as the renewal probes. The
+reviewed revision must include the ignored daemon test
+`real_kvm_move_between_supervisors`. Stage it on `cnv-lab-c1`,
+`cnv-lab-h1` and `cnv-lab-h2`. Use Node 24.11 or later on the Mac.
+New phase 1 guests include the Ubuntu Node runtime for relaying the
+supervisor connections. A retained guest without `/usr/bin/node` needs
+fresh provisioning. The probe checks the runtime, ignored test and three
+distinct Linux boot IDs before sending the kernel and initramfs.
+
+```bash
+set -euo pipefail
+move="$evidence/move-$(uuidgen)"
+"$lab" move-probe cnv-lab-c1 "$PIN" "$IMAGE" "$IMAGE_SHA256" \
+  "$BUSYBOX" "$BUSYBOX_SHA256" "$BUILD_DIR/phase1.json" "$move"
+jq -e --arg pin "$PIN" --arg commit "$COMMIT" '
+  .pin == $pin and .commit == $commit and
+  .guests.source == "cnv-lab-h1" and .guests.destination == "cnv-lab-h2" and
+  .evidence.control.run == .run
+' "$move/move.json"
+```
+
+The last argument must be a new directory under a private evidence
+directory. The launcher creates it and holds the phase 1 lifecycle lock.
+It contacts only the three named, ready slots via Lima's management
+connections. Each guest runs a non-root service with a private temporary
+directory, a read-only runtime and read-only media. Both hosts hash the
+same raw base, kernel, initramfs, architecture, command line and boot
+marker. A relay check on both private Unix socket paths requires a reply
+after the grant direction closes. The guests start the native test only
+after both checks pass.
+
+| Guest | Required evidence |
+| --- | --- |
+| c1 | Four local SQLite voters with in-memory Raft links. The coordinator forwards signed placement and renewal over loopback mTLS. It checks refusal of early reassignment, applies the source stop on all voters, issues a new permit and verifies that replaying the source stop leaves the new admission intact. |
+| h1 | The source supervisor boots and renews the stateless VM. After grant delivery ends it observes the watchdog halt and reports the confirmed stop over the return path. |
+| h2 | The destination supervisor waits for a new permit for the same workload, boots a fresh execution and repeats the expiry and reporting checks. |
+
+Require exit zero and retain the whole directory. `inputs.json` identifies
+the requested run. The three raw records are `control.json`, `source.json`
+and `destination.json`. The launcher writes `move.json` only after all
+three tests pass and the receipts agree on their run, media, boot IDs,
+execution identities, permits and workload. Use Control's grant indices
+and subsequent read barriers to order the move. Compare boot-clock times
+only within one worker. The combined record stores nanoseconds as decimal
+strings to preserve precision.
+
+Allow 670 seconds per transient service, five seconds for shutdown and
+830 seconds overall including transfer. On failure check
+`canaveral-lab-move-<run>.service` on all three guests using the UUID
+in `inputs.json`. Retain any reported private `.move-*` directory under
+`/opt/canaveral-lab` until disposal is confirmed. Use a fresh evidence
+directory for the next run. This rehearsal relies on a cooperative
+source, has no workload network or persistent disk, and leaves host loss,
+independent voter machines and production dispatch unverified.
+
 ## Phase 1 proof 9 ingress expiry and catch-up
 
 This live trial remains open. Use the existing single-voter ingress issuer,
@@ -165,7 +284,7 @@ an integrated grant and packet path.
    applied revision before cutting control contact. Capture the worker's
    private `mesh-status.json` report from its configured runtime directory
    for the deadline and mesh grant position.
-2. Use [the fault harness in #307](https://github.com/seventwo-studio/canaveral/pull/307)
+2. Use [the fault harness](../../docs/lab.md#inject-faults-in-two-linux-guests)
    to run `lab fault INGRESS CONTROL partition EVIDENCE_DIR SECONDS`
    for longer than the last mesh lease. Keep the data and observation
    paths reachable. The fault harness cuts directly routed guest IPv4

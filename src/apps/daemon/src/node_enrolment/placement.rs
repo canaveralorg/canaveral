@@ -54,6 +54,11 @@ pub(super) enum Request {
         claim: Box<super::first_placement::Claim>,
     },
     #[cfg(any(test, feature = "native-host-fixture"))]
+    ReportVmStop {
+        nonce: Uuid,
+        stop: Box<VmStop>,
+    },
+    #[cfg(any(test, feature = "native-host-fixture"))]
     AuthorizeVm {
         claim: Box<super::first_placement::VmClaim>,
     },
@@ -82,6 +87,15 @@ pub(super) enum Request {
         object: Object,
         after: Option<ServiceEndpointCursor>,
     },
+}
+
+#[cfg(any(test, feature = "native-host-fixture"))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VmStop {
+    pub work: PermanentWork,
+    pub execution: ProtectedExecution,
+    pub report: ReplicaReport,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -122,6 +136,13 @@ pub(super) enum Reply {
         nonce: Uuid,
         recipient: SubjectId,
         progress: RemoteProgress,
+    },
+    #[cfg(any(test, feature = "native-host-fixture"))]
+    VmStopped {
+        nonce: Uuid,
+        controller: NodeActor,
+        recipient: SubjectId,
+        stop: Box<VmStop>,
     },
     Authority {
         grant: Box<super::first_placement::Grant>,
@@ -1150,7 +1171,8 @@ mod tests {
                         })
                     }
                 }
-                Request::AuthorizeVm { .. }
+                Request::ReportVmStop { .. }
+                | Request::AuthorizeVm { .. }
                 | Request::AbandonVmStart { .. }
                 | Request::Authorize { .. }
                 | Request::FenceFloor { .. }
@@ -1224,7 +1246,8 @@ mod tests {
             let observed_old = Cell::new(false);
             let mut exchange = |request, _: mesh::Probe| {
                 ready(match request {
-                    Request::AuthorizeVm { .. }
+                    Request::ReportVmStop { .. }
+                    | Request::AuthorizeVm { .. }
                     | Request::AbandonVmStart { .. }
                     | Request::Authorize { .. }
                     | Request::FenceFloor { .. }
@@ -1381,7 +1404,8 @@ mod tests {
         let accepted = Cell::new(None);
         let mut exchange = |request, _: mesh::Probe| {
             ready(Ok(match request {
-                Request::AuthorizeVm { .. }
+                Request::ReportVmStop { .. }
+                | Request::AuthorizeVm { .. }
                 | Request::AbandonVmStart { .. }
                 | Request::Authorize { .. }
                 | Request::FenceFloor { .. }
@@ -1587,7 +1611,8 @@ mod tests {
         let (probe, _) = mesh::probe_channel();
         let mut exchange = |request, _: mesh::Probe| {
             ready(match request {
-                Request::AuthorizeVm { .. }
+                Request::ReportVmStop { .. }
+                | Request::AuthorizeVm { .. }
                 | Request::AbandonVmStart { .. }
                 | Request::Authorize { .. }
                 | Request::FenceFloor { .. }

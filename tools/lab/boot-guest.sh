@@ -3,7 +3,20 @@
 set -euo pipefail
 export LC_ALL=C
 umask 077
-die() { printf 'lab boot-probe: %s\n' "$1" >&2; exit 1; }
+mode=boot
+executable=qemu-native
+test_name=real_qemu_kvm_boot
+runtime_limit=90s
+if [[ ${1:-} == renewal ]]; then
+  mode=renewal
+  expected_commit=${2:-}
+  shift 2
+  executable=vm-supervisor
+  test_name=node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_real_kvm_watchdog_halt
+  # Control has 287 seconds and its child can use 120 more for cleanup.
+  runtime_limit=420s
+fi
+die() { printf 'lab %s-probe: %s\n' "$mode" "$1" >&2; exit 1; }
 
 [[ $# == 8 && $1 =~ ^[0-9a-f]{32}$ && $6 =~ ^CANAVERAL_PHASE1_BOOT_[0-9a-f]{64}$ ]] ||
   die 'bad run identifier or marker'
@@ -31,18 +44,26 @@ manifest=$runtime/phase1.json
 verify "$manifest" "$2"
 commit=$(jq -er 'select(.target == "linux-arm64") | .commit' "$manifest")
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || die 'unexpected runtime commit'
-for program in qemu-helper qemu-native; do
+if [[ $mode == renewal ]]; then
+  [[ $commit == "$expected_commit" ]] || die 'unexpected supervised build commit'
+fi
+for program in qemu-helper "$executable"; do
   expected=$(jq -er --arg name "$program" '.binaries[] | select(.name == $name) | .sha256' "$manifest")
   [[ $expected =~ ^[0-9a-f]{64}$ && -x $runtime/$program ]] || die "invalid $program"
   verify "$runtime/$program" "$expected"
 done
 
-unit=canaveral-lab-boot-$1.service
+unit=canaveral-lab-$mode-$1.service
 pending=false
+worker_tmp=''
 cleanup() {
   if $pending; then
     sudo -n systemctl stop "$unit" >/dev/null 2>&1 ||
-      printf 'lab boot-probe: check %s before retrying\n' "$unit" >&2
+      printf 'lab %s-probe: check %s before retrying\n' "$mode" "$unit" >&2
+  fi
+  if [[ -n $worker_tmp ]]; then
+    rmdir -- "$worker_tmp" 2>/dev/null ||
+      printf 'lab renewal-probe: retained private worker state at %s\n' "$worker_tmp" >&2
   fi
   rm -rf -- "$media"
 }
@@ -70,31 +91,57 @@ uid=$(id -u)
 kernel_release=$(uname -r)
 qemu_package=$(dpkg-query -W -f='${Version}' qemu-system-arm)
 started=$(date +%s)
+tmp_property=PrivateTmp=yes
+if [[ $mode == renewal ]]; then
+  # A failed supervisor deliberately retains its launch and halt evidence.
+  # Give the service a private /tmp that survives service teardown if nonempty.
+  worker_tmp=$(mktemp -d "$PWD/.renewal-$1.XXXXXXXX")
+  tmp_property="BindPaths=$worker_tmp:/tmp"
+fi
 run_probe() {
   sudo -n systemd-run --quiet --collect --wait --pipe --unit="$unit" \
     --uid="$uid" --gid="$(id -g)" -p SupplementaryGroups=kvm -p NoNewPrivileges=yes \
-    -p PrivateTmp=yes -p KillMode=control-group -p RuntimeMaxSec=90s -p TimeoutStopSec=5s \
+    -p "$tmp_property" -p KillMode=control-group -p RuntimeMaxSec="$runtime_limit" -p TimeoutStopSec=5s \
     /usr/bin/flock --nonblock --no-fork "$PWD/runtimes" /usr/bin/env -i PATH=/usr/bin:/bin \
     CNV_QEMU_SYSTEM=/usr/bin/qemu-system-aarch64 CNV_QEMU_IMG=/usr/bin/qemu-img \
     CNV_QEMU_HELPER="$runtime/qemu-helper" CNV_QEMU_BASE="$media/base.raw" CNV_QEMU_BASE_SHA256="$5" \
     CNV_QEMU_KERNEL="$media/Image" CNV_QEMU_INITRD="$media/initrd" CNV_QEMU_SERIAL_MARKER="$6" \
     'CNV_QEMU_CMDLINE=console=ttyAMA0 rdinit=/init panic=-1' \
-    "$runtime/qemu-native" --ignored --exact real_qemu_kvm_boot --test-threads=1 --color never
+    "$runtime/$executable" --ignored --exact "$test_name" --test-threads=1 --color never
 }
 pending=true
-if ! run_probe "$@" </dev/null > "$media/report"; then
+if ! run_probe "$@" </dev/null > "$media/report" 2> "$media/diagnostics"; then
+  tail -30 "$media/diagnostics" >&2
   tail -30 "$media/report" >&2
   die 'KVM lifecycle failed'
 fi
 pending=false
-# libtest exits zero if the filter matched no tests.
-if ! grep -Fxq 'test real_qemu_kvm_boot ... ok' "$media/report" ||
-   ! grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$media/report"; then
+# libtest exits zero if the filter matched no tests. The supervisor test
+# re-executes itself with --nocapture, producing two complete summaries.
+passes=$(grep -Ec '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$media/report" || true)
+extra='{}'
+if [[ $mode == renewal ]]; then
+  if [[ $passes != 2 || $(grep -c '^test result:' "$media/report") != 2 ]] ||
+     ! grep -Fxq "test $test_name ... " "$media/report" ||
+     ! grep -Fxq "test $test_name ... ok" "$media/report" ||
+     ! grep -Fxq 'ok' "$media/report"; then
+    die 'expected passing supervisor child and parent tests'
+  fi
+  # Only forward the four observations from the pinned test. The Mac
+  # matches their exact formats, run UUIDs and boot-clock bounds.
+  extra=$(jq -ce --rawfile diagnostics "$media/diagnostics" '
+    (.binaries | map({key: .name, value: .sha256}) | from_entries) as $hash |
+    {observations: ($diagnostics | split("\n") | map(select(startswith("QEMU run ") or startswith("run ")))),
+     helper_sha256: $hash["qemu-helper"], supervisor_sha256: $hash["vm-supervisor"]}
+    | select(.observations | length == 4)
+  ' "$manifest") || die 'missing or repeated KVM observations'
+elif [[ $passes != 1 ]] || ! grep -Fxq 'test real_qemu_kvm_boot ... ok' "$media/report"; then
   die 'expected one passing KVM boot test'
 fi
 jq -cn --arg id "$1" --arg commit "$commit" --arg pin "$2" --arg kernel "$3" --arg initrd "$4" \
   --arg base "$5" --arg marker "$6" --argjson uid "$uid" --argjson started "$started" --argjson finished "$(date +%s)" \
   --arg release "$kernel_release" --arg qemu "$qemu_package" \
+  --arg result "$test_name passed" --argjson extra "$extra" \
   '{run_id:$id, commit:$commit, build_sha256:$pin, kernel_sha256:$kernel, initrd_sha256:$initrd,
     kernel_release:$release, qemu_package:$qemu,
-    base_sha256:$base, marker:$marker, uid:$uid, started:$started, finished:$finished, result:"real_qemu_kvm_boot passed"}'
+    base_sha256:$base, marker:$marker, uid:$uid, started:$started, finished:$finished, result:$result} + $extra'
