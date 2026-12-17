@@ -935,20 +935,30 @@ async fn a_dispatched_permit_without_an_admission_can_be_withdrawn() {
         Applied::Rejected(ErrorCode::PermanentBusy).into()
     );
     assert_eq!(execution(store, admitted.work()).await, before);
-    assert_eq!(
+    assert!(matches!(
         store
             .propose(command(
-                Actor::Internal,
+                Actor::Node(admitted.node),
                 92_031,
                 None,
-                Mutation::RetireProtectedExecution {
-                    execution_generation: Uuid::from_u128(92_007),
+                Mutation::ReportPermanent {
+                    object: admitted.object,
+                    report: canaveral_domain::ReplicaReport {
+                        permit_id: admitted.permit.id,
+                        replica: admitted.replica,
+                        generation: admitted.generation,
+                        sequence: 1,
+                        exits: 0,
+                        restarts: 0,
+                        state: canaveral_domain::ReplicaState::Stopped,
+                        stop_evidence: Some(canaveral_domain::StopEvidence::ExitConfirmed),
+                    },
                 }
             ))
             .await
             .unwrap(),
-        Applied::Empty.into()
-    );
+        Outcome::V1(Applied::Recorded { .. })
+    ));
     assert_eq!(
         store
             .propose(withdraw(admitted.work(), 92_032))
