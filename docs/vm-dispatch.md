@@ -39,6 +39,13 @@ and other unsigned state relayed by the daemon supply context. Independently
 check the applied placement and admission against the reserved work. A stale
 daemon view cannot authorize a start or replace that verification.
 
+The VM grant binds the execution and challenge but carries no proof of the
+committed VM spec. Before starting, obtain the spec for the exact generation
+through an independently verified committed projection. Cross-check the Prepare
+inputs against it. Otherwise a compromised daemon could substitute image or
+resource inputs even for an execution whose grant is valid. The selected image's
+bytes and architecture still come from the supervisor's pinned manifest.
+
 Use `DriverBinding::start_reserved` with the verified envelope and independently
 verified placement and admission. `Machine::reserved_authority` then constructs
 `PlacementAuthority` inside the supervisor after checking the exact challenge,
@@ -90,7 +97,7 @@ handles, process IDs as authority, or deadlines.
 
 | Request | Response and behavior |
 | --- | --- |
-| `Prepare` | `Prepared` returns the execution identity and original heartbeat. Resolve the image ID in the supervisor's pinned project manifest and verify architecture and digest before admission. Replaying a key with identical inputs returns the same execution and current result until retirement, with at most one non-retired execution per permit. Refuse changed inputs for that key. |
+| `Prepare` | `Prepared` returns the execution identity and original heartbeat. Resolve the image ID in the supervisor's pinned project manifest and verify architecture and digest before admission. Replaying a key with identical inputs returns the same execution and current result until retirement, with at most one non-retired execution per permit. Refuse changed inputs for that key. Return a terminal replay with no heartbeat. |
 | `Start` | Takes the admission context and signed initial grant. Journal dispatch before starting paused inside the generation scope. Arm the watchdog before letting the VM run. Duplicate requests return the known outcome. |
 | `List` | `Sessions` returns up to 64 non-retired sessions in key order and a continuation cursor when more entries remain. Each item includes the work key, execution identity and state. A restarted daemon lists and matches them to committed state before retrying lifecycle effects. |
 | `Record`, `Deliver`, `Activate` | Record returns the exact outstanding heartbeat for the execution and retry challenge. Deliver forwards the signed reply. Activate uses the verified roster handoff from the supervisor's pin. A delivery receipt indicates receipt. Observe reports the applied deadline. |
@@ -104,6 +111,11 @@ the request produced no dispatch. It gives no evidence about another execution
 or an earlier request. A connection loss, timeout, malformed reply or unconfirmed
 driver effect is always uncertain. Reconcile through List or Observe. Do not
 withdraw a permit or submit another start on the strength of a transport error.
+
+The session inventory can negotiate version 2 and return recovered state before
+the QEMU adapter is wired. That endpoint cannot reserve a new execution or
+begin dispatch. Callers must get an actual `Prepared` reply with its heartbeat
+before asking control for admission.
 
 ## Stop, restart and retirement
 

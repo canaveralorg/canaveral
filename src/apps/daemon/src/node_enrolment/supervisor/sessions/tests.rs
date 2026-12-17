@@ -1,0 +1,453 @@
+use super::*;
+use crate::node_enrolment::read_frame;
+use canaveral_domain::{
+    permanent_assignment, Collection, ImageRef, NodeActor, Object, PermanentKind,
+    PermanentProtection, ProjectScope, ReportPermit, Resources, VmBoot,
+};
+use canaveral_supervisor::{
+    renewal::{Execution, LeaseDuration, LogId, RenewalPolicy},
+    ClockOrigin, Instant, Placement, Request, Target,
+};
+use std::os::unix::fs::PermissionsExt;
+use tokio::io::AsyncWriteExt;
+
+fn fixture(permit: u64, boot: Uuid, state: State) -> Entry {
+    let id = Uuid::from_u128;
+    let object = Object {
+        collection: Collection::Permanent {
+            project: ProjectScope {
+                organisation_id: id(2),
+                project_id: id(3),
+            },
+            resource_kind: PermanentKind::Vm,
+        },
+        id: id(4),
+    };
+    let node = NodeActor {
+        node_id: id(5),
+        incarnation: 2,
+    };
+    let key = Key {
+        installation: id(1),
+        epoch: 1,
+        work: PermanentWork {
+            object,
+            replica: 0,
+            permit: ReportPermit {
+                id: permit,
+                reservation_revision: Some(50),
+                protection: PermanentProtection::FailoverProtected,
+                node,
+                generation: 1,
+            },
+        },
+    };
+    let workload = permanent_assignment(object, 0);
+    let generation = id(100 + u128::from(permit));
+    let exact = Exact {
+        key,
+        execution: ProtectedExecution {
+            installation_id: key.installation,
+            workload_id: workload,
+            node,
+            epoch: key.epoch,
+            generation: key.work.generation(),
+            execution_generation: generation,
+            boot_origin: boot,
+            supervisor_origin: 1,
+        },
+    };
+    let heartbeat = Heartbeat {
+        execution: Execution {
+            target: Target {
+                installation: key.installation,
+                host: node.node_id,
+                workload,
+            },
+            placement: Placement {
+                epoch: key.epoch,
+                incarnation: node.incarnation,
+                generation: key.work.generation(),
+            },
+            generation,
+        },
+        request: Request {
+            origin: ClockOrigin {
+                boot,
+                supervisor: 1,
+            },
+            challenge: 8,
+            sent: Instant(20),
+        },
+        policy: RenewalPolicy {
+            roster: LogId {
+                term: 1,
+                index: 4,
+                leader: id(6),
+            },
+            duration: LeaseDuration(90),
+            voter_keys_digest: [8; 32],
+        },
+        term_floor: 1,
+    };
+    let spec = VmSpec {
+        architecture: "aarch64".into(),
+        resources: Resources::default(),
+        boot: VmBoot::Linux {
+            image: ImageRef { id: id(7) },
+        },
+        volumes: vec![],
+        secrets: vec![],
+    };
+    Entry {
+        exact,
+        spec,
+        heartbeat,
+        state,
+    }
+}
+
+fn temporary() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in("/tmp")
+        .unwrap()
+}
+
+fn recover(root: &Path) -> Journal {
+    Journal::recover(root, FencedSlice::from_startup_broker()).unwrap()
+}
+
+fn seed(journal: &Journal, entry: &Entry) {
+    Journal::save(
+        &Journal::path(&journal.root, entry.exact.key.slot()),
+        entry,
+        false,
+    )
+    .unwrap();
+}
+
+fn request(operation: Operation) -> Frame {
+    Frame::V2(Box::new(Versioned {
+        version: VERSION,
+        request: Uuid::from_u128(101),
+        operation,
+    }))
+}
+
+async fn exchange(journal: &mut Journal, frame: Frame) -> Response {
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let uid = client.peer_cred().unwrap().uid();
+    let client = async {
+        write_frame(&mut client, &frame, FRAME_LIMIT).await.unwrap();
+        read_frame(&mut client, FRAME_LIMIT).await.unwrap()
+    };
+    let (host, response) = tokio::join!(answer(server, uid, journal), client);
+    host.unwrap();
+    response
+}
+
+#[tokio::test]
+async fn recovery_voids_prepared_and_reports_exact_stops() {
+    let boot = Uuid::from_u128(900);
+    let temporary = temporary();
+    let normal = fixture(1, boot, State::Prepared);
+    let previous_boot = fixture(2, Uuid::new_v4(), State::Prepared);
+    let possible_run = fixture(3, boot, State::Uncertain);
+    let journal = recover(temporary.path());
+    for entry in [&normal, &previous_boot, &possible_run] {
+        seed(&journal, entry);
+    }
+    let mut restarted = recover(temporary.path());
+    let listed = exchange(&mut restarted, request(Operation::List { after: None })).await;
+    let Reply::Sessions {
+        sessions,
+        next: None,
+    } = listed.reply
+    else {
+        panic!("expected a page")
+    };
+    assert_eq!(
+        sessions,
+        [
+            SessionView {
+                exact: normal.exact,
+                state: State::NeverStarted,
+                stop_evidence: Some(StopEvidence::AbsenceConfirmed),
+            },
+            SessionView {
+                exact: previous_boot.exact,
+                state: State::NeverStarted,
+                stop_evidence: Some(StopEvidence::AbsenceConfirmed),
+            },
+            SessionView {
+                exact: possible_run.exact,
+                state: State::Stopped,
+                stop_evidence: Some(StopEvidence::ExitConfirmed),
+            },
+        ]
+    );
+    let on_disk: Entry = serde_json::from_slice(
+        &fs::read(Journal::path(
+            temporary.path(),
+            possible_run.exact.key.slot(),
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(on_disk.state, State::Stopped);
+    for entry in [normal, previous_boot] {
+        let reply = exchange(
+            &mut restarted,
+            request(Operation::Prepare {
+                key: entry.exact.key,
+                spec: entry.spec,
+            }),
+        )
+        .await;
+        assert!(
+            matches!(reply.reply, Reply::Prepared { session, heartbeat: None }
+            if session.exact == entry.exact && session.state == State::NeverStarted)
+        );
+    }
+    let mut wrong = possible_run.exact;
+    wrong.execution.execution_generation = Uuid::new_v4();
+    assert!(matches!(
+        exchange(&mut restarted, request(Operation::Observe { exact: wrong }))
+            .await
+            .reply,
+        Reply::Refused(Refusal::InvalidRequest)
+    ));
+}
+
+#[tokio::test]
+async fn prepare_deduplicates_before_effect_and_keeps_uncertain_transport() {
+    let temporary = temporary();
+    let mut journal = recover(temporary.path());
+    let entry = fixture(1, Uuid::new_v4(), State::Prepared);
+    let key = entry.exact.key;
+    let reply = journal
+        .prepare(key, entry.spec.clone(), || {
+            Some((entry.exact.execution, entry.heartbeat))
+        })
+        .unwrap();
+    assert!(matches!(reply, Reply::Prepared { session, .. } if session.exact == entry.exact));
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let uid = client.peer_cred().unwrap().uid();
+    write_frame(
+        &mut client,
+        &request(Operation::Prepare {
+            key,
+            spec: entry.spec.clone(),
+        }),
+        FRAME_LIMIT,
+    )
+    .await
+    .unwrap();
+    drop(client);
+    assert!(matches!(
+        answer(server, uid, &mut journal).await,
+        Err(Failure::Network)
+    ));
+    let replay = journal
+        .prepare(key, entry.spec.clone(), || panic!("must not reserve again"))
+        .unwrap();
+    assert!(
+        matches!(replay, Reply::Prepared { session, heartbeat: Some(heartbeat) } if session.exact == entry.exact && *heartbeat == entry.heartbeat)
+    );
+    let mut changed_key = key;
+    changed_key.work.permit.generation += 1;
+    assert!(matches!(
+        journal.prepare(changed_key, entry.spec.clone(), || panic!(
+            "conflicting permit"
+        )),
+        Ok(Reply::Refused(Refusal::Conflict))
+    ));
+    let mut changed_spec = entry.spec;
+    changed_spec.architecture = "x86_64".into();
+    assert!(matches!(
+        journal.prepare(key, changed_spec, || panic!("conflicting spec")),
+        Ok(Reply::Refused(Refusal::Conflict))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn socket_gates_uid_version_framing_and_timeout() {
+    let temporary = temporary();
+    let mut journal = recover(temporary.path());
+    assert!(matches!(
+        exchange(
+            &mut journal,
+            Frame::Hello(Hello {
+                versions: vec![1, 2]
+            })
+        )
+        .await
+        .reply,
+        Reply::Hello
+    ));
+    let incompatible = Frame::V2(Box::new(Versioned {
+        version: VERSION - 1,
+        request: Uuid::new_v4(),
+        operation: Operation::List { after: None },
+    }));
+    assert!(matches!(
+        exchange(&mut journal, incompatible).await.reply,
+        Reply::Refused(Refusal::UnsupportedVersion)
+    ));
+    let (_client, server) = UnixStream::pair().unwrap();
+    let wrong = server.peer_cred().unwrap().uid() ^ 1;
+    let start = tokio::time::Instant::now();
+    assert!(matches!(
+        answer(server, wrong, &mut journal).await,
+        Err(Failure::Network)
+    ));
+    assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+    for size in [0, FRAME_LIMIT as u32 + 1] {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_u32(size).await.unwrap();
+        let uid = client.peer_cred().unwrap().uid();
+        assert!(matches!(
+            answer(server, uid, &mut journal).await,
+            Err(Failure::Network)
+        ));
+    }
+    let (_client, server) = UnixStream::pair().unwrap();
+    let uid = server.peer_cred().unwrap().uid();
+    assert!(matches!(
+        answer(server, uid, &mut journal).await,
+        Err(Failure::Network)
+    ));
+    assert_eq!(start.elapsed(), std::time::Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn list_uses_an_exclusive_bounded_cursor() {
+    let temporary = temporary();
+    let journal = recover(temporary.path());
+    for permit in 1..=65 {
+        seed(&journal, &fixture(permit, Uuid::new_v4(), State::Stopped));
+    }
+    let mut journal = recover(temporary.path());
+    let first = exchange(&mut journal, request(Operation::List { after: None })).await;
+    let Reply::Sessions {
+        sessions,
+        next: Some(next),
+    } = first.reply
+    else {
+        panic!("expected a page")
+    };
+    assert_eq!(sessions.len(), PAGE_SIZE);
+    assert_eq!(next.permit, 64);
+    let last = exchange(&mut journal, request(Operation::List { after: Some(next) })).await;
+    let Reply::Sessions {
+        sessions,
+        next: None,
+    } = last.reply
+    else {
+        panic!("expected last page")
+    };
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].exact.key.work.permit.id, 65);
+}
+
+#[tokio::test]
+async fn interruption_after_fence_never_exposes_an_unwritten_stop() {
+    let temporary = temporary();
+    let entry = fixture(1, Uuid::new_v4(), State::Running);
+    let journal = recover(temporary.path());
+    seed(&journal, &entry);
+    let opened = Journal::recover_with(
+        temporary.path(),
+        FencedSlice::from_startup_broker(),
+        |_, terminal| {
+            assert_eq!(terminal.state, State::Stopped);
+            Err(io::Error::other(
+                "interrupted before terminal journal write",
+            ))
+        },
+    );
+    assert!(opened.is_err());
+    let path = Journal::path(temporary.path(), entry.exact.key.slot());
+    let on_disk: Entry = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(on_disk.state, State::Running);
+    let mut restarted = recover(temporary.path());
+    assert!(
+        matches!(exchange(&mut restarted, request(Operation::Stop { exact: entry.exact })).await.reply,
+        Reply::Observation(view) if view.exact == entry.exact && view.stop_evidence == Some(StopEvidence::ExitConfirmed))
+    );
+}
+
+#[test]
+fn a_prepare_with_an_uncertain_write_blocks_further_reservations() {
+    let temporary = temporary();
+    let entry = fixture(1, Uuid::new_v4(), State::Prepared);
+    let mut journal = recover(temporary.path());
+    seed(&journal, &entry);
+    let key = entry.exact.key;
+    assert!(journal
+        .prepare(key, entry.spec.clone(), || Some((
+            entry.exact.execution,
+            entry.heartbeat
+        )))
+        .is_err());
+    assert!(matches!(
+        journal.prepare(key, entry.spec, || panic!(
+            "a reservation may already exist"
+        )),
+        Ok(Reply::Uncertain)
+    ));
+}
+
+#[tokio::test]
+async fn unverified_start_and_retirement_leave_the_exact_journal_intact() {
+    use canaveral_domain::{LeaseBinding, LeasePosition};
+
+    let temporary = temporary();
+    let mut journal = recover(temporary.path());
+    let entry = fixture(1, Uuid::new_v4(), State::Prepared);
+    let exact = entry.exact;
+    journal
+        .prepare(exact.key, entry.spec, || {
+            Some((exact.execution, entry.heartbeat))
+        })
+        .unwrap();
+    let position = LeasePosition {
+        term: 1,
+        index: 4,
+        leader: Uuid::from_u128(6),
+    };
+    let reply = exchange(
+        &mut journal,
+        request(Operation::Start {
+            exact,
+            admission: Box::new(LeaseAdmission {
+                execution: exact.execution,
+                binding: LeaseBinding::Vm,
+                permit_id: exact.key.work.permit.id,
+                admission: position,
+                required_revocation: 0,
+                roster: position,
+                voter_keys_digest: [8; 32],
+            }),
+            signed: super::super::SignedRenewal {
+                envelope: vec![],
+                signature: vec![],
+            },
+        }),
+    )
+    .await;
+    assert!(matches!(reply.reply, Reply::Refused(Refusal::InvalidGrant)));
+    let mut restarted = recover(temporary.path());
+    assert!(matches!(
+        exchange(&mut restarted, request(Operation::Retire { exact }))
+            .await
+            .reply,
+        Reply::Uncertain
+    ));
+    assert!(
+        matches!(exchange(&mut restarted, request(Operation::Observe { exact })).await.reply,
+        Reply::Observation(view) if view.exact == exact && view.state == State::NeverStarted)
+    );
+    assert!(Journal::path(temporary.path(), exact.key.slot()).is_file());
+}
