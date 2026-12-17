@@ -999,7 +999,7 @@ fn protected_execution(reader: &impl Reader, command: &CommandV2) -> Decision<Pl
         Mutation::AdmitProtectedExecution { admission } => {
             ClusterPermits.admit(&mut plan, reader, admission)?;
             let node = admission.execution.node;
-            if !plan.ported.is_empty() {
+            if !plan.writes.is_empty() {
                 let current = crate::protected_host_liveness(reader, node)?;
                 if current != ProtectedHostLiveness::default()
                     && !reader.has_active_protected_execution(node)?
