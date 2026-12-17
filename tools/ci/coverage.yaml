@@ -1613,6 +1613,7 @@ coverage:
           - canaveral_store::replication::tests::append_match_is_scoped_to_the_probe_or_exact_retry
           - canaveral_store::replication::tests::inherited_loss_commits_without_a_fresh_timer_under_its_successor
           - canaveral_store::replication::tests::loss_commit_frontier_survives_sigkill_before_local_apply
+          - canaveral_store::replication::tests::inherited_loss_reaches_a_follower_that_missed_its_predecessors_commit
   - capabilities:
       - trait:ConsensusGate.lookup_loss_outcome
       - loss-history-op:lookup_loss_outcome
