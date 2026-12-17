@@ -1,7 +1,7 @@
 use crate::database::{decode, encode, sql_error, sql_index};
 use canaveral_domain::persistence::{
-    lease_inventory_row, node_row, object_index, Reader, Record, RecordKey, RenewalRosterEvidence,
-    Transaction,
+    installation_epoch, lease_inventory_row, node_row, object_index, Reader, Record, RecordKey,
+    RenewalRosterEvidence, Transaction,
 };
 use canaveral_domain::{
     Change, ChangeRecord, Collection, Cursor, Node, Object, StorageResult, StoreError, Subject,
@@ -124,11 +124,10 @@ impl Reader for Rows<'_> {
         &self,
         node: canaveral_domain::NodeActor,
     ) -> StorageResult<bool> {
+        let epoch = installation_epoch(self)?;
         self.visit_lease_inventory(|ledger| {
             let execution = ledger.admission().execution;
-            Ok(ledger.retired()
-                || execution.node != node
-                || execution.epoch != canaveral_domain::LEASE_EPOCH)
+            Ok(ledger.retired() || execution.node != node || execution.epoch != epoch)
         })
         .map(|scanned_all| !scanned_all)
     }
@@ -239,6 +238,10 @@ impl Reader for Rows<'_> {
 
 impl Transaction for Rows<'_> {
     fn put(&mut self, key: RecordKey, record: Record) -> StorageResult<()> {
+        // A normal Raft entry cannot establish, replace or prune the epoch.
+        if key == RecordKey::InstallationEpoch || matches!(record, Record::InstallationEpoch(_)) {
+            return Err(StoreError::Corrupt);
+        }
         if let RecordKey::Subject(Subject::Object(Object {
             collection: Collection::Nodes,
             id,
