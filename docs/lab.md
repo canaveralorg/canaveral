@@ -134,8 +134,9 @@ Lima verifies the image before boot. Node 24.11.0 matches CI and is
 verified against the distribution checksums. Cargo uses the copied tree's
 `rust-toolchain.toml`, including its component list. Provisioning installs
 the Linux mesh CI tools (`iproute2`, `tcpdump`, `wireguard-tools` and
-`xxd`), their runtime prerequisites, build tools, QEMU for ARM64 and tools
-for preparing a small native boot fixture. APT resolves package updates
+`xxd`) and their runtime prerequisites, `nftables` for scripted partitions,
+build tools, QEMU for ARM64 and tools for preparing a small native boot
+fixture. APT resolves package updates
 through Ubuntu's signed repositories, so record the actual package and
 kernel versions with each trial.
 
@@ -276,6 +277,98 @@ retain them if another author will reuse them. Local host tests exercise
 the harness against a stubbed `limactl` with
 `node --test tools/lab/lab.test.mjs`, which the required `core/lab-linux`
 and `core/lab-macos` jobs also run.
+
+## Inject faults in two Linux guests
+
+Run `tools/lab/lab fault NAME PEER MODE EVIDENCE_DIR [SECONDS]` for two
+distinct disposable guests that the lab owns, has provisioned, and reports
+as ready and running. `NAME` receives the fault and `PEER` records observer
+timestamps. Use a new evidence directory, with an existing parent outside
+the source tree. Partitions and pauses require a duration of 1–300 seconds.
+The host uses Node.js for millisecond timestamps. Both guests need the
+`/etc/canaveral-lab-guest` marker that the current provisioner installs.
+This command drops packets from `cnv-lab-a` to `cnv-lab-b` for 45 seconds.
+
+```sh
+tools/lab/lab fault cnv-lab-a cnv-lab-b partition-one-way "$TMPDIR/fault-a-to-b" 45
+```
+
+| Mode | Effect |
+| --- | --- |
+| `partition` | Drop IPv4 packets in both directions between the two guests' directly routed `user-v2` addresses. |
+| `partition-one-way` | Drop IPv4 packets from `NAME` to `PEER`. TCP loses acknowledgments and WireGuard can lose both directions when its handshake needs a reply. |
+| `daemon-pause` | Freeze the configured daemon's systemd cgroup, then thaw it. Keep the supervisor in a separate unit. |
+| `daemon-kill` | Send `SIGKILL` to the configured unit's main daemon. The unit's restart policy still applies. |
+| `guest-power-off` | Schedule `systemctl poweroff --force --force --no-wall` inside `NAME` after a short delay to record the request. This skips process termination and filesystem unmounts. The command succeeds when Lima reports `Stopped`. Use `lab start NAME` to boot it again. |
+| `vm-pause` | Pause and resume a dedicated nested KVM/QEMU fixture through its private QMP monitor. |
+
+Partitions require `nftables` in `NAME`. The command discovers both addresses
+and checks direct routes. It refuses a cut if management SSH uses that subnet
+or either guest routes other endpoints through its peer. This excludes the
+routed mesh topology in the three-guest recipe. Its own nftables table
+matches only the selected interfaces and IPv4 address pair. A timed set
+element expires in the guest kernel if table cleanup is interrupted.
+Other addresses, interfaces and traffic in independently routed namespaces
+need their own fixture. Inspect the guest logs for the scoped counters.
+Proof 1.5 still needs a message-level one-way cut that keeps the transport
+usable for traffic in the allowed direction.
+
+Daemon faults require an active systemd service with `canaverald` as its
+main process. The defaults are `canaveral-core.service` and
+`/usr/lib/canaveral-core/canaverald`. Staging a phase1 runtime only copies
+the binaries. Start its daemon as a guest systemd service before injecting
+a daemon fault, and pass the actual service name and executable path on
+the Mac. Use `CANAVERAL_LAB_PROFILE=phase1` with the dedicated
+`CANAVERAL_LAB_HOME` for existing phase1 control and host slots.
+
+```sh
+CANAVERAL_LAB_FAULT_DAEMON_UNIT=phase1-control.service \
+CANAVERAL_LAB_FAULT_DAEMON_BINARY="/opt/canaveral-lab/runtimes/$PIN/canaverald" \
+  tools/lab/lab fault cnv-lab-c1 cnv-lab-h1 daemon-pause "$TMPDIR/pause-c1" 45
+```
+
+Run cuts on different ordered pairs in parallel, even when they share an actor.
+Cuts A→B and B→A can run concurrently. Each uses its own nftables table,
+so either cut can expire or clean up without removing the other's rules.
+Run daemon faults, guest power-offs or fixture pauses concurrently on
+different actors. Give every command its own evidence directory and choose
+a running witness that will stay up. A fault can run while a probe is active
+on the same guests. Lifecycle commands are exclusive with faults and probes.
+
+The guest's transient systemd service enforces the worker deadline and
+performs cleanup after an SSH disconnect.
+If cleanup fails, the actor log reports the retained state directory. After
+checking the fixture identity, retry cleanup inside that guest with
+`sudo bash "$state/worker" restore`, using that directory as `state`.
+
+For `vm-pause`, provide the lab Node executable at
+`/opt/canaveral-lab/bin/node` in the actor guest. Start a standalone
+disposable QEMU fixture with KVM and add
+the following arguments to its launch command inside `NAME`. Create
+`/run/canaveral-lab-qemu` as a root-owned directory with mode `0700`, and
+launch QEMU as root so it owns the socket. Keep the fixture under the
+rehearsal operator's exclusive control until cleanup finishes.
+
+```text
+-name canaveral-lab-fault -qmp unix:/run/canaveral-lab-qemu/qmp.sock,server=on,wait=off
+```
+
+The command checks the fixture name, KVM and run state, and resumes only
+through the same socket. The fixture runs independently of the Canaveral
+supervisor's workload VM. Proofs of supervisor fencing, Linux node suspend
+and macOS sleep need their own workload and timing evidence.
+
+The directory holds `run.log` with the run ID, host timestamps and final
+status, `actor.log` with the affected guest's events, and `peer.log` with
+the witness guest's before and after markers. Guest events include UTC
+and uptime. The host timestamps both sides of each guest call. The two
+readiness samples bound the clock offset within the call duration. Allow
+for that uncertainty when comparing events. For power-off, the actor marker
+records the scheduled method and the host records when it observed Lima's
+stopped status. A preflight refusal or interruption
+can leave partial evidence. The fault logs record injection and cleanup.
+Capture workload, packet delivery and control-plane outcomes separately
+for any D106 run.
 
 ## Reproduce the Linux suites
 
@@ -655,17 +748,65 @@ and its clock are simulated. The source remains available to report its
 halt. Real guest placement, host loss, nested KVM and failover timing
 still require separate rehearsals under D106.
 
+## Check VM expiry in a separate process
+
+The local placement suite above also starts a child process with the
+in-memory driver. The parent runs one SQLite Control voter and contacts it
+over loopback mTLS as a separately enrolled host. The child owns the VM,
+verifies both signed grants and checks the renewed deadline. The parent
+then closes its end of the socket for writing. It stays alive to forward
+the child's stop report. Control must keep the reservation until it commits
+that report.
+
+The Linux variant is ignored by default. Run it only on an approved
+disposable KVM worker as an unprivileged user with read and write access
+to `/dev/kvm`. It needs a private writable `/tmp` and starts one VM with
+one vCPU, 1 GiB of RAM and no network. Use trusted, immutable inputs,
+verify their digests before the run and record them with the source
+revision. Build the helper at that revision with
+`cargo build --locked -p canaveral-vm --example qemu-helper`.
+
+| Environment variables | Required values |
+| --- | --- |
+| `CNV_QEMU_SYSTEM`, `CNV_QEMU_IMG`, `CNV_QEMU_HELPER` | Absolute paths to native QEMU for the host architecture, qemu-img and the watchdog helper |
+| `CNV_QEMU_BASE`, `CNV_QEMU_BASE_SHA256` | Absolute path to a nonempty raw base with all write bits cleared and its SHA-256 in hexadecimal. The driver checks this digest. |
+| `CNV_QEMU_KERNEL`, `CNV_QEMU_INITRD` | Absolute paths to a matching direct-boot kernel and stateless initramfs |
+| `CNV_QEMU_CMDLINE` | Kernel arguments for the guest serial console, for example `console=ttyAMA0 rdinit=/init panic=-1` on ARM64 |
+| `CNV_QEMU_SERIAL_MARKER` | The complete line printed by the guest's init program, `CANAVERAL_PHASE1_BOOT_` followed by the media's 64 hexadecimal digest characters. Keep the guest alive afterwards. |
+
+With the inputs exported, run this single test and retain its output.
+
+```sh
+cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::separate_supervisor_confirms_real_kvm_watchdog_halt \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+Require the boot marker within 30 seconds of the first request. The
+child renews at least 12 seconds after that request. Each lease lasts 90
+seconds from send. With supervisor ticks withheld, the child checks QEMU
+status for that generation after the first deadline. It then leaves the
+driver lock free and checks for the watchdog's matching halt record by
+the renewed deadline plus 2.2 seconds. It must observe `Stopped` before
+the next tick. The timestamps measure observations on the worker's boot
+clock. They do not measure the last guest instruction.
+
+If cleanup cannot verify disposal, retain the printed private directory
+for recovery and check the disposable worker before reuse. This test
+does not exercise a daemon crash, network partition, replacement host or
+platform timing qualification. The phase 1 trials still need timestamps
+from both sides.
+
 ## Rehearsal map
 
 In the two-guest topology, one guest can run several daemons on separate
 addresses with separate state directories. Use distinct Linux namespaces
 for links that need independent faults. Test a clean boot with `stop`
-then `start`. For abrupt loss, forcibly stop only the disposable guest
-playing the lost host, or kill its daemon and guest process to rehearse
-process loss. For a live partition, drop traffic on the selected link
-inside the guest, leaving its supervisor runnable. Freezing processes and
-releasing them after their deadline exercises overdue admission. It does
-not reproduce host suspend, kernel clock behaviour or pre-sleep callbacks.
+then `start`. Use [scripted faults](#inject-faults-in-two-linux-guests)
+for abrupt guest power-off, pairwise partitions and installed daemon
+loss while the supervisor remains runnable. A nested QEMU pause can
+exercise overdue admission. Host suspend, kernel clock behaviour and
+pre-sleep callbacks require their own trials.
 
 The components below name the crates, daemon modules and models each
 proof exercises. **Partly** means the lab can run
@@ -677,7 +818,7 @@ the exact workload and timing requirements.
 | --- | --- | --- | --- | --- |
 | 0. Single-node install | Partly | `canaveral-install` | A fresh Linux guest runs both roles under systemd. The guest CLI creates an organisation, project and key and checks them after a cold boot. For release evidence use the [Linux x86-64 and arm64](#phase-0-linux-installer-trial) or [macOS](#phase-0-macos-installer-trial) installer trial. | [`installer`](evidence.md#matrix), [`daemon`](evidence.md#matrix) |
 | 1.1 Three voters, host power loss | Partly | `canaveral-store`, `canaveral-domain` scheduler, `canaverald` heartbeats, `canaveral-vm` | Guest A holds three separate voter processes and a replacement host, guest B the original KVM VM. Stop B abruptly. Voters share a physical failure domain. | [`cluster`](evidence.md#matrix), [`vm-qemu`](evidence.md#matrix) |
-| 1.2 Live partition, then paused and killed daemon | Partly | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon stopped by SIGSTOP and SIGKILL. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
+| 1.2 Live partition, then paused and killed daemon | Partly | `canaveral-mesh`, `canaverald` heartbeats, `canaveral-vm` | Guest A holds control and the replacement host, B the original host and its QEMU watchdog. Drop only the link inside B, then repeat with B's daemon frozen and then killed in separate runs. The Mac-native command separately tests the Apple helper's deadline after its launcher dies. End-to-end fencing before replacement needs integration. | [`lease`](evidence.md#matrix), [`mesh`](evidence.md#matrix) |
 | 1.3 Sleep past deadline and wake | Partly | `canaveral-supervisor`, `canaveral-vm`, `canaveral-mesh` | Guest A holds control, B the VM. Exercise overdue resume with B's workload frozen and authority withdrawn. Real sleep, pre-sleep pause hooks, elapsed-time semantics and mesh re-admission need native suspend and integrated wiring. | [`lease`](evidence.md#matrix) |
 | 1.4 Deposed leader still receives heartbeats | Partly | `canaveral-store`, `canaverald` heartbeats, `canaveral-supervisor` | The [local tests](#check-a-planned-vm-move-locally) check refusal and simulated expiry. Repeat with a real VM. Put the old voter and host in B, two voters in A. Cut quorum traffic while keeping host-to-old-leader traffic. Record the last grant and confirmed halt on both sides. | [`cluster`](evidence.md#matrix), [`lease`](evidence.md#matrix) |
 | 1.5 Sequential leader losses and one-way split | Partly | `canaverald`, `canaveral-store`, `src/core/cluster/models/lease`, `canaveral-mesh` | The [local tests](#check-a-planned-vm-move-locally) cover successive elections and a separate one-way cut with a simulated VM. Repeat with at least three voter processes across A and B. Rotate the isolated voter, then drop selected directions at guest namespace boundaries. Show the real source stopped before its replacement ran. | [`cluster`](evidence.md#matrix) |
