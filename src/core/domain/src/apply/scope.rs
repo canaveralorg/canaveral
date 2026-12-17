@@ -432,6 +432,7 @@ pub(crate) fn handler_owner(mutation: &Mutation) -> Owner {
         | M::DiscardVolumeCopy { .. }
         | M::ClearVolumeHold { .. } => Owner::Storage,
         M::CreatePermanent { object, .. }
+        | M::CreateClusterVm { object, .. }
         | M::EditPermanent { object, .. }
         | M::DeletePermanent { object }
         | M::ManagePermanent { object, .. }
@@ -463,6 +464,7 @@ pub(crate) fn handler_owner(mutation: &Mutation) -> Owner {
         | M::RemoveNode { .. }
         | M::RotateNodeIdentity { .. }
         | M::AssignPermanent { .. }
+        | M::WithdrawUnadmittedVm { .. }
         | M::Assign { .. }
         | M::SetPlacementHold { .. }
         | M::Unassign { .. }

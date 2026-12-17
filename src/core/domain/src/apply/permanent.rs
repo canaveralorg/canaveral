@@ -479,6 +479,10 @@ fn reconcile_key(object: Object) -> RecordKey {
     )))
 }
 
+pub(super) fn cluster_vm_host(node: &Node) -> bool {
+    !node.cluster.roles.control && node.cluster.roles.host.contains(&HostRole::Vm)
+}
+
 pub(super) fn protection(
     reader: &impl Reader,
     object: Object,
@@ -1303,7 +1307,6 @@ fn apply_run_update(
                 return Err(ErrorCode::PermanentReportAuthority.into());
             };
             if value.spec.kind() != PermanentKind::Vm
-                || work.permit.protection != PermanentProtection::Local
                 || work.permit.reservation_revision.is_none()
                 || report_permit(reader, work.object, work.replica)? != Some(work.permit)
                 || execution.node != work.node()
@@ -1734,8 +1737,9 @@ fn authorise(
     let runnable = match permit {
         Some(grant)
             if grant.node == actor
-                && protection == PermanentProtection::Local
-                && grant.protection == PermanentProtection::Local
+                && grant.protection == protection
+                && (protection == PermanentProtection::Local
+                    || (resource.spec.cluster_vm() && cluster_vm_host(&caller)))
                 && !visible_runs.iter().any(|run| {
                     run.work.replica == replica && (run.work.permit.id != grant.id || run.retiring)
                 })
@@ -2077,6 +2081,12 @@ pub(super) fn bind_slot(
         }
         Some(_) => return Err(StoreError::Corrupt.into()),
     };
+    if protection(reader, slot.object)? == PermanentProtection::FailoverProtected
+        && value.spec.kind() == PermanentKind::Vm
+        && !(value.spec.cluster_vm() && cluster_vm_host(node))
+    {
+        return Err(ErrorCode::NoEligibleNode.into());
+    }
     let expected = value.spec.placement_for(value.project, node);
     if value.state != PermanentState::Desired
         || value.generation != slot.generation
@@ -2138,6 +2148,7 @@ pub(super) fn prepare(
     use Mutation::*;
     let object = match command.mutation {
         CreatePermanent { object, .. }
+        | CreateClusterVm { object, .. }
         | EditPermanent { object, .. }
         | DeletePermanent { object }
         | ManagePermanent { object, .. }
@@ -2162,6 +2173,9 @@ pub(super) fn prepare(
     if matches!(
         command.mutation,
         CreatePermanent {
+            manager: PermanentManager::Stack { .. },
+            ..
+        } | CreateClusterVm {
             manager: PermanentManager::Stack { .. },
             ..
         } | EditPermanent {
@@ -2215,9 +2229,21 @@ pub(super) fn prepare(
             return Ok(plan);
         }
     }
-    if let CreatePermanent { spec, manager, .. } = &command.mutation {
+    if let CreatePermanent { spec, manager, .. } | CreateClusterVm { spec, manager, .. } =
+        &command.mutation
+    {
         required(reader, project_object(project))?;
         validate_spec(kind, spec, *manager)?;
+        if matches!(command.mutation, CreateClusterVm { .. }) {
+            if !spec.cluster_vm() {
+                return Err(ErrorCode::InvalidRequest.into());
+            }
+            put_protection(
+                &mut plan,
+                object,
+                Some(PermanentProtection::FailoverProtected),
+            );
+        }
         if object.id.is_nil() {
             return Err(ErrorCode::InvalidRequest.into());
         }
@@ -2309,6 +2335,9 @@ pub(super) fn prepare(
         SetPermanentProtection {
             protection: class, ..
         } => {
+            if kind == PermanentKind::Vm {
+                return Err(ErrorCode::InvalidRequest.into());
+            }
             if value.state != PermanentState::Desired {
                 return Err(ErrorCode::PermanentBusy.into());
             }
@@ -2326,6 +2355,11 @@ pub(super) fn prepare(
             merge_patch(&mut merged, patch);
             let spec = PermanentSpec::decode_write(merged)?;
             validate_spec(kind, &spec, *manager)?;
+            let cluster_vm = kind == PermanentKind::Vm
+                && protection(reader, object)? == PermanentProtection::FailoverProtected;
+            if cluster_vm && !spec.cluster_vm() {
+                return Err(ErrorCode::InvalidRequest.into());
+            }
             if value.state == PermanentState::Deleting {
                 return Err(ErrorCode::PermanentBusy.into());
             }
@@ -2364,11 +2398,12 @@ pub(super) fn prepare(
                         )?;
                     }
                 } else {
-                    let first = if value.spec.placement_shape() == spec.placement_shape() {
-                        spec.replica_count()
-                    } else {
-                        0
-                    };
+                    let first =
+                        if cluster_vm || value.spec.placement_shape() == spec.placement_shape() {
+                            spec.replica_count()
+                        } else {
+                            0
+                        };
                     ensure_unbound(&mut plan, reader, object, &value, first)?;
                     let mut runs = runs(reader, object)?;
                     if prune_runs(&mut plan, reader, object, &value, &mut runs, |run| {
@@ -2438,6 +2473,12 @@ pub(super) fn prepare(
                 return Err(ErrorCode::PermanentBusy.into());
             }
             let host = active_host(reader, *node)?;
+            if kind == PermanentKind::Vm
+                && protection(reader, object)? == PermanentProtection::FailoverProtected
+                && !(value.spec.cluster_vm() && cluster_vm_host(&host))
+            {
+                return Err(ErrorCode::NoEligibleNode.into());
+            }
             let reservation_revision =
                 reservation_for_permit(reader, object, &value, *replica, &host)?;
             if let Some(previous) = report_permit(reader, object, *replica)? {

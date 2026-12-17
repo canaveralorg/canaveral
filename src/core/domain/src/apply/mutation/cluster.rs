@@ -262,6 +262,9 @@ pub(in crate::apply) fn cluster_guard(
         Mutation::RotateNodeIdentity { node, .. } if matches!(identity, Identity::Node(_)) => {
             guard_node(reader, identity, *node, false)?;
         }
+        Mutation::WithdrawUnadmittedVm { work } => {
+            guard_node(reader, identity, work.node(), true)?;
+        }
         Mutation::AssignPermanent { node, .. }
         | Mutation::Assign { node, .. }
         | Mutation::Unassign { node, .. }
@@ -533,6 +536,27 @@ pub(in crate::apply) fn prepare(
             }
             let mut ledger = node_ledger(reader, node.node_id)?;
             if let Some(roles) = roles {
+                if roles.control && !value.cluster.roles.control {
+                    for (&workload, reservation) in &ledger.reservations {
+                        if reservation.role != HostRole::Vm {
+                            continue;
+                        }
+                        let Some(slot) = replacement_reservation(reader, workload)? else {
+                            continue;
+                        };
+                        if matches!(
+                            slot.object.collection,
+                            Collection::Permanent {
+                                resource_kind: PermanentKind::Vm,
+                                ..
+                            }
+                        ) && permanent::protection(reader, slot.object)?
+                            == PermanentProtection::FailoverProtected
+                        {
+                            return Err(ErrorCode::RoleHasReservations.into());
+                        }
+                    }
+                }
                 if !roles.control {
                     protect_control(reader, &value)?;
                     value.cluster.control_ca = None;
@@ -1334,15 +1358,11 @@ pub(in crate::apply) fn replacement_reservation(
     }
 }
 
-pub(in crate::apply) fn mark_replaced_vm_fenced(
-    tx: &mut impl Transaction,
-    permit: ReportPermit,
-    loss: u64,
-) -> StorageResult<()> {
-    tx.put(
+pub(in crate::apply) fn fence_vm_permit(plan: &mut Plan, permit: ReportPermit) {
+    plan.put(
         RecordKey::PermanentExecutionFence(permit.id),
-        Record::ExecutionRevision(loss),
-    )
+        Record::ExecutionRevision(permit.id),
+    );
 }
 
 /// Cluster's half of an unassignment: releases the reservation and prunes

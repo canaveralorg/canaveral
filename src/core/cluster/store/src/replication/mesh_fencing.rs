@@ -24,6 +24,7 @@ pub(crate) enum MeshFenceCommand {
         loss: canaveral_domain::LeasePosition,
     },
     Replace(Box<super::replacement::ReplacementCommand>),
+    ReleaseLostVm(Box<super::replacement::ReplacementCommand>),
     ReadBack {
         origin: PeerIdentity,
         survivor: NodeActor,
@@ -66,7 +67,10 @@ pub(crate) fn apply(
             return apply(tx, rows, position, MeshFenceCommand::Revoke(target));
         }
         MeshFenceCommand::Replace(command) => {
-            return super::replacement::apply(tx, rows, position, *command);
+            return super::replacement::apply(tx, rows, position, *command, false);
+        }
+        MeshFenceCommand::ReleaseLostVm(command) => {
+            return super::replacement::apply(tx, rows, position, *command, true);
         }
         MeshFenceCommand::Revoke(target) => {
             if fences

@@ -7,14 +7,12 @@
 //! themselves are sealed in [`records`].
 use crate::apply::{OwnerView, Staged};
 use crate::persistence::installation_epoch;
-#[cfg(test)]
-use crate::LEASE_EPOCH;
 use crate::{
     permanent_assignment, Collection, Command, ErrorCode, Fingerprint, HostContact, HostRole,
     LeaseAdmission, LeaseBinding, LeaseLedger, LeaseRefusal, LeaseRenewal, Mutation, Node,
     NodeActor, NodeState, Object, PermanentKind, PermanentProtection, PermanentState,
     PermanentWork, ProjectScope, Reader, Record, RecordKey, RemotePlacement, RemoteResult,
-    Resource, StorageResult, StoreError, Subject, LEASE_DURATION_NS,
+    Resource, StorageResult, StoreError, Subject, Version, LEASE_DURATION_NS,
 };
 use uuid::Uuid;
 
@@ -226,6 +224,13 @@ pub(crate) fn live_vm_admission(
         return Err(StoreError::Corrupt);
     }
     Ok((!entry.retired()).then_some(entry))
+}
+
+pub(crate) fn permit_has_admission(
+    view: &OwnerView<'_>,
+    permit_id: Version,
+) -> StorageResult<bool> {
+    view.contains(&PermitId::new(permit_id))
 }
 
 pub(crate) fn vm_admission_retirement(
@@ -499,7 +504,6 @@ pub(crate) fn check_admission(
                 permit.id == admission.permit_id
                     && permit.node == execution.node
                     && permit.generation == execution.generation
-                    && permit.protection == PermanentProtection::Local
                     && permit.reservation_revision.is_some()
             }) else {
                 return Ok(Err(LeaseRefusal::ExecutionMismatch));
@@ -734,7 +738,7 @@ mod tests {
                 node: ACTOR,
                 generation: 9,
                 execution_generation: Uuid::from_u128(12),
-                epoch: LEASE_EPOCH,
+                epoch: crate::INITIAL_EPOCH,
                 boot_origin: Uuid::from_u128(13),
                 supervisor_origin: 14,
             },

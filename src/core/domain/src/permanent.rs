@@ -314,6 +314,15 @@ pub struct PermanentExecution {
 }
 
 impl PermanentSpec {
+    /// The stateless shape accepted by the cluster VM lane.
+    pub fn cluster_vm(&self) -> bool {
+        matches!(&self.workload, PermanentConfig::Vm(vm)
+            if matches!(vm.boot, crate::VmBoot::Linux { .. })
+                && vm.volumes.is_empty()
+                && vm.secrets.is_empty()
+                && vm.resources.gpu_memory_bytes == 0)
+    }
+
     pub fn volume_ids(&self) -> BTreeSet<Uuid> {
         match &self.workload {
             PermanentConfig::Vm(vm) => canaveral_domain_compute::vm_volume_ids(vm),

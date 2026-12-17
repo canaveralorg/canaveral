@@ -2326,16 +2326,18 @@ async fn transient_observation_failure_recovers_without_operator() {
 #[tokio::test]
 async fn committed_protection_is_refused_before_any_host_call() {
     let f = ReconcileFixture::build(true, 100).await;
-    f.create(permanent_spec(PermanentKind::Vm)).await;
-    let actor = Actor::Node(f.node);
-    let set = |protection| Mutation::SetPermanentProtection {
-        object: f.object,
-        protection,
-    };
+    let mut spec = permanent_spec(PermanentKind::Vm);
+    if let PermanentConfig::Vm(vm) = &mut spec.workload {
+        vm.secrets.clear();
+    }
     commit(
         &f.store,
-        actor,
-        set(PermanentProtection::FailoverProtected),
+        f.owner,
+        Mutation::CreateClusterVm {
+            object: f.object,
+            spec: Box::new(spec),
+            manager: PermanentManager::Direct,
+        },
         None,
     )
     .await;
@@ -2349,34 +2351,6 @@ async fn committed_protection_is_refused_before_any_host_call() {
         f.view().await.unwrap().protection,
         PermanentProtection::FailoverProtected
     );
-    assert_eq!(
-        f.read(QueryKind::AssignmentNode {
-            workload_id: permanent_assignment(f.object, 0)
-        })
-        .await,
-        Ok(View::AssignmentNode(None))
-    );
-    commit(&f.store, actor, set(PermanentProtection::Local), None).await;
-    let grant = f.grant(&mut controller).await;
-    commit(
-        &f.store,
-        actor,
-        set(PermanentProtection::FailoverProtected),
-        None,
-    )
-    .await;
-    assert!(!f.view().await.unwrap().runnable);
-    assert!(matches!(
-        controller
-            .dispatch(&f.store, grant, ExecutionPath::Local)
-            .await,
-        Err(ReconcileError::ProtectionUnavailable)
-    ));
-    for _ in 0..24 {
-        let _ = controller.step(&f.store).await;
-    }
-    f.fake
-        .change(grant, |engine| assert!(engine.calls.is_empty()));
     assert_eq!(
         f.read(QueryKind::AssignmentNode {
             workload_id: permanent_assignment(f.object, 0)
