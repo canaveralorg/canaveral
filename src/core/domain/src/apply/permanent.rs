@@ -229,12 +229,22 @@ fn confirmed_stop(
     let Some(permit) = report_permit(reader, object, replica)? else {
         return Ok(true);
     };
-    if value.observed.iter().any(|report| {
+    if let Some(report) = value.observed.iter().find(|report| {
         report.replica == replica
             && report.permit_id == permit.id
             && report.state == ReplicaState::Stopped
     }) {
-        return Ok(true);
+        let work = PermanentWork {
+            object,
+            replica,
+            permit,
+        };
+        if report.stop_evidence == Some(StopEvidence::ExitConfirmed)
+            || crate::cluster_records::live_vm_admission(&OwnerView::reader(reader), work)?
+                .is_none()
+        {
+            return Ok(true);
+        }
     }
     Ok(execution_fenced(reader, permit)?)
 }
@@ -1080,6 +1090,12 @@ fn accept_observation(
         Absent | Stopped if live && sample.uncertain_if_live => Some(ReplicaState::Uncertain),
         _ => None,
     };
+    if state == Some(ReplicaState::Stopped)
+        && run.first_dispatch.is_none()
+        && crate::cluster_records::live_vm_admission(&plan.view(reader), work)?.is_some()
+    {
+        return Err(ErrorCode::PermanentBusy.into());
+    }
     let changed = state.is_some_and(|state| {
         previous.is_none_or(|last| {
             last.state != state
@@ -1201,8 +1217,12 @@ fn change_run(
         if run.work != work {
             return Err(ErrorCode::PermanentReportAuthority.into());
         }
-    } else if !matches!(change, RunChange::Update(PermanentRunUpdate::Track { .. }))
-        || report_permit(reader, work.object, work.replica)? != Some(work.permit)
+    } else if !matches!(
+        change,
+        RunChange::Update(
+            PermanentRunUpdate::Track { .. } | PermanentRunUpdate::AbandonVmStart { .. }
+        )
+    ) || report_permit(reader, work.object, work.replica)? != Some(work.permit)
     {
         return Err(ErrorCode::PermanentReportAuthority.into());
     }
@@ -1215,19 +1235,19 @@ fn change_run(
         sample: None,
         exit: None,
     });
-    if before.is_none() {
-        if runs.len() >= MAX_TRACKED_RUNS {
-            return Err(ErrorCode::PermanentBusy.into());
-        }
-        plan.put(run_key(work), Record::PermanentWork(work));
-    }
     let reported = has_run_report(value, work);
     let (after, report_changed, freshness_changed) =
         apply_run_update(plan, reader, Some(value), run, change, reported)?;
     if after == before {
-        return Ok(false);
+        return Ok(before.is_none() && report_changed);
     }
     if let Some(run) = after {
+        if before.is_none() {
+            if runs.len() >= MAX_TRACKED_RUNS {
+                return Err(ErrorCode::PermanentBusy.into());
+            }
+            plan.put(run_key(work), Record::PermanentWork(work));
+        }
         runs.insert(work.permit.id, run);
     } else {
         plan.put(run_key(work), Record::Pruned);
@@ -1275,6 +1295,40 @@ fn apply_run_update(
         _ => ExitObservation::Member,
     };
     let update = match change {
+        RunChange::Update(PermanentRunUpdate::AbandonVmStart { execution }) => {
+            let Some(value) = value.as_ref() else {
+                return Err(ErrorCode::PermanentReportAuthority.into());
+            };
+            if value.spec.kind() != PermanentKind::Vm
+                || work.permit.protection != PermanentProtection::Local
+                || work.permit.reservation_revision.is_none()
+                || report_permit(reader, work.object, work.replica)? != Some(work.permit)
+                || execution.node != work.node()
+                || execution.workload_id != permanent_assignment(work.object, work.replica)
+                || execution.generation != work.generation()
+                || execution.epoch != LEASE_EPOCH
+                || execution.execution_generation.is_nil()
+                || execution.boot_origin.is_nil()
+                || execution.supervisor_origin == 0
+                || !matches!(
+                    reader.get(&RecordKey::Subject(Subject::Installation))?,
+                    Some(Record::Resource(Resource::Installation(installation)))
+                        if installation.id == execution.installation_id
+                )
+                || crate::cluster_records::live_vm_admission(&plan.view(reader), work)?
+                    .is_some_and(|entry| entry.admission().execution != execution)
+            {
+                return Err(ErrorCode::PermanentReportAuthority.into());
+            }
+            if !unobserved || run.hold.is_some() {
+                return Err(ErrorCode::PermanentBusy.into());
+            }
+            // A committed stop also makes a delayed first admission for this
+            // permit ineligible if the original request never reached apply.
+            retire_vm_admission(plan, reader, work)?;
+            run.retiring = true;
+            PermanentRunUpdate::Cleaned
+        }
         RunChange::Update(update) => update,
         RunChange::RemoteExit(sample) => {
             // A remote exit receipt follows confirmed host cleanup. A
@@ -1337,6 +1391,7 @@ fn apply_run_update(
         }
     };
     let after = match update {
+        PermanentRunUpdate::AbandonVmStart { .. } => unreachable!("checked above"),
         PermanentRunUpdate::Track { retiring } => {
             if retiring && !run.retiring {
                 run.retiring = true;
@@ -2453,6 +2508,12 @@ pub(super) fn prepare(
                 permit,
             };
             if report.state == ReplicaState::Stopped {
+                if report.stop_evidence != Some(StopEvidence::ExitConfirmed)
+                    && crate::cluster_records::live_vm_admission(&plan.view(reader), work)?
+                        .is_some()
+                {
+                    return Err(ErrorCode::PermanentReportAuthority.into());
+                }
                 retire_vm_admission(&mut plan, reader, work)?;
                 if has_reported_stop(&value, report) {
                     plan.outcome = Applied::Resource(Resource::Permanent(Box::new(value)));

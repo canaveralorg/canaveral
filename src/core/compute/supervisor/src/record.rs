@@ -16,7 +16,9 @@ const MAGIC: &[u8; 4] = b"CNVS";
 // Version 4 stores displaced runs as a set and derives execution bounds from halt proof.
 // Version 5 adds the supervisor token that scopes every driver mutation.
 // Version 6 retains monotonic renewal floors across interrupted record publication.
-const VERSION: u8 = 6;
+// Version 7 allows a pending start to name its reserved generation.
+const VERSION: u8 = 7;
+const PREVIOUS_VERSION: u8 = 6;
 const HEADER: usize = MAGIC.len() + 1 + 32;
 const MAX_SIZE: usize = 1024 * 1024;
 pub const EXPIRY_BATCH: usize = 32;
@@ -174,6 +176,7 @@ pub enum RecordError {
     Io(io::Error),
     Malformed,
     UnsupportedVersion(u8),
+    WrittenByNewerSupervisor(u8),
     Checksum,
     ReceiptMismatch,
 }
@@ -218,7 +221,7 @@ impl Record {
         Ok(record)
     }
 
-    /// Read only the target and token of a current-version record whose
+    /// Read only the target and token of a supported record whose
     /// checksum matches, without any evidence or rollback check.
     pub fn containment(bytes: &[u8]) -> Result<Containment, RecordError> {
         serde_json::from_slice(Self::checksummed(bytes)?).map_err(|_| RecordError::Malformed)
@@ -229,7 +232,10 @@ impl Record {
             return Err(RecordError::Malformed);
         }
         let version = bytes[MAGIC.len()];
-        if version != VERSION {
+        if version > VERSION {
+            return Err(RecordError::WrittenByNewerSupervisor(version));
+        }
+        if !matches!(version, PREVIOUS_VERSION | VERSION) {
             return Err(RecordError::UnsupportedVersion(version));
         }
         let (header, payload) = bytes.split_at(HEADER);
@@ -1065,9 +1071,7 @@ mod tests {
         }
     }
 
-    /// Pins the bytes of the authority record: magic `CNVS`, version 6, the
-    /// SHA-256 of the payload, then the JSON payload. Changing them needs a
-    /// new version and a migration, never an edit of this constant alone.
+    /// Pins the v6 bytes and checks that v7 uses the same payload.
     #[test]
     fn cnvs_golden() {
         // Magic, version byte and SHA-256 digest.
@@ -1081,7 +1085,10 @@ mod tests {
         // golden:end supervisor-cnvs-header
         const PAYLOAD: &str = include_str!("../tests/fixtures/record-cnvs-v6.json");
         let record = golden_record();
-        let encoded = record.encode().unwrap();
+        let mut encoded = record.encode().unwrap();
+        assert_eq!(encoded[4], 7);
+        assert_eq!(Record::decode(&encoded).unwrap(), record);
+        encoded[4] = PREVIOUS_VERSION;
         assert_eq!(golden_hex(&encoded[..HEADER_LEN]), HEADER);
         assert_eq!(
             std::str::from_utf8(&encoded[HEADER_LEN..]).unwrap(),
@@ -1098,7 +1105,7 @@ mod tests {
             }
         );
 
-        // Every earlier version of the same magic is refused, not migrated.
+        // Versions before transition receipts are refused.
         for version in 1..6 {
             let mut predecessor = golden.clone();
             predecessor[4] = version;
@@ -1107,12 +1114,39 @@ mod tests {
                 Err(RecordError::UnsupportedVersion(found)) if found == version
             ));
         }
+        let mut newer = golden.clone();
+        newer[4] = VERSION + 1;
+        assert!(matches!(
+            Record::decode(&newer),
+            Err(RecordError::WrittenByNewerSupervisor(8))
+        ));
+        assert!(matches!(
+            Record::containment(&newer),
+            Err(RecordError::WrittenByNewerSupervisor(8))
+        ));
         for length in 0..golden.len() {
             assert!(
                 Record::decode(&golden[..length]).is_err(),
                 "a record truncated to {length} bytes decoded"
             );
         }
+    }
+
+    #[test]
+    fn file_store_upgrades_v6_through_the_existing_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = FileStore::new(dir.path().join("authority"));
+        let original = golden_record();
+        let mut v6 = original.encode().unwrap();
+        v6[4] = PREVIOUS_VERSION;
+        std::fs::write(&store.path, &v6).unwrap();
+        std::fs::write(store.receipt(), Sha256::digest(v6)).unwrap();
+        assert_eq!(store.load().unwrap(), original);
+        assert_eq!(store.containment().unwrap().target, original.target);
+
+        store.save(&original).unwrap();
+        assert_eq!(store.read().unwrap()[4], VERSION);
+        assert_eq!(store.load().unwrap(), original);
     }
 
     /// Pins the bytes of the transition receipt: magic `CNVT`, the SHA-256
