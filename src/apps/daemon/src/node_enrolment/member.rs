@@ -1524,7 +1524,9 @@ pub(super) async fn contact_placement(
         #[cfg(test)]
         let expected = if matches!(
             &request,
-            placement::Request::AuthorizeVm { .. } | placement::Request::ReportVmStop { .. }
+            placement::Request::AuthorizeVm { .. }
+                | placement::Request::ReportVmStop { .. }
+                | placement::Request::AbandonVmStart { .. }
         ) && state.authorities.len() == 4
             && state.checkpoint.as_ref().is_some_and(|checkpoint| {
                 checkpoint.validates_pins(state.installation_id, &state.authorities)

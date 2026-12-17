@@ -33,3 +33,4 @@ x509-parser = "0.18.1"
 # The domain's own tests use Cluster's test-only helpers.
 canaveral-domain-cluster = { path = "../cluster/placement", features = ["testing"] }
 serde_yaml_ng = "0.10"
+uuid = { workspace = true, features = ["v4"] }
