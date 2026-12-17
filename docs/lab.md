@@ -838,6 +838,77 @@ does not exercise a daemon crash, network partition, replacement host or
 platform timing qualification. The phase 1 trials still need timestamps
 from both sides.
 
+## Move between separate VM supervisors
+
+Run the portable test on a development machine with loopback available.
+
+```sh
+cargo test --locked -p canaverald --bin canaverald \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::separate_supervisors_move_only_after_a_committed_halt \
+  -- --exact --nocapture --test-threads=1
+```
+
+The coordinator runs four SQLite voters in one process with in-memory
+Raft links. It represents two separately enrolled hosts over loopback
+mTLS. Each host has a separate supervisor process, simulated VM and
+private relay. The destination connects at the start but receives no
+work until the source supervisor returns a confirmed stop, Control
+commits it, all four voters apply the retirement and Control issues a
+new permit. Both supervisors verify their grants and wait for an
+independent halt as in the expiry test. The coordinator retries the
+source stop and checks the destination admission on every voter.
+
+The ignored Linux case needs an operator-approved launcher, two
+disposable KVM workers and trusted management relays. Build the same
+daemon test binary with `native-host-fixture` at one pinned revision for
+all three processes. On each, select just this test.
+
+```sh
+"$test_binary" --ignored --exact --nocapture --test-threads=1 \
+  node_enrolment::control::renewal_tests::vm_placement_tests::process::handoff::real_kvm_move_between_supervisors
+```
+
+| Input | Value |
+| --- | --- |
+| `CNV_TEST_MOVE_RUN` | One fresh nonzero UUID shared by the three processes |
+| `CNV_TEST_MOVE_DIRECTORY` | A fresh short absolute directory on each system, owned by that worker, mode 0700, retained after exit |
+| `CNV_TEST_MOVE_ROLE` | `control` on the coordinator, `source` on h1 and `destination` on h2 |
+| `CNV_TEST_MOVE_MEDIA_SHA256` | Expected media identity on the coordinator, 64 hexadecimal digits |
+
+Supply the expiry test's QEMU inputs on both hosts. Mount the base,
+kernel and initramfs read-only for the entire run. Use canonical paths
+with write bits cleared and keep the backing files immutable on the
+launcher. Compute the identity with SHA-256
+over the ASCII string `canaveral-vm-move-v1`, one zero byte and six
+raw SHA-256 digests in order. Hash the raw base, kernel, initramfs,
+Rust architecture name (such as `aarch64`), command line and boot marker.
+Use UTF-8 without an added newline for text. Both owners hash their
+inputs before placement. The coordinator also rejects a destination
+claim with the source boot identity. Record the worker mapping separately.
+Two boot identities alone cannot establish physical separation.
+
+Start Control first. It binds `source.sock` and `destination.sock` and
+allows 45 seconds for both connections. Relay each socket to the matching
+name in the owner's directory before starting that owner. Keep the local
+relay and test under the same UID. Verify half-close in both directions
+before the run. The owner must see EOF within eight seconds of receiving
+its renewal and still be able to return the halt report after expiry.
+Allow 300 seconds per placement and 645 seconds overall for Control,
+plus time for external setup and cleanup.
+
+Require three successful exits and retain `control.json`, `source.json`
+and `destination.json` with the build and worker records. Match the run,
+slot, media digest bytes, workload, host, boot identity, execution and
+permit. Each owner saves its boot marker time, deadlines and halt
+observations before cleanup. Compare times only within that boot.
+Use the coordinator's grant positions and subsequent read barriers to
+order retirement, reissue and release. A barrier bounds when an operation
+had applied. Only the grants give exact renewal positions.
+
+This is a planned stateless restart with a cooperative source. Unexpected
+host loss, independent voter machines, workload networking, storage
+exclusion and live migration remain outside this check.
+
 ## Rehearsal map
 
 In the two-guest topology, one guest can run several daemons on separate
