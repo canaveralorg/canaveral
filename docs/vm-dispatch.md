@@ -22,8 +22,8 @@ The enrolled daemon pages its committed offers over placement mTLS. Each offer
 reads the spec, permit, generation and any replacement execution UUID together.
 Initial placement, moves and replacements share dispatch.
 
-Before emitting a cluster VM create, unadmitted-permit withdrawal or loss-only
-release, the leader must wait for the committed VM dispatch gate. Activation
+Before emitting a cluster VM create, an unadmitted-permit withdrawal, a
+loss-only release or a replacement with a recent-host check, the leader must wait for the committed VM dispatch gate. Activation
 requires a stable membership, failover enabled at creation and support from
 every voter. The leader checks support on fresh authenticated Raft TLS
 connections that negotiate `canaveral-store/30-vm-dispatch` and commits the exact
