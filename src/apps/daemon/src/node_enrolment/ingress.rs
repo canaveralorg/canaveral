@@ -1,5 +1,5 @@
 use super::*;
-use canaverald::ingress::{Clock, Platform, Refusal, Report};
+use canaverald::ingress::{Clock, Horizon, Platform, Refusal, Report};
 use std::collections::{BTreeMap, BTreeSet};
 
 // Up to 512 TCP publications plus bounded HTTP-01 grants with explicit addresses.
@@ -41,6 +41,10 @@ pub(super) struct Reply {
     pub recipient: SubjectId,
     pub controller: NodeActor,
     pub projection: Option<Box<IngressProjection>>,
+    /// Applied Raft position read before the projection was committed. The
+    /// projection includes all changes through at least this position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<CertificateDelivery>,
 }
@@ -92,6 +96,7 @@ impl Reply {
             && self.recipient == recipient
             && self.controller == controller
             && self.projection.is_none()
+            && self.mesh_revision.is_none()
             && self
                 .certificate
                 .as_ref()
@@ -110,11 +115,37 @@ impl Reply {
             && self.controller == controller
             && self.certificate.is_none()
             && self.projection.is_some() == snapshot
+            && self.mesh_revision.is_some() == snapshot
             && self.projection.as_ref().is_none_or(|projection| {
                 projection.version == INGRESS_PROJECTION_VERSION
                     && projection.node == recipient.actor()
             })
     }
+}
+
+fn lease_horizon(
+    clock: &dyn Clock,
+    boot: Uuid,
+    sent: u64,
+    mesh_revision: Option<u64>,
+    grant: mesh::Grant,
+) -> Option<Horizon> {
+    let (observed_boot, now) = clock.sample()?;
+    let deadline: u64 = grant.deadline.as_nanos().try_into().ok()?;
+    let remaining = deadline.checked_sub(now)?;
+    if boot != grant.boot
+        || boot != observed_boot
+        || now < sent
+        || mesh_revision? < grant.revision?
+        || remaining < INGRESS_ACTIVATION_MARGIN_SECONDS * 1_000_000_000
+    {
+        return None;
+    }
+    Some(Horizon {
+        boot,
+        sent_nanos: sent,
+        lease_deadline_nanos: deadline,
+    })
 }
 
 pub(super) async fn exchange(
@@ -196,7 +227,7 @@ pub(super) async fn drive<F, Fut, P, Probe>(
     F: FnMut(Request) -> Fut,
     Fut: std::future::Future<Output = Result<Reply, Failure>>,
     P: FnMut(Uuid) -> Probe,
-    Probe: std::future::Future<Output = Option<u64>>,
+    Probe: std::future::Future<Output = Option<mesh::Grant>>,
 {
     let Some(platform) = platform else {
         return std::future::pending::<()>().await;
@@ -223,7 +254,7 @@ async fn drive_platform<F, Fut, P, Probe>(
     F: FnMut(Request) -> Fut,
     Fut: std::future::Future<Output = Result<Reply, Failure>>,
     P: FnMut(Uuid) -> Probe,
-    Probe: std::future::Future<Output = Option<u64>>,
+    Probe: std::future::Future<Output = Option<mesh::Grant>>,
 {
     let mut retry = Duration::from_millis(700);
     loop {
@@ -297,9 +328,9 @@ where
     F: FnMut(Request) -> Fut,
     Fut: std::future::Future<Output = Result<Reply, Failure>>,
     P: FnMut(Uuid) -> Probe,
-    Probe: std::future::Future<Output = Option<u64>>,
+    Probe: std::future::Future<Output = Option<mesh::Grant>>,
 {
-    use canaverald::ingress::{Engine, Horizon};
+    use canaverald::ingress::Engine;
     let engine = Engine::spawn(recipient.actor(), clock.clone(), platform.connector())
         .map_err(|_| local("could not start ingress forwarding reactor"))?;
     let file = directory.join("ingress-withdrawals.json");
@@ -383,24 +414,14 @@ where
                 }));
             continue;
         }
-        let Some((probe_boot, probe_start)) = clock.sample() else {
+        let Some(grant) = probe(reply.controller.node_id).await else {
             continue;
         };
-        let Some(remaining) = probe(reply.controller.node_id).await else {
-            continue;
-        };
-        if probe_boot != boot || remaining < INGRESS_ACTIVATION_MARGIN_SECONDS * 1000 {
-            continue;
-        }
-        let Some(lease_deadline_nanos) =
-            probe_start.checked_add(remaining.saturating_mul(1_000_000))
+        // Restriction above may close old streams even when the new grant
+        // cannot be used. No packet gate is prepared until catch-up succeeds.
+        let Some(horizon) = lease_horizon(clock.as_ref(), boot, sent, reply.mesh_revision, grant)
         else {
             continue;
-        };
-        let horizon = Horizon {
-            boot,
-            sent_nanos: sent,
-            lease_deadline_nanos,
         };
         projection.publications.retain(|publication| {
             !journal.pending.contains(&IngressRetirement {
@@ -463,6 +484,54 @@ fn complete_observations(
 mod tests {
     use super::*;
     use std::{future::Future, pin::Pin};
+
+    #[test]
+    fn ingress_renews_only_after_the_snapshot_covers_the_mesh_grant() {
+        let boot = Uuid::from_u128(1);
+        let sent = Duration::from_secs(20).as_nanos() as u64;
+        let grant = |revision, deadline| mesh::Grant {
+            boot,
+            deadline: Duration::from_secs(deadline),
+            revision,
+            remaining_ms: 20_000,
+        };
+        let clock = |now| (boot, Duration::from_secs(now).as_nanos() as u64);
+
+        assert!(lease_horizon(
+            &FixedClock(clock(20)),
+            boot,
+            sent,
+            Some(11),
+            grant(Some(11), 20)
+        )
+        .is_none());
+        // A newly available mesh grant cannot extend the snapshot held back
+        // before revision 12 revoked a backend.
+        let renewed = grant(Some(12), 40);
+        assert!(lease_horizon(&FixedClock(clock(21)), boot, sent, Some(11), renewed).is_none());
+        assert!(lease_horizon(&FixedClock(clock(21)), boot, sent, None, renewed).is_none());
+        assert!(lease_horizon(
+            &FixedClock(clock(21)),
+            boot,
+            sent,
+            Some(12),
+            grant(None, 40)
+        )
+        .is_none());
+        let horizon = lease_horizon(&FixedClock(clock(21)), boot, sent, Some(12), renewed).unwrap();
+        assert_eq!(horizon.lease_deadline_nanos, clock(40).1);
+        assert!(lease_horizon(&FixedClock(clock(19)), boot, sent, Some(12), renewed).is_none());
+        let rebooted = FixedClock((Uuid::from_u128(2), clock(21).1));
+        assert!(lease_horizon(&rebooted, boot, sent, Some(12), renewed).is_none());
+    }
+
+    struct FixedClock((Uuid, u64));
+
+    impl Clock for FixedClock {
+        fn sample(&self) -> Option<(Uuid, u64)> {
+            Some(self.0)
+        }
+    }
 
     #[test]
     fn ingress_reports_every_listener_in_one_bounded_request() {
@@ -746,6 +815,7 @@ mod tests {
             recipient: subject,
             controller,
             certificate: None,
+            mesh_revision: Some(12),
             projection: Some(Box::new(IngressProjection {
                 version: INGRESS_PROJECTION_VERSION,
                 node: subject.actor(),
@@ -762,6 +832,9 @@ mod tests {
             })),
         };
         assert!(reply.matches(nonce, subject, controller, true));
+        reply.mesh_revision = None;
+        assert!(!reply.matches(nonce, subject, controller, true));
+        reply.mesh_revision = Some(12);
         assert!(!reply.matches(Uuid::from_u128(7), subject, controller, true));
         assert!(!reply.matches(
             nonce,

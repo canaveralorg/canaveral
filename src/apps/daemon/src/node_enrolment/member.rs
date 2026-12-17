@@ -719,7 +719,7 @@ pub(crate) async fn run_member(
         }) => Ok(()),
         _ = super::ingress::drive(
             directory, subject, services.ingress,
-            |controller| mesh::probe_grant(&ingress_probe, controller),
+            |controller| mesh::probe_live_grant(&ingress_probe, controller),
             |request| {
                 let state = ingress_latest.borrow().clone();
                 async move { contact_ingress(&state, key, request).await }

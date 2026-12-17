@@ -3320,7 +3320,7 @@ mod tests {
         let (probe, mut probes) = mesh::probe_channel();
         let probe_task = tokio::spawn(async move {
             while let Some((_, response)) = probes.recv().await {
-                let _ = response.send(Some(15_000));
+                let _ = response.send(Some(mesh::placement_test_grant(15_000)));
             }
         });
         let state = MemberState::placement_fixture(endpoint, trusted[0].clone(), certificate);
@@ -3698,7 +3698,7 @@ mod tests {
         let probe_task = tokio::spawn(async move {
             while let Some((target, response)) = probes.recv().await {
                 assert_eq!(target, controller.node_id);
-                let _ = response.send(Some(15_000));
+                let _ = response.send(Some(mesh::placement_test_grant(15_000)));
             }
         });
         let poll = || placement::Request::Poll {

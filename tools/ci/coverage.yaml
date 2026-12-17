@@ -12527,6 +12527,17 @@ coverage:
           - canaverald-bin::node_enrolment::mesh::tests::installed_prefixes_need_a_fresh_report_with_an_open_gate
 
   - capabilities:
+      - feature:ingress-revocation-catch-up-after-local-expiry
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::mesh::tests::forwarding_waits_for_revocation_catch_up_after_local_expiry
+          - canaverald-bin::node_enrolment::mesh::tests::a_reversed_clock_refuses_the_outstanding_mesh_grant_and_closes_admission
+          - canaverald-bin::node_enrolment::ingress::tests::ingress_renews_only_after_the_snapshot_covers_the_mesh_grant
+          - canaverald-bin::node_enrolment::control::renewal_tests::ingress_snapshot_uses_authenticated_ingress_node_over_mtls
+          - canaverald::ingress::tests::ingress_tcp_freshness_stops_new_connections_and_preserves_a_granted_stream
+
+  - capabilities:
       - feature:ingress-shared-https-admission
     checks:
       - job: core/foundation

@@ -183,6 +183,7 @@ pub(super) async fn reply(
         nonce,
         recipient: subject,
         controller: services.ca.node,
+        mesh_revision: projection.as_ref().map(|_| cluster.mesh_revision),
         projection,
         certificate,
     })

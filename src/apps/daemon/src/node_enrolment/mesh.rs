@@ -448,6 +448,8 @@ pub(super) enum Refusal {
     NoChallenge,
     Binding,
     Expired,
+    ClockDiscontinuity,
+    RenewalAfterExpiry,
     Older { revision: u64, observed: u64 },
     Stale { revision: u64, floor: u64 },
     Close(canaveral_mesh::MeshError),
@@ -475,6 +477,12 @@ impl std::fmt::Display for Refusal {
                 f.write_str("plan does not match this host's challenge, identity or scope")
             }
             Self::Expired => f.write_str("answer arrived outside its grant window"),
+            Self::ClockDiscontinuity => {
+                f.write_str("mesh grant clock origin or continuity changed")
+            }
+            Self::RenewalAfterExpiry => {
+                f.write_str("expired mesh admission requires a new challenge")
+            }
             Self::Older { revision, observed } => {
                 write!(
                     f,
@@ -505,8 +513,42 @@ struct Running<A, C, S> {
     verified: Option<PeerPlan>,
     observed_revision: Option<u64>,
     deadline: Option<Duration>,
-    challenge: Option<(Uuid, Duration)>,
+    challenge: Option<Challenge>,
     retry: RepairRetry,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+struct Challenge {
+    nonce: Uuid,
+    boot: Uuid,
+    sent: Duration,
+    previous_deadline: Option<Duration>,
+}
+
+#[cfg(any(test, target_os = "linux"))]
+impl Challenge {
+    fn deadline(&self, clock: &impl ContinuousClock) -> Result<Duration, Refusal> {
+        let now = clock.now();
+        if clock.boot_id() != self.boot || now < self.sent || now == Duration::MAX {
+            return Err(Refusal::ClockDiscontinuity);
+        }
+        let deadline = self
+            .sent
+            .checked_add(GRANT_DURATION)
+            .ok_or(Refusal::Expired)?;
+        if now >= deadline {
+            return Err(Refusal::Expired);
+        }
+        // A reply sent under the previous admission can miss revocations
+        // committed while that reply was held back.
+        if self
+            .previous_deadline
+            .is_some_and(|previous| self.sent < previous && now >= previous)
+        {
+            return Err(Refusal::RenewalAfterExpiry);
+        }
+        Ok(deadline)
+    }
 }
 
 /// Spacing of repair attempts after consecutive failures.
@@ -525,19 +567,21 @@ struct RepairRetry {
 impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
     fn challenge(&mut self) -> Uuid {
         let nonce = Uuid::new_v4();
-        self.challenge = Some((nonce, self.clock.now()));
+        self.challenge = Some(Challenge {
+            nonce,
+            boot: self.clock.boot_id(),
+            sent: self.clock.now(),
+            previous_deadline: self.deadline,
+        });
         nonce
     }
 
     fn receive(&mut self, plan: Plan) -> Result<AppliedRevision, Refusal> {
-        let (nonce, sent) = self.challenge.take().ok_or(Refusal::NoChallenge)?;
+        let challenge = self.challenge.take().ok_or(Refusal::NoChallenge)?;
         let plan = plan
-            .for_request(self.subject, nonce)
+            .for_request(self.subject, challenge.nonce)
             .map_err(|_| Refusal::Binding)?;
-        let deadline = sent.checked_add(GRANT_DURATION).ok_or(Refusal::Expired)?;
-        if self.clock.now() >= deadline || self.clock.now() < sent {
-            return Err(Refusal::Expired);
-        }
+        self.check_challenge(&challenge)?;
         if let Some(observed) = self
             .observed_revision
             .filter(|&observed| plan.revision < observed)
@@ -574,6 +618,8 @@ impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
         }
         self.observed_revision = Some(plan.revision);
         let stamp = self.mesh.enforced().ok_or(Refusal::NotEnforced)?;
+        // Installation and read-back can outlast the previous deadline.
+        let deadline = self.check_challenge(&challenge)?;
         self.deadline = None;
         self.mesh
             .set_gate(Some(Gate {
@@ -584,6 +630,15 @@ impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
             .map_err(Refusal::Gate)?;
         self.deadline = Some(deadline);
         Ok(stamp)
+    }
+
+    fn check_challenge(&mut self, challenge: &Challenge) -> Result<Duration, Refusal> {
+        let result = challenge.deadline(&self.clock);
+        if matches!(result, Err(Refusal::ClockDiscontinuity)) {
+            self.deadline = None;
+            self.mesh.set_gate(None).map_err(Refusal::Close)?;
+        }
+        result
     }
 
     fn reconcile(&mut self) -> bool {
@@ -668,6 +723,7 @@ impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
 
     #[cfg(target_os = "linux")]
     fn close(&mut self) -> Result<(), Failure> {
+        self.challenge = None;
         self.deadline = None;
         self.mesh.set_gate(None).map_err(|_| unavailable())
     }
@@ -709,6 +765,10 @@ pub(super) struct Status {
     peers: Vec<PeerStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     kernel_deadline: Option<(Uuid, Duration)>,
+    /// Committed position of the plan that granted this deadline. An
+    /// unchanged plan can certify a later position than the native stamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grant_revision: Option<u64>,
     /// A condition only an operator can clear, by its log name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     needs_operator: Option<String>,
@@ -737,6 +797,7 @@ impl Status {
             gate: GateState::Closed,
             peers: Vec::new(),
             kernel_deadline: None,
+            grant_revision: None,
             needs_operator: None,
         }
     }
@@ -771,6 +832,7 @@ pub(crate) fn status(runtime: &Path, state: &Path, live: bool) -> serde_json::Va
         })
         .map_or_else(Status::unavailable, |status| status.status);
     let deadline = status.kernel_deadline.take();
+    status.grant_revision = None;
     #[cfg(target_os = "linux")]
     if matches!(status.gate, GateState::Open) {
         let clock = canaveral_mesh::linux::LinuxClock::open().ok();
@@ -869,7 +931,7 @@ pub(super) fn runtime_grant(
     state: &Path,
     subject: SubjectId,
     controller: Uuid,
-) -> Option<u64> {
+) -> Option<Grant> {
     runtime_grant_at(
         runtime,
         state,
@@ -889,7 +951,7 @@ fn runtime_grant_at(
     subject: SubjectId,
     controller: Uuid,
     clock: &impl ContinuousClock,
-) -> Option<u64> {
+) -> Option<Grant> {
     fresh_report(runtime, state, clock)?.status.grant_at(
         subject,
         controller,
@@ -898,8 +960,26 @@ fn runtime_grant_at(
     )
 }
 
-type ProbeRequest = (Uuid, tokio::sync::oneshot::Sender<Option<u64>>);
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Grant {
+    pub(super) boot: Uuid,
+    pub(super) deadline: Duration,
+    pub(super) revision: Option<u64>,
+    pub(super) remaining_ms: u64,
+}
+
+pub(super) type ProbeRequest = (Uuid, tokio::sync::oneshot::Sender<Option<Grant>>);
 pub(crate) type Probe = tokio::sync::mpsc::Sender<ProbeRequest>;
+
+#[cfg(test)]
+pub(super) fn placement_test_grant(remaining_ms: u64) -> Grant {
+    Grant {
+        boot: Uuid::from_u128(1),
+        deadline: Duration::from_millis(remaining_ms),
+        revision: None,
+        remaining_ms,
+    }
+}
 
 pub(crate) struct MemberMesh {
     pub(super) config: Config,
@@ -947,13 +1027,17 @@ async fn answer_probe(
 ) -> Result<(), Failure> {
     if !reply.is_closed() {
         // A failed RPC invalidates this stream. Let drive reopen it.
-        let remaining = lane.status().await?.grant_remaining(subject, controller);
-        let _ = reply.send(remaining);
+        let grant = lane.status().await?.live_grant(subject, controller);
+        let _ = reply.send(grant);
     }
     Ok(())
 }
 
 pub(super) async fn probe_grant(probe: &Probe, controller: Uuid) -> Option<u64> {
+    Some(probe_live_grant(probe, controller).await?.remaining_ms)
+}
+
+pub(super) async fn probe_live_grant(probe: &Probe, controller: Uuid) -> Option<Grant> {
     let (reply, result) = tokio::sync::oneshot::channel();
     probe.try_send((controller, reply)).ok()?;
     tokio::time::timeout(Duration::from_secs(2), result)
@@ -963,7 +1047,7 @@ pub(super) async fn probe_grant(probe: &Probe, controller: Uuid) -> Option<u64> 
 }
 
 impl Status {
-    fn grant_remaining(&self, subject: SubjectId, controller: Uuid) -> Option<u64> {
+    fn live_grant(&self, subject: SubjectId, controller: Uuid) -> Option<Grant> {
         #[cfg(target_os = "linux")]
         {
             let clock = canaveral_mesh::linux::LinuxClock::open().ok()?;
@@ -983,7 +1067,7 @@ impl Status {
         controller: Uuid,
         boot: Uuid,
         now: Duration,
-    ) -> Option<u64> {
+    ) -> Option<Grant> {
         // The worker session is bound to this subject. A local controller has
         // no WireGuard peer, but still needs the worker's live kernel gate.
         if !matches!(self.gate, GateState::Open)
@@ -999,7 +1083,12 @@ impl Status {
         if boot != gate_boot || now >= until {
             return None;
         }
-        (until - now).as_millis().try_into().ok()
+        Some(Grant {
+            boot,
+            deadline: until,
+            revision: self.grant_revision,
+            remaining_ms: (until - now).as_millis().try_into().ok()?,
+        })
     }
 }
 
@@ -1018,7 +1107,9 @@ fn self_probe_requires_an_open_gate_on_the_current_boot() {
     assert_eq!(status.grant_at(subject, subject.node_id, boot, now), None);
     status.gate = GateState::Open;
     assert_eq!(
-        status.grant_at(subject, subject.node_id, boot, now),
+        status
+            .grant_at(subject, subject.node_id, boot, now)
+            .map(|grant| grant.remaining_ms),
         Some(15_000)
     );
     assert_eq!(
@@ -1053,7 +1144,14 @@ async fn mesh_fetch_answers_both_probes_before_the_plan_arrives() {
             return Ok(());
         };
         assert_eq!(node, controller);
-        reply.send(Some(15_000)).unwrap();
+        reply
+            .send(Some(Grant {
+                boot: Uuid::from_u128(3),
+                deadline: Duration::from_secs(20),
+                revision: Some(7),
+                remaining_ms: 15_000,
+            }))
+            .unwrap();
         Ok(())
     });
     let requests = async {

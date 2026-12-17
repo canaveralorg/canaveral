@@ -313,7 +313,13 @@ domain transaction preserves its other endpoints and certificate identity.
 Plans project the active nodes
 from one read and use its committed revision. Repeated reads of unchanged
 peers can renew an already verified local stamp, but the worker needs a
-fresh challenge and cannot extend an earlier response. A restarted worker
+fresh challenge and cannot extend an earlier response. A reply received
+after the previous gate expired needs a challenge sent at or after that
+cutoff. This gives control a fresh read of the revocations before the gate
+reopens. The reply is also bound to the challenge's boot clock. The worker
+closes admission if the clock origin changes or the sample moves backward
+past the challenge's send time.
+A restarted worker
 needs a higher revision than the journal floor, even if the peers match.
 The worker returns its durable read-back watermark on its next control
 request. The control node keeps the latest reported watermark in memory for deduplicating

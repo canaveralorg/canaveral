@@ -322,7 +322,7 @@ async fn ingress_tcp_freshness_stops_new_connections_and_preserves_a_granted_str
     engine
         .reconcile(
             horizon,
-            projection,
+            projection.clone(),
             vec![BoundPort {
                 route,
                 generation: 1,
@@ -354,6 +354,36 @@ async fn ingress_tcp_freshness_stops_new_connections_and_preserves_a_granted_str
         .time
         .store(horizon.lease_deadline_nanos, Ordering::Relaxed);
     closed_stream(&mut client).await;
+
+    // The control cut held back this withdrawal. A new lease alone cannot
+    // replay the expired projection, even while the backend is still up.
+    let renewal = Horizon {
+        sent_nanos: horizon.lease_deadline_nanos,
+        lease_deadline_nanos: horizon.lease_deadline_nanos + nanos(Duration::from_secs(8)),
+        ..horizon
+    };
+    assert!(engine
+        .reconcile(renewal, projection.clone(), Vec::new())
+        .await
+        .is_err());
+    projection.revision += 1;
+    projection.clock += 8;
+    projection.grant_deadline += 8;
+    projection.publications.clear();
+    projection.withdrawals.push(IngressRetirement {
+        route,
+        generation: 1,
+    });
+    engine
+        .restrict(renewal.boot, renewal.sent_nanos, projection.clone())
+        .await
+        .unwrap();
+    let report = engine
+        .reconcile(renewal, projection, Vec::new())
+        .await
+        .unwrap();
+    assert!(report.listening.is_empty());
+    assert!(TcpStream::connect(address).await.is_err());
 }
 
 #[test]
