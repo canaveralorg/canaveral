@@ -116,6 +116,8 @@ LossCommit inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:Pref
 LossCommitInherited inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:Spec
 LossCommitOverwrite inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:Spec
 LossCommitRenewed inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:Spec
+LossComposition inv:ExactCommit inv:ExactMatch inv:MajorityAfterDrain inv:PinsExact inv:RecordedAfterDrain inv:ReplacementAfterDrain spec:Spec
+LossCompositionCompletion spec:Spec
 LossDrain inv:Guarantee spec:Spec
 LossDrainTurnover inv:Guarantee spec:Spec
 LossDrainTurnoverWake inv:Guarantee spec:Spec
@@ -312,6 +314,17 @@ proofs() {
     check LossTurnover LossTurnover confirm-before-apply Assigned
     for target in NoInstallationBoundTurnover NoCutoffBoundTurnover; do
         check LossTurnover LossTurnover none "$target" "$target"
+    done
+    check LossComposition LossComposition none pass
+    for mutation in omit-tail old-cutoff ignore-reservation; do
+        check LossCompositionCompletion LossComposition "$mutation" ReplacementAfterDrain ReplacementAfterDrain
+    done
+    check LossCompositionCompletion LossComposition minority-commit CompletedExactCommit CompletedExactCommit
+    for mutation in volatile-pin drop-overwritten-pin snapshot-drops-history; do
+        check LossCompositionCompletion LossComposition "$mutation" CompletedPinsExact CompletedPinsExact
+    done
+    for target in NoCrashRetry NoSnapshotRetry NoInheritedLoss NoDeferredLoss; do
+        check LossCompositionCompletion LossComposition none "$target" "$target"
     done
     check LossReplay LossReplay none pass
     for mutation in lose-sample lose-pending torn-row; do

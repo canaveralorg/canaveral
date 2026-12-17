@@ -69,6 +69,22 @@ give the reproducible check names and counterexample lengths.
 | An intentionally false fence can leave the old workload running | `false-list` fails `RecoveryProofSafety/Guarantee`, `FalseList/Guarantee` and `ExceptionTwo/NoDuplicatePhysical`. | Unrestricted recovery-layer failure and scripted physical overlap. Authentic physical fencing is assumed for correct-list safety. |
 | Recovery snapshot uses highest committed reply position and return raises incarnation, cleans and promotes | `NoRecoveredSnapshot`, `NoReturnedVoter` are reachability targets | Scripted witnesses. The rank rule is a state consistency obligation with no independent workload-safety mutation. Committed admission is an assumed boundary. |
 
+### Bounded loss composition
+
+| Guard | Model check |
+| --- | --- |
+| Fresh loss drains the latest applied renewal and the physical stop tail | `old-cutoff` and `omit-tail` violate `ReplacementAfterDrain` after applying loss and authorizing a replacement. |
+| A live promise reservation defers new durable loss storage for its target | `ignore-reservation` violates `ReplacementAfterDrain`. One complete blocking set is atomic. |
+| Commitment requires fresh exact-slot matches from distinct voters after election | `minority-commit` violates `CompletedExactCommit`. Each loss voter writes independently. A current-term barrier and its exact prefix are abstracted into current-term match evidence. |
+| A stored confirmation pins its slot until local apply covers it | `volatile-pin`, `drop-overwritten-pin` and `snapshot-drops-history` violate `CompletedPinsExact`. The loss and replacement complete while the affected voter still owes application of the slot. |
+
+`LossComposition` checks each intermediate state in the unmutated model.
+The diagnostic configuration restricts each search to the paths relevant
+to its guard or reachability target. Its mutation invariants fail at
+replacement authorization, so every counterexample reaches completion. The [refinement
+boundary](refinement.md#bounded-loss-composition) lists the store and
+timing assumptions.
+
 The old accepted-ID and commit-time term, phase, revision and expiry
 checks disappeared with the commit oracle. Raft term and prefix identity
 replace a second lease-level vote identity. Replay of a fixed send-time
