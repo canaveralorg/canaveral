@@ -130,7 +130,12 @@ earlier revision below the signed requirement can only cause refusal. Control
 commits a read barrier position as the admission minimum. The barrier follows
 the committed permit read, so for a replacement it covers the revocation that
 preceded the reservation. The existing grant signs the value from admission.
-Production dispatch needs the leader reconciler and enrolled daemon lifecycle.
+After activation the create route classifies eligible stateless Linux specs as
+protected. Hosts page offers and reconcile the supervisor's journal over its
+private socket. An enrolled daemon can restart its scan from List. It forwards
+only the exact signed initial grant, renewal bytes and the committed terminal
+or revocation receipt. The supervisor still owns all scope checks and the
+deadline.
 
 ## Session protocol
 

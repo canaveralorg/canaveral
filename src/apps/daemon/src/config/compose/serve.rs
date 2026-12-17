@@ -845,6 +845,8 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 () = canaverald::acme::run_hostname_orders(&store, acme_directory,
                     || private_file::hostname_wrapping_key(&acme_wrapping_key_file)),
                     if control && replication.is_some() && acme_enabled => Err(local("hostname order worker stopped")),
+                () = crate::remote_placement::activate_vm_dispatch(&store),
+                    if control && replication.is_some() && ordinary_renewal.enabled() => Err(local("protected VM dispatch activation stopped")),
                 () = node_enrolment::loss_detector::run(&store, loss_timing_profile.as_ref(), ordinary_renewal.enabled()),
                     if control && replication.is_some() => Err(local("protected host detector stopped")),
                 () = drive_clock(&store, replication.is_some(), change_signal.as_ref()), if control => Err(local("clock driver stopped")),

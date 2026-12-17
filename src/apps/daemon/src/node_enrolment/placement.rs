@@ -53,7 +53,11 @@ pub(super) enum Request {
     Authorize {
         claim: Box<super::first_placement::Claim>,
     },
-    #[cfg(any(test, feature = "native-host-fixture"))]
+    ReportVmRunning {
+        nonce: Uuid,
+        work: PermanentWork,
+        execution: ProtectedExecution,
+    },
     ReportVmStop {
         nonce: Uuid,
         stop: Box<VmStop>,
@@ -96,13 +100,19 @@ pub(super) enum Request {
     },
 }
 
-#[cfg(any(test, feature = "native-host-fixture"))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct VmStop {
     pub work: PermanentWork,
     pub execution: ProtectedExecution,
     pub report: ReplicaReport,
+}
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum VmTerminalReceipt {
+    Terminal { position: LeasePosition },
+    Withdrawal { position: LeasePosition },
+    Revocation { position: LeasePosition },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -144,12 +154,19 @@ pub(super) enum Reply {
         recipient: SubjectId,
         progress: RemoteProgress,
     },
-    #[cfg(any(test, feature = "native-host-fixture"))]
+    VmRunning {
+        nonce: Uuid,
+        controller: NodeActor,
+        recipient: SubjectId,
+        execution: ProtectedExecution,
+    },
     VmStopped {
         nonce: Uuid,
         controller: NodeActor,
         recipient: SubjectId,
         stop: Box<VmStop>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        committed: Option<VmTerminalReceipt>,
     },
     VmOffers {
         nonce: Uuid,
@@ -1192,7 +1209,8 @@ mod tests {
                         })
                     }
                 }
-                Request::ReportVmStop { .. }
+                Request::ReportVmRunning { .. }
+                | Request::ReportVmStop { .. }
                 | Request::VmOffers { .. }
                 | Request::VmSpec { .. }
                 | Request::AuthorizeVm { .. }
@@ -1269,7 +1287,8 @@ mod tests {
             let observed_old = Cell::new(false);
             let mut exchange = |request, _: mesh::Probe| {
                 ready(match request {
-                    Request::ReportVmStop { .. }
+                    Request::ReportVmRunning { .. }
+                    | Request::ReportVmStop { .. }
                     | Request::VmOffers { .. }
                     | Request::VmSpec { .. }
                     | Request::AuthorizeVm { .. }
@@ -1429,7 +1448,8 @@ mod tests {
         let accepted = Cell::new(None);
         let mut exchange = |request, _: mesh::Probe| {
             ready(Ok(match request {
-                Request::ReportVmStop { .. }
+                Request::ReportVmRunning { .. }
+                | Request::ReportVmStop { .. }
                 | Request::VmOffers { .. }
                 | Request::VmSpec { .. }
                 | Request::AuthorizeVm { .. }
@@ -1638,7 +1658,8 @@ mod tests {
         let (probe, _) = mesh::probe_channel();
         let mut exchange = |request, _: mesh::Probe| {
             ready(match request {
-                Request::ReportVmStop { .. }
+                Request::ReportVmRunning { .. }
+                | Request::ReportVmStop { .. }
                 | Request::VmOffers { .. }
                 | Request::VmSpec { .. }
                 | Request::AuthorizeVm { .. }

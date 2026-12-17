@@ -19,9 +19,9 @@ use std::{
 use tokio::net::UnixStream;
 use uuid::Uuid;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 mod client;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 pub(in crate::node_enrolment) use client::Client;
 
 const VERSION: u16 = 2;
@@ -45,7 +45,7 @@ pub(in crate::node_enrolment) struct Key {
 }
 
 impl Key {
-    fn slot(self) -> Slot {
+    pub(in crate::node_enrolment) fn slot(self) -> Slot {
         Slot {
             installation: self.installation,
             epoch: self.epoch,
@@ -74,11 +74,11 @@ pub(in crate::node_enrolment) enum State {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
-    exact: Exact,
+pub(in crate::node_enrolment) struct Entry {
+    pub(in crate::node_enrolment) exact: Exact,
     spec: VmSpec,
     launch: Fingerprint,
-    heartbeat: Heartbeat,
+    pub(in crate::node_enrolment) heartbeat: Heartbeat,
     state: State,
 }
 
@@ -721,4 +721,4 @@ async fn exchange_operation(
 pub(super) mod live;
 
 #[cfg(test)]
-mod tests;
+pub(in crate::node_enrolment) mod tests;

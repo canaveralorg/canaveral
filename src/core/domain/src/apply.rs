@@ -1311,6 +1311,15 @@ fn read_snapshot(reader: &impl Reader, query: Query) -> Decision<Versioned<View>
             controller,
             time,
         )?,
+        QueryKind::ClusterVmWithdrawal { work } => {
+            let Identity::Node(host) = identity else {
+                return Err(ErrorCode::Unauthenticated.into());
+            };
+            if host != work.node() {
+                return Err(ErrorCode::PermanentReportAuthority.into());
+            }
+            View::ClusterVmWithdrawal(permanent::cluster_vm_withdrawn(reader, work)?)
+        }
         QueryKind::ClusterVmOffers { after } => {
             permanent::cluster_vm_offer(reader, identity, after)?
         }

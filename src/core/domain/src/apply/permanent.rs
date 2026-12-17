@@ -639,6 +639,31 @@ pub(super) fn cluster_vm_offer(
     Ok(empty(visited))
 }
 
+pub(super) fn cluster_vm_withdrawn(
+    reader: &impl Reader,
+    work: PermanentWork,
+) -> StorageResult<bool> {
+    Ok(
+        work.permit.protection == PermanentProtection::FailoverProtected
+            && matches!(
+                work.object.collection,
+                Collection::Permanent {
+                    resource_kind: PermanentKind::Vm,
+                    ..
+                }
+            )
+            && work.replica == 0
+            && report_permit(reader, work.object, work.replica)? != Some(work.permit)
+            && reader
+                .get(&RecordKey::PermanentExecutionFence(work.permit.id))?
+                .is_some()
+            && !crate::cluster_records::permit_has_admission(
+                &OwnerView::reader(reader),
+                work.permit.id,
+            )?,
+    )
+}
+
 pub(super) fn project_cluster_vm_wait(
     reader: &impl Reader,
     object: Object,

@@ -495,6 +495,8 @@ mod tests {
             boot,
             deadline: Duration::from_secs(deadline),
             revision,
+            sampled: Duration::ZERO,
+            replicated: false,
             remaining_ms: 20_000,
         };
         let clock = |now| (boot, Duration::from_secs(now).as_nanos() as u64);
@@ -832,6 +834,8 @@ mod tests {
             boot,
             deadline: Duration::from_nanos(now) + Duration::from_secs(30),
             revision: Some(12),
+            sampled: Duration::ZERO,
+            replicated: false,
             remaining_ms: 30_000,
         };
         let (sent, mut requests) = tokio::sync::mpsc::unbounded_channel();

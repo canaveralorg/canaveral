@@ -989,6 +989,8 @@ pub(crate) struct Grant {
     pub(super) boot: Uuid,
     pub(super) deadline: Duration,
     pub(super) revision: Option<u64>,
+    pub(super) sampled: Duration,
+    pub(super) replicated: bool,
     pub(super) remaining_ms: u64,
 }
 
@@ -1001,6 +1003,8 @@ pub(super) fn placement_test_grant(remaining_ms: u64) -> Grant {
         boot: Uuid::from_u128(1),
         deadline: Duration::from_millis(remaining_ms),
         revision: None,
+        sampled: Duration::ZERO,
+        replicated: false,
         remaining_ms,
     }
 }
@@ -1111,6 +1115,8 @@ impl Status {
             boot,
             deadline: until,
             revision: self.grant_revision,
+            sampled: now,
+            replicated: self.grant_replicated,
             remaining_ms: (until - now).as_millis().try_into().ok()?,
         })
     }
@@ -1173,6 +1179,8 @@ async fn mesh_fetch_answers_both_probes_before_the_plan_arrives() {
                 boot: Uuid::from_u128(3),
                 deadline: Duration::from_secs(20),
                 revision: Some(7),
+                replicated: true,
+                sampled: Duration::from_secs(5),
                 remaining_ms: 15_000,
             }))
             .unwrap();

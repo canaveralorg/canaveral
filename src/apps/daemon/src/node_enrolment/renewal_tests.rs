@@ -150,6 +150,21 @@ impl RenewalFixture {
         fixed_gate: Option<Arc<dyn ConsensusGate>>,
         place_vm: bool,
     ) -> Self {
+        Self::start_with_policy(
+            compaction,
+            fixed_gate,
+            place_vm,
+            canaverald::LossBootstrap::default(),
+        )
+        .await
+    }
+
+    async fn start_with_policy(
+        compaction: CompactionOptions,
+        fixed_gate: Option<Arc<dyn ConsensusGate>>,
+        place_vm: bool,
+        loss: canaverald::LossBootstrap,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let listener = TcpListener::bind(address).await.unwrap();
@@ -198,7 +213,8 @@ impl RenewalFixture {
         )
         .await
         .unwrap();
-        let operator = tests::bootstrap_operator(&store, directory.path()).await;
+        let operator =
+            tests::bootstrap_operator_with_loss_policy(&store, directory.path(), loss).await;
         propose(
             &store,
             None,

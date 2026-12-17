@@ -63,6 +63,13 @@ jobs:
           fixture=$(mktemp -d "$RUNNER_TEMP/supervisor-start.XXXXXXXX")
           CANAVERAL_CI_SUPERVISOR_FIXTURE="$fixture" cargo test --locked -p canaverald --bin canaverald export_systemd_startup_fixture
           bash tools/ci/check-supervisor-systemd.sh target/debug/canaverald "$fixture"
+          printf 'CANAVERAL_CI_UNIT_FIXTURE=%s\n' "$fixture" >> "$GITHUB_ENV"
+      - name: Create and delete a protected KVM guest through the installed supervisor
+        if: runner.os == 'Linux'
+        run: |
+          fixture="$CANAVERAL_CI_UNIT_FIXTURE"
+          test_binary=$(cargo test --locked -p canaverald --bin canaverald --no-run --message-format json | jq -r 'select(.target.name == "canaverald" and .profile.test and .executable != null) | .executable')
+          bash tools/ci/check-protected-vm-lifecycle.sh target/debug/canaverald "$fixture/canaveral-supervisor.service" "$test_binary"
 
       - name: Check the assembled API contract
         run: cargo test -p canaveral-api-gen -p canaveral-api -p canaveral-contract-probe --all-features --locked

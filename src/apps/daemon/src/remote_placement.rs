@@ -869,6 +869,20 @@ impl PlacementReconciler {
     }
 }
 
+/// The activation is independent of the existing container and route scans.
+pub(crate) async fn activate_vm_dispatch(store: &SqliteStore) {
+    let mut scans = tokio::time::interval(Duration::from_secs(5));
+    scans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        scans.tick().await;
+        if store.protected_host_failover().await == Ok(true)
+            && store.leader_command_authority().await.is_ok()
+        {
+            let _ = store.enable_vm_dispatch().await;
+        }
+    }
+}
+
 pub(crate) async fn run(
     store: &SqliteStore,
     controller: NodeActor,
