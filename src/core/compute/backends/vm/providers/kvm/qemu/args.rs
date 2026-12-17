@@ -140,10 +140,11 @@ pub(super) fn build(
         })
         .to_string(),
         "-device".into(),
-        if spec.boot.is_windows() {
-            format!("ide-hd,bus=ide.0,drive=boot,bootindex={disk_index}")
-        } else {
-            "virtio-blk-pci,drive=boot,bootindex=0".into()
+        match &spec.boot {
+            // QEMU's x86 kernel loader uses boot index zero.
+            Boot::Kernel { .. } => "virtio-blk-pci,drive=boot".into(),
+            Boot::Windows(_) => format!("ide-hd,bus=ide.0,drive=boot,bootindex={disk_index}"),
+            _ => "virtio-blk-pci,drive=boot,bootindex=0".into(),
         },
     ];
     if spec.serial_log {
