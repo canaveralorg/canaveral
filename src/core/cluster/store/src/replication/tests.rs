@@ -2,6 +2,7 @@ use super::*;
 mod grant_recovery;
 mod liveness;
 mod loss_inventory;
+mod mesh_fencing;
 mod promises;
 mod tls_processes;
 use crate::{

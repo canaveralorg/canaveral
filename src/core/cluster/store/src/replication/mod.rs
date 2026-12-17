@@ -77,6 +77,8 @@ pub use loss_history::{
 };
 pub use loss_retention::{LossRetentionHealth, LossRetentionLimits};
 mod membership;
+pub(crate) mod mesh_fencing;
+pub use mesh_fencing::{MeshDrainBounds, MeshExclusion, MESH_LEASE_DURATION};
 
 pub(crate) use control::{
     abort_control_intent, applied_trust, apply_control_membership, commit_control_intent,
@@ -1493,6 +1495,14 @@ impl Replication {
                 self.authorize_role(from, PeerRole::Control).await?;
                 Ok(Response::Boundary(*boundary.log_id()))
             }
+            Request::MeshReadBack { survivor, through } => self
+                .write_mesh_fence(mesh_fencing::MeshFenceCommand::ReadBack {
+                    origin: from,
+                    survivor,
+                    through,
+                })
+                .await
+                .map(Response::Outcome),
             Request::Propose(command) => {
                 // An early refusal. Every replica checks the rule again at
                 // apply, against the membership committed before the entry.
@@ -2130,7 +2140,7 @@ fn request_policy(request: &Request) -> (PeerRole, PeerRole, bool) {
         Request::Progress | Request::ActiveLeafPin => (Control, Connection, false),
         // Any member may ask; only a voter the asker trusts is believed.
         Request::Voters => (Connection, Consensus, false),
-        Request::Barrier => (Control, Control, false),
+        Request::Barrier | Request::MeshReadBack { .. } => (Control, Control, false),
         Request::Propose(_) => (Member, Control, false),
     }
 }

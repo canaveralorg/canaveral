@@ -93,6 +93,42 @@ be extended or restored. A changed incarnation needs a new key.
 The control role owns long-term key retirement, including history across
 removed peers and restarts.
 
+### Host revocation
+
+The replicated control store records a host incarnation and its retired key
+at a committed log position. A mesh plan uses revocations from the same
+applied prefix as the peer and project-route projection. The adapter closes
+admission while it removes the old peer, routes and sessions. The daemon
+reports the committed plan position covered by verified read-back, including
+when a newer plan has the same native projection. Control commits that
+acknowledgement for the exact reporting incarnation.
+
+A survivor that misses the revocation still stops forwarding at its local
+mesh deadline. A stale plan's challenge predates the revocation. A fresh
+challenge fetches a linearizable plan and installs its revocations before
+forwarding resumes. The acknowledgement shortcut requires committed read-back
+from every other recorded node, including Removed and Joining rows, and
+requires every recorded incarnation to be the first. An earlier incarnation
+of any survivor may still hold an outstanding grant. Its successor's
+acknowledgement covers only the successor. If any of these conditions is
+unmet, exclusion requires a full lease drain after a linearizable observation
+of that revocation. The drain takes deployment-qualified clock bounds and
+same-origin samples. The inert implementation permits zero clock-loss and
+observer-error allowances for exact simulated clocks. A production caller
+must supply measured conservative allowances, including wake uncertainty.
+
+Automatic loss-to-revocation, replacement and recovery remain separate
+entry points. The host-only revocation refuses voters and learners.
+Recovery can admit a fresh key for a higher incarnation after the caller
+confirms mesh exclusion and commits its cleanup confirmation. Older
+incarnations and retired keys stay excluded. The store caps revocations and
+read-back records at 1,024 entries each. At capacity it refuses new records,
+keeps every tombstone, and accepts updates to existing read-back records.
+Pruning requires durable retired-key and incarnation evidence and is deferred.
+Upgrade the control replicas and mesh workers together before exercising
+this path. Older replicas cannot apply the fencing entries or their snapshot
+record, and older controllers can reject a read-back above the journal floor.
+
 ### Durable state
 
 The file store keeps the installation, local node, most recent epoch, highest

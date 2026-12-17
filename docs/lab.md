@@ -393,7 +393,7 @@ tools/lab/lab fault-group cnv-lab-c1,cnv-lab-c2 cnv-lab-c3,cnv-lab-c4,cnv-lab-h1
 
 | Frame | Direction and effect |
 | --- | --- |
-| Requests `Append`, `Vote`, `Progress`, `ActiveLeafPin`, `Barrier`, `Propose`, `Voters`, `SnapshotBegin`, `SnapshotChunk`, `SnapshotFinish` | Suppressed A→B. All ten continue B→A. This includes AppendEntries heartbeats and snapshot bytes. Suppressed calls hit their normal timeout. |
+| Requests `Append`, `Vote`, `Progress`, `ActiveLeafPin`, `Barrier`, `Propose`, `MeshReadBack`, `Voters`, `SnapshotBegin`, `SnapshotChunk`, `SnapshotFinish` | Suppressed A→B and passed B→A. This includes AppendEntries heartbeats and snapshot bytes. Suppressed calls hit their normal timeout. |
 | Replies `Vote`, `Append`, `Boundary`, `Progress`, `ActiveLeafPin`, `Outcome`, `Voters`, `Snapshot`, `Unit`, `Refused`, `Deferred`, `MissingHistory`, `Failed` | Pass in both directions. A→B replies complete requests that B initiated. |
 | `Keepalive` | Passes in both directions to keep the shared session open. |
 

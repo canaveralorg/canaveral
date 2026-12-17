@@ -18,6 +18,7 @@ impl FrameKind {
             Request::Progress => "Progress",
             Request::ActiveLeafPin => "ActiveLeafPin",
             Request::Propose(_) => "Propose",
+            Request::MeshReadBack { .. } => "MeshReadBack",
             Request::Voters => "Voters",
             Request::SnapshotBegin { .. } => "SnapshotBegin",
             Request::SnapshotChunk { .. } => "SnapshotChunk",
@@ -112,7 +113,7 @@ async fn active_cut(mut cuts: fs::ReadDir, now: f64) -> Option<OsString> {
 #[tokio::test]
 async fn request_cut_covers_every_request_and_preserves_reply_and_keepalive_frames() {
     use super::OutboundFrame;
-    use canaveral_domain::{Actor, Command, CommandV2, Mutation};
+    use canaveral_domain::{Actor, Applied, Command, CommandV2, Mutation, NodeActor};
     use openraft::raft::{AppendEntriesRequest, VoteRequest};
     use uuid::Uuid;
 
@@ -187,6 +188,16 @@ async fn request_cut_covers_every_request_and_preserves_reply_and_keepalive_fram
                 },
             })),
         ),
+        (
+            "MeshReadBack",
+            Request::MeshReadBack {
+                survivor: NodeActor {
+                    node_id: a.node_id,
+                    incarnation: a.incarnation,
+                },
+                through: 1,
+            },
+        ),
         ("Voters", Request::Voters),
         (
             "SnapshotBegin",
@@ -215,10 +226,14 @@ async fn request_cut_covers_every_request_and_preserves_reply_and_keepalive_fram
         assert!(frame.kind.suppressed(), "{name}");
     }
     let reply = OutboundFrame::response(1, a, b, Response::Progress(None)).unwrap();
+    let read_back_reply =
+        OutboundFrame::response(2, a, b, Response::Outcome(Applied::Empty.into())).unwrap();
     let keepalive = OutboundFrame::keepalive(a, b);
     assert_eq!(reply.kind.class(), "response");
     assert_eq!(reply.kind.name(), "Progress");
     assert_eq!(keepalive.kind.class(), "keepalive");
     assert!(!reply.kind.suppressed());
+    assert_eq!(read_back_reply.kind.name(), "Outcome");
+    assert!(!read_back_reply.kind.suppressed());
     assert!(!keepalive.kind.suppressed());
 }

@@ -20,8 +20,8 @@
 //! ```
 
 use crate::{
-    CapacityLedger, Collection, Installation, Node, Object, Resource, StorageResult, StoreError,
-    StoredLedgerFault, Subject, Version,
+    CapacityLedger, Collection, Installation, MeshFences, Node, Object, Resource, StorageResult,
+    StoreError, StoredLedgerFault, Subject, Version,
 };
 use uuid::Uuid;
 
@@ -57,6 +57,14 @@ pub fn node_row(reader: &dyn Reader, id: Uuid) -> StorageResult<Option<Node>> {
     }
 }
 
+pub fn mesh_fences(reader: &dyn Reader) -> StorageResult<MeshFences> {
+    match reader.get(&RecordKey::MeshFences)? {
+        Some(Record::MeshFences(fences)) => Ok(fences),
+        None => Ok(MeshFences::default()),
+        _ => Err(StoreError::Corrupt),
+    }
+}
+
 /// The object a key is indexed under, for the collection and object id
 /// columns that [`Reader::objects`] pages through. Only object subjects are
 /// indexed; every other key has no index entry.
@@ -85,6 +93,13 @@ pub fn check_snapshot_row(
     }
     if let Record::CapacityLedger(ledger) = record {
         check_snapshot_ledger(ledger)?;
+    }
+    match (key, record) {
+        (RecordKey::MeshFences, Record::MeshFences(fences)) if fences.valid() => {}
+        (RecordKey::MeshFences, _) | (_, Record::MeshFences(_)) => {
+            return Err("invalid mesh fencing row in snapshot");
+        }
+        _ => {}
     }
     Ok(())
 }
