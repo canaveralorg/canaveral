@@ -11,8 +11,6 @@ description = "Durable store and replication of the Canaveral domain records"
 [features]
 # Activated by the daemon's test build to park an actual subprocess at bootstrap.
 test-bootstrap-crash = []
-# Exposes local Raft context and renewal wait diagnostics in daemon fixtures.
-test-renewal-diagnostics = []
 # Enabled only in the disposable phase 1 runtime.
 lab-raft-faults = []
 

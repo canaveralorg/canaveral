@@ -38,8 +38,8 @@ origin. Verify that with stored entries inherited from a crashed leader.
 
 ### Mapping model terms to OpenRaft leadership
 
-Canaveral uses OpenRaft's `leader_id_adv`. Its leadership checks bind the
-term to the leader node ID. Read each model term as one OpenRaft leadership
+Canaveral uses OpenRaft 0.10.2 with `leader_id_adv`. Its leadership checks
+bind the term to the leader node ID. Read each model term as one OpenRaft leadership
 `(term, leader node ID)`, ordered by that pair. Several leaders can be
 elected in one numeric term. At most one can commit in that term. Mapping
 the ordered leaderships to model terms is a refinement argument. A
@@ -48,8 +48,10 @@ cannot already hold the lower leader's entry from the campaign term.
 A voter in both the lower leader's write quorum and the higher leader's
 election quorum either grants the higher vote first and rejects the
 lower append, or stores the lower entry first and rejects the higher
-candidate's less fresh log. The checker does not verify this argument
-mechanically.
+candidate's less fresh log. A follower's `append_entries` calls
+`update_vote` before storing the append. The checker does not verify
+this argument mechanically. Recheck vote ordering, election freshness
+and vote-before-append ordering when upgrading OpenRaft.
 
 Recovery compares uncommitted tails across survivors. Two leaders of the
 same numeric term can leave entries in those tails, so recovery compares
@@ -122,9 +124,9 @@ irreversible pledge impasse. It does not assume eventual delivery or
 prove recovery under indefinite crash or packet loss. The two-voter
 frontier completion check assumes fair drain and seeding once frozen.
 The pair's `SingleExecution` holds by construction because the original
-execution is absent. In the membership frontier, the baseline refuses to
-seed when it sees the joint entry. The overlap becomes reachable only
-with `ignore-membership`. `SurrenderFences` restates the model guard that
+execution is absent. The `RecoveryFrontierMembership` baseline never
+seeds. The overlap becomes reachable only with `ignore-membership`.
+`SurrenderFences` restates the model guard that
 a voter shuts down before pledging and stays shut down across restart.
 
 The older `RecoveryProof` timing model assumes an approval-time
@@ -137,6 +139,28 @@ The joint result does not authorize joint recovery. Neither model
 constructs the production roster certificate or proves new-group Raft
 admission, cryptography, snapshot installation, or native execution
 and mesh timing.
+
+The initial epoch is represented by an absent committed epoch record and
+a store marker at the initial epoch. Recovery must publish the first
+noninitial committed epoch with a matching marker and an incompatible
+durable format version in the same cut. Earlier binaries validate the
+marker but can ignore an unknown committed record at open. The format
+version must force those readers to refuse the recovered store. Change
+the snapshot format and replication ALPN together with the schema version
+so old peers receive an explicit refusal before installing state.
+
+The later runtime steps must move the remaining fixed epochs. These are
+`LEASE_EPOCH` in the daemon's `control_renewal.rs`,
+`compute/protected.rs` and `node_enrolment/renewal.rs`, `EPOCH` in
+`node_enrolment.rs`, and the daemon's store open in `config.rs`, which
+refuses any marker outside epoch 1. In the store, these are the
+`create_replicated` bootstrap guard in `lib.rs` and the
+`OpenMode::EmptyMember` creation guard in `database.rs`.
+
+The enrolment certificate subject has no epoch. Rejoin must make old
+credentials ineligible and require a new incarnation and fresh key.
+Session admission must match the peer's epoch and admitted incarnation
+and key before allowing any Raft or execution authority.
 
 ## Heartbeats and ordinary lease renewal
 

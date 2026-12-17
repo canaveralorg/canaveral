@@ -1340,7 +1340,7 @@ impl Replication {
                     pre_vote,
                 }) == GateDecision::Refuse
                 {
-                    return self.deferred_vote(term).await;
+                    return self.deferred_vote(request.vote).await;
                 }
                 let change =
                     persistence::vote_change(local, request.vote, Some(request.last_log_id));
@@ -1350,7 +1350,7 @@ impl Replication {
                     })
                     .await?
                 {
-                    return self.deferred_vote(term).await;
+                    return self.deferred_vote(request.vote).await;
                 }
                 let node = node.clone();
                 let database = self.database.clone();
@@ -1652,6 +1652,7 @@ impl Replication {
                 let image = transfer
                     .finish(
                         self.marker,
+                        from,
                         self.database.snapshot_limits(),
                         self.clock().now(),
                     )
@@ -1719,14 +1720,14 @@ impl Replication {
         .await
     }
 
-    async fn deferred_vote(&self, candidate_term: u64) -> io::Result<Response> {
+    async fn deferred_vote(&self, candidate: Vote) -> io::Result<Response> {
         let current: Option<Vote> = self
             .database
             .run(|handle| crate::database::raft_state(&handle.connection, crate::raft::VOTE))
             .await
             .map_err(|_| unavailable())?;
         Ok(match current {
-            Some(vote) if vote.leader_id().term() > candidate_term => {
+            Some(vote) if vote.leader_id() > candidate.leader_id() => {
                 Response::Vote(VoteResponse::new(vote, None, false))
             }
             _ => Response::Deferred,
@@ -2155,13 +2156,7 @@ pub(crate) async fn timeout<T>(
 ) -> Result<T, StoreError> {
     deadline(lane.clock(), RPC_TIMEOUT, future)
         .await
-        .map_err(|error| {
-            #[cfg(feature = "test-renewal-diagnostics")]
-            if error.kind() == io::ErrorKind::TimedOut {
-                tracing::debug!(target: "canaveral_test::vm_authorization", "replication deadline elapsed");
-            }
-            loss_retention::write_error(&error)
-        })
+        .map_err(|error| loss_retention::write_error(&error))
 }
 
 pub(crate) async fn startup(

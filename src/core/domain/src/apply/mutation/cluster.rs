@@ -974,7 +974,9 @@ pub(in crate::apply) fn prepare(
                 .filter(|admission| admission.execution.node == *node)
                 .ok_or(ErrorCode::NotFound)?;
             let current = crate::protected_host_liveness(reader, *node)?;
-            if admission.execution.epoch != LEASE_EPOCH || current != *expected || current.suspect()
+            if admission.execution.epoch != crate::persistence::installation_epoch(reader)?
+                || current != *expected
+                || current.suspect()
             {
                 return Err(ErrorCode::OperationConflict.into());
             }

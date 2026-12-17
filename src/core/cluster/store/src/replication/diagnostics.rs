@@ -12,17 +12,6 @@ pub(super) fn applied_position(node: &Node) -> Option<LogId> {
     state.last_applied
 }
 
-#[cfg(feature = "test-renewal-diagnostics")]
-impl crate::SqliteStore {
-    #[doc(hidden)]
-    pub fn test_raft_leadership(&self) -> (Option<Uuid>, u64) {
-        let node = &self.raft;
-        let metrics = node.metrics();
-        let state = metrics.borrow_watched();
-        (state.current_leader, state.current_term)
-    }
-}
-
 impl Replication {
     pub(crate) fn peer_progress(
         &self,

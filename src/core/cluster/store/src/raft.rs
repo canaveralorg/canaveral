@@ -294,6 +294,49 @@ fn unmatched_in(
     )
 }
 
+#[test]
+fn advanced_vote_and_log_order_include_the_same_term_leader() {
+    use openraft::vote::RaftLeaderId;
+    let a = Uuid::from_u128(1);
+    let b = Uuid::from_u128(2);
+    let committed_a = Vote::new_committed(7, a);
+    let committed_b = Vote::new_committed(7, b);
+    assert!(Vote::new(7, b) > committed_a);
+    assert!(Vote::new(7, a) < committed_b);
+    assert!(
+        LogId::new(committed_b.leader_id().to_committed(), 3)
+            > LogId::new(committed_a.leader_id().to_committed(), 5)
+    );
+}
+
+#[test]
+fn unmatched_refuses_another_leader_in_the_same_term() {
+    use openraft::vote::RaftLeaderId;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let local = Uuid::from_u128(1);
+    let peer = Uuid::from_u128(2);
+    let mut metrics = openraft::RaftMetrics::<Types>::new_initial(local);
+    metrics.current_term = 7;
+    metrics.current_leader = Some(local);
+    metrics.vote = Vote::new_committed(7, local);
+    metrics.state = openraft::ServerState::Leader;
+    metrics.replication = Some(BTreeMap::from([(
+        peer,
+        Some(LogId::new(metrics.vote.leader_id().to_committed(), 5)),
+    )]));
+    let targets = BTreeSet::from([peer]);
+    assert_eq!(
+        unmatched_in(&metrics, local, 7, &targets, 5),
+        Some(BTreeSet::new())
+    );
+
+    // Keep stale matched progress so only leadership identity can reject it.
+    metrics.current_leader = Some(peer);
+    metrics.vote = Vote::new_committed(7, peer);
+    assert_eq!(unmatched_in(&metrics, local, 7, &targets, 5), None);
+}
+
 /// Returns once [`unmatched`] is empty. The caller bounds the wait.
 pub(crate) async fn await_matched(
     raft: &Node,
@@ -978,6 +1021,11 @@ impl RaftStateMachine<Types> for Backend {
                 }
                 let result = (|| {
                 let tx = handle.connection.transaction().map_err(sql_error)?;
+                let rows = Rows::new(&tx, #[cfg(test)] None);
+                let epoch = canaveral_domain::persistence::installation_epoch(&rows)?;
+                if epoch != marker.epoch {
+                    return Err(StoreError::Corrupt);
+                }
                 let mut previous = last_applied(&tx)?;
                 let mut pending = crate::replication::pending(&tx)?;
                 let mut changed_pending = false;
@@ -1016,11 +1064,13 @@ impl RaftStateMachine<Types> for Backend {
                                 Some(peer) => {
                                     let membership: Membership = raft_state(&tx, MEMBERSHIP)?
                                         .ok_or(StoreError::Corrupt)?;
-                                    crate::replication::admission::permitted(
-                                        &command,
-                                        peer,
-                                        &membership,
-                                    )
+                                    peer.epoch == epoch
+                                        && peer.installation_id == marker.installation_id
+                                        && crate::replication::admission::permitted(
+                                            &command,
+                                            peer,
+                                            &membership,
+                                        )
                                 }
                             };
                             Some(if database.gate().is_some_and(|(_, gate)| gate.requires_leader_proof(&command) || gate.requires_single_voter(&command) || gate.is_renewal(&command) || gate.loss_subject(&command).is_some()) {

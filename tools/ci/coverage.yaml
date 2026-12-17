@@ -1191,6 +1191,10 @@ coverage:
           - canaveral_store::snapshot::format_version_is_checked_independently_of_checksum
           - canaveral_store::tests::independently_applied_log_produces_identical_snapshot
           - canaveral_store::tests::replay::first_release_snapshot_is_byte_stable
+          - canaveral_store::tests::epoch::snapshot_epoch_matches_record_identity_and_local_marker
+          - canaveral_store::replication::tests::snapshot_receiver_refuses_a_sender_from_another_epoch
+          - canaveral_store::replication::renewal::snapshot_renewal_history_checks_epoch_and_full_leadership
+          - canaveral_store::replication::renewal::snapshot_retains_identical_renewals_from_two_same_term_leaders
   - capabilities:
       - feature:first-release-transcript
     checks:
@@ -1302,6 +1306,10 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_store::tests::empty_member_startup_and_identity
+          - canaveral_store::tests::epoch::committed_epoch_must_match_marker_at_open
+          - canaveral_store::tests::epoch::normal_entries_cannot_write_or_prune_epoch
+          - canaveral_store::tests::epoch::committed_forwarded_entry_requires_the_installation_epoch
+          - canaveral_store::tests::epoch::protected_inventory_and_loss_observations_require_the_current_epoch
   - capabilities:
       - feature:snapshot-build-backoff
     checks:
@@ -1636,11 +1644,16 @@ coverage:
   - capabilities:
       - trait:ConsensusGate.authorize_promise
       - feature:durable-promise-reservations
+      - feature:execution-bound-promise-reservations
       - feature:promise-scope-drain
     checks:
       - job: core/foundation-store
         tests:
           - canaveral_store::replication::tests::promises::restart_before_reply_and_snapshot_keep_the_receivers_hold
+          - canaveral_store::replication::tests::loss_inventory::promises::execution_bound_promise_requires_committed_authority_and_replays_without_a_hold
+          - canaveral_store::replication::tests::loss_inventory::promises::retiring_voter_cannot_reserve_in_an_unsealed_joint_transition
+          - canaveral_store::replication::tests::loss_inventory::promises::sealed_joint_promise_replies_keep_independent_list_streams
+          - canaveral_store::replication::tests::loss_inventory::promises::execution_bound_promise_refuses_a_stable_three_voter_roster
           - canaveral_store::replication::tests::promises::a_discontinuity_restarts_each_original_hold_and_catch_up_earns_no_time
           - canaveral_store::replication::tests::promises::a_shorter_later_round_cannot_shorten_an_earlier_hold
           - canaveral_store::replication::tests::promises::exact_scope_and_challenge_bind_each_hold_and_fresh_contact_stops_issuance
@@ -1669,10 +1682,22 @@ coverage:
     checks:
       - job: core/foundation-store
         tests:
+          - canaveral_store::replication::renewal::freshness_wait_exits_for_another_leader_in_the_same_term
+          - canaveral_store::replication::renewal::heartbeat_wait_exits_on_same_term_leader_change
+          - canaveral_store::replication::tests::apply_retains_identical_renewals_from_two_same_term_leaders
           - canaveral_store::replication::tests::renewal_signing_uses_durable_same_term_prefix_and_receiver_clock
           - canaveral_store::replication::tests::renewal_lookup_keeps_interleaved_confirmations_and_refuses_after_prune
           - canaveral_store::replication::tests::renewal_confirmation_survives_sigkill_before_signing_and_retries_in_new_term
           - canaveral_store::replication::tests::renewal_apply_failure_preserves_the_previous_cutoff
+          - canaveral_store::replication::renewal::renewal_commit_evidence_refuses_another_leader_in_the_same_term
+  - capabilities:
+      - feature:raft-same-term-leader-turnover
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::raft::advanced_vote_and_log_order_include_the_same_term_leader
+          - canaveral_store::raft::unmatched_refuses_another_leader_in_the_same_term
+          - canaveral_store::replication::tests::deferred_vote_returns_a_higher_same_term_leader
   - capabilities:
       - trait:ConsensusGate.lease_aware_membership
       - trait:ConsensusGate.sign_membership_seal
@@ -3393,6 +3418,8 @@ coverage:
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::loss_cutoff_replaces_inert_authority_and_keeps_its_receipt
+          - canaveral_domain::apply::cluster_tests::committed_epoch_fences_host_loss
+          - canaveral_domain::apply::cluster_tests::committed_epoch_fences_host_silence
           - canaveral_domain::apply::cluster_tests::loss_cutoff_apply_requires_committed_failover
           - canaveral_store::replication::tests::promises::committed_cutoff_refuses_promises_only_for_the_exact_incarnation
   - capabilities:
@@ -3415,6 +3442,12 @@ coverage:
           - lease-model::mutations/TwoVoterPromisesSafety/reply-before-durable/PromiseBacked
           - lease-model::mutations/TwoVoterPromisesSafety/receipt-clock/PromiseBacked
           - lease-model::mutations/TwoVoterPromisesSafety/wrong-send/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-target/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-incarnation/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-execution/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-installation/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-epoch/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-activation/PromiseBacked
           - lease-model::mutations/TwoVoterPromisesSafety/old-boot/pass
           - lease-model::mutations/TwoVoterPromisesSafety/old-challenge/pass
           - lease-model::mutations/TwoVoterPromises/late-stop/DeadlineSound
@@ -4700,6 +4733,14 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::tests::killed_supervisor_fences_the_journaled_generation_before_readmission
           - canaverald-bin::node_enrolment::supervisor::tests::restart_without_empty_slice_proof_refuses_admission
           - canaverald-bin::node_enrolment::supervisor::tests::renewal_rejects_a_mismatched_daemon_uid_before_reading
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::recovery_voids_prepared_and_reports_exact_stops
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::prepare_deduplicates_before_effect_and_keeps_uncertain_transport
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::socket_gates_uid_version_framing_and_timeout
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::list_uses_an_exclusive_bounded_cursor
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::interruption_after_fence_never_exposes_an_unwritten_stop
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::a_prepare_with_an_uncertain_write_blocks_further_reservations
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::unverified_start_and_retirement_leave_the_exact_journal_intact
+
   - capabilities:
       - feature:vm-linux-protected-scope-required
     checks:
@@ -9267,6 +9308,7 @@ coverage:
           - canaveral_domain::apply::compute::compute_tests::cleaning_an_unobserved_admitted_vm_requires_absence_evidence
           - canaveral_domain::apply::compute::compute_tests::abandonment_accepts_the_initial_grant_but_refuses_a_later_renewal
           - canaveral_domain::apply::compute::compute_tests::abandonment_before_admission_closes_the_permit_to_a_delayed_request
+          - canaveral_domain::apply::compute::compute_tests::abandonment_requires_the_committed_epoch
   - capabilities:
       - feature:compute-acceptance-uncertain-start
     checks:
@@ -11291,6 +11333,7 @@ coverage:
           - canaveral_domain::apply::compute::compute_tests::a_service_behind_the_workload_is_refused
           - canaveral_domain::apply::compute::compute_tests::renewal_after_a_vm_edit_is_refused
           - canaveral_domain::cluster_records::protected::tests::admission_asks_the_binding_fact_once
+          - canaveral_domain::cluster_records::protected::tests::admission_and_renewal_follow_committed_epoch
           - command_roundtrip::command_roundtrip
           - canaveral_store::tests::snapshot_install_preserves_renewal_identity_and_retirement
           - canaveral_domain::apply::scope::tests::protected_execution::rejection_after_early_stage_commits_nothing
@@ -11332,7 +11375,7 @@ coverage:
           - canaveral_domain::apply::cluster_tests::loss_apply_requires_lab_mode_committed_at_bootstrap
           - canaveral_domain::apply::cluster_tests::loss_apply_refuses_a_superseded_timing_profile
           - canaveral_store::replication::tests::loss_inventory::replacement::replacement_apply_checks_mesh_proof_receipt_and_destination_generation
-          - canaveral_store::replication::tests::loss_inventory::replacement::cluster_vm_replacement_skips_a_dual_role_destination
+          - canaveral_store::replication::tests::loss_inventory::replacement::cluster_vm_replacement_skips_a_stale_candidate_and_dual_role_destination
           - canaveral_store::replication::tests::loss_inventory::replacement::committed_joint_loss_closes_authority_with_mixed_local_settings
           - canaveral_store::replication::tests::loss_inventory::replacement::legacy_initialise_entry_and_reopened_store_default_failover_off
           - canaveral_store::replication::tests::loss_inventory::replacement::lost_vm_delete_and_edit_release_without_placing_the_old_generation
