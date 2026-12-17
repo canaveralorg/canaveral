@@ -10,6 +10,7 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use uuid::Uuid;
 
 const STORE_FILE: &str = "state.sqlite3";
 const REPORT_FILE: &str = "status.json";
@@ -25,10 +26,58 @@ struct Report {
     snapshot_build_failures: Option<u32>,
     snapshot_last_index: Option<u64>,
     raft_running: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raft_leader: Option<RaftLeader>,
     #[serde(default)]
     member: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     installation_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+enum RaftLeader {
+    Known {
+        #[serde(rename = "nodeId")]
+        node_id: Uuid,
+        term: u64,
+    },
+    Unknown {
+        reason: LeaderUnknown,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum LeaderUnknown {
+    NotReplicated,
+    RaftUnavailable,
+    QuorumUnavailable,
+    NoLiveReport,
+    NotReported,
+}
+
+async fn observe_leader(
+    store: &SqliteStore,
+    replicated: bool,
+    running: Option<bool>,
+) -> RaftLeader {
+    let reason = match (replicated, running) {
+        (false, _) => LeaderUnknown::NotReplicated,
+        (true, Some(true)) => {
+            if let Ok(Ok(barrier)) =
+                tokio::time::timeout(Duration::from_secs(3), store.leader_barrier()).await
+            {
+                return RaftLeader::Known {
+                    node_id: barrier.leader.node_id,
+                    term: barrier.through.term,
+                };
+            }
+            LeaderUnknown::QuorumUnavailable
+        }
+        (true, _) => LeaderUnknown::RaftUnavailable,
+    };
+    RaftLeader::Unknown { reason }
 }
 
 pub(crate) struct Monitor {
@@ -59,7 +108,7 @@ impl Monitor {
         })
     }
 
-    pub async fn run(&self, store: &SqliteStore, setup_file: Option<&Path>) {
+    pub async fn run(&self, store: &SqliteStore, setup_file: Option<&Path>, replicated: bool) {
         let mut timer = tokio::time::interval(Duration::from_secs(2));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut stopped_logged = false;
@@ -72,11 +121,16 @@ impl Monitor {
                 tracing::error!("local Raft has stopped");
                 stopped_logged = true;
             }
-            let installation_name = if running == Some(true) {
-                installation_status(store, setup_file).await
-            } else {
-                None
-            };
+            let (installation_name, raft_leader) = tokio::join!(
+                async {
+                    if running == Some(true) {
+                        installation_status(store, setup_file).await
+                    } else {
+                        None
+                    }
+                },
+                observe_leader(store, replicated, running),
+            );
             let report = Report {
                 state_directory: self.state_directory.clone(),
                 reported_at: now(),
@@ -87,6 +141,7 @@ impl Monitor {
                     .map(|health| health.snapshot_build_failures),
                 snapshot_last_index: health.and_then(|health| health.snapshot_last_index),
                 raft_running: running,
+                raft_leader: Some(raft_leader),
                 member: false,
                 installation_name,
             };
@@ -108,6 +163,9 @@ impl Monitor {
             snapshot_build_failures: None,
             snapshot_last_index: None,
             raft_running: None,
+            raft_leader: Some(RaftLeader::Unknown {
+                reason: LeaderUnknown::NotReplicated,
+            }),
             member: true,
             installation_name: None,
         };
@@ -211,6 +269,15 @@ pub(crate) fn inspect(state: &Path, runtime: &Path) -> Result<Value, Failure> {
         && report
             .as_ref()
             .is_some_and(|report| now().saturating_sub(report.reported_at) < 10);
+    let raft_leader = if let Some(report) = report.as_ref().filter(|_| live) {
+        report.raft_leader.as_ref().unwrap_or(&RaftLeader::Unknown {
+            reason: LeaderUnknown::NotReported,
+        })
+    } else {
+        &RaftLeader::Unknown {
+            reason: LeaderUnknown::NoLiveReport,
+        }
+    };
     let mut status = json!({
         "storePresent": main_size.is_some(),
         "schemaVersion": report.as_ref().and_then(|report| report.schema_version).or(header_schema),
@@ -222,6 +289,7 @@ pub(crate) fn inspect(state: &Path, runtime: &Path) -> Result<Value, Failure> {
         "observedAt": report.as_ref().map(|report| report.reported_at),
         "daemonRunning": daemon_running,
         "raftRunning": report.as_ref().filter(|_| live).and_then(|report| report.raft_running),
+        "raftLeader": raft_leader,
         "mesh": crate::node_enrolment::mesh::status(runtime, state, live),
     });
     if let Some(name) = report

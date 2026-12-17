@@ -73,14 +73,17 @@ case $verb in
     if [[ ${LAB_TEST_FAIL:-} == create ]]; then rm -rf -- "${LIMA_HOME:?}/$name"; exit 9; fi
     ;;
   list)
+    fail list
     [[ ${1:-} == --json ]] || exit 2
     if (( $# == 2 )); then
       [[ -f $LIMA_HOME/$2/lima.yaml ]] || { echo "instance $2 not found" >&2; exit 1; }
       describe "$LIMA_HOME/$2"
     else
-      for dir in "$LIMA_HOME"/*/; do
-        if [[ -f $dir/lima.yaml ]]; then describe "${dir%/}"; fi
-      done
+      {
+        for dir in "$LIMA_HOME"/*/; do
+          if [[ -f $dir/lima.yaml ]]; then describe "${dir%/}"; fi
+        done
+      } | jq -c "${LAB_TEST_INVENTORY_PATCH:-.}"
     fi
     ;;
   start) hang start; fail start ;;
@@ -143,6 +146,28 @@ case $verb in
       printf 'guest stdout\n'
       printf 'guest stderr\n' >&2
       exit "$LAB_TEST_COMMAND_STATUS"
+    fi
+    if [[ $1 == --start=false && $2 == --reconnect=false && $3 == --workdir && $4 == /opt/canaveral-lab ]]; then
+      if [[ $9 == boot-guest ]]; then
+        [[ $6 == /bin/bash && $7 == -c && $# == 17 && $5 == cnv-lab-h[12] ]] || exit 2
+        cat > "$LAB_TEST_ARCHIVE"
+        hang boot-probe
+        fail boot-probe
+        jq -cn --arg id "${10}" --arg pin "${11}" --arg kernel "${12}" --arg initrd "${13}" \
+          --arg base "${14}" --arg marker "${15}" --argjson patch "${LAB_TEST_BOOT_PATCH:-null}" \
+          '{run_id:$id, commit:("a"*40), build_sha256:$pin, kernel_sha256:$kernel, initrd_sha256:$initrd,
+            base_sha256:$base, marker:$marker, uid:1000, started:50, finished:55, kernel_release:"6.8.0",
+            qemu_package:"1:8.2.2+ds", result:"real_qemu_kvm_boot passed"} + $patch'
+        exit
+      fi
+      [[ $6 == /bin/bash && $7 == -c && $9 == stage-guest && $# == 16 ]] || exit 2
+      cat > "$LAB_TEST_ARCHIVE"
+      hang stage
+      fail stage
+      if [[ -n ${LAB_TEST_STAGE_REPLY:-} ]]; then printf '%s\n' "$LAB_TEST_STAGE_REPLY"; exit; fi
+      head -c "${12}" "$LAB_TEST_ARCHIVE" |
+        jq -c --arg pin "${11}" '{commit,target,version:.versions.canaverald,build_sha256:$pin}'
+      exit
     fi
     if [[ $2 == /opt/canaveral-lab ]]; then
       cat > "$LAB_TEST_ARCHIVE"

@@ -19,21 +19,15 @@ fault_guest() {
 }
 
 fault_shape() {
-  local guest=$1 stamp="$LIMA_HOME/$1/$owner_name" recorded_profile recorded_role cpus
-  recorded_profile=$(field profile "$stamp")
+  local guest=$1 dir="$LIMA_HOME/$1" recorded_profile expected_role
   if [[ $profile == phase1 ]]; then
-    case $guest in
-      cnv-lab-c[1-4]) recorded_role=control; cpus=1 ;;
-      cnv-lab-h[1-2]) recorded_role=host; cpus=2 ;;
-      *) return 1 ;;
-    esac
-    private_file "$stamp" &&
-      [[ $recorded_profile == phase1 && $(field role "$stamp") == "$recorded_role" &&
-         $(field nested "$stamp") == true ]] || return 1
-    printf '{"cpus":%d,"memory":%d,"disk":%d,"nested":true}' "$cpus" "$((cpus * 2 * GiB))" "$((16 * GiB))"
+    expected_role=$(phase1_role "$guest") || return 1
+    phase1_stamp "$dir" "$expected_role" || return 1
+    shape_json phase1 true
   else
+    recorded_profile=$(field profile "$dir/$owner_name")
     [[ $recorded_profile == default || $recorded_profile == cluster ]] || return 1
-    shape_json "$recorded_profile" "$(field nested "$stamp")"
+    shape_json "$recorded_profile" "$(field nested "$dir/$owner_name")"
   fi
 }
 
@@ -77,14 +71,8 @@ run_fault() {
   local unit='' binary=''
 
   command -v node >/dev/null || die 'fault timestamps require Node.js'
-  if [[ $profile == phase1 ]]; then
-    private_file "$LIMA_HOME/$home_marker" &&
-      [[ $(cat "$LIMA_HOME/$home_marker") == phase1 &&
-         -n $(find "$LIMA_HOME" -maxdepth 0 -type d -perm 0700) ]] ||
-      die 'phase1 faults require a dedicated phase1 Lima home with mode 0700'
-  fi
   if [[ $mode == partition* ]]; then
-    # Each pair has its own nftables table, even when cuts share an actor.
+    # Reserve the ordered pair. Each cut owns its own nftables table.
     lock_lab_operation "partition-$name.$peer"
   else
     lock_lab_operation "fault-$name"

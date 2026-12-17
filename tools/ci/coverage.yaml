@@ -7,6 +7,12 @@ coverage:
         tests:
           - durable::system_install_contract
   - capabilities:
+      - feature:local-quorum-checked-raft-leader
+    checks:
+      - job: core/foundation
+        tests:
+          - durable::three_daemons_grow_and_fence_lost_quorum
+  - capabilities:
       - feature:unknown-daemon-configuration-keys
     checks:
       - job: core/foundation
@@ -259,6 +265,11 @@ coverage:
       - feature:lab_macos_slot_root_inventory
       - feature:lab_apple_lifecycle_evidence
       - feature:lab_linux_cluster_profile
+      - feature:lab_linux_phase1_profile
+      - feature:lab_linux_phase1_runtime_staging
+      - feature:lab_linux_phase1_boot_probe
+      - feature:lab_linux_phase1_nested_capacity
+      - feature:lab_linux_phase1_inventory_integrity
       - feature:lab_linux_cluster_guest_provisioning
       - feature:lab_linux_loopback_forward
       - feature:lab_linux_cluster_recipe
@@ -303,6 +314,21 @@ coverage:
           - "lab::macOS slot provisioning keeps the full supplied root inventory"
           - "lab::Apple evidence keeps only helper lifecycle events for the requested PID"
           - "lab::cluster profile sizes three guests and reserves host resources"
+          - "lab::phase1 stage sends only a pinned build to a running owned slot and verifies the receipt"
+          - "lab::phase1 stage interruption releases the lock and leaves a running guest ready"
+          - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
+          - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
+          - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
+          - "lab::phase1 boot media is reproducible with a serial userspace marker and static ARM64 inputs"
+          - "lab::phase1 boot probe binds both host slots to the staged runtime and identical media"
+          - "lab::phase1 boot probe refuses altered hosts, media and stale receipts and handles cancellation"
+          - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
+          - "lab::phase1 is opt-in and creates only its six nested role slots"
+          - "lab::phase1 provisions a runtime without downloading build tools"
+          - "lab::phase1 reserves the full six guests from the first create"
+          - "lab::phase1 accounts for active role sizes and other Lima homes"
+          - "lab::phase1 credits allocated disk blocks and refuses unreadable inventories"
+          - "lab::phase1 keeps profiles separate and validates stored roles on restart"
           - "lab::cluster provisioning supplies network tools and persists IPv4 forwarding"
           - "lab::HTTP forwarding uses only an owned guest and one foreground loopback tunnel"
           - "lab::cluster recipe is read-only and runtime installation is sent only to an owned guest"
@@ -346,6 +372,21 @@ coverage:
           - "lab::macOS slot provisioning keeps the full supplied root inventory"
           - "lab::Apple evidence keeps only helper lifecycle events for the requested PID"
           - "lab::cluster profile sizes three guests and reserves host resources"
+          - "lab::phase1 stage sends only a pinned build to a running owned slot and verifies the receipt"
+          - "lab::phase1 stage interruption releases the lock and leaves a running guest ready"
+          - "lab::phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer"
+          - "lab::phase1 builder pins all four artifacts and refuses a different source or missing probe"
+          - "lab::phase1 guest verifies all bytes before probing and publishes only a complete runtime"
+          - "lab::phase1 boot media is reproducible with a serial userspace marker and static ARM64 inputs"
+          - "lab::phase1 boot probe binds both host slots to the staged runtime and identical media"
+          - "lab::phase1 boot probe refuses altered hosts, media and stale receipts and handles cancellation"
+          - "lab::phase1 guest boot verifies streams and executables and requires one passing lifecycle"
+          - "lab::phase1 is opt-in and creates only its six nested role slots"
+          - "lab::phase1 provisions a runtime without downloading build tools"
+          - "lab::phase1 reserves the full six guests from the first create"
+          - "lab::phase1 accounts for active role sizes and other Lima homes"
+          - "lab::phase1 credits allocated disk blocks and refuses unreadable inventories"
+          - "lab::phase1 keeps profiles separate and validates stored roles on restart"
           - "lab::cluster provisioning supplies network tools and persists IPv4 forwarding"
           - "lab::HTTP forwarding uses only an owned guest and one foreground loopback tunnel"
           - "lab::cluster recipe is read-only and runtime installation is sent only to an owned guest"
@@ -1479,6 +1520,16 @@ coverage:
           - canaveral_store::replication::tests::fresh_loss_waits_from_each_new_leaders_installation
           - canaveral_store::replication::tests::a_regaining_leader_restarts_the_loss_wait_without_a_clock_restart
   - capabilities:
+      - feature:loss-wait-after-grant-recovery
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::fresh_loss_waits_across_renewal_catchup_restart_and_elections
+          - canaveral_store::replication::tests::grant_recovery::loss_wait_restarts_when_a_renewal_check_observes_clock_uncertainty
+          - canaveral_store::replication::tests::grant_recovery::loss_wait_tracks_the_latest_renewal_read_even_above_the_grant_cutoff
+          - canaveral_store::replication::tests::grant_recovery::loss_wait_restarts_on_progress_failure_or_final_clock_regression
+          - canaveral_store::replication::tests::grant_recovery::crash::follower_grant_and_loss_cutoff_recover_together_across_sigkill
+  - capabilities:
       - loss-history-op:loss_commit_evidence
       - feature:durable-loss-confirmation
       - feature:independent-loss-prefix-probes
@@ -1530,6 +1581,7 @@ coverage:
         tests:
           - canaveral_store::replication::tests::oversized_keyed_renewal_is_rejected_without_stalling_apply
           - canaveral_store::replication::tests::active_renewal_receipts_survive_churn_snapshot_and_restart_until_retired
+          - canaveral_store::replication::tests::batched_retirement_rolls_back_and_removes_only_matching_signing_evidence
           - canaveral_store::replication::renewal::active_renewal_retention_refuses_new_keys_at_bound
   - capabilities:
       - renewal-op:pin_renewal_roster
@@ -1970,6 +2022,14 @@ coverage:
           - coverage-checker::an uncovered capability requires a reason and cannot also be covered
           - coverage-checker::undeclared skipped test fails
           - coverage-checker::expired quarantine fails
+  - capabilities:
+      - trait:Driver.start_reserved_paused
+    checks:
+      - job: core/vm-driver
+        tests:
+          - canaveral_vm::testing::tests::memory_reserved_start_can_halt_an_interrupted_launch
+          - canaveral_vm::testing::tests::memory_reserved_start_rejects_conflict_and_stale_reference
+          - canaveral_vm::testing::tests::memory_reserved_start_requires_exact_supervisor_and_instance
   - capabilities:
       - trait:Driver.probe
       - trait:Driver.list
@@ -3071,6 +3131,159 @@ coverage:
           - canaverald-bin::private_file::tests::node_state_directory_rejects_unsafe_ancestors_and_leaf
 
 
+  - capabilities:
+      - feature:lease-model-proof-loss-admission
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/LossSample/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-loss-admission
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossSampleStop/first-run/Stopped
+          - lease-model::mutations/LossSampleStop/partial-inventory/Stopped
+          - lease-model::mutations/LossSampleStop/skip-install/Stopped
+          - lease-model::mutations/LossSampleStop/old-cutoff/Stopped
+          - lease-model::mutations/LossSample/origin/Bound
+          - lease-model::mutations/LossSample/continuity/Bound
+          - lease-model::mutations/LossSampleStop/revision/Stopped
+          - lease-model::mutations/LossSample/term/Bound
+          - lease-model::mutations/LossSample/predecessor/Bound
+          - lease-model::mutations/LossSample/skip-proposal-role/Bound
+          - lease-model::mutations/LossSample/changed-operation/Bound
+          - lease-model::mutations/LossSample/changed-term/Bound
+          - lease-model::mutations/LossSample/displaced-intent/Bound
+          - lease-model::mutations/LossSample/skip-role/Eligible
+  - capabilities:
+      - feature:lease-model-witness-loss-admission
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossSample/none/NoFreshRetry/NoFreshRetry
+          - lease-model::witnesses/LossSample/none/NoRefusal/NoRefusal
+  - capabilities:
+      - feature:lease-model-proof-loss-commit
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/LossCommit/none/pass
+          - lease-model::proofs/LossCommitInherited/none/pass
+          - lease-model::proofs/LossCommitOverwrite/none/pass
+          - lease-model::proofs/LossCommitRenewed/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-loss-commit
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossCommit/skip-install-wait/Guarantee
+          - lease-model::mutations/LossCommit/ignore-grant-cutoff/Guarantee
+          - lease-model::mutations/LossCommit/omit-stop-tail/Guarantee
+          - lease-model::mutations/LossCommit/omit-wake-error/Guarantee
+          - lease-model::mutations/LossCommit/duplicate-receipt/ExactCommit
+          - lease-model::mutations/LossCommitOverwrite/stale-receipt/ExactCredits
+          - lease-model::mutations/LossCommitOverwrite/index-only-receipt/ExactCredits
+          - lease-model::mutations/LossCommitOverwrite/keep-credits/ExactCredits
+          - lease-model::mutations/LossCommitOverwrite/forget-overwrite/PinsExact
+          - lease-model::mutations/LossCommitOverwrite/volatile-pin/PinsExact
+          - lease-model::mutations/LossCommitOverwrite/retire-on-learn/PinsExact
+          - lease-model::mutations/LossCommitOverwrite/retire-by-target/PinsExact
+          - lease-model::mutations/LossCommitOverwrite/record-conflict/RecordsExact
+  - capabilities:
+      - feature:lease-model-witness-loss-commit
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossCommit/none/NoDelayedRenewal/NoDelayedRenewal
+          - lease-model::witnesses/LossCommit/none/NoWakeInTail/NoWakeInTail
+          - lease-model::witnesses/LossCommit/none/NoDrainedRenewedCommit/NoDrainedRenewedCommit
+          - lease-model::witnesses/LossCommitInherited/none/NoInheritedCommit/NoInheritedCommit
+          - lease-model::witnesses/LossCommitInherited/none/NoInheritedApply/NoInheritedApply
+          - lease-model::witnesses/LossCommitOverwrite/none/NoOldReceipt/NoOldReceipt
+          - lease-model::witnesses/LossCommitOverwrite/none/NoIndexAlias/NoIndexAlias
+          - lease-model::witnesses/LossCommitOverwrite/none/NoDoublePin/NoDoublePin
+          - lease-model::witnesses/LossCommitOverwrite/none/NoConflictWithRetry/NoConflictWithRetry
+          - lease-model::witnesses/LossCommitOverwrite/none/NoRetryRecord/NoRetryRecord
+          - lease-model::witnesses/LossCommitRenewed/none/NoRenewedTurnover/NoRenewedTurnover
+  - capabilities:
+      - feature:lease-model-proof-loss-phases
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/LossPhases/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-loss-phases
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossPhases/unapplied-predecessor/Assigned
+          - lease-model::mutations/LossPhases/reuse-intent/Assigned
+  - capabilities:
+      - feature:lease-model-witness-loss-phases
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossPhases/none/NoDeferredIntent/NoDeferredIntent
+          - lease-model::witnesses/LossPhases/none/NoConfirmedRetry/NoConfirmedRetry
+  - capabilities:
+      - feature:lease-model-scheduled-two-phase-turnover
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/LossTurnover/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-two-phase-turnover
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossTurnover/stale-sign/FreshRequiresContact
+          - lease-model::mutations/LossTurnover/accept-stale-grant/GrantRequestExact
+          - lease-model::mutations/LossTurnover/receipt-deadline/OriginalDeadline
+          - lease-model::mutations/LossTurnover/skip-install-wait/InstallationWait
+          - lease-model::mutations/LossTurnover/ignore-grant-cutoff/LocalCutoffWait
+          - lease-model::mutations/LossTurnover/confirm-before-apply/Assigned
+  - capabilities:
+      - feature:lease-model-witness-two-phase-turnover
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossTurnover/none/NoInstallationBoundTurnover/NoInstallationBoundTurnover
+          - lease-model::witnesses/LossTurnover/none/NoCutoffBoundTurnover/NoCutoffBoundTurnover
+  - capabilities:
+      - feature:lease-model-scheduled-membership-turnover
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/MembershipTurnover/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-membership-turnover
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/MembershipTurnover/old-only/JointEvidence
+          - lease-model::mutations/MembershipTurnover/new-only/JointEvidence
+          - lease-model::mutations/MembershipTurnover/wrong-cut/FinalEvidence
+          - lease-model::mutations/MembershipTurnover/wrong-epoch/FinalEvidence
+          - lease-model::mutations/MembershipTurnover/forget-seal/SealPersistence
+          - lease-model::mutations/MembershipTurnover/early-seal/SealDrain
+          - lease-model::mutations/MembershipTurnover/promise-after-seal/SealDrain
+          - lease-model::mutations/MembershipTurnover/skip-install/LocalWait
+          - lease-model::mutations/MembershipTurnover/skip-cutoff/LocalWait
+          - lease-model::mutations/MembershipTurnoverSafety/no-seal/Guarantee
+          - lease-model::mutations/MembershipTurnoverSafety/short-reserve/Guarantee
+          - lease-model::mutations/MembershipTurnoverSafety/no-wait/Guarantee
+          - lease-model::mutations/MembershipTurnoverSafety/ignore-reserve/Guarantee
+          - lease-model::mutations/MembershipTurnoverSafety/new-only-loss/Guarantee
+  - capabilities:
+      - feature:lease-model-witness-membership-turnover
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/MembershipTurnover/none/NoLiveChange/NoLiveChange
+          - lease-model::witnesses/MembershipTurnover/none/NoDelayedReply/NoDelayedReply
+          - lease-model::witnesses/MembershipTurnover/none/NoBlockedCarry/NoBlockedCarry
+          - lease-model::witnesses/MembershipTurnover/none/NoJointDeferral/NoJointDeferral
   - capabilities:
       - feature:lease-model-proof-three-position-application
     checks:
@@ -7657,6 +7870,14 @@ coverage:
       - job: core/host-supervisor
         tests: [supervision::earlier_records_are_refused_and_fence]
   - capabilities:
+      - feature:supervisor-record-version-upgrade
+      - supervisor-record-error:WrittenByNewerSupervisor
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - canaveral_supervisor::record::tests::cnvs_golden
+          - canaveral_supervisor::record::tests::file_store_upgrades_v6_through_the_existing_receipt
+  - capabilities:
       - feature:supervisor-oracle-escalated-halt-time
     checks:
       - job: core/host-supervisor
@@ -8533,9 +8754,28 @@ coverage:
           - canaverald::compute::protected::tests::a_reloaded_supervisor_record_relaunches_only_with_fresh_authority
           - canaverald::compute::protected::tests::a_refused_record_may_only_stop_a_surviving_run
           - canaverald::compute::protected::tests::an_admission_for_another_execution_is_refused
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
+          - canaverald::compute::protected::tests::renewal::a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge
+          - canaverald::compute::protected::tests::renewal::interrupted_prepare_cannot_change_or_drop_the_renewal_pin
+          - canaverald::compute::protected::tests::renewal::only_the_admitted_live_generation_can_open_the_mailbox
+          - canaverald::compute::protected::tests::renewal::the_binding_and_journal_must_name_the_same_instance_and_permit
+          - canaverald::compute::protected::tests::renewal::signed_mailbox_renewal_extends_the_watchdog_from_the_original_send
+          - canaverald::compute::protected::tests::renewal::expiry_preempts_a_queued_request_and_does_not_wait_for_transport
+          - canaverald::compute::protected::tests::renewal::refused_mailbox_keeps_ticking_and_reports_unconfirmed_stop
 
   # CVRL-97 acceptance, one group per item. Real-hardware driver suites stay
   # with their own jobs and are not claimed here.
+  - capabilities:
+      - state:PermanentRunUpdate.AbandonVmStart
+      - feature:compute-protected-vm-abandoned-start
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::compute::compute_tests::cleaning_an_unobserved_admitted_vm_requires_absence_evidence
+          - canaveral_domain::apply::compute::compute_tests::abandonment_before_admission_closes_the_permit_to_a_delayed_request
   - capabilities:
       - feature:compute-acceptance-uncertain-start
     checks:
@@ -10268,6 +10508,9 @@ coverage:
     checks:
       - job: core/host-supervisor
         tests:
+          - supervision::renewal_tests::displaced_reserved_intent_survives_file_store_recovery_without_halt_proof
+          - supervision::renewal_tests::refused_reserved_start_cannot_fund_an_ordinary_start_after_receipt_retry
+          - supervision::renewal_tests::reserved_intent_names_the_run_before_dispatch_and_contains_a_lost_reply
           - supervision::renewal_tests::expiry_is_published_only_after_durable_evidence_and_keeps_history
           - canaveral_supervisor::record::tests::expiry_files_survive_boot_changes_and_deduplicate_by_execution
   - capabilities:
@@ -10511,6 +10754,7 @@ coverage:
       - job: core/foundation
         tests:
           - canaverald-bin::node_enrolment::control::renewal_tests::signing_rechecks_retired_admission_after_confirmation
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::cluster_tests::protected_admission_is_internal_immutable_and_bound_to_the_active_execution
@@ -10519,6 +10763,12 @@ coverage:
           - canaveral_domain::apply::compute::compute_tests::current_vm_work_is_admitted
           - canaveral_domain::apply::compute::compute_tests::a_stale_vm_permit_is_refused
           - canaveral_domain::apply::compute::compute_tests::a_wrong_vm_generation_is_refused
+          - canaveral_domain::apply::compute::compute_tests::confirmed_vm_stop_retires_only_its_admission_and_is_idempotent
+          - canaveral_domain::apply::compute::compute_tests::nonterminal_and_rejected_vm_reports_preserve_admission
+          - canaveral_domain::apply::compute::compute_tests::vm_run_absence_retires_admission_when_it_projects_stopped
+          - canaveral_domain::apply::compute::compute_tests::cleaning_an_unobserved_admitted_vm_requires_absence_evidence
+          - canaveral_domain::apply::compute::compute_tests::execution_and_node_fences_retire_only_the_excluded_vm_admissions
+          - canaveral_domain::apply::compute::compute_tests::release_repairs_a_legacy_stop_without_changing_receipt_replay
           - canaveral_domain::apply::compute::compute_tests::a_deleting_vm_is_refused
           - canaveral_domain::apply::compute::compute_tests::a_permit_for_another_replica_or_vm_is_refused
           - canaveral_domain::apply::compute::compute_tests::a_service_behind_the_workload_is_refused
@@ -12564,13 +12814,13 @@ unhosted:
 uncovered:
   # These packages remain gated in the lease acceptance table.
   - capability: feature:lease-declare-loss
-    reason: Not cleared. LossDrain assumes exact commit and apply, PrefixMatch checks one receipt against a supplied identity and AdjacentApply tracks one pin; no check supplies the exact Raft boundary or several independent pins at once. Enforcement and voter targets also need readmission or an operator restoration path, and protected Raft transport or durable vote removal.
+    reason: LossCommit checks timed quorum commitment and independent pin retirement in a bounded log. LossSample assumes commitment for both phases. LossPhases covers a two-phase retry. LossTurnover checks four orders of two renewals and two elections. Store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority
     reason: Mixed authority and inherited activation pass with commit and apply as atomic inputs for a fixed roster. The all-host preparation boundary is an interpretation of phase 1 item 10 awaiting the owner. Acknowledgement transport, repeated activation across actual Raft terms and native installation still need integration.
   - capability: feature:lease-control-membership
-    reason: Seal production and new-only final activation are absent from the concrete wire proof.
+    reason: MembershipTurnover checks one timed transition through old-list sealing and new-only activation. Raft message handling, repeated transitions, recovery and native membership enforcement remain open.
   - capability: feature:lease-failover-execution
     reason: Controller authority does not yet compose with native physical stop, mesh, placement and storage fencing.
   - capability: feature:lease-recovery-and-return

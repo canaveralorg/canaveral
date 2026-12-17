@@ -54,6 +54,8 @@ Usage: tools/lab/lab create NAME [--no-nested]
        tools/lab/lab destroy NAME
        tools/lab/lab list
        tools/lab/lab clean NAME
+       tools/lab/lab stage NAME BUILD_DIR COMMIT SHA256
+       tools/lab/lab boot-probe NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256
        tools/lab/lab sync NAME WORKTREE [REF]
        tools/lab/lab run NAME [--root] -- COMMAND [ARG...]
        tools/lab/lab forward NAME HOST_PORT GUEST_PORT
@@ -69,6 +71,8 @@ NAME is cnv-lab- followed by 1–24 lowercase letters, digits or hyphens
 (beginning and ending with a letter or digit). Create boots and provisions
 a new instance. Start retries any unfinished provisioning. Sync replaces
 the guest source snapshot, keeping the guest-local Cargo target directory.
+Stage verifies a phase1 build and streams it to a running phase1 guest.
+COMMIT is the full Git SHA and SHA256 pins the builder's phase1.json.
 Run streams guest output and returns the command's status.
 List shows lab guests, their recovery state and interrupted creates.
 Clean removes an interrupted create, or a lab guest that never became
@@ -78,6 +82,8 @@ Use --no-nested on Macs without nested virtualisation.
 CANAVERAL_LAB_HOME overrides the lab-owned Lima home (~/.lima-canaveral).
 The harness creates that directory itself and refuses one it did not create.
 CANAVERAL_LAB_PROFILE=cluster enables three smaller guests in a dedicated home.
+CANAVERAL_LAB_PROFILE=phase1 enables nested KVM in a fresh dedicated home:
+cnv-lab-c1 through cnv-lab-c4 are controls, cnv-lab-h1 and cnv-lab-h2 are hosts.
 Forward runs until stopped and binds only to 127.0.0.1 on the Mac.
 Cluster prints the rehearsal recipe without creating guests.
 Networks-native, mesh-native and executor-native check that REF holds
@@ -114,6 +120,7 @@ fi
 case "$verb" in
   create|start|stop|destroy|list|clean|sync|run|forward|container-runtime|networks-native|mesh-native|executor-native|fault)
     if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
+  stage|boot-probe) if [[ $# == 2 && $2 == --help ]]; then usage; exit 0; fi ;;
   *) bad_usage "unknown verb: $verb" ;;
 esac
 create_options=(--nested-virt=true)
@@ -129,6 +136,17 @@ case "$verb" in
     ;;
   list) [[ $# == 1 ]] || bad_usage 'list takes no arguments' ;;
   start|stop|destroy|clean|container-runtime) [[ $# == 2 ]] || bad_usage "$verb requires NAME" ;;
+  boot-probe)
+    [[ $# == 7 && $3 =~ ^[0-9a-f]{64}$ && $5 =~ ^[0-9a-f]{64}$ && $7 =~ ^[0-9a-f]{64}$ ]] ||
+      bad_usage 'boot-probe requires NAME BUILD_SHA256 IMAGE IMAGE_SHA256 BUSYBOX BUSYBOX_SHA256'
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 && $2 == cnv-lab-h[12] ]] ||
+      bad_usage 'boot-probe requires a phase1 host slot'
+    ;;
+  stage)
+    [[ $# == 5 && -d $3 && $4 =~ ^[0-9a-f]{40}$ && $5 =~ ^[0-9a-f]{64}$ ]] ||
+      bad_usage 'stage requires NAME BUILD_DIR COMMIT SHA256'
+    [[ ${CANAVERAL_LAB_PROFILE:-} == phase1 ]] || bad_usage 'stage requires the phase1 profile'
+    ;;
   sync) [[ $# == 3 || $# == 4 ]] || bad_usage 'sync requires NAME WORKTREE [REF]' ;;
   networks-native|mesh-native|executor-native) [[ $# == 4 && -n $4 ]] || bad_usage "$verb requires NAME WORKTREE REF" ;;
   run) [[ $# -ge 4 ]] || bad_usage 'run requires NAME [--root] -- COMMAND [ARG...]' ;;
@@ -174,6 +192,14 @@ fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 GiB=$((1024 * 1024 * 1024))
+phase1_slots=(cnv-lab-c{1,2,3,4} cnv-lab-h{1,2})
+phase1_role() {
+  case $1 in
+    cnv-lab-c[1-4]) printf 'control\n' ;;
+    cnv-lab-h[1-2]) printf 'host\n' ;;
+    *) return 1 ;;
+  esac
+}
 
 # Invariant I: Lima reads these variables (for example LIMA_SSH_OVER_VSOCK,
 # LIMA_INSTANCE, LIMA_WORKDIR). Only the lab home is passed through.
@@ -186,6 +212,7 @@ done < <(compgen -e)
 LIMA_HOME="${CANAVERAL_LAB_HOME:-$HOME/.lima-canaveral}"
 [[ $LIMA_HOME == /* ]] || die 'CANAVERAL_LAB_HOME must be absolute'
 profile=${CANAVERAL_LAB_PROFILE:-default}
+role=
 case "$profile" in
   default) ;;
   cluster)
@@ -194,8 +221,14 @@ case "$profile" in
     nested=false
     ;;
   phase1)
-    [[ $verb == fault && -n ${CANAVERAL_LAB_HOME:-} ]] ||
-      die 'phase1 fault support requires an explicit dedicated CANAVERAL_LAB_HOME'
+    [[ -n ${CANAVERAL_LAB_HOME:-} ]] || die 'the phase1 profile needs an explicit dedicated CANAVERAL_LAB_HOME'
+    $nested || bad_usage 'the phase1 profile requires nested virtualisation'
+    case $verb in
+      networks-native|mesh-native|executor-native) die 'the phase1 profile uses prebuilt binaries; its guests are not build workers' ;;
+    esac
+    if [[ $verb != list ]]; then
+      role=$(phase1_role "$name") || bad_usage 'phase1 uses only cnv-lab-c1..4 and cnv-lab-h1..2'
+    fi
     ;;
   *) die 'unknown lab capacity profile' ;;
 esac
@@ -264,6 +297,15 @@ check_home() {
     die "Lima home must be a directory owned by you, not a symlink and not writable by group or others: $LIMA_HOME"
   [[ -f $LIMA_HOME/$home_marker && ! -L $LIMA_HOME/$home_marker ]] ||
     die "not a lab-owned Lima home (the harness did not create it): $LIMA_HOME"
+  local marker
+  marker=$(cat -- "$LIMA_HOME/$home_marker") || die 'cannot read the lab home marker'
+  if [[ $profile == phase1 ]]; then
+    [[ $marker == phase1 ]] && private_file "$LIMA_HOME/$home_marker" &&
+      [[ -n $(find "$LIMA_HOME" -maxdepth 0 -type d -perm 0700) ]] ||
+      die 'phase1 requires a fresh dedicated Lima home with mode 0700'
+  elif [[ -n $marker ]]; then
+    die 'this Lima home requires its dedicated capacity profile'
+  fi
   local config_dir="$LIMA_HOME/_config" entry
   if [[ -e $config_dir || -L $config_dir ]]; then
     private_dir "$config_dir" || die "Lima configuration directory is not private: $config_dir"
@@ -296,7 +338,9 @@ pin_networks() {
 
 prepare_home() {
   if [[ ! -e $LIMA_HOME && ! -L $LIMA_HOME ]]; then
-    (umask 077; mkdir -- "$LIMA_HOME" && : > "$LIMA_HOME/$home_marker")
+    (umask 077; mkdir -- "$LIMA_HOME" && {
+      if [[ $profile == phase1 ]]; then printf 'phase1\n'; fi
+    } > "$LIMA_HOME/$home_marker")
   fi
   check_home
 }
@@ -428,18 +472,43 @@ on_signal() {
 trap 'on_signal INT 130' INT
 trap 'on_signal TERM 143' TERM
 
-# The shape a profile requests, as Lima reports it in bytes.
+# Shapes as Lima reports them in bytes. Phase1 callers that inspect an
+# arbitrary guest can select its shape by the name in its Lima description.
 shape_json() {
   case $1 in
     cluster) printf '{"cpus":2,"memory":%d,"disk":%d,"nested":false}' $((4 * GiB)) $((16 * GiB)) ;;
+    phase1)
+      [[ $2 == true ]] || return 1
+      jq -cn --argjson gib "$GiB" '
+        $ARGS.positional | map(
+          (if startswith("cnv-lab-c") then 1 else 2 end) as $cpus |
+          {key: ., value: {cpus: $cpus, memory: ($cpus * 2 * $gib), disk: (16 * $gib), nested: true}}
+        ) | {slots: from_entries}
+      ' --args "${phase1_slots[@]}"
+      ;;
     *) printf '{"cpus":4,"memory":%d,"disk":%d,"nested":%s}' $((6 * GiB)) $((30 * GiB)) "$2" ;;
   esac
+}
+
+phase1_stamp() {
+  local dir=$1 expected_role=$2 stamp="$1/$owner_name"
+  owned "$dir" && private_file "$stamp" &&
+    [[ $(sed -n 's/^profile //p' "$stamp") == phase1 &&
+       $(sed -n 's/^role //p' "$stamp") == "$expected_role" &&
+       $(sed -n 's/^nested //p' "$stamp") == true ]]
+}
+
+write_create_record() {
+  printf 'token %s\nprofile %s\nnested %s\n' "$token" "$profile" "$nested"
+  if [[ $profile == phase1 ]]; then printf 'role %s\n' "$role"; fi
+  if [[ $# != 0 ]]; then printf 'state %s\n' "$1"; fi
 }
 
 # Invariant I: list every effective setting that differs from the allowed set.
 effective_violations() {
   local shape=$1
   jq -r --argjson shape "$shape" --arg location "$image_location" --arg digest "$image_digest" '
+    (if $shape.slots then $shape.slots[.name] // error("unknown phase1 slot") else $shape end) as $expected |
     .config as $c |
     ($c.portForwards // []) as $forwards |
     ($c.networks // []) as $networks |
@@ -465,24 +534,111 @@ effective_violations() {
       (select($c.propagateProxyEnv != false) | "host proxy environment"),
       (select(.vmType != "vz" or $c.vmType != "vz") | "driver"),
       (select(($c.images // []) | map({location, arch, digest}) != [{location: $location, arch: "aarch64", digest: $digest}]) | "images"),
-      (select(.cpus != $shape.cpus or .memory != $shape.memory or .disk != $shape.disk) | "CPU, memory or disk size"),
-      (select(($c.nestedVirtualization // false) != $shape.nested) | "nested virtualisation")
+      (select(.cpus != $expected.cpus or .memory != $expected.memory or .disk != $expected.disk) | "CPU, memory or disk size"),
+      (select(($c.nestedVirtualization // false) != $expected.nested) | "nested virtualisation")
     ] | .[]'
 }
 
 validate_effective() {
-  local description violations
+  local description violations expected
   description=$(limactl list --json "$name") || die "cannot read the effective Lima configuration of $name"
-  violations=$(effective_violations "$(shape_json "$(field profile "$owner")" "$(field nested "$owner")")" <<< "$description") ||
+  if [[ $profile == phase1 ]]; then
+    phase1_stamp "$instance" "$role" || die "invalid phase1 profile, role or ownership for $name"
+    description=$(jq -ce -s --arg name "$name" --arg dir "$instance" '
+      select(length == 1) | .[0] | select(.name == $name and .dir == $dir)
+    ' <<< "$description") || die "cannot verify the effective Lima configuration of $name"
+    if [[ $verb == stage || $verb == boot-probe ]]; then
+      jq -e '.status == "Running" and .sshAddress == "127.0.0.1"' <<< "$description" >/dev/null ||
+        die "$verb requires a running guest with loopback SSH: $name"
+    fi
+  fi
+  expected=$(shape_json "$(field profile "$owner")" "$(field nested "$owner")") ||
+    die "cannot read the recorded shape of $name"
+  violations=$(effective_violations "$expected" <<< "$description") ||
     die "cannot read the effective Lima configuration of $name"
   if [[ -n $violations ]]; then
+    if [[ $verb == stage || $verb == boot-probe ]]; then die "$verb refuses an altered guest configuration: $name"; fi
     write_state config-refused
     die "refusing to boot $name: its effective Lima configuration differs from the lab template in: ${violations//$'\n'/, }"
   fi
 }
 
+check_phase1_capacity() {
+  local listing inventory other slot slot_role required_kib shapes
+  local remaining_cpus remaining_memory busy_cpus total budget found=0 allocated=0
+  local disk path blocks disk_kib
+  shapes=$(shape_json phase1 true)
+  listing=$(limactl list --json) || die 'cannot list Lima instances in the phase1 home'
+  listing=$(jq -ce -s --arg home "$LIMA_HOME" --argjson shapes "$shapes" '
+    if (map(.name) | length != (unique | length)) then error("duplicate instance") else . end |
+    map(($shapes.slots[.name] // error("invalid phase1 slot")) as $shape |
+      if .dir == ($home + "/" + .name) and (.status == "Running" or .status == "Stopped") and
+         .vmType == "vz" and .config.vmType == "vz" and
+         {cpus, memory, disk, nested: .config.nestedVirtualization} == $shape
+      then {name, dir, status, cpus, memory, vmType, disk}
+      else error("invalid phase1 status, path or shape for " + .name) end)
+  ' <<< "$listing") || die 'cannot verify the phase1 Lima inventory'
+  # Lima can omit an unreadable instance. Cross-check the directory census
+  # and refuse foreign or incomplete instances even when they are stopped.
+  for other in "$LIMA_HOME"/*; do
+    slot=${other##*/}
+    if [[ $slot != cnv-lab-* && ! -e $other/lima.yaml && ! -L $other/lima.yaml ]]; then continue; fi
+    slot_role=$(phase1_role "$slot") || die "unexpected instance in the dedicated phase1 home: $slot"
+    phase1_stamp "$other" "$slot_role" || die "invalid phase1 profile, role or ownership for $slot"
+    disk_kib=$(jq -er --arg slot "$slot" '.[] | select(.name == $slot) | .disk / 1024' <<< "$listing") ||
+      die "missing phase1 Lima inventory for $slot"
+    found=$((found + 1))
+    disk=
+    for path in "$other/diffdisk" "$other/disk"; do
+      [[ -e $path || -L $path ]] || continue
+      [[ -z $disk && -f $path && ! -L $path &&
+        -n $(find "$path" -maxdepth 0 -type f -links 1) ]] || die "cannot size the phase1 disk for $slot"
+      disk=$path
+    done
+    [[ -n $disk ]] || continue
+    blocks=$(du -k "$disk" | awk 'NR == 1 {print $1}') || die "cannot size the phase1 disk for $slot"
+    [[ $blocks =~ ^[0-9]+$ ]] || die "cannot size the phase1 disk for $slot"
+    if (( blocks > disk_kib )); then blocks=$disk_kib; fi
+    allocated=$((allocated + blocks))
+  done
+  [[ $found == "$(jq 'length' <<< "$listing")" ]] || die 'missing phase1 instance directories'
+  # Reserve four controls and two hosts even if only five will be used.
+  # Count memory through the system's free-memory reading, which already
+  # reflects running VMs. The CPU census includes VMs in other Lima homes.
+  inventory=$("$script_dir/apple-host" inventory-json) || die 'cannot account for active host virtual machines'
+  busy_cpus=$(jq -er -s --arg home "$LIMA_HOME/" --argjson local "$listing" '
+    . as $active |
+    ($local | map(select(.status == "Running") | {dir, cpus, memory, vmType}) | sort_by(.dir)) as $running |
+    if (map(.dir) | length != (unique | length)) or
+       ([.[] | select(.dir | startswith($home))] | sort_by(.dir)) != $running
+    then error("inconsistent active VM census")
+    else ($active | map(.cpus) | add // 0) end
+  ' <<< "$inventory") || die 'cannot verify the active phase1 Lima inventory'
+  total=$(sysctl -n hw.logicalcpu) || die 'cannot read the host logical CPU count'
+  [[ $total =~ ^[1-9][0-9]*$ ]] || die 'cannot read the host logical CPU count'
+  budget=$(jq -r --argjson shapes "$shapes" '
+    ($shapes.slots | [.[]]) as $all |
+    map(select(.status == "Running")) as $running |
+    [ (($all | map(.cpus) | add) - ($running | map(.cpus) | add // 0)),
+      (($all | map(.memory) | add) - ($running | map(.memory) | add // 0)),
+      ($all | map(.disk) | add / 1024) ] | @tsv
+  ' <<< "$listing")
+  IFS=$'\t' read -r remaining_cpus remaining_memory required_kib <<< "$budget"
+  awk -v busy="$busy_cpus" -v remaining="$remaining_cpus" -v total="$total" \
+    'BEGIN { exit !(busy + remaining + 4 <= total) }' ||
+    die 'phase1 plus active VMs must leave four logical CPUs for the host'
+  check_memory_and_load "$((8 * GiB + remaining_memory))" \
+    "8 GiB for the host and $((remaining_memory / GiB)) GiB for the remaining phase1 slots"
+
+  check_disk_capacity "$((required_kib - allocated + 50 * GiB / 1024))"
+}
+
 # Invariant III: memory, load and aggregate disk headroom.
 check_capacity() {
+  if [[ $profile == phase1 ]]; then
+    check_phase1_capacity
+    return
+  fi
   local requested_disk=$1 guest_memory=$2 listing summary
   listing=$(limactl list --json) || die 'cannot list Lima instances'
   summary=$(jq -sr --arg name "$name" '
@@ -523,20 +679,27 @@ check_capacity() {
     [[ $active -lt 2 ]] || die 'two lab instances are already active'
     remaining=$((1 - self_running))
   fi
-  local memsize free_percent average needed_memory
+  check_memory_and_load "$((8 * GiB + remaining * guest_memory))" \
+    "8 GiB for the host and $((guest_memory / GiB)) GiB for each of $remaining guest(s) to boot"
+  check_disk_capacity "$(((disk_total + requested_disk) / 1024 - allocated + 50 * 1024 * 1024))"
+}
+
+check_memory_and_load() {
+  local needed_memory=$1 detail=$2 memsize free_percent average
   memsize=$(sysctl -n hw.memsize)
   free_percent=$(memory_pressure -Q | awk '/System-wide memory free percentage:/ { sub(/%$/, "", $NF); print $NF }')
   average=$(sysctl -n vm.loadavg | awk '{ print $2 }')
   [[ $memsize =~ ^[0-9]+$ && $free_percent =~ ^[0-9]+$ && $free_percent -le 100 &&
     $average =~ ^[0-9]+([.][0-9]+)?$ ]] || die 'cannot read host memory and load'
-  needed_memory=$((8 * GiB + remaining * guest_memory))
   printf 'lab: free memory %d%% of %d GiB; one-minute load %s\n' "$free_percent" $((memsize / GiB)) "$average" >&2
   (( memsize * free_percent / 100 >= needed_memory )) ||
-    die "need $(((needed_memory + GiB - 1) / GiB)) GiB of free memory: 8 GiB for the host and $((guest_memory / GiB)) GiB for each of $remaining guest(s) to boot"
+    die "need $(((needed_memory + GiB - 1) / GiB)) GiB of free memory: $detail"
   awk -v average="$average" 'BEGIN { exit !(average < 12) }' ||
     die 'need a one-minute load below 12'
-  local required_kib available
-  required_kib=$(( (disk_total + requested_disk) / 1024 - allocated + 50 * 1024 * 1024 ))
+}
+
+check_disk_capacity() {
+  local required_kib=$1 available
   available=$(df -Pk "$LIMA_HOME" | awk 'NR == 2 { print $4 }')
   [[ $available =~ ^[0-9]+$ && $available -ge $required_kib ]] ||
     die "need at least $(((required_kib + 1048575) / 1048576)) GiB free on the Lima volume: every lab disk at its maximum size plus a 50 GiB margin"
@@ -545,6 +708,9 @@ check_capacity() {
 boot() {
   local status
   status=$(limactl list --json "$name" | jq -r .status) || die "cannot read the status of $name"
+  if [[ $profile == phase1 && $status != Running && $status != Stopped ]]; then
+    die "cannot verify the status of $name"
+  fi
   phase=boot
   write_state booting
   # Invariant III: recovery stops only a guest this invocation started.
@@ -649,6 +815,12 @@ case "$verb" in
     socket_path="$LIMA_HOME/$name/ssh.sock.1234567890123456"
     [[ ${#socket_path} -lt 104 ]] || die 'use a shorter CANAVERAL_LAB_HOME or instance name (Lima socket path limit)'
     shape=$(shape_json "$profile" "$nested")
+    if [[ $profile == phase1 ]]; then
+      shape=$(jq -ce --arg name "$name" '.slots[$name]' <<< "$shape")
+      create_sizes=$(jq -r --argjson gib "$GiB" '[.cpus, (.memory / $gib), (.disk / $gib)] | @tsv' <<< "$shape")
+      read -r cpus memory disk <<< "$create_sizes"
+      create_options+=(--cpus="$cpus" --memory="$memory" --disk="$disk")
+    fi
     check_capacity "$(jq -r .disk <<< "$shape")" "$(jq -r .memory <<< "$shape")"
     token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
     [[ $token =~ ^[0-9a-f]{32}$ ]] || die 'cannot generate an ownership token'
@@ -656,7 +828,7 @@ case "$verb" in
     private_dir "$pending_dir" || die "the pending journal is not a private directory: $pending_dir"
     template="$pending.yaml"
     (umask 077; { cat "$script_dir/ubuntu.yaml"; printf 'message: canaveral-lab-owner-%s\n' "$token"; } > "$template")
-    (umask 077; printf 'token %s\nprofile %s\nnested %s\nstate creating\n' "$token" "$profile" "$nested" > "$pending")
+    (umask 077; write_create_record creating > "$pending")
     phase=create
     create_status=0
     # Lima writes lima.REJECTED.yaml to its working directory on a refusal.
@@ -672,7 +844,7 @@ case "$verb" in
       set_pending_state create-failed
       die "the new instance does not carry this create's token; leaving $name untouched"
     fi
-    (umask 077; printf 'token %s\nprofile %s\nnested %s\n' "$token" "$profile" "$nested" > "$owner.tmp")
+    (umask 077; write_create_record > "$owner.tmp")
     mv -f -- "$owner.tmp" "$owner"
     write_state created
     rm -f -- "$pending" "$template"
@@ -689,8 +861,11 @@ case "$verb" in
       die 'this instance requires the cluster capacity profile'
     fi
     validate_effective
-    guest_memory=$(limactl list --json "$name" | jq -er '.memory | select(type == "number" and . > 0)') ||
-      die "cannot read the memory size of $name"
+    guest_memory=0
+    if [[ $profile != phase1 ]]; then
+      guest_memory=$(limactl list --json "$name" | jq -er '.memory | select(type == "number" and . > 0)') ||
+        die "cannot read the memory size of $name"
+    fi
     check_capacity 0 "$guest_memory"
     boot
     ;;
@@ -747,6 +922,14 @@ case "$verb" in
       fi
       printf '%s\tpending\t%s\tclean with lab clean %s\n' "$other_name" "$(field state "$record")" "$other_name"
     done
+    ;;
+  stage|boot-probe)
+    lock_lifecycle
+    check_owner
+    [[ $(state_of "$instance") == ready && -f $instance/$provisioned_name && ! -L $instance/$provisioned_name ]] ||
+      die "$verb requires a provisioned, ready guest: $name"
+    validate_effective
+    supervise node "$script_dir/$verb-phase1.mjs" "$name" "$@"
     ;;
   sync)
     worktree=$(cd "$1" && pwd -P) || die 'cannot open worktree'
