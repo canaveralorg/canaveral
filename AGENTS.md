@@ -16,7 +16,9 @@ what did not. A new or renamed job, crate or app also needs its rows in
 [adding a crate or an app](docs/testing.md#adding-a-crate-or-an-app-to-validation).
 
 Agents may merge pull requests that carry out the planned phases in the
-[architecture](docs/architecture.md#build-order) once an independent review has
-found nothing blocking and the merge queue passes. The owner granted this as
+[architecture](docs/architecture.md#build-order). Another agent than the
+author reviews each one, the author resolves the findings until the review
+reaches a conclusion, and the pull request merges once the merge queue
+passes. The owner does not review these pull requests and granted this as
 standing permission on 17 December 2026. Releases, signing and publishing
 still need the owner's approval.
