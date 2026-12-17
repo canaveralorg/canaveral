@@ -159,7 +159,7 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
 }
 
 #[tokio::test]
-async fn a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart() {
+async fn an_admitted_vm_start_without_a_grant_can_be_abandoned_after_supervisor_restart() {
     let RenewalFixture {
         directory,
         store,
@@ -265,16 +265,13 @@ async fn a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart() {
         heartbeat,
         retry: false,
     };
-    let placement::Reply::Authority { grant } = client.authorize(claim).await.unwrap() else {
-        panic!("no VM authority");
-    };
-    let (admission, _) = grant
-        .verified_vm(claim, subject, subject.actor(), &checkpoint)
-        .unwrap();
     let generation = heartbeat.execution.generation;
+    // Simulate Control committing admission before it loses the start
+    // request. Issuing the initial grant would also record a renewal.
+    admit_heartbeat(&store, subject, heartbeat).await;
+    let admission = admission_for_execution(&store, generation).await.unwrap();
     let mut other = claim;
     other.heartbeat.execution.generation = Uuid::new_v4();
-    assert!(client.authorize(other).await.is_err());
     drop(release);
     runner.join().unwrap().unwrap();
     let trust = HostRenewalTrust::from_verified_checkpoint(&checkpoint).unwrap();
@@ -409,6 +406,21 @@ async fn a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart() {
         client.authorize(other).await.unwrap(),
         placement::Reply::Authority { .. }
     ));
+    assert!(matches!(
+        client
+            .exchange(placement::Request::AbandonVmStart {
+                nonce: Uuid::new_v4(),
+                work: other.work,
+                heartbeat: Box::new(other.heartbeat),
+            })
+            .await,
+        Err(Failure::Api(ErrorCode::PermanentBusy))
+    ));
+    assert!(
+        admission_for_execution(&store, other.heartbeat.execution.generation)
+            .await
+            .is_some()
+    );
     stop.send(()).unwrap();
     server.await.unwrap();
 }
@@ -946,12 +958,19 @@ async fn admission_for_run(
     store: &SqliteStore,
     stop: &placement::VmStop,
 ) -> Option<LeaseAdmission> {
+    admission_for_execution(store, stop.execution.execution_generation).await
+}
+
+async fn admission_for_execution(
+    store: &SqliteStore,
+    execution_generation: Uuid,
+) -> Option<LeaseAdmission> {
     let View::LeaseAdmission(value) = store
         .read(Query {
             actor: Actor::Internal,
             at: 0,
             kind: QueryKind::LeaseAdmission {
-                execution_generation: stop.execution.execution_generation,
+                execution_generation,
             },
         })
         .await
@@ -1173,6 +1192,85 @@ async fn move_stopped(
         permit.reservation_revision
     );
     PermanentWork { permit, ..work }
+}
+
+#[tokio::test]
+async fn four_voters_accept_abandonment_of_an_unrenewed_vm_start() {
+    let _cluster = CLUSTER.lock().await;
+    let (mut voters, stores, _network, operator) = four_vm_voters().await;
+    let leader = elected(&voters, &stores, None).await;
+    let store = &stores[leader];
+    let checkpoint = control_proof::current(store).await.unwrap();
+    let (key, issued) = enrol_vm_hosts(
+        store,
+        operator,
+        &voters[0].ca,
+        voters[leader].directory.path(),
+        1,
+    )
+    .await
+    .pop()
+    .unwrap();
+    let subject = issued.subject;
+    let work = place_host_vm(store, operator, subject, 0).await.work();
+    let voter = &mut voters[leader];
+    let listener = voter.listener.take().unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let lane = Arc::new(renewal::Lane::for_vm_lab(store).await.unwrap());
+    let (stop, server) = serve_renewal_listener(
+        listener,
+        store.clone(),
+        voter.directory.path().to_owned(),
+        lane,
+    );
+    let client = VmClient {
+        key,
+        subject,
+        state: MemberState::vm_lab(endpoint, issued, &checkpoint),
+    };
+    let heartbeat = heartbeat_for(subject, &checkpoint);
+    let claim = VmClaim {
+        nonce: Uuid::new_v4(),
+        work,
+        heartbeat,
+        retry: false,
+    };
+    admit_heartbeat(store, subject, heartbeat).await;
+    let execution_generation = heartbeat.execution.generation;
+    assert!(admission_for_execution(store, execution_generation)
+        .await
+        .is_some());
+
+    let nonce = Uuid::new_v4();
+    let reply = client
+        .exchange(placement::Request::AbandonVmStart {
+            nonce,
+            work,
+            heartbeat: Box::new(heartbeat),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        reply,
+        placement::Reply::VmStartAbandoned { nonce: echo, recipient }
+            if echo == nonce && recipient == subject
+    ));
+    assert_eq!(
+        admission_for_execution(store, execution_generation).await,
+        None
+    );
+    assert!(client.authorize(claim).await.is_err());
+
+    stop.send(()).unwrap();
+    server.await.unwrap();
+    for store in stores {
+        Arc::try_unwrap(store)
+            .ok()
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

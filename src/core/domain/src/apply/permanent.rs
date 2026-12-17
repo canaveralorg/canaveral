@@ -1320,7 +1320,20 @@ fn apply_run_update(
             {
                 return Err(ErrorCode::PermanentReportAuthority.into());
             }
-            if !unobserved || run.hold.is_some() {
+            // A supervised start does not send MarkDispatched. Once a grant
+            // is committed the host may have used it to dispatch.
+            if !unobserved
+                || run.hold.is_some()
+                || crate::cluster_records::ledger(
+                    &plan.view(reader),
+                    execution.execution_generation,
+                )?
+                .is_some_and(|entry| {
+                    entry.admission().execution == execution
+                        && entry.admission().permit_id == work.permit.id
+                        && entry.renewed()
+                })
+            {
                 return Err(ErrorCode::PermanentBusy.into());
             }
             // A committed stop also makes a delayed first admission for this
