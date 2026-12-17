@@ -24,9 +24,9 @@ use std::{
 const SEED: u64 = 9077;
 const HELD_FRAME: Duration = Duration::from_secs(31);
 
-// Each fixture runs three real stores with wall-clock election and request
-// deadlines. Avoid competing with two more clusters on the same runner.
-static CLUSTER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+// These fixtures run real stores with wall-clock election and request
+// deadlines. Hold the lock through store shutdown to avoid competing clusters.
+pub(super) static CLUSTER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Default)]
 struct FollowerDelay {
@@ -110,13 +110,13 @@ impl ConsensusGate for BootstrapPurge {
     }
 }
 
-struct TestVoter {
-    directory: tempfile::TempDir,
-    subject: SubjectId,
-    ca: Authority,
+pub(super) struct TestVoter {
+    pub(super) directory: tempfile::TempDir,
+    pub(super) subject: SubjectId,
+    pub(super) ca: Authority,
     leaf_key: KeyPair,
     issued: Issued,
-    listener: Option<TcpListener>,
+    pub(super) listener: Option<TcpListener>,
 }
 
 impl TestVoter {
@@ -402,11 +402,82 @@ async fn three_fixed_voters_with_clock(
     Heartbeat,
     Actor,
 ) {
-    let voters = vec![
-        TestVoter::new(78, directory().unwrap()).await,
-        TestVoter::new(79, directory().unwrap()).await,
-        TestVoter::new(80, directory().unwrap()).await,
-    ];
+    let (voters, mut fixed, network, checkpoint, operator) =
+        fixed_voters_with_clock(VoterFixture::Renewal, clock, directory).await;
+    let first = &voters[0];
+    let heartbeat = heartbeat_for(first.subject, &checkpoint);
+    let leader = elected(&voters, &fixed, None).await;
+    let lagging = (leader + 1) % voters.len();
+    let lagging_id = voters[lagging].subject.node_id;
+    for voter in voters
+        .iter()
+        .filter(|voter| voter.subject.node_id != lagging_id)
+    {
+        network.cut(voter.subject.node_id, lagging_id, true);
+        network.cut(lagging_id, voter.subject.node_id, true);
+    }
+    admit_heartbeat(&fixed[leader], first.subject, heartbeat).await;
+    let through = fixed[leader].leader_barrier().await.unwrap().through.index;
+    assert!(fixed[lagging].health().await.unwrap().last_applied.unwrap() < through);
+    let old = Arc::try_unwrap(fixed.remove(lagging)).ok().unwrap();
+    let marker = old.marker();
+    old.shutdown().await.unwrap();
+    let learner = &voters[lagging];
+    fixed.insert(
+        lagging,
+        Arc::new(
+            SqliteStore::open_replicated(
+                learner.path(),
+                marker,
+                learner
+                    .options(&network, first, OrdinaryRenewal::FixedEpoch)
+                    .await,
+            )
+            .await
+            .unwrap(),
+        ),
+    );
+    wait_applied(std::slice::from_ref(&*fixed[lagging]), through).await;
+    (voters, fixed, network, heartbeat, operator)
+}
+
+pub(super) async fn four_vm_voters() -> (Vec<TestVoter>, Vec<Arc<SqliteStore>>, MemoryNetwork, Actor)
+{
+    let (voters, stores, network, checkpoint, operator) = fixed_voters_with_clock(
+        VoterFixture::VmMove,
+        Arc::new(TokioClock),
+        tempfile::tempdir,
+    )
+    .await;
+    let expected: BTreeSet<_> = voters.iter().map(|voter| voter.subject.node_id).collect();
+    assert_eq!(checkpoint.voter_sets, vec![expected]);
+    (voters, stores, network, operator)
+}
+
+enum VoterFixture {
+    Renewal,
+    VmMove,
+}
+
+async fn fixed_voters_with_clock(
+    fixture: VoterFixture,
+    clock: Arc<dyn Clock>,
+    directory: impl Fn() -> std::io::Result<tempfile::TempDir>,
+) -> (
+    Vec<TestVoter>,
+    Vec<Arc<SqliteStore>>,
+    MemoryNetwork,
+    control_proof::Checkpoint,
+    Actor,
+) {
+    let ids = match fixture {
+        VoterFixture::Renewal => 78..=80,
+        VoterFixture::VmMove => 78..=81,
+    };
+    let mut voters = Vec::new();
+    for id in ids {
+        voters.push(TestVoter::new(id, directory().unwrap()).await);
+    }
     eprintln!("renewal Raft transport seed {SEED}");
     let network = MemoryNetwork::new(SEED, clock);
     let first = &voters[0];
@@ -445,7 +516,9 @@ async fn three_fixed_voters_with_clock(
     )
     .await
     .unwrap();
-    place_host_vm(&leader, operator, first.subject, 0).await;
+    if matches!(fixture, VoterFixture::Renewal) {
+        place_host_vm(&leader, operator, first.subject, 0).await;
+    }
     for (index, voter) in voters.iter().enumerate().skip(1) {
         enrol_voter(&leader, operator, first, voter, index as u128).await;
         commit_membership(
@@ -527,7 +600,6 @@ async fn three_fixed_voters_with_clock(
     .await;
     let checkpoint = control_proof::current(&stores[0]).await.unwrap();
     wait_applied(&stores, checkpoint.position.index).await;
-    let heartbeat = heartbeat_for(first.subject, &checkpoint);
     let markers = stores.iter().map(SqliteStore::marker).collect::<Vec<_>>();
     for store in stores {
         store.shutdown().await.unwrap();
@@ -553,40 +625,8 @@ async fn three_fixed_voters_with_clock(
             "seed {SEED}: learner lost its pre-promotion snapshot"
         );
     }
-    let mut fixed: Vec<_> = fixed.into_iter().map(Arc::new).collect();
-    let leader = elected(&voters, &fixed, None).await;
-    let lagging = (leader + 1) % voters.len();
-    let lagging_id = voters[lagging].subject.node_id;
-    for voter in voters
-        .iter()
-        .filter(|voter| voter.subject.node_id != lagging_id)
-    {
-        network.cut(voter.subject.node_id, lagging_id, true);
-        network.cut(lagging_id, voter.subject.node_id, true);
-    }
-    admit_heartbeat(&fixed[leader], first.subject, heartbeat).await;
-    let through = fixed[leader].leader_barrier().await.unwrap().through.index;
-    assert!(fixed[lagging].health().await.unwrap().last_applied.unwrap() < through);
-    let old = Arc::try_unwrap(fixed.remove(lagging)).ok().unwrap();
-    let marker = old.marker();
-    old.shutdown().await.unwrap();
-    let learner = &voters[lagging];
-    fixed.insert(
-        lagging,
-        Arc::new(
-            SqliteStore::open_replicated(
-                learner.path(),
-                marker,
-                learner
-                    .options(&network, first, OrdinaryRenewal::FixedEpoch)
-                    .await,
-            )
-            .await
-            .unwrap(),
-        ),
-    );
-    wait_applied(std::slice::from_ref(&*fixed[lagging]), through).await;
-    (voters, fixed, network, heartbeat, operator)
+    let fixed = fixed.into_iter().map(Arc::new).collect();
+    (voters, fixed, network, checkpoint, operator)
 }
 
 async fn wait_snapshot(store: &SqliteStore, index: u64) {
@@ -1274,7 +1314,7 @@ pub(super) async fn connect_heartbeat(
     .expect("seed 9077: renewal listener did not become ready")
 }
 
-async fn elected(
+pub(super) async fn elected(
     voters: &[TestVoter],
     stores: &[Arc<SqliteStore>],
     excluded: Option<usize>,

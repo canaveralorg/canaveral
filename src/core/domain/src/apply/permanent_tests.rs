@@ -3977,6 +3977,90 @@ fn runnable_grant_requires_the_exact_declarative_reservation_revision() {
 }
 
 #[test]
+fn stopped_vm_can_move_to_a_host_with_the_same_reservation_revision() {
+    let (mut tx, _, owner, project) = fixture_with_project();
+    let vm = object(project, PermanentKind::Vm, 1_060);
+    let controller = Actor::Node(CONTROL);
+    let resource = resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            1,
+            None,
+            create(vm, spec(PermanentKind::Vm, 10), PermanentManager::Direct),
+        ),
+    ));
+    let generation = resource.generation;
+    let place = |tx: &mut MemoryTransaction, node: NodeActor, op| {
+        let expected_revision =
+            mutation::cluster_view::ledger(&OwnerView::reader(tx), node.node_id)
+                .unwrap()
+                .revision;
+        let outcome = run(
+            tx,
+            command(
+                controller,
+                op,
+                None,
+                Mutation::AssignPermanent {
+                    object: vm,
+                    replica: 0,
+                    generation,
+                    node,
+                    expected_revision,
+                },
+            ),
+        );
+        assert!(
+            matches!(outcome, Applied::Resource(Resource::Node(_))),
+            "{outcome:?}"
+        );
+    };
+    place(&mut tx, HOST, 2);
+    let first = permit(&mut tx, vm, HOST, 0, generation, 3);
+    resource_reply(observe(&mut tx, vm, first, 0, 1, ReplicaState::Starting, 4));
+
+    let release = Mutation::Unassign {
+        node: HOST,
+        expected_revision: first.reservation_revision.expect("reserved VM"),
+        workload_id: permanent_assignment(vm, 0),
+    };
+    assert_eq!(
+        run(&mut tx, command(controller, 5, None, release.clone())),
+        Applied::Rejected(ErrorCode::PermanentBusy)
+    );
+    resource_reply(observe(&mut tx, vm, first, 0, 2, ReplicaState::Stopped, 6));
+    let request = |node| Mutation::PermitPermanentReport {
+        object: vm,
+        node,
+        replica: 0,
+        generation,
+    };
+    assert_eq!(
+        run(&mut tx, command(controller, 7, None, request(HOST))),
+        Applied::Rejected(ErrorCode::PermanentBusy)
+    );
+    assert_eq!(
+        run(&mut tx, command(controller, 8, None, request(SECOND))),
+        Applied::Rejected(ErrorCode::PermanentReportAuthority)
+    );
+    assert!(matches!(
+        run(&mut tx, command(controller, 9, None, release)),
+        Applied::Recorded { .. }
+    ));
+
+    place(&mut tx, SECOND, 10);
+    let second = permit(&mut tx, vm, SECOND, 0, generation, 11);
+    assert_eq!(second.reservation_revision, first.reservation_revision);
+    assert_eq!(second.node, SECOND);
+    assert_ne!(second.id, first.id);
+    assert_eq!(
+        observe(&mut tx, vm, first, 0, 3, ReplicaState::Stopped, 12),
+        Applied::Rejected(ErrorCode::PermanentReportAuthority)
+    );
+}
+
+#[test]
 fn granting_refuses_wrong_reservation_generation_or_incarnation() {
     let (mut tx, _, owner, project) = fixture_with_project();
     let vm = object(project, PermanentKind::Vm, 1051);
