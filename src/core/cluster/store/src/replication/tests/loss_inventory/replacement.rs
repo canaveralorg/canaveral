@@ -15,7 +15,7 @@ async fn replacement_apply_checks_mesh_proof_receipt_and_destination_generation(
 }
 
 #[tokio::test(start_paused = true)]
-async fn cluster_vm_replacement_skips_a_dual_role_destination() {
+async fn cluster_vm_replacement_skips_a_stale_candidate_and_dual_role_destination() {
     replacement_applies_with_committed_placement_class(true).await;
 }
 
@@ -205,7 +205,76 @@ async fn replacement_applies_with_committed_placement_class(clustered: bool) {
             .unwrap(),
         Applied::Rejected(canaveral_domain::ErrorCode::PermanentPlacementStale).into()
     );
-    let outcome = submit(loss, revocation, ack()).await;
+    let outcome = if clustered {
+        // Put an otherwise valid lease pair before the real source in the
+        // admission key scan. Its workload has no reservation to release.
+        let mut stale = sequence.admission;
+        stale.execution.execution_generation = Uuid::from_u128(1);
+        stale.execution.workload_id = Uuid::from_u128(2);
+        stale.permit_id = vm.permit.id + 100_000;
+        let stale_generation = stale.execution.execution_generation;
+        assert!(stale_generation < source);
+        store
+            .database
+            .run(move |handle| {
+                let tx = handle
+                    .connection
+                    .transaction()
+                    .map_err(crate::database::sql_error)?;
+                let mut rows = crate::records::Rows::new(&tx, None);
+                let ledger = serde_json::from_value(serde_json::json!({
+                    "kind": "lease_admission", "value": stale_generation,
+                }))
+                .unwrap();
+                let permit = serde_json::from_value(serde_json::json!({
+                    "kind": "lease_permit", "value": stale.permit_id,
+                }))
+                .unwrap();
+                let record = serde_json::from_value(serde_json::json!({
+                    "kind": "lease_ledger",
+                    "value": {"admission": stale, "retired": false, "last": null},
+                }))
+                .unwrap();
+                rows.put(ledger, record)?;
+                rows.put(permit, Record::LeaseExecution(stale_generation))?;
+                tx.commit().map_err(crate::database::sql_error)
+            })
+            .await
+            .unwrap();
+        let visited = store
+            .database
+            .snapshot(|rows| {
+                let mut visited = Vec::new();
+                rows.visit_lease_inventory(|entry| {
+                    visited.push(entry.admission().execution.execution_generation);
+                    Ok(true)
+                })?;
+                Ok(visited)
+            })
+            .await
+            .unwrap();
+        assert!(
+            visited.starts_with(&[stale_generation, source]),
+            "{visited:?}"
+        );
+        assert_eq!(
+            store
+                .advance_stateless_replacement(target, &mut ReplacementObservation::default())
+                .await
+                .unwrap(),
+            ReplacementStep::Placed
+        );
+        Applied::StatelessReplacement(
+            store
+                .stateless_replacement_receipt(source)
+                .await
+                .unwrap()
+                .unwrap(),
+        )
+        .into()
+    } else {
+        submit(loss, revocation, ack()).await
+    };
     let Outcome::V1(Applied::StatelessReplacement(receipt)) = outcome else {
         panic!("replacement refused: {outcome:?}");
     };

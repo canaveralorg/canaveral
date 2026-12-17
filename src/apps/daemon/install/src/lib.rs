@@ -45,7 +45,7 @@ use std::{fmt, io, path::PathBuf};
 
 const SCHEMA: u32 = 2;
 // Bump when replacing the running supervisor is required for compatibility.
-const SUPERVISOR_PROTOCOL: u32 = 1;
+const SUPERVISOR_PROTOCOL: u32 = 2;
 const STATE_BACKUP: &str = "state-backup";
 const DOCUMENT_LIMIT: usize = 64 * 1024;
 

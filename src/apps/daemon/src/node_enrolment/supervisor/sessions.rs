@@ -1,0 +1,473 @@
+//! Versioned VM session inventory on the installed supervisor socket.
+use super::super::read_frame_detailed;
+use super::{write_frame, FRAME_LIMIT};
+use crate::{local_cli::Failure, private_file};
+use canaveral_domain::{
+    Fingerprint, LeaseAdmission, PermanentWork, ProtectedExecution, StopEvidence, VmSpec,
+};
+use canaveral_supervisor::renewal::Heartbeat;
+
+use canaverald::compute::spec::vm_launch_digest;
+use canaverald::control_renewal::RosterHandoff;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    io::Read,
+    path::{Path, PathBuf},
+};
+use tokio::net::UnixStream;
+use uuid::Uuid;
+
+const VERSION: u16 = 2;
+const PAGE_SIZE: usize = 64;
+pub(super) const EXCHANGE: std::time::Duration = std::time::Duration::from_secs(3);
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Slot {
+    installation: Uuid,
+    epoch: u64,
+    permit: u64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Key {
+    installation: Uuid,
+    epoch: u64,
+    work: PermanentWork,
+}
+
+impl Key {
+    fn slot(self) -> Slot {
+        Slot {
+            installation: self.installation,
+            epoch: self.epoch,
+            permit: self.work.permit.id,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Exact {
+    key: Key,
+    execution: ProtectedExecution,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Prepared,
+    Uncertain,
+    Running,
+    NeverStarted,
+    Stopped,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    exact: Exact,
+    spec: VmSpec,
+    launch: Fingerprint,
+    heartbeat: Heartbeat,
+    state: State,
+}
+
+impl Entry {
+    fn valid(&self) -> bool {
+        let Exact { key, execution } = self.exact;
+        let run = self.heartbeat.execution;
+        let origin = self.heartbeat.request.origin;
+        use canaveral_domain::{
+            permanent_assignment, Collection, PermanentKind, PermanentProtection,
+        };
+        matches!(
+            key.work.object.collection,
+            Collection::Permanent {
+                resource_kind: PermanentKind::Vm,
+                ..
+            }
+        ) && self.launch == vm_launch_digest(&self.spec)
+            && key.work.replica == 0
+            && key.work.permit.protection == PermanentProtection::FailoverProtected
+            && key.work.permit.reservation_revision.is_some()
+            && key.work.permit.id != 0
+            && !key.installation.is_nil()
+            && key.epoch != 0
+            && !execution.execution_generation.is_nil()
+            && !origin.boot.is_nil()
+            && origin.supervisor != 0
+            && self.heartbeat.request.challenge != 0
+            && execution
+                == (ProtectedExecution {
+                    installation_id: key.installation,
+                    workload_id: permanent_assignment(key.work.object, key.work.replica),
+                    node: key.work.node(),
+                    generation: key.work.generation(),
+                    execution_generation: run.generation,
+                    epoch: key.epoch,
+                    boot_origin: origin.boot,
+                    supervisor_origin: origin.supervisor,
+                })
+            && run.target.installation == execution.installation_id
+            && run.target.host == execution.node.node_id
+            && run.target.workload == execution.workload_id
+            && run.placement.epoch == execution.epoch
+            && run.placement.incarnation == execution.node.incarnation
+            && run.placement.generation == execution.generation
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SessionView {
+    exact: Exact,
+    state: State,
+    stop_evidence: Option<StopEvidence>,
+}
+
+impl From<&Entry> for SessionView {
+    fn from(entry: &Entry) -> Self {
+        Self {
+            exact: entry.exact,
+            state: entry.state,
+            stop_evidence: match entry.state {
+                State::Stopped => Some(StopEvidence::ExitConfirmed),
+                State::NeverStarted => Some(StopEvidence::AbsenceConfirmed),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// The Linux root service accepts the worker only after proving its whole
+/// execution slice empty and before allowing any new scope creation.
+pub(super) struct FencedSlice(());
+
+impl FencedSlice {
+    // Only the installed root broker handshake may supply this proof.
+    pub(super) fn from_startup_broker() -> Self {
+        Self(())
+    }
+}
+
+pub(super) struct Journal {
+    root: PathBuf,
+    entries: BTreeMap<Slot, Entry>,
+    prepare_blocked: bool,
+}
+
+impl Journal {
+    pub(super) fn recover(root: &Path, proof: FencedSlice) -> io::Result<Self> {
+        Self::recover_with(root, proof, |path, entry| Self::save(path, entry, true))
+    }
+
+    fn recover_with(
+        root: &Path,
+        _proof: FencedSlice,
+        mut persist: impl FnMut(&Path, &Entry) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        private_file::private_state_dir(root)?;
+        // Make the directory durable before any file in it is acknowledged.
+        fs::File::open(root.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()?;
+        let mut entries = BTreeMap::new();
+        for file in fs::read_dir(root)? {
+            let file = file?;
+            if file.path().extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let mut reader =
+                private_file::open_owned_credential(&file.path())?.take((FRAME_LIMIT + 1) as u64);
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes)?;
+            if bytes.len() > FRAME_LIMIT {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut entry: Entry = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+            let slot = entry.exact.key.slot();
+            let path = Self::path(root, slot);
+            if path != file.path() || !entry.valid() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let terminal = match entry.state {
+                State::Prepared => State::NeverStarted,
+                State::Running | State::Uncertain => State::Stopped,
+                State::Stopped | State::NeverStarted => entry.state,
+            };
+            if terminal != entry.state {
+                entry.state = terminal;
+                persist(&path, &entry)?;
+            }
+            entries.insert(slot, entry);
+        }
+        Ok(Self {
+            root: root.into(),
+            entries,
+            prepare_blocked: false,
+        })
+    }
+
+    fn path(root: &Path, slot: Slot) -> PathBuf {
+        root.join(format!(
+            "{}-{}-{}.json",
+            slot.installation, slot.epoch, slot.permit
+        ))
+    }
+
+    fn save(path: &Path, entry: &Entry, replace: bool) -> io::Result<()> {
+        let bytes = serde_json::to_vec(entry).map_err(io::Error::other)?;
+        if bytes.len() > FRAME_LIMIT {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        private_file::write_durable(path, &bytes, replace)
+    }
+
+    fn list(&self, after: Option<Slot>) -> Reply {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let mut matching = self
+            .entries
+            .range((after.map_or(Unbounded, Excluded), Unbounded));
+        let sessions: Vec<_> = matching
+            .by_ref()
+            .take(PAGE_SIZE)
+            .map(|(_, entry)| SessionView::from(entry))
+            .collect();
+        let next = matching
+            .next()
+            .and_then(|_| sessions.last())
+            .map(|view| view.exact.key.slot());
+        Reply::Sessions { sessions, next }
+    }
+
+    fn observe(&self, exact: Exact) -> Reply {
+        match self
+            .entries
+            .get(&exact.key.slot())
+            .filter(|entry| entry.exact == exact)
+        {
+            Some(entry) => Reply::Observation(entry.into()),
+            None => Reply::Refused(Refusal::InvalidRequest),
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        key: Key,
+        spec: VmSpec,
+        reserve: impl FnOnce() -> Option<(ProtectedExecution, Heartbeat)>,
+    ) -> io::Result<Reply> {
+        let slot = key.slot();
+        let launch = vm_launch_digest(&spec);
+        if let Some(entry) = self.entries.get(&slot) {
+            return Ok(if entry.exact.key == key && entry.launch == launch {
+                Reply::Prepared {
+                    session: entry.into(),
+                    launch,
+                    heartbeat: (entry.state == State::Prepared).then(|| Box::new(entry.heartbeat)),
+                }
+            } else {
+                Reply::Refused(Refusal::Conflict)
+            });
+        }
+        if self.prepare_blocked {
+            return Ok(Reply::Uncertain);
+        }
+        let Some((execution, heartbeat)) = reserve() else {
+            return Ok(Reply::Uncertain);
+        };
+        let entry = Entry {
+            exact: Exact { key, execution },
+            spec,
+            launch,
+            heartbeat,
+            state: State::Prepared,
+        };
+        if !entry.valid() {
+            self.prepare_blocked = true;
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if let Err(error) = Self::save(&Self::path(&self.root, slot), &entry, false) {
+            // A rename or driver reservation may already have taken effect.
+            // Reopen under the startup fence before accepting a new prepare.
+            self.prepare_blocked = true;
+            return Err(error);
+        }
+        let reply = Reply::Prepared {
+            session: (&entry).into(),
+            launch,
+            heartbeat: Some(Box::new(heartbeat)),
+        };
+        self.entries.insert(slot, entry);
+        Ok(reply)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum Frame {
+    Hello(Hello),
+    V2(Box<Versioned>),
+    Legacy(super::Request),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Hello {
+    versions: Vec<u16>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Versioned {
+    version: u16,
+    request: Uuid,
+    operation: Operation,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Operation {
+    Prepare {
+        key: Key,
+        spec: VmSpec,
+    },
+    List {
+        after: Option<Slot>,
+    },
+    Observe {
+        exact: Exact,
+    },
+    Start {
+        exact: Exact,
+        admission: Box<LeaseAdmission>,
+        signed: super::SignedRenewal,
+    },
+    Stop {
+        exact: Exact,
+    },
+    Record {
+        exact: Exact,
+        retry: Option<u64>,
+    },
+    Deliver {
+        exact: Exact,
+        signed: super::SignedRenewal,
+    },
+    Activate {
+        exact: Exact,
+        handoff: Box<RosterHandoff>,
+    },
+    Retire {
+        exact: Exact,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Response {
+    version: u16,
+    request: Option<Uuid>,
+    reply: Reply,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "type", content = "body", rename_all = "snake_case")]
+enum Reply {
+    Hello,
+    Refused(Refusal),
+    Prepared {
+        session: SessionView,
+        launch: Fingerprint,
+        heartbeat: Option<Box<Heartbeat>>,
+    },
+    Sessions {
+        sessions: Vec<SessionView>,
+        next: Option<Slot>,
+    },
+    Observation(SessionView),
+    // No terminal effect is known. The client must Observe or List.
+    Uncertain,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Refusal {
+    UnsupportedVersion,
+    InvalidRequest,
+    Conflict,
+    InvalidGrant,
+    ImageMissing,
+    ImageMismatch,
+}
+
+pub(super) async fn answer(
+    mut connection: UnixStream,
+    daemon_uid: u32,
+    journal: &mut Journal,
+) -> Result<(), Failure> {
+    tokio::time::timeout(EXCHANGE, async {
+        if connection.peer_cred().map_err(|_| Failure::Network)?.uid() != daemon_uid {
+            return Err(Failure::Network);
+        }
+        let frame: Frame = read_frame_detailed(&mut connection, FRAME_LIMIT)
+            .await
+            .map_err(|_| Failure::Network)?;
+        let (request, reply) = match frame {
+            Frame::Legacy(request) => {
+                return super::legacy_without_session(&mut connection, request).await;
+            }
+            Frame::Hello(Hello { versions }) if versions.contains(&VERSION) => (None, Reply::Hello),
+            Frame::Hello(_) => (None, Reply::Refused(Refusal::UnsupportedVersion)),
+            Frame::V2(call) if call.version != VERSION => (
+                Some(call.request),
+                Reply::Refused(Refusal::UnsupportedVersion),
+            ),
+            Frame::V2(call) if call.request.is_nil() => {
+                (Some(call.request), Reply::Refused(Refusal::InvalidRequest))
+            }
+            Frame::V2(call) => {
+                let Versioned {
+                    request, operation, ..
+                } = *call;
+                let reply = match operation {
+                    Operation::List { after } => journal.list(after),
+                    Operation::Observe { exact } => journal.observe(exact),
+                    Operation::Stop { exact } => match journal.observe(exact) {
+                        Reply::Observation(view) if view.stop_evidence.is_none() => {
+                            Reply::Uncertain
+                        }
+                        terminal => terminal,
+                    },
+                    Operation::Prepare { key, spec } => {
+                        // The live QEMU adapter supplies the verified image and
+                        // owns the real reservation. This inventory never mints one.
+                        journal
+                            .prepare(key, spec, || None)
+                            .map_err(|_| Failure::Network)?
+                    }
+                    Operation::Start { .. } => Reply::Refused(Refusal::InvalidGrant),
+                    _ => Reply::Uncertain,
+                };
+                (Some(request), reply)
+            }
+        };
+        write_frame(
+            &mut connection,
+            &Response {
+                version: VERSION,
+                request,
+                reply,
+            },
+            FRAME_LIMIT,
+        )
+        .await
+    })
+    .await
+    .map_err(|_| Failure::Network)?
+}
+
+#[cfg(test)]
+mod tests;
