@@ -451,6 +451,8 @@ coverage:
       - feature:lab_fault_stubbed_dispatch_and_evidence
       - feature:lab_fault_guest_partition_scope_and_expiry
       - feature:lab_fault_daemon_cleanup_and_nested_qmp
+      - feature:lab_fault_group_path_scope_and_recovery
+      - feature:lab_fault_message_cut_dispatch
     checks:
       - job: core/lab-linux
         tests:
@@ -459,6 +461,10 @@ coverage:
           - "lab::fault preflight and execution failures preserve evidence and release the lock"
           - "lab::faults accept phase1 control and host slots and refuse a mismatched slot shape"
           - "lab::overlapping cuts share guests with a probe and exclude lifecycle changes"
+          - "lab::group cuts reserve every cross pair and heal only the selected cut"
+          - "lab::group cut interruption stops submitted guest workers and releases every reservation"
+          - "lab::group interruption times out a hung start and still releases the reservation"
+          - "lab::group firewall covers the Raft listener and routed WireGuard endpoints with timed sets"
           - "lab::guest power-off schedules a double-force systemctl request and records the method"
           - "lab::guest daemon faults require the configured unit and executable to match"
           - "lab::guest partition rules bind to the selected pair and expire independently of SSH"
@@ -471,6 +477,10 @@ coverage:
           - "lab::fault preflight and execution failures preserve evidence and release the lock"
           - "lab::faults accept phase1 control and host slots and refuse a mismatched slot shape"
           - "lab::overlapping cuts share guests with a probe and exclude lifecycle changes"
+          - "lab::group cuts reserve every cross pair and heal only the selected cut"
+          - "lab::group cut interruption stops submitted guest workers and releases every reservation"
+          - "lab::group interruption times out a hung start and still releases the reservation"
+          - "lab::group firewall covers the Raft listener and routed WireGuard endpoints with timed sets"
           - "lab::guest power-off schedules a double-force systemctl request and records the method"
           - "lab::guest daemon faults require the configured unit and executable to match"
           - "lab::guest partition rules bind to the selected pair and expire independently of SSH"
@@ -11039,6 +11049,13 @@ coverage:
           - canaveral_store::tests::interrupted_protected_admission_leaves_no_partial_row
           - canaveral_store::tests::duplicate_protected_commands_never_apply_twice
           - canaveral_store::replication::tests::protected_renewal_across_a_leader_change_applies_at_most_once
+  - capabilities:
+      - trait:Reader.has_active_protected_execution
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::first_new_admission_after_retirement_requires_three_new_silent_intervals
+          - canaveral_domain::apply::cluster_tests::renewal_after_each_sample_cancels_the_sampled_silence
   - capabilities:
       - command:ObserveProtectedHostSilence
       - command:SetLossTimingProfile

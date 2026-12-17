@@ -3355,6 +3355,10 @@ esac
         let worker = std::thread::spawn(move || run(prepared, clock, |_| {}));
         waiting.recv_timeout(WATCHDOG).unwrap();
         watching.recv_timeout(WATCHDOG).unwrap();
+        // The boot command can exit before the background launchd_sim starts.
+        // Keep the sampler paused, but wait for the root to start its child so
+        // teardown can observe the live tree before shutting it down.
+        number(stand.device().join("data/launchd_bootstrap.plist.child"));
         std::fs::create_dir(
             stand
                 .dir
@@ -3370,8 +3374,10 @@ esac
         assert!(!stand.dir.join(STOPPED).exists());
         release.send(()).unwrap();
         assert_eq!(worker.join().unwrap(), 0);
-        assert_eq!(stand.stopped()["reason"], "inventory-stale");
-        assert_eq!(stand.stopped()["treeAbsent"], true);
+        let stopped = stand.stopped();
+        assert_eq!(stopped["reason"], "inventory-stale");
+        assert_eq!(stopped["treeObserved"], true, "stop receipt: {stopped}");
+        assert_eq!(stopped["treeAbsent"], true, "stop receipt: {stopped}");
         stand.remove();
     }
 

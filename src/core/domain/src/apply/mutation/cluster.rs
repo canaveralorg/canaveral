@@ -998,7 +998,16 @@ fn protected_execution(reader: &impl Reader, command: &CommandV2) -> Decision<Pl
     let mut plan = Plan::new(Applied::Empty);
     match &command.mutation {
         Mutation::AdmitProtectedExecution { admission } => {
-            ClusterPermits.admit(&mut plan, reader, admission)?
+            ClusterPermits.admit(&mut plan, reader, admission)?;
+            let node = admission.execution.node;
+            if !plan.ported.is_empty() {
+                let current = crate::protected_host_liveness(reader, node)?;
+                if current != ProtectedHostLiveness::default()
+                    && !reader.has_active_protected_execution(node)?
+                {
+                    reset_protected_host_liveness(&mut plan, node, current)?;
+                }
+            }
         }
         Mutation::RenewProtectedExecution {
             renewal,
@@ -1007,16 +1016,7 @@ fn protected_execution(reader: &impl Reader, command: &CommandV2) -> Decision<Pl
             ClusterPermits.renew(&mut plan, reader, renewal, *committing_term)?;
             let node = renewal.execution.node;
             let current = crate::protected_host_liveness(reader, node)?;
-            plan.put(
-                RecordKey::ProtectedHostLiveness(node),
-                Record::ProtectedHostLiveness(ProtectedHostLiveness {
-                    renewal_revision: current
-                        .renewal_revision
-                        .checked_add(1)
-                        .ok_or(StoreError::Corrupt)?,
-                    silent_intervals: 0,
-                }),
-            );
+            reset_protected_host_liveness(&mut plan, node, current)?;
         }
         Mutation::RetireProtectedExecution {
             execution_generation,
@@ -1032,6 +1032,25 @@ fn protected_execution(reader: &impl Reader, command: &CommandV2) -> Decision<Pl
         return Err(ErrorCode::InvalidRequest.into());
     }
     Ok(plan)
+}
+
+fn reset_protected_host_liveness(
+    plan: &mut Plan,
+    node: NodeActor,
+    current: ProtectedHostLiveness,
+) -> Decision<()> {
+    let renewal_revision = current
+        .renewal_revision
+        .checked_add(1)
+        .ok_or(StoreError::Corrupt)?;
+    plan.put(
+        RecordKey::ProtectedHostLiveness(node),
+        Record::ProtectedHostLiveness(ProtectedHostLiveness {
+            renewal_revision,
+            silent_intervals: 0,
+        }),
+    );
+    Ok(())
 }
 
 fn write_ledger(mut value: Node, ledger: CapacityLedger, at: Timestamp) -> Decision<Plan> {
