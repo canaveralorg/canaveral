@@ -3205,6 +3205,40 @@ coverage:
           - lease-model::witnesses/LossTurnover/none/NoInstallationBoundTurnover/NoInstallationBoundTurnover
           - lease-model::witnesses/LossTurnover/none/NoCutoffBoundTurnover/NoCutoffBoundTurnover
   - capabilities:
+      - feature:lease-model-scheduled-membership-turnover
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/MembershipTurnover/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-membership-turnover
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/MembershipTurnover/old-only/JointEvidence
+          - lease-model::mutations/MembershipTurnover/new-only/JointEvidence
+          - lease-model::mutations/MembershipTurnover/wrong-cut/FinalEvidence
+          - lease-model::mutations/MembershipTurnover/wrong-epoch/FinalEvidence
+          - lease-model::mutations/MembershipTurnover/forget-seal/SealPersistence
+          - lease-model::mutations/MembershipTurnover/early-seal/SealDrain
+          - lease-model::mutations/MembershipTurnover/promise-after-seal/SealDrain
+          - lease-model::mutations/MembershipTurnover/skip-install/LocalWait
+          - lease-model::mutations/MembershipTurnover/skip-cutoff/LocalWait
+          - lease-model::mutations/MembershipTurnoverSafety/no-seal/Guarantee
+          - lease-model::mutations/MembershipTurnoverSafety/short-reserve/Guarantee
+          - lease-model::mutations/MembershipTurnoverSafety/no-wait/Guarantee
+          - lease-model::mutations/MembershipTurnoverSafety/ignore-reserve/Guarantee
+          - lease-model::mutations/MembershipTurnoverSafety/new-only-loss/Guarantee
+  - capabilities:
+      - feature:lease-model-witness-membership-turnover
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/MembershipTurnover/none/NoLiveChange/NoLiveChange
+          - lease-model::witnesses/MembershipTurnover/none/NoDelayedReply/NoDelayedReply
+          - lease-model::witnesses/MembershipTurnover/none/NoBlockedCarry/NoBlockedCarry
+          - lease-model::witnesses/MembershipTurnover/none/NoJointDeferral/NoJointDeferral
+  - capabilities:
       - feature:lease-model-proof-three-position-application
     checks:
       - job: core/lease-proofs
@@ -12722,7 +12756,7 @@ uncovered:
   - capability: feature:lease-maintenance-authority
     reason: Mixed authority and inherited activation pass with commit and apply as atomic inputs for a fixed roster. The all-host preparation boundary is an interpretation of phase 1 item 10 awaiting the owner. Acknowledgement transport, repeated activation across actual Raft terms and native installation still need integration.
   - capability: feature:lease-control-membership
-    reason: Seal production and new-only final activation are absent from the concrete wire proof.
+    reason: MembershipTurnover checks one timed transition through old-list sealing and new-only activation. Raft message handling, repeated transitions, recovery and native membership enforcement remain open.
   - capability: feature:lease-failover-execution
     reason: Controller authority does not yet compose with native physical stop, mesh, placement and storage fencing.
   - capability: feature:lease-recovery-and-return
