@@ -1,4 +1,4 @@
-use super::{answer, fence};
+use super::{fence, sessions};
 use crate::local_cli::Failure;
 use canaverald::compute::protected::service::{
     vm_scope, SCOPE_BROKER_ENV, VM_SLICE, VM_SLICE_CGROUP,
@@ -212,15 +212,17 @@ async fn worker() -> io::Result<()> {
         Ok(())
     })
     .await?;
+    let mut journal = sessions::Journal::recover(
+        Path::new("/var/lib/canaveral-supervisor/sessions"),
+        sessions::FencedSlice::from_startup_broker(),
+    )?;
     let listener = bind(Path::new(SOCKET), daemon.gid)?;
     use std::io::Write;
     std::io::stdout().write_all(&[1])?;
     std::io::stdout().flush()?;
     loop {
         let (connection, _) = listener.accept().await?;
-        // VM dispatch supplies active bindings in package 8. Until then an
-        // installed supervisor opens no execution authority over the socket.
-        let _ = timeout(REQUEST_BOUND, answer(connection, daemon.uid.as_raw(), None)).await;
+        let _ = sessions::answer(connection, daemon.uid.as_raw(), &mut journal).await;
     }
 }
 
