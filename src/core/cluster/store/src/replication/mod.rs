@@ -60,8 +60,10 @@ pub use archive::TrustCheckpointArchive;
 mod control;
 mod diagnostics;
 mod leader_command;
+mod loss_detector;
 pub(crate) mod loss_history;
 mod loss_inventory;
+pub use loss_detector::ProtectedHostObservation;
 pub use loss_inventory::LossTiming;
 pub(crate) mod loss_retention;
 pub(crate) use leader_command::{
@@ -115,6 +117,8 @@ pub use membership::{
 pub use memory::{FaultAction, MemoryNetwork};
 pub(crate) use persistence::{gate_entries, vote_change};
 pub use persistence::{DurableChange, GateState, LogPosition};
+mod promises;
+pub use promises::{PromiseRequest, PromiseScope};
 pub use tls::{EnrolledPeers, TlsTransport};
 pub use transport::{Channel, Clock, ReceiveFrames, SendFrames, Task, TokioClock, Transport};
 
@@ -122,7 +126,7 @@ use crate::{
     raft::{Member, Node, Prepared, Types, Vote},
     snapshot, Database, SnapshotLimits, StoreMarker,
 };
-use canaveral_domain::{Command, Outcome, StoreError};
+use canaveral_domain::{Command, Outcome, StorageResult, StoreError};
 use openraft::{
     errors::{NetworkError, RPCError, ReplicationClosed, StreamingError, Unreachable},
     network::{RPCOption, RaftNetworkFactory, RaftNetworkV2},
@@ -155,7 +159,7 @@ pub const MAX_APPEND_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_APPEND_ENTRIES: usize = 64;
 pub const MAX_PEERS: usize = 32;
 pub const MAX_IN_FLIGHT: usize = 8;
-const MAX_COMMAND_BYTES: usize = 1024 * 1024;
+pub const MAX_COMMAND_BYTES: usize = 1024 * 1024;
 const SNAPSHOT_CHUNK: usize = 64 * 1024;
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(180);
 pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(5);
@@ -308,8 +312,9 @@ pub trait ConsensusGate: Send + Sync {
         &self,
         _command: &Command,
         _admission: &canaveral_domain::LeaseAdmission,
-    ) -> Option<LossTiming> {
-        None
+        _rows: &dyn canaveral_domain::persistence::Reader,
+    ) -> StorageResult<Option<LossTiming>> {
+        Ok(None)
     }
 
     /// Apply additional policy after the store checks the protected inventory
@@ -378,6 +383,21 @@ pub trait ConsensusGate: Send + Sync {
     /// is uncertain. This callback must be fast, local and safe to call in apply.
     fn renewal_clock(&self) -> Option<RenewalInstant> {
         None
+    }
+
+    /// Validate an authenticated host's challenge and continuing execution
+    /// against applied authority, and supply qualified bounds for the whole
+    /// target. Refuse when this voter has fresh majority evidence for the
+    /// durable term and list, or when eligibility cannot be established.
+    /// Runs on the SQLite writer. Do not perform network operations here.
+    fn authorize_promise(
+        &self,
+        _request: &PromiseRequest,
+        _term: u64,
+        _state: &GateState<'_>,
+        _rows: &dyn canaveral_domain::persistence::Reader,
+    ) -> io::Result<Option<LossTiming>> {
+        Ok(None)
     }
 
     /// Recheck the exact request against applied placement and authority in
@@ -517,6 +537,8 @@ pub(crate) struct Replication {
     #[cfg(test)]
     pause_loss_append_reply: StateLock<Option<tests::Pause>>,
     #[cfg(test)]
+    pause_promise_reply: StateLock<Option<tests::Pause>>,
+    #[cfg(test)]
     test_progress: StateLock<Option<crate::raft::LogId>>,
     #[cfg(test)]
     pause_snapshot_reply: StateLock<Option<tests::Pause>>,
@@ -603,6 +625,8 @@ impl Replication {
             pause_renewal_read: StateLock::default(),
             #[cfg(test)]
             pause_loss_append_reply: StateLock::default(),
+            #[cfg(test)]
+            pause_promise_reply: StateLock::default(),
             #[cfg(test)]
             pause_loss_release: StateLock::default(),
             #[cfg(test)]

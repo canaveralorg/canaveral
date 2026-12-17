@@ -220,6 +220,7 @@ impl Fixture {
             Actor::Internal,
             None,
             Mutation::Initialise {
+                lab_loss_timing: false,
                 installation_id: identity.installation_id,
                 node_id: node.node_id,
                 installation_name: "Fixture installation".into(),

@@ -1053,8 +1053,10 @@ Each execution must pass its own wait from the later of leader installation
 and its last locally applied grant. The store rounds up once after applying
 the host and controller clock rates, stop bound, clock loss, initiation delay
 and controller error in the [loss contract](../models/lease/refinement.md).
-Missing limits and arithmetic overflow refuse the proposal. No production
-timing profile or daemon loss proposal is enabled here.
+Missing limits and arithmetic overflow refuse the proposal. The daemon
+reads each bound from the committed timing profile during both timed
+checks. It applies the 105-second policy floor to each conservative
+wait. Production measurements are still pending.
 
 The SQLite writer keeps local samples for grants applied since installation
 in a temporary table. Each sample commits or rolls back with its grant.
@@ -1209,6 +1211,35 @@ rows to carry them through snapshots.
 The required foundation job covers these loss mutations:
 `probe-acks-loss`, `stale-retry`, `serialize-probe`, `ignore-grant-cutoff`,
 `reuse-clock-origin`, `ignore-cutoff-revision`, and `follower-sign`.
+
+### Durable promise reservations
+
+A durable gate may implement `authorize_promise` for an authenticated
+challenge. It checks continuing authority and the voter's fresh-majority
+evidence in the durable term, and returns qualified timing bounds for the
+target. The store checks the exact applied voter list and unresolved pins
+for the target, caps the host duration at the ordinary lease duration D,
+and scales it with the clock bounds and stop tail. `reserve_promise` returns
+the exact challenge only after a FULL SQLite commit. Each reserve rewrites
+the local journal, which holds at most 512 live challenges with voter lists
+bounded by the store's peer limit. Once full, it refuses new challenges
+until holds expire. Eligible retries for existing challenges still work.
+The daemon still supplies no promise issuer or transport.
+
+Loss confirmation preflight advances the local clock before checking the
+journal. A held target defers before Raft dispatch and the durable append
+rechecks the exclusion. Prefix probes can proceed. The reservation journal
+is private to each voter, including across restart and snapshot installs.
+A stored confirmation pins its target on every storing voter in the
+assigned voter lists. An uncertain sample leaves existing holds active.
+The first qualified sample after a break or process restart restarts the
+original full intervals, as specified in D113.
+
+For membership, call `refresh_promise_reservations` before attempting a
+seal. Inside the seal's writer transaction use
+`GateState::promise_scope_drained` with the exact old voter list. That check
+includes any reservation recorded between refresh and the seal transaction.
+The seal also needs to persist its issuance refusal in that transaction.
 
 ### Signing renewals in a fixed epoch
 

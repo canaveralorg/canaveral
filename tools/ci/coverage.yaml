@@ -1634,6 +1634,23 @@ coverage:
           - canaveral_store::replication::tests::inherited_loss_commits_without_a_fresh_timer_under_its_successor
           - canaveral_store::replication::tests::loss_operation_replays_through_raft_compaction_and_snapshot_install
   - capabilities:
+      - trait:ConsensusGate.authorize_promise
+      - feature:durable-promise-reservations
+      - feature:promise-scope-drain
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::promises::restart_before_reply_and_snapshot_keep_the_receivers_hold
+          - canaveral_store::replication::tests::promises::a_discontinuity_restarts_each_original_hold_and_catch_up_earns_no_time
+          - canaveral_store::replication::tests::promises::a_shorter_later_round_cannot_shorten_an_earlier_hold
+          - canaveral_store::replication::tests::promises::exact_scope_and_challenge_bind_each_hold_and_fresh_contact_stops_issuance
+          - canaveral_store::replication::tests::promises::holds_defer_loss_and_unresolved_pins_refuse_only_the_target
+          - canaveral_store::replication::tests::promises::review::a_new_list_only_voter_refuses_a_promise_for_a_pinned_target
+          - canaveral_store::replication::tests::promises::review::restart_covers_a_break_seen_only_by_the_previous_session
+          - canaveral_store::replication::tests::promises::review::refresh_persists_a_generation_change_at_the_same_watermark
+          - canaveral_store::replication::tests::promises::review::absent_and_nil_samples_persist_uncertainty
+          - canaveral_store::replication::tests::promises::review::duration_and_journal_capacity_are_enforced_by_the_store
+  - capabilities:
       - trait:ConsensusGate.is_renewal
       - trait:ConsensusGate.renewal_clock
       - trait:ConsensusGate.validate_renewal_signing
@@ -3411,6 +3428,63 @@ coverage:
       - job: core/lease-proofs
         tests:
           - lease-model::proofs/MembershipTurnover/none/pass
+  - capabilities:
+      - feature:lease-model-joint-lease-composition
+    checks:
+      - job: core/lease-joint-composition
+        tests:
+          - lease-model::joint-composition/JointLease/none/pass
+          - lease-model::joint-composition/JointLeaseSafety/receipt-deadline/OriginalDeadline/OriginalDeadline
+          - lease-model::joint-composition/JointLeaseSafety/no-seal/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/wrong-cut-seal/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/wrong-epoch-seal/ExactFinal/ExactFinal
+          - lease-model::joint-composition/JointLeaseSafety/reuse-cut-proof/ExactFinal/ExactFinal
+          - lease-model::joint-composition/JointLeaseSafety/seal-before-drain/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/promise-after-seal/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/unseal-on-abandon/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/drop-snapshot-seal/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/drop-snapshot-pin/PinsExact/PinsExact
+          - lease-model::joint-composition/JointLeaseSafety/drop-snapshot-cutoff/CutoffRetention/CutoffRetention
+          - lease-model::joint-composition/JointLeaseSafety/drop-overwritten-pin/PinsExact/PinsExact
+          - lease-model::joint-composition/JointLeaseSafety/ignore-pin/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/restart-drops-hold/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/skip-install/TimedAdmission/TimedAdmission
+          - lease-model::joint-composition/JointLeaseSafety/skip-cutoff/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/old-only-loss/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/new-only-loss/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/ignore-reservation/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/rebind-loss/ExactLoss/ExactLoss
+          - lease-model::joint-composition/JointLeaseSafety/allow-joint-recovery/NoJointRecovery/NoJointRecovery
+          - lease-model::joint-composition/JointLease/none/NoJointRenewal/NoJointRenewal
+          - lease-model::joint-composition/JointLease/none/NoDelayedAcrossCut/NoDelayedAcrossCut
+          - lease-model::joint-composition/JointLease/none/NoResumedFinal/NoResumedFinal
+          - lease-model::joint-composition/JointLease/none/NoLiveFinal/NoLiveFinal
+          - lease-model::joint-composition/JointLease/none/NoHistoricalSnapshot/NoHistoricalSnapshot
+          - lease-model::joint-composition/JointLease/none/NoConflictResolution/NoConflictResolution
+          - lease-model::joint-composition/JointLease/none/NoInheritedLoss/NoInheritedLoss
+          - lease-model::joint-composition/JointLease/none/NoFreshSuccessorLoss/NoFreshSuccessorLoss
+          - lease-model::joint-composition/JointLease/none/NoPostFinalLoss/NoPostFinalLoss
+          - lease-model::joint-composition/JointLease/none/NoOldOnlyWhileJoint/NoOldOnlyWhileJoint
+          - lease-model::joint-composition/JointLease/none/NoNewOnlyWhileJoint/NoNewOnlyWhileJoint
+          - lease-model::joint-composition/JointLease/none/NoRemovedLeader/NoRemovedLeader
+          - lease-model::joint-composition/JointLease/none/NoRestartHold/NoRestartHold
+  - capabilities:
+      - feature:lease-model-joint-lease-signing
+    checks:
+      - job: core/lease-joint-signing
+        tests:
+          - lease-model::joint-signing/JointLeaseSigning/none/pass/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/old-only-sign/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/new-only-sign/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/wrong-term-ack/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/other-round-ack/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/other-cut-ack/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/ignore-observed-loss/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/early-round/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/aged-round/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/sign-inherited/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/contact-as-grant-proof/Guarantee
+          - lease-model::joint-signing/JointLeaseSigning/relax-signing/pass
   - capabilities:
       - feature:lease-model-mutation-membership-turnover
     checks:
@@ -11066,6 +11140,35 @@ coverage:
           - canaveral_store::tests::duplicate_protected_commands_never_apply_twice
           - canaveral_store::replication::tests::protected_renewal_across_a_leader_change_applies_at_most_once
   - capabilities:
+      - trait:Reader.has_active_protected_execution
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::first_new_admission_after_retirement_requires_three_new_silent_intervals
+          - canaveral_domain::apply::cluster_tests::renewal_after_each_sample_cancels_the_sampled_silence
+          - canaveral_domain::apply::cluster_tests::second_admission_preserves_suspect_liveness_while_execution_is_active
+  - capabilities:
+      - command:ObserveProtectedHostSilence
+      - command:SetLossTimingProfile
+      - feature:lease-protected-host-liveness
+      - feature:lease-loss-timing-profile
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::loss_detector::tests::protected_suspicion_survives_election_and_committed_renewal_clears_it
+  - capabilities:
+      - command:DeclareProtectedHostLost
+      - feature:lease-declare-loss
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::loss_detector::turnover::timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover
+          - canaverald::control_renewal::tests::loss_timing_gate_requires_committed_lab_mode_for_lab_bounds
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::loss_apply_requires_lab_mode_committed_at_bootstrap
+          - canaveral_domain::apply::cluster_tests::loss_apply_refuses_a_superseded_timing_profile
+  - capabilities:
       - feature:lease-control-heartbeat-mtls
       - feature:lease-control-same-term-transport-retry
       - feature:lease-control-follower-leader-hint
@@ -13148,14 +13251,12 @@ unhosted:
 
 uncovered:
   # These packages remain gated in the lease acceptance table.
-  - capability: feature:lease-declare-loss
-    reason: LossComposition checks bounded interleavings of two renewals, two elections, a voter fault and durable loss commitment. General store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority
     reason: Mixed authority and inherited activation pass with commit and apply as atomic inputs for a fixed roster. The all-host preparation boundary is an interpretation of phase 1 item 10 awaiting the owner. Acknowledgement transport, repeated activation across actual Raft terms and native installation still need integration.
   - capability: feature:lease-control-membership
-    reason: MembershipTurnover checks one timed transition through old-list sealing and new-only activation. Raft message handling, repeated transitions, recovery and native membership enforcement remain open.
+    reason: MembershipTurnover and JointLease check bounded transitions through joint authority, seal resumption, snapshot retention and new-only loss. Raft message handling, repeated transitions and native membership enforcement remain open.
   - capability: feature:lease-failover-execution
     reason: Controller authority does not yet compose with native physical stop, mesh, placement and storage fencing.
   - capability: feature:lease-recovery-and-return

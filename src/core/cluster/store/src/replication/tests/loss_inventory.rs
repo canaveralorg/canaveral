@@ -14,6 +14,7 @@ fn timing(stop_host_ns: u64) -> LossTiming {
         lost_host_ns: 0,
         initiation_real_ns: 0,
         controller_error_ns: 0,
+        minimum_wait_ns: 0,
     }
 }
 
@@ -25,6 +26,7 @@ fn loss_wait_rounds_once_and_rejects_unqualified_limits() {
         lost_host_ns: 2,
         initiation_real_ns: 1,
         controller_error_ns: 7,
+        minimum_wait_ns: 0,
         ..timing(1)
     };
     // 1.5 * (90_000_000_000 + 3) + 1.2 + 7

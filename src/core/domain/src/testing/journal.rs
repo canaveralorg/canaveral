@@ -260,6 +260,7 @@ pub fn first_release_journal() -> Vec<JournalStep> {
         Actor::Internal,
         None,
         Mutation::Initialise {
+            lab_loss_timing: false,
             installation_id: INSTALLATION_ID,
             node_id: NODE_ID,
             installation_name: "First release".into(),

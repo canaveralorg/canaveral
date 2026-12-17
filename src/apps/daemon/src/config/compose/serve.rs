@@ -12,15 +12,16 @@ use crate::{
     local_status::{self, Monitor},
     node_enrolment, private_file,
 };
-use canaveral_domain::ErrorCode;
-use canaveral_store::{SnapshotLimits, SqliteStore};
+use canaveral_domain::{ErrorCode, LossTimingProfile};
+use canaveral_store::{replication::MAX_COMMAND_BYTES, SnapshotLimits, SqliteStore};
 use canaverald::{
-    control_features::OrdinaryRenewal, initialise_durable, serve_ports, ApiPorts, Bootstrap,
-    BoundListener, CapabilityPorts, Diagnostics, Limits, ListenConfig,
+    control_features::OrdinaryRenewal, initialise_durable_with_loss_timing, serve_ports, ApiPorts,
+    Bootstrap, BoundListener, CapabilityPorts, Diagnostics, Limits, ListenConfig,
 };
 use std::{
     env,
     fs::File,
+    io::Read,
     net::SocketAddr,
     path::PathBuf,
     sync::Arc,
@@ -37,6 +38,8 @@ pub(super) struct ResolvedServe {
     control: bool,
     ordinary_renewal: OrdinaryRenewal,
     renewal_freshness: Duration,
+    loss_timing_profile: Option<PathBuf>,
+    loss_timing_lab: bool,
     api_advertise: Option<SocketAddr>,
     host: bool,
     state: PathBuf,
@@ -187,6 +190,16 @@ impl ResolvedServe {
             .node_name
             .or(file.node_name)
             .unwrap_or_else(|| "Local node".into());
+        #[cfg(feature = "lab-raft-faults")]
+        let loss_timing_lab = flags
+            .loss_timing_lab
+            .or(file.loss_timing_lab)
+            .unwrap_or(false);
+        #[cfg(not(feature = "lab-raft-faults"))]
+        let loss_timing_lab = false;
+        if loss_timing_lab && !control {
+            return Err(local("lab_loss_timing_requires_replicated_control"));
+        }
         Ok(Self {
             installed_join: file.installed_join,
             snapshot_limits,
@@ -196,6 +209,8 @@ impl ResolvedServe {
             control,
             ordinary_renewal,
             renewal_freshness,
+            loss_timing_profile: flags.loss_timing_profile.or(file.loss_timing_profile),
+            loss_timing_lab,
             api_advertise,
             host,
             state,
@@ -313,6 +328,8 @@ pub(super) struct Control {
     acme_wrapping_key_file: PathBuf,
     control: bool,
     ordinary_renewal: OrdinaryRenewal,
+    loss_timing_profile: Option<LossTimingProfile>,
+    loss_timing_lab: bool,
     host: bool,
     state: PathBuf,
     runtime: PathBuf,
@@ -346,6 +363,8 @@ pub(super) async fn compose(
         control,
         ordinary_renewal,
         renewal_freshness,
+        loss_timing_profile,
+        loss_timing_lab,
         api_advertise,
         host,
         state,
@@ -429,6 +448,9 @@ pub(super) async fn compose(
     } else {
         node_enrolment::BootstrapReplica::prepare(&state, &database, replication_bind)?
     };
+    if loss_timing_lab && replica.is_none() {
+        return Err(local("lab_loss_timing_requires_replicated_control"));
+    }
     if ordinary_renewal.enabled() && replica.is_none() {
         return Err(local("ordinary_renewal_requires_replicated_store"));
     }
@@ -472,6 +494,29 @@ pub(super) async fn compose(
     if replication.is_some() {
         enrolment.set_replicated();
     }
+    let loss_timing_profile = loss_timing_profile
+        .map(|path| {
+            if !control || replication.is_none() {
+                return Err(local("loss_timing_profile_requires_replicated_control"));
+            }
+            let mut bytes = Vec::new();
+            File::open(path)
+                .and_then(|file| {
+                    file.take(MAX_COMMAND_BYTES as u64 + 1)
+                        .read_to_end(&mut bytes)
+                })
+                .map_err(|_| local("loss_timing_profile_unreadable"))?;
+            if bytes.len() > MAX_COMMAND_BYTES {
+                return Err(local("loss_timing_profile_too_large"));
+            }
+            let profile: LossTimingProfile =
+                serde_json::from_slice(&bytes).map_err(|_| local("loss_timing_profile_invalid"))?;
+            if !profile.valid() {
+                return Err(local("loss_timing_profile_invalid"));
+            }
+            Ok(profile)
+        })
+        .transpose()?;
     Ok(Composition::Control(Box::new(Control {
         state_lock,
         signals,
@@ -480,6 +525,8 @@ pub(super) async fn compose(
         acme_wrapping_key_file,
         control,
         ordinary_renewal,
+        loss_timing_profile,
+        loss_timing_lab,
         host,
         state,
         runtime,
@@ -542,6 +589,8 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
         acme_wrapping_key_file,
         control,
         ordinary_renewal,
+        loss_timing_profile,
+        loss_timing_lab,
         host,
         state,
         runtime,
@@ -576,12 +625,13 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 setup_credential: None,
             }
         } else {
-            initialise_durable(
+            initialise_durable_with_loss_timing(
                 &store,
                 &state,
                 &installation_name,
                 &node_name,
                 host,
+                loss_timing_lab,
                 |credential| {
                     private_file::write_durable(&path, credential.as_bytes(), true).map_err(|_| {
                         tracing::error!("could not write the operator setup credential file");
@@ -592,6 +642,9 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
             .await
             .map_err(Failure::Api)?
         };
+        if loss_timing_lab && !store.lab_loss_timing().await.map_err(|_| local("lab_loss_timing_unavailable"))? {
+            return Err(local("lab_loss_timing_requires_lab_bootstrap"));
+        }
         if let Some(replica) = &mut replica {
             replica
                 .publish(&state, &store, change_signal.as_ref())
@@ -770,6 +823,8 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 () = canaverald::acme::run_hostname_orders(&store, acme_directory,
                     || private_file::hostname_wrapping_key(&acme_wrapping_key_file)),
                     if control && replication.is_some() && acme_enabled => Err(local("hostname order worker stopped")),
+                () = node_enrolment::loss_detector::run(&store, loss_timing_profile.as_ref(), ordinary_renewal.enabled()),
+                    if control && replication.is_some() && (ordinary_renewal.enabled() || loss_timing_profile.is_some()) => Err(local("protected host detector stopped")),
                 () = drive_clock(&store, replication.is_some(), change_signal.as_ref()), if control => Err(local("clock driver stopped")),
             };
             let _ = stop_enrolment.send(());

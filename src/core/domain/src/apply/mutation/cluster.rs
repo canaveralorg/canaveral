@@ -940,6 +940,50 @@ pub(in crate::apply) fn prepare(
             value.cluster.control_set_confirmation = Some(confirmation.clone());
             write_node(value, at)
         }
+        Mutation::ObserveProtectedHostSilence {
+            node,
+            execution,
+            expected,
+        } => {
+            current_node(reader, *node)?;
+            let admission = crate::lease_admission(reader, *execution)?
+                .filter(|admission| admission.execution.node == *node)
+                .ok_or(ErrorCode::NotFound)?;
+            let current = crate::protected_host_liveness(reader, *node)?;
+            if admission.execution.epoch != LEASE_EPOCH || current != *expected || current.suspect()
+            {
+                return Err(ErrorCode::OperationConflict.into());
+            }
+            let mut plan = Plan::new(Applied::Empty);
+            plan.put(
+                RecordKey::ProtectedHostLiveness(*node),
+                Record::ProtectedHostLiveness(ProtectedHostLiveness {
+                    silent_intervals: current.silent_intervals + 1,
+                    ..current
+                }),
+            );
+            Ok(plan)
+        }
+        Mutation::DeclareProtectedHostLost { .. } => Err(ErrorCode::InvalidRequest.into()),
+        Mutation::SetLossTimingProfile { profile } => {
+            if !profile.valid() {
+                return Err(ErrorCode::InvalidRequest.into());
+            }
+            let mut plan = Plan::new(Applied::Empty);
+            if let Some(current) = crate::loss_timing_profile(reader)? {
+                if current == **profile {
+                    return Ok(plan);
+                }
+                if current.version >= profile.version {
+                    return Err(ErrorCode::OperationConflict.into());
+                }
+            }
+            plan.put(
+                RecordKey::LossTimingProfile,
+                Record::LossTimingProfile(profile.clone()),
+            );
+            Ok(plan)
+        }
         Mutation::AdmitProtectedExecution { .. }
         | Mutation::RenewProtectedExecution { .. }
         | Mutation::RetireProtectedExecution { .. } => protected_execution(reader, command),
@@ -954,12 +998,26 @@ fn protected_execution(reader: &impl Reader, command: &CommandV2) -> Decision<Pl
     let mut plan = Plan::new(Applied::Empty);
     match &command.mutation {
         Mutation::AdmitProtectedExecution { admission } => {
-            ClusterPermits.admit(&mut plan, reader, admission)?
+            ClusterPermits.admit(&mut plan, reader, admission)?;
+            let node = admission.execution.node;
+            if !plan.writes.is_empty() {
+                let current = crate::protected_host_liveness(reader, node)?;
+                if current != ProtectedHostLiveness::default()
+                    && !reader.has_active_protected_execution(node)?
+                {
+                    reset_protected_host_liveness(&mut plan, node, current)?;
+                }
+            }
         }
         Mutation::RenewProtectedExecution {
             renewal,
             committing_term,
-        } => ClusterPermits.renew(&mut plan, reader, renewal, *committing_term)?,
+        } => {
+            ClusterPermits.renew(&mut plan, reader, renewal, *committing_term)?;
+            let node = renewal.execution.node;
+            let current = crate::protected_host_liveness(reader, node)?;
+            reset_protected_host_liveness(&mut plan, node, current)?;
+        }
         Mutation::RetireProtectedExecution {
             execution_generation,
         } => ClusterPermits.retire(&mut plan, reader, *execution_generation)?,
@@ -974,6 +1032,25 @@ fn protected_execution(reader: &impl Reader, command: &CommandV2) -> Decision<Pl
         return Err(ErrorCode::InvalidRequest.into());
     }
     Ok(plan)
+}
+
+fn reset_protected_host_liveness(
+    plan: &mut Plan,
+    node: NodeActor,
+    current: ProtectedHostLiveness,
+) -> Decision<()> {
+    let renewal_revision = current
+        .renewal_revision
+        .checked_add(1)
+        .ok_or(StoreError::Corrupt)?;
+    plan.put(
+        RecordKey::ProtectedHostLiveness(node),
+        Record::ProtectedHostLiveness(ProtectedHostLiveness {
+            renewal_revision,
+            silent_intervals: 0,
+        }),
+    );
+    Ok(())
 }
 
 fn write_ledger(mut value: Node, ledger: CapacityLedger, at: Timestamp) -> Decision<Plan> {
@@ -1045,7 +1122,13 @@ pub(in crate::apply) fn placement_nodes(
     let mut result = Vec::new();
     scan_nodes(reader, |object, row| {
         if let Record::Resource(Resource::Node(node)) = row {
-            result.push((node, node_ledger(reader, object.id)?));
+            let actor = NodeActor {
+                node_id: node.id,
+                incarnation: node.cluster.incarnation,
+            };
+            if !crate::protected_host_suspect(reader, actor)? {
+                result.push((node, node_ledger(reader, object.id)?));
+            }
         }
         Ok(false)
     })?;
@@ -1179,6 +1262,9 @@ pub(in crate::apply) fn assignment_target(
     let value = view::node_at(reader, node)?;
     let ledger = node_ledger(reader, node.node_id)?;
     expect_version(ledger.revision, Some(expected_revision))?;
+    if crate::protected_host_suspect(reader, node)? {
+        return Err(ErrorCode::NodeNotActive.into());
+    }
     Ok((value, ledger))
 }
 

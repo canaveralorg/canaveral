@@ -29,10 +29,16 @@ pub use crate::apply::{
     PruneTarget, Reader, ReceiptBudget, ReceiptKey, ReceiptPrincipal, Record, RecordKey,
     SetupRecord, Transaction,
 };
-pub use crate::cluster_records::{check_inventory_grant, lease_inventory_row};
+pub use crate::cluster_records::{
+    check_inventory_grant, lease_inventory_row, loss_timing_profile, protected_host_liveness,
+};
 /// The sealed keys of Cluster's protected-execution records. Only Cluster
 /// builds them; the persistence adapter decodes and reads them.
-pub use crate::cluster_records::{AdmissionId, ContactId, PermitId};
+pub use crate::cluster_records::{
+    lab_loss_timing, lookup_protected_host_loss, protected_host_loss, protected_host_loss_target,
+    record_protected_host_loss, AdmissionId, ContactId, PermitId,
+};
+pub use canaveral_domain_cluster::LeaseLedger;
 
 /// The installation row, if the store has been initialised. Any other record
 /// under the installation key is corrupt.

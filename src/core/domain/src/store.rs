@@ -457,6 +457,10 @@ impl MemoryTransaction {
 }
 
 impl Reader for MemoryTransaction {
+    fn has_active_protected_execution(&self, node: crate::NodeActor) -> StorageResult<bool> {
+        crate::cluster_records::active_protected_execution_in_keys(self, self.rows.keys(), node)
+    }
+
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         Ok(self.rows.get(key).cloned())
     }
@@ -638,6 +642,7 @@ mod tests {
             operation: None,
             if_match: None,
             mutation: Mutation::Initialise {
+                lab_loss_timing: false,
                 installation_id: Uuid::from_u128(1),
                 node_id: Uuid::from_u128(2),
                 installation_name: "Test installation".into(),

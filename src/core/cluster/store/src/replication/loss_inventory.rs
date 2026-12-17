@@ -1,10 +1,7 @@
 //! Local, fixed-epoch drain checks for a classified loss append.
 use super::{renewal, ConsensusGate, LogPosition, LossAdmission, RenewalCutoff, RenewalInstant};
 use crate::database::{decode, encode, sql_error};
-use canaveral_domain::{
-    persistence::{lease_inventory_row, Reader, RecordKey},
-    Command, ErrorCode, StorageResult, LEASE_DURATION_NS,
-};
+use canaveral_domain::{Command, ErrorCode, StorageResult, LEASE_DURATION_NS};
 use rusqlite::{Connection, OptionalExtension};
 use uuid::Uuid;
 
@@ -19,19 +16,26 @@ pub struct LossTiming {
     pub lost_host_ns: u64,
     pub initiation_real_ns: u64,
     pub controller_error_ns: u64,
+    /// Deployment policy floor for declaring loss.
+    pub minimum_wait_ns: u64,
 }
 
 impl LossTiming {
     pub(super) fn wait_ns(self) -> Option<u64> {
+        self.hold_ns(LEASE_DURATION_NS)
+            .map(|bound| bound.max(self.minimum_wait_ns))
+    }
+
+    pub(super) fn hold_ns(self, duration_nanos: u64) -> Option<u64> {
         const NOMINAL: u128 = 1_000_000;
         let a = u128::from(self.slow_host_ppm);
         let b = u128::from(self.fast_controller_ppm);
-        if a == 0 || a > NOMINAL || b < NOMINAL || self.stop_host_ns == 0 {
+        if a == 0 || a > NOMINAL || b < NOMINAL || self.stop_host_ns == 0 || duration_nanos == 0 {
             return None;
         }
         // ceil(b/a * (D + S + lost) + b * L + E). With a <= 10^6,
         // b < 2^32 and u64 times the combined numerator fits in u128.
-        let host = u128::from(LEASE_DURATION_NS)
+        let host = u128::from(duration_nanos)
             + u128::from(self.stop_host_ns)
             + u128::from(self.lost_host_ns);
         let scaled = b * (host * NOMINAL + a * u128::from(self.initiation_real_ns));
@@ -93,36 +97,20 @@ fn cutoff(tx: &Connection, execution: Uuid) -> StorageResult<Option<RenewalCutof
 
 pub(super) fn drained(
     tx: &Connection,
-    rows: &dyn Reader,
+    rows: &crate::records::Rows<'_>,
     gate: &dyn ConsensusGate,
     loss: &LossAdmission<'_>,
     command: &Command,
 ) -> StorageResult<bool> {
-    // The pinned JSON key format puts both lease_admission and lease_permit
-    // in this byte range. Stream the primary index without scanning unrelated
-    // collections or using the caller's claimed list as an inventory.
-    let mut statement = tx
-        .prepare("SELECT key FROM records WHERE key >= ?1 AND key < ?2")
-        .map_err(sql_error)?;
-    let mut keys = statement
-        .query([
-            br#"{"kind":"lease_"#.as_slice(),
-            br#"{"kind":"lease`"#.as_slice(),
-        ])
-        .map_err(sql_error)?;
-    while let Some(row) = keys.next().map_err(sql_error)? {
-        let key: RecordKey = decode(&row.get::<_, Vec<u8>>(0).map_err(sql_error)?)?;
-        let Some(ledger) = lease_inventory_row(rows, &key)? else {
-            continue;
-        };
+    rows.visit_lease_inventory(|ledger| {
         let admission = ledger.admission();
         let run = admission.execution;
         if run.node.node_id != loss.subject.node_id {
-            continue;
+            return Ok(true);
         }
         if run.node.incarnation != loss.subject.incarnation {
             if ledger.retired() {
-                continue;
+                return Ok(true);
             }
             return Ok(false);
         }
@@ -167,11 +155,11 @@ pub(super) fn drained(
             }
         }
         let wait = gate
-            .loss_timing(command, &admission)
+            .loss_timing(command, &admission, rows)?
             .and_then(LossTiming::wait_ns);
         if wait.is_none_or(|bound| elapsed < bound) {
             return Ok(false);
         }
-    }
-    Ok(true)
+        Ok(true)
+    })
 }

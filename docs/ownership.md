@@ -127,13 +127,13 @@ several owners' rows in one plan.
 | Writer | Keys |
 | --- | --- |
 | Identity | OrganisationGrant, ProjectGrant, Password, AccountMemberships, MembershipRevision, OrganisationWatchRevision, ProjectWatchRevision, OrganisationRevision, Session, SessionId, BootstrapSetup, ProjectKey, Setup, PendingSetup, LeaseCredential |
-| Cluster | NodeDefaults, JoinVerifier, JoinBinding, HostContact, LeaseAdmission, LeasePermit, CapacityLedger, AssignmentNode, AssignmentRevision, PermanentReservation, PermanentUsage, PermanentPermit, PermanentPermitSequence, PermanentFence, PermanentDrain, PermanentExecutionFence |
+| Cluster | NodeDefaults, JoinVerifier, JoinBinding, HostContact, LeaseAdmission, LeasePermit, ProtectedHostLiveness, LossTimingProfile, ProtectedHostLoss, CapacityLedger, AssignmentNode, AssignmentRevision, PermanentReservation, PermanentUsage, PermanentPermit, PermanentPermitSequence, PermanentFence, PermanentDrain, PermanentExecutionFence |
 | Storage | Volume*, ExecutionVolumes, PinnedServiceImages |
 | Network | MeshPlacementAdmission, ProjectNetwork*, Ingress*, Hostname*, SharedWeb*, ProjectHostnames, NodeHostname* |
 | Environment | Ephemeral* |
 | Container | Service*, RemoteProgress |
 | Execution owner by kind | PermanentRuns, PermanentRestart, PermanentProtection |
-| Foundation transaction coordinator | Receipt, ReceiptQueue, BudgetReceipt, Maintenance, PruneQueue, SchedulerMaintenance, SchedulerPruneQueue |
+| Foundation transaction coordinator | Receipt, ReceiptQueue, BudgetReceipt, Maintenance, LabLossTiming, PruneQueue, SchedulerMaintenance, SchedulerPruneQueue |
 | Resource owner below | Subject |
 
 `Subject` dispatch is exhaustive. For an object, use its collection.
@@ -181,13 +181,13 @@ restores snapshots. It cannot originate policy changes.
 | Writer | Record variants |
 | --- | --- |
 | Identity | LeaseCredential, Password, AccessRevision, Memberships, Session, Setup, PendingSetup |
-| Cluster | CapacityLedger, AssignmentNode, PermanentUsage, PermanentReservation, PermanentPermit, JoinBinding, HostContact, LeaseLedger, LeaseExecution |
+| Cluster | CapacityLedger, AssignmentNode, PermanentUsage, PermanentReservation, PermanentPermit, JoinBinding, HostContact, LeaseLedger, LeaseExecution, ProtectedHostLiveness, LossTimingProfile, ProtectedHostLoss |
 | Storage | PinnedServiceImages, Volume* |
 | Network | Hostname*, SharedWebListeners, Ingress*, MeshPlacementAdmission, ProjectNetwork* |
 | Container | RemoteProgress, Service* |
 | Environment | Ephemeral* |
 | Execution owner by kind | PermanentRuns, PermanentRestart, PermanentWork, PermanentCleanupRun, PermanentProtection |
-| Foundation | ReceiptQueue, BudgetReceipt, PruneEntry, Receipt |
+| Foundation | ReceiptQueue, BudgetReceipt, PruneEntry, Receipt, LabLossTiming |
 | Key owner above | Grant, Maintenance, Resource, ExecutionRevision, PermanentObject, Tombstone, Pruned |
 
 ## Handlers
@@ -224,7 +224,7 @@ coordinate cleanup intents and each affected owner deletes its own rows.
 
 | Handler | Mutations | Queries |
 | --- | --- | --- |
-| Cluster | Initialise, ReportInventory, EditInstallation, EditNode, ConfigureNode, SetNodeDefaults, CreateJoinToken, RevokeJoinToken, EnrolNode, ActivateNode, PublishControlCa, RemoveNode, RotateNodeIdentity, Assign, Unassign, SetPlacementHold, ReplaceNodeEnrolmentKey, PermitPermanentReport, FencePermanentExecution, AssignPermanent, ConfirmControlSet, ObserveHost, AdmitProtectedExecution, RenewProtectedExecution, RetireProtectedExecution | LocalNode, LocalInstallationStatus, NodeDefaults, CapacityLedger, ExplainPlacement, PlanPlacement, AssignmentNode, LocalCluster, NodeUsage, JoinMaterial, HostContact, LeaseAdmission, ContainerFenceFloor |
+| Cluster | Initialise, ReportInventory, EditInstallation, EditNode, ConfigureNode, SetNodeDefaults, CreateJoinToken, RevokeJoinToken, EnrolNode, ActivateNode, PublishControlCa, RemoveNode, RotateNodeIdentity, Assign, Unassign, SetPlacementHold, ReplaceNodeEnrolmentKey, PermitPermanentReport, FencePermanentExecution, AssignPermanent, ConfirmControlSet, ObserveHost, AdmitProtectedExecution, RenewProtectedExecution, RetireProtectedExecution, ObserveProtectedHostSilence, SetLossTimingProfile, DeclareProtectedHostLost | LocalNode, LocalInstallationStatus, NodeDefaults, CapacityLedger, ExplainPlacement, PlanPlacement, AssignmentNode, LocalCluster, NodeUsage, JoinMaterial, HostContact, LeaseAdmission, ContainerFenceFloor |
 | Identity | RefreshOperatorSetup, IssueFirstOwnerSetup, CreateOrganisation, EditOrganisation, CreateOrganisationMember, EditOrganisationMember, IssueSetup, CreateProject, EditProject, CreateProjectMember, EditProjectMember, CreateProjectKey, Delete, EditMe, RedeemSetup, AcceptSetup, SignIn, SignOut, IssueLeaseKey | CheckSetup, Login, Session, GrantCandidates, Me, LeaseKeyPrevious |
 | Foundation | RelativeTime | WatchCheckpoint, Get, List, Replay |
 | Environment | SubmitEphemeral, SetEphemeralPolicy, CancelEphemeral, ReadyEphemeral, RenewEphemeral, ExpireEphemeral, AdmitEphemeral, NoticeEphemeralPreemption, FinishEphemeralPreemption, ReleaseEphemeral, DestroyEphemeral, AdvanceClock, SetEphemeralCeiling, FailEphemeral, CancelEphemeralPreemption | EphemeralPolicy, EphemeralQueue, ExplainEphemeral, PlanEphemeralAdmission, Clock, EphemeralCeiling, LeaseTarget, LifecycleLeaseTarget, BulkLease |

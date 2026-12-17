@@ -2515,6 +2515,10 @@ struct AdmissionReads<'a> {
 }
 
 impl Reader for AdmissionReads<'_> {
+    fn has_active_protected_execution(&self, node: crate::NodeActor) -> StorageResult<bool> {
+        self.inner.has_active_protected_execution(node)
+    }
+
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         self.inner.get(key)
     }

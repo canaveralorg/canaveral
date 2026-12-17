@@ -75,6 +75,24 @@ pub fn lease_inventory_row(
     }
 }
 
+/// Check an in-memory transaction's protected-execution inventory for one
+/// incarnation. SQLite supplies its own indexed traversal of the same ledger.
+pub(crate) fn active_protected_execution_in_keys<'a>(
+    reader: &dyn Reader,
+    keys: impl Iterator<Item = &'a RecordKey>,
+    node: NodeActor,
+) -> StorageResult<bool> {
+    for key in keys {
+        if lease_inventory_row(reader, key)?.is_some_and(|ledger| {
+            let execution = ledger.admission().execution;
+            !ledger.retired() && execution.node == node && execution.epoch == LEASE_EPOCH
+        }) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// A restored grant must still name a live ledger and the same permit.
 /// Retired or superseded grants cannot be restored as active receipts.
 pub fn check_inventory_grant(

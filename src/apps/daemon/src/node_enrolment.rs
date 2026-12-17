@@ -32,7 +32,7 @@ mod renewal;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod supervisor;
 pub(crate) use control::replica::{BootstrapReplica, ReplicaTransport};
-pub(crate) use control::{listen, run_local_mesh, Listener};
+pub(crate) use control::{listen, loss_detector, run_local_mesh, Listener};
 #[cfg(test)]
 use member::recover_fixture;
 pub(crate) use member::{join, lock_state, run_member, Join, MemberState};
