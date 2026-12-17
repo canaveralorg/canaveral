@@ -1185,6 +1185,59 @@ fn a_removal_never_deletes_what_was_swapped_in() {
     assert!(lab.ini(&mine).exists());
 }
 
+/// The issue's scenario through the driver: while `avdmanager` creates the AVD, the
+/// storage directory is moved away and another private directory, with this assignment's
+/// owner receipt, takes its name. Every later record goes to the directory that was
+/// checked, and nothing is launched with the path that now names the other one.
+#[test]
+fn a_directory_that_takes_the_storage_name_gets_nothing_and_launches_nothing() {
+    let lab = lab();
+    let (mine, lease) = leased();
+    let storage = lab.world.storage(mine.machine_id);
+    let moved = lab.world.root.join("d/moved");
+    let (from, to) = (storage.clone(), moved.clone());
+    lab.world.during("avdmanager", move || {
+        fs::rename(&from, &to).unwrap();
+        fs::create_dir(&from).unwrap();
+        fs::set_permissions(&from, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        fs::copy(
+            to.join("canaveral-owner.json"),
+            from.join("canaveral-owner.json"),
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        code(lab.run(&mine, grant(lease, 1, 240.0))),
+        Code::Ownership
+    );
+
+    let names = |path: &Path| -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&storage), ["canaveral-owner.json"]);
+    for record in ["avd-created.json", "endpoint.json"] {
+        assert!(moved.join(record).exists(), "{record}");
+    }
+    let config = fs::read_to_string(moved.join("device.avd/config.ini")).unwrap();
+    assert!(
+        config.ends_with("disk.dataPartition.size=12G\n"),
+        "{config}"
+    );
+    assert!(!moved.join("launch.json").exists());
+    assert!(lab.world.state().processes.is_empty());
+    assert!(!lab
+        .world
+        .state()
+        .calls
+        .iter()
+        .any(|call| call.iter().any(|arg| arg.contains("supervise"))));
+}
+
 #[test]
 fn a_foreign_virtual_device_is_not_removed() {
     let spoil: [fn(&Lab, &Machine); 5] = [

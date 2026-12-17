@@ -111,6 +111,30 @@ fn named(parent: &File, name: &str) -> Result<Option<Named>> {
     }))
 }
 
+/// The registration as the driver validated it: its checked directory, held, and the
+/// identity of the file it read there, or `None` when there was none.
+pub struct HeldRegistration {
+    pub directory: File,
+    pub identity: Option<String>,
+}
+
+/// One removal's journal, read from the journal directory that the call holds.
+fn read_journal(directory: &File, binding: &Binding) -> Result<Option<Journal>> {
+    let Some(journal) = read_at::<Journal>(directory, DELETION)? else {
+        return Ok(None);
+    };
+    if journal.version != VERSION
+        || journal.machine_id != binding.machine_id
+        || journal.fingerprint != binding.fingerprint
+    {
+        return refuse(
+            Code::Ownership,
+            "The removal journal is another assignment's or of an unknown version.",
+        );
+    }
+    Ok(Some(journal))
+}
+
 impl Removal<'_> {
     fn device_name(&self) -> String {
         self.binding.machine_id.to_string()
@@ -120,48 +144,31 @@ impl Removal<'_> {
         format!(".removing-{}-{request}", self.binding.machine_id)
     }
 
-    /// The registration's held directory with the current identity of its file.
-    fn registered(&self) -> Result<Option<(File, &str, Option<String>)>> {
+    /// The registration's directory with the current identity of its file. It is the
+    /// directory the driver holds, or, when a removal resumes, the one opened again
+    /// through the trusted-root checks.
+    fn registered(&self, held: Option<&File>) -> Result<Option<(File, &str, Option<String>)>> {
         let Some(registration) = &self.registration else {
             return Ok(None);
         };
-        let Some(directory) = root_directory(&registration.directory, false)? else {
-            return Ok(None);
+        let directory = match held {
+            Some(held) => held.try_clone().map_err(incomplete)?,
+            None => match root_directory(&registration.directory, false)? {
+                Some(directory) => directory,
+                None => return Ok(None),
+            },
         };
         let found = inspect_at(&directory, registration.name.as_str())?;
         let identity = found.as_ref().map(stat_identity);
         Ok(Some((directory, registration.name.as_str(), identity)))
     }
 
-    /// This assignment's own journal. One that is unreadable, of another version or of
-    /// another assignment proves nothing and permits nothing.
-    fn journal(&self) -> Result<Option<Journal>> {
-        let Some(directory) = self.layout.journal_directory(self.binding.machine_id)? else {
-            return Ok(None);
-        };
-        let Some(journal) = read_at::<Journal>(&directory, DELETION)? else {
-            return Ok(None);
-        };
-        if journal.version != VERSION
-            || journal.machine_id != self.binding.machine_id
-            || journal.fingerprint != self.binding.fingerprint
-        {
-            return refuse(
-                Code::Ownership,
-                "The removal journal is another assignment's or of an unknown version.",
-            );
-        }
-        Ok(Some(journal))
-    }
-
-    fn record(&self, journal: &Journal) -> Result<()> {
-        let directory = self.layout.journal_created(self.binding.machine_id)?;
-        save_at(&directory, DELETION.as_ref(), journal)
-    }
-
     /// Continues a removal that this request already journaled. True when it is finished.
     pub fn resume(&self, request: Uuid, dispose: Dispose) -> Result<bool> {
-        let Some(journal) = self.journal()? else {
+        let Some(directory) = self.layout.journal_directory(self.binding.machine_id)? else {
+            return Ok(false);
+        };
+        let Some(journal) = read_journal(&directory, self.binding)? else {
             return Ok(false);
         };
         if journal.request != request {
@@ -170,20 +177,23 @@ impl Removal<'_> {
                 "Another request already removes this device.",
             );
         }
-        self.finish(journal, dispose)?;
+        self.finish(&directory, journal, None, dispose)?;
         Ok(true)
     }
 
     /// Removes the storage. The caller has proven the stop and the ownership of everything
     /// in `storage`, the directory it found and checked, or `None` when nothing was ever
-    /// created. That directory must still have its name.
+    /// created. `registration` is what the caller validated of the registration; without
+    /// it there must be none. Both must still be what the caller checked.
     pub fn remove(
         &self,
         request: Uuid,
         ended: Ended,
         storage: Option<&Directory>,
+        registration: Option<&HeldRegistration>,
         dispose: Dispose,
     ) -> Result<()> {
+        let journals = self.layout.journal_created(self.binding.machine_id)?;
         let root = root_directory(&self.layout.storage, false)?;
         let (current, quarantined) = match &root {
             Some(root) => (
@@ -199,9 +209,13 @@ impl Removal<'_> {
             Some(storage) => Some(identity_of(&storage.file.metadata().map_err(incomplete)?)),
             None => None,
         };
-        let registration = self.registered()?.and_then(|(_, _, identity)| identity);
+        let validated = registration.and_then(|registration| registration.identity.clone());
+        let registered = self
+            .registered(registration.map(|registration| &registration.directory))?
+            .and_then(|(_, _, identity)| identity);
         if current.map(|found| found.identity) != held
-            || storage.is_none() && registration.is_some()
+            || registered != validated
+            || storage.is_none() && registered.is_some()
         {
             return refuse(
                 Code::StorageChanged,
@@ -215,31 +229,42 @@ impl Removal<'_> {
             fingerprint: self.binding.fingerprint.clone(),
             ended,
             storage: held,
-            registration,
+            registration: validated,
             state: State::Removing,
         };
-        self.record(&journal)?;
-        self.finish(journal, dispose)
+        save_at(&journals, DELETION.as_ref(), &journal)?;
+        let held = registration.map(|registration| &registration.directory);
+        self.finish(&journals, journal, held, dispose)
     }
 
     /// A removal was started, so the device is proven stopped and must never boot again.
     pub fn begun(&self) -> Result<bool> {
-        Ok(self.journal()?.is_some())
+        match self.layout.journal_directory(self.binding.machine_id)? {
+            Some(directory) => Ok(read_journal(&directory, self.binding)?.is_some()),
+            None => Ok(false),
+        }
     }
 
-    fn finish(&self, journal: Journal, dispose: Dispose) -> Result<()> {
+    /// Works through one journal, held in `journals` from the first look to its completion.
+    fn finish(
+        &self,
+        journals: &File,
+        journal: Journal,
+        registration: Option<&File>,
+        dispose: Dispose,
+    ) -> Result<()> {
         let root = root_directory(&self.layout.storage, false)?;
         let (name, quarantine) = (self.device_name(), self.quarantine(journal.request));
         let (remaining, staged) = match &root {
             Some(root) => (named(root, &name)?, named(root, &quarantine)?),
             None => (None, None),
         };
-        let registered = self.registered()?;
-        let registration = registered.as_ref().and_then(|(_, _, found)| found.clone());
+        let registered = self.registered(registration)?;
+        let found = registered.as_ref().and_then(|(_, _, found)| found.clone());
         let identity = |found: &Option<Named>| found.as_ref().map(|found| found.identity.clone());
         let (remaining_id, staged_id) = (identity(&remaining), identity(&staged));
         if journal.state == State::Complete {
-            return if remaining.is_some() || staged.is_some() || registration.is_some() {
+            return if remaining.is_some() || staged.is_some() || found.is_some() {
                 changed()
             } else {
                 Ok(())
@@ -248,7 +273,7 @@ impl Removal<'_> {
         if remaining.is_some() && staged.is_some()
             || remaining.is_some() && remaining_id != journal.storage
             || staged.is_some() && staged_id != journal.storage
-            || registration.is_some() && registration != journal.registration
+            || found.is_some() && found != journal.registration
         {
             return changed();
         }
@@ -273,7 +298,8 @@ impl Removal<'_> {
         }
         if let Some((directory, file, found)) = &registered {
             if found.is_some() {
-                // Unlinked only while it is still the file the journal names.
+                // Unlinked only while it is still the file the journal names, in the
+                // directory that was checked, also when the removal resumes.
                 let current = inspect_at(directory, *file)?.map(|found| stat_identity(&found));
                 if current != journal.registration {
                     return changed();
@@ -291,23 +317,29 @@ impl Removal<'_> {
             }
             sync_at(root).map_err(incomplete)?;
         }
-        self.complete(journal)
-    }
-
-    fn complete(&self, journal: Journal) -> Result<()> {
-        self.layout.clear_materialized(journal.machine_id)?;
-        self.record(&Journal {
-            state: State::Complete,
-            ..journal
-        })
+        Layout::clear_materialized_in(journals)?;
+        save_at(
+            journals,
+            DELETION.as_ref(),
+            &Journal {
+                state: State::Complete,
+                ..journal
+            },
+        )
     }
 
     /// Drops the journals of a finished removal, after a last look that nothing came back.
     pub fn forget(&self) -> Result<()> {
-        match self.journal()? {
-            Some(journal) if journal.state == State::Complete => {
-                self.finish(journal, &|_| Ok(()))?;
-                self.layout.forget(self.binding.machine_id)
+        let held = self.layout.journal_held(self.binding.machine_id)?;
+        let journal = match &held {
+            Some((_, directory)) => read_journal(directory, self.binding)?,
+            None => None,
+        };
+        match (held, journal) {
+            (Some((root, directory)), Some(journal)) if journal.state == State::Complete => {
+                self.finish(&directory, journal, None, &|_| Ok(()))?;
+                self.layout
+                    .forget_held(self.binding.machine_id, &root, &directory)
             }
             _ => refuse(Code::RemovalIncomplete, "This device is not removed yet."),
         }
@@ -347,7 +379,7 @@ mod tests {
         // Swapped before the removal: nothing is journaled.
         swap(&path);
         let request = Uuid::new_v4();
-        let early = removal.remove(request, Ended::Released, Some(&storage), &|_| Ok(()));
+        let early = removal.remove(request, Ended::Released, Some(&storage), None, &|_| Ok(()));
         assert_eq!(early.unwrap_err().code, Code::StorageChanged);
         assert!(!removal.begun().unwrap());
         fs::remove_dir_all(&path).unwrap();
@@ -355,7 +387,7 @@ mod tests {
 
         // Swapped after the checks, while the device tools run: the rename refuses it, and
         // a resumed removal sees the change. Neither directory loses anything.
-        let during = removal.remove(request, Ended::Released, Some(&storage), &|held| {
+        let during = removal.remove(request, Ended::Released, Some(&storage), None, &|held| {
             swap(&held.path);
             Ok(())
         });
@@ -364,6 +396,94 @@ mod tests {
         assert_eq!(resumed.unwrap_err().code, Code::StorageChanged);
         assert!(path.join("theirs").exists());
         assert!(moved.join("data.json").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_the_registration_that_was_validated_is_deleted() {
+        use crate::store::{identity_of, open_directory_at};
+        let root = fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("cvm-removal-{}", Uuid::new_v4()));
+        private_dir(&root).unwrap();
+        let layout = Layout::new(root.join("devices"), root.join("journals")).unwrap();
+        let binding = Binding::new(Uuid::new_v4(), json!({ "lease": 1 }));
+        let _lock = layout.lock(binding.machine_id).unwrap();
+        let storage = layout.open(&binding).unwrap();
+        let avds = root.join("devices/avds");
+        private_dir(&avds).unwrap();
+        let ini = avds.join("device.ini");
+        let removal = Removal {
+            layout: &layout,
+            binding: &binding,
+            registration: Some(Registration {
+                directory: avds.clone(),
+                name: "device.ini".into(),
+            }),
+        };
+        // What the driver read and validated, held with its AVD home.
+        let validated = || {
+            fs::write(&ini, "path=ours").unwrap();
+            HeldRegistration {
+                directory: open_directory_at(fd::CWD, &avds).unwrap(),
+                identity: Some(identity_of(&fs::symlink_metadata(&ini).unwrap())),
+            }
+        };
+        // Made beside the old file and renamed over it, so it cannot reuse the old inode.
+        let replace = || {
+            fs::write(avds.join("next"), "path=theirs").unwrap();
+            fs::rename(avds.join("next"), &ini).unwrap();
+        };
+        let request = Uuid::new_v4();
+
+        // Replaced after it was read: nothing is journaled and the new file stays.
+        let held = validated();
+        replace();
+        let refused = removal.remove(
+            request,
+            Ended::Released,
+            Some(&storage),
+            Some(&held),
+            &|_| Ok(()),
+        );
+        assert_eq!(refused.unwrap_err().code, Code::StorageChanged);
+        assert!(!removal.begun().unwrap());
+        assert_eq!(fs::read_to_string(&ini).unwrap(), "path=theirs");
+
+        // Replaced after the journal, before the removal resumes: it stays too.
+        let held = validated();
+        let interrupted = removal.remove(
+            request,
+            Ended::Released,
+            Some(&storage),
+            Some(&held),
+            &|_| refuse(Code::RemovalIncomplete, "interrupted"),
+        );
+        assert_eq!(interrupted.unwrap_err().code, Code::RemovalIncomplete);
+        replace();
+        let resumed = removal.resume(request, &|_| Ok(()));
+        assert_eq!(resumed.unwrap_err().code, Code::StorageChanged);
+        assert_eq!(fs::read_to_string(&ini).unwrap(), "path=theirs");
+
+        // The validated file itself goes with the storage.
+        fs::remove_file(&ini).unwrap();
+        fs::write(&ini, "path=ours").unwrap();
+        let other = Uuid::new_v4();
+        let binding = Binding::new(Uuid::new_v4(), json!({ "lease": 2 }));
+        let removal = Removal {
+            binding: &binding,
+            ..removal
+        };
+        drop(layout.lock(binding.machine_id).unwrap());
+        let storage = layout.open(&binding).unwrap();
+        let held = validated();
+        removal
+            .remove(other, Ended::Released, Some(&storage), Some(&held), &|_| {
+                Ok(())
+            })
+            .unwrap();
+        assert!(!ini.exists());
+        assert!(!storage.path.exists());
         fs::remove_dir_all(root).unwrap();
     }
 }

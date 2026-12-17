@@ -1,7 +1,7 @@
 //! Private storage: owner receipts, atomic records and kernel locks.
 use crate::error::refuse;
 use crate::{Code, MobileError, Result};
-use rustix::fs::{self as fd, AtFlags, Dir, Mode, OFlags};
+use rustix::fs::{self as fd, AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -91,6 +91,18 @@ pub fn read_regular_at(directory: &File, name: &str, limit: u64) -> io::Result<V
     bounded_record(open_at(directory, name, flags, Mode::empty())?, limit)
 }
 
+/// Like [`read_regular_at`], with the `dev/ino` identity of the file that was read.
+pub fn read_identified_at(
+    directory: &File,
+    name: &str,
+    limit: u64,
+) -> io::Result<(String, Vec<u8>)> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = open_at(directory, name, flags, Mode::empty())?;
+    let identity = identity_of(&file.metadata()?);
+    Ok((identity, bounded_record(file, limit)?))
+}
+
 fn decode_record<T: DeserializeOwned>(data: io::Result<Vec<u8>>) -> Result<Option<T>> {
     let data = match data {
         Ok(data) => data,
@@ -154,7 +166,11 @@ fn checked_private(directory: io::Result<File>) -> Result<File> {
     let found = directory
         .metadata()
         .map_err(|error| io_error("Device storage cannot be inspected", error))?;
-    if found.is_dir() && owned_by_us(found.uid()) && found.mode() & 0o077 == 0 {
+    if found.is_dir()
+        && owned_by_us(found.uid())
+        && found.mode() & 0o077 == 0
+        && !acl::allows(&directory, acl::Rights::Any)?
+    {
         Ok(directory)
     } else {
         private_directory_required()
@@ -265,11 +281,33 @@ pub fn private_child(parent: &File, name: &str) -> Result<File> {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(error) => return Err(io_error("Device storage cannot be created", error.into())),
     }
-    make_private(open_directory_at(parent, name))
+    make_private_at(parent, name.as_ref())
 }
 
-fn make_private(directory: io::Result<File>) -> Result<File> {
+/// Makes an existing directory of this account in a checked parent private and returns it
+/// checked. Its mode is changed on the opened directory, so a link is never followed and
+/// a restrictive mode such as `0300` or `0600` is repaired, as a path-based `chmod` did.
+fn make_private_at(parent: &File, name: &OsStr) -> Result<File> {
     let inspected = |error| io_error("Device storage cannot be inspected", error);
+    let repair = |error| io_error("Device storage cannot be made private", error);
+    let directory = match open_directory_at(parent, name) {
+        // macOS opens for search, which a mode without the owner's search bit refuses. The
+        // entry is changed in its checked parent without following a link, then opened.
+        Err(error) if error.raw_os_error() == Some(libc::EACCES) => {
+            let found = inspect_at(parent, name)?;
+            let ours = found.is_some_and(|found| {
+                FileType::from_raw_mode(found.st_mode) == FileType::Directory
+                    && owned_by_us(found.st_uid)
+            });
+            if !ours {
+                return private_directory_required();
+            }
+            fd::chmodat(parent, name, Mode::RWXU, AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|error| repair(error.into()))?;
+            open_directory_at(parent, name)
+        }
+        opened => opened,
+    };
     let directory = match directory {
         Ok(directory) => directory,
         Err(error) if not_a_directory(&error) => return private_directory_required(),
@@ -280,12 +318,30 @@ fn make_private(directory: io::Result<File>) -> Result<File> {
         return private_directory_required();
     }
     if found.mode() & 0o7777 != 0o700 {
-        let readable = open_at(&directory, ".", OFlags::RDONLY | DIRECTORY, Mode::empty())
-            .map_err(|error| io_error("Device storage cannot be made private", error))?;
-        fd::fchmod(&readable, Mode::RWXU)
-            .map_err(|error| io_error("Device storage cannot be made private", error.into()))?;
+        chmod_held(&directory).map_err(repair)?;
     }
     checked_private(Ok(directory))
+}
+
+/// `fchmod` on the held directory. Linux holds it with `O_PATH`, which `fchmod` refuses;
+/// its `/proc/self/fd` link resolves to exactly the held directory instead. Without
+/// `/proc`, the directory has to be readable by its owner to be repaired.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn chmod_held(directory: &File) -> io::Result<()> {
+    let link = format!("/proc/self/fd/{}", directory.as_raw_fd());
+    match fd::chmodat(fd::CWD, link.as_str(), Mode::RWXU, AtFlags::empty()) {
+        Err(Errno::NOENT) => {
+            let readable = open_at(directory, ".", OFlags::RDONLY | DIRECTORY, Mode::empty())?;
+            Ok(fd::fchmod(&readable, Mode::RWXU)?)
+        }
+        changed => Ok(changed?),
+    }
+}
+
+/// `fchmod` on the held directory, which macOS opened for search.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn chmod_held(directory: &File) -> io::Result<()> {
+    Ok(fd::fchmod(directory, Mode::RWXU)?)
 }
 
 /// Opens a storage or journal root by walking down from `/`, never through a link, and
@@ -301,10 +357,11 @@ pub fn root_directory(path: &Path, create: bool) -> Result<Option<File>> {
     }
     let mut directory = open_directory_at(fd::CWD, "/").map_err(inspected)?;
     trusted_ancestor(&directory)?;
-    for part in parts {
+    while let Some(part) = parts.next() {
         let Component::Normal(name) = part else {
             return private_directory_required();
         };
+        let last = parts.peek().is_none();
         let opened = match open_directory_at(&directory, name) {
             Err(error) if error.kind() == ErrorKind::NotFound && create => {
                 match fd::mkdirat(&directory, name, Mode::RWXU) {
@@ -316,25 +373,30 @@ pub fn root_directory(path: &Path, create: bool) -> Result<Option<File>> {
                 open_directory_at(&directory, name)
             }
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            // The root itself may have a mode that only its repair can open.
+            Err(error) if last && create && error.raw_os_error() == Some(libc::EACCES) => {
+                return make_private_at(&directory, name).map(Some);
+            }
             opened => opened,
         };
-        directory = match opened {
-            Ok(directory) => directory,
+        let opened = match opened {
+            Ok(opened) => opened,
             Err(error) if not_a_directory(&error) => return private_directory_required(),
             Err(error) => return Err(inspected(error)),
         };
-        trusted_ancestor(&directory)?;
+        if last && create {
+            return make_private_at(&directory, name).map(Some);
+        }
+        trusted_ancestor(&opened)?;
+        directory = opened;
     }
-    if create {
-        make_private(Ok(directory)).map(Some)
-    } else {
-        Ok(Some(directory))
-    }
+    Ok(Some(directory))
 }
 
-/// Owned by root or this account and writable by nobody else. A root-owned sticky
-/// directory such as `/tmp` is also accepted: others may add names there, but they cannot
-/// rename or remove one of ours, and a name they made first is theirs and is refused.
+/// Owned by root or this account and writable by nobody else, also through an ACL. A
+/// root-owned sticky directory such as `/tmp` is also accepted: others may add names there,
+/// but they cannot rename or remove one of ours, and a name they made first is theirs and
+/// is refused.
 fn trusted_ancestor(directory: &File) -> Result<()> {
     let found = directory
         .metadata()
@@ -344,10 +406,105 @@ fn trusted_ancestor(directory: &File) -> Result<()> {
         0 => found.mode() & 0o022 == 0 || sticky,
         uid => owned_by_us(uid) && found.mode() & 0o022 == 0,
     };
-    if trusted {
+    if trusted && !acl::allows(directory, acl::Rights::Changes)? {
         Ok(())
     } else {
         private_directory_required()
+    }
+}
+
+/// Access control lists that could let others change a directory despite its mode.
+///
+/// On macOS an extended ACL is checked besides the mode, so an entry that allows adding,
+/// deleting or renaming entries, deleting the directory itself, or changing its ACL or
+/// owner undermines the mode bits. Any such allow entry is refused, whoever it names;
+/// deny entries only take rights away. A private directory refuses an allow entry of any
+/// kind, because nobody else may enter it.
+///
+/// On Linux a POSIX access ACL that names users or groups also sets the mask, and the
+/// mode's group bits show that mask. Every named entry is limited by it, so the group
+/// write bit that the mode checks already reflects any write such an entry grants. A
+/// default ACL only applies to new entries, which the store checks when it opens them.
+mod acl {
+    use crate::Result;
+    use std::fs::File;
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub enum Rights {
+        /// Rights that change which entries a directory holds, or who may change it.
+        Changes,
+        /// Any right at all, for a directory that nobody else may enter.
+        Any,
+    }
+
+    /// Whether an allow entry grants others any of `rights`.
+    #[cfg(target_vendor = "apple")]
+    pub fn allows(directory: &File, rights: Rights) -> Result<bool> {
+        use crate::{Code, MobileError};
+        use std::os::fd::AsRawFd;
+        use std::os::raw::{c_int, c_void};
+        const ACL_TYPE_EXTENDED: c_int = 0x100;
+        const ACL_FIRST_ENTRY: c_int = 0;
+        const ACL_NEXT_ENTRY: c_int = -1;
+        const ACL_EXTENDED_ALLOW: c_int = 1;
+        /// `ACL_ADD_FILE`, `ACL_DELETE`, `ACL_ADD_SUBDIRECTORY`, `ACL_DELETE_CHILD`,
+        /// `ACL_WRITE_SECURITY` and `ACL_CHANGE_OWNER` from `<sys/acl.h>`.
+        const CHANGES: [c_int; 6] = [1 << 2, 1 << 4, 1 << 5, 1 << 6, 1 << 12, 1 << 13];
+        extern "C" {
+            fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
+            fn acl_get_entry(acl: *mut c_void, id: c_int, entry: *mut *mut c_void) -> c_int;
+            fn acl_get_tag_type(entry: *mut c_void, tag: *mut c_int) -> c_int;
+            fn acl_get_permset(entry: *mut c_void, permset: *mut *mut c_void) -> c_int;
+            fn acl_get_perm_np(permset: *mut c_void, perm: c_int) -> c_int;
+            fn acl_free(object: *mut c_void) -> c_int;
+        }
+        let unreadable = || {
+            Err(MobileError::new(
+                Code::Storage,
+                "Device storage's access control list cannot be read.",
+            ))
+        };
+        // SAFETY: the descriptor stays open for the call, and the list it returns is only
+        // read through its own functions and freed once below.
+        let acl = unsafe { acl_get_fd_np(directory.as_raw_fd(), ACL_TYPE_EXTENDED) };
+        if acl.is_null() {
+            return match std::io::Error::last_os_error().raw_os_error() {
+                Some(libc::ENOENT) => Ok(false),
+                _ => unreadable(),
+            };
+        }
+        let mut grants = false;
+        let mut id = ACL_FIRST_ENTRY;
+        let mut entry = std::ptr::null_mut();
+        // SAFETY: `entry` and `permset` point into the list, which outlives the loop.
+        unsafe {
+            while acl_get_entry(acl, id, &mut entry) == 0 {
+                id = ACL_NEXT_ENTRY;
+                let (mut tag, mut permset) = (0, std::ptr::null_mut());
+                if acl_get_tag_type(entry, &mut tag) != 0
+                    || acl_get_permset(entry, &mut permset) != 0
+                {
+                    grants = true;
+                    break;
+                }
+                if tag == ACL_EXTENDED_ALLOW
+                    && (rights == Rights::Any
+                        || CHANGES
+                            .iter()
+                            .any(|perm| acl_get_perm_np(permset, *perm) == 1))
+                {
+                    grants = true;
+                    break;
+                }
+            }
+            acl_free(acl);
+        }
+        Ok(grants)
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    pub fn allows(_: &File, _: Rights) -> Result<bool> {
+        Ok(false)
     }
 }
 
@@ -400,17 +557,26 @@ fn still_named(parent: &File, name: &OsStr, held: &File) -> io::Result<()> {
 }
 
 /// Renames the held directory within its held parent, after checking that the old name
-/// is still that directory. A swap between the check and the rename is caught by
-/// whoever uses the new name next, because that compares it with the held directory too.
+/// is still that directory. The new name must be free: the rename never replaces anything
+/// (`renameatx_np` with `RENAME_EXCL` on macOS, `renameat2` with `RENAME_NOREPLACE` on
+/// Linux, which fails on a file system without it rather than replacing).
+///
+/// No call renames a directory by descriptor, so the check and the rename are two steps.
+/// Whoever can write to the parent, only root and this account in a trusted root, could
+/// put another directory at the old name in between, and that one would be renamed. It is
+/// still never deleted: [`remove_tree_at`] compares the new name with the held directory
+/// first and refuses.
 pub fn rename_held_at(parent: &File, from: &str, to: &str, held: &File) -> io::Result<()> {
     still_named(parent, from.as_ref(), held)?;
-    fd::renameat(parent, from, parent, to)?;
+    fd::renameat_with(parent, from, parent, to, fd::RenameFlags::NOREPLACE)?;
     Ok(())
 }
 
 /// Deletes the contents of the held directory through its descriptor, then its name, which
-/// has to be that directory before and after. Only an empty directory loses its name, so
-/// a directory swapped in at the last moment is never emptied.
+/// has to be that directory before and after. Entries are deleted only through the held
+/// directory, never through a name. The last step, removing the name, cannot be bound to
+/// the descriptor: if the name is swapped just before it, `rmdir` takes away only a
+/// directory that is empty, and the held one stays behind empty.
 pub fn remove_tree_at(parent: &File, name: &OsStr, directory: &File) -> io::Result<()> {
     use std::os::unix::ffi::OsStrExt;
     still_named(parent, name, directory)?;
@@ -555,9 +721,19 @@ impl Directory {
         remove_file_at(&self.file, name)
     }
 
+    /// The path of the held directory, for a tool that only takes a path, after checking
+    /// that the path still names the held directory. Ask again at every handoff.
     pub fn checked_path(&self) -> Result<&Path> {
         recheck_private(&self.path, &self.file)?;
         Ok(&self.path)
+    }
+
+    /// A private directory inside this one, held and checked.
+    pub fn child(&self, name: &str) -> Result<Directory> {
+        Ok(Directory {
+            file: confirm_private_child(&self.file, name)?,
+            path: self.path.join(name),
+        })
     }
 }
 
@@ -605,10 +781,16 @@ impl Layout {
 
     /// The assignment's checked journal directory, `None` when it does not exist.
     pub fn journal_directory(&self, machine_id: Uuid) -> Result<Option<File>> {
+        Ok(self.journal_held(machine_id)?.map(|(_, journal)| journal))
+    }
+
+    /// The checked journals root and the assignment's checked journal directory in it.
+    pub fn journal_held(&self, machine_id: Uuid) -> Result<Option<(File, File)>> {
         let Some(journals) = root_directory(&self.journals, false)? else {
             return Ok(None);
         };
-        optional_private_child(&journals, &machine_id.to_string())
+        let journal = optional_private_child(&journals, &machine_id.to_string())?;
+        Ok(journal.map(|journal| (journals, journal)))
     }
 
     /// The assignment's checked journal directory, made private when it does not exist.
@@ -725,20 +907,29 @@ impl Layout {
         }
     }
 
-    /// Drops every record of one assignment. The caller holds its lock. The directory
-    /// leaves its name in one step, so whoever comes next starts with a new directory and
-    /// a new lock that nothing here touches any more.
-    pub fn forget(&self, machine_id: Uuid) -> Result<()> {
+    /// [`Layout::forget_held`] for a journal directory opened here.
+    #[cfg(test)]
+    fn forget(&self, machine_id: Uuid) -> Result<()> {
         let failed = |error| io_error("Removal journals cannot be deleted", error);
         let journals = private_dir(&self.journals)?;
+        let journal =
+            open_directory_at(&journals, machine_id.to_string().as_str()).map_err(failed)?;
+        self.forget_held(machine_id, &journals, &journal)
+    }
+
+    /// Drops every record of one assignment: the journal directory the caller holds and
+    /// checked, in the journals root it opened. The caller holds the assignment's lock. The
+    /// directory leaves its name in one step, so whoever comes next starts with a new
+    /// directory and a new lock that nothing here touches any more.
+    pub fn forget_held(&self, machine_id: Uuid, journals: &File, journal: &File) -> Result<()> {
+        let failed = |error| io_error("Removal journals cannot be deleted", error);
         let name = machine_id.to_string();
-        let journal = open_directory_at(&journals, name.as_str()).map_err(failed)?;
         let dropped = format!("{FORGOTTEN}{machine_id}-{}", Uuid::new_v4());
-        rename_held_at(&journals, &name, &dropped, &journal).map_err(failed)?;
-        sync_at(&journals).map_err(failed)?;
+        rename_held_at(journals, &name, &dropped, journal).map_err(failed)?;
+        sync_at(journals).map_err(failed)?;
         // What a crash leaves here is nobody's any more, and the next call takes it away.
         let mut leftovers = Vec::new();
-        for entry in entries(&journals).map_err(failed)?.flatten() {
+        for entry in entries(journals).map_err(failed)?.flatten() {
             if let Ok(name) = entry.file_name().to_str() {
                 if name.starts_with(FORGOTTEN) {
                     leftovers.push(name.to_owned());
@@ -746,8 +937,8 @@ impl Layout {
             }
         }
         for name in leftovers {
-            if let Ok(held) = open_directory_at(&journals, name.as_str()) {
-                let _ = remove_tree_at(&journals, name.as_ref(), &held);
+            if let Ok(held) = open_directory_at(journals, name.as_str()) {
+                let _ = remove_tree_at(journals, name.as_ref(), &held);
             }
         }
         Ok(())
@@ -831,11 +1022,18 @@ impl Layout {
     }
 
     /// Records that a finished removal left nothing, so absence is expected again.
-    pub fn clear_materialized(&self, machine_id: Uuid) -> Result<()> {
+    #[cfg(test)]
+    fn clear_materialized(&self, machine_id: Uuid) -> Result<()> {
         if let Some(journal) = self.journal_directory(machine_id)? {
             remove_file_at(&journal, MATERIALIZED)?;
         }
         Ok(())
+    }
+
+    /// Records that a finished removal left nothing, so absence is expected again, in the
+    /// journal directory the caller holds.
+    pub fn clear_materialized_in(journal: &File) -> Result<()> {
+        remove_file_at(journal, MATERIALIZED)
     }
 }
 
@@ -1085,6 +1283,164 @@ mod tests {
             Code::Ownership
         );
         assert_eq!(mode(&target), 0o755);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The repair needs neither read nor search access to the directory itself, as the
+    /// path-based `chmod` it replaces did not.
+    #[test]
+    fn restrictive_modes_of_own_directories_are_repaired() {
+        let root = temp();
+        let parent = private_dir(&root.join("parent")).unwrap();
+        for restrictive in [0o300, 0o600, 0o000, 0o100, 0o500] {
+            let name = format!("d{restrictive:o}");
+            for (path, by_parent) in [
+                (root.join(&name), false),
+                (root.join("parent").join(&name), true),
+            ] {
+                fs::create_dir(&path).unwrap();
+                chmod(&path, restrictive);
+                if by_parent {
+                    private_child(&parent, &name).unwrap();
+                } else {
+                    private_dir(&path).unwrap();
+                }
+                assert_eq!(mode(&path), 0o700, "{restrictive:o} {}", path.display());
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Hands a directory an extended ACL entry with the `chmod` of macOS.
+    #[cfg(target_vendor = "apple")]
+    fn add_acl(path: &Path, entry: &str) {
+        let status = std::process::Command::new("/bin/chmod")
+            .args(["+a", entry])
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn acl_entries_that_let_others_change_a_directory_are_refused() {
+        let root = temp();
+        let roots = |base: &Path| Layout::new(base.join("devices"), base.join("journals"));
+        // Deny entries take rights away, like the one macOS puts on a home directory.
+        let denied = root.join("denied");
+        fs::create_dir(&denied).unwrap();
+        add_acl(&denied, "everyone deny delete");
+        assert!(roots(&denied).is_ok());
+        for right in [
+            "add_file",
+            "add_subdirectory",
+            "delete_child",
+            "delete",
+            "writesecurity",
+            "chown",
+        ] {
+            let parent = root.join(format!("allowed-{right}"));
+            fs::create_dir(&parent).unwrap();
+            add_acl(&parent, &format!("everyone allow {right}"));
+            assert_eq!(
+                roots(&parent).err().unwrap().code,
+                Code::Ownership,
+                "{right}"
+            );
+        }
+        // Reading an ancestor changes nothing, but nobody else may enter private storage.
+        let readable = root.join("readable");
+        fs::create_dir(&readable).unwrap();
+        add_acl(&readable, "everyone allow list,search");
+        assert!(roots(&readable).is_ok());
+        let storage = private_dir(&readable.join("devices")).unwrap();
+        drop(storage);
+        add_acl(&readable.join("devices"), "everyone allow list");
+        assert_eq!(
+            confirm_private(&readable.join("devices")).unwrap_err().code,
+            Code::Ownership
+        );
+        // The deny entry also keeps this test from deleting its own directory.
+        assert!(std::process::Command::new("/bin/chmod")
+            .args(["-R", "-N"])
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Sets a POSIX access ACL that names one other user, as `setfacl -m u:UID:PERM,m:MASK`
+    /// would, in the kernel's `system.posix_acl_access` form.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn set_named_user_acl(path: &Path, perm: u16, mask: u16) {
+        use std::os::unix::ffi::OsStrExt;
+        let uid = unsafe { libc::geteuid() } + 1;
+        let mut value = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in [
+            (0x01u16, 7u16, u32::MAX),
+            (0x02, perm, uid),
+            (0x04, 5, u32::MAX),
+            (0x10, mask, u32::MAX),
+            (0x20, 5, u32::MAX),
+        ] {
+            value.extend(tag.to_le_bytes());
+            value.extend(perm.to_le_bytes());
+            value.extend(id.to_le_bytes());
+        }
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        let name = c"system.posix_acl_access";
+        let set = unsafe {
+            libc::setxattr(
+                path.as_ptr(),
+                name.as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        };
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    }
+
+    /// A named entry that may write raises the mask, which the group bits show, so the
+    /// mode check refuses it. One that may only read leaves the guard as it is.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn acl_entries_that_let_others_change_a_directory_are_refused() {
+        let root = temp();
+        let roots = |base: &Path| Layout::new(base.join("devices"), base.join("journals"));
+        let writable = root.join("writable");
+        fs::create_dir(&writable).unwrap();
+        set_named_user_acl(&writable, 7, 7);
+        assert_eq!(mode(&writable) & 0o070, 0o070);
+        assert_eq!(roots(&writable).err().unwrap().code, Code::Ownership);
+        let readable = root.join("readable");
+        fs::create_dir(&readable).unwrap();
+        set_named_user_acl(&readable, 5, 5);
+        assert!(roots(&readable).is_ok());
+        // Nobody else may enter private storage, which the mask in the group bits shows.
+        private_dir(&readable.join("devices")).unwrap();
+        set_named_user_acl(&readable.join("devices"), 5, 5);
+        assert_eq!(
+            confirm_private(&readable.join("devices")).unwrap_err().code,
+            Code::Ownership
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_held_directory_is_never_renamed_over_another() {
+        let root = temp();
+        let parent = private_dir(&root.join("parent")).unwrap();
+        fs::create_dir(root.join("parent/held")).unwrap();
+        fs::create_dir(root.join("parent/taken")).unwrap();
+        fs::write(root.join("parent/taken/theirs"), "x").unwrap();
+        let held = open_directory_at(&parent, "held").unwrap();
+        let error = rename_held_at(&parent, "held", "taken", &held).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert!(exists(&root.join("parent/held")));
+        assert!(exists(&root.join("parent/taken/theirs")));
         fs::remove_dir_all(root).unwrap();
     }
 

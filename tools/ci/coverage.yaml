@@ -4799,6 +4799,11 @@ coverage:
           - canaveral_mobile::store::tests::making_storage_private_changes_the_opened_directory_only
           - canaveral_mobile::store::tests::a_tree_is_removed_only_through_the_directory_that_was_checked
           - canaveral_mobile::removal::tests::a_directory_swapped_in_during_removal_is_never_deleted
+          - canaveral_mobile::removal::tests::only_the_registration_that_was_validated_is_deleted
+          - canaveral_mobile::store::tests::restrictive_modes_of_own_directories_are_repaired
+          - canaveral_mobile::store::tests::a_held_directory_is_never_renamed_over_another
+          - canaveral_mobile::store::tests::acl_entries_that_let_others_change_a_directory_are_refused
+          - android::a_directory_that_takes_the_storage_name_gets_nothing_and_launches_nothing
   - capabilities:
       - feature:swift-package-build
       - feature:swift-package-hosted-suites

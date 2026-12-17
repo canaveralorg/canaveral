@@ -89,35 +89,70 @@ type, runtime and data path are what the lease asked for.
 
 A device's storage and the journals must be private: directories of the
 daemon's account that nobody else can enter. The store opens them one name at
-a time from `/`, never through a link, and checks the owner and mode on the
-directory it opened. Two layers keep a later use on that same directory.
+a time from `/`, never through a link. It checks the owner, the mode and, on
+macOS, the access control list on the directory it opened. Three layers keep a
+later use on that same directory.
 
 - **Held descriptors.** Finding or opening storage returns the checked
   directory itself, not a path. Every record, owner receipt, lock, fence and
-  journal is read, written, renamed and deleted relative to a held directory.
-  This also covers the Android registration in the AVD home, the port
-  reservation and its listing, and the AVD's disk size. A removal compares
-  each name with the directory the journal recorded. It renames it within the
-  held storage root and deletes its contents through the held directory. A
-  directory is made private with `fchmod` on the directory that was checked.
-  If another directory takes the name meanwhile, nothing of it is touched.
+  journal is read, written and deleted relative to a held directory. This also
+  covers the port reservation and its listing, and the AVD's disk size. A
+  directory is made private by changing the mode of the directory that was
+  opened. On Linux that goes through its `/proc/self/fd` link, so a mode such
+  as `0300` or `0600` is repaired as before. Without `/proc`, the owner needs
+  read access to the directory. On macOS a directory without the owner's
+  search bit is changed by name in its checked parent, without following a
+  link.
+- **Removal.** One journal directory is held from the first look to the
+  completion. The Android driver reads the registration in the held AVD home
+  and hands that directory and the identity of the file it read to the
+  removal. The removal journals that identity and deletes the file only while
+  its name is still that file, also when it resumes. Storage is renamed to its
+  quarantine name within the held storage root, never over an existing name
+  (`renameatx_np` with `RENAME_EXCL` on macOS, `renameat2` with
+  `RENAME_NOREPLACE` on Linux). Its contents are deleted through the held
+  directory.
 - **Trusted roots.** `xcrun simctl --set`, `avdmanager --path`,
   `ANDROID_AVD_HOME`, the supervisor and the control companion only take a
   path. At startup, and again whenever a root is opened, every directory from
   `/` to the storage and journal roots has to be owned by root or the daemon's
   account and not writable by group or others, as sshd's `StrictModes`
   requires. A root-owned sticky directory such as `/tmp` is accepted, because
-  others cannot rename or remove a name of the daemon's in it. So only root
-  and the daemon's account can make such a path name something else. A root
-  that fails the check is refused with the same "real, private directory"
-  ownership error as storage that is not private.
+  others cannot rename or remove a name of the daemon's in it. On macOS an
+  ACL entry that allows anyone to add, delete or rename entries, delete the
+  directory, or change its ACL or owner is refused too; deny entries are fine.
+  Private storage refuses any allow entry. On Linux a POSIX ACL's named
+  entries are limited by its mask, which the group bits of the mode show, so
+  the mode check covers them. So only root and the daemon's account can make
+  such a path name something else. A root that fails the check is refused
+  with the same "real, private directory" ownership error as storage that is
+  not private.
 
-As a backstop, before a path is handed to the supervisor, to `avdmanager`, or to
-`simctl` to create, inspect or delete a simulator, the driver checks that the
-path still names the held directory, by device and inode. During removal it
-checks this between CoreSimulator calls too. The check cannot stop a swap just
-after it. The trusted roots make that swap impossible for anyone but root and
-the daemon's account.
+As a backstop, the path of each held directory a tool uses is checked to
+still name that directory, by device and inode, at every handoff:
+
+- the storage, the AVD home and the device set before the supervisor starts;
+- the AVD home and the storage before `avdmanager`;
+- the device set before each `simctl` call and each look at the simulator's
+  processes;
+- the storage before the control companion is asked.
+
+What remains open, and what it can cost:
+
+- A path can still be swapped after its check and before the tool resolves
+  it. The trusted roots leave that to root and the daemon's account.
+- Renaming storage to its quarantine name has no form that takes a
+  descriptor. A swap between the check and the rename moves the other
+  directory to the quarantine name, but nothing of it is deleted: deletion
+  compares the name with the held directory first, and the removal stops with
+  `StorageChanged`.
+- Taking away the emptied directory's name has no such form either. A swap
+  just before it removes only an empty directory, because `rmdir` refuses one
+  that holds anything.
+- An identity is a device and inode number. A file deleted and made again in
+  the AVD home can get the old number back, so the registration check catches
+  a replacement by rename, not that one. Only the daemon's account and root
+  can write there.
 
 ## Changed from 0.9
 

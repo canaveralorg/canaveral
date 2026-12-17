@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
+use std::path::Path;
 use uuid::Uuid;
 
 /// Covers the supervisor's 100 ms polling and the write itself.
@@ -354,14 +355,26 @@ impl Lease<'_> {
     }
 
     /// Writes the launch intent and the first deadline, then starts the supervisor.
+    ///
+    /// The supervisor and the device tools take the storage and every directory in
+    /// `handed_off` by path. Each path must still name its held directory before anything is
+    /// recorded, and again right before the supervisor is asked.
     pub fn start(
         &self,
         storage: &Directory,
+        handed_off: &[&Directory],
         mut launch: Launch,
         environment: &BTreeMap<String, String>,
         simulator: Option<Value>,
         grant: GrantSource,
     ) -> Result<()> {
+        let paths = || -> Result<&Path> {
+            for directory in handed_off {
+                directory.checked_path()?;
+            }
+            storage.checked_path()
+        };
+        paths()?;
         {
             // No supervisor exists for this storage, so an older authorization is a leftover.
             let _lock = authorization_lock(storage)?;
@@ -378,15 +391,23 @@ impl Lease<'_> {
             .argv
             .split_first()
             .ok_or_else(|| MobileError::new(Code::InvalidSpec, "The launch has no executable."))?;
+        let cwd = match paths() {
+            Ok(cwd) => cwd,
+            // Nothing was spawned, so the intent is withdrawn.
+            Err(error) => {
+                storage.remove(LAUNCH)?;
+                return Err(error);
+            }
+        };
         let mut request = serde_json::json!({
             "version": 1, "machineId": launch.machine_id, "leaseId": launch.lease_id,
             "bootId": launch.boot_id, "executable": executable, "args": args,
-            "env": environment, "cwd": storage.checked_path()?,
+            "env": environment, "cwd": cwd,
         });
         if let Some(simulator) = simulator {
             request["simulator"] = simulator;
         }
-        match self.host.supervise(storage.checked_path()?, &request) {
+        match self.host.supervise(cwd, &request) {
             Ok(Supervised {
                 pid,
                 supervisor_pid,

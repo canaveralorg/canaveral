@@ -14,14 +14,13 @@ use crate::host::{
 use crate::lease::{self, GrantSource, Launch, Lease, SupervisorRecord};
 use crate::removal::Removal;
 use crate::store::{
-    confirm_private_child, private_child, read_at, recheck_private, remove_empty_child,
-    remove_file_at, save_at, Binding, Directory, Layout, Stored,
+    private_child, read_at, recheck_private, remove_empty_child, remove_file_at, save_at, Binding,
+    Directory, Layout, Stored,
 };
 use crate::{Arch, Assignment, Code, IosDevice, IsolationClass, MobileError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -250,8 +249,19 @@ impl IosDriver {
         ]
     }
 
-    fn inventory(&self, set: &Path) -> Result<Vec<Simulator>> {
-        simulators(&self.simctl(Some(set), &["list", "devices", "--json"], COMMAND)?)
+    /// `simctl` on the lease's held device set. CoreSimulator takes it by path, so the path
+    /// must still name the held set at every call.
+    fn simctl_in(&self, set: &Directory, args: &[&str], timeout: Duration) -> Result<String> {
+        self.simctl(Some(set.checked_path()?), args, timeout)
+    }
+
+    fn inventory(&self, set: &Directory) -> Result<Vec<Simulator>> {
+        simulators(&self.simctl_in(set, &["list", "devices", "--json"], COMMAND)?)
+    }
+
+    /// The lease's device set, held and checked.
+    fn device_set(storage: &Directory) -> Result<Directory> {
+        storage.child(DEVICE_SET)
     }
 
     fn set(storage: &Path) -> PathBuf {
@@ -474,7 +484,8 @@ impl IosDriver {
                 "Creating the simulator did not complete and is never repeated; remove the device.",
             ));
         };
-        let (set, companion) = (Self::set(&storage.path), Self::companion(&storage.path));
+        let (held, companion) = (Self::device_set(storage)?, Self::companion(&storage.path));
+        let set = held.path.clone();
         let argv = vec![
             self.config.idb_companion.to_string_lossy().into_owned(),
             "--udid".into(),
@@ -490,6 +501,7 @@ impl IosDriver {
         ];
         lease.start(
             storage,
+            &[&held],
             Launch {
                 version: 3,
                 boot_id: Uuid::new_v4(),
@@ -584,7 +596,6 @@ impl IosDriver {
                 "The device set does not hold exactly its own simulator.",
             )
         };
-        let set = Self::set(&storage.path);
         let Some(Creation {
             udid: Some(udid),
             fingerprint,
@@ -594,11 +605,10 @@ impl IosDriver {
         else {
             return foreign();
         };
-        if fingerprint != binding.fingerprint || device_set != set {
+        if fingerprint != binding.fingerprint || device_set != Self::set(&storage.path) {
             return foreign();
         }
-        // CoreSimulator takes the set by path; it must still be inside the checked storage.
-        storage.checked_path()?;
+        let set = Self::device_set(storage)?;
         let mut found = self.inventory(&set)?;
         let Some(device) = found.pop().filter(|_| found.is_empty()) else {
             return foreign();
@@ -611,7 +621,7 @@ impl IosDriver {
             || device
                 .data_path
                 .as_ref()
-                .is_some_and(|path| outside(path, &set))
+                .is_some_and(|path| outside(path, &set.path))
         {
             return foreign();
         }
@@ -625,10 +635,10 @@ impl IosDriver {
     /// shut down. Ending a `simctl` client does not cancel what CoreSimulator began for it,
     /// so a creation that was never confirmed also has to stay quiet for a while.
     fn never_booted(&self, machine: &Machine, storage: &Directory) -> Result<bool> {
-        let set = Self::set(&storage.path);
         if !storage.exists(DEVICE_SET)? {
             return Ok(true);
         }
+        let set = Self::device_set(storage)?;
         let observation = CREATE_OBSERVATION;
         let quiet = self
             .inventory(&set)
@@ -639,7 +649,7 @@ impl IosDriver {
         if storage.exists(CREATED)? {
             return Ok(true);
         }
-        let set = set.to_string_lossy().into_owned();
+        let set = set.path.to_string_lossy().into_owned();
         if self
             .host
             .command_lines()?
@@ -744,12 +754,13 @@ impl IosDriver {
         receipt: Option<&SupervisorRecord>,
         status: &SupervisorStatus,
     ) -> Result<bool> {
-        let set = Self::set(&storage.path);
         let udid = launch.argv.get(2).cloned().unwrap_or_default();
         let observation = OBSERVATION;
+        // The supervisor and CoreSimulator take both paths; each look checks them again.
         let tree = |probe| {
+            let set = Self::device_set(storage)?;
             self.host
-                .simulator_tree(storage.checked_path()?, &set, &udid, probe)
+                .simulator_tree(storage.checked_path()?, set.checked_path()?, &udid, probe)
         };
         // Every negative look starts the settling period again.
         let restart = || storage.remove(observation).map(|()| false);
@@ -791,7 +802,8 @@ impl IosDriver {
                 Some(found) => found,
                 None => tree(TreeProbe::Observe)?,
             };
-            let quiet = tree_now.tree == TreeState::Absent && self.is_shut_down(&set, &udid)?;
+            let quiet = tree_now.tree == TreeState::Absent
+                && self.is_shut_down(&Self::device_set(storage)?, &udid)?;
             if attested {
                 return Ok(quiet);
             }
@@ -824,7 +836,7 @@ impl IosDriver {
     }
 
     /// CoreSimulator reports the device `Shutdown`, or no longer lists it.
-    fn is_shut_down(&self, set: &Path, udid: &str) -> Result<bool> {
+    fn is_shut_down(&self, set: &Directory, udid: &str) -> Result<bool> {
         let found = self.inventory(set)?;
         let mut own = found.iter().filter(|device| same_udid(&device.udid, udid));
         Ok(match (own.next(), own.next()) {
@@ -915,12 +927,12 @@ impl IosDriver {
         {
             return ready();
         }
-        let set = Self::set(&storage.path);
+        let set = Self::device_set(storage)?;
         let udid = &*device.udid;
         let services = || -> Result<bool> {
             let simctl = |args: &[&str], timeout| {
                 current()?;
-                self.simctl(Some(&set), args, timeout)
+                self.simctl_in(&set, args, timeout)
             };
             // Never `bootstatus -b`: that would boot the device, which only the supervisor may.
             simctl(&["bootstatus", udid], BOOT_STATUS)?;
@@ -940,7 +952,10 @@ impl IosDriver {
             "describe".into(),
             "--json".into(),
         ];
-        let described = current().and_then(|()| self.run(describe, COMMAND));
+        // The companion's socket is reached by its path inside the storage.
+        let described = current()
+            .and_then(|()| storage.checked_path().map(drop))
+            .and_then(|()| self.run(describe, COMMAND));
         let described: Value = described
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -1034,7 +1049,7 @@ impl IosDriver {
         let storage =
             match self.layout.find(&binding)? {
                 Stored::Never(storage) => {
-                    return removal.remove(request, ended, storage.as_ref(), &|_| Ok(()));
+                    return removal.remove(request, ended, storage.as_ref(), None, &|_| Ok(()));
                 }
                 Stored::Missing => return refuse(
                     Code::StorageMissing,
@@ -1051,7 +1066,7 @@ impl IosDriver {
         // Asked before the journal is written too, so a set that is not this lease's does
         // not leave a removal behind that can never finish.
         self.deletable(machine, &binding, &storage)?;
-        removal.remove(request, ended, Some(&storage), dispose)
+        removal.remove(request, ended, Some(&storage), None, dispose)
     }
 
     /// The one simulator that the removal may delete. It has to be the one the creation
@@ -1062,17 +1077,15 @@ impl IosDriver {
         machine: &Machine,
         binding: &Binding,
         storage: &Directory,
-    ) -> Result<Option<(String, File)>> {
-        let set = Self::set(&storage.path);
+    ) -> Result<Option<(String, Directory)>> {
         if !storage.exists(DEVICE_SET)? {
             return Ok(None);
         }
         // CoreSimulator takes a path, so keep its identity across the removal commands.
-
-        let directory = confirm_private_child(&storage.file, DEVICE_SET)?;
-        recheck_private(&set, &directory)?;
+        let set = Self::device_set(storage)?;
+        set.checked_path()?;
         let mut found = self.inventory(&set).map_err(unconfirmed)?;
-        recheck_private(&set, &directory)?;
+        set.checked_path()?;
         let Some(device) = found.pop() else {
             return Ok(None);
         };
@@ -1087,7 +1100,7 @@ impl IosDriver {
         };
         let ours = created.or(intent).is_some_and(|receipt| {
             receipt.fingerprint == binding.fingerprint
-                && receipt.device_set == set
+                && receipt.device_set == set.path
                 && receipt.name == device.name
         });
         if !found.is_empty()
@@ -1100,7 +1113,7 @@ impl IosDriver {
             || device
                 .data_path
                 .as_ref()
-                .is_some_and(|path| outside(path, &set))
+                .is_some_and(|path| outside(path, &set.path))
         {
             return refuse(
                 Code::Ownership,
@@ -1110,21 +1123,20 @@ impl IosDriver {
         if device.state != "Shutdown" {
             return refuse(Code::StopUnconfirmed, "The simulator is not shut down.");
         }
-        Ok(Some((device.udid, directory)))
+        Ok(Some((device.udid, set)))
     }
 
     /// Runs with the removal on record, and again when that one is resumed.
     fn empty_set(&self, machine: &Machine, binding: &Binding, storage: &Directory) -> Result<()> {
-        let Some((udid, directory)) = self.deletable(machine, binding, storage)? else {
+        let Some((udid, set)) = self.deletable(machine, binding, storage)? else {
             return Ok(());
         };
-        let set = Self::set(&storage.path);
-        recheck_private(&set, &directory)?;
-        self.simctl(Some(&set), &["delete", &udid], COMMAND)
+        set.checked_path()?;
+        self.simctl_in(&set, &["delete", &udid], COMMAND)
             .map_err(unconfirmed)?;
-        recheck_private(&set, &directory)?;
+        set.checked_path()?;
         let remaining = self.inventory(&set).map_err(unconfirmed)?;
-        recheck_private(&set, &directory)?;
+        set.checked_path()?;
         match remaining.len() {
             0 => Ok(()),
             _ => Err(unconfirmed(())),

@@ -3,10 +3,11 @@ use crate::assignment::{offered, Desired, Device, Ended, Offer, Phase, Report};
 use crate::error::refuse;
 use crate::host::{Command, CommandRunner, Host, Platform, RunFailure, SupervisorState};
 use crate::lease::{self, Grant, GrantSource, Launch, Lease, SupervisorRecord};
-use crate::removal::{Registration, Removal};
+use crate::removal::{HeldRegistration, Registration, Removal};
 use crate::store::{
     entries, exists_at, inspect_at, open_at, open_directory_at, private_dir, read_at,
-    read_regular_at, recheck_private, root_directory, Binding, Directory, FileLock, Layout, Stored,
+    read_identified_at, read_regular_at, root_directory, Binding, Directory, FileLock, Layout,
+    Stored,
 };
 use crate::{AndroidDevice, Arch, Assignment, Code, MobileError, Result};
 use rustix::fs::{FileType, Mode, OFlags};
@@ -156,6 +157,15 @@ impl AndroidDriver {
 
     fn avds(&self) -> PathBuf {
         self.config.storage.join("avds")
+    }
+
+    /// The AVD home, held and checked. The tools find it by path through `ANDROID_AVD_HOME`.
+    fn avd_home(&self) -> Result<Directory> {
+        let path = self.avds();
+        Ok(Directory {
+            file: private_dir(&path)?,
+            path,
+        })
     }
 
     fn environment(&self) -> BTreeMap<String, String> {
@@ -450,8 +460,11 @@ impl AndroidDriver {
         )?;
         let port = self.free_port(&root)?;
         storage.save(ENDPOINT, &Endpoint { port })?;
+        // The emulator finds its AVD through the AVD home, by path.
+        let avds = self.avd_home()?;
         lease.start(
             storage,
+            &[&avds],
             Launch {
                 version: 3,
                 boot_id: Uuid::new_v4(),
@@ -476,8 +489,7 @@ impl AndroidDriver {
 
     /// Creates the AVD once. False when an earlier creation never confirmed its outcome.
     fn provision(&self, machine: &Machine, binding: &Binding, storage: &Directory) -> Result<bool> {
-        let (name, avds) = (machine.device_name(), self.avds());
-        let registrations = private_dir(&avds)?;
+        let (name, avds) = (machine.device_name(), self.avd_home()?);
         let avd = storage.path.join(AVD);
         let wanted =
             |found: &Creation| found.name == name && found.fingerprint == binding.fingerprint;
@@ -495,7 +507,7 @@ impl AndroidDriver {
         }
         if storage.exists(CREATE_STARTED)?
             || storage.exists(AVD)?
-            || exists_at(&registrations, &format!("{name}.ini"))?
+            || exists_at(&avds.file, &format!("{name}.ini"))?
         {
             return Ok(false);
         }
@@ -519,7 +531,7 @@ impl AndroidDriver {
         ]
         .map(String::from);
         // The tool only takes paths: both must still name the directories checked above.
-        let named = recheck_private(&avds, &registrations).and_then(|()| storage.checked_path());
+        let named = avds.checked_path().and_then(|_| storage.checked_path());
         if let Err(error) = named {
             storage.remove(CREATE_STARTED)?;
             return Err(error);
@@ -954,7 +966,8 @@ impl AndroidDriver {
             match self.layout.find(&binding)? {
                 Stored::Never(storage) => {
                     // At most an empty directory is left from an interrupted creation.
-                    return removal.remove(request, ended, storage.as_ref(), dispose);
+                    // Nothing validated a registration, so there must be none.
+                    return removal.remove(request, ended, storage.as_ref(), None, dispose);
                 }
                 Stored::Missing => return refuse(
                     Code::StorageMissing,
@@ -968,13 +981,26 @@ impl AndroidDriver {
                 "The emulator is not proven stopped; nothing was removed.",
             );
         }
-        self.confirm_avd(machine, &binding, &storage)?;
-        removal.remove(request, ended, Some(&storage), dispose)
+        let registration = self.confirm_avd(machine, &binding, &storage)?;
+        removal.remove(
+            request,
+            ended,
+            Some(&storage),
+            registration.as_ref(),
+            dispose,
+        )
     }
 
     /// Everything that is about to be deleted must be what this assignment created. The AVD
-    /// is looked at in the checked storage and the registration in the checked AVD home.
-    fn confirm_avd(&self, machine: &Machine, binding: &Binding, storage: &Directory) -> Result<()> {
+    /// is looked at in the checked storage and the registration in the checked AVD home. The
+    /// removal gets that AVD home and the identity of the registration that was read, so it
+    /// deletes only that file.
+    fn confirm_avd(
+        &self,
+        machine: &Machine,
+        binding: &Binding,
+        storage: &Directory,
+    ) -> Result<Option<HeldRegistration>> {
         let foreign = || {
             refuse(
                 Code::Ownership,
@@ -1010,26 +1036,37 @@ impl AndroidDriver {
                 "The virtual device's creation may still be running; nothing was removed.",
             );
         }
-        if let (Some(directory), true) = (&registrations, registered) {
-            let text = read_regular_at(directory, &registration.name, 65_536).map_err(|_| {
+        let Some(directory) = registrations else {
+            return Ok(None);
+        };
+        if !registered {
+            return Ok(Some(HeldRegistration {
+                directory,
+                identity: None,
+            }));
+        }
+        let (identity, text) =
+            read_identified_at(&directory, &registration.name, 65_536).map_err(|_| {
                 MobileError::new(
                     Code::Ownership,
                     "The virtual device's registration is unreadable.",
                 )
             })?;
-            let text = String::from_utf8_lossy(&text);
-            let own = format!("path={}", storage.path.join(AVD).display());
-            let mut paths = text.lines().filter(|line| line.starts_with("path="));
-            let first = paths.next();
-            // An interrupted creation may have left a registration without a path.
-            if paths.next().is_some()
-                || first.is_some_and(|line| line != own)
-                || first.is_none() && created.is_some()
-            {
-                return foreign();
-            }
+        let text = String::from_utf8_lossy(&text);
+        let own = format!("path={}", storage.path.join(AVD).display());
+        let mut paths = text.lines().filter(|line| line.starts_with("path="));
+        let first = paths.next();
+        // An interrupted creation may have left a registration without a path.
+        if paths.next().is_some()
+            || first.is_some_and(|line| line != own)
+            || first.is_none() && created.is_some()
+        {
+            return foreign();
         }
-        Ok(())
+        Ok(Some(HeldRegistration {
+            directory,
+            identity: Some(identity),
+        }))
     }
 
     /// Drops the records of a finished removal, its fence included. Call it only when

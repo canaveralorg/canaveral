@@ -4,7 +4,7 @@ export const rustRuns = [{
   job: 'core/mobile-native',
   command: "cargo test -p 'canaveral-mobile*' --locked",
   inventoryCommand: 'cargo test -p canaveral-mobile --locked',
-  targets: ['canaveral_mobile'],
+  targets: ['canaveral_mobile', 'android'],
   platformJob: true,
 }];
 
