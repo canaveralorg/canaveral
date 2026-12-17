@@ -108,6 +108,22 @@ case $verb in
           esac
           ;;
         route) ;;
+        group-check|group-routes)
+          printf '2026-12-16T10:00:00.001000000Z uptime=60.00 id=%s %s\n' "$2" "$1"
+          ;;
+        group-start)
+          : > "$LIMA_HOME/cut-$2-$guest"
+          hang "group-start-$guest"
+          if [[ ${LAB_TEST_GROUP_SIGNAL:-} == "$guest" ]]; then : > "$LAB_TEST_HANG_MARKER"; fi
+          printf '2026-12-16T10:00:00.002000000Z uptime=60.00 id=%s ready\n' "$2"
+          ;;
+        group-stop)
+          if [[ -f $LIMA_HOME/cut-$2-$guest ]]; then
+            rm -- "$LIMA_HOME/cut-$2-$guest"
+            printf '2026-12-16T10:00:00.002000000Z uptime=60.00 id=%s applied\n' "$2"
+            printf '2026-12-16T10:00:00.003000000Z uptime=60.00 id=%s cleanup_finished\n' "$2"
+          fi
+          ;;
         mark)
           fail "fault-$3"
           printf '2026-12-16T10:00:00.000000000Z uptime=60.00 id=%s %s\n' "$2" "$3"

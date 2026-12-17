@@ -267,6 +267,246 @@ apply_fault() {
   run_service
 }
 
+# The phase1 group plan is based on the lab's routed WireGuard topology.
+group_link() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,14}$ && $1 != lo ]]; }
+group_uuid() { [[ $1 =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]; }
+group_port() { [[ $1 =~ ^(0|[1-9][0-9]{0,4})$ ]] && (( $1 <= 65535 )); }
+mesh_ipv4() {
+  local octet
+  local -a octets
+  local IFS=.
+  [[ $1 =~ ^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$ ]] || return 1
+  read -ra octets <<< "$1"
+  ((octets[0] > 0 && octets[0] != 127 && octets[0] < 224)) || return 1
+  for octet in "${octets[@]}"; do (( octet <= 255 )) || return 1; done
+  [[ $1 != 192.168.104.* ]]
+}
+
+group_check() {
+  local mode=$1 iface=$2 installation=$3 node_id=$4 direct=$5 raft=$6 namespace=$7
+  local host_link=$8 wireguard=$9 endpoint=${10} port=${11} daemon=${12} daemon_binary=${13}
+  local marker="/run/canaveral-mesh/$namespace" identity pid
+  if ! { group_uuid "$installation" && group_uuid "$node_id" && group_link "$host_link" && group_link "$wireguard" &&
+    [[ $namespace =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$ ]] &&
+    lab_ip "$direct" && mesh_ipv4 "$endpoint" && group_port "$raft" && group_port "$port" && (( port > 0 )); }; then
+    refuse 'invalid deployment target'
+  fi
+  [[ $(address "$iface") == "$direct" ]] || refuse 'deployed user-v2 address does not match the guest'
+  [[ -f $marker && ! -L $marker && $(stat -c '%u:%a' "$marker") == 0:600 &&
+     $(sed -n '1,3p' "$marker") == "$(printf '%s\n' "canaveral/$installation/$node_id" "$host_link" "$endpoint")" ]] ||
+    refuse 'deployed mesh does not match the lab ownership marker'
+  [[ $(ip netns exec "$namespace" wg show "$wireguard" listen-port) == "$port" ]] ||
+    refuse 'deployed WireGuard port does not match the live interface'
+  if (( raft > 0 )); then
+    ss -H -4 -ltn | awk -v endpoint="$direct:$raft" '$4 == endpoint { found=1 } END { exit !found }' ||
+      refuse 'deployed Raft listener is missing'
+  fi
+  if [[ $mode == raft-requests-one-way ]]; then
+    validate_daemon_target
+    identity=$(daemon_identity) || exit 1
+    pid=${identity##* }
+    grep -zFxq CANAVERAL_LAB_RAFT_CUTS=1 "/proc/$pid/environ" ||
+      refuse 'running phase1 daemon must opt in to lab Raft faults'
+    grep -aFq 'lab dropped outbound Raft request' "/proc/$pid/exe" ||
+      refuse 'running daemon was not built with the phase1 Raft fault hook'
+  else
+    command -v nft >/dev/null || refuse 'install nftables in the guest before partitioning'
+  fi
+  event 'deployment_verified'
+}
+
+group_plan() {
+  local plan=$1 line node_id direct raft endpoint port
+  IFS=$'\t' read -r local_direct local_raft mesh_link local_mesh local_port namespace wireguard <<< "$plan"
+  if ! { lab_ip "$local_direct" && group_port "$local_raft" && group_link "$mesh_link" &&
+    mesh_ipv4 "$local_mesh" && group_port "$local_port" && (( local_port > 0 )) &&
+    [[ $namespace =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$ ]] && group_link "$wireguard"; }; then
+    refuse 'invalid actor cut plan'
+  fi
+  while IFS= read -r line; do
+    IFS=$'\t' read -r node_id direct raft endpoint port <<< "$line"
+    group_uuid "$node_id" && lab_ip "$direct" && group_port "$raft" && mesh_ipv4 "$endpoint" &&
+      group_port "$port" && (( port > 0 )) && [[ $local_direct != "$direct" && $local_mesh != "$endpoint" ]] ||
+      refuse 'invalid peer cut plan'
+    peer_nodes+=("$node_id")
+    peer_direct+=("$direct")
+    peer_raft+=("$raft")
+    peer_mesh+=("$endpoint")
+    peer_ports+=("$port")
+  done <<< "${plan#*$'\n'}"
+}
+
+verify_group_routes() {
+  local i direct endpoint marker="/run/canaveral-mesh/$namespace" wireguard_endpoints
+  [[ $(address "$iface") == "$local_direct" ]] || refuse 'actor user-v2 address changed'
+  wireguard_endpoints=$(ip netns exec "$namespace" wg show "$wireguard" endpoints) ||
+    refuse 'cannot inspect live WireGuard peer endpoints'
+  for i in "${!peer_direct[@]}"; do
+    direct=${peer_direct[i]}
+    endpoint=${peer_mesh[i]}
+    grep -Fxq "$endpoint=$direct" "$marker" || refuse 'mesh next hop does not match the owned deployment'
+    awk -v endpoint="$endpoint:${peer_ports[i]}" '$2 == endpoint { found=1 } END { exit !found }' <<< "$wireguard_endpoints" ||
+      refuse 'recorded WireGuard peer is not on a directly configured path'
+    ip -j -4 route get "$direct" | jq -e --arg dev "$iface" --arg src "$local_direct" '
+      length == 1 and (.[0] | .dev == $dev and .prefsrc == $src and .gateway == null)' >/dev/null ||
+      refuse 'peer management address is not on the owned user-v2 link'
+    ip -j -4 route get "$endpoint" | jq -e --arg dev "$iface" --arg via "$direct" '
+      length == 1 and (.[0] | .dev == $dev and .gateway == $via)' >/dev/null ||
+      refuse 'peer WireGuard endpoint is not routed through the recorded guest'
+  done
+  event 'paths_verified'
+}
+
+write_group_rules() {
+  local table=$1 mode=$2 seconds=$3 iface=$4 local_direct=$5 local_raft=$6 mesh_link=$7 local_mesh=$8 local_port=$9
+  local direct raft endpoint port
+  shift 9
+  cat <<RULES
+create table ip $table
+add set ip $table direct { type ipv4_addr; flags timeout; }
+add set ip $table raft { type ipv4_addr . inet_service; flags timeout; }
+add set ip $table mesh { type ipv4_addr . inet_service; flags timeout; }
+add chain ip $table output { type filter hook output priority -150; policy accept; }
+add chain ip $table forward { type filter hook forward priority -150; policy accept; }
+add rule ip $table output oifname "$iface" ip saddr $local_direct ip daddr . tcp dport @raft counter drop
+add rule ip $table forward iifname "$mesh_link" oifname "$iface" ip saddr $local_mesh udp sport $local_port ip daddr . udp dport @mesh counter drop
+RULES
+  if (( local_raft > 0 )); then
+    printf 'add rule ip %s output oifname "%s" ip saddr %s tcp sport %s ip daddr @direct counter drop\n' \
+      "$table" "$iface" "$local_direct" "$local_raft"
+  fi
+  printf 'add rule ip %s output oifname "%s" ip saddr %s ip daddr @direct counter drop\n' "$table" "$iface" "$local_direct"
+  if [[ $mode == paths ]]; then
+    cat <<RULES
+add chain ip $table input { type filter hook input priority -150; policy accept; }
+add rule ip $table input iifname "$iface" ip daddr $local_direct ip saddr . tcp sport @raft counter drop
+add rule ip $table forward iifname "$iface" oifname "$mesh_link" ip daddr $local_mesh udp dport $local_port ip saddr . udp sport @mesh counter drop
+RULES
+    if (( local_raft > 0 )); then
+      printf 'add rule ip %s input iifname "%s" ip daddr %s tcp dport %s ip saddr @direct counter drop\n' \
+        "$table" "$iface" "$local_direct" "$local_raft"
+    fi
+    printf 'add rule ip %s input iifname "%s" ip daddr %s ip saddr @direct counter drop\n' "$table" "$iface" "$local_direct"
+  fi
+  while (( $# )); do
+    direct=$1 raft=$2 endpoint=$3 port=$4
+    shift 4
+    printf 'add element ip %s direct { %s timeout %ss }\n' "$table" "$direct" "$seconds"
+    printf 'add element ip %s mesh { %s . %s timeout %ss }\n' "$table" "$endpoint" "$port" "$seconds"
+    if (( raft > 0 )); then
+      printf 'add element ip %s raft { %s . %s timeout %ss }\n' "$table" "$direct" "$raft" "$seconds"
+    fi
+  done
+}
+
+group_worker() {
+  local marker expiry node path
+  if [[ $mode == raft-requests-one-way ]]; then
+    expiry=$(awk -v seconds="$seconds" '{printf "%.2f\n", $1+seconds}' /proc/uptime)
+    for node in "${peer_nodes[@]}"; do
+      path="/run/canaveral-lab-raft-cuts/$installation/$node"
+      for marker in "/run/canaveral-lab-raft-cuts" "/run/canaveral-lab-raft-cuts/$installation" "$path"; do
+        [[ ! -L $marker ]] || refuse 'unexpected Raft cut directory'
+        mkdir -m 755 -- "$marker" 2>/dev/null || [[ -d $marker ]] || refuse 'cannot create Raft cut directory'
+        [[ $(stat -c '%u:%a' "$marker") == 0:755 ]] || refuse 'Raft cut directory must be root-owned'
+      done
+      marker="$path/$id"
+      printf '%s\n' "$marker" >> "$state/raft-markers"
+      printf '%s\n' "$expiry" > "$path/.$id"
+      chmod 644 "$path/.$id"
+      mv -T -- "$path/.$id" "$marker"
+    done
+  else
+    : > "$state/partition"
+    nft -f "$state/rules"
+  fi
+  event applied
+  systemd-notify --ready
+  sleep "$seconds"
+}
+
+group_restore() {
+  local marker
+  if [[ -f $state/raft-markers ]]; then
+    while IFS= read -r marker; do
+      rm -f -- "$marker" "${marker%/*}/.${marker##*/}"
+    done < "$state/raft-markers"
+  fi
+  restore
+}
+
+group_start() {
+  local mode=$1 seconds=$2 iface=$3 installation=$4 plan=$5
+  local state unit="canaveral-lab-cut-$id.service" table="cnv_lab_fault_$id" i
+  local local_direct local_raft mesh_link local_mesh local_port namespace wireguard
+  local -a peer_nodes=() peer_direct=() peer_raft=() peer_mesh=() peer_ports=() rules=()
+  [[ $mode == paths || $mode == paths-one-way || $mode == raft-requests-one-way ]] || refuse 'invalid cut mode'
+  [[ $seconds =~ ^[1-9][0-9]{0,2}$ && $seconds -le 300 ]] || refuse 'invalid cut duration'
+  group_uuid "$installation" || refuse 'invalid installation'
+  group_plan "$plan"
+  verify_group_routes
+  state=$(mktemp -d /run/canaveral-lab-cut.XXXXXXXX)
+  if [[ $mode != raft-requests-one-way ]]; then
+    for i in "${!peer_direct[@]}"; do
+      rules+=("${peer_direct[i]}" "${peer_raft[i]}" "${peer_mesh[i]}" "${peer_ports[i]}")
+    done
+    write_group_rules "$table" "$mode" "$seconds" "$iface" "$local_direct" "$local_raft" "$mesh_link" \
+      "$local_mesh" "$local_port" "${rules[@]}" > "$state/rules"
+    if ! nft -c -f "$state/rules"; then
+      rm -rf -- "$state"
+      refuse 'nftables rejected the planned transaction'
+    fi
+  fi
+  {
+    printf 'set -euo pipefail\nexport LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin\n'
+    printf 'id=%q mode=%q seconds=%q table=%q installation=%q state=%q\n' \
+      "$id" "$mode" "$seconds" "$table" "$installation" "$state"
+    declare -p peer_nodes
+    declare -f refuse event restore group_worker group_restore
+    # shellcheck disable=SC2016 # Write the worker dispatch literally.
+    printf 'case $1 in worker) group_worker ;; restore) group_restore ;; *) exit 2 ;; esac\n'
+  } > "$state/worker"
+  event request
+  if ! systemd-run --quiet --collect --unit="$unit" --service-type=notify --property=NotifyAccess=all \
+       --property=UMask=0077 --property=TimeoutStartSec=10s \
+       --property="RuntimeMaxSec=$((seconds + 12))s" --property=TimeoutStopSec=10s \
+       --property="ExecStopPost=/bin/bash $state/worker restore" /bin/bash "$state/worker" worker; then
+    if [[ -d $state && ! -e $state/partition && ! -e $state/raft-markers &&
+          $(systemctl show --property=LoadState --value "$unit") == not-found ]]; then
+      rm -rf -- "$state"
+    fi
+    return 1
+  fi
+  event ready
+}
+
+group_stop() {
+  local unit="canaveral-lab-cut-$id.service" log load status=0
+  load=$(systemctl show --property=LoadState --value "$unit") || [[ $load == not-found ]] || return 1
+  if [[ $load != not-found ]]; then
+    systemctl stop "$unit" || [[ $(systemctl show --property=LoadState --value "$unit") == not-found ]] || status=1
+  fi
+  log=$(journalctl -b --no-pager -o cat -u "$unit") || return 1
+  printf '%s\n' "$log"
+  # A submitted job may have failed before it created a cut.
+  if grep -q "id=$id applied$" <<< "$log"; then
+    grep -q "id=$id cleanup_finished$" <<< "$log" || status=1
+  elif grep -q "id=$id cleanup_failed " <<< "$log"; then
+    status=1
+  fi
+  event "stop_status=$status"
+  return "$status"
+}
+
+group_routes() {
+  local iface=$1 installation=$2 plan=$3
+  local local_direct local_raft mesh_link local_mesh local_port namespace wireguard
+  local -a peer_nodes=() peer_direct=() peer_raft=() peer_mesh=() peer_ports=()
+  group_uuid "$installation" || refuse 'invalid installation'
+  group_plan "$plan"
+  verify_group_routes
+}
+
 fault_guest_main() {
   export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
   umask 077
@@ -278,16 +518,21 @@ fault_guest_main() {
   case $action in
     address) address "$@" ;;
     route) route_to_peer "$@" ;;
-    mark|apply)
+    mark|apply|group-check|group-routes|group-start|group-stop)
       id=$1
       shift
       [[ $id =~ ^[0-9a-f]{32}$ ]] || refuse 'invalid fault identifier'
-      if [[ $action == mark ]]; then
-        [[ $1 == actor_ready || $1 == peer_ready || $1 == peer_finished ]] || refuse 'invalid peer marker'
-        event "$1"
-      else
-        apply_fault "$@"
-      fi
+      case $action in
+        mark)
+          [[ $1 == actor_ready || $1 == peer_ready || $1 == peer_finished ]] || refuse 'invalid peer marker'
+          event "$1"
+          ;;
+        apply) apply_fault "$@" ;;
+        group-check) group_check "$@" ;;
+        group-routes) group_routes "$@" ;;
+        group-start) group_start "$@" ;;
+        group-stop) group_stop ;;
+      esac
       ;;
     *) refuse 'unknown guest command' ;;
   esac

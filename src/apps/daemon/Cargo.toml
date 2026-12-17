@@ -15,6 +15,7 @@ installer = ["dep:canaveral-install"]
 # The self development dependency below turns it on for every test build.
 testing = []
 native-host-fixture = ["canaveral-container/native-fixture", "canaveral-network/native-fixture"]
+lab-raft-faults = ["canaveral-store/lab-raft-faults"]
 
 [dependencies]
 canaveral-install = { path = "install", optional = true }
