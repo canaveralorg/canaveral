@@ -74,8 +74,9 @@ pub(in crate::node_enrolment) async fn drive(
             renewal_workers.retain(|slot, _| active.contains(slot));
             active.clear();
         }
-        if let Ok(next) = host.offer_page(cursor).await {
-            cursor = next;
+        match host.offer_page(cursor).await {
+            Ok(next) => cursor = next,
+            Err(error) => tracing::debug!(?error, "VM offer scan deferred"),
         }
     }
 }
@@ -317,7 +318,10 @@ impl Host<'_> {
             return Err(Failure::Network);
         };
         if let Some(offer) = offer {
-            let _ = self.prepare_and_start(*offer).await;
+            let permit = offer.work.permit.id;
+            if let Err(error) = self.prepare_and_start(*offer).await {
+                tracing::debug!(permit, ?error, "VM start deferred");
+            }
         }
         Ok(next_after)
     }
@@ -354,6 +358,11 @@ impl Host<'_> {
             heartbeat: Some(heartbeat),
         } = response
         else {
+            tracing::debug!(
+                permit = key.work.permit.id,
+                ?response,
+                "VM preparation deferred"
+            );
             return Ok(());
         };
         let exact = session.exact;
@@ -415,7 +424,8 @@ impl Host<'_> {
                 )
             })
             .ok_or(Failure::Network)?;
-        self.supervisor
+        let response = self
+            .supervisor
             .call(SessionOperation::Start {
                 exact,
                 admission: Box::new(admission),
@@ -424,6 +434,7 @@ impl Host<'_> {
                 signed,
             })
             .await?;
+        tracing::debug!(permit = key.work.permit.id, ?response, "VM start reply");
         Ok(())
     }
 }

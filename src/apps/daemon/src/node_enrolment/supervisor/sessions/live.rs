@@ -361,6 +361,7 @@ impl Live {
                 &root,
                 self.scope_empty.clone(),
             )
+            .inspect_err(|error| tracing::warn!(permit = key.work.permit.id, %error, "VM reservation failed"))
             .ok()?;
             let reserved = (run.exact.execution, run.heartbeat);
             launched = Some(run);

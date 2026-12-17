@@ -12,6 +12,15 @@ async fn installed_supervisor_creates_and_deletes_one_kvm_guest() {
     let Some(root) = std::env::var_os("CANAVERAL_CI_VM_LIFECYCLE") else {
         return;
     };
+    use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+    let targets = tracing_subscriber::filter::Targets::new().with_target(
+        "canaverald::node_enrolment::member::vm_sessions",
+        tracing::Level::DEBUG,
+    );
+    let _ = tracing_subscriber::registry()
+        .with(targets)
+        .with(tracing_subscriber::fmt::layer().with_test_writer())
+        .try_init();
     let root = std::path::PathBuf::from(root);
     let RenewalFixture {
         directory,
@@ -215,7 +224,7 @@ async fn installed_supervisor_creates_and_deletes_one_kvm_guest() {
             .unwrap()
             .map(|view| view.value)
     };
-    let version = tokio::time::timeout(Duration::from_secs(50), async {
+    let running = tokio::time::timeout(Duration::from_secs(50), async {
         loop {
             reconciler.step(&store, true, None, None).await.unwrap();
             if let Ok(View::Resource(Resource::Permanent(vm))) = observed().await {
@@ -226,8 +235,23 @@ async fn installed_supervisor_creates_and_deletes_one_kvm_guest() {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
     })
-    .await
-    .expect("QEMU reported ready after a signed initial grant");
+    .await;
+    let version = match running {
+        Ok(version) => version,
+        Err(_) => {
+            let committed = store
+                .read(Query {
+                    actor: Actor::Node(control.actor()),
+                    at: now(),
+                    kind: QueryKind::PermanentExecution { object, replica: 0 },
+                })
+                .await;
+            let sessions = supervisor
+                .call(SessionOperation::List { after: None })
+                .await;
+            panic!("QEMU did not report ready: committed={committed:?}, supervisor={sessions:?}");
+        }
+    };
     let SessionReply::Sessions { sessions, .. } = supervisor
         .call(SessionOperation::List { after: None })
         .await
