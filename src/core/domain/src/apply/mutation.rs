@@ -273,6 +273,7 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
         | RenewProtectedExecution { .. }
         | ObserveProtectedHostSilence { .. }
         | SetLossTimingProfile { .. }
+        | DeclareProtectedHostLost { .. }
         | RetireProtectedExecution { .. } => {
             return Ok(Access {
                 action: Action::Internal,
@@ -628,6 +629,7 @@ pub(super) fn prepare(
             Err(StoreError::Corrupt.into())
         }
         Mutation::Initialise {
+            lab_loss_timing,
             installation_id,
             node_id,
             installation_name,
@@ -649,6 +651,9 @@ pub(super) fn prepare(
                     ..maintenance::clock(reader)?
                 }),
             );
+            if *lab_loss_timing {
+                plan.put(RecordKey::LabLossTiming, Record::LabLossTiming);
+            }
             plan.upsert(
                 Subject::Installation,
                 Resource::Installation(Installation {

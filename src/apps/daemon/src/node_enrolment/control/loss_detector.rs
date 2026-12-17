@@ -1,22 +1,20 @@
 use canaveral_domain::{
-    Actor, Applied, Command, CommandV2, Fingerprint, LossTimingProfile, Mutation, Operation,
-    Outcome,
+    loss_detector_operation, Actor, Applied, Command, CommandV2, LossTimingProfile,
+    LossTimingProvenance, Mutation, NodeActor, Outcome,
 };
 use canaveral_store::{
     replication::{LeaderCommandAuthority, ProtectedHostObservation},
     SqliteStore,
 };
 use canaveral_supervisor::{renewal::HEARTBEAT_INTERVAL, BootClock, Instant};
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 fn command(mutation: Mutation) -> Command {
-    let fingerprint =
-        Fingerprint::of(&serde_json::to_vec(&mutation).expect("serializable mutation"));
-    let id = Uuid::from_bytes(fingerprint.bytes()[..16].try_into().expect("fixed length"));
     Command::V2(CommandV2 {
         actor: Actor::Internal,
         at: 0,
-        operation: Some(Operation { id, fingerprint }),
+        operation: Some(loss_detector_operation(&mutation)),
         if_match: None,
         mutation,
     })
@@ -36,10 +34,15 @@ async fn propose(
 /// Observe the applied state at the beginning of each interval. Replicas
 /// compare the expected revision at apply, so a renewal within the interval
 /// cancels that interval's silence even if the detector has already queued it.
-pub(crate) async fn run(store: &SqliteStore, profile: Option<&LossTimingProfile>) {
+pub(crate) async fn run(
+    store: &SqliteStore,
+    profile: Option<&LossTimingProfile>,
+    loss_enabled: bool,
+) {
     let clock = BootClock::open();
+    let mut reports = BTreeMap::new();
     loop {
-        observe_interval(store, clock.as_ref(), profile).await;
+        observe_interval(store, clock.as_ref(), profile, loss_enabled, &mut reports).await;
     }
 }
 
@@ -47,15 +50,23 @@ async fn observe_interval(
     store: &SqliteStore,
     clock: Option<&BootClock>,
     configured: Option<&LossTimingProfile>,
+    loss_enabled: bool,
+    reports: &mut BTreeMap<NodeActor, LossAttempt>,
 ) {
     let observation = match observe(store, configured).await {
-        Some((authority, hosts)) => clock
-            .and_then(BootClock::sample_non_decreasing)
-            .map(|start| SilenceInterval {
-                authority,
-                hosts,
-                start,
-            }),
+        Some((authority, hosts, committed, lab)) => {
+            // A slow loss proposal delays the next full silence sample. It cannot age hosts early.
+            if loss_enabled {
+                report_suspects(store, authority, &hosts, committed.as_ref(), lab, reports).await;
+            }
+            clock
+                .and_then(BootClock::sample_non_decreasing)
+                .map(|start| SilenceInterval {
+                    authority,
+                    hosts,
+                    start,
+                })
+        }
         None => None,
     };
     tokio::time::sleep(HEARTBEAT_INTERVAL).await;
@@ -69,13 +80,18 @@ async fn observe_interval(
 async fn observe(
     store: &SqliteStore,
     configured: Option<&LossTimingProfile>,
-) -> Option<(LeaderCommandAuthority, Vec<ProtectedHostObservation>)> {
+) -> Option<(
+    LeaderCommandAuthority,
+    Vec<ProtectedHostObservation>,
+    Option<LossTimingProfile>,
+    bool,
+)> {
     let authority = store.leader_command_authority().await.ok()?;
     let barrier = store.leader_barrier().await.ok()?;
     if barrier.leader != authority.leader || barrier.through.term != authority.term {
         return None;
     }
-    let (hosts, committed) = store.loss_detector_state().await.ok()?;
+    let (hosts, committed, lab) = store.loss_detector_state().await.ok()?;
     if let Some(profile) = configured {
         if committed
             .as_ref()
@@ -105,7 +121,100 @@ async fn observe(
             );
         }
     }
-    Some((authority, hosts))
+    Some((authority, hosts, committed, lab))
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LossAttempt {
+    NoQualifiedTimingProfile,
+    LabProfileOutsideLab,
+    MissingExecutionBounds,
+    RaftAdmissionRefused,
+    Recorded,
+}
+
+impl LossAttempt {
+    fn condition(self) -> &'static str {
+        match self {
+            Self::NoQualifiedTimingProfile => "no_qualified_timing_profile",
+            Self::LabProfileOutsideLab => "loss_timing_profile_lab_only",
+            Self::MissingExecutionBounds => "loss_timing_profile_incomplete",
+            Self::RaftAdmissionRefused => "loss_raft_admission_refused",
+            Self::Recorded => "protected_host_loss_recorded",
+        }
+    }
+}
+
+async fn report_suspects(
+    store: &SqliteStore,
+    authority: LeaderCommandAuthority,
+    hosts: &[ProtectedHostObservation],
+    profile: Option<&LossTimingProfile>,
+    lab: bool,
+    reports: &mut BTreeMap<NodeActor, LossAttempt>,
+) {
+    let mut suspects = BTreeSet::new();
+    for host in hosts
+        .iter()
+        .filter(|host| host.liveness.suspect() && host.host_only && !host.loss_recorded)
+    {
+        suspects.insert(host.node);
+        let outcome = attempt_loss(store, authority, host, profile, lab).await;
+        if reports.insert(host.node, outcome) != Some(outcome) {
+            tracing::info!(
+                condition = outcome.condition(),
+                node = %host.node.node_id,
+                incarnation = host.node.incarnation,
+                profile_version = profile.map(|profile| profile.version),
+            );
+        }
+    }
+    reports.retain(|node, _| suspects.contains(node));
+}
+
+async fn attempt_loss(
+    store: &SqliteStore,
+    authority: LeaderCommandAuthority,
+    host: &ProtectedHostObservation,
+    committed: Option<&LossTimingProfile>,
+    lab: bool,
+) -> LossAttempt {
+    let Some(profile) = committed else {
+        return LossAttempt::NoQualifiedTimingProfile;
+    };
+    if !profile.provenance.qualifies(lab) {
+        return if profile.provenance == LossTimingProvenance::MeasuredLab {
+            LossAttempt::LabProfileOutsideLab
+        } else {
+            LossAttempt::NoQualifiedTimingProfile
+        };
+    }
+    if !host.profile_covers_inventory {
+        return LossAttempt::MissingExecutionBounds;
+    }
+    let proposal = loss_command(host, profile.version);
+    if store
+        .propose_leader_command(authority, proposal.clone())
+        .await
+        .is_ok_and(|receipt| receipt.outcome == Outcome::V1(Applied::Empty))
+        || matches!(
+            store.lookup_loss_outcome(proposal).await,
+            Ok(Some(Outcome::V1(Applied::Empty)))
+        )
+    {
+        LossAttempt::Recorded
+    } else {
+        LossAttempt::RaftAdmissionRefused
+    }
+}
+
+fn loss_command(host: &ProtectedHostObservation, profile_version: u64) -> Command {
+    command(Mutation::DeclareProtectedHostLost {
+        node: host.node,
+        execution: host.execution,
+        expected: host.liveness,
+        profile_version,
+    })
 }
 
 struct SilenceInterval {
@@ -155,3 +264,6 @@ impl SilenceInterval {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod turnover;

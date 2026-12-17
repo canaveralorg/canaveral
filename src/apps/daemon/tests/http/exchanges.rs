@@ -35,6 +35,7 @@ async fn installation(store: &MemoryStore) -> String {
         store,
         Actor::Internal,
         Mutation::Initialise {
+            lab_loss_timing: false,
             installation_id: testing::journal::INSTALLATION_ID,
             node_id: canaverald::NodeIdentity::TRANSIENT_NODE_ID,
             installation_name: "Canaveral".into(),

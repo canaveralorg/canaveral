@@ -295,6 +295,8 @@ pub enum Mutation {
         elapsed_seconds: u8,
     },
     Initialise {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lab_loss_timing: bool,
         installation_id: Uuid,
         node_id: Uuid,
         installation_name: String,
@@ -585,6 +587,12 @@ pub enum Mutation {
         node: NodeActor,
         execution: Uuid,
         expected: crate::ProtectedHostLiveness,
+    },
+    DeclareProtectedHostLost {
+        node: NodeActor,
+        execution: Uuid,
+        expected: crate::ProtectedHostLiveness,
+        profile_version: u64,
     },
     SetLossTimingProfile {
         profile: Box<crate::LossTimingProfile>,

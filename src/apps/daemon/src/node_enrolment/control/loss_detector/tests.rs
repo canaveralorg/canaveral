@@ -8,11 +8,11 @@ use canaveral_domain::{
 use canaveral_store::replication::MemoryNetwork;
 use std::sync::Arc;
 
-const SECOND: u64 = 1_000_000_000;
-const ORIGIN: Uuid = Uuid::from_u128(871);
+pub(super) const SECOND: u64 = 1_000_000_000;
+pub(super) const ORIGIN: Uuid = Uuid::from_u128(871);
 
-async fn interval(store: &SqliteStore, start: u64) -> SilenceInterval {
-    let (authority, hosts) = observe(store, None).await.unwrap();
+pub(super) async fn interval(store: &SqliteStore, start: u64) -> SilenceInterval {
+    let (authority, hosts, ..) = observe(store, None).await.unwrap();
     SilenceInterval {
         authority,
         hosts,
@@ -20,7 +20,7 @@ async fn interval(store: &SqliteStore, start: u64) -> SilenceInterval {
     }
 }
 
-fn cut(network: &MemoryNetwork, voters: &[TestVoter], isolated: usize, blocked: bool) {
+pub(super) fn cut(network: &MemoryNetwork, voters: &[TestVoter], isolated: usize, blocked: bool) {
     let node = voters[isolated].subject.node_id;
     for (index, voter) in voters.iter().enumerate() {
         if index != isolated {
@@ -31,7 +31,7 @@ fn cut(network: &MemoryNetwork, voters: &[TestVoter], isolated: usize, blocked: 
 }
 
 async fn liveness(store: &SqliteStore) -> (u64, u8) {
-    let (hosts, _) = store.loss_detector_state().await.unwrap();
+    let (hosts, ..) = store.loss_detector_state().await.unwrap();
     assert_eq!(hosts.len(), 1);
     let status = hosts[0].liveness;
     (status.renewal_revision, status.silent_intervals)

@@ -8,6 +8,7 @@ const TIMING: LossTiming = LossTiming {
     lost_host_ns: 1,
     initiation_real_ns: 2,
     controller_error_ns: 1,
+    minimum_wait_ns: HOLD + 1,
 };
 // ceil(2 * (5 + 2 + 1) + 2 + 1).
 const HOLD: u64 = 19;

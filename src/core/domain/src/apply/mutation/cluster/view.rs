@@ -227,6 +227,13 @@ impl CapacityReservations for ClusterReservations<'_> {
         if view.contains(&AssignmentKey(request.workload_id))? {
             return Err(ErrorCode::AssignmentAlreadyReserved.into());
         }
+        let actor = NodeActor {
+            node_id: node.id,
+            incarnation: node.cluster.incarnation,
+        };
+        if crate::protected_host_suspect(self.reader, actor)? {
+            return Err(ErrorCode::NodeNotActive.into());
+        }
         // An active fenced node refuses like placement; any other state is
         // refused by the ledger.
         if node.cluster.state == NodeState::Active && node.cluster.placement.fenced {

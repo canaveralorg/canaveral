@@ -16,11 +16,14 @@ pub struct LossTiming {
     pub lost_host_ns: u64,
     pub initiation_real_ns: u64,
     pub controller_error_ns: u64,
+    /// Deployment policy floor for declaring loss.
+    pub minimum_wait_ns: u64,
 }
 
 impl LossTiming {
     pub(super) fn wait_ns(self) -> Option<u64> {
         self.hold_ns(LEASE_DURATION_NS)
+            .map(|bound| bound.max(self.minimum_wait_ns))
     }
 
     pub(super) fn hold_ns(self, duration_nanos: u64) -> Option<u64> {
@@ -152,7 +155,7 @@ pub(super) fn drained(
             }
         }
         let wait = gate
-            .loss_timing(command, &admission)
+            .loss_timing(command, &admission, rows)?
             .and_then(LossTiming::wait_ns);
         if wait.is_none_or(|bound| elapsed < bound) {
             return Ok(false);

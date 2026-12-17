@@ -191,6 +191,8 @@ pub enum RecordKey {
     LeasePermit(crate::cluster_records::protected::PermitId),
     ProtectedHostLiveness(NodeActor),
     LossTimingProfile,
+    ProtectedHostLoss(NodeActor),
+    LabLossTiming,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -434,6 +436,8 @@ pub enum Record {
     LeaseExecution(Uuid),
     ProtectedHostLiveness(crate::ProtectedHostLiveness),
     LossTimingProfile(Box<crate::LossTimingProfile>),
+    ProtectedHostLoss(Box<crate::ProtectedHostLoss>),
+    LabLossTiming,
 }
 
 /// The caller supplies one transaction/snapshot for the entire call. Results
@@ -1623,6 +1627,17 @@ fn placement_explanation(
                 if !holds.allows(reader, node.id, at, workload, request)? {
                     continue;
                 }
+            }
+            let actor = NodeActor {
+                node_id: node.id,
+                incarnation: node.cluster.incarnation,
+            };
+            if crate::protected_host_suspect(reader, actor)? {
+                nodes.push(crate::cluster::NodePlacementExplanation {
+                    node: actor,
+                    decision: PlacementDecision::blocked(ErrorCode::NodeNotActive),
+                });
+                continue;
             }
             let ledger = ports::ClusterReservations::new(reader, at)
                 .ledger(node.id)?

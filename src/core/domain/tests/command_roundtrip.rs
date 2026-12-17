@@ -497,6 +497,7 @@ fn samples() -> Golden {
         (
             Actor::Internal,
             Mutation::Initialise {
+                lab_loss_timing: false,
                 installation_id: id,
                 node_id: id,
                 installation_name: name.clone(),

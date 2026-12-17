@@ -17,6 +17,7 @@ pub async fn hostname_conformance(
         1,
         None,
         Mutation::Initialise {
+            lab_loss_timing: false,
             installation_id: id(1),
             node_id: node.node_id,
             installation_name: "Test installation".into(),

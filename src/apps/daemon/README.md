@@ -773,7 +773,18 @@ positive `version`, `provenance` (`measured-native`, `measured-lab` or
 `unqualified`), an `evidence` reference and an `executions` map keyed by
 execution-generation UUID. Each entry supplies `slowHostPpm`,
 `fastControllerPpm`, `stopHostNs`, `lostHostNs`, `initiationRealNs` and
-`controllerErrorNs`. See [the loss timing contract](../../core/cluster/models/lease/refinement.md#loss-declaration-and-revocation).
+`controllerErrorNs`. A `measured-lab` profile authorizes inert loss only
+in a lab installation. To create one, build with `lab-raft-faults` and
+start the first control node with `--loss-timing-lab true`. Bootstrap
+commits the installation's lab mode once. Existing production installations
+keep their mode. Every replica checks the committed mode when applying a
+loss. Production uses `measured-native` profiles. A missing, unqualified or incomplete profile
+leaves the host suspect and reports a refusal in the control log. The
+loss record carries its original provenance and evidence. See [the loss timing contract](../../core/cluster/models/lease/refinement.md#loss-declaration-and-revocation).
+
+Loss proposals are serialized before the next silence sample. A slow
+proposal can delay suspect detection. Only full intervals after a sample
+can count toward suspicion.
 
 For staged VM execution, `ProtectedVmHost::prepare_for_renewal` pins the
 verified fixed roster and lease duration when it creates the
