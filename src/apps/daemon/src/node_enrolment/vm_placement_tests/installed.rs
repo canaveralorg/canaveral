@@ -125,8 +125,14 @@ async fn installed_supervisor_creates_and_deletes_one_kvm_guest() {
         // Only the mesh read-back is substituted. The grant's minimum,
         // placement commands, mTLS and installed supervisor are real.
         let clock = BootClock::open().unwrap();
+        let mut withhold_first = true;
         while let Some((issuer, reply)) = probes.recv().await {
             assert_eq!(issuer, control.node_id);
+            if std::mem::take(&mut withhold_first) {
+                // Drop the first read-back after admission. The daemon must reuse
+                // the same supervisor reservation and request.
+                continue;
+            }
             let revision = control_store.leader_barrier().await.unwrap().through.index;
             let (boot, at) = clock.sample_non_decreasing().unwrap();
             let sampled = Duration::from_nanos(at.0);
@@ -141,10 +147,14 @@ async fn installed_supervisor_creates_and_deletes_one_kvm_guest() {
         }
     });
     let (_latest, watcher) = tokio::sync::watch::channel(state);
-    let driver =
-        tokio::spawn(
-            async move { member::vm_sessions::drive(watcher, &key, subject, probe).await },
-        );
+    let key = Arc::new(key);
+    let start_daemon = || {
+        let watcher = watcher.clone();
+        let key = key.clone();
+        let probe = probe.clone();
+        tokio::spawn(async move { member::vm_sessions::drive(watcher, &key, subject, probe).await })
+    };
+    let driver = start_daemon();
 
     let created = settle(
         &store,
@@ -203,6 +213,37 @@ async fn installed_supervisor_creates_and_deletes_one_kvm_guest() {
         .unwrap()
         .lines()
         .any(|line| line == "populated 1"));
+    let exact = session.exact;
+    let SessionReply::Live {
+        deadline: Some(before),
+        ..
+    } = supervisor
+        .call(SessionOperation::Observe { exact })
+        .await
+        .unwrap()
+    else {
+        panic!("missing supervisor deadline");
+    };
+    driver.abort();
+    assert!(driver.await.unwrap_err().is_cancelled());
+    let driver = start_daemon();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Ok(SessionReply::Live {
+                session,
+                deadline: Some(after),
+            }) = supervisor.call(SessionOperation::Observe { exact }).await
+            {
+                if after.due.0 > before.due.0 {
+                    assert_eq!(session.exact, exact);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("restarted daemon renewed the original scoped execution");
     assert!(matches!(
         settle(
             &store,

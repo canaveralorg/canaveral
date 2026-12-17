@@ -48,7 +48,7 @@ fn user(name: &str) -> io::Result<User> {
 
 pub(super) fn socket_identity() -> io::Result<(&'static str, u32)> {
     let owner = user(SUPERVISOR)?;
-    if owner.uid.is_root() || owner.uid == rustix::process::geteuid() {
+    if owner.uid.is_root() || owner.uid.as_raw() == rustix::process::geteuid().as_raw() {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
     Ok((SOCKET, owner.uid.as_raw()))

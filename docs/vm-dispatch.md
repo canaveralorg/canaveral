@@ -15,7 +15,7 @@ role, host-only status, architecture, tenancy, permanent budget and recent
 contact before proposing work. Initial placement uses the existing permanent
 placement scan and local-leader proposal path. It reads a reservation before
 issuing its permit. If no host matches, the VM detail shows
-`placement_blocked` / `no_eligible_host`. Initial placement requires a
+`placement_blocked` / `no_eligible_host`. Initial and qualified replacement placement require a
 contact for the exact incarnation no more than 45 wall-clock seconds old,
 three enrolment report intervals. A future contact does not qualify.
 The enrolled daemon pages its committed offers over placement mTLS. Each offer

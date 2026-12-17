@@ -507,10 +507,6 @@ pub(super) fn cluster_vm_host(node: &Node) -> bool {
     !node.cluster.roles.control && node.cluster.roles.host.contains(&HostRole::Vm)
 }
 
-/// The enrolled daemon reports every 15 seconds. Age committed contact in the
-/// controller wall clock, allowing three report intervals before withholding work.
-const VM_HOST_CONTACT_WINDOW: Timestamp = 45;
-
 pub(super) fn plan_cluster_vm(
     reader: &impl Reader,
     object: Object,
@@ -544,10 +540,11 @@ pub(super) fn plan_cluster_vm(
         {
             continue;
         }
-        let recent = crate::cluster_records::host_contact::read(&OwnerView::reader(reader), actor)?
-            .and_then(|contact| contact.last_report_at)
-            .and_then(|last| at.checked_sub(last))
-            .is_some_and(|age| age <= VM_HOST_CONTACT_WINDOW);
+        let recent = crate::cluster_records::host_contact::vm_host_recent(
+            &OwnerView::reader(reader),
+            actor,
+            at,
+        )?;
         if recent {
             let request = vm
                 .spec

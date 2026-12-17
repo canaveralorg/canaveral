@@ -70,7 +70,7 @@ sudo systemctl daemon-reload
 # The outer runner owns the log outside the isolated daemon account.
 # shellcheck disable=SC2024
 sudo -n -u canaveral-core env CANAVERAL_CI_VM_LIFECYCLE="$root" CANAVERAL_CI_VM_CONSOLE="$serial" \
-  timeout 170s "$test_binary" installed_supervisor_creates_and_deletes_one_kvm_guest --nocapture > "$root/test.log" 2>&1 &
+  timeout 210s "$test_binary" installed_supervisor_creates_and_deletes_one_kvm_guest --nocapture > "$root/test.log" 2>&1 &
 child=$!
 for _ in {1..300}; do
   if [[ -f $root/fixture/placement.json ]]; then break; fi
