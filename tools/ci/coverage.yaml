@@ -1485,6 +1485,16 @@ coverage:
           - canaveral_store::replication::tests::fresh_loss_waits_from_each_new_leaders_installation
           - canaveral_store::replication::tests::a_regaining_leader_restarts_the_loss_wait_without_a_clock_restart
   - capabilities:
+      - feature:loss-wait-after-grant-recovery
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::fresh_loss_waits_across_renewal_catchup_restart_and_elections
+          - canaveral_store::replication::tests::grant_recovery::loss_wait_restarts_when_a_renewal_check_observes_clock_uncertainty
+          - canaveral_store::replication::tests::grant_recovery::loss_wait_tracks_the_latest_renewal_read_even_above_the_grant_cutoff
+          - canaveral_store::replication::tests::grant_recovery::loss_wait_restarts_on_progress_failure_or_final_clock_regression
+          - canaveral_store::replication::tests::grant_recovery::crash::follower_grant_and_loss_cutoff_recover_together_across_sigkill
+  - capabilities:
       - loss-history-op:loss_commit_evidence
       - feature:durable-loss-confirmation
       - feature:independent-loss-prefix-probes

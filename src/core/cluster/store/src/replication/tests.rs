@@ -1,4 +1,5 @@
 use super::*;
+mod grant_recovery;
 mod liveness;
 mod tls_processes;
 use crate::{
@@ -173,8 +174,10 @@ struct TestGate {
     loss_admission: StateLock<Vec<(AssignedConfiguration, LeaderCommandPhase)>>,
     record_loss_evidence: AtomicBool,
     loss_bounds: StateLock<Option<[Option<u64>; 3]>>,
+    last_loss_cutoff: StateLock<Option<RenewalCutoff>>,
     loss_clock_after_preflight: StateLock<Option<RenewalInstant>>,
     renewal_instant: StateLock<Option<RenewalInstant>>,
+    next_renewal_elapsed: StateLock<Option<u64>>,
     renewal_clock_step: std::sync::atomic::AtomicU64,
     refuse_renewal_signing: AtomicBool,
     relay_node: StateLock<Option<(PeerIdentity, canaveral_domain::NodeActor)>>,
@@ -282,6 +285,7 @@ impl ConsensusGate for TestGate {
         _: &dyn canaveral_domain::persistence::Reader,
     ) -> bool {
         // The fixture expects two protected executions. The third is unprotected.
+        *self.last_loss_cutoff.lock().unwrap() = admission.grant_cutoff;
         let wait = match *self.loss_bounds.lock().unwrap() {
             None => 0,
             Some([Some(first), Some(second), _]) => first.max(second),
@@ -406,7 +410,12 @@ impl ConsensusGate for TestGate {
         let mut sample = self.renewal_instant.lock().unwrap();
         let now = (*sample)?;
         let step = self.renewal_clock_step.load(Ordering::Acquire);
-        sample.as_mut().unwrap().elapsed_nanos = now.elapsed_nanos.saturating_add(step);
+        sample.as_mut().unwrap().elapsed_nanos = self
+            .next_renewal_elapsed
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| now.elapsed_nanos.saturating_add(step));
         Some(now)
     }
 
@@ -10790,6 +10799,191 @@ async fn fresh_loss_waits_from_each_new_leaders_installation() {
         receipt.outcome,
         Outcome::V1(canaveral_domain::Applied::Session(_))
     ));
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn fresh_loss_waits_across_renewal_catchup_restart_and_elections() {
+    let seed = review_seed(314);
+    let (mut group, first) = make_loss_group(seed, tempfile::tempdir().unwrap()).await;
+    let command = leader_test_command();
+    let wait = 50;
+    for (replica, now) in [10, 20, 30].into_iter().enumerate() {
+        *group.gates[replica].loss_bounds.lock().unwrap() = Some([Some(2), Some(wait), None]);
+        loss_clock(&group.gates[replica], 100 + replica as u128, now);
+    }
+    let cutoff = |through, replica, elapsed_nanos| {
+        Some(RenewalCutoff {
+            through,
+            at: RenewalInstant {
+                origin: Uuid::from_u128(100 + replica),
+                elapsed_nanos,
+            },
+        })
+    };
+
+    let leader = group.node(0);
+    let heartbeat = heartbeat_fixture(leader, 9_560, "First renewal");
+    let initial = leader
+        .propose_leader_command(first, heartbeat.clone())
+        .await
+        .unwrap();
+    let initial_at = initial.applied;
+    assert_eq!(initial.outcome, canaveral_domain::Applied::Empty.into());
+    group.gates[0]
+        .renewal_clock_step
+        .store(1, Ordering::Release);
+    let database = leader.database.clone();
+    leader
+        .sign_renewal(&initial, move |proof, applied| {
+            assert!(database.renewal_clock().sampling_locked());
+            assert_eq!(proof.confirmation, initial_at);
+            assert_eq!(applied, &heartbeat);
+        })
+        .await
+        .unwrap();
+    group.gates[0]
+        .renewal_clock_step
+        .store(0, Ordering::Release);
+    for (replica, now) in [10, 20, 30].into_iter().enumerate() {
+        group.applied(replica, initial_at.index).await;
+        assert_eq!(
+            group.node(replica).renewal_cutoff().await.unwrap(),
+            cutoff(initial_at, replica as u128, now)
+        );
+    }
+
+    group.gates[0]
+        .postpone_campaign
+        .store(true, Ordering::Release);
+    group.stop(0).await;
+    group.gates[1]
+        .postpone_campaign
+        .store(false, Ordering::Release);
+    assert_eq!(group.leader(0).await, 1, "seed {seed}");
+    let leader = group.node(1);
+    let second = leader.leader_command_authority().await.unwrap();
+    assert!(second.term > first.term);
+    assert_eq!(
+        leader.sign_renewal(&initial, |_, _| unreachable!()).await,
+        Err::<(), _>(RenewalError::ConfirmationUnavailable)
+    );
+    let installation = 100;
+    for now in [installation, installation + wait - 1] {
+        loss_clock(&group.gates[1], 101, now);
+        assert!(leader
+            .propose_leader_command(second, command.clone())
+            .await
+            .is_err());
+    }
+
+    group.restart(0).await;
+    let leader = group.node(1);
+    let through = leader.leader_barrier().await.unwrap().through.index;
+    group.applied(0, through).await;
+    group.network.cut(group.id(1), group.id(2), true);
+    loss_clock(&group.gates[0], 100, 80);
+    let renewed_at = 200;
+    loss_clock(&group.gates[1], 101, renewed_at);
+    let heartbeat = heartbeat_fixture(leader, 9_561, "Second renewal");
+    let latest = leader
+        .propose_leader_command(second, heartbeat.clone())
+        .await
+        .unwrap();
+    let latest_at = latest.applied;
+    assert_eq!(latest.outcome, canaveral_domain::Applied::Empty.into());
+    assert!(latest_at.index > initial_at.index);
+    group.gates[1]
+        .renewal_clock_step
+        .store(1, Ordering::Release);
+    leader
+        .sign_renewal(&latest, move |proof, applied| {
+            assert_eq!(proof.confirmation, latest_at);
+            assert_eq!(applied, &heartbeat);
+        })
+        .await
+        .unwrap();
+    group.gates[1]
+        .renewal_clock_step
+        .store(0, Ordering::Release);
+    group.applied(0, latest_at.index).await;
+    assert_eq!(
+        group.node(0).renewal_cutoff().await.unwrap(),
+        cutoff(latest_at, 0, 80)
+    );
+    assert_eq!(
+        leader.renewal_cutoff().await.unwrap(),
+        cutoff(latest_at, 1, renewed_at)
+    );
+    assert_eq!(
+        group.node(2).renewal_cutoff().await.unwrap(),
+        cutoff(initial_at, 2, 30)
+    );
+
+    // The later renewal moves the loss boundary past the installation's wait.
+    loss_clock(&group.gates[1], 101, renewed_at + wait - 1);
+    assert!(leader
+        .propose_leader_command(second, command.clone())
+        .await
+        .is_err());
+
+    let caught_up_at = 300;
+    loss_clock(&group.gates[2], 102, caught_up_at);
+    group.network.cut(group.id(1), group.id(2), false);
+    group.applied(2, latest_at.index).await;
+    let receiver_cutoff = cutoff(latest_at, 2, caught_up_at);
+    assert_eq!(
+        group.node(2).renewal_cutoff().await.unwrap(),
+        receiver_cutoff
+    );
+    group.stop(2).await;
+    loss_clock(&group.gates[2], 102, caught_up_at + wait);
+    group.restart(2).await;
+    assert_eq!(
+        group.node(2).renewal_cutoff().await.unwrap(),
+        receiver_cutoff
+    );
+
+    group.stop(1).await;
+    group.gates[2]
+        .postpone_campaign
+        .store(false, Ordering::Release);
+    assert_eq!(group.leader(1).await, 2, "seed {seed}");
+    let leader = group.node(2);
+    let third = leader.leader_command_authority().await.unwrap();
+    assert!(third.term > second.term);
+    assert_eq!(
+        leader.sign_renewal(&latest, |_, _| unreachable!()).await,
+        Err::<(), _>(RenewalError::ConfirmationUnavailable)
+    );
+
+    // The new installation is later than the reopened voter's grant cutoff.
+    let installation = 500;
+    for now in [installation, installation + wait - 1] {
+        loss_clock(&group.gates[2], 102, now);
+        assert!(leader
+            .propose_leader_command(third, command.clone())
+            .await
+            .is_err());
+    }
+    assert_eq!(
+        leader.lookup_loss_outcome(command.clone()).await.unwrap(),
+        None
+    );
+    loss_clock(&group.gates[2], 102, installation + wait);
+    let receipt = leader
+        .propose_leader_command(third, command.clone())
+        .await
+        .unwrap();
+    assert!(matches!(
+        receipt.outcome,
+        Outcome::V1(canaveral_domain::Applied::Session(_))
+    ));
+    group.applied(0, receipt.applied.index).await;
+    assert_eq!(
+        group.node(0).lookup_loss_outcome(command).await.unwrap(),
+        Some(receipt.outcome)
+    );
     group.close().await;
 }
 
