@@ -1912,7 +1912,10 @@ async fn signing_rechecks_retired_admission_after_confirmation() {
             leaf_spki: None,
         },
     };
-    store.prepare_membership(change).await.unwrap();
+    assert_eq!(
+        store.prepare_membership(change).await,
+        Err(canaveral_store::replication::MembershipError::PolicyRefused)
+    );
     assert!(store
         .apply_membership(operation_id, authority.membership)
         .await
