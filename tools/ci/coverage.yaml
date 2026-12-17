@@ -4793,6 +4793,8 @@ coverage:
         commands:
           - cargo clippy -p 'canaveral-mobile*' --all-targets --locked -- -D warnings
           - cargo test -p 'canaveral-mobile*' --locked
+        tests:
+          - canaveral_mobile::store::tests::records_stay_with_the_checked_directory_after_a_rename
   - capabilities:
       - feature:swift-package-build
       - feature:swift-package-hosted-suites

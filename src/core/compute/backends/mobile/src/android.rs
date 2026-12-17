@@ -5,8 +5,8 @@ use crate::host::{Command, CommandRunner, Host, Platform, RunFailure, Supervisor
 use crate::lease::{self, Grant, GrantSource, Launch, Lease, SupervisorRecord};
 use crate::removal::Removal;
 use crate::store::{
-    exists, metadata, private_dir, read, read_regular, remove_file, save, Binding, FileLock,
-    Layout, Stored,
+    exists, exists_at, metadata, private_dir, read, read_regular, recheck_private, remove_file,
+    save, Binding, FileLock, Layout, Stored,
 };
 use crate::{AndroidDevice, Arch, Assignment, Code, MobileError, Result};
 use serde::{Deserialize, Serialize};
@@ -470,7 +470,7 @@ impl AndroidDriver {
     /// Creates the AVD once. False when an earlier creation never confirmed its outcome.
     fn provision(&self, machine: &Machine, binding: &Binding, storage: &Path) -> Result<bool> {
         let (name, avds) = (machine.device_name(), self.avds());
-        private_dir(&avds)?;
+        let registrations = private_dir(&avds)?;
         let avd = storage.join("device.avd");
         let wanted =
             |found: &Creation| found.name == name && found.fingerprint == binding.fingerprint;
@@ -486,7 +486,8 @@ impl AndroidDriver {
             };
         }
         let started = storage.join(CREATE_STARTED);
-        if exists(&started)? || exists(&avd)? || exists(&self.registration(machine))? {
+        if exists(&started)? || exists(&avd)? || exists_at(&registrations, &format!("{name}.ini"))?
+        {
             return Ok(false);
         }
         let creation = Creation {
@@ -508,6 +509,10 @@ impl AndroidDriver {
             &avd.to_string_lossy(),
         ]
         .map(String::from);
+        if let Err(error) = recheck_private(&avds, &registrations) {
+            remove_file(&started)?;
+            return Err(error);
+        }
         match self.run(argv.into(), b"no\n", CREATE) {
             Ok(_) => {}
             // It never ran, so the intent is withdrawn and the next attempt starts clean.

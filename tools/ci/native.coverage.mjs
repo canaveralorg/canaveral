@@ -1,6 +1,13 @@
-// Native helpers without a derived capability surface. Their coverage rows name
-// the commands that each job must run.
+// Native helpers without a derived capability surface.
 const unix = ['ubuntu-24.04', 'macos-15'];
+export const rustRuns = [{
+  job: 'core/mobile-native',
+  command: "cargo test -p 'canaveral-mobile*' --locked",
+  inventoryCommand: 'cargo test -p canaveral-mobile --locked',
+  targets: ['canaveral_mobile'],
+  platformJob: true,
+}];
+
 export const runners = {
   'core/boot-bundle': unix,
   'core/apple-native': unix,

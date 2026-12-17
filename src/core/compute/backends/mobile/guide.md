@@ -85,6 +85,12 @@ A removal deletes one simulator: the one whose identifier the creation returned.
 Without a confirmed creation it is the only one in the set, and only if its name,
 type, runtime and data path are what the lease asked for.
 
+The store reads owner receipts, checks for interrupted creation and publishes
+new receipts through the directory it checked. It also opens assignment locks
+and publishes fence records relative to checked directories. CoreSimulator
+takes a device-set path. During removal, the driver checks that the name still
+refers to the held directory between tool calls.
+
 ## Changed from 0.9
 
 | 0.9 | Now |

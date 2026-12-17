@@ -14,12 +14,14 @@ use crate::host::{
 use crate::lease::{self, GrantSource, Launch, Lease, SupervisorRecord};
 use crate::removal::Removal;
 use crate::store::{
-    confirm_private, exists, private_dir, read, remove_file, save, Binding, Layout, Stored,
+    confirm_private, confirm_private_child, exists, private_child, read, read_at, recheck_private,
+    remove_empty_child, remove_file, remove_file_at, save, save_at, Binding, Layout, Stored,
 };
 use crate::{Arch, Assignment, Code, IosDevice, IsolationClass, MobileError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -34,6 +36,7 @@ const SETTLE_SAMPLES: u64 = 3;
 const COMMAND: Duration = Duration::from_secs(60);
 const BOOT_STATUS: Duration = Duration::from_secs(20);
 
+const DEVICE_SET: &str = "device-set";
 const CREATE_STARTED: &str = "create-started.json";
 const CREATED: &str = "simulator.json";
 const READY: &str = "lease-ready.json";
@@ -252,7 +255,7 @@ impl IosDriver {
     }
 
     fn set(storage: &Path) -> PathBuf {
-        storage.join("device-set")
+        storage.join(DEVICE_SET)
     }
 
     fn companion(storage: &Path) -> PathBuf {
@@ -531,25 +534,31 @@ impl IosDriver {
                 fingerprint: binding.fingerprint.clone(),
                 device_set: set.clone(),
             };
-            save(&intent, &creation)?;
-            private_dir(&set)?;
+            let parent = confirm_private(storage)?;
+            save_at(&parent, CREATE_STARTED.as_ref(), &creation)?;
+            let directory = private_child(&parent, DEVICE_SET)?;
             let args = [
                 "create",
                 &creation.name,
                 &machine.device.device_type,
                 &machine.device.runtime,
             ];
+            if let Err(error) = recheck_private(&set, &directory) {
+                let _ = remove_empty_child(&parent, DEVICE_SET, &directory);
+                remove_file_at(&parent, CREATE_STARTED)?;
+                return Err(error);
+            }
             match self.simctl(Some(&set), &args, COMMAND) {
                 Ok(udid) if is_udid(&udid) => creation.udid = Some(udid),
                 // It never ran, so the attempt is withdrawn. The new set is still empty.
                 Err(error) if error.code == Code::ToolUnavailable => {
-                    let _ = std::fs::remove_dir(&set);
-                    remove_file(&intent)?;
+                    let _ = remove_empty_child(&parent, DEVICE_SET, &directory);
+                    remove_file_at(&parent, CREATE_STARTED)?;
                     return Err(error);
                 }
                 _ => return Ok(None),
             }
-            save(&storage.join(CREATED), &creation)?;
+            save_at(&parent, CREATED.as_ref(), &creation)?;
         }
         let device = self.simulator(machine, binding, storage)?;
         // Only the supervisor ever boots a leased simulator.
@@ -1027,19 +1036,22 @@ impl IosDriver {
         machine: &Machine,
         binding: &Binding,
         storage: &Path,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, File)>> {
         let set = Self::set(storage);
         if !exists(&set)? {
             return Ok(None);
         }
-        // CoreSimulator follows whatever is at this path.
-        confirm_private(&set)?;
+        // CoreSimulator takes a path, so keep its identity across the removal commands.
+        let storage = confirm_private(storage)?;
+        let directory = confirm_private_child(&storage, DEVICE_SET)?;
+        recheck_private(&set, &directory)?;
         let mut found = self.inventory(&set).map_err(unconfirmed)?;
+        recheck_private(&set, &directory)?;
         let Some(device) = found.pop() else {
             return Ok(None);
         };
-        let created: Option<Creation> = read(&storage.join(CREATED))?;
-        let intent: Option<Creation> = read(&storage.join(CREATE_STARTED))?;
+        let created: Option<Creation> = read_at(&storage, CREATED)?;
+        let intent: Option<Creation> = read_at(&storage, CREATE_STARTED)?;
         let named = match &created {
             Some(created) => created
                 .udid
@@ -1072,18 +1084,22 @@ impl IosDriver {
         if device.state != "Shutdown" {
             return refuse(Code::StopUnconfirmed, "The simulator is not shut down.");
         }
-        Ok(Some(device.udid))
+        Ok(Some((device.udid, directory)))
     }
 
     /// Runs with the removal on record, and again when that one is resumed.
     fn empty_set(&self, machine: &Machine, binding: &Binding, storage: &Path) -> Result<()> {
-        let Some(udid) = self.deletable(machine, binding, storage)? else {
+        let Some((udid, directory)) = self.deletable(machine, binding, storage)? else {
             return Ok(());
         };
         let set = Self::set(storage);
+        recheck_private(&set, &directory)?;
         self.simctl(Some(&set), &["delete", &udid], COMMAND)
             .map_err(unconfirmed)?;
-        match self.inventory(&set).map_err(unconfirmed)?.len() {
+        recheck_private(&set, &directory)?;
+        let remaining = self.inventory(&set).map_err(unconfirmed)?;
+        recheck_private(&set, &directory)?;
+        match remaining.len() {
             0 => Ok(()),
             _ => Err(unconfirmed(())),
         }
