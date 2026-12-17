@@ -9,13 +9,13 @@
 //! placement authority comes from the control client through `authorize`.
 
 use super::journal;
-use crate::control_renewal::{HostRenewalTrust, SupervisorHeartbeat};
+use crate::control_renewal::{HostRenewalTrust, SupervisorHeartbeat, VerifiedRosterHandoff};
 use canaveral_domain::{
     permanent_assignment, Collection, LeaseAdmission, LeaseBinding, PermanentKind,
     PermanentProtection, PermanentWork, ReplicaReport, ReplicaState, StopEvidence, LEASE_EPOCH,
 };
 use canaveral_supervisor::{
-    renewal::{ConfigurationInput, Heartbeat, Message, VerifiedEnvelope},
+    renewal::{ConfigurationInput, Heartbeat, Message, RenewalPolicy, VerifiedEnvelope},
     Admission, AppliedPlacement, Config, Dispatch, DriverBinding, Event, FileStore, FirstPlacement,
     Outcome, Placement, PlacementAuthority, Report, Request, Store as _, Target, Timing,
 };
@@ -276,15 +276,9 @@ impl ProtectedVmHost {
         trust: &'a HostRenewalTrust,
     ) -> Result<ConfigurationInput<'a>, ProtectedRefusal> {
         let config = trust.configuration();
+        self.check_renewal_context(admission, work, config)?;
         let policy = config.roster.policy(config.duration);
-        if !self.admits(admission, work)
-            || config.roster.installation != self.installation
-            || config.roster.epoch != admission.execution.epoch
-            || !admission.admission.is_valid()
-            || !(admission.roster.is_valid() || admission.roster.is_genesis())
-            || admission.roster.index > admission.admission.index
-            || admission.required_revocation > admission.admission.index
-            || admission.roster.index != policy.roster.index
+        if admission.roster.index != policy.roster.index
             || admission.roster.term != policy.roster.term
             || admission.roster.leader != policy.roster.leader
             || admission.voter_keys_digest != policy.voter_keys_digest
@@ -292,6 +286,25 @@ impl ProtectedVmHost {
             return Err(ProtectedRefusal::AdmissionMismatch);
         }
         Ok(config)
+    }
+
+    fn check_renewal_context(
+        &self,
+        admission: &LeaseAdmission,
+        work: PermanentWork,
+        config: ConfigurationInput<'_>,
+    ) -> Result<(), ProtectedRefusal> {
+        if !self.admits(admission, work)
+            || config.roster.installation != self.installation
+            || config.roster.epoch != admission.execution.epoch
+            || !admission.admission.is_valid()
+            || !(admission.roster.is_valid() || admission.roster.is_genesis())
+            || admission.roster.index > admission.admission.index
+            || admission.required_revocation > admission.admission.index
+        {
+            return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        Ok(())
     }
 
     fn prepare<D: Driver>(
@@ -575,6 +588,7 @@ impl ProtectedVmHost {
     ) -> RenewalExit {
         let generation = binding.report().inventory.generation();
         let attachment = self.attach_renewals(binding, work, admission, trust);
+        let mut pending = attachment.as_ref().ok().copied().flatten();
         // Refusing a transport must not abandon the VM. Drop the receiver
         // immediately, then keep ticking the binding we actually own.
         let mut inbox = attachment.is_ok().then_some(messages);
@@ -592,6 +606,19 @@ impl ProtectedVmHost {
             };
             if let Some(receiver) = &mut inbox {
                 match receiver.try_recv() {
+                    Ok(SupervisorHeartbeat::Activate { handoff, reply }) => {
+                        let activated =
+                            Self::activate_roster(binding, &handoff, pending).and_then(|()| {
+                                binding.check_renewal_admission(admission.required_revocation)
+                            });
+                        if activated.is_ok() {
+                            pending = None;
+                        } else if pending.is_some() {
+                            let _ = binding.apply_renewal_configuration(None);
+                        }
+                        let _ = reply.send(activated);
+                        continue;
+                    }
                     Ok(message) => {
                         message.dispatch(&mut binding.renewal_client());
                         continue;
@@ -605,7 +632,42 @@ impl ProtectedVmHost {
             let remaining = arm.deadline.due.0.saturating_sub(report.clock_floor.0);
             std::thread::sleep(Duration::from_nanos(remaining).min(Duration::from_millis(50)));
         };
+        let attachment = attachment.and_then(|_| {
+            if pending.is_some() {
+                Err(ProtectedRefusal::Supervisor(Some(
+                    Outcome::WrongRenewalPolicy,
+                )))
+            } else {
+                Ok(())
+            }
+        });
         RenewalExit { attachment, report }
+    }
+
+    fn activate_roster<D: Driver + 'static>(
+        binding: &mut DriverBinding<'_, D, FileStore>,
+        handoff: &VerifiedRosterHandoff,
+        pending: Option<RenewalPolicy>,
+    ) -> Result<(), Outcome> {
+        let path = handoff.anchored_path(binding.pinned_renewal_policy())?;
+        let destination = path
+            .last()
+            .ok_or(Outcome::WrongRenewalPolicy)?
+            .configuration();
+        let policy = destination.roster.policy(destination.duration);
+        if pending.is_some_and(|expected| {
+            policy != expected && policy.roster.index <= expected.roster.index
+        }) {
+            return Err(Outcome::WrongRenewalPolicy);
+        }
+        if let [current] = path {
+            return binding.apply_renewal_configuration(Some(current.configuration()));
+        }
+        for pair in path.windows(2) {
+            binding
+                .activate_renewal_configuration(pair[0].configuration(), pair[1].configuration())?;
+        }
+        Ok(())
     }
 
     fn attach_renewals<D: Driver + 'static>(
@@ -614,14 +676,34 @@ impl ProtectedVmHost {
         work: PermanentWork,
         admission: &LeaseAdmission,
         trust: &HostRenewalTrust,
-    ) -> Result<(), ProtectedRefusal> {
-        let config = self.renewal_config(admission, work, trust)?;
+    ) -> Result<Option<RenewalPolicy>, ProtectedRefusal> {
+        let config = trust.configuration();
+        self.check_renewal_context(admission, work, config)?;
         if self.owned_run(binding, work, admission)?.inventory.state() != VmState::Running {
             return Err(ProtectedRefusal::AdmissionMismatch);
+        }
+        let policy = config.roster.policy(config.duration);
+        let wrong_policy = || ProtectedRefusal::Supervisor(Some(Outcome::WrongRenewalPolicy));
+        let pinned = binding.pinned_renewal_policy().ok_or_else(wrong_policy)?;
+        if pinned.roster.index > policy.roster.index {
+            return Err(wrong_policy());
+        }
+        if admission.roster.index >= policy.roster.index {
+            self.renewal_config(admission, work, trust)?;
+        }
+        if pinned.roster.index < policy.roster.index {
+            // The verified checkpoint says where to catch up. Only a signed
+            // path from the durable pin may advance it. The owning loop can
+            // receive that path while the original watchdog remains armed.
+            binding
+                .apply_renewal_configuration(None)
+                .map_err(|outcome| ProtectedRefusal::Supervisor(Some(outcome)))?;
+            return Ok(Some(policy));
         }
         binding
             .apply_renewal_configuration(Some(config))
             .and_then(|()| binding.check_renewal_admission(admission.required_revocation))
+            .map(|()| None)
             .map_err(|outcome| {
                 // Withdraw the transient input. A conflicting applied roster
                 // still disables renewal durably in the supervisor.

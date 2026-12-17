@@ -62,6 +62,7 @@ impl ScriptedControl {
             installation: TARGET.installation,
             epoch: PLACEMENT.epoch,
             id: POLICY.roster,
+            voter_sets: vec![[ISSUER].into()],
             keys: [(ISSUER, key.public_key().as_ref().to_vec())].into(),
         };
         Self { key, roster }
@@ -345,6 +346,149 @@ fn applied_keys_bind_both_verification_and_consumption() {
     assert_eq!(
         restored.apply_renewal_configuration(Some(control.configuration())),
         Err(Outcome::WrongRenewalPolicy)
+    );
+}
+
+#[test]
+fn roster_activation_keeps_deadline_and_refuses_rollback_and_skipped_joint() {
+    let vm = TestVm::new();
+    let mut store = MemoryStore::default();
+    let control = ScriptedControl::new();
+    let joiner = Uuid::from_u128(11);
+    let other = ScriptedControl::with_other_key();
+    let mut joint = control.roster.clone();
+    joint.id.index += 1;
+    joint.id.term += 1;
+    joint
+        .keys
+        .insert(joiner, other.roster.keys[&ISSUER].clone());
+    joint.voter_sets.push([ISSUER, joiner].into());
+    let mut finalized = joint.clone();
+    finalized.id.index += 1;
+    finalized.id.term += 1;
+    finalized.id.leader = joiner;
+    finalized.voter_sets.remove(0);
+    let cfg = ScriptedControl::configuration_for;
+    {
+        let mut runner = binding(
+            &vm,
+            &mut store,
+            origin(8, 1),
+            true,
+            true,
+            Recovery::Provision,
+        );
+        launch(&mut runner, POLICY.duration.0);
+        runner
+            .apply_renewal_configuration(Some(control.configuration()))
+            .unwrap();
+        vm.advance(SECOND);
+        let old = runner.renewal_client().record_request(None).unwrap();
+        let old_grant = control.grant(old, 1);
+        let arm = runner.report().armed();
+
+        assert_eq!(
+            runner.activate_renewal_configuration(control.configuration(), cfg(&finalized)),
+            Err(Outcome::WrongRenewalPolicy)
+        );
+        assert_eq!(runner.pinned_renewal_policy(), Some(POLICY));
+        runner
+            .activate_renewal_configuration(control.configuration(), cfg(&joint))
+            .unwrap();
+        let mut same_index = joint.clone();
+        same_index.id.term += 1;
+        assert_eq!(
+            runner.activate_renewal_configuration(cfg(&joint), cfg(&same_index)),
+            Err(Outcome::WrongRenewalPolicy)
+        );
+        assert_eq!(
+            runner.pinned_renewal_policy(),
+            Some(joint.policy(POLICY.duration))
+        );
+        assert_eq!(runner.report().armed(), arm);
+        assert_eq!(
+            runner.dispatch(Event::Renewal(&old_grant)).outcome,
+            Some(Outcome::WrongRenewalPolicy)
+        );
+        assert_eq!(
+            runner
+                .renewal_client()
+                .record_request(Some(old.request.challenge)),
+            Err(Outcome::NoOutstandingRequest)
+        );
+        let heartbeat = runner.renewal_client().record_request(None).unwrap();
+        assert_eq!(heartbeat.policy, joint.policy(POLICY.duration));
+        assert_eq!(heartbeat.term_floor, joint.id.term);
+        runner
+            .activate_renewal_configuration(cfg(&joint), cfg(&finalized))
+            .unwrap();
+        assert_eq!(runner.report().armed(), arm);
+        let mut older = finalized.clone();
+        older.id.index -= 1;
+        assert_eq!(
+            runner.activate_renewal_configuration(cfg(&finalized), cfg(&older)),
+            Err(Outcome::WrongRenewalPolicy)
+        );
+        let mut newer_joint = joint.clone();
+        newer_joint.id.index = finalized.id.index + 1;
+        assert_eq!(
+            runner.activate_renewal_configuration(control.configuration(), cfg(&newer_joint)),
+            Err(Outcome::WrongRenewalPolicy)
+        );
+        let heartbeat = runner.renewal_client().record_request(None).unwrap();
+        assert_eq!(heartbeat.policy, finalized.policy(POLICY.duration));
+        assert_eq!(heartbeat.term_floor, finalized.id.term);
+    }
+    let saved = store.record.clone().unwrap();
+    let restored = binding(
+        &vm,
+        &mut store,
+        origin(8, 2),
+        true,
+        true,
+        Recovery::Restored(&saved),
+    );
+    assert_eq!(
+        restored.pinned_renewal_policy(),
+        Some(finalized.policy(POLICY.duration))
+    );
+}
+
+#[test]
+fn joint_roster_binds_both_lists_and_rejects_an_old_only_signer() {
+    let control = ScriptedControl::new();
+    let joiner = Uuid::from_u128(11);
+    let mut joint = control.roster.clone();
+    joint.voter_sets.push([joiner].into());
+    joint.keys.insert(
+        joiner,
+        ScriptedControl::with_other_key().roster.keys[&ISSUER].clone(),
+    );
+    let mut other = joint.clone();
+    other.voter_sets.swap(0, 1);
+    assert_ne!(joint.policy(POLICY.duration), other.policy(POLICY.duration));
+    let heartbeat = Heartbeat {
+        execution: Execution {
+            target: TARGET,
+            placement: PLACEMENT,
+            generation: Uuid::from_u128(11),
+        },
+        request: Request {
+            origin: origin(8, 1),
+            challenge: 1,
+            sent: Instant(1),
+        },
+        policy: joint.policy(POLICY.duration),
+        term_floor: 1,
+    };
+    let bytes = Message::Grant(grant(heartbeat, 1)).encode().unwrap();
+    let signature = control
+        .key
+        .sign(&SystemRandom::new(), &Message::signing_bytes(&bytes))
+        .unwrap();
+    assert_eq!(
+        VerifiedEnvelope::verify(&bytes, signature.as_ref(), &joint),
+        Err(WireError::WrongIssuer)
     );
 }
 

@@ -3,7 +3,7 @@ use crate::{Instant, Placement, Request, Target};
 use ring::signature::{UnparsedPublicKey, ECDSA_P256_SHA256_ASN1};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 const VERSION: u8 = 1;
@@ -139,10 +139,12 @@ impl Message {
 
 /// Supplied by the authenticated control-plane trust source. Only current
 /// pinned voters' uncompressed SEC1 P-256 public keys belong in this map.
+#[derive(Clone)]
 pub struct Roster {
     pub installation: Uuid,
     pub epoch: u64,
     pub id: LogId,
+    pub voter_sets: Vec<BTreeSet<Uuid>>,
     pub keys: BTreeMap<Uuid, Vec<u8>>,
 }
 
@@ -153,7 +155,17 @@ impl Roster {
 
     fn identity(&self, duration: LeaseDuration) -> ConfigurationIdentity {
         let mut digest = Sha256::new();
-        digest.update(b"canaveral/renewal/voter-keys/v1\0");
+        if self.voter_sets.len() == 1 {
+            digest.update(b"canaveral/renewal/voter-keys/v1\0");
+        } else {
+            digest.update(b"canaveral/renewal/joint-voter-keys/v1\0");
+            for voters in &self.voter_sets {
+                digest.update((voters.len() as u64).to_be_bytes());
+                for voter in voters {
+                    digest.update(voter.as_bytes());
+                }
+            }
+        }
         for (voter, key) in &self.keys {
             digest.update(voter.as_bytes());
             digest.update((key.len() as u64).to_be_bytes());
@@ -174,6 +186,26 @@ impl Roster {
     /// verifier must derive its pin from its own applied evidence.
     pub fn configuration_digest(&self, duration: LeaseDuration) -> [u8; 32] {
         self.identity(duration).digest()
+    }
+
+    fn valid(&self) -> bool {
+        matches!(self.voter_sets.as_slice(), [_] | [_, _])
+            && self.voter_sets.iter().all(|set| !set.is_empty())
+            && self.voter_sets.iter().flatten().collect::<BTreeSet<_>>()
+                == self.keys.keys().collect()
+    }
+
+    pub fn can_sign(&self, voter: Uuid) -> bool {
+        self.keys.contains_key(&voter) && self.voter_sets.iter().all(|set| set.contains(&voter))
+    }
+
+    pub(crate) fn permits_successor(&self, next: &Self) -> bool {
+        match (self.voter_sets.as_slice(), next.voter_sets.as_slice()) {
+            (previous, next) if previous == next => true,
+            ([old], [first, _]) => old == first,
+            ([_, target], [final_set]) => target == final_set,
+            _ => false,
+        }
     }
 }
 
@@ -211,7 +243,7 @@ pub struct ConfigurationInput<'a> {
 impl ConfigurationInput<'_> {
     pub(crate) fn verify(self) -> Result<AppliedRenewalTrust, WireError> {
         let identity = self.roster.identity(self.duration);
-        if identity.digest() != self.authenticated_digest {
+        if !self.roster.valid() || identity.digest() != self.authenticated_digest {
             return Err(WireError::WrongRoster);
         }
         Ok(AppliedRenewalTrust(identity))
@@ -242,7 +274,8 @@ impl VerifiedEnvelope {
             Message::Request(_) => return Err(WireError::UnexpectedRequest),
         };
         let trust = roster.identity(heartbeat.policy.duration);
-        if heartbeat.policy != trust.policy
+        if !roster.valid()
+            || heartbeat.policy != trust.policy
             || heartbeat.execution.target.installation != roster.installation
             || heartbeat.execution.placement.epoch != roster.epoch
         {
@@ -256,7 +289,10 @@ impl VerifiedEnvelope {
                 return Err(WireError::InvalidRenewalPosition);
             }
         }
-        let key = roster.keys.get(&issuer).ok_or(WireError::WrongIssuer)?;
+        if !roster.can_sign(issuer) {
+            return Err(WireError::WrongIssuer);
+        }
+        let key = &roster.keys[&issuer];
         UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, key)
             .verify(&Message::signing_bytes(bytes), signature)
             .map_err(|_| WireError::BadSignature)?;

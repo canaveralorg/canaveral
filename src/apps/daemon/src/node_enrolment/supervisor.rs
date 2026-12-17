@@ -2,6 +2,7 @@
 //! owning supervisor verifies them against its own applied placement trust.
 use super::{read_frame, write_frame};
 use canaveral_supervisor::{renewal::Heartbeat, Outcome};
+use canaverald::control_renewal::RosterHandoff;
 use serde::{Deserialize, Serialize};
 #[cfg(test)]
 use std::path::PathBuf;
@@ -13,7 +14,7 @@ use {
     canaverald::control_renewal::{HostHeartbeats, HostRenewalTrust},
 };
 
-const FRAME_LIMIT: usize = 8192;
+const FRAME_LIMIT: usize = super::REPLY_LIMIT * 2;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -32,6 +33,7 @@ pub(super) struct SignedRenewal {
 enum Request {
     Record { retry: Option<u64> },
     Deliver(SignedRenewal),
+    Activate(Box<RosterHandoff>),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -40,6 +42,7 @@ enum Reply {
     Heartbeat(Box<Heartbeat>),
     NoOutstandingRequest,
     Delivered,
+    Activated,
     Unavailable,
 }
 
@@ -66,7 +69,7 @@ impl Client {
 #[cfg(any(target_os = "linux", test))]
 struct Session<'a> {
     owner: &'a HostHeartbeats,
-    trust: &'a HostRenewalTrust,
+    trust: &'a mut HostRenewalTrust,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -98,6 +101,21 @@ async fn answer(
                     Reply::Delivered
                 }
                 Err(_) => Reply::Unavailable,
+            }
+        }
+        (Some(session), Request::Activate(handoff)) => {
+            let next = handoff
+                .steps
+                .last()
+                .and_then(|step| HostRenewalTrust::from_verified_checkpoint(&step.checkpoint));
+            match next {
+                Some(next)
+                    if matches!(session.owner.activate_roster(&handoff).await, Some(Ok(()))) =>
+                {
+                    *session.trust = next;
+                    Reply::Activated
+                }
+                _ => Reply::Unavailable,
             }
         }
         (None, _) => Reply::Unavailable,
@@ -176,6 +194,7 @@ pub(super) async fn forward_grant_fixture<T>(
     let uid = rustix::process::geteuid().as_raw();
     let listener = tokio::net::UnixListener::bind(&path).unwrap();
     let (owner, mut inbox) = HostHeartbeats::channel();
+    let mut trust = trust.clone();
     let serve = async {
         let (connection, _) = listener.accept().await.unwrap();
         answer(
@@ -183,7 +202,7 @@ pub(super) async fn forward_grant_fixture<T>(
             uid,
             Some(Session {
                 owner: &owner,
-                trust,
+                trust: &mut trust,
             }),
         )
         .await
