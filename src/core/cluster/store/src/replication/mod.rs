@@ -115,6 +115,8 @@ pub use membership::{
 pub use memory::{FaultAction, MemoryNetwork};
 pub(crate) use persistence::{gate_entries, vote_change};
 pub use persistence::{DurableChange, GateState, LogPosition};
+mod promises;
+pub use promises::{PromiseRequest, PromiseScope};
 pub use tls::{EnrolledPeers, TlsTransport};
 pub use transport::{Channel, Clock, ReceiveFrames, SendFrames, Task, TokioClock, Transport};
 
@@ -380,6 +382,21 @@ pub trait ConsensusGate: Send + Sync {
         None
     }
 
+    /// Validate an authenticated host's challenge and continuing execution
+    /// against applied authority, and supply qualified bounds for the whole
+    /// target. Refuse when this voter has fresh majority evidence for the
+    /// durable term and list, or when eligibility cannot be established.
+    /// Runs on the SQLite writer. Do not perform network operations here.
+    fn authorize_promise(
+        &self,
+        _request: &PromiseRequest,
+        _term: u64,
+        _state: &GateState<'_>,
+        _rows: &dyn canaveral_domain::persistence::Reader,
+    ) -> io::Result<Option<LossTiming>> {
+        Ok(None)
+    }
+
     /// Recheck the exact request against applied placement and authority in
     /// the signing transaction. The caller owns the domain eligibility rule.
     fn validate_renewal_signing(
@@ -517,6 +534,8 @@ pub(crate) struct Replication {
     #[cfg(test)]
     pause_loss_append_reply: StateLock<Option<tests::Pause>>,
     #[cfg(test)]
+    pause_promise_reply: StateLock<Option<tests::Pause>>,
+    #[cfg(test)]
     test_progress: StateLock<Option<crate::raft::LogId>>,
     #[cfg(test)]
     pause_snapshot_reply: StateLock<Option<tests::Pause>>,
@@ -603,6 +622,8 @@ impl Replication {
             pause_renewal_read: StateLock::default(),
             #[cfg(test)]
             pause_loss_append_reply: StateLock::default(),
+            #[cfg(test)]
+            pause_promise_reply: StateLock::default(),
             #[cfg(test)]
             pause_loss_release: StateLock::default(),
             #[cfg(test)]

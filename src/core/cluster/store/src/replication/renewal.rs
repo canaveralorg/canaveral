@@ -357,10 +357,15 @@ fn applied_roster(tx: &Connection, db: &Database) -> StorageResult<Option<Roster
 
 // Sampling is synchronous even in the final Raft callback. Record any
 // break before returning to an awaiter that may already be cancelled.
-// These counters only qualify a local loss anchor. Startup discards that
-// anchor, so neither the observations nor the counters need persistence.
-#[derive(Default)]
-pub(crate) struct ClockHistory(std::sync::Mutex<ClockState>);
+// The generation qualifies the local loss anchor and lets the promise
+// journal notice breaks observed by any store consumer of this clock.
+pub(crate) struct ClockHistory(std::sync::Mutex<ClockState>, Uuid);
+
+impl Default for ClockHistory {
+    fn default() -> Self {
+        Self(std::sync::Mutex::default(), Uuid::new_v4())
+    }
+}
 
 #[derive(Default)]
 struct ClockState {
@@ -393,6 +398,20 @@ impl ClockHistory {
 
     pub(super) fn sample(&self, gate: &dyn super::ConsensusGate) -> Observation {
         self.lock().sample(gate)
+    }
+
+    // Include breaks seen by another clock consumer since the last durable
+    // promise observation. A new session cannot account for earlier breaks.
+    pub(super) fn promise_sample(
+        &self,
+        gate: &dyn super::ConsensusGate,
+    ) -> (Option<RenewalInstant>, (Uuid, u64)) {
+        let mut state = self.lock();
+        let observation = state.sample(gate);
+        let qualified = observation
+            .now
+            .filter(|now| Some(*now) == state.last && observation.generation != u64::MAX);
+        (qualified, (self.1, observation.generation))
     }
 
     pub(super) fn begin_loss_barrier(&self, gate: &dyn super::ConsensusGate) -> Option<u64> {
