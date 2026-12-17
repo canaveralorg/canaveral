@@ -395,6 +395,16 @@ fn roster_activation_keeps_deadline_and_refuses_rollback_and_skipped_joint() {
         runner
             .activate_renewal_configuration(control.configuration(), cfg(&joint))
             .unwrap();
+        let mut same_index = joint.clone();
+        same_index.id.term += 1;
+        assert_eq!(
+            runner.activate_renewal_configuration(cfg(&joint), cfg(&same_index)),
+            Err(Outcome::WrongRenewalPolicy)
+        );
+        assert_eq!(
+            runner.pinned_renewal_policy(),
+            Some(joint.policy(POLICY.duration))
+        );
         assert_eq!(runner.report().armed(), arm);
         assert_eq!(
             runner.dispatch(Event::Renewal(&old_grant)).outcome,

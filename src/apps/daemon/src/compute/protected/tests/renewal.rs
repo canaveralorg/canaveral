@@ -1,5 +1,5 @@
 use super::{control::Control, *};
-use crate::control_renewal::HostHeartbeats;
+use crate::control_renewal::{HostHeartbeats, HostRenewalTrust};
 use canaveral_domain::LEASE_DURATION_NS;
 
 fn pinned(control: &Control) -> Rig {
@@ -263,6 +263,100 @@ fn the_binding_and_journal_must_name_the_same_instance_and_permit() {
 }
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+#[tokio::test]
+async fn attaching_older_trust_preserves_the_active_pin_and_mailbox() {
+    let control = Control::new();
+    let handoff = control.handoff().await;
+    let verified = handoff.verify().unwrap();
+    let rig = pinned(&control);
+    rig.prepare_renewable(&control).unwrap();
+    rig.supervise(|binding| {
+        let live = rig.launch_renewable(binding, &control);
+        ProtectedVmHost::activate_roster(binding, &verified, None).unwrap();
+        let before = binding.pinned_renewal_policy().unwrap();
+        let arm = binding.report().inventory.armed().unwrap();
+        assert_eq!(
+            rig.host
+                .attach_renewals(binding, rig.work, &live, &control.trust),
+            Err(ProtectedRefusal::Supervisor(Some(
+                Outcome::WrongRenewalPolicy
+            )))
+        );
+        assert_eq!(binding.pinned_renewal_policy(), Some(before));
+        assert_eq!(
+            binding
+                .renewal_client()
+                .record_request(None)
+                .unwrap()
+                .policy,
+            before
+        );
+        assert_eq!(binding.report().inventory.armed(), Some(arm));
+    });
+}
+
+#[tokio::test]
+async fn restarted_transport_can_activate_newer_trust_without_disabling_renewal() {
+    let control = Arc::new(Control::new());
+    let handoff = control.handoff().await;
+    let latest = HostRenewalTrust::from_verified_checkpoint(&handoff.steps[1].checkpoint).unwrap();
+    let config = latest.configuration();
+    let policy = config.roster.policy(config.duration);
+    let rig = Arc::new(pinned(&control));
+    rig.prepare_renewable(&control).unwrap();
+    let (transport, receiver) = HostHeartbeats::channel();
+    let (host, signer) = (rig.clone(), control.clone());
+    let (done, completion) = tokio::sync::oneshot::channel();
+    let runner = rig
+        .host
+        .spawn(
+            Arc::new(rig.memory.clone()),
+            rig.work,
+            move |mut binding| {
+                let live = host.launch_renewable(&mut binding, &signer);
+                let due = binding.report().inventory.armed().unwrap().deadline.due;
+                let exit =
+                    host.host
+                        .drive_renewals(&mut binding, host.work, &live, &latest, receiver);
+                let _ = done.send((due, exit));
+            },
+        )
+        .unwrap();
+    let observation = tokio::time::timeout(TIMEOUT, async {
+        assert_eq!(
+            transport.record_request(None).await,
+            Some(Err(Outcome::WrongRenewalPolicy))
+        );
+        let mut incomplete = handoff.clone();
+        incomplete.steps.truncate(1);
+        assert_eq!(
+            transport.activate_roster(&incomplete).await,
+            Some(Err(Outcome::WrongRenewalPolicy))
+        );
+        assert_eq!(
+            transport.record_request(None).await,
+            Some(Err(Outcome::WrongRenewalPolicy))
+        );
+        assert_eq!(transport.activate_roster(&handoff).await, Some(Ok(())));
+        let heartbeat = transport.record_request(None).await.unwrap().unwrap();
+        assert_eq!(heartbeat.policy, policy);
+        drop(transport);
+        rig.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
+        completion.await.unwrap()
+    })
+    .await;
+    if observation.is_err() {
+        rig.memory
+            .advance(Duration::from_nanos(2 * LEASE_DURATION_NS));
+    }
+    let (due, exit) =
+        observation.expect("restarted transport reached the handoff and original expiry");
+    runner.join().unwrap().unwrap();
+    assert_eq!(exit.attachment, Ok(()));
+    assert_eq!(exit.report.inventory.state(), VmState::Stopped);
+    assert_eq!(exit.report.protected_lease_expired.unwrap().due, due);
+}
 
 #[tokio::test]
 async fn authenticated_mailbox_handoff_activates_joint_then_final_at_the_existing_deadline() {

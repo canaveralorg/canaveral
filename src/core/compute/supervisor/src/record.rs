@@ -1244,4 +1244,45 @@ mod tests {
             Err(RecordError::ReceiptMismatch)
         ));
     }
+
+    #[test]
+    fn reopened_renewal_floor_rejects_replaced_and_lower_index_policies() {
+        let fixture = golden_record();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("authority");
+        let mut store = FileStore::new(path.clone());
+        store
+            .provision(FirstPlacement::from_verified_new_placement(
+                AppliedPlacement {
+                    target: fixture.target,
+                    placement: fixture.placement,
+                },
+                SupervisorToken::issue(),
+            ))
+            .unwrap();
+        let mut record = store.load().unwrap();
+        let mut policy = fixture.renewal_policy.unwrap();
+        policy.roster.index += 1;
+        record.renewal_policy = Some(policy);
+        record.renewal_term = policy.roster.term;
+        store.save(&record).unwrap();
+
+        let mut reopened = FileStore::new(path);
+        let committed = reopened.load().unwrap();
+        for index in [policy.roster.index, policy.roster.index - 1] {
+            let mut candidate = committed.clone();
+            let mut changed = policy;
+            changed.roster.index = index;
+            changed.voter_keys_digest[0] ^= 1;
+            candidate.renewal_policy = Some(changed);
+            assert!(
+                matches!(reopened.save(&candidate), Err(RecordError::ReceiptMismatch)),
+                "accepted roster index {index}"
+            );
+            assert_eq!(
+                reopened.load().unwrap().renewal_policy,
+                committed.renewal_policy
+            );
+        }
+    }
 }
