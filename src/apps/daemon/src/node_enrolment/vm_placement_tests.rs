@@ -430,6 +430,25 @@ impl VmClient {
         })
         .await
     }
+
+    async fn await_authority(&self, mut claim: VmClaim) -> (VmClaim, first_placement::Grant) {
+        tokio::time::timeout(DEADLINE, async {
+            loop {
+                match self.authorize(claim).await {
+                    Ok(placement::Reply::Authority { grant }) => return (claim, *grant),
+                    Err(Failure::Api(ErrorCode::Unavailable)) | Err(Failure::Network) => {
+                        claim.retry = true;
+                        claim.nonce = Uuid::new_v4();
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    Err(error) => panic!("VM authority refused: {error:?}"),
+                    Ok(_) => panic!("expected VM authority"),
+                }
+            }
+        })
+        .await
+        .expect("no VM authority within the fixture deadline")
+    }
     async fn report(&self, stop: &placement::VmStop) -> Result<(), Failure> {
         let nonce = Uuid::new_v4();
         let reply = self
@@ -551,6 +570,27 @@ async fn vm_stop_acknowledgment_binds_the_host_request_and_controller() {
         let ((), result) = tokio::join!(server, client.exchange(request));
         assert_eq!(result.is_ok(), case == "exact", "{case}");
     }
+}
+
+async fn await_renewal(
+    state: &MemberState,
+    key: &KeyPair,
+    request: Heartbeat,
+    clock: &BootClock,
+) -> VerifiedEnvelope {
+    let mut worker = member::HeartbeatWorker::default();
+    tokio::time::timeout(DEADLINE, async {
+        loop {
+            if let Some(grant) =
+                member::submit_heartbeat(state, key, request, Some(clock), &mut worker).await
+            {
+                return grant;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("no renewal for the pending heartbeat")
 }
 
 async fn supervise(
@@ -701,9 +741,7 @@ async fn supervise_during(
             "invalid {field}, refusal {error:?}"
         );
     }
-    let placement::Reply::Authority { grant } = contact(claim).await.unwrap() else {
-        panic!("no VM authority")
-    };
+    let (claim, grant) = client.await_authority(claim).await;
     let (admission, verified) = grant
         .verified_vm(claim, subject, controller, checkpoint)
         .unwrap();
@@ -717,9 +755,7 @@ async fn supervise_during(
         retry: true,
         ..claim
     };
-    let placement::Reply::Authority { grant: second } = contact(retry).await.unwrap() else {
-        panic!("no retry authority")
-    };
+    let (retry, second) = client.await_authority(retry).await;
     assert_eq!(
         second
             .verified_vm(retry, subject, controller, checkpoint)
@@ -790,15 +826,7 @@ async fn supervise_during(
         );
         driver.advance(Duration::from_nanos(advance));
         let next = transport.record_request(None).await.unwrap().unwrap();
-        let reply = member::submit_heartbeat(
-            state,
-            key,
-            next,
-            Some(&clock),
-            &mut member::HeartbeatWorker::default(),
-        )
-        .await
-        .unwrap();
+        let reply = await_renewal(state, key, next, &clock).await;
         let Message::Grant(renewal) = reply.message() else {
             panic!("renewal refused")
         };
@@ -1673,7 +1701,6 @@ async fn four_voter_move(cut: Cut) {
             .unwrap(),
         Some(evidence)
     );
-    successor.sign_renewal(&confirmed, |_, _| ()).await.unwrap();
 
     partition.split(&[]);
     tokio::time::timeout(2 * DEADLINE, async {

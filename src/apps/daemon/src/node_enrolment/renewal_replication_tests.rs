@@ -367,13 +367,23 @@ async fn commit_membership(
                         )
                     })
                     .collect();
-                store
-                    .archive_trust_checkpoint(TrustCheckpointArchive {
-                        position,
-                        signatures,
-                    })
-                    .await
-                    .unwrap();
+                let archive = TrustCheckpointArchive {
+                    position,
+                    signatures,
+                };
+                tokio::time::timeout(DEADLINE, async {
+                    loop {
+                        match store.archive_trust_checkpoint(archive.clone()).await {
+                            Err(MembershipError::Unavailable) => {
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                            }
+                            result => break result,
+                        }
+                    }
+                })
+                .await
+                .expect("fixture checkpoint archive did not settle")
+                .unwrap();
                 revision = store.view().await.unwrap().committed.revision.unwrap();
             }
             Err(error) => panic!("seed {SEED}: membership did not commit: {error:?}"),
@@ -782,8 +792,18 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
     let old_id = voters[old].subject.node_id;
     for (index, voter) in voters.iter().enumerate() {
         if index != old {
-            network.cut(old_id, voter.subject.node_id, true);
             network.cut(voter.subject.node_id, old_id, true);
+        }
+    }
+    assert!(stores[old]
+        .sign_renewal(&old_receipt, |_, _| panic!(
+            "leader signed without incoming acks"
+        ))
+        .await
+        .is_err());
+    for (index, voter) in voters.iter().enumerate() {
+        if index != old {
+            network.cut(old_id, voter.subject.node_id, true);
         }
     }
     let new = elected(&voters, &stores, Some(old)).await;

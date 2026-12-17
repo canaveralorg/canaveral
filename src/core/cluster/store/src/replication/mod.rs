@@ -1726,7 +1726,9 @@ impl Replication {
     ) -> io::Result<Response> {
         let result = deadline(self.clock(), timeout, async {
             let (_, responder, _) = request_policy(&request);
-            let session = self.sessions.connect(self, peer).await?;
+            let session = self.sessions.connect(self, peer).await.inspect_err(|_| {
+                self.record_renewal_peer_loss(peer.identity.node_id);
+            })?;
             let response = session.call(self, request, timeout).await?;
             self.authorize_role(peer.identity, responder).await?;
             if let Response::Append(_, applied) | Response::Progress(applied) = &response {
@@ -1735,7 +1737,10 @@ impl Replication {
             Ok(response)
         })
         .await;
-        if result.is_err() {
+        if result
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::TimedOut)
+        {
             self.record_renewal_peer_loss(peer.identity.node_id);
         }
         result
