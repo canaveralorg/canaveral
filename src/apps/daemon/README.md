@@ -169,6 +169,16 @@ runtime report and is unknown when that report is stale or absent. The
 `installationName` field comes from a committed read and is present while
 the daemon is running and that read is available.
 
+On a replicated control voter, `raftLeader` reports `status: "known"` with
+the leader's `nodeId` and election `term` after a quorum read. The daemon
+resamples while it runs. Without a usable observation it reports
+`status: "unknown"` and a reason, such as `quorum_unavailable` or
+`no_live_report`. The barrier uses a three-second timeout and reports
+`quorum_unavailable` whenever it cannot establish a read. This includes
+missing quorum, a non-voter attempting a read, a fence or other gate
+refusing the read, and a timeout. The control-set API's `current.leader`
+identifies the author of the committed membership revision.
+
 ## Tests
 
 `cargo test -p canaverald -p canaveral-cli --locked` exercises the HTTP API, WebSocket and CLI

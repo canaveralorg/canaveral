@@ -1,5 +1,11 @@
 # Native service installation trial
 
+For the 0.10.0 single-node installer proof, a clean
+[Linux x86-64 or arm64 VM](../../../../docs/lab.md#phase-0-linux-installer-trial)
+or [macOS VM on Apple silicon](../../../../docs/lab.md#phase-0-macos-installer-trial)
+qualifies for its platform. Follow the platform guide for the resource check,
+versioned first install, guest reboot and removal with the same verified release.
+
 Run this trial on an Apple silicon Mac or a Linux machine booted with systemd. Use a disposable machine or snapshot. The final purge permanently deletes this installation's database and configuration. Keep a verified copy of the release executable outside the installed directory so the command is still available after uninstall. Run commands from a terminal and keep the setup credential file private.
 
 Before starting, record the OS version, architecture and candidate release version. Use an unused loopback port 8080. If the machine already runs release 0.9, record its service status and configuration checksum before the trial and compare them afterward.
@@ -89,13 +95,25 @@ sudo runuser -u "$account" -- "$installed" status --local --system \
 
 Confirm that the job PID belongs to the dedicated account, the API listens on `127.0.0.1:8080`, and the local status reports `daemonRunning` and `raftRunning` as true. Record the PID, run `sudo ./canaverald install` again, and confirm the PID stays the same. Reboot before consuming the credential, rerun the status checks, and confirm the setup file is still available.
 
-Redeem the credential with the CLI reading the file directly.
+Run setup as the service account that owns the credential. The CLI
+checks file ownership even for root. Keep the token private and leave
+its permissions unchanged. If the archive is in a private directory,
+make just the verified CLI accessible to the service account. Use an
+explicit session path so setup needs no home directory.
 
 ```sh
-sudo ./canaveral setup --credential-file "$state/operator-setup.token" --display-name "Trial operator"
+(
+  set -eu
+  scratch=$(mktemp -d /tmp/canaveral-setup.XXXXXXXX)
+  trap 'rm -f "$scratch/canaveral" && rmdir "$scratch"' EXIT
+  install -m 755 ./canaveral "$scratch/canaveral"
+  chmod 711 "$scratch"
+  sudo -u "$account" -- "$scratch/canaveral" --session-file "$scratch/unused" \
+    setup --credential-file "$state/operator-setup.token" --display-name "Trial operator"
+)
 ```
 
-Sign in as the resulting account using `./canaveral login ACCOUNT_UUID` and check `./canaveral status`. After the daemon processes redemption, verify that the setup file disappears and a second install omits the setup file path.
+Back as the trial user, sign in as the resulting account using `./canaveral login ACCOUNT_UUID` and check `./canaveral status`. After the daemon processes redemption, verify that the setup file disappears and a second install omits the setup file path.
 
 Look for the daemon startup event in the service logs. On macOS, confirm the account owns the mode-0700 log directory and launchd reports both configured paths.
 
@@ -265,3 +283,14 @@ macOS imports a hidden Open Directory user with a preselected unused UID, an own
 The automated fixture runs the installed daemon with the generated service arguments against a temporary root and an ephemeral loopback port. These trials establish whether the local account database and service manager accept the definitions, whether a cold boot preserves the setup handoff, and whether the native service actually runs with its intended permissions. If account provisioning fails on a Mac, use foreground `canaverald serve` under a non-root account while investigating the Directory Services failure. The system service requires its dedicated account.
 
 The host role currently reports inventory. Future Linux virtualisation will need access to `/dev/kvm`, which the unit deliberately hides. Apple virtualisation will need an appropriately signed and entitled executable. A separately managed helper can own only those privileges and expose a constrained local interface. The API process can keep its current account and sandbox.
+
+## Cluster service trial
+
+The commands above are the single-node Phase 0 trial. Keep separate records
+for [staged cluster services](INTEGRATION.md#install-a-member-into-an-existing-cluster).
+For a host and a control learner, confirm the definition is absent while
+staged and after an activation attempt without enrolment or admission. After
+successful activation and reboot, record the same member identity, a live
+member report without a Raft store on the host, and Raft catch-up on the
+learner. Exercise keep-state removal and reinstall for both roles. Retire
+the membership through the cluster before purging the local state.
