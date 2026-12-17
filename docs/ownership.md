@@ -133,7 +133,7 @@ several owners' rows in one plan.
 | Environment | Ephemeral* |
 | Container | Service*, RemoteProgress |
 | Execution owner by kind | PermanentRuns, PermanentRestart, PermanentProtection |
-| Foundation transaction coordinator | Receipt, ReceiptQueue, BudgetReceipt, Maintenance, PruneQueue, SchedulerMaintenance, SchedulerPruneQueue |
+| Foundation transaction coordinator | Receipt, ReceiptQueue, BudgetReceipt, Maintenance, LabLossTiming, PruneQueue, SchedulerMaintenance, SchedulerPruneQueue |
 | Resource owner below | Subject |
 
 `Subject` dispatch is exhaustive. For an object, use its collection.
@@ -187,7 +187,7 @@ restores snapshots. It cannot originate policy changes.
 | Container | RemoteProgress, Service* |
 | Environment | Ephemeral* |
 | Execution owner by kind | PermanentRuns, PermanentRestart, PermanentWork, PermanentCleanupRun, PermanentProtection |
-| Foundation | ReceiptQueue, BudgetReceipt, PruneEntry, Receipt |
+| Foundation | ReceiptQueue, BudgetReceipt, PruneEntry, Receipt, LabLossTiming |
 | Key owner above | Grant, Maintenance, Resource, ExecutionRevision, PermanentObject, Tombstone, Pruned |
 
 ## Handlers

@@ -642,6 +642,7 @@ mod tests {
             operation: None,
             if_match: None,
             mutation: Mutation::Initialise {
+                lab_loss_timing: false,
                 installation_id: Uuid::from_u128(1),
                 node_id: Uuid::from_u128(2),
                 installation_name: "Test installation".into(),

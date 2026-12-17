@@ -37,21 +37,12 @@ async fn propose(
 pub(crate) async fn run(
     store: &SqliteStore,
     profile: Option<&LossTimingProfile>,
-    lab: bool,
     loss_enabled: bool,
 ) {
     let clock = BootClock::open();
     let mut reports = BTreeMap::new();
     loop {
-        observe_interval(
-            store,
-            clock.as_ref(),
-            profile,
-            lab,
-            loss_enabled,
-            &mut reports,
-        )
-        .await;
+        observe_interval(store, clock.as_ref(), profile, loss_enabled, &mut reports).await;
     }
 }
 
@@ -59,12 +50,12 @@ async fn observe_interval(
     store: &SqliteStore,
     clock: Option<&BootClock>,
     configured: Option<&LossTimingProfile>,
-    lab: bool,
     loss_enabled: bool,
     reports: &mut BTreeMap<NodeActor, LossAttempt>,
 ) {
     let observation = match observe(store, configured).await {
-        Some((authority, hosts, committed)) => {
+        Some((authority, hosts, committed, lab)) => {
+            // A slow loss proposal delays the next full silence sample. It cannot age hosts early.
             if loss_enabled {
                 report_suspects(store, authority, &hosts, committed.as_ref(), lab, reports).await;
             }
@@ -93,13 +84,14 @@ async fn observe(
     LeaderCommandAuthority,
     Vec<ProtectedHostObservation>,
     Option<LossTimingProfile>,
+    bool,
 )> {
     let authority = store.leader_command_authority().await.ok()?;
     let barrier = store.leader_barrier().await.ok()?;
     if barrier.leader != authority.leader || barrier.through.term != authority.term {
         return None;
     }
-    let (hosts, committed) = store.loss_detector_state().await.ok()?;
+    let (hosts, committed, lab) = store.loss_detector_state().await.ok()?;
     if let Some(profile) = configured {
         if committed
             .as_ref()
@@ -129,7 +121,7 @@ async fn observe(
             );
         }
     }
-    Some((authority, hosts, committed))
+    Some((authority, hosts, committed, lab))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

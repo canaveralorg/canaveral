@@ -574,7 +574,12 @@ async fn fixed_voters_with_clock(
     )
     .await
     .unwrap();
-    let operator = tests::bootstrap_operator(&leader, first.directory.path()).await;
+    let operator = tests::bootstrap_operator_with_loss_timing(
+        &leader,
+        first.directory.path(),
+        matches!(fixture, VoterFixture::Loss(_)),
+    )
+    .await;
     propose(
         &leader,
         None,
@@ -685,7 +690,6 @@ async fn fixed_voters_with_clock(
             let clock = simulation.now[index].clone();
             options.gate = Arc::new(
                 ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch)
-                    .with_lab_loss_timing(true)
                     .with_simulated_clock(move || {
                         Some(canaveral_store::replication::RenewalInstant {
                             origin: Uuid::from_u128(880 + index as u128),

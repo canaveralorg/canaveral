@@ -138,7 +138,8 @@ pub struct Settings {
     /// JSON profile to commit as versioned cluster loss timing configuration.
     #[arg(long, env = "CANAVERAL_CORE_LOSS_TIMING_PROFILE")]
     pub loss_timing_profile: Option<PathBuf>,
-    /// Allow loss declaration against measured-lab profiles on this control node.
+    /// Bootstrap this replicated installation for measured-lab loss timing.
+    #[cfg(feature = "lab-raft-faults")]
     #[arg(long, env = "CANAVERAL_CORE_LOSS_TIMING_LAB", action = clap::ArgAction::Set)]
     pub loss_timing_lab: Option<bool>,
     #[arg(long, env = "CANAVERAL_CORE_HOST", action = clap::ArgAction::Set)]

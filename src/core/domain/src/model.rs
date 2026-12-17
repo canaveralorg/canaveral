@@ -295,6 +295,8 @@ pub enum Mutation {
         elapsed_seconds: u8,
     },
     Initialise {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lab_loss_timing: bool,
         installation_id: Uuid,
         node_id: Uuid,
         installation_name: String,

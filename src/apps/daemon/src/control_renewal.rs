@@ -5,7 +5,7 @@ use crate::{
     control_proof::{ca_public_key, Checkpoint},
 };
 use canaveral_domain::persistence::{
-    lookup_protected_host_loss, loss_timing_profile, protected_host_loss_target,
+    lab_loss_timing, lookup_protected_host_loss, loss_timing_profile, protected_host_loss_target,
     record_protected_host_loss, Reader, Transaction,
 };
 use canaveral_domain::{
@@ -27,7 +27,6 @@ use tokio::sync::{mpsc, oneshot};
 pub struct ControlRenewalGate {
     feature: OrdinaryRenewal,
     clock: Option<BootClock>,
-    lab_loss_timing: bool,
     #[cfg(feature = "testing")]
     simulated_clock: Option<std::sync::Arc<dyn Fn() -> Option<RenewalInstant> + Send + Sync>>,
     #[cfg(feature = "testing")]
@@ -39,17 +38,11 @@ impl ControlRenewalGate {
         Self {
             feature,
             clock: BootClock::open(),
-            lab_loss_timing: false,
             #[cfg(feature = "testing")]
             simulated_clock: None,
             #[cfg(feature = "testing")]
             defer_loss_confirmation: None,
         }
-    }
-
-    pub fn with_lab_loss_timing(mut self, lab: bool) -> Self {
-        self.lab_loss_timing = lab;
-        self
     }
 
     #[cfg(feature = "testing")]
@@ -73,6 +66,14 @@ impl ControlRenewalGate {
     fn admit_entries(&self, entries: &[GateEntry<'_>], local_term: Option<u64>) -> GateDecision {
         for entry in entries {
             let proposing = entry.index.is_none();
+            if proposing
+                && !cfg!(feature = "lab-raft-faults")
+                && matches!(entry.command, Some(Command::V2(body)) if matches!(
+                    body.mutation, Mutation::Initialise { lab_loss_timing: true, .. }
+                ))
+            {
+                return GateDecision::Refuse;
+            }
             if proposing && self.feature.enabled() && entry.voter_sets.is_some() {
                 return GateDecision::Refuse;
             }
@@ -240,10 +241,10 @@ impl ConsensusGate for ControlRenewalGate {
         else {
             return Ok(None);
         };
+        let lab = lab_loss_timing(rows)?;
         Ok(loss_timing_profile(rows)?
             .filter(|profile| {
-                profile.version == profile_version
-                    && profile.provenance.qualifies(self.lab_loss_timing)
+                profile.version == profile_version && profile.provenance.qualifies(lab)
             })
             .and_then(|profile| {
                 profile
@@ -476,8 +477,126 @@ impl HostHeartbeats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use canaveral_domain::persistence::{Record, RecordKey};
+    use canaveral_domain::{
+        ChangeRecord, Collection, CommandV2, Cursor, ExecutionLossBounds, LeaseBinding,
+        LossTimingProfile, LossTimingProvenance, Object, ProtectedExecution, ProtectedHostLiveness,
+    };
     use std::collections::BTreeSet;
     use uuid::Uuid;
+
+    struct TimingRows {
+        profile: LossTimingProfile,
+        lab: bool,
+    }
+
+    impl Reader for TimingRows {
+        fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
+            Ok(match key {
+                RecordKey::LossTimingProfile => {
+                    Some(Record::LossTimingProfile(Box::new(self.profile.clone())))
+                }
+                RecordKey::LabLossTiming => self.lab.then_some(Record::LabLossTiming),
+                _ => panic!("unexpected timing record"),
+            })
+        }
+
+        fn has_active_protected_execution(&self, _: NodeActor) -> StorageResult<bool> {
+            unreachable!()
+        }
+
+        fn objects(
+            &self,
+            _: Collection,
+            _: Option<Uuid>,
+            _: usize,
+        ) -> StorageResult<Vec<(Object, Record)>> {
+            unreachable!()
+        }
+
+        fn change_bounds(&self) -> StorageResult<(Cursor, Cursor)> {
+            unreachable!()
+        }
+
+        fn change_rows(&self, _: Cursor, _: usize) -> StorageResult<Vec<ChangeRecord>> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn loss_timing_gate_requires_committed_lab_mode_for_lab_bounds() {
+        let node = NodeActor {
+            node_id: Uuid::from_u128(31),
+            incarnation: 1,
+        };
+        let execution = Uuid::from_u128(32);
+        let position = LeasePosition {
+            term: 1,
+            index: 1,
+            leader: Uuid::from_u128(33),
+        };
+        let admission = LeaseAdmission {
+            execution: ProtectedExecution {
+                installation_id: Uuid::from_u128(30),
+                workload_id: Uuid::from_u128(34),
+                node,
+                generation: 1,
+                execution_generation: execution,
+                epoch: LEASE_EPOCH,
+                boot_origin: Uuid::from_u128(35),
+                supervisor_origin: 1,
+            },
+            binding: LeaseBinding::Vm,
+            permit_id: 1,
+            admission: position,
+            required_revocation: 1,
+            roster: position,
+            voter_keys_digest: [0; 32],
+        };
+        let command = Command::V2(CommandV2 {
+            actor: Actor::Internal,
+            at: 0,
+            operation: None,
+            if_match: None,
+            mutation: Mutation::DeclareProtectedHostLost {
+                node,
+                execution,
+                expected: ProtectedHostLiveness {
+                    renewal_revision: 0,
+                    silent_intervals: 3,
+                },
+                profile_version: 1,
+            },
+        });
+        let gate = ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch);
+        let mut rows = TimingRows {
+            lab: false,
+            profile: LossTimingProfile {
+                version: 1,
+                provenance: LossTimingProvenance::MeasuredLab,
+                evidence: "synthetic lab measurement".into(),
+                executions: [(
+                    execution,
+                    ExecutionLossBounds {
+                        slow_host_ppm: 1_000_000,
+                        fast_controller_ppm: 1_000_000,
+                        stop_host_ns: 1_000_000_000,
+                        lost_host_ns: 0,
+                        initiation_real_ns: 0,
+                        controller_error_ns: 0,
+                    },
+                )]
+                .into_iter()
+                .collect(),
+            },
+        };
+        assert_eq!(gate.loss_timing(&command, &admission, &rows).unwrap(), None);
+        rows.lab = true;
+        assert!(gate
+            .loss_timing(&command, &admission, &rows)
+            .unwrap()
+            .is_some());
+    }
 
     #[test]
     fn fixed_epoch_rejects_both_voter_changes_and_learner_only_entries() {

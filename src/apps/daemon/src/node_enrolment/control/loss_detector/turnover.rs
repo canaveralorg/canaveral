@@ -19,7 +19,7 @@ async fn suspect(store: &SqliteStore) -> ProtectedHostObservation {
             .complete(store, (ORIGIN, Instant((tick + 5) * SECOND)))
             .await;
     }
-    let (mut hosts, _) = store.loss_detector_state().await.unwrap();
+    let (mut hosts, ..) = store.loss_detector_state().await.unwrap();
     let host = hosts.pop().unwrap();
     assert!(host.liveness.suspect());
     host
@@ -119,14 +119,14 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
         .collect(),
     };
     observe(writer, Some(&profile)).await.unwrap();
-    let (mut rows, committed) = writer.loss_detector_state().await.unwrap();
+    let (mut rows, committed, lab) = writer.loss_detector_state().await.unwrap();
     assert_eq!(
         attempt_loss(
             writer,
             authority,
             &rows.pop().unwrap(),
             committed.as_ref(),
-            true
+            lab
         )
         .await,
         LossAttempt::MissingExecutionBounds
@@ -137,8 +137,9 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
         .into_iter()
         .collect();
     observe(writer, Some(&profile)).await.unwrap();
-    let (mut rows, committed) = writer.loss_detector_state().await.unwrap();
+    let (mut rows, committed, lab) = writer.loss_detector_state().await.unwrap();
     let host = rows.pop().unwrap();
+    assert!(lab);
     assert_eq!(committed.as_ref(), Some(&profile));
     assert_eq!(
         attempt_loss(writer, authority, &host, Some(&profile), false).await,
@@ -193,6 +194,21 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
         .unwrap()
         .is_none());
 
+    // The qualified physical bound is 91 seconds (90-second lease + one-second
+    // stop tail). At 100 seconds since the latest grant only the floor can refuse.
+    simulation.now[old].store(140 * SECOND, Ordering::Release);
+    assert_eq!(
+        attempt_loss(writer, authority, &host, Some(&profile), lab).await,
+        LossAttempt::RaftAdmissionRefused,
+        "the 105-second policy floor still applies after the physical bound"
+    );
+    assert_eq!(writer.oldest_historical_loss_pin().await.unwrap(), None);
+    assert!(writer
+        .recorded_protected_host_loss(host.node)
+        .await
+        .unwrap()
+        .is_none());
+
     simulation.now[old].store(145 * SECOND, Ordering::Release);
     for (index, deferred) in simulation.defer_confirmation.iter().enumerate() {
         deferred.store(index != old, Ordering::Release);
@@ -229,7 +245,7 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
     for deferred in &simulation.defer_confirmation {
         deferred.store(false, Ordering::Release);
     }
-    let (authority, mut rows, committed) = observe(successor, None).await.unwrap();
+    let (authority, mut rows, committed, lab) = observe(successor, None).await.unwrap();
     let host = rows.pop().unwrap();
     assert!(host.liveness.suspect());
     assert_eq!(loss_command(&host, profile.version), proposal);
@@ -241,7 +257,7 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
         None
     );
     assert_eq!(
-        attempt_loss(successor, authority, &host, committed.as_ref(), true).await,
+        attempt_loss(successor, authority, &host, committed.as_ref(), lab).await,
         LossAttempt::RaftAdmissionRefused
     );
 
@@ -259,7 +275,7 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
 
     simulation.now[new].store(105 * SECOND + 1, Ordering::Release);
     assert_eq!(
-        attempt_loss(successor, authority, &host, committed.as_ref(), true).await,
+        attempt_loss(successor, authority, &host, committed.as_ref(), lab).await,
         LossAttempt::Recorded
     );
     let decision = successor

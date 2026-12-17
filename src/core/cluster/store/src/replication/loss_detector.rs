@@ -1,6 +1,6 @@
 use crate::SqliteStore;
 use canaveral_domain::persistence::{
-    loss_timing_profile, node_row, protected_host_liveness, protected_host_loss,
+    lab_loss_timing, loss_timing_profile, node_row, protected_host_liveness, protected_host_loss,
 };
 use canaveral_domain::{
     LossTimingProfile, NodeActor, NodeState, ProtectedHostLiveness, ProtectedHostLoss,
@@ -31,7 +31,11 @@ impl SqliteStore {
     /// update to the exact observation read here.
     pub async fn loss_detector_state(
         &self,
-    ) -> StorageResult<(Vec<ProtectedHostObservation>, Option<LossTimingProfile>)> {
+    ) -> StorageResult<(
+        Vec<ProtectedHostObservation>,
+        Option<LossTimingProfile>,
+        bool,
+    )> {
         let installation = self.identity().installation_id;
         self.database
             .snapshot(move |rows| {
@@ -73,9 +77,14 @@ impl SqliteStore {
                         loss_recorded: protected_host_loss(rows, node)?.is_some(),
                     });
                 }
-                Ok((observations, profile))
+                Ok((observations, profile, lab_loss_timing(rows)?))
             })
             .await
+    }
+
+    /// Read the immutable lab mode committed by installation bootstrap.
+    pub async fn lab_loss_timing(&self) -> StorageResult<bool> {
+        self.database.snapshot(|rows| lab_loss_timing(rows)).await
     }
 
     /// The inert loss record remains readable after the host's admissions retire.

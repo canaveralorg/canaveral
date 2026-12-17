@@ -90,6 +90,16 @@ pub fn loss_timing_profile(reader: &dyn Reader) -> StorageResult<Option<LossTimi
     }
 }
 
+/// Lab authority is fixed by the installation bootstrap. Older installations
+/// and ordinary bootstraps have no lab marker.
+pub fn lab_loss_timing(reader: &dyn Reader) -> StorageResult<bool> {
+    match reader.get(&RecordKey::LabLossTiming)? {
+        None => Ok(false),
+        Some(Record::LabLossTiming) => Ok(true),
+        _ => Err(StoreError::Corrupt),
+    }
+}
+
 impl LossTimingProvenance {
     pub fn qualifies(self, lab: bool) -> bool {
         matches!(
@@ -175,6 +185,7 @@ pub fn protected_host_loss_target(
     else {
         return Ok(false);
     };
+    let lab = lab_loss_timing(reader)?;
     Ok(bound_loss_operation(body)
         && expected.suspect()
         && protected_host_liveness(reader, node)? == expected
@@ -190,7 +201,7 @@ pub fn protected_host_loss_target(
         })
         && loss_timing_profile(reader)?.is_some_and(|profile| {
             profile.version == profile_version
-                && profile.provenance != LossTimingProvenance::Unqualified
+                && profile.provenance.qualifies(lab)
                 && profile.executions.contains_key(&execution)
         }))
 }

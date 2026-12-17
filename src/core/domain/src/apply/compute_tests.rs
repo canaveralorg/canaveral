@@ -85,6 +85,7 @@ fn world() -> World {
     let Applied::Resource(Resource::Node(local)) = step(
         &mut tx,
         internal(Mutation::Initialise {
+            lab_loss_timing: false,
             installation_id: INSTALLATION,
             node_id: NODE,
             installation_name: "Compute".into(),

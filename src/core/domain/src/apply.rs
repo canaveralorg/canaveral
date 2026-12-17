@@ -191,6 +191,7 @@ pub enum RecordKey {
     ProtectedHostLiveness(NodeActor),
     LossTimingProfile,
     ProtectedHostLoss(NodeActor),
+    LabLossTiming,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -434,6 +435,7 @@ pub enum Record {
     ProtectedHostLiveness(crate::ProtectedHostLiveness),
     LossTimingProfile(Box<crate::LossTimingProfile>),
     ProtectedHostLoss(Box<crate::ProtectedHostLoss>),
+    LabLossTiming,
 }
 
 /// The caller supplies one transaction/snapshot for the entire call. Results

@@ -12,7 +12,7 @@ pub(super) const SECOND: u64 = 1_000_000_000;
 pub(super) const ORIGIN: Uuid = Uuid::from_u128(871);
 
 pub(super) async fn interval(store: &SqliteStore, start: u64) -> SilenceInterval {
-    let (authority, hosts, _) = observe(store, None).await.unwrap();
+    let (authority, hosts, ..) = observe(store, None).await.unwrap();
     SilenceInterval {
         authority,
         hosts,
@@ -31,7 +31,7 @@ pub(super) fn cut(network: &MemoryNetwork, voters: &[TestVoter], isolated: usize
 }
 
 async fn liveness(store: &SqliteStore) -> (u64, u8) {
-    let (hosts, _) = store.loss_detector_state().await.unwrap();
+    let (hosts, ..) = store.loss_detector_state().await.unwrap();
     assert_eq!(hosts.len(), 1);
     let status = hosts[0].liveness;
     (status.renewal_revision, status.silent_intervals)

@@ -48,6 +48,7 @@ pub async fn initialise(
             installation_id: Uuid::new_v4(),
             node_id: NodeIdentity::TRANSIENT_NODE_ID,
         },
+        false,
         |_| Ok(()),
     )
     .await
@@ -63,6 +64,32 @@ pub async fn initialise_durable(
     host_enabled: bool,
     prepare_setup: impl FnOnce(&str) -> Result<(), ErrorCode>,
 ) -> Result<Bootstrap, ErrorCode> {
+    initialise_durable_with_loss_timing(
+        store,
+        state_directory,
+        installation_name,
+        node_name,
+        host_enabled,
+        false,
+        prepare_setup,
+    )
+    .await
+}
+
+/// Atomically initialise the installation and its immutable loss timing mode.
+#[doc(hidden)]
+pub async fn initialise_durable_with_loss_timing(
+    store: &SqliteStore,
+    state_directory: &Path,
+    installation_name: &str,
+    node_name: &str,
+    host_enabled: bool,
+    lab_loss_timing: bool,
+    prepare_setup: impl FnOnce(&str) -> Result<(), ErrorCode>,
+) -> Result<Bootstrap, ErrorCode> {
+    if lab_loss_timing && !cfg!(any(feature = "lab-raft-faults", feature = "testing")) {
+        return Err(ErrorCode::InvalidRequest);
+    }
     initialise_inner(
         store,
         state_directory,
@@ -70,12 +97,14 @@ pub async fn initialise_durable(
         node_name,
         host_enabled,
         store.identity(),
+        lab_loss_timing,
         prepare_setup,
     )
     .await
     .map_err(|error| error.0)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn initialise_inner(
     store: &impl Store,
     state_directory: &Path,
@@ -83,6 +112,7 @@ async fn initialise_inner(
     node_name: &str,
     host_enabled: bool,
     identity: Identity,
+    lab_loss_timing: bool,
     prepare_setup: impl FnOnce(&str) -> Result<(), ErrorCode>,
 ) -> ApiResult<Bootstrap> {
     if let Some(node) = local_node(store, identity.node_id).await? {
@@ -100,6 +130,7 @@ async fn initialise_inner(
         Actor::Internal,
         at,
         Mutation::Initialise {
+            lab_loss_timing,
             installation_id: identity.installation_id,
             node_id: identity.node_id,
             installation_name: installation_name.to_owned(),
