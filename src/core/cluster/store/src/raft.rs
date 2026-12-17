@@ -1210,6 +1210,9 @@ impl RaftStateMachine<Types> for Backend {
                 save_raft_state(&tx, APPLIED, &previous.ok_or(StoreError::Corrupt)?)?;
                 #[cfg(test)]
                 if let Some(fault) = handle.fault.as_ref() {
+                    if responses.iter().any(|(outcome, _)| outcome.is_some()) {
+                        fault.reach(crate::tests::Point::BeforeApplyCommit);
+                    }
                     if control_step == Some(crate::replication::MembershipStep::Final) {
                         fault.reach(crate::tests::Point::BeforeFinalCommit);
                     }

@@ -666,6 +666,12 @@ exact blocked suffix commits without reissuing a promise.
 
 ## First dependency for lease-aware membership
 
+[MembershipTurnover](README.md#timed-membership-change) checks one
+inherited joint entry with a local seal producer, a timed carry and
+two possible loss positions. It assumes atomic elections and matching
+prefix evidence. The following obligations remain for the Raft wire
+and store.
+
 Establish the producer and consumer of a durable old-list seal at the
 exact configuration cut. Derive the old and new lists at that Raft
 position, with their full identities, and authorize new-only operation

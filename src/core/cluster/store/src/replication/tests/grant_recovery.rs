@@ -1,0 +1,381 @@
+use super::*;
+
+const WAIT: u64 = 5;
+
+async fn assert_loss_wait(group: &Group, voter: usize, cutoff: RenewalCutoff, start: u64) {
+    let store = group.node(voter);
+    let gate = &group.gates[voter];
+    let authority = store.leader_command_authority().await.unwrap();
+    let command = leader_test_command();
+    let before = store.health().await.unwrap().last_applied;
+    for now in [start, start + WAIT - 1] {
+        loss_clock(gate, cutoff.at.origin.as_u128(), now);
+        *gate.last_loss_cutoff.lock().unwrap() = None;
+        assert!(
+            store
+                .propose_leader_command(authority, command.clone())
+                .await
+                .is_err(),
+            "premature loss at {now}"
+        );
+        assert_eq!(*gate.last_loss_cutoff.lock().unwrap(), Some(cutoff));
+        assert_eq!(store.health().await.unwrap().last_applied, before);
+        assert_eq!(store.oldest_historical_loss_pin().await.unwrap(), None);
+        assert_eq!(
+            store.lookup_loss_outcome(command.clone()).await.unwrap(),
+            None
+        );
+    }
+    loss_clock(gate, cutoff.at.origin.as_u128(), start + WAIT);
+    let result = store
+        .propose_leader_command(authority, command.clone())
+        .await
+        .unwrap();
+    assert!(matches!(
+        result.outcome,
+        Outcome::V1(canaveral_domain::Applied::Session(_))
+    ));
+    assert_eq!(
+        store.lookup_loss_outcome(command).await.unwrap(),
+        Some(result.outcome)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn loss_wait_restarts_when_a_renewal_check_observes_clock_uncertainty() {
+    for (signing, step) in [(false, 0), (true, 0), (true, 1)] {
+        for sample in [None, Some(9)] {
+            let (group, authority) = make_loss_group(316, tempfile::tempdir().unwrap()).await;
+            let leader = group.node(0);
+            let gate = &group.gates[0];
+            *gate.loss_bounds.lock().unwrap() = Some([Some(2), Some(WAIT), None]);
+            let command = heartbeat_fixture(leader, 9_550, "Clock recovery");
+            let grant = leader
+                .propose_leader_command(authority, command)
+                .await
+                .unwrap();
+            let cutoff = leader.renewal_cutoff().await.unwrap().unwrap();
+            assert_eq!(cutoff.through, grant.applied);
+            assert!(leader
+                .propose_leader_command(authority, leader_test_command())
+                .await
+                .is_err());
+
+            // The loss lane never sees the bad sample directly. Its next
+            // read alone would make the original wait appear complete.
+            *gate.renewal_instant.lock().unwrap() = sample.map(|elapsed_nanos| RenewalInstant {
+                origin: cutoff.at.origin,
+                elapsed_nanos,
+            });
+            if signing {
+                // With step one, the ReadIndex check starts below the
+                // durable floor but catches up by the second sample.
+                gate.renewal_clock_step.store(step, Ordering::Release);
+                assert_eq!(
+                    leader.sign_renewal(&grant, |_, _| ()).await,
+                    Err(RenewalError::ClockUnavailable)
+                );
+                gate.renewal_clock_step.store(0, Ordering::Release);
+            } else {
+                assert_eq!(leader.renewal_cutoff().await.unwrap(), None);
+            }
+            loss_clock(gate, 100, 100);
+            assert_eq!(leader.renewal_cutoff().await.unwrap(), Some(cutoff));
+            assert_loss_wait(&group, 0, cutoff, 100).await;
+            group.close().await;
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn loss_wait_tracks_the_latest_renewal_read_even_above_the_grant_cutoff() {
+    let (group, authority) = make_loss_group(317, tempfile::tempdir().unwrap()).await;
+    let leader = group.node(0);
+    let gate = &group.gates[0];
+    *gate.loss_bounds.lock().unwrap() = Some([Some(2), Some(WAIT), None]);
+    let command = heartbeat_fixture(leader, 9_550, "Clock observation");
+    let grant = leader
+        .propose_leader_command(authority, command)
+        .await
+        .unwrap();
+    assert!(leader
+        .propose_leader_command(authority, leader_test_command())
+        .await
+        .is_err());
+    loss_clock(gate, 100, 50);
+    let cutoff = leader.renewal_cutoff().await.unwrap().unwrap();
+    assert_eq!(cutoff.through, grant.applied);
+    assert_eq!(cutoff.at.elapsed_nanos, 10);
+    // 40 is later than the grant and the original installation, but
+    // earlier than the observation made on the renewal path.
+    // A repeat at 40 cannot establish a lower watermark. Even an
+    // immediate recovery to 50 during the proposal must earn no time.
+    // The last case starts the quorum read at 50 and first detects
+    // the regression at installation, after that read has completed.
+    for (start, next, step) in [(40, None, 0), (40, None, 10), (50, Some(40), 10)] {
+        loss_clock(gate, 100, start);
+        *gate.next_renewal_elapsed.lock().unwrap() = next;
+        *gate.last_loss_cutoff.lock().unwrap() = None;
+        gate.renewal_clock_step.store(step, Ordering::Release);
+        assert!(
+            leader
+                .propose_leader_command(authority, leader_test_command())
+                .await
+                .is_err(),
+            "counted a clock rollback toward the wait from {start} with step {step}"
+        );
+        assert_eq!(*gate.next_renewal_elapsed.lock().unwrap(), None);
+        assert_eq!(*gate.last_loss_cutoff.lock().unwrap(), None);
+        assert_eq!(leader.oldest_historical_loss_pin().await.unwrap(), None);
+    }
+    gate.renewal_clock_step.store(0, Ordering::Release);
+    assert_loss_wait(&group, 0, cutoff, 50).await;
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn loss_wait_restarts_on_progress_failure_or_final_clock_regression() {
+    for boundary in ["progress", "final", "concurrent", "cancel"] {
+        let (group, authority) = make_loss_group(318, tempfile::tempdir().unwrap()).await;
+        let store = group.node(0);
+        let gate = &group.gates[0];
+        *gate.loss_bounds.lock().unwrap() = Some([Some(2), Some(WAIT), None]);
+        let grant = store
+            .propose_leader_command(authority, heartbeat_fixture(store, 9_550, "Signing check"))
+            .await
+            .unwrap();
+        let cutoff = store.renewal_cutoff().await.unwrap().unwrap();
+        assert!(store
+            .propose_leader_command(authority, leader_test_command())
+            .await
+            .is_err());
+
+        // The checks before and after ReadIndex see 20 and 30. A final
+        // sample above 20 can still go backwards relative to the latest
+        // observation, including one made by a separate cutoff reader.
+        loss_clock(gate, 100, 20);
+        gate.renewal_clock_step.store(10, Ordering::Release);
+        let (ready, entered) = tokio::sync::oneshot::channel();
+        let (release, proceed) = tokio::sync::oneshot::channel();
+        let mut signing = Box::pin(store.sign_renewal_with_check(
+            &grant,
+            async {
+                ready.send(()).unwrap();
+                proceed.await.unwrap();
+                if boundary == "progress" {
+                    Err(RenewalError::ClockUnavailable)
+                } else {
+                    Ok(())
+                }
+            },
+            |_, _, ()| panic!("unexpected grant"),
+        ));
+        tokio::select! {
+            result = &mut signing => panic!("signing ended before the check: {result:?}"),
+            result = entered => result.unwrap(),
+        }
+        if boundary == "concurrent" {
+            assert_eq!(store.renewal_cutoff().await.unwrap(), Some(cutoff));
+            loss_clock(gate, 100, 35);
+        } else {
+            loss_clock(gate, 100, 25);
+        }
+        release.send(()).unwrap();
+        if boundary == "cancel" {
+            // Dispatch the Raft callback but never collect its response.
+            assert!(futures_util::poll!(&mut signing).is_pending());
+            store.leader_command_authority().await.unwrap();
+            assert_eq!(
+                gate.renewal_instant.lock().unwrap().unwrap().elapsed_nanos,
+                35
+            );
+            drop(signing);
+        } else {
+            assert!(matches!(signing.await, Err(RenewalError::ClockUnavailable)));
+        }
+        gate.renewal_clock_step.store(0, Ordering::Release);
+        assert_loss_wait(&group, 0, cutoff, 100).await;
+        group.close().await;
+    }
+}
+
+#[cfg(unix)]
+mod crash {
+    use super::*;
+    use crate::tests::{Fault, Point};
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::io::AsyncBufReadExt;
+
+    const SEED: u64 = 315;
+    const RECEIVER: usize = 2;
+
+    #[tokio::test]
+    async fn follower_apply_child() {
+        let Some(parent) = std::env::var_os("CANAVERAL_GRANT_APPLY_DIR") else {
+            return;
+        };
+        let (group, authority) = make_loss_group(SEED, tempfile::tempdir_in(parent).unwrap()).await;
+        let leader = group.node(0);
+        let first = leader
+            .propose_leader_command(authority, heartbeat_fixture(leader, 9_570, "First grant"))
+            .await
+            .unwrap();
+        group.applied(RECEIVER, first.applied.index).await;
+
+        // Commit using voters 0 and 1 before delivering the suffix to 2.
+        group.network.cut(group.id(0), group.id(RECEIVER), true);
+        let second = leader
+            .propose_leader_command(authority, heartbeat_fixture(leader, 9_571, "Second grant"))
+            .await
+            .unwrap();
+        group.applied(1, second.applied.index).await;
+        assert_eq!(
+            leader.renewal_cutoff().await.unwrap().unwrap().through,
+            second.applied
+        );
+        let point = match std::env::var("CANAVERAL_GRANT_APPLY_POINT")
+            .unwrap()
+            .as_str()
+        {
+            "before" => Point::BeforeApplyCommit,
+            "after" => Point::AfterApply,
+            _ => unreachable!(),
+        };
+        group
+            .node(RECEIVER)
+            .database
+            .run(move |handle| {
+                handle.fault = Some(Fault::Park(point));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        loss_clock(&group.gates[RECEIVER], 102, 40);
+        println!(
+            "GRANTS {}",
+            serde_json::to_string(&(group.directory.path(), first.applied, second.applied))
+                .unwrap()
+        );
+        group.network.cut(group.id(0), group.id(RECEIVER), false);
+        std::future::pending::<()>().await;
+    }
+
+    async fn interrupt_follower(point: &str) -> (Group, LogPosition, LogPosition) {
+        let parent = tempfile::tempdir().unwrap();
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "replication::tests::grant_recovery::crash::follower_apply_child",
+                "--nocapture",
+            ])
+            .env("CANAVERAL_GRANT_APPLY_DIR", parent.path())
+            .env("CANAVERAL_GRANT_APPLY_POINT", point)
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let (dir, first, second): (std::path::PathBuf, LogPosition, LogPosition) =
+            tokio::time::timeout(TEST_TIMEOUT, async {
+                let mut grants = None;
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if let Some(record) = line.strip_prefix("GRANTS ") {
+                        grants = Some(serde_json::from_str(record).unwrap());
+                    }
+                    if line == "STORE_CHILD PARKED" {
+                        return grants.expect("child parked without reporting the grant positions");
+                    }
+                }
+                panic!("child exited before {point} follower commit");
+            })
+            .await
+            .unwrap();
+        child.start_kill().unwrap();
+        assert_eq!(child.wait().await.unwrap().signal(), Some(9));
+        let group = Group::empty(SEED, 3, GateMode::Test, false, parent);
+        for replica in 0..3 {
+            std::fs::rename(
+                dir.join(replica.to_string()),
+                group.directory.path().join(replica.to_string()),
+            )
+            .unwrap();
+            let gate = &group.gates[replica];
+            gate.postpone_campaign.store(true, Ordering::Release);
+            *gate.loss_subject.lock().unwrap() = Some(LossSubject {
+                node_id: Uuid::from_u128(99_400),
+                incarnation: 2,
+            });
+            *gate.loss_bounds.lock().unwrap() = Some([Some(2), Some(WAIT), None]);
+            loss_clock(gate, 100 + replica as u128, 50);
+        }
+        (group, first, second)
+    }
+
+    #[tokio::test]
+    async fn follower_grant_and_loss_cutoff_recover_together_across_sigkill() {
+        for (point, origin) in [("before", 102), ("after", 102), ("after", 302)] {
+            let (mut group, first, second) = interrupt_follower(point).await;
+            // Inspect the WAL before Raft startup can replay an entry or
+            // rebase the local clock. The intent can be in either batch.
+            let db = Database::open(
+                group.path(RECEIVER),
+                crate::database::OpenMode::Existing(group.marker(RECEIVER).into()),
+                true,
+            )
+            .unwrap();
+            let (applied, cutoff) = db
+                .run(|handle| {
+                    let tx = &handle.connection;
+                    let (_, cutoff, _) = renewal::loss_cutoff(tx, None, false)?;
+                    Ok((
+                        crate::raft::last_applied(tx)?.unwrap().index,
+                        cutoff.unwrap(),
+                    ))
+                })
+                .await
+                .unwrap();
+            db.close().await.unwrap();
+            assert!(applied >= first.index);
+            assert_eq!(applied >= second.index, point == "after");
+            assert_eq!(
+                cutoff.through,
+                if point == "before" { first } else { second }
+            );
+            assert_eq!(cutoff.at.origin, Uuid::from_u128(102));
+            assert_eq!(
+                cutoff.at.elapsed_nanos,
+                if point == "before" { 10 } else { 40 }
+            );
+
+            loss_clock(&group.gates[RECEIVER], origin, 50);
+            for voter in [RECEIVER, 0, 1] {
+                group.restart(voter).await;
+            }
+            group.gates[RECEIVER]
+                .postpone_campaign
+                .store(false, Ordering::Release);
+            assert_eq!(group.leader(usize::MAX).await, RECEIVER);
+            let store = group.node(RECEIVER);
+            let command = heartbeat_fixture(group.node(0), 9_571, "Second grant");
+            let restored = store
+                .lookup_renewal_confirmation(second.term, &command)
+                .await
+                .unwrap();
+            assert_eq!(restored.applied, second);
+            let expected = RenewalCutoff {
+                through: second,
+                at: RenewalInstant {
+                    origin: Uuid::from_u128(origin),
+                    elapsed_nanos: if point == "after" && origin == 102 {
+                        40
+                    } else {
+                        50
+                    },
+                },
+            };
+            assert_eq!(store.renewal_cutoff().await.unwrap(), Some(expected));
+            assert_loss_wait(&group, RECEIVER, expected, 50).await;
+            group.close().await;
+        }
+    }
+}

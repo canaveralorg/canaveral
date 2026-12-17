@@ -749,6 +749,7 @@ pub(crate) enum Point {
     BeforeAppend,
     AfterAppend,
     MidApply,
+    BeforeApplyCommit,
     AfterApply,
     AfterRenewalCommit,
     BeforeLossMatchCommit,
