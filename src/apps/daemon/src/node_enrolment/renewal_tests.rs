@@ -150,6 +150,21 @@ impl RenewalFixture {
         fixed_gate: Option<Arc<dyn ConsensusGate>>,
         place_vm: bool,
     ) -> Self {
+        Self::start_with_policy(
+            compaction,
+            fixed_gate,
+            place_vm,
+            canaverald::LossBootstrap::default(),
+        )
+        .await
+    }
+
+    async fn start_with_policy(
+        compaction: CompactionOptions,
+        fixed_gate: Option<Arc<dyn ConsensusGate>>,
+        place_vm: bool,
+        loss: canaverald::LossBootstrap,
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let address: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let listener = TcpListener::bind(address).await.unwrap();
@@ -198,7 +213,8 @@ impl RenewalFixture {
         )
         .await
         .unwrap();
-        let operator = tests::bootstrap_operator(&store, directory.path()).await;
+        let operator =
+            tests::bootstrap_operator_with_loss_policy(&store, directory.path(), loss).await;
         propose(
             &store,
             None,
@@ -1503,12 +1519,22 @@ pub(super) async fn enrol_vm_hosts(
     directory: &Path,
     count: u128,
 ) -> Vec<(KeyPair, Issued)> {
+    let inventory = canaverald::inventory(directory, false).await.unwrap();
+    enrol_vm_hosts_with_inventory(store, operator, issuer, inventory, count).await
+}
+
+pub(super) async fn enrol_vm_hosts_with_inventory(
+    store: &SqliteStore,
+    operator: Actor,
+    issuer: &Authority,
+    inventory: NodeInventory,
+    count: u128,
+) -> Vec<(KeyPair, Issued)> {
     let issuer_subject = SubjectId {
         installation_id: issuer.installation,
         node_id: issuer.node.node_id,
         incarnation: issuer.node.incarnation,
     };
-    let inventory = canaverald::inventory(directory, false).await.unwrap();
     let mut hosts = Vec::new();
     for index in 0..count {
         let subject = SubjectId {

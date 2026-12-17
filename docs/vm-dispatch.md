@@ -15,7 +15,7 @@ role, host-only status, architecture, tenancy, permanent budget and recent
 contact before proposing work. Initial placement uses the existing permanent
 placement scan and local-leader proposal path. It reads a reservation before
 issuing its permit. If no host matches, the VM detail shows
-`placement_blocked` / `no_eligible_host`. Initial placement requires a
+`placement_blocked` / `no_eligible_host`. Initial and qualified replacement placement require a
 contact for the exact incarnation no more than 45 wall-clock seconds old,
 three enrolment report intervals. A future contact does not qualify.
 The enrolled daemon pages its committed offers over placement mTLS. Each offer
@@ -130,7 +130,12 @@ earlier revision below the signed requirement can only cause refusal. Control
 commits a read barrier position as the admission minimum. The barrier follows
 the committed permit read, so for a replacement it covers the revocation that
 preceded the reservation. The existing grant signs the value from admission.
-Production dispatch needs the leader reconciler and enrolled daemon lifecycle.
+After activation the create route classifies eligible stateless Linux specs as
+protected. Hosts page offers and reconcile the supervisor's journal over its
+private socket. An enrolled daemon can restart its scan from List. It forwards
+only the exact signed initial grant, renewal bytes and the committed terminal
+or revocation receipt. The supervisor still owns all scope checks and the
+deadline.
 
 ## Session protocol
 
@@ -178,11 +183,11 @@ refuse to reserve a new execution. Only a `Prepared` reply with a heartbeat
 allows the daemon to request admission. A replacement passes the execution UUID
 from its committed reservation to Prepare.
 
-Ordinary grant records carry the original accepted minimum. The initial VM
-grant must carry a nonzero committed required revocation position. Control can
-use the admission apply index as a conservative bound on revocations it has
-seen. Current initial grants use zero, so production cannot start until B signs
-the new value. The watchdog remains armed if the daemon loses the socket.
+Renewal grants carry the original accepted minimum. For an initial protected VM
+grant, control records a nonzero committed read barrier position in admission
+and signs that minimum. The supervisor requires a live replicated mesh read-back
+at or above it before Start. The watchdog remains armed if the daemon loses the
+socket.
 
 ### Version 2 payloads
 

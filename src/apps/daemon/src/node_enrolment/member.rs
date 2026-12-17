@@ -738,6 +738,10 @@ pub(crate) struct MemberServices {
     pub ingress: Option<Arc<dyn canaverald::ingress::Platform>>,
 }
 
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) mod vm_sessions;
+
 pub(crate) async fn run_member(
     mut state: MemberState,
     directory: &Path,
@@ -756,6 +760,8 @@ pub(crate) async fn run_member(
     let subject = state.local_identity()?.0;
     let (observed, latest) = tokio::sync::watch::channel(state.clone());
     let mesh_latest = latest.clone();
+    let vm_latest = latest.clone();
+    let vm_probe = mesh.probe.clone();
     let placement_latest = latest.clone();
     let ingress_probe = mesh.probe.clone();
     let ingress_latest = latest.clone();
@@ -787,6 +793,13 @@ pub(crate) async fn run_member(
             let state = placement_latest.borrow().clone();
             async move { contact_placement(&state, key, request, probe).await }
         }) => Ok(()),
+        _ = async {
+            #[cfg(target_os = "linux")]
+            vm_sessions::drive(vm_latest, key, subject, vm_probe).await;
+            #[cfg(not(target_os = "linux"))]
+            let _ = (vm_latest, vm_probe);
+            std::future::pending::<()>().await;
+        } => Ok(()),
         _ = super::ingress::drive(
             directory, subject, services.ingress,
             |controller| mesh::probe_live_grant(&ingress_probe, controller),
@@ -1027,6 +1040,26 @@ pub(super) async fn submit_heartbeat(
     clock: Option<&BootClock>,
     worker: &mut HeartbeatWorker,
 ) -> Option<VerifiedEnvelope> {
+    Some(
+        submit_heartbeat_wire(state, key, heartbeat, clock, worker)
+            .await?
+            .verified,
+    )
+}
+
+struct HeartbeatReply {
+    verified: VerifiedEnvelope,
+    #[cfg(any(target_os = "linux", test))]
+    signed: super::supervisor::SignedRenewal,
+}
+
+async fn submit_heartbeat_wire(
+    state: &MemberState,
+    key: &KeyPair,
+    heartbeat: Heartbeat,
+    clock: Option<&BootClock>,
+    worker: &mut HeartbeatWorker,
+) -> Option<HeartbeatReply> {
     let setup = || {
         let Phase::Active { certificate } = &state.phase else {
             return None;
@@ -1093,7 +1126,7 @@ pub(super) async fn submit_heartbeat(
         .await;
         match result {
             Ok(Ok(reply)) => {
-                if matches!(reply.message(), Message::Refusal(_)) {
+                if matches!(reply.verified.message(), Message::Refusal(_)) {
                     worker.condition(ContactFailure::SignedRefusal);
                 }
                 return Some(reply);
@@ -1125,7 +1158,7 @@ impl HeartbeatContact<'_> {
         deadline: tokio::time::Instant,
         pending: &mut PendingHeartbeat,
         preferred: &mut Option<SocketAddr>,
-    ) -> Result<VerifiedEnvelope, ContactFailure> {
+    ) -> Result<HeartbeatReply, ContactFailure> {
         let probe = Request::Heartbeat {
             envelope: self.envelope.clone(),
             attempt: None,
@@ -1226,7 +1259,7 @@ impl HeartbeatContact<'_> {
             .map_err(exchange_failure)
     }
 
-    fn verify(&self, reply: Reply, term: u64) -> Result<VerifiedEnvelope, ContactFailure> {
+    fn verify(&self, reply: Reply, term: u64) -> Result<HeartbeatReply, ContactFailure> {
         let Reply::Renewal {
             envelope,
             signature,
@@ -1239,16 +1272,25 @@ impl HeartbeatContact<'_> {
                 .decode(bytes)
                 .map_err(|_| ContactFailure::Malformed)
         };
-        let verified =
-            VerifiedEnvelope::verify(&decode(envelope)?, &decode(signature)?, &self.roster)
-                .map_err(|_| ContactFailure::Malformed)?;
+        let envelope = decode(envelope)?;
+        let signature = decode(signature)?;
+        let verified = VerifiedEnvelope::verify(&envelope, &signature, &self.roster)
+            .map_err(|_| ContactFailure::Malformed)?;
+        let reply = HeartbeatReply {
+            verified,
+            #[cfg(any(target_os = "linux", test))]
+            signed: super::supervisor::SignedRenewal {
+                envelope,
+                signature,
+            },
+        };
         match verified.message() {
             Message::Grant(grant)
                 if grant.heartbeat == self.heartbeat && grant.renewal.term == term =>
             {
-                Ok(verified)
+                Ok(reply)
             }
-            Message::Refusal(refusal) if refusal.heartbeat == self.heartbeat => Ok(verified),
+            Message::Refusal(refusal) if refusal.heartbeat == self.heartbeat => Ok(reply),
             _ => Err(ContactFailure::Malformed),
         }
     }
@@ -1614,34 +1656,53 @@ pub(super) async fn contact_placement(
         _ => None,
     };
     let Some(claim) = protected else {
-        return exchange_placement(state, key, request, probe).await;
+        return match &request {
+            placement::Request::VmOffers { .. }
+            | placement::Request::VmSpec { .. }
+            | placement::Request::ReportVmRunning { .. } => {
+                exchange_vm_placement(state, key, request, probe).await
+            }
+            placement::Request::ReportVmStop { stop, .. }
+                if stop.work.permit.protection == PermanentProtection::FailoverProtected =>
+            {
+                exchange_vm_placement(state, key, request, probe).await
+            }
+            _ => exchange_placement(state, key, request, probe).await,
+        };
     };
-    let current = || async {
-        let nonce = Uuid::new_v4();
-        match exchange_placement(
-            state,
-            key,
-            placement::Request::VmSpec {
-                nonce,
-                work: claim.work,
-            },
-            probe.clone(),
-        )
-        .await?
-        {
-            placement::Reply::VmSpec { spec, .. } => Ok(*spec),
-            _ => Err(crypto_error()),
+    let current = || {
+        let probe = probe.clone();
+        async move {
+            let nonce = Uuid::new_v4();
+            match exchange_vm_placement(
+                state,
+                key,
+                placement::Request::VmSpec {
+                    nonce,
+                    work: claim.work,
+                },
+                probe,
+            )
+            .await?
+            {
+                placement::Reply::VmSpec { spec, .. } => Ok(*spec),
+                _ => Err(crypto_error()),
+            }
         }
     };
-    let operation = || exchange_placement(state, key, request, probe.clone());
+    let operation = || exchange_vm_placement(state, key, request, probe.clone());
     authorize_current_vm(claim.launch, current, operation).await
 }
 
-async fn authorize_current_vm<T>(
+async fn authorize_current_vm<T, R, A>(
     prepared_launch: Option<Fingerprint>,
-    mut current: impl AsyncFnMut() -> Result<VmSpec, Failure>,
-    authorize: impl AsyncFnOnce() -> Result<T, Failure>,
-) -> Result<T, Failure> {
+    mut current: impl FnMut() -> R,
+    authorize: impl FnOnce() -> A,
+) -> Result<T, Failure>
+where
+    R: std::future::Future<Output = Result<VmSpec, Failure>> + Send,
+    A: std::future::Future<Output = Result<T, Failure>> + Send,
+{
     use canaverald::compute::spec::vm_launch_digest;
     let check = |spec: &VmSpec| {
         if prepared_launch == Some(vm_launch_digest(spec)) {
@@ -1654,6 +1715,51 @@ async fn authorize_current_vm<T>(
     let grant = authorize().await?;
     check(&current().await?)?;
     Ok(grant)
+}
+
+async fn exchange_vm_placement(
+    state: &MemberState,
+    key: &KeyPair,
+    request: placement::Request,
+    probe: mesh::Probe,
+) -> Result<placement::Reply, Failure> {
+    retry_vm_placement(&state.endpoints, |address| {
+        let mut target = state.clone();
+        target.endpoints = vec![address];
+        let request = request.clone();
+        let probe = probe.clone();
+        async move { exchange_placement(&target, key, request, probe).await }
+    })
+    .await
+}
+
+async fn retry_vm_placement<T, F>(
+    endpoints: &[SocketAddr],
+    mut exchange: impl FnMut(SocketAddr) -> F,
+) -> Result<T, Failure>
+where
+    F: std::future::Future<Output = Result<T, Failure>> + Send,
+{
+    let count = u32::try_from(endpoints.len())
+        .ok()
+        .filter(|count| *count != 0)
+        .ok_or(Failure::Network)?;
+    let per_endpoint = DEADLINE / count;
+    tokio::time::timeout(DEADLINE, async {
+        let mut uncertain = Failure::Network;
+        for &endpoint in endpoints {
+            match tokio::time::timeout(per_endpoint, exchange(endpoint)).await {
+                Err(_) => uncertain = Failure::Network,
+                Ok(Err(failure @ (Failure::Network | Failure::Api(ErrorCode::Unavailable)))) => {
+                    uncertain = failure;
+                }
+                Ok(outcome) => return outcome,
+            }
+        }
+        Err(uncertain)
+    })
+    .await
+    .map_err(|_| Failure::Network)?
 }
 
 async fn exchange_placement(
@@ -1722,7 +1828,12 @@ async fn exchange_placement(
             placement::Request::AbandonVmStart { nonce, .. } => Some(*nonce),
             _ => None,
         };
-        #[cfg(any(test, feature = "native-host-fixture"))]
+        let vm_running = match &request {
+            placement::Request::ReportVmRunning {
+                nonce, execution, ..
+            } => Some((*nonce, *execution)),
+            _ => None,
+        };
         let vm_stop = match &request {
             placement::Request::ReportVmStop { nonce, stop } => {
                 if state.checkpoint.is_none()
@@ -1820,6 +1931,20 @@ async fn exchange_placement(
         match read_frame(&mut stream, reply_limit).await? {
             Reply::PlacementV1 {
                 reply:
+                    reply @ placement::Reply::VmRunning {
+                        nonce,
+                        controller,
+                        recipient,
+                        execution,
+                    },
+            } if vm_running == Some((nonce, execution))
+                && controller == serving
+                && recipient == certificate.subject =>
+            {
+                Ok(reply)
+            }
+            Reply::PlacementV1 {
+                reply:
                     reply @ placement::Reply::VmOffers {
                         nonce,
                         controller,
@@ -1849,7 +1974,6 @@ async fn exchange_placement(
             {
                 Ok(reply)
             }
-            #[cfg(any(test, feature = "native-host-fixture"))]
             Reply::PlacementV1 {
                 reply:
                     placement::Reply::VmStopped {
@@ -1857,6 +1981,7 @@ async fn exchange_placement(
                         controller,
                         recipient,
                         stop,
+                        committed,
                     },
             } => {
                 if controller != serving
@@ -1870,6 +1995,7 @@ async fn exchange_placement(
                     controller,
                     recipient,
                     stop,
+                    committed,
                 })
             }
             Reply::PlacementV1 {
@@ -2056,6 +2182,42 @@ mod tests {
     use super::*;
     use canaverald::control_renewal::SupervisorHeartbeat;
 
+    #[tokio::test(start_paused = true)]
+    async fn vm_placement_retries_a_follower_or_lost_reply_but_preserves_a_refusal() {
+        let endpoints = [1001, 1002, 1003].map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
+        let attempted = std::cell::RefCell::new(Vec::new());
+        let start = tokio::time::Instant::now();
+        let result = retry_vm_placement(&endpoints, |address| {
+            attempted.borrow_mut().push(address);
+            async move {
+                match address.port() {
+                    1001 => Err(Failure::Api(ErrorCode::Unavailable)),
+                    1002 => std::future::pending().await,
+                    _ => Ok(address),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(result, endpoints[2]);
+        assert_eq!(*attempted.borrow(), endpoints);
+        assert!(start.elapsed() < DEADLINE);
+
+        attempted.borrow_mut().clear();
+        let result = retry_vm_placement(&endpoints, |address| {
+            attempted.borrow_mut().push(address);
+            std::future::ready(Err::<(), _>(Failure::Api(
+                ErrorCode::PermanentReportAuthority,
+            )))
+        })
+        .await;
+        assert!(matches!(
+            result,
+            Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+        ));
+        assert_eq!(*attempted.borrow(), endpoints[..1]);
+    }
+
     #[tokio::test]
     async fn vm_launch_is_checked_before_admission_and_before_returning_start() {
         use canaveral_domain::testing::compute::vm_spec;
@@ -2074,13 +2236,13 @@ mod tests {
             let mut replies: VecDeque<_> = std::iter::once(first).chain(second).collect();
             let reply = authorize_current_vm(
                 launch,
-                async || {
+                || {
                     events.borrow_mut().push("read");
-                    replies.pop_front().unwrap()
+                    std::future::ready(replies.pop_front().unwrap())
                 },
-                async || {
+                || {
                     events.borrow_mut().push("admit");
-                    Ok(42)
+                    std::future::ready(Ok(42))
                 },
             )
             .await;

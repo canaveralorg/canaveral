@@ -11,7 +11,7 @@ use canaveral_supervisor::{
 use std::os::unix::fs::PermissionsExt;
 use tokio::io::AsyncWriteExt;
 
-pub(super) fn fixture(permit: u64, boot: Uuid, state: State) -> Entry {
+pub(in crate::node_enrolment) fn fixture(permit: u64, boot: Uuid, state: State) -> Entry {
     let id = Uuid::from_u128;
     let object = Object {
         collection: Collection::Permanent {

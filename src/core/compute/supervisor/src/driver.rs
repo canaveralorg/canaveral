@@ -8,6 +8,7 @@ use canaveral_vm::{
     RunRef, StopOutcome, SupervisorToken, VmState,
 };
 use std::collections::VecDeque;
+use std::io::{self, Write};
 use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::time::Duration;
 use uuid::Uuid;
@@ -942,7 +943,18 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
                                 driver.start_reserved_paused(reserved)
                             }) {
                                 Ok(run) if run == expected => Completion::Started(run.generation),
-                                _ => Completion::Failed,
+                                Ok(run) => {
+                                    let _ = writeln!(
+                                        io::stderr(),
+                                        "Protected VM driver returned generation {} for reserved generation {}",
+                                        run.generation, expected.generation
+                                    );
+                                    Completion::Failed
+                                }
+                                Err(error) => {
+                                    let _ = writeln!(io::stderr(), "Protected VM driver start failed for {}: {error}", expected.generation);
+                                    Completion::Failed
+                                }
                             };
                         }
                         scoped(driver, owner, |driver| driver.start_paused(&instance))
@@ -959,6 +971,8 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
                             ContinuousInstant::from_elapsed(Duration::from_nanos(deadline.due.0));
                         acknowledge(scoped(driver, owner, |driver| {
                             driver.arm_deadline(&run(generation), instant, epoch)
+                        }).inspect_err(|error| {
+                            let _ = writeln!(io::stderr(), "Protected VM driver arm failed for {generation}: {error}");
                         }))
                     }
                     Command::Pause(generation) => {
@@ -968,6 +982,8 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
                     }
                     Command::Resume(generation) => acknowledge(scoped(driver, owner, |driver| {
                         driver.resume(&run(generation))
+                    }).inspect_err(|error| {
+                        let _ = writeln!(io::stderr(), "Protected VM driver resume failed for {generation}: {error}");
                     })),
                     Command::ForceStop(generation) => settle(
                         contain(driver, containment, |driver| {
@@ -985,6 +1001,10 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
             Ok(completion) => Ok(completion),
             Err(()) => {
                 if command != Command::Observe {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "Protected VM driver operation timed out: {command:?}"
+                    );
                     self.pending_mutation = Some(worker);
                 }
                 Err(Outcome::DriverTimedOut)

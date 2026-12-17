@@ -12,6 +12,9 @@ use canaverald::{
     control_renewal::{HostHeartbeats, HostRenewalTrust},
 };
 
+#[path = "vm_placement_tests/installed.rs"]
+mod installed;
+
 #[path = "vm_placement_tests/process_tests.rs"]
 mod process;
 #[path = "vm_placement_tests/turnover.rs"]
@@ -568,6 +571,7 @@ async fn vm_stop_acknowledgment_binds_the_host_request_and_controller() {
                     controller,
                     recipient,
                     stop,
+                    committed: None,
                 }
             };
             write_frame(

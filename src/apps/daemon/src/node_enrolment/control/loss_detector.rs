@@ -86,7 +86,7 @@ async fn advance_replacements(
     for node in closed {
         let (observation, previous) = pending.entry(node).or_default();
         let step = store
-            .advance_stateless_replacement(node, observation)
+            .advance_stateless_replacement_at(node, observation, super::super::now())
             .await
             .unwrap_or(ReplacementStep::Refused(
                 canaveral_domain::ErrorCode::Unavailable,

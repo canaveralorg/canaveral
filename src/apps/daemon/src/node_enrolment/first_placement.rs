@@ -269,6 +269,27 @@ impl Grant {
         Ok((self.admission, reply))
     }
 
+    /// Relay the exact wire grant returned by the authenticated placement client.
+    #[cfg(any(target_os = "linux", test))]
+    pub(super) fn vm_start_wire(
+        self,
+    ) -> Result<(LeaseAdmission, Uuid, super::supervisor::SignedRenewal), Failure> {
+        let decode = |bytes| STANDARD.decode(bytes).map_err(|_| crypto_error());
+        let envelope = decode(self.envelope)?;
+        let signature = decode(self.signature)?;
+        let Message::Grant(grant) = Message::decode(&envelope).map_err(|_| crypto_error())? else {
+            return Err(crypto_error());
+        };
+        Ok((
+            self.admission,
+            grant.issuer,
+            super::supervisor::SignedRenewal {
+                envelope,
+                signature,
+            },
+        ))
+    }
+
     /// The caller obtained this complete reply from the pinned placement
     /// server. The horizon additionally needs a fresh signed store grant.
     pub(super) fn verify(

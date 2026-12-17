@@ -77,12 +77,14 @@ pub fn run_helper(arguments: &[OsString]) -> Option<io::Result<()>> {
             let dir = Path::new(dir);
             let result = process::take_inherited_base(fd).and_then(|base| {
                 if let Some(broker) = std::env::var_os(super::SCOPE_BROKER_ENV) {
-                    enter_scope(&broker, generation)?;
+                    enter_scope(&broker, generation).map_err(|error| {
+                        io::Error::other(format!("cannot enter the installed VM scope: {error}"))
+                    })?;
                 }
                 watch(dir, generation, base)
             });
-            if result.is_err() {
-                record_unclassified_failure(dir, generation);
+            if let Err(error) = &result {
+                record_unclassified_failure(dir, generation, error);
             }
             result
         })()),
@@ -126,7 +128,7 @@ fn enter_scope(broker: &OsStr, generation: Uuid) -> io::Result<()> {
     Err(io::ErrorKind::TimedOut.into())
 }
 
-fn record_unclassified_failure(dir: &Path, generation: Uuid) {
+fn record_unclassified_failure(dir: &Path, generation: Uuid, error: &io::Error) {
     let (Some(root), Some(id)) = (
         dir.parent(),
         dir.file_name()
@@ -150,7 +152,7 @@ fn record_unclassified_failure(dir: &Path, generation: Uuid) {
                 dir,
                 generation,
                 ErrorCode::CannotLaunchWatchdog,
-                "watchdog could not complete its work",
+                format!("watchdog could not complete its work: {error}"),
             );
         }
     }
@@ -340,7 +342,7 @@ fn record_failure(
     detail: &'static str,
     error: io::Error,
 ) -> io::Error {
-    super::launch_error(dir, generation, code, detail);
+    super::launch_error(dir, generation, code, format!("{detail}: {error}"));
     error
 }
 
@@ -514,6 +516,9 @@ fn watch(dir: &Path, generation: Uuid, base: File) -> io::Result<()> {
     if owner.firecracker.is_none() && owner.spec.serial_log {
         command.stdout(Stdio::piped());
     }
+    if owner.firecracker.is_none() && run.supervised {
+        command.stderr(Stdio::piped());
+    }
     if owner.firecracker.is_some() {
         // SAFETY: this single-purpose watchdog creates one workload child.
         // unshare affects only the PID namespace of subsequently created children.
@@ -554,6 +559,9 @@ fn watch(dir: &Path, generation: Uuid, base: File) -> io::Result<()> {
 
     if let Some(stdout) = child.stdout.take() {
         super::serial::collect(stdout, &dir.join(super::SERIAL_LOG));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        super::serial::collect(stderr, &dir.join("qemu-stderr.log"));
     }
     let (process, _tpm_child) = match permit_exec(
         dir,

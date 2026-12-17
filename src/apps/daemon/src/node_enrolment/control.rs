@@ -32,7 +32,6 @@ mod ingress_control;
 pub(crate) mod loss_detector;
 #[path = "replica.rs"]
 pub(super) mod replica;
-#[cfg(any(test, feature = "native-host-fixture"))]
 mod vm_stop;
 
 #[derive(Serialize, Deserialize)]
@@ -1756,7 +1755,26 @@ async fn placement_reply(
                 progress,
             }
         }
-        #[cfg(any(test, feature = "native-host-fixture"))]
+        placement::Request::ReportVmRunning {
+            nonce,
+            work,
+            execution,
+        } => {
+            require_cluster_vm_dispatch(&services).await?;
+            if nonce.is_nil() {
+                return Err(Failure::Api(ErrorCode::InvalidRequest));
+            }
+            vm_stop::running(store, subject, work, execution).await?;
+            if let Some(signal) = services.signal {
+                signal.notify();
+            }
+            placement::Reply::VmRunning {
+                nonce,
+                controller,
+                recipient: subject,
+                execution,
+            }
+        }
         placement::Request::ReportVmStop { nonce, stop } => {
             if !services.replicated || !services.renewal.enabled() {
                 return Err(Failure::Api(ErrorCode::Unavailable));
@@ -1768,12 +1786,50 @@ async fn placement_reply(
                 .checkpoint
                 .as_ref()
                 .ok_or(Failure::Api(ErrorCode::Unavailable))?;
-            vm_stop::accept(&services, checkpoint, subject, &stop).await?;
+            let committed = if stop.work.permit.protection == PermanentProtection::FailoverProtected
+            {
+                use placement::VmTerminalReceipt;
+
+                require_cluster_vm_dispatch(&services).await?;
+                let receipt: fn(LeasePosition) -> VmTerminalReceipt =
+                    if vm_stop::withdrawn(store, subject, &stop).await? {
+                        |position| VmTerminalReceipt::Withdrawal { position }
+                    } else {
+                        match vm_stop::accept(&services, checkpoint, subject, &stop).await {
+                            Ok(()) => |position| VmTerminalReceipt::Terminal { position },
+                            Err(Failure::Api(
+                                ErrorCode::PermanentReportAuthority | ErrorCode::NotFound,
+                            )) if current
+                                .mesh_fences
+                                .revocations
+                                .values()
+                                .any(|fence| fence.target == subject.actor()) =>
+                            {
+                                |position| VmTerminalReceipt::Revocation { position }
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    };
+                let barrier = store.leader_barrier().await.map_err(|_| Failure::Network)?;
+                let position = LeasePosition {
+                    index: barrier.through.index,
+                    term: barrier.through.term,
+                    leader: barrier.through.leader,
+                };
+                Some(receipt(position))
+            } else {
+                if !cfg!(any(test, feature = "native-host-fixture")) {
+                    return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
+                }
+                vm_stop::accept(&services, checkpoint, subject, &stop).await?;
+                None
+            };
             placement::Reply::VmStopped {
                 nonce,
                 controller,
                 recipient: subject,
                 stop,
+                committed,
             }
         }
         #[cfg(any(test, feature = "native-host-fixture"))]

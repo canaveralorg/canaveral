@@ -19,13 +19,18 @@ use std::{
 use tokio::net::UnixStream;
 use uuid::Uuid;
 
+#[cfg(any(target_os = "linux", test))]
+mod client;
+#[cfg(any(target_os = "linux", test))]
+pub(in crate::node_enrolment) use client::Client;
+
 const VERSION: u16 = 2;
 const PAGE_SIZE: usize = 64;
 pub(super) const EXCHANGE: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Slot {
+pub(in crate::node_enrolment) struct Slot {
     installation: Uuid,
     epoch: u64,
     permit: u64,
@@ -33,14 +38,14 @@ struct Slot {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Key {
-    installation: Uuid,
-    epoch: u64,
-    work: PermanentWork,
+pub(in crate::node_enrolment) struct Key {
+    pub(in crate::node_enrolment) installation: Uuid,
+    pub(in crate::node_enrolment) epoch: u64,
+    pub(in crate::node_enrolment) work: PermanentWork,
 }
 
 impl Key {
-    fn slot(self) -> Slot {
+    pub(in crate::node_enrolment) fn slot(self) -> Slot {
         Slot {
             installation: self.installation,
             epoch: self.epoch,
@@ -51,14 +56,14 @@ impl Key {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Exact {
-    key: Key,
-    execution: ProtectedExecution,
+pub(in crate::node_enrolment) struct Exact {
+    pub(in crate::node_enrolment) key: Key,
+    pub(in crate::node_enrolment) execution: ProtectedExecution,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum State {
+pub(in crate::node_enrolment) enum State {
     Prepared,
     Uncertain,
     Running,
@@ -69,11 +74,11 @@ enum State {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
-    exact: Exact,
+pub(in crate::node_enrolment) struct Entry {
+    pub(in crate::node_enrolment) exact: Exact,
     spec: VmSpec,
     launch: Fingerprint,
-    heartbeat: Heartbeat,
+    pub(in crate::node_enrolment) heartbeat: Heartbeat,
     state: State,
 }
 
@@ -124,10 +129,10 @@ impl Entry {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SessionView {
-    exact: Exact,
-    state: State,
-    stop_evidence: Option<StopEvidence>,
+pub(in crate::node_enrolment) struct SessionView {
+    pub(in crate::node_enrolment) exact: Exact,
+    pub(in crate::node_enrolment) state: State,
+    pub(in crate::node_enrolment) stop_evidence: Option<StopEvidence>,
 }
 
 impl From<&Entry> for SessionView {
@@ -483,7 +488,7 @@ struct Versioned {
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum Operation {
+pub(in crate::node_enrolment) enum Operation {
     Prepare {
         key: Key,
         spec: VmSpec,
@@ -526,17 +531,17 @@ enum Operation {
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct MeshReadBack {
-    installation: Uuid,
-    epoch: u64,
-    host: canaveral_domain::NodeActor,
-    challenge: Request,
-    boot: Uuid,
-    sampled: Instant,
-    open_until: Instant,
-    gate_open: bool,
-    replicated: bool,
-    revision: u64,
+pub(in crate::node_enrolment) struct MeshReadBack {
+    pub(in crate::node_enrolment) installation: Uuid,
+    pub(in crate::node_enrolment) epoch: u64,
+    pub(in crate::node_enrolment) host: canaveral_domain::NodeActor,
+    pub(in crate::node_enrolment) challenge: Request,
+    pub(in crate::node_enrolment) boot: Uuid,
+    pub(in crate::node_enrolment) sampled: Instant,
+    pub(in crate::node_enrolment) open_until: Instant,
+    pub(in crate::node_enrolment) gate_open: bool,
+    pub(in crate::node_enrolment) replicated: bool,
+    pub(in crate::node_enrolment) revision: u64,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -560,7 +565,7 @@ impl MeshReadBack {
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum Retirement {
+pub(in crate::node_enrolment) enum Retirement {
     Terminal {
         execution: ProtectedExecution,
         permit: u64,
@@ -616,7 +621,7 @@ struct Response {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "type", content = "body", rename_all = "snake_case")]
-enum Reply {
+pub(in crate::node_enrolment) enum Reply {
     Hello,
     Refused(Refusal),
     Prepared {
@@ -643,7 +648,7 @@ enum Reply {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Refusal {
+pub(in crate::node_enrolment) enum Refusal {
     UnsupportedVersion,
     InvalidRequest,
     Conflict,
@@ -716,4 +721,4 @@ async fn exchange_operation(
 pub(super) mod live;
 
 #[cfg(test)]
-mod tests;
+pub(in crate::node_enrolment) mod tests;

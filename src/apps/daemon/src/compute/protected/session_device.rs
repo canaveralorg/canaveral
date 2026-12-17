@@ -210,7 +210,7 @@ impl<D: Driver + Send + Sync + 'static> Device<D> {
         let instance = driver
             .for_supervisor(&owner)
             .prepare(target.workload, &spec.0)
-            .map_err(|_| io::ErrorKind::Other)?
+            .map_err(io::Error::other)?
             .instance;
         Ok(Self {
             driver,
@@ -267,7 +267,7 @@ fn open_driver(
         },
         firmware: None,
     })
-    .map_err(|_| io::ErrorKind::Unsupported.into())
+    .map_err(io::Error::other)
 }
 
 #[cfg(not(target_os = "linux"))]

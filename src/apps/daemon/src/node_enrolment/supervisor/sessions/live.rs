@@ -361,6 +361,7 @@ impl Live {
                 &root,
                 self.scope_empty.clone(),
             )
+            .inspect_err(|error| tracing::warn!(permit = key.work.permit.id, %error, "VM reservation failed"))
             .ok()?;
             let reserved = (run.exact.execution, run.heartbeat);
             launched = Some(run);
@@ -685,7 +686,7 @@ impl RunLoop {
                             mesh.current(self.exact, self.heartbeat.request, now, required)
                         }) {
                             launched = true;
-                            binding.start_reserved(
+                            let dispatch = binding.start_reserved(
                                 run,
                                 *grant,
                                 applied,
@@ -696,6 +697,12 @@ impl RunLoop {
                                     required_revocation: required,
                                     applied_revocation: mesh.revision,
                                 },
+                            );
+                            tracing::info!(
+                                permit = self.exact.key.work.permit.id,
+                                outcome = ?dispatch.outcome,
+                                state = ?dispatch.report.inventory.state(),
+                                "VM launch dispatch finished"
                             );
                         } else {
                             self.stopping = true;

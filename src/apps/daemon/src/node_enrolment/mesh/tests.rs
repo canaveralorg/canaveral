@@ -1088,6 +1088,8 @@ fn installed_prefixes_need_a_fresh_report_with_an_open_gate() {
         boot,
         deadline: Duration::from_secs(120),
         revision: Some(12),
+        sampled: time.get(),
+        replicated: false,
         remaining_ms: 20_000,
     });
     assert_eq!(grant(2), expected_grant, "a local controller has no peer");

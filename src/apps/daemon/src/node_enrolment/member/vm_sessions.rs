@@ -1,0 +1,514 @@
+use super::*;
+use crate::node_enrolment::supervisor::sessions::{
+    Client, Exact, Key, MeshReadBack, Operation as SessionOperation, Reply as SessionReply,
+    Retirement, SessionView, Slot, State,
+};
+use canaveral_supervisor::{Instant as BootInstant, Request as Challenge};
+use futures_util::{stream::FuturesUnordered, StreamExt};
+use std::collections::BTreeMap;
+
+const SCAN: Duration = Duration::from_secs(2);
+const CONCURRENT_SESSIONS: usize = 8;
+
+#[derive(Default)]
+struct SessionWorker {
+    heartbeat: HeartbeatWorker,
+    reported_running: bool,
+}
+
+struct Host<'a> {
+    state: &'a MemberState,
+    key: &'a KeyPair,
+    probe: &'a mesh::Probe,
+    subject: SubjectId,
+    supervisor: &'a Client,
+    clock: Option<&'a BootClock>,
+}
+
+pub(in crate::node_enrolment) async fn drive(
+    state: tokio::sync::watch::Receiver<MemberState>,
+    key: &KeyPair,
+    subject: SubjectId,
+    probe: mesh::Probe,
+) {
+    let clock = BootClock::open();
+    let mut scans = tokio::time::interval(SCAN);
+    scans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut supervisor = None;
+    let mut cursor = None;
+    let mut sessions = None;
+    let mut renewal_workers = BTreeMap::new();
+    let mut active = std::collections::BTreeSet::new();
+    loop {
+        scans.tick().await;
+        if supervisor.is_none() {
+            supervisor = Client::installed().await.ok();
+        }
+        let Some(client) = supervisor.as_ref() else {
+            continue;
+        };
+        let latest = state.borrow().clone();
+        let host = Host {
+            state: &latest,
+            key,
+            probe: &probe,
+            subject,
+            supervisor: client,
+            clock: clock.as_ref(),
+        };
+        match host
+            .recover_page(sessions, &mut renewal_workers, &mut active)
+            .await
+        {
+            Ok(next) => sessions = next,
+            Err(_) => {
+                // A failed exchange says nothing about an operation's effect.
+                // Re-negotiate, then start again with the durable inventory.
+                supervisor = None;
+                sessions = None;
+                active.clear();
+                continue;
+            }
+        }
+        if sessions.is_none() {
+            renewal_workers.retain(|slot, _| active.contains(slot));
+            active.clear();
+        }
+        match host.offer_page(cursor).await {
+            Ok(next) => cursor = next,
+            Err(error) => tracing::debug!(?error, "VM offer scan deferred"),
+        }
+    }
+}
+
+impl Host<'_> {
+    async fn control(&self, request: placement::Request) -> Result<placement::Reply, Failure> {
+        contact_placement(self.state, self.key, request, self.probe.clone()).await
+    }
+
+    fn exact_local(&self, exact: Exact) -> bool {
+        exact.key.installation == self.subject.installation_id
+            && exact.key.epoch == EPOCH
+            && exact.key.work.node() == self.subject.actor()
+            && exact.execution.node == self.subject.actor()
+    }
+
+    async fn recover_page(
+        &self,
+        after: Option<Slot>,
+        workers: &mut BTreeMap<Slot, SessionWorker>,
+        active: &mut std::collections::BTreeSet<Slot>,
+    ) -> Result<Option<Slot>, Failure> {
+        let reply = self
+            .supervisor
+            .call(SessionOperation::List { after })
+            .await?;
+        let SessionReply::Sessions { sessions, next } = reply else {
+            return Err(Failure::Network);
+        };
+        if next.is_some_and(|next| Some(next) <= after) {
+            return Err(Failure::Network);
+        }
+
+        for chunk in sessions.chunks(CONCURRENT_SESSIONS) {
+            let mut outcomes = FuturesUnordered::new();
+            for &session in chunk {
+                if self.exact_local(session.exact) {
+                    let slot = session.exact.key.slot();
+                    let worker = workers.remove(&slot).unwrap_or_default();
+                    outcomes.push(self.recover_one(session, worker));
+                }
+            }
+            while let Some((slot, running, worker)) = outcomes.next().await {
+                if running {
+                    active.insert(slot);
+                    workers.insert(slot, worker);
+                }
+            }
+        }
+        Ok(next)
+    }
+
+    async fn recover_one(
+        &self,
+        session: SessionView,
+        mut worker: SessionWorker,
+    ) -> (Slot, bool, SessionWorker) {
+        let active = self.recover_session(session, &mut worker).await;
+        (session.exact.key.slot(), active, worker)
+    }
+
+    async fn recover_session(&self, session: SessionView, worker: &mut SessionWorker) -> bool {
+        let exact = session.exact;
+        let observed = self
+            .supervisor
+            .call(SessionOperation::Observe { exact })
+            .await;
+        let updated = match observed {
+            Ok(SessionReply::Live { session, .. } | SessionReply::Observation(session))
+                if session.exact == exact =>
+            {
+                session
+            }
+            _ => return session.state == State::Running,
+        };
+        match updated.state {
+            State::Stopped | State::NeverStarted => {
+                let _ = self.report_terminal(updated).await;
+            }
+            State::Running | State::Prepared | State::Uncertain => {
+                match self
+                    .control(placement::Request::VmSpec {
+                        nonce: Uuid::new_v4(),
+                        work: exact.key.work,
+                    })
+                    .await
+                {
+                    Err(Failure::Api(
+                        ErrorCode::PermanentReportAuthority | ErrorCode::NotFound,
+                    )) => {
+                        let _ = self.supervisor.call(SessionOperation::Stop { exact }).await;
+                    }
+                    Ok(placement::Reply::VmSpec { .. }) if updated.state == State::Running => {
+                        self.renew(exact, &mut worker.heartbeat).await;
+                        if !worker.reported_running {
+                            worker.reported_running = matches!(
+                                self.control(placement::Request::ReportVmRunning {
+                                    nonce: Uuid::new_v4(),
+                                    work: exact.key.work,
+                                    execution: exact.execution,
+                                })
+                                .await,
+                                Ok(placement::Reply::VmRunning { .. })
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            State::Retired => {}
+        }
+        updated.state == State::Running
+    }
+
+    async fn report_terminal(&self, session: SessionView) -> Result<(), Failure> {
+        let exact = session.exact;
+        let work = exact.key.work;
+        let proof = match (session.state, session.stop_evidence) {
+            (State::Stopped, Some(StopEvidence::ExitConfirmed)) => StopEvidence::ExitConfirmed,
+            (State::NeverStarted, Some(StopEvidence::AbsenceConfirmed)) => {
+                StopEvidence::AbsenceConfirmed
+            }
+            _ => return Err(Failure::Network),
+        };
+        let reply = self
+            .control(placement::Request::ReportVmStop {
+                nonce: Uuid::new_v4(),
+                stop: Box::new(placement::VmStop {
+                    work,
+                    execution: exact.execution,
+                    report: ReplicaReport {
+                        permit_id: work.permit.id,
+                        replica: work.replica,
+                        generation: work.generation(),
+                        sequence: 2,
+                        exits: 0,
+                        restarts: 0,
+                        state: ReplicaState::Stopped,
+                        stop_evidence: Some(proof),
+                    },
+                }),
+            })
+            .await?;
+        let placement::Reply::VmStopped {
+            committed: Some(receipt),
+            ..
+        } = reply
+        else {
+            return Err(Failure::Network);
+        };
+        match self
+            .supervisor
+            .call(SessionOperation::Retire {
+                exact,
+                evidence: Box::new(match receipt {
+                    placement::VmTerminalReceipt::Withdrawal { position } => {
+                        Retirement::Withdrawal {
+                            key: exact.key,
+                            position,
+                        }
+                    }
+                    placement::VmTerminalReceipt::Terminal { position } => Retirement::Terminal {
+                        execution: exact.execution,
+                        permit: work.permit.id,
+                        position,
+                    },
+                    placement::VmTerminalReceipt::Revocation { position } => {
+                        Retirement::Revocation {
+                            installation: exact.key.installation,
+                            epoch: exact.key.epoch,
+                            host: exact.execution.node,
+                            position,
+                        }
+                    }
+                }),
+            })
+            .await?
+        {
+            SessionReply::Retired(result) if result == exact => Ok(()),
+            _ => Err(Failure::Network),
+        }
+    }
+
+    async fn renew(&self, exact: Exact, worker: &mut HeartbeatWorker) {
+        if let Some(handoff) = &self.state.renewal_handoff {
+            let _ = self
+                .supervisor
+                .call(SessionOperation::Activate {
+                    exact: Some(exact),
+                    handoff: Box::new(handoff.clone()),
+                })
+                .await;
+        }
+        let retry = worker.pending.challenge;
+        let request = match self
+            .supervisor
+            .call(SessionOperation::Record { exact, retry })
+            .await
+        {
+            Ok(SessionReply::Heartbeat(heartbeat)) => *heartbeat,
+            _ => {
+                worker.pending = PendingHeartbeat::default();
+                return;
+            }
+        };
+        if renewal::execution(request) != exact.execution {
+            return;
+        }
+        worker.pending.challenge = Some(request.request.challenge);
+        let Some(reply) =
+            submit_heartbeat_wire(self.state, self.key, request, self.clock, worker).await
+        else {
+            return;
+        };
+        if matches!(
+            self.supervisor
+                .call(SessionOperation::Deliver {
+                    exact,
+                    signed: reply.signed
+                })
+                .await,
+            Ok(SessionReply::Delivered)
+        ) {
+            worker.pending = PendingHeartbeat::default();
+        }
+    }
+
+    async fn offer_page(&self, after: Option<Uuid>) -> Result<Option<Uuid>, Failure> {
+        let reply = self
+            .control(placement::Request::VmOffers {
+                nonce: Uuid::new_v4(),
+                after,
+            })
+            .await?;
+        let placement::Reply::VmOffers {
+            offer, next_after, ..
+        } = reply
+        else {
+            return Err(Failure::Network);
+        };
+        if let Some(offer) = offer {
+            let permit = offer.work.permit.id;
+            if let Err(error) = self.prepare_and_start(*offer).await {
+                tracing::debug!(permit, ?error, "VM start deferred");
+            }
+        }
+        Ok(next_after)
+    }
+
+    async fn prepare_and_start(&self, offer: ClusterVmOffer) -> Result<(), Failure> {
+        if offer.work.node() != self.subject.actor() {
+            return Err(crypto_error());
+        }
+        if let Some(handoff) = &self.state.renewal_handoff {
+            self.supervisor
+                .call(SessionOperation::Activate {
+                    exact: None,
+                    handoff: Box::new(handoff.clone()),
+                })
+                .await?;
+        }
+        let key = Key {
+            installation: self.subject.installation_id,
+            epoch: EPOCH,
+            work: offer.work,
+        };
+        let committed_digest = canaverald::compute::spec::vm_launch_digest(&offer.spec);
+        let response = self
+            .supervisor
+            .call(SessionOperation::Prepare {
+                key,
+                spec: offer.spec,
+                replacement: offer.replacement,
+            })
+            .await?;
+        let SessionReply::Prepared {
+            session,
+            launch,
+            heartbeat: Some(heartbeat),
+        } = response
+        else {
+            tracing::debug!(
+                permit = key.work.permit.id,
+                ?response,
+                "VM preparation deferred"
+            );
+            return Ok(());
+        };
+        let exact = session.exact;
+        if exact.key != key
+            || !self.exact_local(exact)
+            || launch != committed_digest
+            || renewal::execution(*heartbeat) != exact.execution
+        {
+            return Err(crypto_error());
+        }
+        if session.state != State::Prepared {
+            return Ok(());
+        }
+        let clock = self
+            .clock
+            .and_then(BootClock::sample_non_decreasing)
+            .ok_or(Failure::Network)?;
+        let age = clock.1 .0.checked_sub(heartbeat.request.sent.0);
+        let roster_current = self
+            .state
+            .checkpoint
+            .as_ref()
+            .and_then(renewal_roster_from_verified_checkpoint)
+            .is_some_and(|roster| roster.policy(heartbeat.policy.duration) == heartbeat.policy);
+        if clock.0 != heartbeat.request.origin.boot
+            || age.is_none_or(|age| age >= heartbeat.policy.duration.0)
+            || !roster_current
+        {
+            // An expired or superseded challenge can never start. Ask for
+            // exact absence proof so this permit can be released durably.
+            self.supervisor
+                .call(SessionOperation::Stop { exact })
+                .await?;
+            return Ok(());
+        }
+        let reply = self
+            .control(placement::Request::AuthorizeVm {
+                claim: Box::new(super::super::first_placement::VmClaim {
+                    nonce: Uuid::new_v4(),
+                    work: offer.work,
+                    launch: Some(launch),
+                    heartbeat: *heartbeat,
+                    retry: true,
+                }),
+            })
+            .await?;
+        let placement::Reply::Authority { grant } = reply else {
+            return Err(Failure::Network);
+        };
+        let (admission, issuer, signed) = grant.vm_start_wire()?;
+        let evidence = mesh::probe_live_grant(self.probe, issuer)
+            .await
+            .and_then(|sample| {
+                read_back(
+                    exact,
+                    heartbeat.request,
+                    sample,
+                    admission.required_revocation,
+                )
+            })
+            .ok_or(Failure::Network)?;
+        let response = self
+            .supervisor
+            .call(SessionOperation::Start {
+                exact,
+                admission: Box::new(admission),
+                mesh: evidence,
+                launch,
+                signed,
+            })
+            .await?;
+        tracing::debug!(permit = key.work.permit.id, ?response, "VM start reply");
+        Ok(())
+    }
+}
+
+fn read_back(
+    exact: Exact,
+    challenge: Challenge,
+    sample: mesh::Grant,
+    required: u64,
+) -> Option<MeshReadBack> {
+    let revision = sample
+        .revision
+        .filter(|revision| sample.replicated && *revision >= required && required != 0)?;
+    let sampled = BootInstant(sample.sampled.as_nanos().try_into().ok()?);
+    if sample.boot != challenge.origin.boot || sampled < challenge.sent {
+        return None;
+    }
+    Some(MeshReadBack {
+        installation: exact.key.installation,
+        epoch: exact.key.epoch,
+        host: exact.execution.node,
+        challenge,
+        boot: sample.boot,
+        sampled,
+        open_until: BootInstant(sample.deadline.as_nanos().try_into().ok()?),
+        gate_open: true,
+        replicated: sample.replicated,
+        revision,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node_enrolment::supervisor::sessions::tests::fixture;
+
+    #[test]
+    fn host_forwards_only_fresh_replicated_mesh_evidence_for_the_exact_start() {
+        let boot = Uuid::new_v4();
+        let entry = fixture(1, boot, State::Prepared);
+        let exact = entry.exact;
+        let challenge = entry.heartbeat.request;
+        let sample = mesh::Grant {
+            boot,
+            deadline: Duration::from_nanos(challenge.sent.0 + 1_000),
+            sampled: Duration::from_nanos(challenge.sent.0 + 1),
+            remaining_ms: 0,
+            replicated: true,
+            revision: Some(19),
+        };
+        let proof = read_back(exact, challenge, sample, 19).unwrap();
+        assert_eq!(proof.host, exact.execution.node);
+        assert_eq!(proof.challenge, challenge);
+        assert_eq!(proof.installation, exact.key.installation);
+        for stale in [
+            mesh::Grant {
+                replicated: false,
+                ..sample
+            },
+            mesh::Grant {
+                sampled: Duration::from_nanos(challenge.sent.0 - 1),
+                ..sample
+            },
+            mesh::Grant {
+                boot: Uuid::new_v4(),
+                ..sample
+            },
+            mesh::Grant {
+                revision: Some(18),
+                ..sample
+            },
+        ] {
+            assert!(read_back(exact, challenge, stale, 19).is_none());
+        }
+        assert!(read_back(exact, challenge, sample, 0).is_none());
+    }
+}

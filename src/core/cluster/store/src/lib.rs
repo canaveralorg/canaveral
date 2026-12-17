@@ -800,6 +800,18 @@ impl Store for SqliteStore {
             .map_err(|_| StoreError::Unavailable)
     }
 
+    async fn protected_vm_dispatch_available(&self) -> StorageResult<bool> {
+        if self.replication.is_none() || !self.protected_host_failover().await? {
+            return Ok(false);
+        }
+        // A follower may serve the public API after activation. Read at a committed
+        // boundary before classifying a create request as local.
+        self.leader_barrier()
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
+        self.vm_dispatch_enabled().await
+    }
+
     async fn propose(&self, command: Command) -> StorageResult<Outcome> {
         let local_clock = raft::is_tick(&command)
             && self.replication.is_none()

@@ -205,6 +205,9 @@ pub enum QueryKind {
     PlanEphemeralAdmission,
     NodeDefaults,
     ExplainPlacement(crate::PlacementRequest),
+    ClusterVmWithdrawal {
+        work: crate::PermanentWork,
+    },
     ClusterVmOffers {
         after: Option<Uuid>,
     },
@@ -324,6 +327,7 @@ pub enum View {
         items: Vec<crate::PermanentReconcileItem>,
         next_after: Option<Uuid>,
     },
+    ClusterVmWithdrawal(bool),
     ClusterVmOffers {
         offer: Option<Box<crate::ClusterVmOffer>>,
         next_after: Option<Uuid>,
@@ -397,6 +401,11 @@ pub struct Versioned<T> {
 pub trait Store: Send + Sync {
     /// Whether this store can commit ticks through its local clock driver.
     fn ephemeral_clock_available(&self) -> impl Future<Output = StorageResult<bool>> + Send {
+        std::future::ready(Ok(false))
+    }
+
+    /// Whether the replicated cluster has committed support for protected VM dispatch.
+    fn protected_vm_dispatch_available(&self) -> impl Future<Output = StorageResult<bool>> + Send {
         std::future::ready(Ok(false))
     }
 

@@ -24,7 +24,7 @@ fd=3,set=1
 -blockdev
 {"backing":"base","driver":"qcow2","file":{"driver":"file","filename":"/private/vm/boot.qcow2"},"node-name":"boot"}
 -device
-virtio-blk-pci,drive=boot,bootindex=0
+virtio-blk-pci,drive=boot
 -chardev
 stdio,id=serial,signal=off
 -serial
