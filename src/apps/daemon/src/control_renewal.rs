@@ -15,7 +15,7 @@ use canaveral_domain::{
 use canaveral_store::replication::{
     AssignedConfiguration, ConsensusGate, DurableChange, GateDecision, GateEntry, GateRequest,
     GateState, LeaderCommandPhase, LossAdmission, LossApplyEvidence, LossSubject, LossTiming,
-    PeerIdentity, RenewalInstant,
+    PeerIdentity, PromiseRequest, RenewalInstant,
 };
 use canaveral_supervisor::{
     renewal::{
@@ -266,26 +266,27 @@ impl ConsensusGate for ControlRenewalGate {
         else {
             return Ok(None);
         };
-        let lab = lab_loss_timing(rows)?;
-        Ok(loss_timing_profile(rows)?
-            .filter(|profile| {
-                profile.version == profile_version && profile.provenance.qualifies(lab)
-            })
-            .and_then(|profile| {
-                profile
-                    .executions
-                    .get(&admission.execution.execution_generation)
-                    .copied()
-            })
-            .map(|bounds| LossTiming {
-                slow_host_ppm: bounds.slow_host_ppm,
-                fast_controller_ppm: bounds.fast_controller_ppm,
-                stop_host_ns: bounds.stop_host_ns,
-                lost_host_ns: bounds.lost_host_ns,
-                initiation_real_ns: bounds.initiation_real_ns,
-                controller_error_ns: bounds.controller_error_ns,
-                minimum_wait_ns: LEASE_DURATION_NS + 15_000_000_000,
-            }))
+        qualified_timing(
+            rows,
+            admission.execution.execution_generation,
+            Some(profile_version),
+        )
+    }
+
+    fn authorize_promise(
+        &self,
+        request: &PromiseRequest,
+        _: u64,
+        _: &GateState<'_>,
+        rows: &dyn Reader,
+    ) -> io::Result<Option<LossTiming>> {
+        let Some(execution) = request.execution.filter(|_| self.lease_aware_membership()) else {
+            return Ok(None);
+        };
+        // The reservation transaction checks bootstrap opt-in, exact ordinary
+        // authority, scope, seals and local pins before reaching this hook.
+        qualified_timing(rows, execution.execution_generation, None)
+            .map_err(|_| io::Error::other("promise timing evidence unavailable"))
     }
 
     fn authorize_timed_loss(
@@ -383,6 +384,29 @@ pub fn roster_from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Roster
         return None;
     }
     renewal_roster_from_verified_checkpoint(checkpoint)
+}
+
+fn qualified_timing(
+    rows: &dyn Reader,
+    execution: uuid::Uuid,
+    version: Option<u64>,
+) -> StorageResult<Option<LossTiming>> {
+    let lab = lab_loss_timing(rows)?;
+    Ok(loss_timing_profile(rows)?
+        .filter(|profile| {
+            version.is_none_or(|version| profile.version == version)
+                && profile.provenance.qualifies(lab)
+        })
+        .and_then(|profile| profile.executions.get(&execution).copied())
+        .map(|bounds| LossTiming {
+            slow_host_ppm: bounds.slow_host_ppm,
+            fast_controller_ppm: bounds.fast_controller_ppm,
+            stop_host_ns: bounds.stop_host_ns,
+            lost_host_ns: bounds.lost_host_ns,
+            initiation_real_ns: bounds.initiation_real_ns,
+            controller_error_ns: bounds.controller_error_ns,
+            minimum_wait_ns: LEASE_DURATION_NS + 15_000_000_000,
+        }))
 }
 
 pub fn renewal_roster_from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Roster> {

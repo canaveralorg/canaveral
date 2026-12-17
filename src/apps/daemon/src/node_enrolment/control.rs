@@ -37,11 +37,11 @@ mod vm_stop;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Authority {
-    node: NodeActor,
+pub(super) struct Authority {
+    pub(super) node: NodeActor,
     installation: Uuid,
-    certificate: PublicControlCa,
-    private_key: String,
+    pub(super) certificate: PublicControlCa,
+    pub(super) private_key: String,
 }
 
 struct Cluster {
@@ -156,6 +156,44 @@ async fn cluster_for(store: &SqliteStore, replicated: bool) -> Result<Cluster, F
         .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
         .ok_or(unavailable)?;
     cluster_from_applied(store, applied).await
+}
+
+async fn applied_cluster(store: &SqliteStore) -> Result<Cluster, Failure> {
+    let unavailable = Failure::Api(ErrorCode::Unavailable);
+    let applied = store
+        .applied_control_snapshot()
+        .await
+        .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
+        .ok_or(unavailable)?;
+    cluster_from_applied(store, applied).await
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum TrustBasis {
+    Fresh,
+    Applied,
+}
+
+async fn listener_cluster(
+    store: &SqliteStore,
+    listener: &Listener,
+) -> Result<(Cluster, TrustBasis), Failure> {
+    if listener.replicated
+        && listener.renewal == OrdinaryRenewal::LeaseAware
+        && store
+            .protected_host_failover()
+            .await
+            .map_err(|_| Failure::Api(ErrorCode::Unavailable))?
+    {
+        // Keep TLS available at a minority voter, including after restart.
+        // Each request still performs its own authority check.
+        Ok((applied_cluster(store).await?, TrustBasis::Applied))
+    } else {
+        Ok((
+            cluster_for(store, listener.replicated).await?,
+            TrustBasis::Fresh,
+        ))
+    }
 }
 
 async fn cluster_from_applied(
@@ -636,7 +674,7 @@ pub(crate) async fn listen(
     );
     let mut authority = None::<Arc<Authority>>;
     let mut server_key = None::<(Instant, Arc<rustls::sign::CertifiedKey>)>;
-    let mut snapshot = None::<(Arc<Cluster>, tokio_rustls::TlsAcceptor)>;
+    let mut snapshot = None::<(Arc<Cluster>, TrustBasis, tokio_rustls::TlsAcceptor)>;
     let limits = Arc::new(Admission::default());
     #[cfg(test)]
     if listener.freeze_reanchors {
@@ -678,7 +716,7 @@ pub(crate) async fn listen(
                 }
             } => {
                 if enabled { listener.bind().await; }
-                let Ok(mut current) = cluster_for(&store, listener.replicated).await else {
+                let Ok((mut current, mut basis)) = listener_cluster(&store, &listener).await else {
                     snapshot = None;
                     continue;
                 };
@@ -704,15 +742,15 @@ pub(crate) async fn listen(
                         continue;
                     }
                     let identity = if let Some(expected) = managed {
-                        managed_control_identity(&store, directory, expected, signal.as_ref()).await
+                        managed_control_identity(&store, &current, directory, expected, signal.as_ref()).await
                     } else {
                         control_identity(&store, directory, true, signal.as_ref()).await
                     };
                     match identity {
                         Ok(Some(ca)) => {
                             authority = Some(Arc::new(ca));
-                            let Ok(updated) = cluster_for(&store, listener.replicated).await else { continue };
-                            current = updated;
+                            let Ok(updated) = listener_cluster(&store, &listener).await else { continue };
+                            (current, basis) = updated;
                         }
                         Ok(None) => {}
                         Err(_) => tracing::error!("could not initialise the local control CA; retrying"),
@@ -736,13 +774,13 @@ pub(crate) async fn listen(
                         }
                     }
                 }
-                if snapshot.as_ref().is_none_or(|(old, _)| old.revision != current.revision
+                if snapshot.as_ref().is_none_or(|(old, previous_basis, _)| *previous_basis != basis || old.revision != current.revision
                     || old.installation_id != current.installation_id || old.checkpoint != current.checkpoint)
                 {
                     let current = Arc::new(current);
                     let (_, key) = server_key.as_ref().expect("server key cached");
                     snapshot = Authority::listener(Arc::clone(&current), Arc::clone(key))
-                        .map(|acceptor| (current, acceptor))
+                        .map(|acceptor| (current, basis, acceptor))
                         .map_err(|_| tracing::error!("could not prepare enrolment TLS trust; retrying")).ok();
                 }
             }
@@ -753,7 +791,7 @@ pub(crate) async fn listen(
             }, if snapshot.is_some() && listener.socket.is_some() => {
                 let Some(((stream, peer), slot)) = incoming else { continue; };
                 let Some(prefix_slot) = handshake_prefixes.try_acquire(Prefix::of(peer.ip())) else { continue; };
-                let (captured, acceptor) = snapshot.as_ref().expect("TLS snapshot cached").clone();
+                let (captured, basis, acceptor) = snapshot.as_ref().expect("TLS snapshot cached").clone();
                 let store = Arc::clone(&store);
                 let ca = Arc::clone(authority.as_ref().expect("active control CA"));
                 let issuance = Arc::clone(&issuance);
@@ -777,7 +815,7 @@ pub(crate) async fn listen(
                         signal: signal.as_ref(), limits: &limits, replicated, renewal,
                         wrapping_key_file: &wrapping_key_file, output: &output, renewal_lane: &renewal_lane, local_placement_probe: local_placement_probe.as_ref(),
                     };
-                    let _ = tokio::time::timeout(DEADLINE - HANDSHAKE_TIMEOUT, connection(stream, peer, &captured, services)).await;
+                    let _ = tokio::time::timeout(DEADLINE - HANDSHAKE_TIMEOUT, connection(stream, peer, &captured, basis, services)).await;
                 });
             }
         }
@@ -786,6 +824,7 @@ pub(crate) async fn listen(
 
 async fn managed_control_identity(
     store: &SqliteStore,
+    snapshot: &Cluster,
     directory: &Path,
     expected: &PublicControlCa,
     signal: Option<&ChangeSignal>,
@@ -798,7 +837,6 @@ async fn managed_control_identity(
     {
         return Err(crypto_error());
     }
-    let snapshot = cluster(store).await?;
     let node = snapshot
         .nodes
         .iter()
@@ -1238,6 +1276,7 @@ async fn connection(
     mut stream: tokio_rustls::server::TlsStream<TcpStream>,
     peer_addr: SocketAddr,
     captured: &Cluster,
+    basis: TrustBasis,
     services: Services<'_>,
 ) -> Result<(), Failure> {
     let Services {
@@ -1256,6 +1295,42 @@ async fn connection(
         .export_keying_material([0; 32], EXPORTER, None)
         .map_err(|_| crypto_error())?;
     let request = read_frame(&mut stream, REQUEST_LIMIT).await?;
+    if let Request::PromiseV1 { request } = request {
+        let reply = match peer {
+            Some(chain) => match promise_reply(services, &chain, request).await {
+                Ok(evidence) => Reply::PromiseV1 { evidence },
+                Err(Failure::Api(code)) => Reply::Rejected { code },
+                Err(_) => Reply::Rejected {
+                    code: ErrorCode::Unavailable,
+                },
+            },
+            None => Reply::Rejected {
+                code: ErrorCode::InvalidCredentials,
+            },
+        };
+        return write_frame(&mut stream, &reply, REPLY_LIMIT).await;
+    }
+    // TLS can complete using applied credentials during a cut. Every
+    // other request must refresh that trust before handling its payload.
+    let refreshed;
+    let captured = if basis == TrustBasis::Applied {
+        refreshed = match cluster_for(store, replicated).await {
+            Ok(cluster) if cluster.authorities().contains(&ca.certificate) => cluster,
+            _ => {
+                return write_frame(
+                    &mut stream,
+                    &Reply::Rejected {
+                        code: ErrorCode::Unavailable,
+                    },
+                    REPLY_LIMIT,
+                )
+                .await
+            }
+        };
+        &refreshed
+    } else {
+        captured
+    };
     if let Request::OutputPollV1 { retained } = request {
         let chain = peer.as_deref().ok_or_else(crypto_error)?;
         let (leaf, intermediates) = chain.split_first().ok_or_else(crypto_error)?;
@@ -2266,6 +2341,40 @@ pub(crate) async fn run_local_mesh(
     .await;
 }
 
+async fn promise_reply(
+    services: Services<'_>,
+    chain: &[CertificateDer<'_>],
+    request: promise::Request,
+) -> Result<canaveral_supervisor::promise::Signed, Failure> {
+    if !services.replicated || services.renewal != OrdinaryRenewal::LeaseAware {
+        return Err(Failure::Api(ErrorCode::Unavailable));
+    }
+    // Minority continuation cannot wait for an enrolment ReadIndex.
+    // The reservation itself revalidates the exact applied authority.
+    let current = applied_cluster(services.store).await?;
+    let subject = authenticate_renewal(&current, services.limits, chain)?;
+    let checkpoint = current
+        .checkpoint
+        .as_ref()
+        .ok_or(Failure::Api(ErrorCode::Unavailable))?;
+    promise::answer(services.store, subject, checkpoint, services.ca, request).await
+}
+
+fn authenticate_renewal(
+    current: &Cluster,
+    limits: &Admission,
+    chain: &[CertificateDer<'_>],
+) -> Result<SubjectId, Failure> {
+    let (leaf, intermediates) = chain.split_first().ok_or_else(crypto_error)?;
+    let (subject, _) = current.authenticate(leaf)?;
+    current
+        .client_verifier()?
+        .verify_client_cert(leaf, intermediates, UnixTime::now())
+        .map_err(|_| Failure::Api(ErrorCode::InvalidCredentials))?;
+    limits.renewal(subject.node_id)?;
+    Ok(subject)
+}
+
 async fn renewal_reply(
     services: Services<'_>,
     chain: &[CertificateDer<'_>],
@@ -2273,13 +2382,7 @@ async fn renewal_reply(
     attempt: Option<renewal::Attempt>,
 ) -> Result<Reply, Failure> {
     let current = cluster_for(services.store, services.replicated).await?;
-    let (leaf, intermediates) = chain.split_first().ok_or_else(crypto_error)?;
-    let (subject, _) = current.authenticate(leaf)?;
-    current
-        .client_verifier()?
-        .verify_client_cert(leaf, intermediates, UnixTime::now())
-        .map_err(|_| Failure::Api(ErrorCode::InvalidCredentials))?;
-    services.limits.renewal(subject.node_id)?;
+    let subject = authenticate_renewal(&current, services.limits, chain)?;
     Ok(renewal::answer(
         services.store,
         (services.renewal, services.renewal_lane),

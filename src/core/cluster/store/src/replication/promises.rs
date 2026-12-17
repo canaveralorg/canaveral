@@ -100,6 +100,12 @@ struct Journal {
     clock_generation: Option<(Uuid, u64)>,
 }
 
+#[derive(Clone, Copy)]
+struct ContactRound {
+    revision: Revision,
+    majority: bool,
+}
+
 impl Journal {
     fn read(tx: &Connection) -> StorageResult<Self> {
         Ok(raft_state(tx, KEY)?.unwrap_or_default())
@@ -143,6 +149,7 @@ impl Journal {
         gate: &dyn ConsensusGate,
         request: PromiseRequest,
         now: RenewalInstant,
+        contact: Option<ContactRound>,
     ) -> StorageResult<Option<PromiseRequest>> {
         if request.target.node_id.is_nil()
             || request.target.incarnation == 0
@@ -157,6 +164,11 @@ impl Journal {
         let Some(membership) = raft_state::<Membership>(tx, MEMBERSHIP)? else {
             return Ok(None);
         };
+        if contact.is_some_and(|round| {
+            membership.log_id().map(Revision::from_log_id) != Some(round.revision)
+        }) {
+            return Ok(None);
+        }
         let state = control::control_state(tx)?;
         let configuration = control::trust_configuration(local, &membership, &state);
         let lease_aware = gate.lease_aware_membership();
@@ -232,7 +244,9 @@ impl Journal {
             }
         }
         // Never evict an active hold to make room for a new challenge.
-        if self.reservations.len() >= MAX_RESERVATIONS {
+        if contact.is_some_and(|round| round.majority)
+            || self.reservations.len() >= MAX_RESERVATIONS
+        {
             return Ok(None);
         }
         if let Some(key) = &reply_key {
@@ -469,6 +483,56 @@ pub(super) fn refresh(
     Ok(())
 }
 
+impl super::Replication {
+    async fn promise_majority(
+        self: &std::sync::Arc<Self>,
+        revision: Revision,
+    ) -> StorageResult<bool> {
+        use super::wire::{Request, Response};
+        use futures_util::{stream::FuturesUnordered, StreamExt};
+        use std::collections::BTreeSet;
+
+        let roster = self
+            .database
+            .run(move |handle| raft_state::<Membership>(&handle.connection, MEMBERSHIP))
+            .await?
+            .filter(|membership| membership.log_id().map(Revision::from_log_id) == Some(revision))
+            .ok_or(StoreError::Unavailable)?;
+        let local = self.local;
+        let mut contacted = BTreeSet::from([local.node_id]);
+        let budget = self.options.renewal_freshness.min(super::RPC_TIMEOUT);
+        let mut pending = FuturesUnordered::new();
+        for voter in roster.voter_ids().filter(|id| *id != local.node_id) {
+            let known = roster
+                .get_node(&voter)
+                .ok_or(StoreError::Corrupt)?
+                .peer(local);
+            let peer = self.routed_peer(&known);
+            pending.push(async move {
+                match self.rpc(&peer, Request::Voters, budget).await {
+                    Ok(Response::Voters {
+                        basis: Some(basis), ..
+                    }) if Revision::from_log_id(basis) == revision => Some(voter),
+                    _ => None,
+                }
+            });
+        }
+        while let Some(reply) = pending.next().await {
+            if let Some(voter) = reply {
+                contacted.insert(voter);
+                if roster
+                    .get_joint_config()
+                    .iter()
+                    .all(|list| list.intersection(&contacted).count() > list.len() / 2)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+}
+
 impl SqliteStore {
     /// Ordered scopes from the locally applied configuration. The incoming
     /// scope retains its identity when the final configuration applies.
@@ -487,6 +551,64 @@ impl SqliteStore {
             .await
     }
 
+    /// Authority for the versioned enrolment channel. Read the scopes and
+    /// their exact applied revision in one transaction.
+    pub async fn promise_roster(&self) -> StorageResult<Option<(Revision, Vec<PromiseScope>)>> {
+        let local = PeerIdentity::from_marker(self.database.marker(), 1);
+        let Some((_, gate)) = self.database.gate() else {
+            return Ok(None);
+        };
+        if !gate.lease_aware_membership() {
+            return Ok(None);
+        }
+        self.database
+            .run(move |handle| {
+                let tx = &handle.connection;
+                let Some(membership) = raft_state::<Membership>(tx, MEMBERSHIP)? else {
+                    return Ok(None);
+                };
+                let state = control::control_state(tx)?;
+                let configuration = control::trust_configuration(local, &membership, &state);
+                let rows = Rows::new(
+                    tx,
+                    #[cfg(test)]
+                    None,
+                );
+                if !control::trusted(&membership)
+                    || !configuration
+                        .voter_sets
+                        .iter()
+                        .any(|voters| voters.contains(&local.node_id))
+                    || !eligible_roster(&configuration)
+                    || (configuration.voter_sets.len() == 2 && !state.seal_required)
+                    || !protected_host_failover(&rows)?
+                {
+                    return Ok(None);
+                }
+                Ok(configuration
+                    .revision
+                    .zip(scopes(&membership, &state, &configuration)))
+            })
+            .await
+    }
+
+    /// Issue against the roster verified by the channel. A contact round
+    /// with all required majorities stops new minority reservations. The
+    /// writer rechecks the full applied roster revision at reservation.
+    pub async fn reserve_channel_promise(
+        &self,
+        request: PromiseRequest,
+        revision: Revision,
+    ) -> StorageResult<Option<PromiseRequest>> {
+        let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
+        if request.execution.is_none() {
+            return Ok(None);
+        }
+        let majority = lane.promise_majority(revision).await?;
+        self.reserve_promise_inner(request, Some(ContactRound { revision, majority }))
+            .await
+    }
+
     /// Reserve before the local issuer can reply. Only an opted-in durable
     /// gate may authorize a promise. Success returns the exact reply inputs.
     pub async fn reserve_promise(
@@ -496,7 +618,7 @@ impl SqliteStore {
         if request.execution.is_none() {
             return Ok(None);
         }
-        self.reserve_promise_inner(request).await
+        self.reserve_promise_inner(request, None).await
     }
 
     /// Exercise the pre-binding journal and seal fixtures without admitting
@@ -507,12 +629,13 @@ impl SqliteStore {
         request: PromiseRequest,
     ) -> StorageResult<Option<PromiseRequest>> {
         assert!(request.execution.is_none());
-        self.reserve_promise_inner(request).await
+        self.reserve_promise_inner(request, None).await
     }
 
     async fn reserve_promise_inner(
         &self,
         request: PromiseRequest,
+        contact: Option<ContactRound>,
     ) -> StorageResult<Option<PromiseRequest>> {
         let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
         let (local, gate) = self.database.gate().ok_or(StoreError::Unavailable)?;
@@ -526,7 +649,9 @@ impl SqliteStore {
                 let tx = handle.connection.transaction().map_err(sql_error)?;
                 let mut journal = Journal::read(&tx)?;
                 let result = match journal.observe(&database, gate.as_ref()) {
-                    Some(now) => journal.reserve(&tx, local, gate.as_ref(), request, now)?,
+                    Some(now) => {
+                        journal.reserve(&tx, local, gate.as_ref(), request, now, contact)?
+                    }
                     None => None,
                 };
                 save_raft_state(&tx, KEY, &journal)?;

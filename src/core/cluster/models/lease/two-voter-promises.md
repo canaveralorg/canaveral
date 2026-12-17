@@ -167,11 +167,22 @@ review and 0.41 seconds after it. The focused mutation run went from
   persisted unbound holds. Latest replies have individual local Raft
   state rows by target, execution and activation. A reservation updates
   only its reply row, and exact retries do not rewrite reply rows. The
-  journal has no production caller, and the
-  authorization hook still defaults to refusal and receives a term
-  number only. The versioned transport must require execution-bound
-  requests and the production authorization path must check qualified
-  bounds and fresh majority evidence.
+  journal reads its durable holds when admitting membership, including
+  after lease awareness has been turned off locally.
+- The enrolment channel has a separate `promise_v1` request and reply.
+  Hosts can verify a majority of voter attestations per applied list to
+  pin its activation without changing existing checkpoint signatures.
+  The production voter checks the authenticated host, the applied
+  revision and qualified timing. It probes for majority contact in that
+  exact configuration before reserving. After contact returns it serves
+  eligible exact retries from the journal and refuses new reservations.
+  The host-side verifier takes the original challenge and clock sample
+  and verifies the raw signed replies against the roster again.
+- The live session still needs to record the outstanding challenge,
+  retain the activation attestations and let the supervisor apply the
+  verified deadline only to a currently running execution. The
+  in-process transport fixture checks the exchange over a split and
+  restart. It does not substitute for the live-session or native proof.
 - Membership application introduces the incoming list's activation at
   the joint entry. Final apply retains it after the retiring list is
   sealed. The store test for a joint checkpoint keeps the assertion

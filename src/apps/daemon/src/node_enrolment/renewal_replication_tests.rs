@@ -21,6 +21,9 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+#[path = "renewal_replication_tests/promise.rs"]
+mod promise;
+
 const SEED: u64 = 9077;
 const HELD_FRAME: Duration = Duration::from_secs(31);
 
@@ -514,8 +517,12 @@ impl LossVoters {
     }
 
     pub(super) fn gate(&self, index: usize) -> ControlRenewalGate {
+        self.gate_with(index, OrdinaryRenewal::FixedEpoch)
+    }
+
+    fn gate_with(&self, index: usize, feature: OrdinaryRenewal) -> ControlRenewalGate {
         let clock = self.now[index].clone();
-        ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch)
+        ControlRenewalGate::new(feature)
             .with_simulated_clock(move || {
                 Some(canaveral_store::replication::RenewalInstant {
                     origin: Uuid::from_u128(880 + index as u128),
@@ -547,6 +554,7 @@ enum VoterFixture {
     Renewal,
     VmMove,
     Loss(Arc<LossVoters>),
+    PromisePair(Arc<LossVoters>),
 }
 
 async fn fixed_voters_with_clock(
@@ -563,6 +571,7 @@ async fn fixed_voters_with_clock(
     let ids = match fixture {
         VoterFixture::Renewal | VoterFixture::Loss(_) => 78..=80,
         VoterFixture::VmMove => 78..=81,
+        VoterFixture::PromisePair(_) => 78..=79,
     };
     let mut voters = Vec::new();
     for id in ids {
@@ -596,8 +605,8 @@ async fn fixed_voters_with_clock(
         &leader,
         first.directory.path(),
         canaverald::LossBootstrap {
-            lab_timing: matches!(fixture, VoterFixture::Loss(_)),
-            failover: matches!(&fixture, VoterFixture::Loss(simulation) if simulation.failover),
+            lab_timing: matches!(fixture, VoterFixture::Loss(_) | VoterFixture::PromisePair(_)),
+            failover: matches!(&fixture, VoterFixture::Loss(simulation) | VoterFixture::PromisePair(simulation) if simulation.failover),
         },
     )
     .await;
@@ -719,8 +728,13 @@ async fn fixed_voters_with_clock(
         let mut options = voter
             .options(&network, first, OrdinaryRenewal::FixedEpoch)
             .await;
-        if let VoterFixture::Loss(simulation) = &fixture {
-            options.gate = Arc::new(simulation.gate(index));
+        match &fixture {
+            VoterFixture::Loss(simulation) => options.gate = Arc::new(simulation.gate(index)),
+            VoterFixture::PromisePair(simulation) => {
+                options.renewal_freshness = Duration::from_secs(1);
+                options.gate = Arc::new(simulation.gate_with(index, OrdinaryRenewal::LeaseAware));
+            }
+            _ => {}
         }
         fixed.push(
             SqliteStore::open_replicated(voter.path(), marker, options)
