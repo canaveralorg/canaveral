@@ -14,3 +14,11 @@ what did not. A new or renamed job, crate or app also needs its rows in
 `tools/ci/`, and the coverage check must pass on every pull request. See
 [the pipeline](docs/testing.md#the-pipeline) and
 [adding a crate or an app](docs/testing.md#adding-a-crate-or-an-app-to-validation).
+
+On 17 December 2026 the owner gave agents ongoing permission to merge pull
+requests for work related to the [planned phases](docs/architecture.md#build-order),
+including future work. An agent other than the author reviews each pull
+request. The author resolves the findings until that reviewer approves, then
+finishes the pull request through the merge queue without waiting for the
+owner's review. Releases, signing and publishing still need the owner's
+approval.
