@@ -129,6 +129,19 @@ impl MemberState {
         state.with_placement_checkpoint(checkpoint.clone())
     }
 
+    #[cfg(test)]
+    pub(super) fn vm_pair_fixture(
+        certificate: Issued,
+        checkpoint: &Checkpoint,
+        endpoints: Vec<SocketAddr>,
+    ) -> Self {
+        let (advertised, pins) = checkpoint.enrolment_material();
+        let mut state = Self::placement_fixture(advertised[0], pins[0].clone(), certificate);
+        state.authorities = pins;
+        state.endpoints = endpoints;
+        state.with_placement_checkpoint(checkpoint.clone())
+    }
+
     pub fn read(directory: &Path) -> Result<Option<Self>, Failure> {
         load(&directory.join(FILE))
     }

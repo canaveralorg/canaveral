@@ -163,6 +163,7 @@ handles, process IDs as authority, or deadlines.
 | `Start` | Takes the admission context, fresh mesh read-back and signed initial grant. Journal dispatch before starting paused inside the generation scope. Arm the watchdog before letting the VM run. Duplicate requests return the known outcome. |
 | `List` | `Sessions` returns up to 64 non-retired sessions in key order and a continuation cursor when more entries remain. Each item includes the work key, execution identity and state. A restarted daemon lists and matches them to committed state before retrying lifecycle effects. |
 | `Record`, `Deliver`, `Activate` | Record returns the exact outstanding heartbeat for the execution and retry challenge. Deliver forwards the signed reply. Activate takes the verified roster handoff from the supervisor's pin. Omit `exact` to update the roster for future preparations, or provide it to update that running execution too. A delivery receipt indicates receipt. Observe reports the applied deadline. |
+| `Continue` | Delivers voter-signed roster attestations and reservation replies for the exact running execution and outstanding heartbeat. The supervisor verifies them against its pinned roster and re-arms from the heartbeat’s original send time after persisting the deadline. |
 | `Observe`, `Stop` | Both name the exact execution. Observe distinguishes prepared, running, uncertain, never started and confirmed stopped. Stop requests a halt and returns the terminal result only after proof and journaling. An in-progress reply directs the daemon to Observe. |
 | `Retire` | Requests retirement of the exact execution with the relayed committed terminal receipt, withdrawal or revocation described below. Duplicate retirement requests acknowledge the same disposition. |
 
@@ -188,6 +189,15 @@ grant, control records a nonzero committed read barrier position in admission
 and signs that minimum. The supervisor requires a live replicated mesh read-back
 at or above it before Start. The watchdog remains armed if the daemon loses the
 socket.
+
+While connected, the host daemon gathers signed activation attestations for
+its current roster. A running session can request durable promises when
+ordinary renewal is unavailable, including when a minority voter cannot
+serve a fresh placement read. A definitive placement refusal still stops
+the session. The daemon keeps attestations in memory. A daemon restarted
+while isolated has to obtain them again before it can continue a session.
+Promises cannot start a VM, change its roster or revocation watermark, or
+revive an expired lease.
 
 ### Version 2 payloads
 

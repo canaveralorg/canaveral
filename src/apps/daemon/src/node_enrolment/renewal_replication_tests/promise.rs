@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "promise/installed.rs"]
+mod installed;
 use canaveral_domain::{ExecutionLossBounds, LossTimingProfile, LossTimingProvenance};
 use canaveral_store::replication::{ReplacementObservation, ReplacementStep};
 use canaveral_supervisor::{

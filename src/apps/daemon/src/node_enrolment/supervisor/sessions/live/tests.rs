@@ -139,6 +139,13 @@ struct Lifecycle {
 
 impl Lifecycle {
     fn new() -> Self {
+        Self::with_peer(None, None)
+    }
+
+    fn with_peer(
+        peer: Option<(Uuid, &rcgen::KeyPair)>,
+        driver: Option<canaverald::compute::protected::session_device::MemoryDriver>,
+    ) -> Self {
         use base64::{engine::general_purpose::STANDARD, Engine};
         use canaveral_domain::PublicControlCa;
         use std::{os::unix::fs::PermissionsExt, sync::atomic::Ordering};
@@ -151,10 +158,16 @@ impl Lifecycle {
         let key = fixture.exact.key;
         let leader = Uuid::new_v4();
         let signer = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
-        let mut cert = rcgen::CertificateParams::default();
-        cert.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
-        let certificate = cert.self_signed(&signer).unwrap();
-        let ca = PublicControlCa::from_base64(&STANDARD.encode(certificate.der())).unwrap();
+        let ca = |key| {
+            let mut cert = rcgen::CertificateParams::default();
+            cert.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+            let certificate = cert.self_signed(key).unwrap();
+            PublicControlCa::from_base64(&STANDARD.encode(certificate.der())).unwrap()
+        };
+        let mut authorities = BTreeMap::from([(leader, ca(&signer))]);
+        if let Some((id, key)) = peer {
+            authorities.insert(id, ca(key));
+        }
         let mesh_key = Uuid::new_v4();
         let checkpoint = Checkpoint {
             installation_id: key.installation,
@@ -165,8 +178,8 @@ impl Lifecycle {
                 leader,
             },
             predecessor: None,
-            voter_sets: vec![[leader].into()],
-            authorities: [(leader, ca)].into(),
+            voter_sets: vec![authorities.keys().copied().collect()],
+            authorities,
             endpoints: Default::default(),
             api_endpoints: Default::default(),
             peers: Default::default(),
@@ -225,6 +238,7 @@ impl Lifecycle {
         });
         live.new_run = Box::new(move |key, generation, spec, trust, root, scope_empty| {
             let reads = reads.clone();
+            let driver = driver.clone();
             spawn_run(
                 key,
                 generation,
@@ -243,8 +257,13 @@ impl Lifecycle {
                         applied,
                         spec,
                         trust,
-                        canaverald::compute::protected::session_device::MemoryDriver::new(
-                            key.installation,
+                        driver.map_or_else(
+                            || {
+                                canaverald::compute::protected::session_device::MemoryDriver::new(
+                                    key.installation,
+                                )
+                            },
+                            |driver| driver.for_installation(key.installation),
                         ),
                     )
                 },
@@ -599,4 +618,122 @@ fn export_systemd_startup_fixture() {
         canaveral_install::testing::supervisor_definition(),
     )
     .unwrap();
+}
+
+#[test]
+fn live_session_applies_only_a_verified_promise_for_an_outstanding_heartbeat() {
+    use canaveral_supervisor::promise::{ActivationProof, Request, Signed, Statement};
+    use canaverald::compute::protected::session_device::MemoryDriver;
+    use rcgen::SigningKey;
+    use std::sync::atomic::Ordering;
+
+    let peer = Uuid::new_v4();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let driver = MemoryDriver::new(Uuid::nil());
+    let mut trial = Lifecycle::with_peer(Some((peer, &key)), Some(driver.clone()));
+    let (exact, first) = trial.prepare(None);
+    let start = trial.start(exact, first, 5, 1_000);
+    trial.live.apply(start).unwrap();
+    trial.observe_until(exact, State::Running);
+    let deadline = |trial: &mut Lifecycle| {
+        let Reply::Live {
+            deadline: Some(deadline),
+            ..
+        } = trial.live.apply(Operation::Observe { exact }).unwrap()
+        else {
+            panic!("expected a live deadline");
+        };
+        deadline
+    };
+    let old = deadline(&mut trial);
+    driver.advance(Duration::from_secs(1));
+    let Reply::Heartbeat(heartbeat) = trial
+        .live
+        .apply(Operation::Record { exact, retry: None })
+        .unwrap()
+    else {
+        panic!("expected an outstanding heartbeat");
+    };
+    let heartbeat = *heartbeat;
+    let activation = heartbeat.policy.roster;
+    let sign = |issuer, key: &rcgen::KeyPair, statement| Signed {
+        issuer,
+        signature: key
+            .sign(&Signed::signing_bytes(issuer, &statement).unwrap())
+            .unwrap(),
+        statement,
+    };
+    let statement = Statement::Roster(ActivationProof {
+        installation: exact.key.installation,
+        epoch: exact.key.epoch,
+        policy: heartbeat.policy,
+        activations: vec![activation],
+    });
+    let attestations = vec![
+        sign(activation.leader, &trial.signer, statement.clone()),
+        sign(peer, &key, statement),
+    ];
+    let deliver = |trial: &mut Lifecycle, heartbeat: Heartbeat, attestations: Vec<Signed>| {
+        let reply = sign(
+            peer,
+            &key,
+            Statement::Reserved(Request {
+                heartbeat,
+                list: 0,
+                activation,
+            }),
+        );
+        trial
+            .live
+            .apply(Operation::Continue {
+                exact,
+                evidence: Box::new(ContinuationEvidence {
+                    heartbeat,
+                    attestations,
+                    replies: vec![reply],
+                }),
+            })
+            .unwrap()
+    };
+    assert!(matches!(
+        deliver(&mut trial, heartbeat, attestations[..1].to_vec()),
+        Reply::Refused(Refusal::InvalidGrant)
+    ));
+    let mut other = heartbeat;
+    other.request.challenge += 1;
+    assert!(matches!(
+        deliver(&mut trial, other, attestations.clone()),
+        Reply::Refused(Refusal::InvalidGrant)
+    ));
+    assert_eq!(deadline(&mut trial), old);
+    assert!(matches!(
+        deliver(&mut trial, heartbeat, attestations.clone()),
+        Reply::Delivered
+    ));
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    let extended = loop {
+        let observed = deadline(&mut trial);
+        if observed.due > old.due {
+            break observed;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "promise deadline never reached the live arm"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(extended.sent, heartbeat.request.sent);
+    driver.advance(Duration::from_nanos(
+        old.due.0 - heartbeat.request.sent.0 + 1,
+    ));
+    trial.observe_until(exact, State::Running);
+    assert_eq!(deadline(&mut trial), extended);
+
+    driver.advance(Duration::from_nanos(extended.due.0 - old.due.0));
+    trial.scope.store(2, Ordering::Release);
+    trial.observe_until(exact, State::Stopped);
+    assert!(!matches!(
+        deliver(&mut trial, heartbeat, attestations),
+        Reply::Delivered
+    ));
 }

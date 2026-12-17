@@ -1,9 +1,13 @@
 use super::*;
 use crate::node_enrolment::supervisor::sessions::{
-    Client, Exact, Key, MeshReadBack, Operation as SessionOperation, Reply as SessionReply,
-    Retirement, SessionView, Slot, State,
+    Client, ContinuationEvidence, Exact, Key, MeshReadBack, Operation as SessionOperation,
+    Reply as SessionReply, Retirement, SessionView, Slot, State,
 };
-use canaveral_supervisor::{Instant as BootInstant, Request as Challenge};
+use canaveral_supervisor::{
+    promise::{Signed, VerifiedRoster},
+    renewal::{LeaseDuration, Roster},
+    Instant as BootInstant, Request as Challenge,
+};
 use futures_util::{stream::FuturesUnordered, StreamExt};
 use std::collections::BTreeMap;
 
@@ -23,6 +27,8 @@ struct Host<'a> {
     subject: SubjectId,
     supervisor: &'a Client,
     clock: Option<&'a BootClock>,
+    promises: Option<VerifiedRoster<'a>>,
+    attestations: &'a [Signed],
 }
 
 pub(in crate::node_enrolment) async fn drive(
@@ -31,6 +37,18 @@ pub(in crate::node_enrolment) async fn drive(
     subject: SubjectId,
     probe: mesh::Probe,
 ) {
+    drive_with(state, key, subject, probe, Client::installed).await;
+}
+
+pub(in crate::node_enrolment) async fn drive_with<F>(
+    state: tokio::sync::watch::Receiver<MemberState>,
+    key: &KeyPair,
+    subject: SubjectId,
+    probe: mesh::Probe,
+    connect_supervisor: impl Fn() -> F,
+) where
+    F: std::future::Future<Output = Result<Client, Failure>> + Send,
+{
     let clock = BootClock::open();
     let mut scans = tokio::time::interval(SCAN);
     scans.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -39,15 +57,26 @@ pub(in crate::node_enrolment) async fn drive(
     let mut sessions = None;
     let mut renewal_workers = BTreeMap::new();
     let mut active = std::collections::BTreeSet::new();
+    let mut attestations = Vec::new();
     loop {
         scans.tick().await;
         if supervisor.is_none() {
-            supervisor = Client::installed().await.ok();
+            supervisor = connect_supervisor().await.ok();
         }
         let Some(client) = supervisor.as_ref() else {
             continue;
         };
         let latest = state.borrow().clone();
+        let roster = latest
+            .checkpoint
+            .as_ref()
+            .and_then(renewal_roster_from_verified_checkpoint);
+        let promises = if let Some(roster) = &roster {
+            refresh_attestations(&latest, key, roster, &mut attestations).await;
+            VerifiedRoster::verify(roster, LeaseDuration(LEASE_DURATION_NS), &attestations)
+        } else {
+            None
+        };
         let host = Host {
             state: &latest,
             key,
@@ -55,6 +84,8 @@ pub(in crate::node_enrolment) async fn drive(
             subject,
             supervisor: client,
             clock: clock.as_ref(),
+            promises,
+            attestations: &attestations,
         };
         match host
             .recover_page(sessions, &mut renewal_workers, &mut active)
@@ -170,7 +201,7 @@ impl Host<'_> {
                         let _ = self.supervisor.call(SessionOperation::Stop { exact }).await;
                     }
                     Ok(placement::Reply::VmSpec { .. }) if updated.state == State::Running => {
-                        self.renew(exact, &mut worker.heartbeat).await;
+                        self.renew(exact, &mut worker.heartbeat, true).await;
                         if !worker.reported_running {
                             worker.reported_running = matches!(
                                 self.control(placement::Request::ReportVmRunning {
@@ -182,6 +213,9 @@ impl Host<'_> {
                                 Ok(placement::Reply::VmRunning { .. })
                             );
                         }
+                    }
+                    _ if updated.state == State::Running => {
+                        self.renew(exact, &mut worker.heartbeat, false).await;
                     }
                     _ => {}
                 }
@@ -260,7 +294,10 @@ impl Host<'_> {
         }
     }
 
-    async fn renew(&self, exact: Exact, worker: &mut HeartbeatWorker) {
+    async fn renew(&self, exact: Exact, worker: &mut HeartbeatWorker, ordinary: bool) {
+        if !ordinary && self.promises.is_none() {
+            return;
+        }
         if let Some(handoff) = &self.state.renewal_handoff {
             let _ = self
                 .supervisor
@@ -286,22 +323,73 @@ impl Host<'_> {
             return;
         }
         worker.pending.challenge = Some(request.request.challenge);
-        let Some(reply) =
-            submit_heartbeat_wire(self.state, self.key, request, self.clock, worker).await
-        else {
-            return;
-        };
-        if matches!(
-            self.supervisor
-                .call(SessionOperation::Deliver {
-                    exact,
-                    signed: reply.signed
-                })
-                .await,
-            Ok(SessionReply::Delivered)
-        ) {
+        if ordinary {
+            if let Some(reply) =
+                submit_heartbeat_wire(self.state, self.key, request, self.clock, worker).await
+            {
+                let granted = matches!(reply.verified.message(), Message::Grant(_));
+                if matches!(
+                    self.supervisor
+                        .call(SessionOperation::Deliver {
+                            exact,
+                            signed: reply.signed
+                        })
+                        .await,
+                    Ok(SessionReply::Delivered)
+                ) && (granted || self.promises.is_none())
+                {
+                    worker.pending = PendingHeartbeat::default();
+                    return;
+                }
+            }
+        }
+        if self.continue_session(exact, request).await {
             worker.pending = PendingHeartbeat::default();
         }
+    }
+
+    async fn continue_session(&self, exact: Exact, heartbeat: Heartbeat) -> bool {
+        let Some(roster) = &self.promises else {
+            return false;
+        };
+        let Some(requests) = roster.requests(heartbeat) else {
+            return false;
+        };
+        let mut pending = FuturesUnordered::new();
+        for request in requests {
+            for &endpoint in &self.state.endpoints {
+                pending.push(promise_exchange(
+                    self.state,
+                    self.key,
+                    endpoint,
+                    super::super::promise::Request::Reserve {
+                        promise: Box::new(request),
+                    },
+                ));
+            }
+        }
+        let mut replies = Vec::new();
+        while let Some(reply) = pending.next().await {
+            if let Some(reply) = reply {
+                replies.push(reply);
+                if roster.continuation(heartbeat, &replies).is_some() {
+                    return matches!(
+                        self.supervisor
+                            .call(SessionOperation::Continue {
+                                exact,
+                                evidence: Box::new(ContinuationEvidence {
+                                    heartbeat,
+                                    attestations: self.attestations.to_vec(),
+                                    replies,
+                                }),
+                            })
+                            .await,
+                        Ok(SessionReply::Delivered)
+                    );
+                }
+            }
+        }
+        false
     }
 
     async fn offer_page(&self, after: Option<Uuid>) -> Result<Option<Uuid>, Failure> {
@@ -437,6 +525,73 @@ impl Host<'_> {
         tracing::debug!(permit = key.work.permit.id, ?response, "VM start reply");
         Ok(())
     }
+}
+
+async fn refresh_attestations(
+    state: &MemberState,
+    key: &KeyPair,
+    roster: &Roster,
+    attestations: &mut Vec<Signed>,
+) {
+    if !matches!(roster.voter_sets.as_slice(), [pair] if pair.len() == 2)
+        && roster.voter_sets.len() != 2
+    {
+        attestations.clear();
+        return;
+    }
+    let duration = LeaseDuration(LEASE_DURATION_NS);
+    if VerifiedRoster::verify(roster, duration, attestations).is_none() {
+        attestations.clear();
+        let mut pending: FuturesUnordered<_> = state
+            .endpoints
+            .iter()
+            .map(|&endpoint| {
+                promise_exchange(state, key, endpoint, super::super::promise::Request::Roster)
+            })
+            .collect();
+        while let Some(reply) = pending.next().await {
+            if let Some(reply) = reply {
+                attestations.push(reply);
+                if VerifiedRoster::verify(roster, duration, attestations).is_some() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+async fn promise_exchange(
+    state: &MemberState,
+    key: &KeyPair,
+    endpoint: SocketAddr,
+    request: super::super::promise::Request,
+) -> Option<Signed> {
+    let Phase::Active { certificate } = &state.phase else {
+        return None;
+    };
+    let checkpoint = state.checkpoint.as_ref()?;
+    tokio::time::timeout(DEADLINE, async {
+        let mut stream = connect(&[endpoint], &state.authorities, Some((key, certificate)))
+            .await
+            .ok()?;
+        let server = placement_server(
+            &stream,
+            state.installation_id,
+            &state.authorities,
+            Some(checkpoint),
+        )
+        .ok()?;
+        write_frame(&mut stream, &Request::PromiseV1 { request }, REQUEST_LIMIT)
+            .await
+            .ok()?;
+        match read_frame(&mut stream, REPLY_LIMIT).await.ok()? {
+            Reply::PromiseV1 { evidence } if evidence.issuer == server.node_id => Some(evidence),
+            _ => None,
+        }
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn read_back(

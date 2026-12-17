@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch one guest on the disposable hosted runner through the installed service.
+# Run protected guests on the disposable hosted runner through installed services.
 set -euo pipefail
 [[ ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 if ! sudo -n test -c /dev/kvm; then
@@ -13,7 +13,13 @@ service=canaveral-supervisor.service
 unit=/run/systemd/system/$service
 installed=/usr/lib/canaveral-core/canaveral-supervisor
 state=/var/lib/canaveral-supervisor
-[[ ! -e $installed && ! -e $unit && ! -e $state ]]
+peer_service=canaveral-supervisor-peer.service
+peer_unit=/run/systemd/system/$peer_service
+peer_state=/var/lib/canaveral-supervisor-peer
+mode=lifecycle
+if (( $# == 4 )); then mode=$4; fi
+[[ $mode == lifecycle || $mode == split ]]
+[[ ! -e $installed && ! -e $unit && ! -e $state && ! -e $peer_unit && ! -e $peer_state ]]
 root=$(mktemp -d)
 child=
 inspect_service() {
@@ -50,9 +56,13 @@ cleanup() {
       \( -name cgroup.events -o -name cgroup.procs \) -print -exec cat {} \; 2>/dev/null || true
     sudo journalctl -u "$service" --no-pager -n 60 || true
   fi
+  if [[ $mode == split ]]; then
+    if ((result != 0)); then sudo journalctl -u "$peer_service" --no-pager -n 60 || true; fi
+    sudo systemctl stop "$peer_service" >/dev/null 2>&1 || true
+  fi
   sudo systemctl stop "$service" >/dev/null 2>&1 || true
-  sudo rm -f "$unit" "$installed"
-  sudo rm -rf "$state" "$root"
+  sudo rm -f "$unit" "$peer_unit" "$installed"
+  sudo rm -rf "$state" "$peer_state" "$root"
   sudo systemctl daemon-reload
 }
 trap cleanup EXIT
@@ -94,6 +104,34 @@ sudo install -m 644 "$fixture_unit" "$unit"
 sudo install -o root -g root -m 0555 "$test_binary" "$root/vm-lifecycle-test"
 sudo install -d -o canaveral-core -g canaveral-core -m 0755 "$root/fixture"
 sudo install -d -o canaveral-supervisor -g canaveral-supervisor -m 0700 "$state"
+if [[ $mode == split ]]; then
+  sudo install -d -o canaveral-supervisor -g canaveral-supervisor -m 0700 "$peer_state"
+  # Mount the peer's state and socket directories at its own canonical paths.
+  sed -e 's/^StateDirectory=canaveral-supervisor$/StateDirectory=canaveral-supervisor-peer/' \
+      -e 's/^RuntimeDirectory=canaveral-supervisor$/RuntimeDirectory=canaveral-supervisor-peer/' \
+      -e 's|^ExecStart=.*|ExecStart=+/usr/bin/unshare --mount /bin/sh -ec "mount --bind /var/lib/canaveral-supervisor-peer /var/lib/canaveral-supervisor; mount --bind /run/canaveral-supervisor-peer /run/canaveral-supervisor; exec /usr/lib/canaveral-core/canaveral-supervisor --vm-supervisor-service"|' \
+      "$fixture_unit" > "$root/peer.service"
+  sudo install -m 644 "$root/peer.service" "$peer_unit"
+  sudo systemctl daemon-reload
+  # shellcheck disable=SC2024
+  sudo -n -u canaveral-core env CANAVERAL_CI_VM_PROMISES="$root" CANAVERAL_CI_VM_CONSOLE="$serial" \
+    timeout 430s "$root/vm-lifecycle-test" installed_supervisors_keep_both_kvm_guests_running_in_a_two_voter_split --nocapture > "$root/test.log" 2>&1 &
+  child=$!
+  for _ in {1..650}; do
+    if [[ -f $root/fixture/placement-0.json && -f $root/fixture/placement-1.json ]]; then break; fi
+    kill -0 "$child"
+    sleep 0.1
+  done
+  sudo install -o canaveral-supervisor -g canaveral-supervisor -m 0600 "$root/fixture/placement-0.json" "$state/placement.json"
+  sudo install -o canaveral-supervisor -g canaveral-supervisor -m 0600 "$root/fixture/placement-1.json" "$peer_state/placement.json"
+  sudo systemctl start "$service"
+  sudo systemctl start "$peer_service"
+  wait "$child"
+  child=
+  cat "$root/test.log"
+  grep -Fq 'Both original KVM guests continued past the ordinary lease horizon' "$root/test.log"
+  exit
+fi
 sudo systemctl daemon-reload
 # The outer runner owns the log outside the isolated daemon account.
 # shellcheck disable=SC2024

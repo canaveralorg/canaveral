@@ -272,6 +272,9 @@ impl Live {
             Operation::Deliver { exact, signed } => {
                 self.with_run(exact, Action::Deliver(signed))?
             }
+            Operation::Continue { exact, evidence } => {
+                self.with_run(exact, Action::Continue(evidence))?
+            }
             Operation::Activate { exact, handoff } => self.activate(exact, handoff)?,
             Operation::Stop { exact } => {
                 if let Some(run) = self
@@ -495,6 +498,7 @@ enum Action {
     Start(Box<VerifiedEnvelope>, MeshReadBack, u64),
     Record(Option<u64>),
     Deliver(SignedRenewal),
+    Continue(Box<ContinuationEvidence>),
     Activate(Box<RosterHandoff>),
     Stop,
 }
@@ -730,6 +734,28 @@ impl RunLoop {
                         VerifiedEnvelope::verify(&signed.envelope, &signed.signature, config.roster)
                     {
                         binding.renewal_client().deliver(&verified);
+                        Reply::Delivered
+                    } else {
+                        Reply::Refused(Refusal::InvalidGrant)
+                    }
+                }
+                Action::Continue(evidence) if state == State::Running => {
+                    let config = self.trust.configuration();
+                    let proof = canaveral_supervisor::promise::VerifiedRoster::verify(
+                        config.roster,
+                        config.duration,
+                        &evidence.attestations,
+                    )
+                    .and_then(|roster| roster.continuation(evidence.heartbeat, &evidence.replies));
+                    if proof.is_some_and(|proof| {
+                        matches!(
+                            binding.renewal_client().continue_with(&proof).outcome,
+                            Some(
+                                canaveral_supervisor::Outcome::Accepted(_)
+                                    | canaveral_supervisor::Outcome::Replay(_)
+                            ),
+                        )
+                    }) {
                         Reply::Delivered
                     } else {
                         Reply::Refused(Refusal::InvalidGrant)
