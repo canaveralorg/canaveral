@@ -19,7 +19,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const KEY: &str = "promise_reservations";
-const LATEST_KEY: &str = "promise_latest_replies";
+const REPLY_PREFIX: &str = "promise_latest_reply/";
+// ASCII '0' immediately follows '/'. Bound the range on raft_state's key index.
+const REPLY_END: &str = "promise_latest_reply0";
 pub(super) const MAX_RESERVATIONS: usize = 512;
 
 /// One complete voter list, including installation, epoch and incarnations.
@@ -92,11 +94,6 @@ struct Reservation {
 #[derive(Default, Serialize, Deserialize)]
 struct Journal {
     reservations: Vec<Reservation>,
-    /// Latest reply for each admitted execution and activation. Retain it
-    /// after the hold drains so replay cannot start the hold again. Use a
-    /// separate key so an older writer refreshing holds leaves replies intact.
-    #[serde(skip)]
-    latest: Vec<PromiseRequest>,
     watermark: Option<RenewalInstant>,
     /// Once uncertain, even catching up to the old watermark earns no time.
     uncertain: bool,
@@ -162,7 +159,15 @@ impl Journal {
         };
         let state = control::control_state(tx)?;
         let configuration = control::trust_configuration(local, &membership, &state);
-        let scopes = if request.execution.is_some() || gate.lease_aware_membership() {
+        let lease_aware = gate.lease_aware_membership();
+        // A retiring voter can hold authority after it leaves the roster.
+        // Require the joint transition to drain that authority before final apply.
+        if request.execution.is_some()
+            && (!lease_aware || (configuration.voter_sets.len() == 2 && !state.seal_required))
+        {
+            return Ok(None);
+        }
+        let scopes = if request.execution.is_some() || lease_aware {
             scopes(&membership, &state, &configuration).unwrap_or_default()
         } else {
             (0..configuration.voter_sets.len())
@@ -214,34 +219,27 @@ impl Journal {
         {
             return Ok((known == &request).then_some(request));
         }
-        let latest = self
-            .latest
-            .iter()
-            .position(|known| known.same_stream(&request));
-        if let Some(index) = latest {
-            let known = &self.latest[index];
+        let reply_key = request.reply_key();
+        let latest: Option<PromiseRequest> = match &reply_key {
+            Some(key) => raft_state(tx, key)?,
+            None => None,
+        };
+        if let Some(known) = &latest {
             if known.challenge == request.challenge
                 || known.sent.elapsed_nanos >= request.sent.elapsed_nanos
             {
-                return Ok((known == &request).then_some(request));
+                return Ok((known == &request).then(|| known.clone()));
             }
         }
         // Never evict an active hold to make room for a new challenge.
         if self.reservations.len() >= MAX_RESERVATIONS {
             return Ok(None);
         }
-        if request.execution.is_some() {
-            if let Some(index) = latest {
-                self.latest[index] = request.clone();
-            } else {
-                if self.latest.len() >= MAX_RESERVATIONS {
-                    prune_replies(&mut self.latest, tx, &scopes)?;
-                    if self.latest.len() >= MAX_RESERVATIONS {
-                        return Ok(None);
-                    }
-                }
-                self.latest.push(request.clone());
+        if let Some(key) = &reply_key {
+            if latest.is_none() && !room_for_reply(tx, &scopes)? {
+                return Ok(None);
             }
+            save_raft_state(tx, key, &request)?;
         }
         self.reservations.push(Reservation {
             request: request.clone(),
@@ -261,6 +259,25 @@ fn eligible_roster(configuration: &Configuration) -> bool {
 }
 
 impl PromiseRequest {
+    /// One row per target, execution generation and applied activation.
+    /// Retain the latest reply after the hold drains to reject stale retries.
+    fn reply_key(&self) -> Option<String> {
+        let execution = self.execution?;
+        let PromiseScope::Activation { activation, .. } = &self.scope else {
+            return None;
+        };
+        Some(format!(
+            "{REPLY_PREFIX}{}/{}/{}/{}/{}/{}/{}",
+            self.target.node_id,
+            self.target.incarnation,
+            execution.epoch,
+            execution.execution_generation,
+            activation.index,
+            activation.term,
+            activation.leader,
+        ))
+    }
+
     fn same_stream(&self, other: &Self) -> bool {
         self.target == other.target
             && self.execution == other.execution
@@ -271,6 +288,7 @@ impl PromiseRequest {
         self.target == LossSubject::from(execution.node)
             && self.sent.origin == execution.boot_origin
             && self.duration_nanos == LEASE_DURATION_NS
+            // Once #365 lands, the voter identity carries the committed epoch.
             && matches!(&self.scope, PromiseScope::Activation { voters, .. }
                 if voters.iter().all(|voter| voter.installation_id == execution.installation_id
                     && voter.epoch == execution.epoch))
@@ -300,22 +318,40 @@ fn has_committed_execution(tx: &Connection, execution: ProtectedExecution) -> St
     Ok(canaveral_domain::check_lease_renewal(&rows, &renewal)?.is_ok())
 }
 
-fn prune_replies(
-    replies: &mut Vec<PromiseRequest>,
-    tx: &Connection,
-    scopes: &[PromiseScope],
-) -> StorageResult<()> {
-    for reply in std::mem::take(replies) {
-        if let Some(execution) = reply.execution {
-            if scopes.contains(&reply.scope)
-                && super::renewal::protected_grant(tx, execution.execution_generation)?
-                    .is_some_and(|(_, renewal, _)| renewal.execution == execution)
-            {
-                replies.push(reply);
-            }
+fn room_for_reply(tx: &Connection, scopes: &[PromiseScope]) -> StorageResult<bool> {
+    const RANGE: [&str; 2] = [REPLY_PREFIX, REPLY_END];
+    let count: i64 = tx
+        .query_row(
+            "SELECT count(*) FROM raft_state WHERE key >= ?1 AND key < ?2",
+            RANGE,
+            |row| row.get(0),
+        )
+        .map_err(sql_error)?;
+    if count < MAX_RESERVATIONS as i64 {
+        return Ok(true);
+    }
+    let mut statement = tx
+        .prepare("SELECT key, data FROM raft_state WHERE key >= ?1 AND key < ?2")
+        .map_err(sql_error)?;
+    let mut stale = Vec::new();
+    let mut rows = statement.query(RANGE).map_err(sql_error)?;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let data: Vec<u8> = row.get(1).map_err(sql_error)?;
+        let reply: PromiseRequest = crate::database::decode(&data)?;
+        let execution = reply.execution.ok_or(StoreError::Corrupt)?;
+        if !scopes.contains(&reply.scope)
+            || !super::renewal::protected_grant(tx, execution.execution_generation)?
+                .is_some_and(|(_, renewal, _)| renewal.execution == execution)
+        {
+            stale.push(row.get::<_, String>(0).map_err(sql_error)?);
         }
     }
-    Ok(())
+    drop(rows);
+    for key in &stale {
+        tx.execute("DELETE FROM raft_state WHERE key = ?1", [key])
+            .map_err(sql_error)?;
+    }
+    Ok(count.saturating_sub(stale.len() as i64) < MAX_RESERVATIONS as i64)
 }
 
 /// Only consulted for a newly written loss, including the leader's own copy.
@@ -450,6 +486,27 @@ impl SqliteStore {
         &self,
         request: PromiseRequest,
     ) -> StorageResult<Option<PromiseRequest>> {
+        if request.execution.is_none() {
+            return Ok(None);
+        }
+        self.reserve_promise_inner(request).await
+    }
+
+    /// Exercise the pre-binding journal and seal fixtures without admitting
+    /// an unbound reservation through the store API.
+    #[cfg(test)]
+    pub(super) async fn reserve_legacy_promise_fixture(
+        &self,
+        request: PromiseRequest,
+    ) -> StorageResult<Option<PromiseRequest>> {
+        assert!(request.execution.is_none());
+        self.reserve_promise_inner(request).await
+    }
+
+    async fn reserve_promise_inner(
+        &self,
+        request: PromiseRequest,
+    ) -> StorageResult<Option<PromiseRequest>> {
         let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
         let (local, gate) = self.database.gate().ok_or(StoreError::Unavailable)?;
         let (local, gate) = (*local, gate.clone());
@@ -461,17 +518,11 @@ impl SqliteStore {
                 let _guard = guard;
                 let tx = handle.connection.transaction().map_err(sql_error)?;
                 let mut journal = Journal::read(&tx)?;
-                if request.execution.is_some() {
-                    journal.latest = raft_state(&tx, LATEST_KEY)?.unwrap_or_default();
-                }
                 let result = match journal.observe(&database, gate.as_ref()) {
                     Some(now) => journal.reserve(&tx, local, gate.as_ref(), request, now)?,
                     None => None,
                 };
                 save_raft_state(&tx, KEY, &journal)?;
-                if !journal.latest.is_empty() {
-                    save_raft_state(&tx, LATEST_KEY, &journal.latest)?;
-                }
                 tx.commit().map_err(sql_error)?;
                 Ok(result)
             })

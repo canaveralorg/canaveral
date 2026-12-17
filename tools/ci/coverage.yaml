@@ -1643,6 +1643,9 @@ coverage:
         tests:
           - canaveral_store::replication::tests::promises::restart_before_reply_and_snapshot_keep_the_receivers_hold
           - canaveral_store::replication::tests::loss_inventory::promises::execution_bound_promise_requires_committed_authority_and_replays_without_a_hold
+          - canaveral_store::replication::tests::loss_inventory::promises::retiring_voter_cannot_reserve_in_an_unsealed_joint_transition
+          - canaveral_store::replication::tests::loss_inventory::promises::sealed_joint_promise_replies_keep_independent_list_streams
+          - canaveral_store::replication::tests::loss_inventory::promises::execution_bound_promise_refuses_a_stable_three_voter_roster
           - canaveral_store::replication::tests::promises::a_discontinuity_restarts_each_original_hold_and_catch_up_earns_no_time
           - canaveral_store::replication::tests::promises::a_shorter_later_round_cannot_shorten_an_earlier_hold
           - canaveral_store::replication::tests::promises::exact_scope_and_challenge_bind_each_hold_and_fresh_contact_stops_issuance

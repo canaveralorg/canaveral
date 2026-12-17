@@ -161,9 +161,13 @@ review and 0.41 seconds after it. The focused mutation run went from
 - The [promise journal](../../store/src/replication/promises.rs) binds
   execution requests to exact applied activations, checks the committed
   execution and bootstrap policy, and keeps the latest receipt after a
-  hold drains. The receipt key lives beside the hold journal in local
-  Raft state. Older writers can drain the existing holds while leaving
-  the receipt key intact. The journal has no production caller, and the
+  hold drains. Voters must enable lease-aware membership. During a joint
+  configuration, admission also requires the committed seal requirement.
+  The store refuses new unbound reservations and continues to drain
+  persisted unbound holds. Latest replies have individual local Raft
+  state rows by target, execution and activation. A reservation updates
+  only its reply row, and exact retries do not rewrite reply rows. The
+  journal has no production caller, and the
   authorization hook still defaults to refusal and receives a term
   number only. The versioned transport must require execution-bound
   requests and the production authorization path must check qualified

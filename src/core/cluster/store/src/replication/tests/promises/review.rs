@@ -10,7 +10,7 @@ async fn hold(group: &Group) -> PromiseRequest {
     assert_eq!(
         group
             .node(0)
-            .reserve_promise(promise.clone())
+            .reserve_legacy_promise_fixture(promise.clone())
             .await
             .unwrap(),
         Some(promise.clone())
@@ -69,7 +69,7 @@ async fn absent_and_nil_samples_persist_uncertainty() {
         *group.gates[0].renewal_instant.lock().unwrap() = missing;
         assert!(group
             .node(0)
-            .reserve_promise(promise.clone())
+            .reserve_legacy_promise_fixture(promise.clone())
             .await
             .unwrap()
             .is_none());
@@ -96,7 +96,11 @@ async fn duration_and_journal_capacity_are_enforced_by_the_store() {
         challenge: Uuid::from_u128(2),
         ..promise.clone()
     };
-    assert!(store.reserve_promise(too_long).await.unwrap().is_none());
+    assert!(store
+        .reserve_legacy_promise_fixture(too_long)
+        .await
+        .unwrap()
+        .is_none());
     // Seed valid active challenges in one transaction to avoid timing hundreds of fsyncs.
     store
         .database
@@ -115,7 +119,10 @@ async fn duration_and_journal_capacity_are_enforced_by_the_store() {
         .await
         .unwrap();
     assert_eq!(
-        store.reserve_promise(promise.clone()).await.unwrap(),
+        store
+            .reserve_legacy_promise_fixture(promise.clone())
+            .await
+            .unwrap(),
         Some(promise.clone())
     );
     let next = PromiseRequest {
@@ -123,11 +130,18 @@ async fn duration_and_journal_capacity_are_enforced_by_the_store() {
         challenge: Uuid::from_u128(3),
         ..promise.clone()
     };
-    assert!(store.reserve_promise(next.clone()).await.unwrap().is_none());
+    assert!(store
+        .reserve_legacy_promise_fixture(next.clone())
+        .await
+        .unwrap()
+        .is_none());
     assert!(!drained(store, &promise.scope).await);
     sample(&group, 0, 100, 10 + HOLD).await;
     assert_eq!(
-        store.reserve_promise(next.clone()).await.unwrap(),
+        store
+            .reserve_legacy_promise_fixture(next.clone())
+            .await
+            .unwrap(),
         Some(next)
     );
     group.close().await;
@@ -192,20 +206,26 @@ async fn a_new_list_only_voter_refuses_a_promise_for_a_pinned_target() {
         .await
         .unwrap();
     assert!(store
-        .reserve_promise(promise.clone())
+        .reserve_legacy_promise_fixture(promise.clone())
         .await
         .unwrap()
         .is_none());
     let mut successor = promise.clone();
     successor.target.incarnation += 1;
     assert_eq!(
-        store.reserve_promise(successor.clone()).await.unwrap(),
+        store
+            .reserve_legacy_promise_fixture(successor.clone())
+            .await
+            .unwrap(),
         Some(successor)
     );
     let mut unrelated = promise;
     unrelated.target.node_id = Uuid::from_u128(29);
     assert_eq!(
-        store.reserve_promise(unrelated.clone()).await.unwrap(),
+        store
+            .reserve_legacy_promise_fixture(unrelated.clone())
+            .await
+            .unwrap(),
         Some(unrelated)
     );
     group.close().await;
