@@ -122,6 +122,16 @@ the pinned policy durably disables renewals for the epoch while leaving the
 installed deadline in force. Restore applied trust on restart independently
 of reply verification.
 
+For a committed roster handoff, the owner verifies the signed checkpoint chain
+and calls `DriverBinding::activate_renewal_configuration` for each step from
+the durable pin. Each step advances the log position in the same epoch.
+A stable roster can change voters only through a joint checkpoint naming both
+lists. The joint policy digest binds the ordered lists and their voter keys.
+Only a voter in every list is accepted as a renewal issuer. Activation persists
+the new pin and term floor, discards pending renewal challenges from the old
+policy, and keeps the existing arm and revocation watermarks. Replayed and
+unproven changes leave the pin in place.
+
 Use `RenewalClient::record_request` at the five-second heartbeat cadence.
 It requires a live armed execution and syncs each new request before sending.
 A retry supplies the original challenge and returns the original request.

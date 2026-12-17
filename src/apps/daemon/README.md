@@ -727,7 +727,7 @@ durably pins the roster against the applied store state. Finish promotion and
 stop membership operations before enabling renewal. Before placing protected
 workloads, run `canaverald status --local` on every voter and match the exact
 `renewalRosterPin.revision` with `membershipChanged` false. This is an operator
-check. Authenticated activation is deferred with lease-aware membership.
+check. The control-side pin stays fixed until lease-aware membership is enabled.
 
 The signer commits the exact heartbeat in its term, then starts a fresh
 ReadIndex quorum round. At signing the term and roster must still agree,
@@ -759,6 +759,14 @@ replica with renewal off can apply committed admissions and renewals. The
 container executor's placement and project-endpoint operations still require
 one voter. The production setup is in
 [Enrolled Linux host supervisor](../../core/compute/backends/container/guide.md#enrolled-linux-host-supervisor).
+
+The enrolled member retains a bounded suffix of signed checkpoint proofs for
+VM renewal handoff. A bound supervisor verifies the chain, finds its durable
+pin, and installs the joint and final views in order on the owning thread.
+An unavailable or invalid path leaves the current pin and VM deadline in place.
+The installed socket can relay proofs to an active binding when VM dispatch
+provides one. Control-side joint renewal and loss use the separate
+lease-aware membership change.
 
 For staged VM execution, `ProtectedVmHost::prepare_for_renewal` pins the
 verified fixed roster and lease duration when it creates the

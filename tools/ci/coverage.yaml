@@ -10709,6 +10709,18 @@ coverage:
       - job: core/host-supervisor
         tests: [supervision::renewal_tests::signed_envelope_goldens_and_refusals]
   - capabilities:
+      - feature:lease-authenticated-roster-activation
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - canaveral_supervisor::record::tests::interrupted_roster_activation_recovers_the_new_pin_and_refuses_rollback
+          - supervision::renewal_tests::roster_activation_keeps_deadline_and_refuses_rollback_and_skipped_joint
+          - supervision::renewal_tests::joint_roster_binds_both_lists_and_rejects_an_old_only_signer
+      - job: core/foundation
+        tests:
+          - canaverald::control_proof::tests::renewal_handoff_authenticates_ordered_joint_and_final_checkpoints
+          - canaverald::compute::protected::tests::renewal::authenticated_mailbox_handoff_activates_joint_then_final_at_the_existing_deadline
+  - capabilities:
       - supervisor-event:Renewal
       - supervisor-outcome:StaleRenewalTerm
       - feature:lease-node-retry-and-max-send-time

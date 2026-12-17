@@ -665,6 +665,51 @@ impl Machine {
         self.durable = Some(record);
     }
 
+    pub(crate) fn pinned_renewal_policy(&self) -> Option<RenewalPolicy> {
+        self.durable.as_ref()?.renewal_policy
+    }
+
+    pub(crate) fn prepare_renewal_activation(
+        &mut self,
+        now: Instant,
+        previous: AppliedRenewalTrust,
+        next: AppliedRenewalTrust,
+    ) -> Result<Record, Outcome> {
+        if !self.note_clock(now) {
+            return Err(Outcome::ClockUncertain);
+        }
+        let execution = self.live_execution().ok_or(Outcome::StartRefused)?;
+        let mut record = self
+            .durable
+            .clone()
+            .ok_or(Outcome::DurableStateUnavailable)?;
+        let previous = previous.identity();
+        let next = next.identity();
+        if record.renewal_disabled
+            || !record.admitted
+            || !record.caught_up
+            || record.applied_revocation < record.required_revocation
+            || record.renewal_policy != Some(previous.policy)
+            || previous.installation != execution.target.installation
+            || next.installation != previous.installation
+            || previous.epoch != execution.placement.epoch
+            || next.epoch != previous.epoch
+            || next.policy.roster.index <= previous.policy.roster.index
+            || next.policy.roster.term < previous.policy.roster.term
+            || next.policy.duration != previous.policy.duration
+        {
+            return Err(Outcome::WrongRenewalPolicy);
+        }
+        record.renewal_policy = Some(next.policy);
+        record.renewal_term = record.renewal_term.max(next.policy.roster.term);
+        record.renewal_journal = None;
+        Ok(record)
+    }
+
+    pub(crate) fn renewal_activation_committed(&mut self, next: AppliedRenewalTrust) {
+        self.applied_renewal_trust = Some(next.identity());
+    }
+
     pub(crate) fn apply_renewal_trust(
         &mut self,
         trust: Option<AppliedRenewalTrust>,

@@ -79,9 +79,15 @@ impl Floor {
                     && next.applied_revocation >= self.applied_revocation
                     && next.renewal_term >= self.renewal_term
                     && (!self.renewal_disabled || next.renewal_disabled)
-                    && self
-                        .renewal_policy
-                        .is_none_or(|policy| next.renewal_policy == Some(policy))))
+                    && self.renewal_policy.is_none_or(|policy| {
+                        next.renewal_policy.is_some_and(|candidate| {
+                            candidate == policy
+                                || (candidate.duration == policy.duration
+                                    && candidate.roster.index > policy.roster.index
+                                    && candidate.roster.term >= policy.roster.term
+                                    && next.renewal_term >= candidate.roster.term)
+                        })
+                    })))
             && (self.admitted
                 || !next.admitted
                 || next.placement != self.placement
@@ -1194,5 +1200,48 @@ mod tests {
                 "a receipt truncated to {length} bytes decoded"
             );
         }
+    }
+
+    #[test]
+    fn interrupted_roster_activation_recovers_the_new_pin_and_refuses_rollback() {
+        let fixture = golden_record();
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = FileStore::new(directory.path().join("authority"));
+        store
+            .provision(FirstPlacement::from_verified_new_placement(
+                AppliedPlacement {
+                    target: fixture.target,
+                    placement: fixture.placement,
+                },
+                SupervisorToken::issue(),
+            ))
+            .unwrap();
+        let mut previous = store.load().unwrap();
+        previous.renewal_policy = fixture.renewal_policy;
+        store.save(&previous).unwrap();
+        let mut next = previous.clone();
+        let mut policy = next.renewal_policy.unwrap();
+        policy.roster.index += 1;
+        policy.roster.term += 1;
+        next.renewal_policy = Some(policy);
+        next.renewal_term = policy.roster.term;
+
+        assert!(store
+            .save_with(&next, |name, bytes| {
+                if name == store.receipt() {
+                    store.write(name, bytes, true)
+                } else {
+                    Err(RecordError::Io(io::Error::other("interrupted publication")))
+                }
+            })
+            .is_err());
+        let recovered = store.load().unwrap();
+        assert_eq!(recovered.renewal_policy, next.renewal_policy);
+        assert_eq!(recovered.renewal_term, next.renewal_term);
+        previous.renewal_term = next.renewal_term;
+        assert!(matches!(
+            store.save(&previous),
+            Err(RecordError::ReceiptMismatch)
+        ));
     }
 }

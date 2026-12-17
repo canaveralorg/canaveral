@@ -2,7 +2,7 @@
 use crate::{
     control_features::OrdinaryRenewal,
     control_membership::ControlRelayGate,
-    control_proof::{ca_public_key, Checkpoint},
+    control_proof::{ca_public_key, Checkpoint, Proof, Refusal, RETAINED_STEPS},
 };
 use canaveral_domain::persistence::Reader;
 use canaveral_domain::{
@@ -14,9 +14,14 @@ use canaveral_store::replication::{
     RenewalInstant,
 };
 use canaveral_supervisor::{
-    renewal::{ConfigurationInput, Heartbeat, LeaseDuration, LogId, Roster, VerifiedEnvelope},
+    renewal::{
+        ConfigurationInput, Heartbeat, LeaseDuration, LogId, RenewalPolicy, Roster,
+        VerifiedEnvelope,
+    },
     BootClock, Outcome, RenewalAccess,
 };
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::io;
 use tokio::sync::{mpsc, oneshot};
 
@@ -172,15 +177,26 @@ fn renewal_command(Command::V2(body): &Command) -> Option<(Actor, &LeaseRenewal,
 /// Use only with a locally applied checkpoint or the member's locally verified
 /// checkpoint chain. A checkpoint supplied by an individual reply is untrusted.
 pub fn roster_from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Roster> {
-    let [voters] = checkpoint.voter_sets.as_slice() else {
+    if checkpoint.voter_sets.len() != 1 {
         return None;
-    };
-    if checkpoint.epoch != LEASE_EPOCH || voters.is_empty() {
+    }
+    renewal_roster_from_verified_checkpoint(checkpoint)
+}
+
+pub fn renewal_roster_from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Roster> {
+    if checkpoint.epoch != LEASE_EPOCH
+        || !matches!(checkpoint.voter_sets.as_slice(), [_] | [_, _])
+        || checkpoint.voter_sets.iter().any(BTreeSet::is_empty)
+    {
         return None;
     }
     let position = checkpoint.position;
-    let keys = voters
+    let keys = checkpoint
+        .voter_sets
         .iter()
+        .flatten()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .map(|&id| {
             let key = ca_public_key(checkpoint.authorities.get(&id)?).ok()?;
             (key.len() == 65 && key.first() == Some(&4)).then_some((id, key))
@@ -194,12 +210,14 @@ pub fn roster_from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Roster
             term: position.term,
             leader: position.leader,
         },
+        voter_sets: checkpoint.voter_sets.clone(),
         keys,
     })
 }
 
 /// Projection from the provisioned, independently verified control chain.
 /// The supervisor checks this against its durable first-placement pin.
+#[derive(Clone)]
 pub struct HostRenewalTrust {
     roster: Roster,
 }
@@ -207,7 +225,7 @@ pub struct HostRenewalTrust {
 impl HostRenewalTrust {
     pub fn from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Self> {
         Some(Self {
-            roster: roster_from_verified_checkpoint(checkpoint)?,
+            roster: renewal_roster_from_verified_checkpoint(checkpoint)?,
         })
     }
 
@@ -221,6 +239,56 @@ impl HostRenewalTrust {
     }
 }
 
+/// A bounded suffix of committed checkpoints relayed by the enrolled host.
+/// The supervisor checks signatures before consulting its own durable pin.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RosterHandoff {
+    pub anchor: Checkpoint,
+    pub steps: Vec<Proof>,
+}
+
+impl RosterHandoff {
+    pub fn verify(&self) -> Result<VerifiedRosterHandoff, Refusal> {
+        if self.steps.is_empty() || self.steps.len() > RETAINED_STEPS {
+            return Err(Refusal::Invalid);
+        }
+        let project = |checkpoint| {
+            HostRenewalTrust::from_verified_checkpoint(checkpoint).ok_or(Refusal::Invalid)
+        };
+        let mut previous = &self.anchor;
+        let mut path = vec![project(previous)?];
+        for proof in &self.steps {
+            if proof.checkpoint.position.index <= previous.position.index {
+                return Err(Refusal::Fork);
+            }
+            proof.verify(previous)?;
+            previous = &proof.checkpoint;
+            path.push(project(previous)?);
+        }
+        Ok(VerifiedRosterHandoff(path))
+    }
+}
+
+pub struct VerifiedRosterHandoff(Vec<HostRenewalTrust>);
+
+impl VerifiedRosterHandoff {
+    pub(crate) fn anchored_path(
+        &self,
+        pinned: Option<RenewalPolicy>,
+    ) -> Result<&[HostRenewalTrust], Outcome> {
+        let index = self
+            .0
+            .iter()
+            .position(|trust| {
+                let config = trust.configuration();
+                pinned == Some(config.roster.policy(config.duration))
+            })
+            .ok_or(Outcome::WrongRenewalPolicy)?;
+        Ok(&self.0[index..])
+    }
+}
+
 /// Requests the daemon can submit to an already admitted supervisor.
 pub enum SupervisorHeartbeat {
     Record {
@@ -228,6 +296,10 @@ pub enum SupervisorHeartbeat {
         reply: oneshot::Sender<Result<Heartbeat, Outcome>>,
     },
     Deliver(Box<VerifiedEnvelope>),
+    Activate {
+        handoff: Box<VerifiedRosterHandoff>,
+        reply: oneshot::Sender<Result<(), Outcome>>,
+    },
 }
 
 impl SupervisorHeartbeat {
@@ -238,6 +310,9 @@ impl SupervisorHeartbeat {
                 let _ = reply.send(client.record_request(retry));
             }
             Self::Deliver(envelope) => client.deliver(&envelope),
+            Self::Activate { reply, .. } => {
+                let _ = reply.send(Err(Outcome::WrongRenewalPolicy));
+            }
         }
     }
 }
@@ -266,6 +341,22 @@ impl HostHeartbeats {
             .0
             .send(SupervisorHeartbeat::Deliver(Box::new(reply)))
             .await;
+    }
+
+    pub async fn activate_roster(&self, handoff: &RosterHandoff) -> Option<Result<(), Outcome>> {
+        let handoff = match handoff.verify() {
+            Ok(handoff) => handoff,
+            Err(_) => return Some(Err(Outcome::WrongRenewalPolicy)),
+        };
+        let (reply, result) = oneshot::channel();
+        self.0
+            .send(SupervisorHeartbeat::Activate {
+                handoff: Box::new(handoff),
+                reply,
+            })
+            .await
+            .ok()?;
+        result.await.ok()
     }
 }
 

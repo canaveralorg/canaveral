@@ -710,7 +710,7 @@ mod tests {
         checkpoint
             .voter_sets
             .push(BTreeSet::from([Uuid::from_u128(4)]));
-        assert!(HostRenewalTrust::from_verified_checkpoint(&checkpoint).is_none());
+        assert!(crate::control_renewal::roster_from_verified_checkpoint(&checkpoint).is_none());
         checkpoint.voter_sets.pop();
         checkpoint.epoch += 1;
         assert!(HostRenewalTrust::from_verified_checkpoint(&checkpoint).is_none());
@@ -734,6 +734,59 @@ mod tests {
             checkpoint,
             signatures,
         }
+    }
+
+    #[test]
+    fn renewal_handoff_authenticates_ordered_joint_and_final_checkpoints() {
+        use crate::control_renewal::RosterHandoff;
+        use canaveral_store::replication::DepartingVoter;
+
+        let (keys, initial) = setup();
+        let voter = Uuid::from_u128;
+        let mut joint = update(&initial);
+        joint.position.term = 2;
+        joint.position.leader = voter(2);
+        joint.voter_sets.push([voter(2), voter(3), voter(4)].into());
+        joint.final_disposition = Some([(voter(1), DepartingVoter::Remove)].into());
+        let mut continued_joint = update(&joint);
+        continued_joint.position.term = 3;
+        continued_joint.position.leader = voter(3);
+        let mut finalized = update(&continued_joint);
+        finalized.position.term = 4;
+        finalized.position.leader = voter(4);
+        finalized.voter_sets.remove(0);
+        finalized.final_disposition = None;
+        finalized.authorities.remove(&voter(1));
+        let handoff = RosterHandoff {
+            anchor: initial.clone(),
+            steps: vec![
+                signed(joint.clone(), &keys, &[1, 2]),
+                signed(continued_joint, &keys, &[2, 3]),
+                signed(finalized.clone(), &keys, &[3, 4]),
+            ],
+        };
+        assert!(handoff.verify().is_ok());
+
+        let mut forged = handoff.clone();
+        forged.steps[2] = signed(finalized.clone(), &keys, &[4]);
+        assert!(matches!(forged.verify(), Err(Refusal::InsufficientQuorum)));
+        let mut forged = handoff.clone();
+        forged.steps[0].signatures.get_mut(&voter(2)).unwrap()[0] ^= 1;
+        assert!(matches!(forged.verify(), Err(Refusal::InsufficientQuorum)));
+
+        let mut skipped = finalized;
+        skipped.predecessor = Some(initial.id().unwrap());
+        let skipped = RosterHandoff {
+            anchor: initial.clone(),
+            steps: vec![signed(skipped, &keys, &[2, 3])],
+        };
+        assert!(matches!(skipped.verify(), Err(Refusal::Fork)));
+
+        let replay = RosterHandoff {
+            anchor: joint.clone(),
+            steps: vec![signed(joint, &keys, &[2, 3])],
+        };
+        assert!(matches!(replay.verify(), Err(Refusal::Fork)));
     }
 
     #[test]
