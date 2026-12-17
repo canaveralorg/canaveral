@@ -830,34 +830,42 @@ mod tests {
             admission: admission.admission,
             required_revocation: admission.required_revocation,
         };
+        let id = admission.execution.execution_generation;
+        let key = RecordKey::LeaseAdmission(AdmissionId::new(id));
+        tx.put(
+            RecordKey::LeasePermit(PermitId::new(admission.permit_id)),
+            Record::LeaseExecution(id),
+        )
+        .unwrap();
+        let old = LeaseLedger::new(admission)
+            .record(&renewal, 1)
+            .unwrap()
+            .unwrap();
+        tx.put(key.clone(), Record::LeaseLedger(Box::new(old)))
+            .unwrap();
+        assert!(!tx.has_active_protected_execution(ACTOR).unwrap());
+        assert_eq!(
+            check_inventory_grant(&tx, &renewal, 1),
+            Err(StoreError::Corrupt)
+        );
         assert_eq!(
             check_renewal(&tx, &renewal, &fact).unwrap(),
             Err(LeaseRefusal::UnsupportedEpoch)
         );
         assert_eq!(fact.asked.get(), 1);
         admission.execution.epoch = 2;
-        tx.put(
-            RecordKey::LeaseAdmission(AdmissionId::new(admission.execution.execution_generation)),
-            Record::LeaseLedger(Box::new(LeaseLedger::new(admission))),
-        )
-        .unwrap();
-        tx.put(
-            RecordKey::LeasePermit(PermitId::new(admission.permit_id)),
-            Record::LeaseExecution(admission.execution.execution_generation),
-        )
-        .unwrap();
-        assert_eq!(
-            check_renewal(
-                &tx,
-                &LeaseRenewal {
-                    execution: admission.execution,
-                    ..renewal
-                },
-                &fact
-            )
-            .unwrap(),
-            Ok(())
-        );
+        let renewal = LeaseRenewal {
+            execution: admission.execution,
+            ..renewal
+        };
+        let current = LeaseLedger::new(admission)
+            .record(&renewal, 1)
+            .unwrap()
+            .unwrap();
+        tx.put(key, Record::LeaseLedger(Box::new(current))).unwrap();
+        assert!(tx.has_active_protected_execution(ACTOR).unwrap());
+        assert_eq!(check_inventory_grant(&tx, &renewal, 1), Ok(()));
+        assert_eq!(check_renewal(&tx, &renewal, &fact).unwrap(), Ok(()));
         assert_eq!(fact.asked.get(), 2);
     }
 }

@@ -10,11 +10,16 @@ fn set_fixture_epoch(path: &Path, marker: u64, committed: Option<u64>) {
         [i64::try_from(marker).unwrap()],
     )
     .unwrap();
+    write_fixture_epoch(&tx, committed);
+    tx.commit().unwrap();
+}
+
+fn write_fixture_epoch(db: &Connection, committed: Option<u64>) {
     let key = database::encode(&RecordKey::InstallationEpoch).unwrap();
-    tx.execute("DELETE FROM records WHERE key = ?1", [&key])
+    db.execute("DELETE FROM records WHERE key = ?1", [&key])
         .unwrap();
     if let Some(epoch) = committed {
-        tx.execute(
+        db.execute(
             "INSERT INTO records (key, data) VALUES (?1, ?2)",
             rusqlite::params![
                 key,
@@ -23,7 +28,6 @@ fn set_fixture_epoch(path: &Path, marker: u64, committed: Option<u64>) {
         )
         .unwrap();
     }
-    tx.commit().unwrap();
 }
 
 #[tokio::test]
@@ -97,6 +101,15 @@ async fn committed_epoch_must_match_marker_at_open() {
         }),
     );
     assert!(!fresh_path.exists());
+    let empty = SqliteStore::create_empty_member(&fresh_path, original)
+        .await
+        .unwrap();
+    empty.shutdown().await.unwrap();
+    set_fixture_epoch(&fresh_path, 2, Some(2));
+    assert_eq!(
+        Database::open(fresh_path, OpenMode::Existing(next.into()), false).err(),
+        Some(OpenError::CorruptDatabase)
+    );
 }
 
 #[tokio::test]
@@ -181,7 +194,23 @@ async fn snapshot_epoch_matches_record_identity_and_local_marker() {
     let mut rebuilt = snapshot::build(&receiver).await.unwrap();
     assert_same_snapshot(&mut current.snapshot, &mut rebuilt.snapshot);
     receiver.close().await.unwrap();
-    reopen_next().unwrap().close().await.unwrap();
+    let receiver = reopen_next().unwrap();
+    receiver
+        .run(|handle| {
+            Rows::new(&handle.connection, None)
+                .put(RecordKey::Subject(Subject::Installation), Record::Pruned)
+        })
+        .await
+        .unwrap();
+    let mut incomplete = snapshot::build(&receiver).await.unwrap();
+    assert_eq!(
+        snapshot::validate(&mut incomplete.snapshot, next, limits)
+            .err()
+            .unwrap()
+            .to_string(),
+        "snapshot committed epoch does not match snapshot identity"
+    );
+    receiver.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -266,9 +295,17 @@ async fn committed_forwarded_entry_requires_the_installation_epoch() {
         (
             1,
             crate::replication::PeerIdentity { epoch: 2, ..peer },
+            before.clone(),
+        ),
+        (
+            2,
+            crate::replication::PeerIdentity {
+                installation_id: Uuid::new_v4(),
+                ..peer
+            },
             before,
         ),
-        (2, peer, edit_name(1)),
+        (3, peer, edit_name(1)),
     ] {
         let entry = Entry {
             log_id: LogId::new(leader, index + offset),
@@ -283,5 +320,60 @@ async fn committed_forwarded_entry_requires_the_installation_epoch() {
             .unwrap();
         assert_eq!(db.run(read).await.unwrap(), (index + offset, expected));
     }
+    db.run(|handle| {
+        write_fixture_epoch(&handle.connection, Some(2));
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let entry = Entry {
+        log_id: LogId::new(leader, index + 4),
+        payload: Payload::Blank,
+    };
+    assert!(backend
+        .apply(stream::iter([Ok((entry, None))]))
+        .await
+        .is_err());
+    assert_eq!(db.run(read).await.unwrap(), (index + 3, edit_name(1)));
     db.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn protected_inventory_and_loss_observations_require_the_current_epoch() {
+    let dir = tempdir().unwrap();
+    let (store, sequence) = protected_store(&dir.path().join("store.db")).await;
+    assert_eq!(
+        store
+            .propose(sequence.admit(AT, protected_operation(4)))
+            .await
+            .unwrap(),
+        Applied::Empty.into()
+    );
+    let node = sequence.admission.execution.node;
+    let (hosts, _, _) = store.loss_detector_state().await.unwrap();
+    assert!(hosts.iter().any(|host| host.node == node));
+    store
+        .database
+        .run(move |handle| {
+            let rows = Rows::new(&handle.connection, None);
+            assert!(rows.has_active_protected_execution(node)?);
+            write_fixture_epoch(&handle.connection, Some(2));
+            assert!(!rows.has_active_protected_execution(node)?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.loss_detector_state().await,
+        Err(StoreError::Corrupt)
+    ));
+    store
+        .database
+        .run(|handle| {
+            write_fixture_epoch(&handle.connection, None);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    store.shutdown().await.unwrap();
 }

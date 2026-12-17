@@ -228,6 +228,123 @@ fn snapshot_renewal_history_checks_epoch_and_full_leadership() {
     assert!(!history.valid(crate::StoreMarker { epoch: 2, ..marker }, log(node_id, 3)));
 }
 
+#[tokio::test]
+async fn snapshot_retains_identical_renewals_from_two_same_term_leaders() {
+    use openraft::storage::{IOFlushed, RaftLogStorage, RaftStateMachine};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("store.db");
+    let (store, sequence) = crate::tests::protected_store(&path).await;
+    let marker = store.marker();
+    store.shutdown().await.unwrap();
+    let db = Database::open(path, crate::OpenMode::Existing(marker.into()), false).unwrap();
+    let (last, membership) = db
+        .run(|handle| {
+            let last = crate::raft::last_applied(&handle.connection)?.unwrap();
+            let membership: Membership = raft_state(&handle.connection, MEMBERSHIP)?.unwrap();
+            Ok((
+                last.index,
+                Revision::from_log_id(*membership.log_id().as_ref().unwrap()),
+            ))
+        })
+        .await
+        .unwrap();
+    let Command::V2(mut retry) = sequence.renew(10, Uuid::from_u128(12));
+    retry.mutation = canaveral_domain::Mutation::RenewProtectedExecution {
+        renewal: sequence.renewal,
+        committing_term: 7,
+    };
+    let command = Command::V2(retry);
+    let grant = |node_id, index| Grant {
+        authority: LeaderCommandAuthority {
+            leader: PeerIdentity {
+                node_id,
+                installation_id: marker.installation_id,
+                epoch: marker.epoch,
+                incarnation: 1,
+            },
+            term: 7,
+            membership,
+        },
+        intent: LogPosition {
+            term: 7,
+            leader: node_id,
+            index,
+        },
+        confirmation: LogPosition {
+            term: 7,
+            leader: node_id,
+            index: index + 1,
+        },
+        command: command.clone(),
+        outcome: Applied::Empty.into(),
+        roster: None,
+    };
+    let first = grant(Uuid::from_u128(1), last + 1);
+    let second = grant(Uuid::from_u128(2), last + 3);
+    let authorities = [first.authority, second.authority];
+    // At the snapshot boundary, both receipts have already been applied.
+    // Represent the covered log positions and run the real snapshot writer and installer.
+    let entries: Vec<_> = [&first, &second]
+        .into_iter()
+        .flat_map(|grant| {
+            let leader = Vote::new_committed(7, grant.authority.leader.node_id)
+                .leader_id()
+                .to_committed();
+            [grant.intent, grant.confirmation].map(|at| Entry {
+                log_id: LogId::new(leader, at.index),
+                payload: Payload::Blank,
+            })
+        })
+        .collect();
+    let mut backend = crate::raft::Backend(db.clone());
+    let (flushed, received) = Types::oneshot();
+    backend
+        .append(entries.clone(), IOFlushed::signal(flushed))
+        .await
+        .unwrap();
+    received.await.unwrap().unwrap();
+    backend
+        .apply(futures_util::stream::iter(
+            entries.into_iter().map(|entry| Ok((entry, None))),
+        ))
+        .await
+        .unwrap();
+    db.run(move |handle| {
+        save_raft_state(
+            &handle.connection,
+            HISTORY,
+            &VecDeque::from([first, second]),
+        )
+    })
+    .await
+    .unwrap();
+    let snapshot = crate::snapshot::build(&db).await.unwrap();
+    let target_dir = tempfile::tempdir().unwrap();
+    let target = Database::open(
+        target_dir.path().join("store.db"),
+        crate::OpenMode::EmptyMember(crate::StoreMarker {
+            node_id: Uuid::new_v4(),
+            ..marker
+        }),
+        false,
+    )
+    .unwrap();
+    crate::snapshot::install(&target, snapshot.meta, snapshot.snapshot)
+        .await
+        .unwrap();
+    for authority in authorities {
+        let restored =
+            retained_confirmation(&target, move |stored| stored == authority, command.clone())
+                .await
+                .unwrap()
+                .unwrap();
+        assert_eq!(restored.authority, authority);
+    }
+    target.close().await.unwrap();
+    db.close().await.unwrap();
+}
+
 pub(crate) fn history(tx: &Connection) -> StorageResult<History> {
     let mut statement = tx
         .prepare("SELECT execution_id, grant FROM renewal_confirmations")
@@ -1078,6 +1195,43 @@ pub(super) fn agrees(state: &RaftState<Types>, roster: &Membership) -> bool {
         && state.membership_state.committed().as_ref() == roster
 }
 
+async fn wait_for_fresh_heartbeats(
+    mut metrics: openraft::type_config::alias::WatchReceiverOf<Types, openraft::RaftMetrics<Types>>,
+    pinned: &Membership,
+    local: Uuid,
+    term: u64,
+    peers: &[Uuid],
+    started_after: openraft::type_config::alias::InstantOf<Types>,
+) -> std::io::Result<Vec<Uuid>> {
+    loop {
+        {
+            let state = metrics.borrow_watched();
+            if freshness_wait_superseded(&state, local, term) {
+                return Err(super::unavailable());
+            }
+            if state.current_term == term && state.current_leader == Some(local) {
+                if let Some(heartbeats) = &state.heartbeat {
+                    let acknowledgements = peers
+                        .iter()
+                        .copied()
+                        .filter(|id| {
+                            heartbeats
+                                .get(id)
+                                .copied()
+                                .flatten()
+                                .is_some_and(|sent| *sent > started_after)
+                        })
+                        .collect::<Vec<_>>();
+                    if contacted_majorities(pinned, local, acknowledgements.iter().copied()) {
+                        return Ok(acknowledgements);
+                    }
+                }
+            }
+        }
+        metrics.changed().await.map_err(|_| super::unavailable())?;
+    }
+}
+
 fn freshness_wait_superseded(
     metrics: &openraft::RaftMetrics<Types>,
     local: Uuid,
@@ -1105,6 +1259,37 @@ fn freshness_wait_exits_for_another_leader_in_the_same_term() {
     metrics.current_term = 8;
     metrics.current_leader = None;
     assert!(freshness_wait_superseded(&metrics, local, 7));
+}
+
+#[tokio::test]
+async fn heartbeat_wait_exits_on_same_term_leader_change() {
+    use openraft::async_runtime::watch::WatchSender;
+    let local = Uuid::from_u128(1);
+    let other = Uuid::from_u128(2);
+    let nodes = [local, other]
+        .into_iter()
+        .map(|id| (id, crate::raft::Member::new(id)))
+        .collect::<BTreeMap<_, _>>();
+    let roster = Membership::new(
+        None,
+        crate::raft::Voters::new(vec![[local, other].into()], nodes).unwrap(),
+    );
+    let mut metrics = openraft::RaftMetrics::<Types>::new_initial(local);
+    metrics.current_term = 7;
+    let (publish, watch) = Types::watch_channel(metrics.clone());
+    let peers = [other];
+    let wait = wait_for_fresh_heartbeats(watch, &roster, local, 7, &peers, Types::now());
+    let mut wait = std::pin::pin!(wait);
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    metrics.current_leader = Some(local);
+    publish.send(metrics.clone()).unwrap();
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    metrics.current_leader = Some(other);
+    publish.send(metrics).unwrap();
+    assert!(matches!(
+        futures_util::poll!(&mut wait),
+        std::task::Poll::Ready(Err(_))
+    ));
 }
 
 fn contacted_majorities(
@@ -1380,18 +1565,22 @@ impl SqliteStore {
             .map_err(unavailable)
     }
 
-    /// Look up the exact applied renewal in its originating term. A miss
-    /// (including an evicted confirmation) is a refusal. Use this for
-    /// same-term retries; a new term needs a fresh proposal.
+    /// Inspect a retained renewal in its originating term. The receipt
+    /// includes its full authority. Live leader retries match that authority
+    /// before selecting a receipt.
     pub async fn lookup_renewal_confirmation(
         &self,
         term: u64,
         command: &Command,
     ) -> Result<LeaderCommandReceipt, RenewalError> {
-        retained_confirmation(&self.database, term, command.clone())
-            .await
-            .map_err(unavailable)?
-            .ok_or(RenewalError::ConfirmationUnavailable)
+        retained_confirmation(
+            &self.database,
+            move |stored| stored.term == term,
+            command.clone(),
+        )
+        .await
+        .map_err(unavailable)?
+        .ok_or(RenewalError::ConfirmationUnavailable)
     }
 
     /// Return local durable attribution for a retained applied confirmation.
@@ -1519,40 +1708,15 @@ impl SqliteStore {
             if contacted_majorities(&pinned, local.node_id, []) {
                 return Ok(Vec::new());
             }
-            let mut metrics = node.metrics();
-            loop {
-                {
-                    let state = metrics.borrow_watched();
-                    if freshness_wait_superseded(&state, local.node_id, confirmation.term) {
-                        return Err(super::unavailable());
-                    }
-                    if state.current_term == confirmation.term
-                        && state.current_leader == Some(local.node_id)
-                    {
-                        if let Some(heartbeats) = &state.heartbeat {
-                            let acknowledgements = peers
-                                .iter()
-                                .copied()
-                                .filter(|id| {
-                                    heartbeats
-                                        .get(id)
-                                        .copied()
-                                        .flatten()
-                                        .is_some_and(|sent| *sent > started_after)
-                                })
-                                .collect::<Vec<_>>();
-                            if contacted_majorities(
-                                &pinned,
-                                local.node_id,
-                                acknowledgements.iter().copied(),
-                            ) {
-                                return Ok(acknowledgements);
-                            }
-                        }
-                    }
-                }
-                metrics.changed().await.map_err(|_| super::unavailable())?;
-            }
+            wait_for_fresh_heartbeats(
+                node.metrics(),
+                &pinned,
+                local.node_id,
+                confirmation.term,
+                &peers,
+                started_after,
+            )
+            .await
         })
         .await
         .map_err(unavailable)?;
@@ -1665,7 +1829,7 @@ impl SqliteStore {
 
 pub(super) async fn retained_confirmation(
     database: &Database,
-    term: u64,
+    matches_authority: impl Fn(LeaderCommandAuthority) -> bool + Send + 'static,
     command: Command,
 ) -> StorageResult<Option<LeaderCommandReceipt>> {
     let key = database
@@ -1674,7 +1838,7 @@ pub(super) async fn retained_confirmation(
     database
         .run(move |handle| {
             Ok(find_grant(&handle.connection, key, |grant| {
-                grant.authority.term == term && grant.command == command
+                matches_authority(grant.authority) && grant.command == command
             })?
             .filter(Grant::exact_roster)
             .as_ref()

@@ -2792,7 +2792,7 @@ async fn snapshot_install_preserves_renewal_identity_and_retirement() {
 }
 
 /// A store with a VM placed on its node and one protected execution of it.
-async fn protected_store(
+pub(super) async fn protected_store(
     path: &Path,
 ) -> (SqliteStore, canaveral_domain::testing::ProtectedSequence) {
     let store = create(path).await;
