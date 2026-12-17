@@ -608,7 +608,19 @@ async fn fixed_voters_with_clock(
         &voters,
     )
     .await;
-    let checkpoint = control_proof::current(&stores[0]).await.unwrap();
+    let checkpoint = tokio::time::timeout(DEADLINE, async {
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        loop {
+            tick.tick().await;
+            match control_proof::current(&stores[0]).await {
+                Ok(checkpoint) => return checkpoint,
+                Err(control_proof::Refusal::EvidenceUnavailable) => continue,
+                Err(error) => panic!("could not verify the promoted roster: {error:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the promoted roster did not return a quorum-backed checkpoint");
     wait_applied(&stores, checkpoint.position.index).await;
     let markers = stores.iter().map(SqliteStore::marker).collect::<Vec<_>>();
     for store in stores {
