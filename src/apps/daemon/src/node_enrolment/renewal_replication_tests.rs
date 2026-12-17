@@ -152,7 +152,7 @@ impl TestVoter {
         self.listener.as_ref().unwrap().local_addr().unwrap()
     }
 
-    fn path(&self) -> std::path::PathBuf {
+    pub(super) fn path(&self) -> std::path::PathBuf {
         self.directory.path().join("store/store.sqlite3")
     }
 
@@ -196,7 +196,7 @@ impl TestVoter {
     /// sessions but does not wait for their detached tasks, which hold its
     /// transport until they finish, so a reopened voter waits for that
     /// endpoint to close as the store's own restart helper does.
-    async fn options(
+    pub(super) async fn options(
         &self,
         network: &MemoryNetwork,
         first: &Self,
@@ -495,16 +495,34 @@ pub(super) async fn four_vm_voters() -> (Vec<TestVoter>, Vec<Arc<SqliteStore>>, 
 }
 
 pub(super) struct LossVoters {
+    pub(super) failover: bool,
     pub(super) now: [Arc<AtomicU64>; 3],
     pub(super) defer_confirmation: [Arc<AtomicBool>; 3],
 }
 
 impl LossVoters {
     pub(super) fn new() -> Arc<Self> {
+        Self::with_failover(false)
+    }
+
+    pub(super) fn with_failover(failover: bool) -> Arc<Self> {
         Arc::new(Self {
+            failover,
             now: std::array::from_fn(|_| Arc::new(AtomicU64::new(1))),
             defer_confirmation: std::array::from_fn(|_| Arc::new(AtomicBool::new(false))),
         })
+    }
+
+    pub(super) fn gate(&self, index: usize) -> ControlRenewalGate {
+        let clock = self.now[index].clone();
+        ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch)
+            .with_simulated_clock(move || {
+                Some(canaveral_store::replication::RenewalInstant {
+                    origin: Uuid::from_u128(880 + index as u128),
+                    elapsed_nanos: clock.load(Ordering::Acquire),
+                })
+            })
+            .with_deferred_loss_confirmation(self.defer_confirmation[index].clone())
     }
 
     pub(super) async fn start(
@@ -574,10 +592,13 @@ async fn fixed_voters_with_clock(
     )
     .await
     .unwrap();
-    let operator = tests::bootstrap_operator_with_loss_timing(
+    let operator = tests::bootstrap_operator_with_loss_policy(
         &leader,
         first.directory.path(),
-        matches!(fixture, VoterFixture::Loss(_)),
+        canaverald::LossBootstrap {
+            lab_timing: matches!(fixture, VoterFixture::Loss(_)),
+            failover: matches!(&fixture, VoterFixture::Loss(simulation) if simulation.failover),
+        },
     )
     .await;
     propose(
@@ -699,17 +720,7 @@ async fn fixed_voters_with_clock(
             .options(&network, first, OrdinaryRenewal::FixedEpoch)
             .await;
         if let VoterFixture::Loss(simulation) = &fixture {
-            let clock = simulation.now[index].clone();
-            options.gate = Arc::new(
-                ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch)
-                    .with_simulated_clock(move || {
-                        Some(canaveral_store::replication::RenewalInstant {
-                            origin: Uuid::from_u128(880 + index as u128),
-                            elapsed_nanos: clock.load(Ordering::Acquire),
-                        })
-                    })
-                    .with_deferred_loss_confirmation(simulation.defer_confirmation[index].clone()),
-            );
+            options.gate = Arc::new(simulation.gate(index));
         }
         fixed.push(
             SqliteStore::open_replicated(voter.path(), marker, options)

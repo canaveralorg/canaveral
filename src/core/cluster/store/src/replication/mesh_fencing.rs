@@ -6,8 +6,8 @@ use crate::{
 };
 use canaveral_domain::{
     persistence::{mesh_fences, Record, RecordKey, Transaction},
-    Applied, ErrorCode, MeshFences, MeshReadBack, MeshRevocation, NodeActor, NodeState, Outcome,
-    StorageResult, StoreError,
+    Applied, ErrorCode, MeshDrainBounds, MeshFences, MeshReadBack, MeshRevocation, NodeActor,
+    NodeState, Outcome, StorageResult, StoreError,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,11 @@ pub const MESH_LEASE_DURATION: Duration = Duration::from_secs(20);
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum MeshFenceCommand {
     Revoke(NodeActor),
+    RevokeLost {
+        target: NodeActor,
+        loss: canaveral_domain::LeasePosition,
+    },
+    Replace(Box<super::replacement::ReplacementCommand>),
     ReadBack {
         origin: PeerIdentity,
         survivor: NodeActor,
@@ -49,6 +54,20 @@ pub(crate) fn apply(
     let mut fences = mesh_fences(&rows)?;
     let refused = || Ok(Applied::Rejected(ErrorCode::Forbidden).into());
     match command {
+        MeshFenceCommand::RevokeLost { target, loss } => {
+            if !canaveral_domain::persistence::protected_host_failover(&rows)? {
+                return refused();
+            }
+            if !canaveral_domain::persistence::protected_host_loss(&rows, target)?
+                .is_some_and(|record| record.closes_authority() && record.confirmation == loss)
+            {
+                return Ok(Applied::Rejected(ErrorCode::NotFound).into());
+            }
+            return apply(tx, rows, position, MeshFenceCommand::Revoke(target));
+        }
+        MeshFenceCommand::Replace(command) => {
+            return super::replacement::apply(tx, rows, position, *command);
+        }
         MeshFenceCommand::Revoke(target) => {
             if fences
                 .revocations
@@ -58,7 +77,7 @@ pub(crate) fn apply(
                 return Ok(Applied::Empty.into());
             }
             if fences.revocations.len() >= MeshFences::MAX_REVOCATIONS {
-                return Ok(Applied::Rejected(ErrorCode::Unavailable).into());
+                return Ok(Applied::Rejected(ErrorCode::MeshFenceCapacity).into());
             }
             // A joint configuration, an outstanding membership operation,
             // voters and learners all stay outside this host-only path.
@@ -122,7 +141,7 @@ pub(crate) fn apply(
             if fences.read_back.len() >= MeshFences::MAX_READ_BACK
                 && !fences.read_back.contains_key(&survivor.node_id)
             {
-                return Ok(Applied::Rejected(ErrorCode::Unavailable).into());
+                return Ok(Applied::Rejected(ErrorCode::MeshFenceCapacity).into());
             }
             fences.read_back.insert(
                 survivor.node_id,
@@ -169,34 +188,6 @@ pub(crate) fn apply(
     Ok(Applied::Empty.into())
 }
 
-/// Deployment-qualified clock bounds for a survivor's mesh packet deadline.
-/// Zero clock-loss and observer-error inputs represent exact simulated clocks
-/// in this inert path. There is no production profile. A future caller must
-/// supply measured conservative allowances, including uncertainty across wake.
-#[derive(Clone, Copy, Debug)]
-pub struct MeshDrainBounds {
-    pub slow_survivor_ppm: u32,
-    pub fast_observer_ppm: u32,
-    pub survivor_clock_loss_ns: u64,
-    pub observer_error_ns: u64,
-}
-
-impl MeshDrainBounds {
-    fn wait_ns(self) -> Option<u64> {
-        if !(1..=1_000_000).contains(&self.slow_survivor_ppm) || self.fast_observer_ppm < 1_000_000
-        {
-            return None;
-        }
-        let horizon = MESH_LEASE_DURATION.as_nanos() + u128::from(self.survivor_clock_loss_ns);
-        u64::try_from(
-            (horizon * u128::from(self.fast_observer_ppm))
-                .div_ceil(u128::from(self.slow_survivor_ppm)),
-        )
-        .ok()?
-        .checked_add(self.observer_error_ns)
-    }
-}
-
 /// Observation of one committed revocation. A sample is taken after a
 /// linearizable read. An older mesh plan's challenge must predate that
 /// revocation, so a full drain from this sample bounds every old grant.
@@ -215,6 +206,27 @@ pub struct MeshExclusion {
     observed: Option<RenewalInstant>,
 }
 
+pub(super) fn all_acknowledged(
+    nodes: &[canaveral_domain::Node],
+    fences: &MeshFences,
+    target: NodeActor,
+    revision: u64,
+) -> bool {
+    nodes.iter().all(|node| {
+        node.cluster.incarnation == 1
+            && (actor(node) == target || fences.acknowledged(actor(node), revision))
+    })
+}
+
+pub(super) fn drained(bounds: MeshDrainBounds, start: RenewalInstant, now: RenewalInstant) -> bool {
+    !start.origin.is_nil()
+        && now.origin == start.origin
+        && matches!(
+            (now.elapsed_nanos.checked_sub(start.elapsed_nanos), bounds.wait_ns(MESH_LEASE_DURATION.as_nanos() as u64)),
+            (Some(elapsed), Some(wait)) if elapsed >= wait
+        )
+}
+
 impl MeshExclusion {
     pub fn all_acknowledged(&self) -> bool {
         self.pending.is_empty() && !self.older_incarnations
@@ -225,11 +237,10 @@ impl MeshExclusion {
             && self.epoch == before.epoch
             && self.revision == before.revision
             && (self.all_acknowledged()
-                || matches!((before.observed, self.observed, bounds.wait_ns()),
-                    (Some(start), Some(now), Some(wait))
-                    if !start.origin.is_nil() && now.origin == start.origin
-                        && now.elapsed_nanos.checked_sub(start.elapsed_nanos)
-                            .is_some_and(|elapsed| elapsed >= wait)))
+                || before
+                    .observed
+                    .zip(self.observed)
+                    .is_some_and(|(start, now)| drained(bounds, start, now)))
     }
 }
 
@@ -237,17 +248,26 @@ impl Replication {
     pub(super) async fn write_mesh_fence(&self, command: MeshFenceCommand) -> io::Result<Outcome> {
         self.require_voter().await?;
         self.allow_local(&[]).await?;
-        self.node()?
+        let outcome = self
+            .node()?
             .client_write(Prepared::MeshFence(Box::new(command)))
             .await
             .map_err(io::Error::other)?
             .data
-            .ok_or_else(super::unavailable)
+            .ok_or_else(super::unavailable)?;
+        if outcome == Outcome::V1(Applied::Rejected(ErrorCode::MeshFenceCapacity)) {
+            tracing::warn!(
+                condition = "mesh_fence_capacity",
+                limit = MeshFences::MAX_REVOCATIONS,
+                "mesh fencing journal cannot accept another entry"
+            );
+        }
+        Ok(outcome)
     }
 }
 
 impl SqliteStore {
-    /// Explicit, leader-local revocation. No loss or placement path calls this.
+    /// Explicit, leader-local revocation for administration.
     pub async fn revoke_mesh(&self, target: NodeActor) -> StorageResult<Outcome> {
         self.write_mesh_fence(MeshFenceCommand::Revoke(target))
             .await
@@ -270,7 +290,10 @@ impl SqliteStore {
         .await
     }
 
-    async fn write_mesh_fence(&self, command: MeshFenceCommand) -> StorageResult<Outcome> {
+    pub(super) async fn write_mesh_fence(
+        &self,
+        command: MeshFenceCommand,
+    ) -> StorageResult<Outcome> {
         let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
         timeout(lane, lane.write_mesh_fence(command)).await
     }

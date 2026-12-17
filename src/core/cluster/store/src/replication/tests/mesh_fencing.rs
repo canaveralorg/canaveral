@@ -14,7 +14,12 @@ use canaveral_domain::{
 };
 use uuid::Uuid;
 
-async fn enrol_host(store: &SqliteStore, id: u64, incarnation: u64, key: &str) -> NodeActor {
+pub(super) async fn enrol_host(
+    store: &SqliteStore,
+    id: u64,
+    incarnation: u64,
+    key: &str,
+) -> NodeActor {
     let node = NodeActor {
         node_id: Uuid::from_u128(u128::from(id)),
         incarnation,
@@ -388,11 +393,11 @@ async fn mesh_fence_capacity_preserves_tombstones_and_existing_read_back() {
         .unwrap();
     assert_eq!(
         store.revoke_mesh(target).await.unwrap(),
-        Applied::Rejected(ErrorCode::Unavailable).into()
+        Applied::Rejected(ErrorCode::MeshFenceCapacity).into()
     );
     assert_eq!(
         store.acknowledge_mesh(voter, 2).await.unwrap(),
-        Applied::Rejected(ErrorCode::Unavailable).into()
+        Applied::Rejected(ErrorCode::MeshFenceCapacity).into()
     );
     assert_eq!(
         store.acknowledge_mesh(current, 2).await.unwrap(),
@@ -462,12 +467,12 @@ async fn mesh_fence_survives_election_and_waits_for_ack_or_deadline() {
     group.stop(0).await;
     let successor = group.leader(0).await;
     let store = group.node(successor);
-    let bound = MESH_LEASE_DURATION.as_nanos() as u64;
+    let bound = MESH_LEASE_DURATION.as_nanos() as u64 + 2;
     let bounds = MeshDrainBounds {
         slow_survivor_ppm: 1_000_000,
         fast_observer_ppm: 1_000_000,
-        survivor_clock_loss_ns: 0,
-        observer_error_ns: 0,
+        survivor_clock_loss_ns: 1,
+        observer_error_ns: 1,
     };
     let early = store
         .mesh_exclusion(target, || sample(bound))
@@ -569,5 +574,65 @@ async fn mesh_fence_requires_cleanup_of_a_new_incarnation_and_key() {
     assert!(fences.allows(successor, "fresh-key"));
     assert!(!fences.allows(successor, "retired-key"));
     assert!(!fences.allows(target, "fresh-key"));
+    group.close().await;
+}
+
+#[test]
+fn mesh_drain_rejects_each_zero_allowance() {
+    let bounds = MeshDrainBounds {
+        slow_survivor_ppm: 1_000_000,
+        fast_observer_ppm: 1_000_000,
+        survivor_clock_loss_ns: 1,
+        observer_error_ns: 1,
+    };
+    let grant = MESH_LEASE_DURATION.as_nanos() as u64;
+    assert_eq!(bounds.wait_ns(grant), Some(grant + 2));
+    assert_eq!(
+        MeshDrainBounds {
+            survivor_clock_loss_ns: 0,
+            ..bounds
+        }
+        .wait_ns(grant),
+        None
+    );
+    assert_eq!(
+        MeshDrainBounds {
+            observer_error_ns: 0,
+            ..bounds
+        }
+        .wait_ns(grant),
+        None
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn mesh_revocation_refuses_a_raft_learner() {
+    let group = Group::start(409, 1).await;
+    let store = group.node(0);
+    let learner = enrol_host(store, 83, 1, "learner-mesh-key").await;
+    store
+        .raft
+        .add_learner(
+            learner.node_id,
+            crate::raft::Member::new(learner.node_id),
+            false,
+        )
+        .await
+        .unwrap();
+    let membership = store.view().await.unwrap().committed;
+    assert!(membership.peers.contains_key(&learner.node_id));
+    assert!(membership
+        .voter_sets
+        .iter()
+        .all(|voters| !voters.contains(&learner.node_id)));
+    assert_eq!(
+        store.revoke_mesh(learner).await.unwrap(),
+        Applied::Rejected(ErrorCode::Forbidden).into()
+    );
+    assert!(store
+        .mesh_exclusion(learner, || None)
+        .await
+        .unwrap()
+        .is_none());
     group.close().await;
 }

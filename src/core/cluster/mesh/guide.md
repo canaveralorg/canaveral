@@ -112,18 +112,20 @@ requires every recorded incarnation to be the first. An earlier incarnation
 of any survivor may still hold an outstanding grant. Its successor's
 acknowledgement covers only the successor. If any of these conditions is
 unmet, exclusion requires a full lease drain after a linearizable observation
-of that revocation. The drain takes deployment-qualified clock bounds and
-same-origin samples. The inert implementation permits zero clock-loss and
-observer-error allowances for exact simulated clocks. A production caller
-must supply measured conservative allowances, including wake uncertainty.
+of that revocation. The drain takes committed, deployment-qualified clock bounds and same-origin
+samples. Clock-loss and observer-error allowances must each be positive and
+include wake uncertainty. At apply, replicas check the arithmetic of the
+leader’s samples and trust that its start sample followed the revocation
+commit.
 
-Automatic loss-to-revocation, replacement and recovery remain separate
-entry points. The host-only revocation refuses voters and learners.
+D115 uses this gate for stateless protected VM replacement. The host-only
+revocation refuses voters and learners.
 Recovery can admit a fresh key for a higher incarnation after the caller
 confirms mesh exclusion and commits its cleanup confirmation. Older
 incarnations and retired keys stay excluded. The store caps revocations and
 read-back records at 1,024 entries each. At capacity it refuses new records,
 keeps every tombstone, and accepts updates to existing read-back records.
+The controller reports mesh_fence_capacity when either journal reaches its limit.
 Pruning requires durable retired-key and incarnation evidence and is deferred.
 Upgrade the control replicas and mesh workers together before exercising
 this path. Older replicas cannot apply the fencing entries or their snapshot

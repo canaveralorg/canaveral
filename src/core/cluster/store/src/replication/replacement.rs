@@ -1,0 +1,337 @@
+use super::{mesh_fencing, LeaderCommandAuthority, LossSubject, RenewalInstant};
+use crate::{database::sql_error, raft::LogId, records::Rows, SqliteStore};
+use canaveral_domain::{
+    persistence::{
+        lab_loss_timing, loss_timing_profile, mesh_fences, protected_host_failover,
+        protected_host_loss, replace_stateless_vm, replacement_receipt,
+    },
+    Actor, Applied, ErrorCode, LeaseBinding, LeasePosition, LossTimingProfile, NodeActor,
+    NodeState, Outcome, Query, QueryKind, StorageResult, StoreError, View,
+};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplacementStep {
+    Disabled,
+    ControlMember,
+    LossNotConfirmed,
+    UnqualifiedProfile,
+    MeshBoundsUnavailable,
+    Revoked,
+    WaitingForMesh,
+    Placed,
+    Complete,
+    Refused(ErrorCode),
+}
+
+#[derive(Default)]
+pub struct ReplacementObservation {
+    sample: Option<DrainObservation>,
+}
+
+#[derive(Clone, Copy)]
+struct DrainObservation {
+    authority: LeaderCommandAuthority,
+    revocation: u64,
+    profile_version: u64,
+    continuity: u64,
+    start: RenewalInstant,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ReplacementCommand {
+    authority: LeaderCommandAuthority,
+    target: NodeActor,
+    loss: LeasePosition,
+    revocation: u64,
+    profile_version: u64,
+    source: Uuid,
+    mesh: MeshProof,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+enum MeshProof {
+    Acknowledged,
+    Drained {
+        start: RenewalInstant,
+        end: RenewalInstant,
+    },
+}
+
+fn qualified_profile(rows: &Rows<'_>) -> StorageResult<Option<LossTimingProfile>> {
+    let lab = lab_loss_timing(rows)?;
+    Ok(loss_timing_profile(rows)?.filter(|profile| profile.provenance.qualifies(lab)))
+}
+
+fn subject(target: NodeActor) -> LossSubject {
+    LossSubject {
+        node_id: target.node_id,
+        incarnation: target.incarnation,
+    }
+}
+
+fn rejected(code: ErrorCode) -> Outcome {
+    Applied::Rejected(code).into()
+}
+
+pub(crate) fn apply(
+    tx: &Connection,
+    mut rows: Rows<'_>,
+    position: LogId,
+    command: ReplacementCommand,
+) -> StorageResult<Outcome> {
+    let ReplacementCommand {
+        authority,
+        target,
+        loss,
+        revocation,
+        profile_version,
+        source,
+        mesh,
+    } = command;
+    if let Some(receipt) = replacement_receipt(&rows, source)? {
+        return Ok(
+            if receipt.loss == loss && receipt.revocation == revocation {
+                Applied::StatelessReplacement(receipt).into()
+            } else {
+                rejected(ErrorCode::OperationConflict)
+            },
+        );
+    }
+    if !protected_host_failover(&rows)?
+        || position.committed_leader_id().term != authority.term
+        || position.committed_leader_id().node_id != authority.leader.node_id
+        || !super::loss_history::apply_eligible(tx, subject(target))?
+        || !rows.node(target.node_id)?.is_some_and(|node| {
+            node.cluster.incarnation == target.incarnation
+                && node.cluster.state == NodeState::Active
+                && !node.cluster.roles.control
+        })
+    {
+        return Ok(rejected(ErrorCode::Forbidden));
+    }
+    if !protected_host_loss(&rows, target)?
+        .is_some_and(|record| record.closes_authority() && record.confirmation == loss)
+    {
+        return Ok(rejected(ErrorCode::NotFound));
+    }
+    let Some(profile) =
+        qualified_profile(&rows)?.filter(|profile| profile.version == profile_version)
+    else {
+        return Ok(rejected(ErrorCode::PreconditionRequired));
+    };
+    let fences = mesh_fences(&rows)?;
+    if !fences
+        .revocations
+        .get(&revocation)
+        .is_some_and(|fence| fence.target == target)
+    {
+        return Ok(rejected(ErrorCode::VersionConflict));
+    }
+    let excluded = match mesh {
+        MeshProof::Acknowledged => {
+            let observation = canaveral_domain::read_view(
+                &rows,
+                Query {
+                    actor: Actor::Internal,
+                    at: 0,
+                    kind: QueryKind::LocalCluster,
+                },
+            )?
+            .map_err(|_| StoreError::Corrupt)?;
+            let View::LocalCluster { nodes, .. } = observation.value else {
+                return Err(StoreError::Corrupt);
+            };
+            mesh_fencing::all_acknowledged(&nodes, &fences, target, revocation)
+        }
+        // Replicas validate the arithmetic and trust the leader to sample
+        // the start after observing the committed revocation.
+        MeshProof::Drained { start, end } => profile
+            .mesh_drain
+            .is_some_and(|bounds| mesh_fencing::drained(bounds, start, end)),
+    };
+    if !excluded {
+        return Ok(rejected(ErrorCode::VersionConflict));
+    }
+    let mut admission = None;
+    rows.visit_lease_inventory(|entry| {
+        let candidate = entry.admission();
+        if candidate.execution.execution_generation != source {
+            return Ok(true);
+        }
+        if !entry.retired()
+            && candidate.execution.node == target
+            && candidate.execution.installation_id == authority.leader.installation_id
+            && candidate.execution.epoch == authority.leader.epoch
+            && candidate.binding == LeaseBinding::Vm
+        {
+            admission = Some(candidate);
+        }
+        Ok(false)
+    })?;
+    let Some(admission) = admission else {
+        return Ok(rejected(ErrorCode::PermanentPlacementStale));
+    };
+    tx.execute_batch("SAVEPOINT stateless_replacement")
+        .map_err(sql_error)?;
+    rows.track_command_writes();
+    let result = replace_stateless_vm(&mut rows, admission, loss, revocation)?;
+    match result {
+        Ok(receipt) => {
+            super::renewal::retire(tx, rows.retired_vms().iter().copied())?;
+            tx.execute_batch("RELEASE stateless_replacement")
+                .map_err(sql_error)?;
+            Ok(Applied::StatelessReplacement(receipt).into())
+        }
+        Err(code) => {
+            tx.execute_batch("ROLLBACK TO stateless_replacement; RELEASE stateless_replacement")
+                .map_err(sql_error)?;
+            Ok(rejected(code))
+        }
+    }
+}
+
+impl SqliteStore {
+    pub async fn stateless_replacement_receipt(
+        &self,
+        source: Uuid,
+    ) -> StorageResult<Option<canaveral_domain::StatelessReplacement>> {
+        self.database
+            .snapshot(move |rows| replacement_receipt(rows, source))
+            .await
+    }
+
+    /// Drive one committed boundary at a time. Only the drain observation is
+    /// volatile. A new process or leader takes a fresh sample before waiting.
+    pub async fn advance_stateless_replacement(
+        &self,
+        target: NodeActor,
+        observation: &mut ReplacementObservation,
+    ) -> StorageResult<ReplacementStep> {
+        let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
+        if !self.protected_host_failover().await? {
+            return Ok(ReplacementStep::Disabled);
+        }
+        let authority = self
+            .leader_command_authority()
+            .await
+            .map_err(|_| StoreError::Unavailable)?;
+        let Some(snapshot) = self.read_control_snapshot().await? else {
+            return Err(StoreError::Unavailable);
+        };
+        if snapshot.peers.contains_key(&target.node_id) {
+            return Ok(ReplacementStep::ControlMember);
+        }
+        let (loss, profile, source) = self
+            .database
+            .snapshot(move |rows| {
+                let loss =
+                    protected_host_loss(rows, target)?.filter(|record| record.closes_authority());
+                let profile = qualified_profile(rows)?;
+                let mut source = None;
+                rows.visit_lease_inventory(|entry| {
+                    let admission = entry.admission();
+                    if !entry.retired()
+                        && admission.execution.node == target
+                        && admission.binding == LeaseBinding::Vm
+                    {
+                        source = Some(admission.execution.execution_generation);
+                        return Ok(false);
+                    }
+                    Ok(true)
+                })?;
+                Ok((loss, profile, source))
+            })
+            .await?;
+        let Some(loss) = loss else {
+            return Ok(ReplacementStep::LossNotConfirmed);
+        };
+        let Some(profile) = profile else {
+            return Ok(ReplacementStep::UnqualifiedProfile);
+        };
+        let Some(source) = source else {
+            return Ok(ReplacementStep::Complete);
+        };
+        let Some((&revocation, _)) = snapshot
+            .mesh_fences
+            .revocations
+            .iter()
+            .find(|(_, fence)| fence.target == target)
+        else {
+            let command = mesh_fencing::MeshFenceCommand::RevokeLost {
+                target,
+                loss: loss.confirmation,
+            };
+            return match self.write_mesh_fence(command).await? {
+                Outcome::V1(Applied::Empty) => Ok(ReplacementStep::Revoked),
+                Outcome::V1(Applied::Rejected(code)) => Ok(ReplacementStep::Refused(code)),
+                _ => Err(StoreError::Corrupt),
+            };
+        };
+        let mesh = if mesh_fencing::all_acknowledged(
+            &snapshot.nodes,
+            &snapshot.mesh_fences,
+            target,
+            revocation,
+        ) {
+            MeshProof::Acknowledged
+        } else {
+            let Some(bounds) = profile.mesh_drain else {
+                return Ok(ReplacementStep::Refused(ErrorCode::PreconditionRequired));
+            };
+            let clock = self
+                .database
+                .renewal_clock()
+                .sample(lane.options.gate.as_ref());
+            let Some(now) = clock.now else {
+                observation.sample = None;
+                return Ok(ReplacementStep::WaitingForMesh);
+            };
+            let Some(start) = observation
+                .sample
+                .filter(|prior| {
+                    prior.authority == authority
+                        && prior.revocation == revocation
+                        && prior.profile_version == profile.version
+                        && prior.continuity == clock.generation
+                        && prior.start.origin == now.origin
+                        && prior.start.elapsed_nanos <= now.elapsed_nanos
+                })
+                .map(|prior| prior.start)
+            else {
+                observation.sample = Some(DrainObservation {
+                    authority,
+                    revocation,
+                    profile_version: profile.version,
+                    continuity: clock.generation,
+                    start: now,
+                });
+                return Ok(ReplacementStep::WaitingForMesh);
+            };
+            if !mesh_fencing::drained(bounds, start, now) {
+                return Ok(ReplacementStep::WaitingForMesh);
+            }
+            MeshProof::Drained { start, end: now }
+        };
+        match self
+            .write_mesh_fence(mesh_fencing::MeshFenceCommand::Replace(Box::new(
+                ReplacementCommand {
+                    authority,
+                    target,
+                    loss: loss.confirmation,
+                    revocation,
+                    profile_version: profile.version,
+                    source,
+                    mesh,
+                },
+            )))
+            .await?
+        {
+            Outcome::V1(Applied::StatelessReplacement(_)) => Ok(ReplacementStep::Placed),
+            Outcome::V1(Applied::Rejected(code)) => Ok(ReplacementStep::Refused(code)),
+            _ => Err(StoreError::Corrupt),
+        }
+    }
+}

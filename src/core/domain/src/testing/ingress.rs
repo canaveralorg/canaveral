@@ -26,6 +26,7 @@ pub async fn ingress_conformance_at_checkpoint<F, Fut>(
         None,
         Mutation::Initialise {
             lab_loss_timing: false,
+            protected_host_failover: false,
             installation_id: id(1),
             node_id: node.node_id,
             installation_name: "Test installation".into(),

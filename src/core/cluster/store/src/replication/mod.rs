@@ -81,7 +81,10 @@ pub use loss_retention::{LossRetentionHealth, LossRetentionLimits};
 mod membership;
 pub(crate) mod membership_seal;
 pub(crate) mod mesh_fencing;
-pub use mesh_fencing::{MeshDrainBounds, MeshExclusion, MESH_LEASE_DURATION};
+mod replacement;
+pub use canaveral_domain::MeshDrainBounds;
+pub use mesh_fencing::{MeshExclusion, MESH_LEASE_DURATION};
+pub use replacement::{ReplacementObservation, ReplacementStep};
 
 pub(crate) use control::{
     abort_control_intent, applied_trust, apply_control_membership, commit_control_intent,

@@ -169,6 +169,15 @@ impl Journal {
             #[cfg(test)]
             None,
         );
+        if canaveral_domain::persistence::protected_host_authority_closed(
+            &rows,
+            canaveral_domain::NodeActor {
+                node_id: request.target.node_id,
+                incarnation: request.target.incarnation,
+            },
+        )? {
+            return Ok(None);
+        }
         let Some(hold_nanos) = gate
             .authorize_promise(&request, vote.leader_id().term, &GateState::new(tx), &rows)
             .map_err(|_| StoreError::Unavailable)?

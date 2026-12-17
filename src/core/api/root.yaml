@@ -283,7 +283,7 @@ components:
                   status:
                     const: 503
                   code:
-                    enum: [unavailable, ephemeral_clock_unavailable, service_clock_unavailable, capability_unavailable, capability_remote, capability_channel_lost, capability_publish_uncertain, lease_key_claim_raced, voter_required, loss_retention_full, control_quorum_unavailable, control_leader_required, control_leader_address_unavailable, hostname_wrapping_key_unavailable]
+                    enum: [unavailable, ephemeral_clock_unavailable, service_clock_unavailable, capability_unavailable, capability_remote, capability_channel_lost, capability_publish_uncertain, lease_key_claim_raced, voter_required, mesh_fence_capacity, loss_retention_full, control_quorum_unavailable, control_leader_required, control_leader_address_unavailable, hostname_wrapping_key_unavailable]
   schemas:
     ImageRef:
       type: object
@@ -609,6 +609,7 @@ components:
         - internal
         - unavailable
         - voter_required
+        - mesh_fence_capacity
         - loss_retention_full
         - control_quorum_unavailable
         - control_leader_required

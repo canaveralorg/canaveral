@@ -208,6 +208,7 @@ fn internal_bound(
     match mutation {
         Mutation::Initialise {
             lab_loss_timing: false,
+            protected_host_failover: false,
             installation_id,
             node_id,
             ..

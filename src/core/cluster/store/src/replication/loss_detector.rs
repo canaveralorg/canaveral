@@ -17,6 +17,7 @@ pub struct ProtectedHostObservation {
     pub host_only: bool,
     pub profile_covers_inventory: bool,
     pub loss_recorded: bool,
+    pub authority_closed: bool,
 }
 
 #[derive(Default)]
@@ -68,17 +69,26 @@ impl SqliteStore {
                     }) else {
                         continue;
                     };
+                    let loss = protected_host_loss(rows, node)?;
                     observations.push(ProtectedHostObservation {
                         node,
                         execution,
                         liveness: protected_host_liveness(rows, node)?,
                         host_only: !row.cluster.roles.control && !row.cluster.roles.host.is_empty(),
                         profile_covers_inventory: !host.missing_bounds,
-                        loss_recorded: protected_host_loss(rows, node)?.is_some(),
+                        loss_recorded: loss.is_some(),
+                        authority_closed: loss.is_some_and(|loss| loss.closes_authority()),
                     });
                 }
                 Ok((observations, profile, lab_loss_timing(rows)?))
             })
+            .await
+    }
+
+    /// Read the immutable failover policy committed at installation bootstrap.
+    pub async fn protected_host_failover(&self) -> StorageResult<bool> {
+        self.database
+            .snapshot(|rows| canaveral_domain::persistence::protected_host_failover(rows))
             .await
     }
 

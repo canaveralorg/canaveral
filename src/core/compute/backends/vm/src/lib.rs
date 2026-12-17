@@ -236,10 +236,14 @@ pub struct ReservedRun {
 
 impl ReservedRun {
     pub fn new(instance: InstanceHandle) -> Self {
+        Self::with_generation(instance, Uuid::new_v4())
+    }
+
+    pub fn with_generation(instance: InstanceHandle, generation: Uuid) -> Self {
         Self {
             reference: RunRef {
                 instance,
-                generation: Uuid::new_v4(),
+                generation,
             },
         }
     }

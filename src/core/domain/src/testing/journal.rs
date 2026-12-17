@@ -261,6 +261,7 @@ pub fn first_release_journal() -> Vec<JournalStep> {
         None,
         Mutation::Initialise {
             lab_loss_timing: false,
+            protected_host_failover: false,
             installation_id: INSTALLATION_ID,
             node_id: NODE_ID,
             installation_name: "First release".into(),

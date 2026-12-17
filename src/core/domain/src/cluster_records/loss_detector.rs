@@ -39,6 +39,38 @@ pub struct ExecutionLossBounds {
     pub controller_error_ns: u64,
 }
 
+/// Conservative mesh packet-deadline clock bounds, qualified by the deployment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MeshDrainBounds {
+    pub slow_survivor_ppm: u32,
+    pub fast_observer_ppm: u32,
+    pub survivor_clock_loss_ns: u64,
+    pub observer_error_ns: u64,
+}
+
+impl MeshDrainBounds {
+    pub fn valid(self) -> bool {
+        (1..=1_000_000).contains(&self.slow_survivor_ppm)
+            && self.fast_observer_ppm >= 1_000_000
+            && self.survivor_clock_loss_ns > 0
+            && self.observer_error_ns > 0
+    }
+
+    pub fn wait_ns(self, lease_nanos: u64) -> Option<u64> {
+        if !self.valid() {
+            return None;
+        }
+        let horizon = u128::from(lease_nanos) + u128::from(self.survivor_clock_loss_ns);
+        u64::try_from(
+            (horizon * u128::from(self.fast_observer_ppm))
+                .div_ceil(u128::from(self.slow_survivor_ppm)),
+        )
+        .ok()?
+        .checked_add(self.observer_error_ns)
+    }
+}
+
 /// Operator-supplied cluster configuration. Keys identify exact execution
 /// generations, including retired admissions whose grant can still drain.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -48,6 +80,8 @@ pub struct LossTimingProfile {
     pub provenance: LossTimingProvenance,
     pub evidence: String,
     pub executions: BTreeMap<Uuid, ExecutionLossBounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_drain: Option<MeshDrainBounds>,
 }
 
 impl LossTimingProfile {
@@ -56,6 +90,7 @@ impl LossTimingProfile {
             && !self.evidence.trim().is_empty()
             && self.evidence.len() <= 2048
             && !self.evidence.chars().any(char::is_control)
+            && self.mesh_drain.is_none_or(MeshDrainBounds::valid)
             && (self.provenance == LossTimingProvenance::Unqualified || !self.executions.is_empty())
             && self.executions.iter().all(|(id, bounds)| {
                 !id.is_nil()
@@ -78,8 +113,9 @@ pub fn protected_host_liveness(
 }
 
 pub(crate) fn protected_host_suspect(reader: &dyn Reader, node: NodeActor) -> StorageResult<bool> {
-    Ok(protected_host_liveness(reader, node)?.suspect()
-        && reader.has_active_protected_execution(node)?)
+    Ok(protected_host_authority_closed(reader, node)?
+        || (protected_host_liveness(reader, node)?.suspect()
+            && reader.has_active_protected_execution(node)?))
 }
 
 pub fn loss_timing_profile(reader: &dyn Reader) -> StorageResult<Option<LossTimingProfile>> {
@@ -100,6 +136,15 @@ pub fn lab_loss_timing(reader: &dyn Reader) -> StorageResult<bool> {
     }
 }
 
+/// Only installation bootstrap can opt in to protected host failover.
+pub fn protected_host_failover(reader: &dyn Reader) -> StorageResult<bool> {
+    match reader.get(&RecordKey::ProtectedHostFailover)? {
+        None => Ok(false),
+        Some(Record::ProtectedHostFailover) => Ok(true),
+        _ => Err(StoreError::Corrupt),
+    }
+}
+
 impl LossTimingProvenance {
     pub fn qualifies(self, lab: bool) -> bool {
         matches!(
@@ -109,8 +154,8 @@ impl LossTimingProvenance {
     }
 }
 
-/// A decision record only. Its confirmation identity and operation survive
-/// loss-log retention release and snapshot installation.
+/// The committed decision and, when enabled, its execution cutoff. The
+/// exact confirmation and earlier inert receipt survive snapshot installation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProtectedHostLoss {
@@ -118,6 +163,24 @@ pub struct ProtectedHostLoss {
     pub confirmation: crate::LeasePosition,
     pub provenance: LossTimingProvenance,
     pub evidence: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prior_inert: Option<Box<Self>>,
+}
+
+impl ProtectedHostLoss {
+    pub fn closes_authority(&self) -> bool {
+        matches!(&self.command, crate::Command::V2(body) if matches!(
+            body.mutation,
+            crate::Mutation::DeclareProtectedHostLost { close_authority: true, .. }
+        ))
+    }
+}
+
+pub fn protected_host_authority_closed(
+    reader: &dyn Reader,
+    node: NodeActor,
+) -> StorageResult<bool> {
+    Ok(protected_host_loss(reader, node)?.is_some_and(|loss| loss.closes_authority()))
 }
 
 pub fn protected_host_loss(
@@ -153,17 +216,29 @@ pub fn lookup_protected_host_loss(
 ) -> StorageResult<Option<crate::Outcome>> {
     use crate::{Applied, Command, ErrorCode, Mutation};
     let Command::V2(body) = command;
-    let Mutation::DeclareProtectedHostLost { node, .. } = body.mutation else {
+    let Mutation::DeclareProtectedHostLost {
+        node,
+        close_authority,
+        ..
+    } = body.mutation
+    else {
         return Ok(None);
     };
     if !bound_loss_operation(body) {
         return Ok(Some(Applied::Rejected(ErrorCode::OperationConflict).into()));
     }
-    Ok(protected_host_loss(reader, node)?.map(|record| {
-        if record.command == *command {
-            Applied::Empty.into()
+    Ok(protected_host_loss(reader, node)?.and_then(|record| {
+        if record.command == *command
+            || record
+                .prior_inert
+                .as_ref()
+                .is_some_and(|prior| prior.command == *command)
+        {
+            Some(Applied::Empty.into())
+        } else if close_authority && !record.closes_authority() {
+            None
         } else {
-            Applied::Rejected(ErrorCode::OperationConflict).into()
+            Some(Applied::Rejected(ErrorCode::OperationConflict).into())
         }
     }))
 }
@@ -181,15 +256,18 @@ pub fn protected_host_loss_target(
         execution,
         expected,
         profile_version,
+        close_authority,
     } = body.mutation
     else {
         return Ok(false);
     };
     let lab = lab_loss_timing(reader)?;
     Ok(bound_loss_operation(body)
+        && (!close_authority || protected_host_failover(reader)?)
         && expected.suspect()
         && protected_host_liveness(reader, node)? == expected
-        && protected_host_loss(reader, node)?.is_none()
+        && protected_host_loss(reader, node)?
+            .is_none_or(|record| close_authority && !record.closes_authority())
         && crate::persistence::node_row(reader, node.node_id)?.is_some_and(|row| {
             row.cluster.incarnation == node.incarnation
                 && row.cluster.state == NodeState::Active
@@ -207,7 +285,7 @@ pub fn protected_host_loss_target(
 }
 
 /// Called only by the store adapter when applying a committed, classified
-/// loss confirmation. This writes neither node state nor revocation authority.
+/// loss confirmation. The enabled decision is also the execution cutoff.
 pub fn record_protected_host_loss(
     transaction: &mut dyn crate::Transaction,
     command: &crate::Command,
@@ -225,6 +303,7 @@ pub fn record_protected_host_loss(
         return Ok(Applied::Rejected(ErrorCode::InvalidRequest).into());
     }
     let profile = loss_timing_profile(&*transaction)?.ok_or(StoreError::Corrupt)?;
+    let prior_inert = protected_host_loss(transaction, node)?.map(Box::new);
     transaction.put(
         RecordKey::ProtectedHostLoss(node),
         Record::ProtectedHostLoss(Box::new(ProtectedHostLoss {
@@ -232,6 +311,7 @@ pub fn record_protected_host_loss(
             confirmation,
             provenance: profile.provenance,
             evidence: profile.evidence,
+            prior_inert,
         })),
     )?;
     Ok(Applied::Empty.into())

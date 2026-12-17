@@ -1321,6 +1321,28 @@ pub(in crate::apply) fn lease_revision(
     Ok(ledger.revision)
 }
 
+pub(in crate::apply) fn replacement_reservation(
+    reader: &impl Reader,
+    workload: Uuid,
+) -> StorageResult<Option<PermanentReservation>> {
+    match reader.get(&RecordKey::PermanentReservation(workload))? {
+        Some(Record::PermanentReservation(reservation)) => Ok(Some(reservation)),
+        None => Ok(None),
+        _ => Err(StoreError::Corrupt),
+    }
+}
+
+pub(in crate::apply) fn mark_replaced_vm_fenced(
+    tx: &mut impl Transaction,
+    permit: ReportPermit,
+    loss: u64,
+) -> StorageResult<()> {
+    tx.put(
+        RecordKey::PermanentExecutionFence(permit.id),
+        Record::ExecutionRevision(loss),
+    )
+}
+
 /// Cluster's half of an unassignment: releases the reservation and prunes
 /// the assignment index. `None` when the ledger already moved past it.
 pub(in crate::apply) fn unassign(

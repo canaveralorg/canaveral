@@ -84,6 +84,11 @@ pub(in crate::apply) fn prepare(
                 .placement_for(resource.project, &target)
                 .ok_or(ErrorCode::InvalidRequest)?;
             let workload_id = permanent_assignment(*object, *replica);
+            let slot = PermanentSlot {
+                object: *object,
+                replica: *replica,
+                generation: *generation,
+            };
             let mut plan = assign(
                 reader,
                 holds,
@@ -92,21 +97,9 @@ pub(in crate::apply) fn prepare(
                 *expected_revision,
                 workload_id,
                 &request,
-                Some(&PermanentSlot {
-                    object: *object,
-                    replica: *replica,
-                    generation: *generation,
-                }),
+                Some(&slot),
             )?;
-            plan.put(
-                RecordKey::PermanentReservation(workload_id),
-                Record::PermanentReservation(PermanentReservation {
-                    object: *object,
-                    replica: *replica,
-                    generation: *generation,
-                    node: *node,
-                }),
-            );
+            record_permanent_assignment(&mut plan, workload_id, slot, *node);
             Ok(plan)
         }
         Mutation::Assign {
@@ -154,6 +147,23 @@ pub(in crate::apply) fn prepare(
         }
         _ => Err(StoreError::Corrupt.into()),
     }
+}
+
+pub(super) fn record_permanent_assignment(
+    plan: &mut Plan,
+    workload: Uuid,
+    slot: PermanentSlot,
+    node: NodeActor,
+) {
+    plan.put(
+        RecordKey::PermanentReservation(workload),
+        Record::PermanentReservation(PermanentReservation {
+            object: slot.object,
+            replica: slot.replica,
+            generation: slot.generation,
+            node,
+        }),
+    );
 }
 
 /// A refusal kept as data, so Cluster applies it in its own order. Store
@@ -263,7 +273,7 @@ fn fence(
 /// Cluster releases the reservation, then Network retires the workload's
 /// project address. Network reads the committed reservation and revision,
 /// not the rows this plan prunes.
-fn unassign(
+pub(super) fn unassign(
     reader: &impl Reader,
     node: NodeActor,
     workload_id: Uuid,

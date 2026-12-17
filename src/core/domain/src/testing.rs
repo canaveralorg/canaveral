@@ -288,6 +288,7 @@ pub async fn store_conformance_at_with_clock<S: Store>(
     let bootstrap = setup(at, 1);
     let initialise = Mutation::Initialise {
         lab_loss_timing: false,
+        protected_host_failover: false,
         installation_id: id(1),
         node_id: id(1),
         installation_name: "Test installation".into(),

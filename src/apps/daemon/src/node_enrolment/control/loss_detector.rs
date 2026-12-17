@@ -3,7 +3,9 @@ use canaveral_domain::{
     LossTimingProvenance, Mutation, NodeActor, Outcome,
 };
 use canaveral_store::{
-    replication::{LeaderCommandAuthority, ProtectedHostObservation},
+    replication::{
+        LeaderCommandAuthority, ProtectedHostObservation, ReplacementObservation, ReplacementStep,
+    },
     SqliteStore,
 };
 use canaveral_supervisor::{renewal::HEARTBEAT_INTERVAL, BootClock, Instant};
@@ -41,8 +43,60 @@ pub(crate) async fn run(
 ) {
     let clock = BootClock::open();
     let mut reports = BTreeMap::new();
+    let mut replacements = BTreeMap::new();
     loop {
-        observe_interval(store, clock.as_ref(), profile, loss_enabled, &mut reports).await;
+        // A replica can start before it has applied the installation bootstrap.
+        let failover = store.protected_host_failover().await.unwrap_or(false);
+        if !loss_enabled && !failover && profile.is_none() {
+            tokio::time::sleep(HEARTBEAT_INTERVAL).await;
+            continue;
+        }
+        observe_interval(
+            store,
+            clock.as_ref(),
+            profile,
+            loss_enabled || failover,
+            failover,
+            &mut reports,
+        )
+        .await;
+        if failover {
+            advance_replacements(store, &mut replacements).await;
+        }
+    }
+}
+
+async fn advance_replacements(
+    store: &SqliteStore,
+    pending: &mut BTreeMap<NodeActor, (ReplacementObservation, Option<ReplacementStep>)>,
+) {
+    if store.leader_command_authority().await.is_err() {
+        pending.clear();
+        return;
+    }
+    let Ok((hosts, _, _)) = store.loss_detector_state().await else {
+        return;
+    };
+    let closed: BTreeSet<_> = hosts
+        .iter()
+        .filter(|host| host.authority_closed)
+        .map(|host| host.node)
+        .collect();
+    pending.retain(|node, _| closed.contains(node));
+    for node in closed {
+        let (observation, previous) = pending.entry(node).or_default();
+        let step = store
+            .advance_stateless_replacement(node, observation)
+            .await
+            .unwrap_or(ReplacementStep::Refused(
+                canaveral_domain::ErrorCode::Unavailable,
+            ));
+        if previous.replace(step) != Some(step) {
+            tracing::info!(
+                condition = "protected_vm_replacement",
+                node = %node.node_id, incarnation = node.incarnation, ?step
+            );
+        }
     }
 }
 
@@ -51,13 +105,23 @@ async fn observe_interval(
     clock: Option<&BootClock>,
     configured: Option<&LossTimingProfile>,
     loss_enabled: bool,
+    failover: bool,
     reports: &mut BTreeMap<NodeActor, LossAttempt>,
 ) {
     let observation = match observe(store, configured).await {
         Some((authority, hosts, committed, lab)) => {
             // A slow loss proposal delays the next full silence sample. It cannot age hosts early.
             if loss_enabled {
-                report_suspects(store, authority, &hosts, committed.as_ref(), lab, reports).await;
+                report_suspects(
+                    store,
+                    authority,
+                    &hosts,
+                    committed.as_ref(),
+                    lab,
+                    failover,
+                    reports,
+                )
+                .await;
             }
             clock
                 .and_then(BootClock::sample_non_decreasing)
@@ -151,15 +215,18 @@ async fn report_suspects(
     hosts: &[ProtectedHostObservation],
     profile: Option<&LossTimingProfile>,
     lab: bool,
+    failover: bool,
     reports: &mut BTreeMap<NodeActor, LossAttempt>,
 ) {
     let mut suspects = BTreeSet::new();
-    for host in hosts
-        .iter()
-        .filter(|host| host.liveness.suspect() && host.host_only && !host.loss_recorded)
-    {
+    for host in hosts.iter().filter(|host| {
+        host.liveness.suspect()
+            && host.host_only
+            && !host.authority_closed
+            && (!host.loss_recorded || failover)
+    }) {
         suspects.insert(host.node);
-        let outcome = attempt_loss(store, authority, host, profile, lab).await;
+        let outcome = attempt_loss(store, authority, host, profile, lab, failover).await;
         if reports.insert(host.node, outcome) != Some(outcome) {
             tracing::info!(
                 condition = outcome.condition(),
@@ -178,6 +245,7 @@ async fn attempt_loss(
     host: &ProtectedHostObservation,
     committed: Option<&LossTimingProfile>,
     lab: bool,
+    failover: bool,
 ) -> LossAttempt {
     let Some(profile) = committed else {
         return LossAttempt::NoQualifiedTimingProfile;
@@ -192,7 +260,7 @@ async fn attempt_loss(
     if !host.profile_covers_inventory {
         return LossAttempt::MissingExecutionBounds;
     }
-    let proposal = loss_command(host, profile.version);
+    let proposal = loss_command(host, profile.version, failover);
     if store
         .propose_leader_command(authority, proposal.clone())
         .await
@@ -208,12 +276,17 @@ async fn attempt_loss(
     }
 }
 
-fn loss_command(host: &ProtectedHostObservation, profile_version: u64) -> Command {
+fn loss_command(
+    host: &ProtectedHostObservation,
+    profile_version: u64,
+    close_authority: bool,
+) -> Command {
     command(Mutation::DeclareProtectedHostLost {
         node: host.node,
         execution: host.execution,
         expected: host.liveness,
         profile_version,
+        close_authority,
     })
 }
 
@@ -267,3 +340,6 @@ mod tests;
 
 #[cfg(test)]
 mod turnover;
+
+#[cfg(test)]
+mod replacement;

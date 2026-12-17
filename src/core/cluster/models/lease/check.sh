@@ -122,6 +122,9 @@ LossCommitOverwrite inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact
 LossCommitRenewed inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:Spec
 LossComposition inv:ExactCommit inv:ExactMatch inv:MajorityAfterDrain inv:PinsExact inv:RecordedAfterDrain inv:ReplacementAfterDrain spec:Spec
 LossCompositionCompletion spec:Spec
+LossCutoff inv:ClosedLossRetainsAuthority inv:NoDuplicate inv:PlacementRequiresProof spec:Spec
+LossCutoffDuplicate inv:NoDuplicate spec:Spec
+LossCutoffProof inv:PlacementRequiresProof spec:Spec
 LossDrain inv:Guarantee spec:Spec
 LossDrainTurnover inv:Guarantee spec:Spec
 LossDrainTurnoverWake inv:Guarantee spec:Spec
@@ -302,6 +305,19 @@ proofs() {
         check LossCommitOverwrite LossCommit none "$target" "$target"
     done
     check LossCommitRenewed LossCommit none NoRenewedTurnover NoRenewedTurnover
+    check LossCutoff LossCutoff none pass
+    check LossCutoff LossCutoff renew-after-loss NoDuplicate
+    check LossCutoffDuplicate LossCutoff use-inert-loss NoDuplicate
+    for mutation in skip-loss skip-revocation skip-gate; do
+        check LossCutoffDuplicate LossCutoff "$mutation" NoDuplicate
+    done
+    # These are policy mutants. Their replacements can still be physically exclusive.
+    for mutation in default-enabled skip-profile allow-voter allow-learner local-enable; do
+        check LossCutoffProof LossCutoff "$mutation" PlacementRequiresProof
+    done
+    check LossCutoff LossCutoff local-disable ClosedLossRetainsAuthority
+    check LossCutoff LossCutoff none NoReplacement NoReplacement
+    check LossCutoff LossCutoff none NoReplacementUnderSecondLeader NoReplacementUnderSecondLeader
     check LossPhases LossPhases none pass
     for mutation in unapplied-predecessor reuse-intent; do
         check LossPhases LossPhases "$mutation" Assigned

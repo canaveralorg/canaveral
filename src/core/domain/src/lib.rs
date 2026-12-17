@@ -39,6 +39,7 @@ pub use wire::{WatchMessage, WatchRefusal};
 // the crate-private globs above; only the items named below are public, at the
 // `canaveral_domain::X` paths callers already use. The inventory is listed in
 // docs/api-contract.md.
+pub use apply::compose::StatelessReplacement;
 pub use canaveral_domain_cluster::{
     control_authority_lost, eligible_control_learner, member_write_needs_membership,
     permanent_assignment, valid_mesh_endpoint, Bucket, CapacityLedger, ControlCaIssuer,
@@ -89,8 +90,8 @@ pub use canaveral_domain_storage::{
 pub use cluster_records::{
     check_lease_renewal, control_relay_allows, loss_detector_operation, may_retire_vm,
     relay_authority, remove_control_authority, retired_container_execution, terminal_remote_work,
-    ExecutionLossBounds, LossTimingProfile, LossTimingProvenance, ProtectedHostLiveness,
-    ProtectedHostLoss, RelayAuthority,
+    ExecutionLossBounds, LossTimingProfile, LossTimingProvenance, MeshDrainBounds,
+    ProtectedHostLiveness, ProtectedHostLoss, RelayAuthority,
 };
 pub use container::{
     absolute_guest_path, container_launch_digest, plan_visit, process_arguments_valid,

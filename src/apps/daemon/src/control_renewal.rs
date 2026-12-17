@@ -654,12 +654,14 @@ mod tests {
                     silent_intervals: 3,
                 },
                 profile_version: 1,
+                close_authority: false,
             },
         });
         let gate = ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch);
         let mut rows = TimingRows {
             lab: false,
             profile: LossTimingProfile {
+                mesh_drain: None,
                 version: 1,
                 provenance: LossTimingProvenance::MeasuredLab,
                 evidence: "synthetic lab measurement".into(),

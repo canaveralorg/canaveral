@@ -400,10 +400,23 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
     /// Persist the placement challenge before exposing the new generation.
     /// Dropping the reservation abandons this generation permanently.
     pub fn reserve_start(&mut self) -> Result<(ReservedRun, Heartbeat), Outcome> {
-        if self.owner.is_none() || self.report().inventory.state() != VmState::Stopped {
+        self.reserve_start_generation(None)
+    }
+
+    pub fn reserve_start_generation(
+        &mut self,
+        generation: Option<Uuid>,
+    ) -> Result<(ReservedRun, Heartbeat), Outcome> {
+        if self.owner.is_none()
+            || self.report().inventory.state() != VmState::Stopped
+            || generation.is_some_and(|generation| generation.is_nil())
+        {
             return Err(Outcome::StartRefused);
         }
-        let reserved = ReservedRun::new(self.instance.clone());
+        let reserved = ReservedRun::with_generation(
+            self.instance.clone(),
+            generation.unwrap_or_else(Uuid::new_v4),
+        );
         self.record_placement_request()?;
         let heartbeat = self
             .machine

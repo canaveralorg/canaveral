@@ -135,6 +135,9 @@ pub struct Settings {
     /// Enable execution renewal on a stable, fixed control roster.
     #[arg(long, env = "CANAVERAL_CORE_ORDINARY_RENEWAL", action = clap::ArgAction::Set)]
     pub ordinary_renewal: Option<bool>,
+    /// Opt a new replicated installation into protected host failover at bootstrap.
+    #[arg(long, env = "CANAVERAL_CORE_PROTECTED_HOST_FAILOVER", action = clap::ArgAction::Set)]
+    pub protected_host_failover: Option<bool>,
     /// Maximum age of a quorum probe when signing a protected renewal.
     #[arg(long, env = "CANAVERAL_CORE_RENEWAL_FRESHNESS_SECONDS")]
     pub renewal_freshness_seconds: Option<u64>,

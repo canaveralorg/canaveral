@@ -6,7 +6,7 @@ use canaveral_api::OperationId;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-mod compose;
+pub(crate) mod compose;
 pub(crate) mod compute;
 mod container;
 mod endpoint_projection;
@@ -192,7 +192,10 @@ pub enum RecordKey {
     ProtectedHostLiveness(NodeActor),
     LossTimingProfile,
     ProtectedHostLoss(NodeActor),
+    StatelessReplacement(Uuid),
+    ReplacementGeneration(Version),
     LabLossTiming,
+    ProtectedHostFailover,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -437,7 +440,9 @@ pub enum Record {
     ProtectedHostLiveness(crate::ProtectedHostLiveness),
     LossTimingProfile(Box<crate::LossTimingProfile>),
     ProtectedHostLoss(Box<crate::ProtectedHostLoss>),
+    StatelessReplacement(crate::StatelessReplacement),
     LabLossTiming,
+    ProtectedHostFailover,
 }
 
 /// The caller supplies one transaction/snapshot for the entire call. Results

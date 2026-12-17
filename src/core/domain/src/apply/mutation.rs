@@ -14,7 +14,10 @@ pub(super) use cluster::{
 pub(super) use cluster::view as cluster_view;
 // Cluster's reservation port for Environment, with `cluster_view::node_at`,
 // `assignment_reserved` and `compose::cluster`'s assignment handoff.
-pub(super) use cluster::{could_ever_place, expect_ledger_revision, placement_nodes};
+pub(super) use cluster::{
+    could_ever_place, expect_ledger_revision, mark_replaced_vm_fenced, placement_nodes,
+    replacement_reservation,
+};
 // Only `compose::cluster` calls Cluster's own command handler.
 pub(super) use cluster::prepare as cluster_commands;
 // Cluster's handlers still find objects through Identity's tenant lookup.
@@ -630,6 +633,7 @@ pub(super) fn prepare(
         }
         Mutation::Initialise {
             lab_loss_timing,
+            protected_host_failover,
             installation_id,
             node_id,
             installation_name,
@@ -653,6 +657,12 @@ pub(super) fn prepare(
             );
             if *lab_loss_timing {
                 plan.put(RecordKey::LabLossTiming, Record::LabLossTiming);
+            }
+            if *protected_host_failover {
+                plan.put(
+                    RecordKey::ProtectedHostFailover,
+                    Record::ProtectedHostFailover,
+                );
             }
             plan.upsert(
                 Subject::Installation,

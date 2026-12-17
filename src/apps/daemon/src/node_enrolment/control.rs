@@ -4814,21 +4814,22 @@ mod tests {
     }
 
     pub(super) async fn bootstrap_operator(store: &SqliteStore, directory: &Path) -> Actor {
-        bootstrap_operator_with_loss_timing(store, directory, false).await
+        bootstrap_operator_with_loss_policy(store, directory, canaverald::LossBootstrap::default())
+            .await
     }
 
-    pub(super) async fn bootstrap_operator_with_loss_timing(
+    pub(super) async fn bootstrap_operator_with_loss_policy(
         store: &SqliteStore,
         directory: &Path,
-        lab: bool,
+        loss: canaverald::LossBootstrap,
     ) -> Actor {
-        let loaded = canaverald::initialise_durable_with_loss_timing(
+        let loaded = canaverald::initialise_durable_with_loss_policy(
             store,
             directory,
             "Fixture",
             "Control",
             false,
-            lab,
+            loss,
             |_| Ok(()),
         )
         .await

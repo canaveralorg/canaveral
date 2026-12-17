@@ -450,6 +450,34 @@ impl ProtectedVmHost {
         trust: &HostRenewalTrust,
         authorize: impl FnOnce(Heartbeat) -> Option<(LeaseAdmission, VerifiedEnvelope)>,
     ) -> Result<(RunRef, LeaseAdmission), ProtectedRefusal> {
+        self.launch_renewable(binding, work, None, trust, authorize)
+    }
+
+    /// Use the execution generation reserved in the committed replacement receipt.
+    pub fn launch_replacement_with_renewal<D: Driver + 'static>(
+        &self,
+        binding: &mut DriverBinding<'_, D, FileStore>,
+        receipt: canaveral_domain::StatelessReplacement,
+        trust: &HostRenewalTrust,
+        authorize: impl FnOnce(Heartbeat) -> Option<(LeaseAdmission, VerifiedEnvelope)>,
+    ) -> Result<(RunRef, LeaseAdmission), ProtectedRefusal> {
+        self.launch_renewable(
+            binding,
+            receipt.work,
+            Some(receipt.execution_generation),
+            trust,
+            authorize,
+        )
+    }
+
+    fn launch_renewable<D: Driver + 'static>(
+        &self,
+        binding: &mut DriverBinding<'_, D, FileStore>,
+        work: PermanentWork,
+        generation: Option<Uuid>,
+        trust: &HostRenewalTrust,
+        authorize: impl FnOnce(Heartbeat) -> Option<(LeaseAdmission, VerifiedEnvelope)>,
+    ) -> Result<(RunRef, LeaseAdmission), ProtectedRefusal> {
         let _lock = self.lock_start(work)?;
         let (mut launches, instance) = self.stopped(binding, work, true)?;
         let config = trust.configuration();
@@ -463,7 +491,7 @@ impl ProtectedVmHost {
             .apply_renewal_configuration(Some(config))
             .map_err(|outcome| ProtectedRefusal::Supervisor(Some(outcome)))?;
         let (reserved, heartbeat) = binding
-            .reserve_start()
+            .reserve_start_generation(generation)
             .map_err(|outcome| ProtectedRefusal::Supervisor(Some(outcome)))?;
         launches.reserved = Some(ReservedStart {
             heartbeat,

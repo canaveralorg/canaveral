@@ -44,6 +44,7 @@ async fn protected_suspicion_survives_election_and_committed_renewal_clears_it()
     let old = elected(&voters, &stores, None).await;
     let old_store = &stores[old];
     let profile = LossTimingProfile {
+        mesh_drain: None,
         version: 1,
         provenance: LossTimingProvenance::Unqualified,
         evidence: "synthetic fixture".into(),
