@@ -138,6 +138,13 @@ pub struct Settings {
     /// Maximum age of a quorum probe when signing a protected renewal.
     #[arg(long, env = "CANAVERAL_CORE_RENEWAL_FRESHNESS_SECONDS")]
     pub renewal_freshness_seconds: Option<u64>,
+    /// JSON profile to commit as versioned cluster loss timing configuration.
+    #[arg(long, env = "CANAVERAL_CORE_LOSS_TIMING_PROFILE")]
+    pub loss_timing_profile: Option<PathBuf>,
+    /// Bootstrap this replicated installation for measured-lab loss timing.
+    #[cfg(feature = "lab-raft-faults")]
+    #[arg(long, env = "CANAVERAL_CORE_LOSS_TIMING_LAB", action = clap::ArgAction::Set)]
+    pub loss_timing_lab: Option<bool>,
     #[arg(long, env = "CANAVERAL_CORE_HOST", action = clap::ArgAction::Set)]
     pub host: Option<bool>,
     #[arg(long, env = "CANAVERAL_CORE_INSTALLATION_NAME")]

@@ -29,6 +29,7 @@ const CA_FILE: &str = "control-ca.json";
 
 mod endpoints_control;
 mod ingress_control;
+pub(crate) mod loss_detector;
 #[path = "replica.rs"]
 pub(super) mod replica;
 #[cfg(any(test, feature = "native-host-fixture"))]
@@ -4813,12 +4814,25 @@ mod tests {
     }
 
     pub(super) async fn bootstrap_operator(store: &SqliteStore, directory: &Path) -> Actor {
-        let loaded =
-            canaverald::initialise_durable(store, directory, "Fixture", "Control", false, |_| {
-                Ok(())
-            })
-            .await
-            .unwrap();
+        bootstrap_operator_with_loss_timing(store, directory, false).await
+    }
+
+    pub(super) async fn bootstrap_operator_with_loss_timing(
+        store: &SqliteStore,
+        directory: &Path,
+        lab: bool,
+    ) -> Actor {
+        let loaded = canaverald::initialise_durable_with_loss_timing(
+            store,
+            directory,
+            "Fixture",
+            "Control",
+            false,
+            lab,
+            |_| Ok(()),
+        )
+        .await
+        .unwrap();
         let bootstrap = CredentialKind::Setup
             .verifier(&loaded.setup_credential.unwrap())
             .unwrap();

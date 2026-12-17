@@ -421,7 +421,7 @@ async fn lease_renewed(
     }
 }
 
-async fn three_fixed_voters() -> (
+pub(super) async fn three_fixed_voters() -> (
     Vec<TestVoter>,
     Vec<Arc<SqliteStore>>,
     MemoryNetwork,
@@ -494,9 +494,41 @@ pub(super) async fn four_vm_voters() -> (Vec<TestVoter>, Vec<Arc<SqliteStore>>, 
     (voters, stores, network, operator)
 }
 
+pub(super) struct LossVoters {
+    pub(super) now: [Arc<AtomicU64>; 3],
+    pub(super) defer_confirmation: [Arc<AtomicBool>; 3],
+}
+
+impl LossVoters {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            now: std::array::from_fn(|_| Arc::new(AtomicU64::new(1))),
+            defer_confirmation: std::array::from_fn(|_| Arc::new(AtomicBool::new(false))),
+        })
+    }
+
+    pub(super) async fn start(
+        self: &Arc<Self>,
+    ) -> (
+        Vec<TestVoter>,
+        Vec<Arc<SqliteStore>>,
+        MemoryNetwork,
+        control_proof::Checkpoint,
+        Actor,
+    ) {
+        fixed_voters_with_clock(
+            VoterFixture::Loss(self.clone()),
+            Arc::new(TokioClock),
+            tempfile::tempdir,
+        )
+        .await
+    }
+}
+
 enum VoterFixture {
     Renewal,
     VmMove,
+    Loss(Arc<LossVoters>),
 }
 
 async fn fixed_voters_with_clock(
@@ -511,7 +543,7 @@ async fn fixed_voters_with_clock(
     Actor,
 ) {
     let ids = match fixture {
-        VoterFixture::Renewal => 78..=80,
+        VoterFixture::Renewal | VoterFixture::Loss(_) => 78..=80,
         VoterFixture::VmMove => 78..=81,
     };
     let mut voters = Vec::new();
@@ -542,7 +574,12 @@ async fn fixed_voters_with_clock(
     )
     .await
     .unwrap();
-    let operator = tests::bootstrap_operator(&leader, first.directory.path()).await;
+    let operator = tests::bootstrap_operator_with_loss_timing(
+        &leader,
+        first.directory.path(),
+        matches!(fixture, VoterFixture::Loss(_)),
+    )
+    .await;
     propose(
         &leader,
         None,
@@ -657,17 +694,27 @@ async fn fixed_voters_with_clock(
         store.shutdown().await.unwrap();
     }
     let mut fixed = Vec::new();
-    for (marker, voter) in markers.into_iter().zip(&voters) {
+    for (index, (marker, voter)) in markers.into_iter().zip(&voters).enumerate() {
+        let mut options = voter
+            .options(&network, first, OrdinaryRenewal::FixedEpoch)
+            .await;
+        if let VoterFixture::Loss(simulation) = &fixture {
+            let clock = simulation.now[index].clone();
+            options.gate = Arc::new(
+                ControlRenewalGate::new(OrdinaryRenewal::FixedEpoch)
+                    .with_simulated_clock(move || {
+                        Some(canaveral_store::replication::RenewalInstant {
+                            origin: Uuid::from_u128(880 + index as u128),
+                            elapsed_nanos: clock.load(Ordering::Acquire),
+                        })
+                    })
+                    .with_deferred_loss_confirmation(simulation.defer_confirmation[index].clone()),
+            );
+        }
         fixed.push(
-            SqliteStore::open_replicated(
-                voter.path(),
-                marker,
-                voter
-                    .options(&network, first, OrdinaryRenewal::FixedEpoch)
-                    .await,
-            )
-            .await
-            .unwrap(),
+            SqliteStore::open_replicated(voter.path(), marker, options)
+                .await
+                .unwrap(),
         );
     }
     for learner in &fixed[1..] {

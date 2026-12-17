@@ -254,6 +254,13 @@ pub(super) fn fixture_node(tx: &impl Reader, actor: NodeActor) -> Node {
 /// Local report permit, all through real apply. A protected VM admission
 /// binds to it.
 fn placed_vm(tx: &mut MemoryTransaction) -> crate::testing::compute::VmExecutionFixture {
+    place_liveness_vm(tx, id(91))
+}
+
+fn place_liveness_vm(
+    tx: &mut MemoryTransaction,
+    vm_id: Uuid,
+) -> crate::testing::compute::VmExecutionFixture {
     use crate::testing::compute::{vm_object, VmExecutionPlan};
     let (owner, account) = put_person(tx, 77, false);
     let project = ProjectScope {
@@ -266,7 +273,7 @@ fn placed_vm(tx: &mut MemoryTransaction) -> crate::testing::compute::VmExecution
         &[(account, OrganisationRole::Owner, ProjectRole::Owner)],
     );
     let plan = VmExecutionPlan {
-        object: vm_object(project, id(91)),
+        object: vm_object(project, vm_id),
         owner,
         controller: CONTROL,
         node: HOST,
@@ -1623,6 +1630,10 @@ struct Counting<'a> {
 }
 
 impl Reader for Counting<'_> {
+    fn has_active_protected_execution(&self, node: crate::NodeActor) -> StorageResult<bool> {
+        self.base.has_active_protected_execution(node)
+    }
+
     fn get(&self, key: &RecordKey) -> StorageResult<Option<Record>> {
         self.lookups.borrow_mut().push(match key {
             RecordKey::JoinVerifier(_) => Lookup::Verifier,
@@ -1820,6 +1831,9 @@ fn access_case(mutation: &Mutation) -> Option<AccessCase> {
         Mutation::ObserveHost { .. }
         | Mutation::AdmitProtectedExecution { .. }
         | Mutation::RenewProtectedExecution { .. }
+        | Mutation::ObserveProtectedHostSilence { .. }
+        | Mutation::SetLossTimingProfile { .. }
+        | Mutation::DeclareProtectedHostLost { .. }
         | Mutation::RetireProtectedExecution { .. }
         | Mutation::Initialise { .. }
         | Mutation::RefreshOperatorSetup { .. }
@@ -4975,6 +4989,266 @@ fn renew(tx: &mut MemoryTransaction, renewal: LeaseRenewal, committing_term: u64
             committing_term,
         },
     )
+}
+
+fn report_protected_silence(
+    tx: &mut MemoryTransaction,
+    execution: Uuid,
+    expected: ProtectedHostLiveness,
+) -> Applied {
+    internal(
+        tx,
+        Mutation::ObserveProtectedHostSilence {
+            node: HOST,
+            execution,
+            expected,
+        },
+    )
+}
+
+#[test]
+fn renewal_after_each_sample_cancels_the_sampled_silence() {
+    let (mut tx, _) = fixture();
+    let mut heartbeat = admitted_protected_execution(&mut tx);
+    for _ in 0..3 {
+        let expected = crate::protected_host_liveness(&tx, HOST).unwrap();
+        assert_eq!(renew(&mut tx, heartbeat, 1), Applied::Empty);
+        assert_eq!(
+            report_protected_silence(&mut tx, heartbeat.execution.execution_generation, expected),
+            Applied::Rejected(ErrorCode::OperationConflict)
+        );
+        assert_eq!(
+            crate::protected_host_liveness(&tx, HOST)
+                .unwrap()
+                .silent_intervals,
+            0
+        );
+        heartbeat.challenge += 1;
+        heartbeat.sent_nanos += 5_000_000_000;
+    }
+}
+
+#[test]
+fn second_admission_preserves_suspect_liveness_while_execution_is_active() {
+    let (mut tx, _) = fixture();
+    let first = admitted_protected_execution(&mut tx);
+    assert_eq!(renew(&mut tx, first, 1), Applied::Empty);
+
+    // Reserve the second VM while placement still sees a healthy host.
+    let vm = place_liveness_vm(&mut tx, id(101));
+    let second = crate::testing::ProtectedSequence::new(id(90), &vm, id(102), first.roster);
+    for _ in 0..3 {
+        let expected = crate::protected_host_liveness(&tx, HOST).unwrap();
+        assert_eq!(
+            report_protected_silence(&mut tx, first.execution.execution_generation, expected),
+            Applied::Empty
+        );
+    }
+    let suspect = crate::protected_host_liveness(&tx, HOST).unwrap();
+    assert!(suspect.suspect());
+
+    assert_eq!(
+        internal(
+            &mut tx,
+            Mutation::AdmitProtectedExecution {
+                admission: second.admission
+            }
+        ),
+        Applied::Empty
+    );
+    assert_eq!(
+        crate::protected_host_liveness(&tx, HOST).unwrap(),
+        suspect,
+        "admitting a second execution while the first is active must preserve liveness"
+    );
+}
+
+#[test]
+fn first_new_admission_after_retirement_requires_three_new_silent_intervals() {
+    let (mut tx, _) = fixture();
+    let renewal = admitted_protected_execution(&mut tx);
+    let old_execution = renewal.execution.execution_generation;
+    for _ in 0..3 {
+        let expected = crate::protected_host_liveness(&tx, HOST).unwrap();
+        assert_eq!(
+            report_protected_silence(&mut tx, old_execution, expected),
+            Applied::Empty
+        );
+    }
+    let old = crate::protected_host_liveness(&tx, HOST).unwrap();
+    assert!(old.suspect());
+    assert_eq!(
+        internal(
+            &mut tx,
+            Mutation::RetireProtectedExecution {
+                execution_generation: old_execution
+            }
+        ),
+        Applied::Empty
+    );
+
+    let vm = place_liveness_vm(&mut tx, id(101));
+    let next = crate::testing::ProtectedSequence::new(id(90), &vm, id(102), renewal.roster);
+    assert_eq!(
+        internal(
+            &mut tx,
+            Mutation::AdmitProtectedExecution {
+                admission: next.admission
+            }
+        ),
+        Applied::Empty
+    );
+    let rearmed = crate::protected_host_liveness(&tx, HOST).unwrap();
+    assert!(rearmed.renewal_revision > old.renewal_revision);
+    assert_eq!(rearmed.silent_intervals, 0);
+    for elapsed in 0..3 {
+        let current = crate::protected_host_liveness(&tx, HOST).unwrap();
+        assert_eq!(current.silent_intervals, elapsed);
+        assert!(!current.suspect());
+        assert_eq!(
+            report_protected_silence(&mut tx, next.execution_generation(), current),
+            Applied::Empty
+        );
+    }
+    assert!(crate::protected_host_liveness(&tx, HOST).unwrap().suspect());
+}
+
+fn loss_application_fixture(
+    lab: bool,
+    provenance: LossTimingProvenance,
+) -> (MemoryTransaction, LeaseRenewal) {
+    let (mut tx, _) = fixture();
+    let controller = fixture_node(&tx, CONTROL);
+    // Apply real bootstrap config before preparing the protected execution.
+    tx.put(RecordKey::Subject(Subject::Installation), Record::Pruned)
+        .unwrap();
+    let installation = |lab_loss_timing| Mutation::Initialise {
+        installation_id: id(90),
+        node_id: CONTROL.node_id,
+        installation_name: "Loss fixture".into(),
+        node_name: controller.name.clone(),
+        inventory: controller.inventory.clone(),
+        operator_setup: SetupGrant {
+            id: id(87),
+            verifier: verifier(87),
+            expires_at: AT + 100,
+        },
+        lab_loss_timing,
+    };
+    assert!(matches!(
+        internal(&mut tx, installation(lab)),
+        Applied::Resource(Resource::Node(_))
+    ));
+    assert_eq!(internal(&mut tx, installation(!lab)), Applied::Empty);
+    assert_eq!(crate::lab_loss_timing(&tx).unwrap(), lab);
+    put_node(&mut tx, controller);
+
+    let renewal = admitted_protected_execution(&mut tx);
+    let execution = renewal.execution.execution_generation;
+    for _ in 0..3 {
+        let expected = crate::protected_host_liveness(&tx, HOST).unwrap();
+        assert_eq!(
+            report_protected_silence(&mut tx, execution, expected),
+            Applied::Empty
+        );
+    }
+    let profile = LossTimingProfile {
+        version: 2,
+        provenance,
+        evidence: "synthetic measurement".into(),
+        executions: [(
+            execution,
+            ExecutionLossBounds {
+                slow_host_ppm: 1_000_000,
+                fast_controller_ppm: 1_000_000,
+                stop_host_ns: 1_000_000_000,
+                lost_host_ns: 0,
+                initiation_real_ns: 0,
+                controller_error_ns: 0,
+            },
+        )]
+        .into_iter()
+        .collect(),
+    };
+    assert_eq!(
+        internal(
+            &mut tx,
+            Mutation::SetLossTimingProfile {
+                profile: Box::new(profile)
+            }
+        ),
+        Applied::Empty
+    );
+    (tx, renewal)
+}
+
+fn apply_loss_fixture(
+    tx: &mut MemoryTransaction,
+    renewal: LeaseRenewal,
+    profile_version: u64,
+) -> Outcome {
+    let mutation = Mutation::DeclareProtectedHostLost {
+        node: HOST,
+        execution: renewal.execution.execution_generation,
+        expected: crate::protected_host_liveness(tx, HOST).unwrap(),
+        profile_version,
+    };
+    let command = Command::V2(CommandV2 {
+        actor: Actor::Internal,
+        at: 0,
+        operation: Some(loss_detector_operation(&mutation)),
+        if_match: None,
+        mutation,
+    });
+    crate::record_protected_host_loss(
+        tx,
+        &command,
+        LeasePosition {
+            index: renewal.admission.index + 1,
+            ..renewal.admission
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn loss_apply_requires_lab_mode_committed_at_bootstrap() {
+    let (mut production, renewal) =
+        loss_application_fixture(false, LossTimingProvenance::MeasuredLab);
+    assert_eq!(
+        apply_loss_fixture(&mut production, renewal, 2),
+        Applied::Rejected(ErrorCode::InvalidRequest).into()
+    );
+    assert!(crate::protected_host_loss(&production, HOST)
+        .unwrap()
+        .is_none());
+
+    let (mut lab, renewal) = loss_application_fixture(true, LossTimingProvenance::MeasuredLab);
+    assert_eq!(
+        apply_loss_fixture(&mut lab, renewal, 2),
+        Applied::Empty.into()
+    );
+    assert_eq!(
+        crate::protected_host_loss(&lab, HOST)
+            .unwrap()
+            .unwrap()
+            .provenance,
+        LossTimingProvenance::MeasuredLab
+    );
+}
+
+#[test]
+fn loss_apply_refuses_a_superseded_timing_profile() {
+    let (mut tx, renewal) = loss_application_fixture(false, LossTimingProvenance::MeasuredNative);
+    assert_eq!(
+        apply_loss_fixture(&mut tx, renewal, 1),
+        Applied::Rejected(ErrorCode::InvalidRequest).into()
+    );
+    assert!(crate::protected_host_loss(&tx, HOST).unwrap().is_none());
+    assert_eq!(
+        apply_loss_fixture(&mut tx, renewal, 2),
+        Applied::Empty.into()
+    );
 }
 
 #[test]

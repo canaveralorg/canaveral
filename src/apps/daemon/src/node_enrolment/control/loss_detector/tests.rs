@@ -1,0 +1,149 @@
+use super::*;
+use crate::node_enrolment::control::renewal_replication_tests::{
+    elected, three_fixed_voters, TestVoter, CLUSTER,
+};
+use canaveral_domain::{
+    Actor, LeaseAdmission, LossTimingProvenance, Query, QueryKind, Store, View,
+};
+use canaveral_store::replication::MemoryNetwork;
+use std::sync::Arc;
+
+pub(super) const SECOND: u64 = 1_000_000_000;
+pub(super) const ORIGIN: Uuid = Uuid::from_u128(871);
+
+pub(super) async fn interval(store: &SqliteStore, start: u64) -> SilenceInterval {
+    let (authority, hosts, ..) = observe(store, None).await.unwrap();
+    SilenceInterval {
+        authority,
+        hosts,
+        start: (ORIGIN, Instant(start)),
+    }
+}
+
+pub(super) fn cut(network: &MemoryNetwork, voters: &[TestVoter], isolated: usize, blocked: bool) {
+    let node = voters[isolated].subject.node_id;
+    for (index, voter) in voters.iter().enumerate() {
+        if index != isolated {
+            network.cut(node, voter.subject.node_id, blocked);
+            network.cut(voter.subject.node_id, node, blocked);
+        }
+    }
+}
+
+async fn liveness(store: &SqliteStore) -> (u64, u8) {
+    let (hosts, ..) = store.loss_detector_state().await.unwrap();
+    assert_eq!(hosts.len(), 1);
+    let status = hosts[0].liveness;
+    (status.renewal_revision, status.silent_intervals)
+}
+
+#[tokio::test]
+async fn protected_suspicion_survives_election_and_committed_renewal_clears_it() {
+    let _cluster = CLUSTER.lock().await;
+    let (voters, stores, network, heartbeat) = three_fixed_voters().await;
+    let old = elected(&voters, &stores, None).await;
+    let old_store = &stores[old];
+    let profile = LossTimingProfile {
+        version: 1,
+        provenance: LossTimingProvenance::Unqualified,
+        evidence: "synthetic fixture".into(),
+        executions: Default::default(),
+    };
+    observe(old_store, Some(&profile)).await.unwrap();
+    assert_eq!(liveness(old_store).await, (0, 0));
+    interval(old_store, 0)
+        .await
+        .complete(old_store, (ORIGIN, Instant(5 * SECOND - 1)))
+        .await;
+    assert_eq!(liveness(old_store).await, (0, 0));
+    interval(old_store, 0)
+        .await
+        .complete(old_store, (ORIGIN, Instant(5 * SECOND)))
+        .await;
+    assert_eq!(liveness(old_store).await, (0, 1));
+    let interrupted = interval(old_store, 5 * SECOND).await;
+
+    cut(&network, &voters, old, true);
+    let new = elected(&voters, &stores, Some(old)).await;
+    let leader = &stores[new];
+    interrupted
+        .complete(leader, (ORIGIN, Instant(10 * SECOND)))
+        .await;
+    assert_eq!(liveness(leader).await, (0, 1));
+    assert_eq!(leader.loss_detector_state().await.unwrap().1, Some(profile));
+    interval(leader, 10 * SECOND)
+        .await
+        .complete(leader, (ORIGIN, Instant(15 * SECOND)))
+        .await;
+    assert_eq!(liveness(leader).await, (0, 2));
+    interval(leader, 15 * SECOND)
+        .await
+        .complete(leader, (ORIGIN, Instant(20 * SECOND)))
+        .await;
+    assert_eq!(liveness(leader).await, (0, 3));
+
+    let old_revision = leader.leader_barrier().await.unwrap().through.index;
+    cut(&network, &voters, old, false);
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        let mut poll = tokio::time::interval(std::time::Duration::from_millis(20));
+        loop {
+            poll.tick().await;
+            if old_store.health().await.unwrap().last_applied.unwrap_or(0) >= old_revision {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    cut(&network, &voters, new, true);
+    let final_leader = elected(&voters, &stores, Some(new)).await;
+    let store = &stores[final_leader];
+    assert_eq!(liveness(store).await, (0, 3));
+
+    let View::LeaseAdmission(Some(admission)) = store
+        .read(Query {
+            actor: Actor::Internal,
+            at: 0,
+            kind: QueryKind::LeaseAdmission {
+                execution_generation: heartbeat.execution.generation,
+            },
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .value
+    else {
+        panic!("missing committed admission");
+    };
+    let LeaseAdmission { roster, .. } = admission;
+    let checkpoint = canaverald::control_proof::current(store).await.unwrap();
+    let roster_keys =
+        canaverald::control_renewal::roster_from_verified_checkpoint(&checkpoint).unwrap();
+    let authority = store.leader_command_authority().await.unwrap();
+    assert_eq!(authority.membership.index, roster.index);
+    store
+        .pin_renewal_roster(authority.membership)
+        .await
+        .unwrap();
+    let restored =
+        crate::node_enrolment::renewal::prepare(heartbeat, &roster_keys, admission, authority)
+            .unwrap();
+    assert_eq!(
+        store
+            .propose_leader_command(authority, restored)
+            .await
+            .unwrap()
+            .outcome,
+        Outcome::V1(Applied::Empty)
+    );
+    assert_eq!(liveness(store).await, (1, 0));
+
+    for store in stores {
+        Arc::try_unwrap(store)
+            .ok()
+            .unwrap()
+            .shutdown()
+            .await
+            .unwrap();
+    }
+}

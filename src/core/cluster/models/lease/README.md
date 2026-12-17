@@ -514,8 +514,7 @@ The acceptance table clears (a) the ordinary-grant supervisor, (b) the
 restricted store gate, and (c) fixed-roster heartbeat renewal to build
 within their runtime contracts. The table names each package's tests
 before enablement and the evidence still needed to lift its restrictions.
-Package (d), declaring loss, is not cleared; see
-[Fixed-roster loss is not cleared](#fixed-roster-loss-is-not-cleared).
+Package (d) supports inert loss records behind the qualified timing profile. See [the fixed-roster model](#fixed-roster-loss-is-not-cleared) and [loss declaration refinement](refinement.md#loss-declaration-and-revocation).
 
 For protected runs on QEMU, use paused startup and the driver's armed
 deadline check before QMP resume. The driver also exposes ordinary
@@ -802,7 +801,7 @@ when a follower loses its reply. The model assumes atomic durable writes,
 authenticated reports, a fixed checkpoint and an atomic election with a
 log freshness check. It serializes leadership and omits promise authority.
 
-Package (d) remains open. The scheduled overwrite permits the retry on
+The scheduled overwrite permits the retry on
 a lagging replica before it applies the conflicting position. The
 [store gate](refinement.md#what-the-store-exercises) requires an applied
 predecessor. `LossSample` checks the two phases locally and takes commitment
@@ -1462,7 +1461,7 @@ distinct TLC states unless the entry is marked native or contract-only.
 | Supervisor 7. Measured rate, latency, stop and wake budgets | TimingBound / BoundRealistic; 90s lease example | Arithmetic 9,229 distinct / 00s. Parameters illustrative until measured. | physical failover acceptance (g) |
 | Supervisor 8. Refusal of promise, membership, recovery and maintenance grants | — | **Contract only.** Unsupported native input tests pending. | promises, membership and recovery (e, f, h) |
 | Timing sufficiency versus tightness | PromiseTiming / PromiseTimingSafety and JointTiming / JointTiming; coarse integer lattices | **Sufficient, tightness open.** One unit short also passes 617,076 distinct / 03s and 6,848 distinct / 00s. The retained conservative margin can delay release. | loss and promises (d, e) |
-| Package (d) declaring loss | LossComposition, LossReplay, LossCommit, LossPhases, LossTurnover, LossSample, PrefixMatch, AdjacentApply and LossDrain | **Production gate open.** Bounded composition covers two renewals, two elections, chained promises, asynchronous observation of a new term by one old issuer, and one voter recovery fault. The detector still needs the implementation checks for current authority, complete inventory and durable store integration. | **Gated:** recording loss at all, then mesh or storage enforcement, voter targets, starts, readmission, and (e)–(h). Enforcement belongs to (g) and needs (h) readmission or an explicit operator restoration path, and reachable Raft transport or durable vote removal first. |
+| Package (d) declaring loss | LossComposition, LossReplay, LossCommit, LossPhases, LossTurnover, LossSample, PrefixMatch, AdjacentApply and LossDrain | **Restricted implementation.** The daemon records inert host-only loss in a fixed roster with a qualified committed profile. An in-memory Raft test exercises per-execution cut-offs, installation wait, overwrite of a pinned confirmation, and receipt recovery after election. Native profiles remain unset. | **Gated:** mesh or storage enforcement, voter targets, starts, readmission, and (e)–(h). Enforcement belongs to (g) and needs (h) readmission or an explicit operator restoration path, and reachable Raft transport or durable vote removal first. |
 | Package (e) promises and maintenance | RepeatedCarry, MaintenanceRaftTiming, MixedAuthority, FreshContact | **Open.** `Guarantee` passes for fixed two-voter mixed authority at fixed rate extremes, and `Progress` holds for bounded stable retry. The maintenance acknowledgement boundary is an interpretation awaiting the owner. Implement the authenticated follower-solicited proof and exact durable retry. Three-voter and joint wire evidence and native enablement remain open. | promises and maintenance |
 | Package (f) control membership | RaftLease / UnsealedFinal, MembershipTurnover, JointLease | **Open.** Refine the bounded seal, joint grant/loss and pin checks into Raft messages, apply, restart and snapshot installation. Exercise repeated transitions with stale-view traffic. | membership |
 | Package (g) failover execution | Derived from loss, timing, fencing and resume gates | **Open.** Compose the controller proof with physical stop, placement, mesh and native storage fencing. | failover |
@@ -1484,7 +1483,7 @@ can be checked alongside membership. Joint recovery remains refused.
 
 | Package and dependency | Model proof still needed | Store or runtime seam | Hosted build clearance and native enablement |
 | --- | --- | --- | --- |
-| (d) Loss first | Refine the bounded timed quorum and pin checks to the two-phase store under leadership changes, retries and recovery. | Validate the host-only target and refuse a voter or promoting learner at proposal and apply. | Inert records only once cleared. Enforcement, starts and readmission stay gated. |
+| (d) Loss first | Refine the bounded timed quorum and pin checks to the two-phase store under leadership changes, retries and recovery. | Validate the host-only target and refuse a voter or promoting learner at proposal and apply. | Inert records require a qualified timing profile. Enforcement, starts and readmission stay gated. |
 | (e) Promises and maintenance after (d) | Fixed two-voter mixed authority and bounded transport progress pass at the model level. Refine both to actual Raft and three-voter transport, and settle the maintenance acknowledgement boundary with the owner. | Supply authenticated follower-solicited quorum proof, exact deferred retries, and durable maintenance hold application. | Enable only after store integration and measured drift, contact and a native outage. |
 | (f) Membership after (d) and (e) | Refine the bounded D112 composition and extend it to repeated authority and membership changes. | Membership prepare/apply/withdraw and trust evidence exist. The store must consume the old-list seal at the exact cut before activating the new-only list. Supervisors and mesh must learn the authenticated view. | Hosted checks can clear a build. Exercise a real directed partition and membership change during live authority before enabling. |
 | (g) Failover after (d) and (e), plus (f) if enabled | Compose loss, physical stop, replacement and fencing across the `RaftLease` and `HostTiming` boundary. | Consume durable loss and revocation. Require mesh session exclusion and storage writer exclusion before scheduler admission. Protected start and resume use the independent supervisor. | Hosted checks can clear a restricted orchestrator build. Enable after Mac/Linux physical-stop and mesh trials, with separate writer-exclusion evidence for each storage engine. |

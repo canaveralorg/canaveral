@@ -61,7 +61,10 @@ pub use access::{
 pub use api::{build, ApiConfig, ApiPorts, CapabilityPorts, HostnameTxtResolver, TxtLookup};
 
 pub use diagnostics::{ControlSetReport, Diagnostics, UnconfirmedMember};
-pub use host::{initialise, initialise_durable, inventory, Bootstrap, NodeIdentity};
+pub use host::{
+    initialise, initialise_durable, initialise_durable_with_loss_timing, inventory, Bootstrap,
+    NodeIdentity,
+};
 pub use limits::Limits;
 pub use transport::{serve_ports, BoundListener, ListenConfig};
 pub use watch::ChangeSignal;

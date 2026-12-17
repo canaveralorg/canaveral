@@ -207,6 +207,7 @@ fn internal_bound(
 ) -> Option<RelayAuthority> {
     match mutation {
         Mutation::Initialise {
+            lab_loss_timing: false,
             installation_id,
             node_id,
             ..
@@ -236,6 +237,9 @@ fn credential_authorized(mutation: &Mutation) -> bool {
         | Mutation::ConfirmControlSet { .. }
         | Mutation::AdmitProtectedExecution { .. }
         | Mutation::RenewProtectedExecution { .. }
+        | Mutation::ObserveProtectedHostSilence { .. }
+        | Mutation::SetLossTimingProfile { .. }
+        | Mutation::DeclareProtectedHostLost { .. }
         | Mutation::RetireProtectedExecution { .. }
         | Mutation::ReportInventory { .. }
         | Mutation::ActivateNode { .. }

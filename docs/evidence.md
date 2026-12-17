@@ -189,7 +189,7 @@ and gated ones under `uncovered`. None is proven on any platform.
 | Family | `unhosted` and `uncovered` capabilities |
 | --- | --- |
 | `cluster` | `bootstrap-host-native-dual-role-lifecycle` |
-| `lease` | `supervisor-native-suspend-and-physical-stop`, `supervisor-native-replacement-worker-containment`, `supervisor-native-service-scope-freeze`, `feature:lease-declare-loss`, `feature:lease-promises`, `feature:lease-maintenance-authority`, `feature:lease-control-membership`, `feature:lease-failover-execution`, `feature:lease-recovery-and-return` |
+| `lease` | `supervisor-native-suspend-and-physical-stop`, `supervisor-native-replacement-worker-containment`, `supervisor-native-service-scope-freeze`, `feature:lease-promises`, `feature:lease-maintenance-authority`, `feature:lease-control-membership`, `feature:lease-failover-execution`, `feature:lease-recovery-and-return` |
 | `installer` | `installer-native-service-lifecycle`, `installer-native-read-only-usr` |
 | `mesh` | `mesh-physical-nat-and-durability` |
 | `linux-mesh` | `linux-mesh-physical-suspend`, `linux-mesh-downstream-nic-buffering`, `linux-mesh-integrated-trials` |

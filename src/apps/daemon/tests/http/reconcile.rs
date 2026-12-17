@@ -323,6 +323,7 @@ async fn seed_local(
         store,
         Actor::Internal,
         Mutation::Initialise {
+            lab_loss_timing: false,
             installation_id,
             node_id,
             installation_name: "Canaveral".into(),

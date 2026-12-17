@@ -11162,6 +11162,35 @@ coverage:
           - canaveral_store::tests::duplicate_protected_commands_never_apply_twice
           - canaveral_store::replication::tests::protected_renewal_across_a_leader_change_applies_at_most_once
   - capabilities:
+      - trait:Reader.has_active_protected_execution
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::first_new_admission_after_retirement_requires_three_new_silent_intervals
+          - canaveral_domain::apply::cluster_tests::renewal_after_each_sample_cancels_the_sampled_silence
+          - canaveral_domain::apply::cluster_tests::second_admission_preserves_suspect_liveness_while_execution_is_active
+  - capabilities:
+      - command:ObserveProtectedHostSilence
+      - command:SetLossTimingProfile
+      - feature:lease-protected-host-liveness
+      - feature:lease-loss-timing-profile
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::loss_detector::tests::protected_suspicion_survives_election_and_committed_renewal_clears_it
+  - capabilities:
+      - command:DeclareProtectedHostLost
+      - feature:lease-declare-loss
+    checks:
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::loss_detector::turnover::timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover
+          - canaverald::control_renewal::tests::loss_timing_gate_requires_committed_lab_mode_for_lab_bounds
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::loss_apply_requires_lab_mode_committed_at_bootstrap
+          - canaveral_domain::apply::cluster_tests::loss_apply_refuses_a_superseded_timing_profile
+  - capabilities:
       - feature:lease-control-heartbeat-mtls
       - feature:lease-control-same-term-transport-retry
       - feature:lease-control-follower-leader-hint
@@ -13244,8 +13273,6 @@ unhosted:
 
 uncovered:
   # These packages remain gated in the lease acceptance table.
-  - capability: feature:lease-declare-loss
-    reason: LossComposition checks bounded interleavings of two renewals, two elections, a voter fault and durable loss commitment. General store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority

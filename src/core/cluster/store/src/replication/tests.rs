@@ -437,12 +437,14 @@ impl ConsensusGate for TestGate {
         &self,
         _: &Command,
         admission: &canaveral_domain::LeaseAdmission,
-    ) -> Option<LossTiming> {
-        self.protected_bounds
+        _: &dyn canaveral_domain::persistence::Reader,
+    ) -> StorageResult<Option<LossTiming>> {
+        Ok(self
+            .protected_bounds
             .lock()
             .unwrap()
             .iter()
-            .find_map(|(known, limits)| (known == admission).then_some(*limits))
+            .find_map(|(known, limits)| (known == admission).then_some(*limits)))
     }
 
     fn authorize_promise(

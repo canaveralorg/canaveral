@@ -36,6 +36,7 @@ async fn joint_seal_drains_resumes_and_preserves_a_recreated_list() {
             lost_host_ns: 1,
             initiation_real_ns: 0,
             controller_error_ns: 0,
+            minimum_wait_ns: 0,
         });
     }
     let leader = group.node(0);

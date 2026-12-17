@@ -4896,6 +4896,7 @@ async fn relative_lifetimes_after_downtime() {
         &store,
         Actor::Internal,
         Mutation::Initialise {
+            lab_loss_timing: false,
             installation_id: id(1001),
             node_id,
             installation_name: "Clock fixture".into(),
