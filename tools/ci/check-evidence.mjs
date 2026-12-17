@@ -12,7 +12,6 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 export const evidencePath = 'docs/evidence.md';
@@ -56,6 +55,27 @@ function splitRow(line) {
 }
 
 const codes = text => [...text.matchAll(/`([^`]+)`/g)].map(match => match[1]);
+
+// D107 and D108 apply only to the named installer platforms.
+const installerVMs = new Map([
+  ['linux-x86_64', 'linux-x86_64-vm'],
+  ['linux-arm64', 'linux-arm64-vm'],
+  ['macos-arm64', 'macos-vm'],
+]);
+
+function installerEnvironment(fields, platform) {
+  const environments = fields.filter(field => field === 'physical' || field.endsWith('-vm'));
+  if (environments.length !== 1) return 'requires one installer environment';
+  if (environments[0] === 'physical') return;
+  if (environments[0] !== installerVMs.get(platform)) return 'does not match the installer VM platform';
+  const boot = key => {
+    const values = fields.filter(field => field.startsWith(key + '='));
+    if (values.length !== 1) return;
+    const seconds = values[0].slice(key.length + 1);
+    if (/^[1-9]\d{0,9}$/.test(seconds)) return Number(seconds);
+  };
+  if (!(boot('boot-before') < boot('boot-after'))) return 'requires increasing guest boot times';
+}
 
 // A cell is `term` (detail), optionally followed by `; ` and another term.
 // Code spans inside a detail are not terms.
@@ -197,7 +217,12 @@ export function checkEvidence(markdown, map, { exists = () => true, jobs, blocke
           const path = posix.normalize(posix.join(posix.dirname(evidencePath), link));
           if (!exists(path)) issues.push(`Trial record ${where} links ${link}, which is not a tracked file`);
         }
-        if (!codes(detail).some(code => /^[\da-f]{7,40}$/.test(code))) {
+        const fields = codes(detail);
+        if (name === 'installer') {
+          const issue = installerEnvironment(fields, columns[index]);
+          if (issue) issues.push(`Trial record ${where} ${issue}`);
+        }
+        if (!fields.some(code => /^[\da-f]{7,40}$/.test(code))) {
           issues.push(`Trial record ${where} gives no revision of 7 to 40 hexadecimal digits`);
         }
       }
@@ -258,7 +283,7 @@ export function evaluate(markdown, map, options = {}, release) {
   return { issues, blockers, fails: issues.length > 0 || (blockersFail(release) && blockers.length > 0) };
 }
 
-function main() {
+function main(parse) {
   const args = process.argv.slice(2);
   if (args.length && (args.length !== 2 || args[0] !== '--release')) {
     console.error('Usage: node tools/ci/check-evidence.mjs [--release <version>]');
@@ -285,4 +310,8 @@ function main() {
   console.log(`${evidencePath} matches ${coveragePath}`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  // The release notes reuse the Markdown readers without the CI dependencies.
+  const { parse } = await import('yaml');
+  main(parse);
+}

@@ -425,7 +425,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "canaveral-agent"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-agent",
  "canaveral-agent-protocol",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-agent-protocol"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-capability",
  "serde",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-api"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "regex",
  "serde",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-api-gen"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "regex",
  "serde",
@@ -474,14 +474,14 @@ dependencies = [
 
 [[package]]
 name = "canaveral-apple-native"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "canaveral-boot-bundle"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-agent-protocol",
  "libc",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-capability"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
@@ -505,7 +505,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-cli"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -523,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-container"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-domain",
  "flate2",
@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-contract-probe"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "axum",
  "canaveral-api",
@@ -561,7 +561,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-domain"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "canaveral-api",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-domain-access"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "canaveral-agent-protocol",
@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-domain-cluster"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "canaveral-domain-foundation",
@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-domain-compute"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-domain-cluster",
  "canaveral-domain-foundation",
@@ -637,7 +637,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-domain-container"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-domain-cluster",
  "canaveral-domain-foundation",
@@ -648,7 +648,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-domain-environment"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-domain-cluster",
  "canaveral-domain-foundation",
@@ -658,7 +658,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-domain-foundation"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-domain-identity"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-domain-network"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "canaveral-domain-foundation",
@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-domain-storage"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-domain-cluster",
  "canaveral-domain-foundation",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-image-cache"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "rustix",
  "serde",
@@ -718,7 +718,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-install"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-store",
  "libc",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-mesh"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "blake2",
  "crc32fast",
@@ -751,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-mobile"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "libc",
  "serde",
@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-mobile-native"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "canaveral-mobile",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-network"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-mesh",
  "rusqlite",
@@ -788,7 +788,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-sdk"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -817,7 +817,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-sdk-codegen"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "serde_json",
  "serde_yaml_ng",
@@ -825,7 +825,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-store"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-domain",
  "futures-util",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-supervisor"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-vm",
  "libc",
@@ -859,7 +859,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-vm"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "canaveral-vm",
  "libc",
@@ -875,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "canaveral-volume"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "rustix",
  "serde",
@@ -887,7 +887,7 @@ dependencies = [
 
 [[package]]
 name = "canaverald"
-version = "0.10.0-rc.1"
+version = "0.10.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

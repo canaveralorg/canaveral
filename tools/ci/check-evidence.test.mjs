@@ -132,6 +132,32 @@ test('(e) a mandatory proof needs a trial record in its cell', () => {
   ]);
 });
 
+test('installer VM trials require the matching platform and a recorded guest reboot', () => {
+  const check = (index, fields) => {
+    const cells = Array(3).fill('`not claimed`');
+    cells[index] = '`trial record` ([record](../records/run.md), `0123abcd`, ' + fields + ')';
+    const markdown = page().replaceAll('`daemon`', '`installer`')
+      .replace(/^\| `installer` \| `hosted CI job` .*$/m, '| `installer` | ' + cells.join(' | ') + ' |');
+    return checkEvidence(markdown, map, { exists });
+  };
+  for (const index of [0, 1, 2]) assert.deepEqual(check(index, '`physical`'), []);
+  for (const [index, vm] of ['`linux-x86_64-vm`', '`linux-arm64-vm`', '`macos-vm`'].entries()) {
+    const guest = vm + ', `boot-before=100`, `boot-after=200`';
+    assert.deepEqual(check(index, guest), []);
+    for (const other of [0, 1, 2]) {
+      if (other !== index) assert.match(check(other, guest)[0], /does not match/);
+    }
+    assert.match(check(index, guest.replace(vm, '`other-vm`'))[0], /does not match/);
+    for (const fields of ['unknown', guest + ', `physical`', guest + ', ' + vm, '`macos-vm`, `linux-arm64-vm`']) {
+      assert.match(check(index, fields)[0], /requires one installer environment/);
+    }
+    for (const fields of [vm, guest.replace('200', '100'), guest.replace('200', '99'),
+      guest.replace('200', 'bad'), guest + ', `boot-after=300`', guest + ', `boot-before=50`']) {
+      assert.match(check(index, fields)[0], /requires increasing guest boot times/);
+    }
+  }
+});
+
 test('the checked-in evidence matrix matches the coverage map', () => {
   const tracked = new Set(execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean));
   const read = path => readFileSync(root + path, 'utf8');
@@ -141,7 +167,7 @@ test('the checked-in evidence matrix matches the coverage map', () => {
   const blockers = [];
   assert.deepEqual(checkEvidence(read('docs/evidence.md'), coverage, { exists: path => tracked.has(path), jobs, blockers }), []);
   // Unmet mandatory proofs are release blockers, never pull request failures.
-  for (const blocker of blockers) assert.match(blocker, /^Mandatory proof for installer on (linux-x86_64|linux-arm64|macos-arm64) has no `trial record`/);
+  for (const blocker of blockers) assert.match(blocker, /^Mandatory proof for installer on (linux-x86_64|macos-arm64) has no `trial record`/);
 });
 
 const singleNode = '| `daemon` | `linux-x86_64` | A single-node install |\n| `daemon` | `linux-arm64` | The same | `builds, not trialled` |\n';
@@ -204,4 +230,5 @@ test('the command reports blockers to the job summary and fails only a final rel
   assert.throws(() => run('--release', 'v0.10.0'), /is not X\.Y\.Z or X\.Y\.Z-rc\.N/);
   assert.throws(() => run('--final'), /Usage/);
   if (/Release blockers/.test(report)) assert.throws(() => run('--release', '0.10.0'), error => /refuse final release 0\.10\.0/.test(error.stdout) && error.status === 1);
+  else assert.match(run('--release', '0.10.0'), /No release blockers/);
 });
