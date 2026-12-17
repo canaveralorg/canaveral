@@ -28,7 +28,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Read},
+    io::{self, Read, Write},
     os::fd::{AsRawFd, OwnedFd},
     os::unix::{
         fs::{FileTypeExt, OpenOptionsExt, PermissionsExt},
@@ -425,7 +425,7 @@ fn launch_error(
     dir: &Path,
     generation: Uuid,
     code: ErrorCode,
-    detail: &'static str,
+    detail: impl Into<String>,
 ) -> DriverError {
     let report = LaunchFailure {
         generation,
@@ -1032,7 +1032,19 @@ impl QemuDriver {
                     .and_then(|name| name.parse().ok())
                     .and_then(|id| run.watch_cgroup(id));
                 thread::spawn(move || {
-                    let _ = child.wait();
+                    let result = child.wait();
+                    if mode.paused() {
+                        let _ = match result {
+                            Ok(status) => writeln!(
+                                io::stderr(),
+                                "Protected QEMU watchdog {generation} exited: {status}"
+                            ),
+                            Err(error) => writeln!(
+                                io::stderr(),
+                                "Could not reap protected QEMU watchdog {generation}: {error}"
+                            ),
+                        };
+                    }
                     if let Some(path) = cgroup {
                         let _ = fs::remove_dir(path);
                     }

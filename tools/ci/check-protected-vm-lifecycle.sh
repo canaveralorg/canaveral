@@ -16,12 +16,38 @@ state=/var/lib/canaveral-supervisor
 [[ ! -e $installed && ! -e $unit && ! -e $state ]]
 root=$(mktemp -d)
 child=
+inspect_service() {
+  local worker_pid worker_groups
+  systemctl show "$service" -p MainPID -p PrivateDevices -p DevicePolicy -p DeviceAllow -p ProtectSystem -p NoNewPrivileges
+  sudo namei -l "$installed" "/usr/bin/qemu-system-$(uname -m)" /usr/bin/qemu-img /dev/kvm
+  worker_pid=$(systemctl show "$service" -p MainPID --value)
+  if [[ $worker_pid != 0 ]]; then
+    sudo awk '/^(Uid|Gid|Groups|NoNewPrivs):/' "/proc/$worker_pid/status"
+    worker_groups=$(sudo awk '/^Groups:/ {for (i=2; i<=NF; i++) printf "%s%s", i==2 ? "" : ",", $i}' "/proc/$worker_pid/status")
+    if sudo nsenter --mount="/proc/$worker_pid/ns/mnt" -- /usr/bin/setpriv \
+      --reuid=canaveral-supervisor --regid=canaveral-supervisor --groups="$worker_groups" --no-new-privs \
+      /bin/sh -c 'exec 3<>/dev/kvm'; then
+      echo 'The supervisor identity can open /dev/kvm in the worker mount namespace.'
+    else
+      echo 'The supervisor identity could not open /dev/kvm in the worker mount namespace.'
+    fi
+  fi
+}
+
 cleanup() {
   local result=$?
   if [[ -n $child ]]; then kill "$child" >/dev/null 2>&1 || true; fi
   if ((result != 0)); then
     cat "$root/test.log" 2>/dev/null || true
     sudo find "$state/vm" -name launch-failure.json -type f -print -exec cat {} \; 2>/dev/null || true
+    sudo find "$state/vm" -name qemu-stderr.log -type f -print -exec tail -c 8192 {} \; 2>/dev/null || true
+    sudo find "$state/vm" -maxdepth 3 -printf '%M %u:%g %y %p\n' 2>/dev/null || true
+    sudo find "$state/vm" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | while IFS= read -r instance; do
+      qmp_socket="$instance/qmp.sock"
+      printf 'QMP socket path length %d bytes: %s\n' "${#qmp_socket}" "$qmp_socket"
+    done || true
+    sudo find /sys/fs/cgroup/canaveral.slice/canaveral-vm.slice -maxdepth 2 -type f \
+      \( -name cgroup.events -o -name cgroup.procs \) -print -exec cat {} \; 2>/dev/null || true
     sudo journalctl -u "$service" --no-pager -n 60 || true
   fi
   sudo systemctl stop "$service" >/dev/null 2>&1 || true
@@ -81,6 +107,7 @@ for _ in {1..300}; do
 done
 sudo install -o canaveral-supervisor -g canaveral-supervisor -m 0600   "$root/fixture/placement.json" "$state/placement.json"
 sudo systemctl start "$service"
+inspect_service
 wait "$child"
 child=
 cat "$root/test.log"
