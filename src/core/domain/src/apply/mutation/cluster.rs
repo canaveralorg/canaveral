@@ -262,6 +262,9 @@ pub(in crate::apply) fn cluster_guard(
         Mutation::RotateNodeIdentity { node, .. } if matches!(identity, Identity::Node(_)) => {
             guard_node(reader, identity, *node, false)?;
         }
+        Mutation::WithdrawUnadmittedVm { work } => {
+            guard_node(reader, identity, work.node(), true)?;
+        }
         Mutation::AssignPermanent { node, .. }
         | Mutation::Assign { node, .. }
         | Mutation::Unassign { node, .. }
@@ -1332,15 +1335,11 @@ pub(in crate::apply) fn replacement_reservation(
     }
 }
 
-pub(in crate::apply) fn mark_replaced_vm_fenced(
-    tx: &mut impl Transaction,
-    permit: ReportPermit,
-    loss: u64,
-) -> StorageResult<()> {
-    tx.put(
+pub(in crate::apply) fn fence_vm_permit(plan: &mut Plan, permit: ReportPermit) {
+    plan.put(
         RecordKey::PermanentExecutionFence(permit.id),
-        Record::ExecutionRevision(loss),
-    )
+        Record::ExecutionRevision(permit.id),
+    );
 }
 
 /// Cluster's half of an unassignment: releases the reservation and prunes

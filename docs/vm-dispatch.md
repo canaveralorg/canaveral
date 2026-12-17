@@ -1,0 +1,25 @@
+# Protected VM dispatch
+
+[D116](architecture.md#decision-log) allows cluster placement of stateless Linux VMs. The first installed adapter uses host-only Linux nodes with scoped QEMU/KVM, pre-staged pinned media and no guest network. The daemon to supervisor contract applies to each backend. Control owns reservations and permits. The isolated supervisor owns VM handles, start challenges, durable local execution records and deadlines.
+
+## Control state
+
+A cluster VM has `PermanentProtection::FailoverProtected` from its committed create. A missing protection record means local placement. The control reconciler selects an active host-only node with the committed VM role, matching architecture and tenancy, and room in its permanent budget. It checks recent committed host contact before proposing. It offers only committed work, with the exact reservation and permit, through the authenticated member channel. There is one dispatch path for first placement, a planned move and a replacement. A follower or host without adequate evidence may wait, and a refusal supplies no authority.
+
+If a host becomes unready before admission, control can withdraw the exact permit in one transaction. The withdrawal fences the permit and releases its reservation if admission has never occurred. The original permit then fails admission even if the request was already in flight. Once an admission exists, only exact abandonment, confirmed stop or the qualified loss path can release the reservation. When a lost VM is deleting or its desired generation has changed, the same committed loss and mesh exclusion proof used for replacement releases the source without placing its old generation. Normal reconciliation completes deletion or places the current generation.
+
+## Local session contract
+
+Use the installed supervisor's owner-checked Unix socket with bounded framing and request timeouts. On Linux, reuse its `/run/canaveral-supervisor/renewal.sock` endpoint. Negotiate support before offering work. Require the exact installed daemon UID at the supervisor and the exact installed supervisor UID at the daemon. The initial session key is the installation, epoch and `PermanentWork` for the VM, including its exact host incarnation, desired generation and report permit. Subsequent execution operations include the `ProtectedExecution` identity returned by preparation. The session carries no driver paths, PIDs as authority, host tool settings or caller-chosen deadline.
+
+| Exchange | Responsibilities |
+| --- | --- |
+| Prepare | The daemon supplies the authenticated committed work, typed VM spec and any replacement execution UUID. The supervisor resolves the image ID from its own pinned project manifest, checks architecture and digest, and keeps any execution paths private. Missing or wrong media is a definite refusal before admission. The supervisor durably reserves the start and returns its execution identity and original heartbeat. |
+| Start | The daemon obtains the committed VM admission and signed initial grant over enrolment mTLS and forwards both. The supervisor verifies the configured roster, exact execution, outstanding heartbeat, original challenge time and admission. It journals dispatch before starting paused, arms its watchdog and then lets the VM run. Duplicate requests recover the recorded outcome for the same execution. |
+| Record, deliver and activate | Record returns the outstanding heartbeat for this execution and retry challenge. Deliver forwards the signed reply. Activate uses the verified roster handoff from the supervisor's pin. A delivery receipt indicates receipt of the message. Observation of the applied deadline records renewal. |
+| Observe and stop | Observe returns the exact execution and distinguishes prepared, running, uncertain and confirmed stopped outcomes. Stop names the exact execution. On planned stop or deadline expiry the supervisor uses the owning binding to stop and journals the terminal result. On supervisor restart the installed service first fences its entire execution slice and proves it empty. The supervisor matches that evidence to its journaled executions before returning exact stops. A daemon restart reconnects to the existing session and grants no extra time. |
+| Retire | The daemon relays a terminal report or exact pre-dispatch abandonment and reconciles the committed receipt. Retries reuse the same execution and report sequence. Cleanup releases private artifacts and media pins only for the corresponding retired execution. |
+
+Linux starts protected QEMU in the generation scope through the installed broker. Its scope and PID checks still apply. Firecracker is refused for this lane because it bypasses that broker. The contract leaves room for Apple virtualisation of Linux guests under a later installed supervisor.
+
+An older host or supervisor cannot take a dispatch for an unsupported protocol. Deploy compatible control voters before emitting the new commands. Existing store formats stay at SQLite 50, Raft 47 and snapshot `CNVSNP42`. Legacy commands and snapshots keep their local VM semantics.

@@ -79,30 +79,15 @@ fn replace(
     {
         return Err(ErrorCode::OperationConflict.into());
     }
-    let Some(reservation) = mutation::replacement_reservation(tx, source.workload_id)? else {
-        return Err(ErrorCode::PermanentPlacementStale.into());
-    };
-    let value = permanent::row(tx, reservation.object)?;
-    let object = reservation.object;
-    let replica = reservation.replica;
-    let Some(permit) = permanent::report_permit(tx, object, replica)? else {
-        return Err(ErrorCode::PermanentPlacementStale.into());
-    };
-    if admission.binding != LeaseBinding::Vm
-        || !matches!(&value.spec.workload, PermanentConfig::Vm(vm)
-            if matches!(vm.boot, VmBoot::Linux { .. }) && vm.volumes.is_empty())
-    {
-        return Err(ErrorCode::InvalidRequest.into());
-    }
-    if permit.id != admission.permit_id
-        || permit.node != source.node
-        || reservation.node != source.node
-        || reservation.generation != source.generation
-        || value.generation != source.generation
-        || permanent_assignment(object, replica) != source.workload_id
-    {
+    let (value, work) = source_work(tx, admission)?;
+    if value.generation != source.generation {
         return Err(ErrorCode::PermanentPlacementStale.into());
     }
+    let PermanentWork {
+        object,
+        replica,
+        permit,
+    } = work;
     storage::ensure_detached(tx, permit)?;
     let at = maintenance::clock(tx)?.at;
     let fences = mesh_fences(tx)?;
@@ -113,6 +98,7 @@ fn replace(
             incarnation: node.cluster.incarnation,
         };
         node.id != source.node.node_id
+            && (permit.protection == PermanentProtection::Local || permanent::cluster_vm_host(node))
             && fences.allows(actor, &node.cluster.identity.mesh_public_key)
     };
     let candidates =
@@ -138,11 +124,7 @@ fn replace(
         .placement_for(value.project, &target)
         .ok_or(StoreError::Corrupt)?;
     request.failover = true;
-    let revision_to_release = mutation::lease_revision(tx, source.node, source.workload_id)?;
-    let release =
-        super::cluster::unassign(tx, source.node, source.workload_id, revision_to_release, at)?;
-    write_plan(tx, release)?;
-    mutation::mark_replaced_vm_fenced(tx, permit, loss.index)?;
+    fence_and_release(tx, work, at)?;
     let slot = PermanentSlot {
         object,
         replica,
@@ -209,6 +191,102 @@ fn replace(
         Record::LeaseExecution(generation),
     )?;
     Ok(receipt)
+}
+
+/// Decide which loss action to propose. Apply rechecks the same condition.
+pub fn lost_vm_needs_release(
+    reader: &impl Reader,
+    admission: LeaseAdmission,
+) -> StorageResult<bool> {
+    let source = admission.execution;
+    let Some(reservation) = mutation::replacement_reservation(reader, source.workload_id)? else {
+        return Ok(false);
+    };
+    let value = permanent::row(reader, reservation.object).map_err(|error| match error {
+        Failure::Store(error) => error,
+        Failure::Rejected(_) => StoreError::Corrupt,
+    })?;
+    Ok(obsolete(&value, source.generation))
+}
+
+/// Release a superseded or deleting VM under the store's verified loss and
+/// mesh exclusion proof, inside the same savepoint as a replacement.
+pub fn release_lost_vm(
+    tx: &mut impl Transaction,
+    admission: LeaseAdmission,
+) -> StorageResult<Result<(), ErrorCode>> {
+    let mut release = || -> Decision<()> {
+        let (value, work) = source_work(tx, admission)?;
+        if !obsolete(&value, work.generation()) {
+            return Err(ErrorCode::PermanentPlacementStale.into());
+        }
+        storage::ensure_detached(tx, work.permit)?;
+        let at = maintenance::clock(tx)?.at;
+        fence_and_release(tx, work, at)
+    };
+    match release() {
+        Ok(()) => Ok(Ok(())),
+        Err(Failure::Rejected(reason)) => Ok(Err(reason)),
+        Err(Failure::Store(error)) => Err(error),
+    }
+}
+
+fn obsolete(value: &PermanentResource, generation: Version) -> bool {
+    value.state == PermanentState::Deleting || value.generation != generation
+}
+
+fn source_work(
+    reader: &impl Reader,
+    admission: LeaseAdmission,
+) -> Decision<(PermanentResource, PermanentWork)> {
+    let source = admission.execution;
+    let Some(reservation) = mutation::replacement_reservation(reader, source.workload_id)? else {
+        return Err(ErrorCode::PermanentPlacementStale.into());
+    };
+    let value = permanent::row(reader, reservation.object)?;
+    let object = reservation.object;
+    let replica = reservation.replica;
+    let Some(permit) = permanent::report_permit(reader, object, replica)? else {
+        return Err(ErrorCode::PermanentPlacementStale.into());
+    };
+    if admission.binding != LeaseBinding::Vm
+        || !matches!(&value.spec.workload, PermanentConfig::Vm(vm)
+            if matches!(vm.boot, VmBoot::Linux { .. }) && vm.volumes.is_empty())
+    {
+        return Err(ErrorCode::InvalidRequest.into());
+    }
+    if permit.id != admission.permit_id
+        || permit.node != source.node
+        || reservation.node != source.node
+        || reservation.generation != source.generation
+        || permanent_assignment(object, replica) != source.workload_id
+    {
+        return Err(ErrorCode::PermanentPlacementStale.into());
+    }
+    if permit.protection == PermanentProtection::FailoverProtected && !value.spec.cluster_vm() {
+        return Err(ErrorCode::InvalidRequest.into());
+    }
+    Ok((
+        value,
+        PermanentWork {
+            object,
+            replica,
+            permit,
+        },
+    ))
+}
+
+fn fence_and_release(
+    tx: &mut impl Transaction,
+    work: PermanentWork,
+    at: Timestamp,
+) -> Decision<()> {
+    let workload = permanent_assignment(work.object, work.replica);
+    let revision = mutation::lease_revision(tx, work.node(), workload)?;
+    let mut release = super::cluster::unassign(tx, work.node(), workload, revision, at)?;
+    mutation::fence_vm_permit(&mut release, work.permit);
+    write_plan(tx, release)?;
+    Ok(())
 }
 
 fn write_plan(tx: &mut impl Transaction, plan: Plan) -> StorageResult<()> {

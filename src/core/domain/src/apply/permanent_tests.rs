@@ -98,6 +98,121 @@ fn create(object: Object, spec: PermanentSpec, manager: PermanentManager) -> Mut
     }
 }
 
+#[test]
+fn cluster_vm_create_and_edit_require_stateless_linux() {
+    let (mut tx, _, owner, project) = fixture_with_project();
+    let object = object(project, PermanentKind::Vm, 994);
+    let mut linux = spec(PermanentKind::Vm, 10);
+    let PermanentConfig::Vm(vm) = &mut linux.workload else {
+        unreachable!();
+    };
+    vm.secrets.clear();
+    let compatible = vm.clone();
+    let mut macos = compatible.clone();
+    macos.boot = VmBoot::Macos {
+        image: ImageRef { id: id(990) },
+    };
+    let mut volume = compatible.clone();
+    volume.volumes = vec![VolumeRef { id: id(991) }];
+    let mut secret = compatible.clone();
+    secret.secrets = vec![SecretRef { id: id(992) }];
+    let mut gpu = compatible;
+    gpu.resources.gpu_memory_bytes = 1;
+    let bad = [macos, volume, secret, gpu];
+    let create = |spec| Mutation::CreateClusterVm {
+        object,
+        spec: Box::new(spec),
+        manager: PermanentManager::Direct,
+    };
+    for (index, vm) in bad.clone().into_iter().enumerate() {
+        let mut invalid = linux.clone();
+        invalid.workload = PermanentConfig::Vm(vm);
+        assert_eq!(
+            run(
+                &mut tx,
+                command(owner, 40 + index as u64, None, create(invalid))
+            ),
+            Applied::Rejected(ErrorCode::InvalidRequest)
+        );
+    }
+    let created = resource_reply(run(&mut tx, command(owner, 44, None, create(linux))));
+    assert_eq!(created.generation, 1);
+    assert_eq!(
+        permanent::protection(&tx, object).unwrap(),
+        PermanentProtection::FailoverProtected
+    );
+    for (index, vm) in bad.into_iter().enumerate() {
+        let patch = serde_json::json!({"workload": {"config": vm}});
+        assert_eq!(
+            run(
+                &mut tx,
+                command(
+                    owner,
+                    45 + index as u64,
+                    Some(created.version),
+                    Mutation::EditPermanent {
+                        object,
+                        patch,
+                        manager: PermanentManager::Direct
+                    }
+                )
+            ),
+            Applied::Rejected(ErrorCode::InvalidRequest)
+        );
+    }
+    assert_eq!(stored(&tx, object), created);
+}
+
+#[test]
+fn cluster_vm_assignment_uses_the_committed_host_only_vm_role() {
+    let (mut tx, _, owner, project) = fixture_with_project();
+    let object = object(project, PermanentKind::Vm, 995);
+    let mut vm = spec(PermanentKind::Vm, 10);
+    if let PermanentConfig::Vm(vm) = &mut vm.workload {
+        vm.secrets.clear();
+    }
+    let created = resource_reply(run(
+        &mut tx,
+        command(
+            owner,
+            50,
+            None,
+            Mutation::CreateClusterVm {
+                object,
+                spec: Box::new(vm),
+                manager: PermanentManager::Direct,
+            },
+        ),
+    ));
+    let mut host = fixture_node(&tx, HOST);
+    host.cluster.roles.control = true;
+    put_node(&mut tx, host.clone());
+    let assign = || Mutation::AssignPermanent {
+        object,
+        replica: 0,
+        generation: created.generation,
+        node: HOST,
+        expected_revision: host.cluster.ledger_revision,
+    };
+    assert_eq!(
+        run(&mut tx, command(Actor::Node(CONTROL), 51, None, assign())),
+        Applied::Rejected(ErrorCode::NoEligibleNode)
+    );
+    host.cluster.roles.control = false;
+    host.cluster.roles.host.remove(&HostRole::Vm);
+    put_node(&mut tx, host.clone());
+    assert_eq!(
+        run(&mut tx, command(Actor::Node(CONTROL), 52, None, assign())),
+        Applied::Rejected(ErrorCode::NoEligibleNode)
+    );
+    host.cluster.roles.host.insert(HostRole::Vm);
+    put_node(&mut tx, host.clone());
+    assert!(matches!(
+        run(&mut tx, command(Actor::Node(CONTROL), 53, None, assign())),
+        Applied::Resource(Resource::Node(_))
+    ));
+}
+
 fn assign(
     tx: &mut MemoryTransaction,
     object: Object,

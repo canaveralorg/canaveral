@@ -317,6 +317,10 @@ issuance before custody was transferred.
 
 ## Protected execution records
 
+See [protected VM dispatch](../../../docs/vm-dispatch.md) for the cluster VM
+lane and the installed supervisor session contract.
+
+
 Cluster alone writes a protected execution's records: the lease admission
 ledger, the permit binding and the host contact, under keys whose
 constructors are private to
