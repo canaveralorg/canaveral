@@ -125,7 +125,11 @@ the organisation runtime VM and atomic ledger integration.
 
 Control allocates a unique permit ID for one replica, desired generation and
 node incarnation. Compute permits also bind the ledger reservation revision
-at assignment. Routine reports use that permit's generation, ID and sequence.
+at assignment. Each node maintains its own ledger. Two hosts can assign
+the same revision number to separate reservations when a replica moves.
+Control compares the node incarnation and revision together when checking
+for reservation reuse. Routine reports use the permit's generation, ID and
+sequence.
 A retiring permit remains valid for stop evidence at its own generation.
 A new permit requires proof that its predecessor stopped or was fenced.
 Neither removal nor a higher incarnation supplies that proof. A committed

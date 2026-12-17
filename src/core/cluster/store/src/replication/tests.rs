@@ -1,6 +1,7 @@
 use super::*;
 mod grant_recovery;
 mod liveness;
+mod loss_inventory;
 mod tls_processes;
 use crate::{
     tests::{bootstrap, edit, leader_test_command, read_installation, sign_in_command},
@@ -174,6 +175,8 @@ struct TestGate {
     loss_admission: StateLock<Vec<(AssignedConfiguration, LeaderCommandPhase)>>,
     record_loss_evidence: AtomicBool,
     loss_bounds: StateLock<Option<[Option<u64>; 3]>>,
+    protected_bounds: StateLock<Vec<(canaveral_domain::LeaseAdmission, LossTiming)>>,
+    withdraw_bound_after_preflight: AtomicBool,
     last_loss_cutoff: StateLock<Option<RenewalCutoff>>,
     loss_clock_after_preflight: StateLock<Option<RenewalInstant>>,
     renewal_instant: StateLock<Option<RenewalInstant>>,
@@ -190,8 +193,7 @@ struct TestGate {
 
 impl ConsensusGate for TestGate {
     fn requires_leader_proof(&self, command: &Command) -> bool {
-        // A protected renewal is confirmed by its leader, as the daemon's gate
-        // does; the test gate needs no renewal signing for it.
+        // A protected renewal is confirmed by its leader as in the daemon.
         matches!(&command,
             Command::V2(command) if matches!(command.mutation,
                 canaveral_domain::Mutation::SignIn { session_id, .. } if session_id == Uuid::from_u128(6_200)
@@ -223,6 +225,7 @@ impl ConsensusGate for TestGate {
     fn is_renewal(&self, command: &Command) -> bool {
         let Command::V2(command) = command;
         match &command.mutation {
+            canaveral_domain::Mutation::RenewProtectedExecution { .. } => true,
             canaveral_domain::Mutation::SignIn { session_id, .. } => {
                 matches!(session_id.as_u128(), 6_202 | 6_203)
             }
@@ -236,6 +239,10 @@ impl ConsensusGate for TestGate {
 
     fn renewal_execution_key(&self, command: &Command) -> Option<Uuid> {
         let Command::V2(body) = command;
+        if let canaveral_domain::Mutation::RenewProtectedExecution { renewal, .. } = &body.mutation
+        {
+            return Some(renewal.execution.execution_generation);
+        }
         if let canaveral_domain::Mutation::Initialise { node_name, .. } = &body.mutation {
             return node_name.strip_prefix("execution ")?.parse().ok();
         }
@@ -244,6 +251,12 @@ impl ConsensusGate for TestGate {
 
     fn retired_renewal_execution_key(&self, command: &Command) -> Option<Uuid> {
         let Command::V2(body) = command;
+        if let canaveral_domain::Mutation::RetireProtectedExecution {
+            execution_generation,
+        } = body.mutation
+        {
+            return Some(execution_generation);
+        }
         if let canaveral_domain::Mutation::Initialise { node_name, .. } = &body.mutation {
             return node_name.strip_prefix("retire ")?.parse().ok();
         }
@@ -278,13 +291,25 @@ impl ConsensusGate for TestGate {
         Ok(GateDecision::Allow)
     }
 
+    fn loss_timing(
+        &self,
+        _: &Command,
+        admission: &canaveral_domain::LeaseAdmission,
+    ) -> Option<LossTiming> {
+        self.protected_bounds
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|(known, limits)| (known == admission).then_some(*limits))
+    }
+
     fn authorize_timed_loss(
         &self,
         admission: &LossAdmission<'_>,
         _: &Command,
         _: &dyn canaveral_domain::persistence::Reader,
     ) -> bool {
-        // The fixture expects two protected executions. The third is unprotected.
+        // Clock-only fixtures can impose an additional synthetic wait.
         *self.last_loss_cutoff.lock().unwrap() = admission.grant_cutoff;
         let wait = match *self.loss_bounds.lock().unwrap() {
             None => 0,
@@ -301,6 +326,12 @@ impl ConsensusGate for TestGate {
             });
         let allowed = admission.sampled_at.elapsed_nanos.saturating_sub(start) >= wait;
         if allowed && matches!(admission.phase, LeaderCommandPhase::Confirmation { .. }) {
+            if self
+                .withdraw_bound_after_preflight
+                .swap(false, Ordering::AcqRel)
+            {
+                self.protected_bounds.lock().unwrap().pop();
+            }
             if let Some(sample) = self.loss_clock_after_preflight.lock().unwrap().take() {
                 *self.renewal_instant.lock().unwrap() = Some(sample);
             }

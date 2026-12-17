@@ -246,7 +246,7 @@ pub(super) async fn issue(
         .map_err(|error| store_unavailable("leader_command_authority", error))?;
     lane.check_position(authority.membership)
         .map_err(|reason| store_unavailable("check_fixed_renewal_roster", reason))?;
-    if roster.keys.len() != 1
+    if !lane.permits_placement(&roster, claim.binding)
         || !roster.keys.contains_key(&authority.leader.node_id)
         || claim.heartbeat.policy != roster.policy(LeaseDuration(LEASE_DURATION_NS))
         || roster.id.index != authority.membership.index
