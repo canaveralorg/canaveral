@@ -687,13 +687,25 @@ with prefix progress, and retries across overwrite. In a bounded
 two-way test, verify that the final reservation drains and that the
 exact blocked suffix commits without reissuing a promise.
 
-## First dependency for lease-aware membership
+## Lease-aware membership
 
 [MembershipTurnover](README.md#timed-membership-change) checks one
 inherited joint entry with a local seal producer, a timed carry and
-two possible loss positions. It assumes atomic elections and matching
-prefix evidence. The following obligations remain for the Raft wire
-and store.
+two possible loss positions. [JointLease](README.md#joint-lease-composition)
+adds D112's joint signing round, partial seal resumption, snapshot
+retention, and loss admission across the cut. Elections and exact-prefix
+certification are model inputs. The following obligations remain for the
+Raft wire and store.
+
+Derive both voter lists from the exact entry and configuration at the
+authority position. Joint renewal and loss each need a separate majority
+of each list. At signing, count only the leader and eligible responders
+from one same-term, exact-configuration round started after the
+heartbeat arrived. The leader uses D109's configured bound (five seconds
+by default) and discards responders whose observed-loss counters changed
+since the round began. An overlapping voter may contribute to each list
+once with the same eligible reply. The protected host authenticates the
+cut, issuer and grant, and uses the heartbeat's original send deadline.
 
 Establish the producer and consumer of a durable old-list seal at the
 exact configuration cut. Derive the old and new lists at that Raft
@@ -707,13 +719,22 @@ final configuration entry before Raft can make its new-only list
 effective. Store trust evidence supplies membership identity. It
 does not itself stop old promise authority.
 
-Start the model from the fixed-roster prefix and timed authority
-checks. Prove that activation without both historical evidence and
-the seal cannot succeed, and witness stale old replies, blocked
-minority storage, inherited joint entries and final activation. When
-a seal survives an abandoned transition, safety requires retaining
-it. Progress needs a specified resumption path before membership can
-be enabled. Joint recovery remains refused.
+If the leader abandons finalization after a partial seal, preserve each
+voter's durable refusal to issue old-scope promises. A successor
+re-establishes the joint prefix in its own term and resumes at the same
+cut. Proof of the exact cut can reuse a retained seal for that cut.
+Snapshot installation must retain the local seal and unresolved
+historical pins, and preserve the applied grant cutoff or conservatively
+re-anchor it if its clock origin changed. A local overwrite cannot
+retire a pin. Retire a pin on applying the committed entry or conflict
+at its exact position.
+
+A fresh loss under a successor waits from the later of its installation
+sample and its applied grant cutoff, with the established stop margin.
+An inherited loss applies under its original admission after current
+Raft exact-prefix certification. Joint recovery remains refused. Before
+enablement, check durable seal production and admission, retries and
+resumption through leader changes, and wire recovery from snapshots.
 
 ## Store adapter contract
 

@@ -325,6 +325,9 @@
     "core/lease-loss-composition": [
       "lease-model"
     ],
+    "core/lease-joint-composition": [
+      "lease-model"
+    ],
     "core/lease-projection": [
       "lease-model"
     ],

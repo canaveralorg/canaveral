@@ -14,7 +14,7 @@ const readYaml = path => parse(read(path));
 const caller = 'core';
 const foundation = 'core/foundation';
 const foundationStore = 'core/foundation-store';
-const leaseModes = ['proofs', 'loss-composition', 'projection', 'mutations', 'witnesses'];
+const leaseModes = ['proofs', 'loss-composition', 'joint-composition', 'projection', 'mutations', 'witnesses'];
 const leaseJobs = leaseModes.map(mode => `core/lease-${mode}`);
 const domain = 'src/core/domain/src';
 const daemon = 'src/apps/daemon/src';

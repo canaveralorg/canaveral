@@ -104,6 +104,8 @@ JointBlocking inv:Guarantee spec:Spec
 JointBlockingProjection inv:Agreement inv:Guarantee inv:LocalPins inv:ProjectionInvariant prop:ProjectionStep spec:Spec
 JointLeaderLoss inv:Agreement inv:Guarantee inv:LocalPins inv:ProjectionInvariant prop:ProjectionStep spec:Spec
 JointRecovery inv:Guarantee inv:SingleRecovery spec:Spec
+JointLease inv:CutoffRetention inv:ExactFinal inv:ExactLoss inv:Guarantee inv:NoJointRecovery inv:OriginalDeadline inv:PinnedPromiseSafe inv:PinsExact inv:SealDrained inv:SealRetention inv:SignatureSafe inv:TimedAdmission spec:Spec
+JointLeaseSafety inv:Guarantee spec:Spec
 JointTiming inv:Guarantee spec:Spec
 KernelBase inv:Guarantee inv:Inv spec:Base
 KernelInduction inv:Guarantee inv:Inv spec:Induction
@@ -629,13 +631,56 @@ run_suite() (
     regressions
 )
 
+joint_composition() {
+    check JointLease JointLease none pass
+    while read -r mutation invariant; do
+        check JointLeaseSafety JointLease "$mutation" "$invariant" "$invariant"
+    done <<'MUTATIONS'
+old-only-sign SignatureSafe
+new-only-sign SignatureSafe
+wrong-term-ack SignatureSafe
+other-round-ack SignatureSafe
+other-cut-ack SignatureSafe
+ignore-observed-loss SignatureSafe
+early-round SignatureSafe
+aged-round SignatureSafe
+sign-inherited SignatureSafe
+receipt-deadline OriginalDeadline
+no-seal Guarantee
+wrong-cut-seal ExactFinal
+wrong-epoch-seal ExactFinal
+reuse-cut-proof ExactFinal
+seal-before-drain SealDrained
+promise-after-seal SealDrained
+unseal-on-abandon SealRetention
+drop-snapshot-seal SealRetention
+drop-snapshot-pin PinsExact
+drop-snapshot-cutoff CutoffRetention
+drop-overwritten-pin PinsExact
+ignore-pin PinnedPromiseSafe
+skip-install TimedAdmission
+skip-cutoff Guarantee
+old-only-loss Guarantee
+new-only-loss Guarantee
+ignore-reservation Guarantee
+rebind-loss ExactLoss
+allow-joint-recovery NoJointRecovery
+MUTATIONS
+    for witness in NoJointRenewal NoDelayedAcrossCut NoResumedFinal NoLiveFinal \
+            NoHistoricalSnapshot NoConflictResolution NoInheritedLoss NoFreshSuccessorLoss \
+            NoPostFinalLoss NoOldOnlyWhileJoint NoNewOnlyWhileJoint; do
+        check JointLease JointLease none "$witness" "$witness"
+    done
+}
+
 dispatch() {
     mode=$1
     case "$mode" in
-        fast) dispatch proofs; dispatch loss-composition; dispatch mutations; dispatch witnesses ;;
-        full) dispatch proofs; dispatch loss-composition; dispatch projection ;;
+        fast) dispatch proofs; dispatch loss-composition; dispatch joint-composition; dispatch mutations; dispatch witnesses ;;
+        full) dispatch proofs; dispatch loss-composition; dispatch joint-composition; dispatch projection ;;
         proofs) run_suite positive ;;
         loss-composition) check LossComposition LossComposition none pass ;;
+        joint-composition) joint_composition ;;
         projection)
             check RaftProjectionFree RaftLease none pass
             check RaftProjectionPair RaftLease none pass
@@ -654,11 +699,12 @@ case "${1:-fast}" in
         inventory=true
         dispatch proofs
         dispatch loss-composition
+        dispatch joint-composition
         dispatch projection
         dispatch mutations
         dispatch witnesses
         ;;
-    fast|full|proofs|loss-composition|projection|mutations|witnesses|soak)
+    fast|full|proofs|loss-composition|joint-composition|projection|mutations|witnesses|soak)
         prepare
         dispatch "${1:-fast}"
         ;;
@@ -667,6 +713,6 @@ case "${1:-fast}" in
         prepare
         dispatch "$@"
         ;;
-    *) printf 'Usage: %s [fast|full|proofs|loss-composition|projection|mutations|witnesses|soak|inventory|tlc-revision|one NAME MODULE MUTATION EXPECTED [INVARIANT]]\n' "$0" >&2
+    *) printf 'Usage: %s [fast|full|proofs|loss-composition|joint-composition|projection|mutations|witnesses|soak|inventory|tlc-revision|one NAME MODULE MUTATION EXPECTED [INVARIANT]]\n' "$0" >&2
        exit 2 ;;
 esac

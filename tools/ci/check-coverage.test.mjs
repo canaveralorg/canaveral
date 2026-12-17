@@ -313,6 +313,7 @@ const leaseChecks = [
   'lease-model::projection/RaftProjectionPairSix/none/pass',
   'lease-model::mutations/PinInduction/volatile-pin/Retention',
   'lease-model::loss-composition/LossComposition/none/pass',
+  'lease-model::joint-composition/JointLease/none/pass',
   'lease-model::witnesses/TargetPin/none/NoUnrelatedCarry/NoUnrelatedCarry',
 ];
 
