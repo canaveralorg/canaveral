@@ -28,6 +28,14 @@ arm64. VM records give the two guest boot times in seconds as
 `boot-before=N` and `boot-after=N`. The latter must be later. Check the
 observations against the linked record during review.
 
+The D106 [Phase 1 move rehearsal](../tools/lab/cluster.md#move-the-stateless-vm-between-workers)
+records each guest's boot ID, clock settings and pre-run and post-run
+clock brackets under `evidence.cross_guest_ordering.calibrations`. It also
+records the destination's permit bracket when available. A `pass` requires strictly
+separated Mac-timeline intervals for the source stop and the earliest
+possible destination launch. An `inconclusive` report supplies the intervals
+and gap for review and cannot substantiate the ordering.
+
 A [mandatory proof](#mandatory-proof) row whose cell has neither a
 `trial record` nor the alternative the row names is a release blocker: the
 checker lists it, also in the job summary, and passes. With

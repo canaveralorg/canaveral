@@ -4,6 +4,7 @@ use canaveral_domain::{
     LEASE_DURATION_NS,
 };
 mod host;
+mod replay;
 
 fn timing(stop_host_ns: u64) -> LossTiming {
     LossTiming {
