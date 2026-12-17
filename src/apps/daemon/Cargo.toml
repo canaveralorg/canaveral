@@ -80,7 +80,7 @@ canaveral-domain-access = { path = "../../core/access", features = ["testing"] }
 canaveral-install = { path = "install", features = ["testing"] }
 # The executor's portable fence-floor tests use the real resolver snapshot.
 canaveral-network = { path = "../../core/networking/workloads" }
-canaveral-store = { path = "../../core/cluster/store", features = ["test-bootstrap-crash"] }
+canaveral-store = { path = "../../core/cluster/store", features = ["test-bootstrap-crash", "test-renewal-diagnostics"] }
 canaveral-vm = { path = "../../core/compute/backends/vm", features = ["testing"] }
 jsonschema = { version = "0.46", default-features = false }
 serde_yaml_ng = "0.10"

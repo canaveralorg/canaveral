@@ -1243,6 +1243,8 @@ async fn move_stopped(
 
 #[tokio::test]
 async fn four_voters_accept_abandonment_after_the_initial_grant() {
+    use tracing_subscriber::{filter::filter_fn, prelude::*};
+
     let _cluster = CLUSTER.lock().await;
     let (mut voters, stores, _network, operator) = four_vm_voters().await;
     let leader = elected(&voters, &stores, None).await;
@@ -1263,12 +1265,25 @@ async fn four_voters_accept_abandonment_after_the_initial_grant() {
     let voter = &mut voters[leader];
     let listener = voter.listener.take().unwrap();
     let endpoint = listener.local_addr().unwrap();
-    let lane = Arc::new(renewal::Lane::for_fixed_roster(store).await.unwrap());
+    let trace = tracing_subscriber::fmt::layer()
+        .without_time()
+        .with_ansi(false)
+        .with_test_writer()
+        .with_filter(filter_fn(|metadata| {
+            let target = metadata.target();
+            target == "canaveral_test::vm_authorization"
+                || target.ends_with("::node_enrolment::first_placement")
+                || target.ends_with("::node_enrolment::renewal")
+        }));
+    let mut lane = renewal::Lane::for_fixed_roster(store).await.unwrap();
+    lane.test_authorization_trace = Some(tracing::Dispatch::new(
+        tracing_subscriber::registry().with(trace),
+    ));
     let (stop, server) = serve_renewal_listener(
         listener,
         store.clone(),
         voter.directory.path().to_owned(),
-        lane,
+        Arc::new(lane),
     );
     let client = VmClient {
         key,
@@ -1282,10 +1297,13 @@ async fn four_voters_accept_abandonment_after_the_initial_grant() {
         heartbeat,
         retry: false,
     };
-    assert!(matches!(
-        client.authorize(claim).await.unwrap(),
-        placement::Reply::Authority { .. }
-    ));
+    let reply = client.authorize(claim).await.unwrap_or_else(|error| {
+        let (leader, term) = store.test_raft_leadership();
+        panic!(
+            "initial VM authorization failed: {error:?}; observed leader={leader:?}, term={term}"
+        );
+    });
+    assert!(matches!(reply, placement::Reply::Authority { .. }));
     let execution_generation = heartbeat.execution.generation;
     assert!(admission_for_execution(store, execution_generation)
         .await

@@ -2155,7 +2155,13 @@ pub(crate) async fn timeout<T>(
 ) -> Result<T, StoreError> {
     deadline(lane.clock(), RPC_TIMEOUT, future)
         .await
-        .map_err(|error| loss_retention::write_error(&error))
+        .map_err(|error| {
+            #[cfg(feature = "test-renewal-diagnostics")]
+            if error.kind() == io::ErrorKind::TimedOut {
+                tracing::debug!(target: "canaveral_test::vm_authorization", "replication deadline elapsed");
+            }
+            loss_retention::write_error(&error)
+        })
 }
 
 pub(crate) async fn startup(

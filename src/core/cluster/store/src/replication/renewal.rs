@@ -1401,6 +1401,8 @@ impl SqliteStore {
         let before = first.now;
         let acknowledged = super::timeout(lane, async {
             let started_after = Types::now();
+            #[cfg(feature = "test-renewal-diagnostics")]
+            tracing::debug!(target: "canaveral_test::vm_authorization", "checking ReadIndex quorum");
             let read = node.get_read_log_id(ReadPolicy::ReadIndex);
             #[cfg(test)]
             let mut read = std::pin::pin!(read);
@@ -1413,16 +1415,28 @@ impl SqliteStore {
                     super::tests::pause(&lane.pause_renewal_read).await;
                 }
             }
-            let (boundary, _) = read.await.map_err(|_| super::unavailable())?;
+            let (boundary, _) = read.await.map_err(|_error| {
+                #[cfg(feature = "test-renewal-diagnostics")]
+                tracing::debug!(target: "canaveral_test::vm_authorization", error = ?_error, "ReadIndex failed");
+                super::unavailable()
+            })?;
             if boundary.committed_leader_id().term() != confirmation.term
                 || *boundary.committed_leader_id().node_id() != local.node_id
             {
+                #[cfg(feature = "test-renewal-diagnostics")]
+                tracing::debug!(target: "canaveral_test::vm_authorization", ?boundary, expected_term = confirmation.term, "leadership changed at ReadIndex");
                 return Err(super::unavailable());
             }
+            #[cfg(feature = "test-renewal-diagnostics")]
+            tracing::debug!(target: "canaveral_test::vm_authorization", ?boundary, "waiting for applied ReadIndex boundary");
             node.wait(None)
                 .applied_index_at_least(Some(boundary.index()), "renewal signing boundary")
                 .await
-                .map_err(|_| super::unavailable())?;
+                .map_err(|_error| {
+                    #[cfg(feature = "test-renewal-diagnostics")]
+                    tracing::debug!(target: "canaveral_test::vm_authorization", error = ?_error, "applied ReadIndex wait failed");
+                    super::unavailable()
+                })?;
             if pinned.get_joint_config().len() == 2 {
                 return lane.joint_renewal_round(&pinned, authority).await;
             }
@@ -1433,11 +1447,15 @@ impl SqliteStore {
             if contacted_majorities(&pinned, local.node_id, []) {
                 return Ok(Vec::new());
             }
+            #[cfg(feature = "test-renewal-diagnostics")]
+            tracing::debug!(target: "canaveral_test::vm_authorization", "waiting for fresh heartbeat quorum");
             let mut metrics = node.metrics();
             loop {
                 {
                     let state = metrics.borrow_watched();
                     if state.current_term > confirmation.term {
+                        #[cfg(feature = "test-renewal-diagnostics")]
+                        tracing::debug!(target: "canaveral_test::vm_authorization", leader = ?state.current_leader, term = state.current_term, expected_term = confirmation.term, "leadership changed during freshness wait");
                         return Err(super::unavailable());
                     }
                     if state.current_term == confirmation.term
@@ -1465,7 +1483,11 @@ impl SqliteStore {
                         }
                     }
                 }
-                metrics.changed().await.map_err(|_| super::unavailable())?;
+                metrics.changed().await.map_err(|_error| {
+                    #[cfg(feature = "test-renewal-diagnostics")]
+                    tracing::debug!(target: "canaveral_test::vm_authorization", error = ?_error, "Raft metrics closed during freshness wait");
+                    super::unavailable()
+                })?;
             }
         })
         .await

@@ -766,7 +766,9 @@ pub(crate) async fn listen(
                 let local_placement_probe = listener.local_placement_probe.clone();
                 let output = Arc::clone(&listener.output);
                 let wrapping_key_file = Arc::clone(&wrapping_key_file);
-                connections.spawn(async move {
+                #[cfg(test)]
+                let authorization_trace = renewal_lane.test_authorization_trace.clone();
+                let connection = async move {
                     let tls = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await;
                     drop((prefix_slot, slot));
                     let Ok(Ok(stream)) = tls else { return; };
@@ -778,7 +780,14 @@ pub(crate) async fn listen(
                         wrapping_key_file: &wrapping_key_file, output: &output, renewal_lane: &renewal_lane, local_placement_probe: local_placement_probe.as_ref(),
                     };
                     let _ = tokio::time::timeout(DEADLINE - HANDSHAKE_TIMEOUT, connection(stream, peer, &captured, services)).await;
-                });
+                };
+                #[cfg(test)]
+                if let Some(trace) = authorization_trace {
+                    use tracing::instrument::WithSubscriber;
+                    connections.spawn(connection.with_subscriber(trace));
+                    continue;
+                }
+                connections.spawn(connection);
             }
         }
     }
@@ -1322,16 +1331,23 @@ async fn connection(
         let report = matches!(request, placement::Request::Report { .. });
         let reply_limit = endpoints_control::reply_limit(&request);
         let (reply, named) = match peer {
-            Some(chain) => match placement_reply(&mut stream, services, &chain, request).await {
-                Ok(reply) => (Reply::PlacementV1 { reply }, None),
-                Err(Failure::Api(code)) => (Reply::Rejected { code }, None),
-                Err(failure) => (
-                    Reply::Rejected {
-                        code: ErrorCode::Unavailable,
-                    },
-                    local_cause(&failure),
-                ),
-            },
+            Some(chain) => {
+                let result = placement_reply(&mut stream, services, &chain, request).await;
+                #[cfg(test)]
+                if let Err(failure) = &result {
+                    tracing::debug!(target: "canaveral_test::vm_authorization", ?failure, leadership = ?store.test_raft_leadership(), "server declined placement request");
+                }
+                match result {
+                    Ok(reply) => (Reply::PlacementV1 { reply }, None),
+                    Err(Failure::Api(code)) => (Reply::Rejected { code }, None),
+                    Err(failure) => (
+                        Reply::Rejected {
+                            code: ErrorCode::Unavailable,
+                        },
+                        local_cause(&failure),
+                    ),
+                }
+            }
             None => (
                 Reply::Rejected {
                     code: ErrorCode::InvalidCredentials,

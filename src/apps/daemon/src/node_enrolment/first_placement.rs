@@ -252,6 +252,8 @@ pub(super) async fn issue(
         || roster.id.term != authority.membership.term
         || roster.id.leader != authority.membership.leader
     {
+        #[cfg(test)]
+        tracing::debug!(target: "canaveral_test::vm_authorization", "placement roster or policy disagrees with current authority");
         return Err(Failure::Api(ErrorCode::Unavailable));
     }
     // The VM ledger stores the permit ID, not its reservation revision.
@@ -300,6 +302,8 @@ pub(super) async fn issue(
             .await
             .map_err(|error| store_unavailable("leader_barrier", error))?;
         if barrier.leader != authority.leader || barrier.through.term != authority.term {
+            #[cfg(test)]
+            tracing::debug!(target: "canaveral_test::vm_authorization", expected_term = authority.term, ?barrier, "leadership changed at the admission barrier");
             return Err(Failure::Api(ErrorCode::Unavailable));
         }
         let admission = LeaseAdmission {
