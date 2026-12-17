@@ -86,8 +86,14 @@ impl Layout {
 
     pub(crate) fn definition(self, default_network: bool) -> String {
         match self.platform {
-            Platform::Linux => format!(
-                "[Unit]\nDescription=Canaveral Core\nAfter=network.target\n\n\
+            Platform::Linux => {
+                let network = if default_network {
+                    "After=network.target"
+                } else {
+                    "Wants=network-online.target\nAfter=network-online.target"
+                };
+                format!(
+                "[Unit]\nDescription=Canaveral Core\n{network}\n\n\
                  [Service]\nType=exec\nUser={}\nExecStart={}\nRestart=on-failure\nRestartSec=2s\n\
                  UMask=0077\nStateDirectory=canaveral-core\nStateDirectoryMode=0700\n\
                  RuntimeDirectory=canaveral-core\nRuntimeDirectoryMode=0700\n\
@@ -99,7 +105,8 @@ impl Layout {
                  [Install]\nWantedBy=multi-user.target\n",
                 self.account,
                 self.serve_args(default_network).join(" "),
-            ),
+                )
+            }
             Platform::MacOs => {
                 let args: String = self
                     .serve_args(default_network)

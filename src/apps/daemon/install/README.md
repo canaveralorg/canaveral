@@ -54,6 +54,7 @@ After a state-format upgrade saves its backup, keep-state uninstall refuses whil
 | Install | Directories, config or executable written | Files without a definition | Nothing | Rewrites what differs |
 | Join install | Journal `await_join` | Account, configuration and executable without a definition | Nothing | Returns staged, or verifies enrolment and learner admission before journaling `start` |
 | Join install | Journal `start` before publishing the definition | Verified local join state and complete files | Nothing until the definition is published | Publishes the definition and checks role health |
+| Join install | Failed first activation or interrupted cleanup | The cluster still counts the member. Local cleanup keeps its state | Nothing after cleanup | Retry install, or retire the member before purge |
 | Install | Definition written, journal still `prepare` | Complete files | The new release | Repeats `prepare` without changes, then starts |
 | Install | `start`: enabled or started, health pending | Service running or loaded | The new release | Starts and checks health. A failed first activation removes the service and keeps state |
 | Install | Committed, asset cleanup pending | Unused assets | The new release | Finishes cleanup, then verifies |

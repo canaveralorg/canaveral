@@ -30,6 +30,8 @@ account at the [platform paths](TRIAL.md#install-and-inspect). It leaves the
 service definition unpublished. The mode and network settings are fixed for
 that state directory. A plain `install` resumes using the journal, including
 after an upgrade or a keep-state removal.
+A 0.10.0 installer cannot manage a joined node's manifest. Use an installer
+that supports joining modes for repair, upgrade and removal.
 
 Run `join --system` with the staged executable as the service account.
 Give it the offer over standard input or through a private file owned by

@@ -58,6 +58,8 @@ struct FakeState {
     loaded: bool,
     running: bool,
     join_verified: bool,
+    join_stderr: Vec<u8>,
+    api_probes: usize,
     foreign_service: bool,
     systemd_drop_ins: String,
     image: Vec<u8>,
@@ -760,23 +762,27 @@ impl Host for Fake {
     ) -> Result<Output> {
         assert_eq!(program, self.layout.binary);
         assert_eq!(owner, (self.uid(), self.gid()));
-        assert!(timeout <= service::STATUS_TIMEOUT);
         if args.last() == Some(&"--stage-join") {
             assert_eq!(
                 args,
                 [&self.layout.serve_args(false)[1..], &["--stage-join"]].concat()
             );
             assert!(!self.path(self.layout.definition).exists());
-            assert!(!self.state.borrow().running);
-            return Ok(output(
-                if self.state.borrow().join_verified {
-                    0
-                } else {
-                    2
-                },
-                "",
-            ));
+            let config: serde_json::Value =
+                serde_json::from_slice(&fs::read(self.path(self.layout.config))?).unwrap();
+            let expected = if config["control"] == true {
+                service::CONTROL_ADMISSION_TIMEOUT
+            } else {
+                service::STATUS_TIMEOUT
+            };
+            assert_eq!(timeout, expected);
+            let state = self.state.borrow();
+            assert!(!state.running);
+            let mut probe = output(if state.join_verified { 0 } else { 2 }, "");
+            probe.stderr.clone_from(&state.join_stderr);
+            return Ok(probe);
         }
+        assert!(timeout <= service::STATUS_TIMEOUT);
         assert_eq!(
             args,
             [
@@ -853,7 +859,8 @@ impl Host for Fake {
             false,
             "host-only health must never probe the API"
         );
-        let state = self.state.borrow();
+        let mut state = self.state.borrow_mut();
+        state.api_probes += 1;
         !state.unopenable
             && fs::read(self.path(self.layout.binary)).is_ok_and(|bytes| bytes != state.fail_health)
     }
@@ -1181,7 +1188,7 @@ fn joining_services_stage_and_recover_at_each_journal_boundary() {
             assert!(boot_release(&expected).is_none());
             assert!(matches!(
                 expected.installer().install("1.0.0"),
-                Err(Error::Invalid(_))
+                Err(Error::JoinProbe(_))
             ));
             assert!(boot_release(&expected).is_none());
             expected.state.borrow_mut().join_verified = true;
@@ -1245,6 +1252,249 @@ fn joining_services_stage_and_recover_at_each_journal_boundary() {
             assert!(!expected.path(expected.layout.state).exists());
         }
     }
+}
+
+#[test]
+fn failed_first_join_activation_keeps_identity_for_retry() {
+    for platform in PLATFORMS {
+        for mode in [InstallMode::HostJoin, InstallMode::ControlJoin] {
+            let host = Fake::new(platform);
+            let installer = host.installer();
+            installer
+                .install_with_options(
+                    "1.0.0",
+                    InstallOptions {
+                        stage: true,
+                        deployment: Some(Deployment {
+                            mode,
+                            network: Network {
+                                replication_bind: (mode == InstallMode::ControlJoin)
+                                    .then(|| "127.0.0.1:8081".parse().unwrap()),
+                                ..Network::default()
+                            },
+                        }),
+                        ..InstallOptions::default()
+                    },
+                )
+                .unwrap();
+            let enrolment = format!("{}/node-enrolment.json", host.layout.state);
+            let identity = b"fixture enrolled node";
+            host.file(&enrolment, identity, 0o600, host.uid(), host.gid());
+            host.state.borrow_mut().join_verified = true;
+            host.state.borrow_mut().fail_health = OLD.into();
+
+            let error = installer.install("1.0.0").unwrap_err();
+            assert!(
+                matches!(error, Error::JoinActivation(ref cause) if matches!(**cause, Error::Unhealthy))
+            );
+            assert!(error
+                .to_string()
+                .contains("Retry install, or retire the member before purge"));
+            assert!(!host.state.borrow().running);
+            assert!(boot_release(&host).is_none());
+            installer.uninstall(Removal::KeepState).unwrap();
+            assert_eq!(host.read(&enrolment, 100).unwrap(), identity);
+            let manifest = installer.load().unwrap().unwrap();
+            assert_eq!(manifest.deployment.mode, mode);
+            assert!(manifest.operation.is_none());
+
+            host.state.borrow_mut().fail_health.clear();
+            let installed = installer.install("1.0.0").unwrap();
+            assert_eq!(installed.change, InstallChange::Installed);
+            assert!(installed.setup_credential_file.is_none());
+            assert!(host.state.borrow().running);
+            assert_eq!(host.read(&enrolment, 100).unwrap(), identity);
+        }
+    }
+}
+
+#[test]
+fn join_probe_preserves_bounded_stderr() {
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    let stderr = format!("admission refused\npeer: {}TAIL", "é".repeat(1024));
+    host.state.borrow_mut().join_stderr = stderr.into_bytes();
+    let error = installer
+        .install_with_options(
+            "1.0.0",
+            InstallOptions {
+                deployment: Some(Deployment {
+                    mode: InstallMode::ControlJoin,
+                    network: Network {
+                        replication_bind: Some("127.0.0.1:8081".parse().unwrap()),
+                        ..Network::default()
+                    },
+                }),
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap_err();
+    let Error::JoinProbe(detail) = error else {
+        panic!("unexpected admission error: {error}");
+    };
+    assert!(detail.starts_with("admission refused peer: "));
+    assert!(detail.ends_with('…'));
+    assert!(detail.len() <= service::JOIN_DIAGNOSTIC_LIMIT + '…'.len_utf8());
+    assert!(!detail.contains("TAIL"));
+    assert!(boot_release(&host).is_none());
+}
+
+#[test]
+fn invalid_deployment_settings_are_refused() {
+    let address = "127.0.0.1:8081";
+    let host_refusal = "host-join accepts only mesh settings";
+    let address_refusal = "installation addresses must be concrete with nonzero ports";
+    let tls_refusal = "a TLS listener requires absolute certificate and key paths";
+    for (mode, network, message) in [
+        (
+            "host-join",
+            serde_json::json!({"bind":address}),
+            host_refusal,
+        ),
+        (
+            "host-join",
+            serde_json::json!({"api_advertise":address}),
+            host_refusal,
+        ),
+        (
+            "host-join",
+            serde_json::json!({"tls_cert":"cert.pem"}),
+            host_refusal,
+        ),
+        (
+            "host-join",
+            serde_json::json!({"tls_key":"key.pem"}),
+            host_refusal,
+        ),
+        (
+            "host-join",
+            serde_json::json!({"replication_bind":address}),
+            host_refusal,
+        ),
+        (
+            "host-join",
+            serde_json::json!({"enrolment_bind":address}),
+            host_refusal,
+        ),
+        (
+            "control-join",
+            serde_json::json!({}),
+            "control-join requires replication_bind",
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"replication_bind":address}),
+            "replicated bootstrap requires enrolment_bind",
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"replication_bind":address,"enrolment_bind":"0.0.0.0:1234"}),
+            address_refusal,
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"replication_bind":address,"enrolment_bind":"127.0.0.1:0"}),
+            address_refusal,
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"tls_cert":std::env::temp_dir().join("cert.pem")}),
+            tls_refusal,
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"tls_cert":"cert.pem","tls_key":"key.pem"}),
+            tls_refusal,
+        ),
+        (
+            "bootstrap",
+            serde_json::json!({"bind":"192.0.2.10:8443"}),
+            "a non-loopback API listener requires TLS",
+        ),
+    ] {
+        let deployment: Deployment =
+            serde_json::from_value(serde_json::json!({ "mode":mode, "network":network })).unwrap();
+        assert!(
+            matches!(deployment.validate(), Err(Error::Invalid(reason)) if reason == message),
+            "{deployment:?}"
+        );
+    }
+}
+
+#[test]
+fn tls_service_health_skips_plain_http_probe() {
+    let host = Fake::new(Platform::Linux);
+    let installer = host.installer();
+    installer
+        .install_with_options(
+            "1.0.0",
+            InstallOptions {
+                deployment: Some(Deployment {
+                    mode: InstallMode::Bootstrap,
+                    network: Network {
+                        bind: Some("192.0.2.10:8443".parse().unwrap()),
+                        tls_cert: Some(host.disk.path().join("cert.pem")),
+                        tls_key: Some(host.disk.path().join("key.pem")),
+                        ..Network::default()
+                    },
+                }),
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        installer.install("1.0.0").unwrap().change,
+        InstallChange::Verified
+    );
+    assert_eq!(host.state.borrow().api_probes, 0);
+}
+
+#[test]
+fn distributed_bootstrap_writes_config_and_waits_for_network() {
+    let host = Fake::new(Platform::Linux);
+    host.installer()
+        .install_with_options(
+            "1.0.0",
+            InstallOptions {
+                deployment: Some(Deployment {
+                    mode: InstallMode::Bootstrap,
+                    network: Network {
+                        enrolment_bind: Some("192.0.2.10:8082".parse().unwrap()),
+                        replication_bind: Some("192.0.2.10:8081".parse().unwrap()),
+                        ..Network::default()
+                    },
+                }),
+                ..InstallOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        host.read(host.layout.config, DOCUMENT_LIMIT).unwrap(),
+        br#"{"control":true,"enrolment_bind":"192.0.2.10:8082","host":false,"installed_join":false,"replication_bind":"192.0.2.10:8081"}"#,
+    );
+    let unit = fs::read_to_string(host.path(host.layout.definition)).unwrap();
+    assert!(unit.starts_with(
+        "[Unit]\nDescription=Canaveral Core\nWants=network-online.target\nAfter=network-online.target\n",
+    ));
+}
+
+#[test]
+fn verifies_release_with_literal_0_10_0_manifest() {
+    let host = Fake::new(Platform::Linux);
+    host.state.borrow_mut().candidate_format =
+        StateFormat::parse("schema=50 raft=47 snapshot=CNVSNP42");
+    let installer = host.installer();
+    installer.install("0.10.0").unwrap();
+    let fixture = include_bytes!("../fixtures/manifest-0.10.0.json");
+    host.file(host.layout.manifest, fixture, 0o600, 0, 0);
+    assert_eq!(
+        installer.install("0.10.0").unwrap().change,
+        InstallChange::Verified
+    );
+    assert_eq!(
+        host.read(host.layout.manifest, DOCUMENT_LIMIT).unwrap(),
+        fixture
+    );
 }
 
 #[test]

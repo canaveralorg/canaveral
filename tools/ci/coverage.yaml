@@ -4310,6 +4310,24 @@ coverage:
         tests:
           - canaveral_install::tests::failed_first_activation_can_be_replaced
   - capabilities:
+      - installer-error:JoinProbe
+      - installer-error:JoinActivation
+      - feature:installer-join-failure-recovery
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::join_probe_preserves_bounded_stderr
+          - canaveral_install::tests::failed_first_join_activation_keeps_identity_for_retry
+  - capabilities:
+      - feature:installer-role-configuration-and-compatibility
+    checks:
+      - job: core/installer
+        tests:
+          - canaveral_install::tests::invalid_deployment_settings_are_refused
+          - canaveral_install::tests::tls_service_health_skips_plain_http_probe
+          - canaveral_install::tests::distributed_bootstrap_writes_config_and_waits_for_network
+          - canaveral_install::tests::verifies_release_with_literal_0_10_0_manifest
+  - capabilities:
       - installer-error:Io
       - installer-phase:Prepare
       - installer-phase:Start

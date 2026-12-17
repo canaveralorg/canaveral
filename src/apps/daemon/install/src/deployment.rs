@@ -62,6 +62,14 @@ impl Deployment {
         if self.mode == InstallMode::ControlJoin && replication_bind.is_none() {
             return Err(Error::Invalid("control-join requires replication_bind"));
         }
+        if self.mode == InstallMode::Bootstrap
+            && replication_bind.is_some()
+            && enrolment_bind.is_none()
+        {
+            return Err(Error::Invalid(
+                "replicated bootstrap requires enrolment_bind",
+            ));
+        }
         if [
             bind,
             api_advertise,

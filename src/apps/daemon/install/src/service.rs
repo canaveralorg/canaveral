@@ -254,8 +254,15 @@ pub(crate) struct Status {
 }
 
 pub(crate) const STATUS_TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const CONTROL_ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const JOIN_DIAGNOSTIC_LIMIT: usize = 1024;
 
-pub(crate) fn verify_join(host: &impl Host, layout: Layout, owner: (u32, u32)) -> Result<()> {
+pub(crate) fn verify_join(
+    host: &impl Host,
+    layout: Layout,
+    owner: (u32, u32),
+    mode: InstallMode,
+) -> Result<()> {
     if owner.0 == 0 || owner.1 == 0 {
         return Err(Error::Invalid(
             "join staging requires an unprivileged account",
@@ -263,11 +270,21 @@ pub(crate) fn verify_join(host: &impl Host, layout: Layout, owner: (u32, u32)) -
     }
     let mut args = layout.serve_args(false);
     args.push("--stage-join");
-    let output = host.run_as(layout.binary, &args[1..], owner, STATUS_TIMEOUT)?;
+    let timeout = if mode == InstallMode::ControlJoin {
+        CONTROL_ADMISSION_TIMEOUT
+    } else {
+        STATUS_TIMEOUT
+    };
+    let output = host.run_as(layout.binary, &args[1..], owner, timeout)?;
     if !output.success() {
-        return Err(Error::Invalid(
-            "join is not ready: finish enrolment and, for control-join, commit learner admission before retrying install",
-        ));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr.trim();
+        let end = stderr.floor_char_boundary(JOIN_DIAGNOSTIC_LIMIT);
+        let mut detail = stderr[..end].replace(char::is_control, " ");
+        if end < stderr.len() {
+            detail.push('…');
+        }
+        return Err(Error::JoinProbe(detail));
     }
     Ok(())
 }

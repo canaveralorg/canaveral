@@ -63,6 +63,8 @@ pub enum Error {
     StateFormatChange,
     ConfirmationRequired,
     Unhealthy,
+    JoinProbe(String),
+    JoinActivation(Box<Error>),
     RolledBack,
 }
 
@@ -81,6 +83,14 @@ impl fmt::Display for Error {
             Self::VersionConflict => out.write_str("the installed release has this version with a different binary"),
             Self::ConfirmationRequired => out.write_str("purge requires the current installation name in an interactive terminal or explicit deletion without confirmation"),
             Self::Unhealthy => out.write_str("the service did not pass its local health check"),
+            Self::JoinProbe(detail) => {
+                out.write_str("join is not ready: finish enrolment and, for control-join, commit learner admission before retrying install")?;
+                if !detail.is_empty() {
+                    write!(out, " ({detail})")?;
+                }
+                Ok(())
+            }
+            Self::JoinActivation(cause) => write!(out, "{cause}. The cluster still counts this member. Retry install, or retire the member before purge."),
             Self::RolledBack => out.write_str("the upgrade failed and the previous service was restored"),
         }
     }
@@ -639,7 +649,12 @@ impl<'a, H: Host> Installer<'a, H> {
             if stage {
                 return Ok(InstallChange::Staged);
             }
-            service::verify_join(self.host, self.layout, manifest.account.owner())?;
+            service::verify_join(
+                self.host,
+                self.layout,
+                manifest.account.owner(),
+                manifest.deployment.mode,
+            )?;
             phase = Phase::Start;
             self.set_phase(manifest, &target, phase, state_backup)?;
         }
@@ -670,8 +685,15 @@ impl<'a, H: Host> Installer<'a, H> {
                             purge: false,
                             interrupted_target: Some(target.clone()),
                         });
-                        self.save(manifest)?;
-                        self.resume_remove(manifest, false, Some(&target))?;
+                        let cleanup = self
+                            .save(manifest)
+                            .and_then(|()| self.resume_remove(manifest, false, Some(&target)));
+                        if joining {
+                            return Err(Error::JoinActivation(Box::new(
+                                cleanup.err().unwrap_or(error),
+                            )));
+                        }
+                        cleanup?;
                     }
                     return Err(error);
                 }
