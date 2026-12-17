@@ -162,9 +162,15 @@ RaftSmallFree inv:Agreement inv:Guarantee inv:LocalPins inv:ProjectionInvariant 
 RebootedMinority inv:Guarantee spec:Spec
 RecoveryCrash inv:Guarantee inv:SingleRecovery spec:Spec
 RecoveryCrashSafety inv:Guarantee spec:Spec
+RecoveryContest inv:NoPrematureSeed inv:RecoveryRemainsPossible inv:SingleExecution inv:SingleRecovery inv:SurrenderFences spec:Spec
+RecoveryContestSafety inv:NoPrematureSeed inv:SingleExecution inv:SingleRecovery inv:SurrenderFences spec:Spec
+RecoveryFrontierMembership inv:JointWitness inv:SingleExecution spec:Spec
+RecoveryFrontierPair inv:AcknowledgedWriteSurvives inv:SingleExecution prop:RecoveryCompletes spec:Spec
 RecoveryJointBase inv:Guarantee inv:Inv inv:SingleRecovery spec:Base
 RecoveryJointInduction inv:Guarantee inv:Inv inv:SingleRecovery spec:Induction
 RecoveryJointRun inv:Guarantee inv:Inv inv:SingleRecovery spec:Run
+RecoveryLogOrder inv:AcknowledgedWriteSurvives spec:Spec
+RecoveryLogOrderLaterTerm inv:AcknowledgedWriteSurvives spec:Spec
 RecoveryPairBase inv:Guarantee inv:Inv inv:SingleRecovery spec:Base
 RecoveryPairInduction inv:Guarantee inv:Inv inv:SingleRecovery spec:Induction
 RecoveryProofBase inv:Guarantee inv:Inv inv:SingleRecovery spec:Base
@@ -214,6 +220,10 @@ check() (
     if ! expected_properties=$(pinned "$name") || [ "$actual" != "$expected_properties" ]; then
         printf 'Configuration %s.cfg declares "%s", pinned "%s"\n' "$name" "$actual" \
             "${expected_properties:-}" >&2
+        return 1
+    fi
+    if [ "$mutation" != none ] && ! grep -q '^Mutation = ' "$name.cfg"; then
+        printf 'Configuration %s.cfg has no rewritable Mutation constant\n' "$name" >&2
         return 1
     fi
     if [ "${inventory:-false}" = true ]; then
@@ -640,6 +650,28 @@ MUTATIONS
     check FalseList RecoveryEpoch false-list Guarantee
     check ExceptionTwo RecoveryEpoch false-list NoDuplicatePhysical
     check JointRecovery RecoveryEpoch joint-recovery Guarantee
+    check RecoveryLogOrder RecoveryLogOrder none pass
+    check RecoveryLogOrder RecoveryLogOrder term-then-index AcknowledgedWriteSurvives
+    check RecoveryLogOrderLaterTerm RecoveryLogOrder none pass
+    check RecoveryLogOrderLaterTerm RecoveryLogOrder index-only AcknowledgedWriteSurvives
+    check RecoveryFrontierPair RecoveryFrontier none pass
+    check RecoveryFrontierPair RecoveryFrontier highest-applied AcknowledgedWriteSurvives
+    check RecoveryFrontierPair RecoveryFrontier refuse-ambiguity RecoveryCompletes
+    check RecoveryFrontierPair RecoveryFrontier none NoPairSeed NoPairSeed
+    check RecoveryFrontierMembership RecoveryFrontier none pass
+    check RecoveryFrontierMembership RecoveryFrontier ignore-membership SingleExecution
+    check RecoveryFrontierMembership RecoveryFrontier none NoFrozenJoint NoFrozenJoint
+    check RecoveryContest RecoveryContest none pass
+    check RecoveryContest RecoveryContest none NoContestWinner NoContestWinner
+    for mutation in convert-without-self-proof convert-both-directions; do
+        check RecoveryContest RecoveryContest "$mutation" RecoveryRemainsPossible
+        check RecoveryContestSafety RecoveryContest "$mutation" pass
+    done
+    check RecoveryContest RecoveryContest convert-after-receipt pass
+    check RecoveryContestSafety RecoveryContest missing-receipt SingleRecovery
+    check RecoveryContestSafety RecoveryContest forget-pledge SingleRecovery
+    check RecoveryContest RecoveryContest skip-drain NoPrematureSeed
+    check RecoveryContest RecoveryContest duplicate-start SingleExecution
     check TimingWide4 HostTiming none NoAwakeReplacement NoAwakeReplacement
 }
 
