@@ -3043,6 +3043,125 @@ coverage:
 
 
   - capabilities:
+      - feature:lease-model-proof-loss-admission
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/LossSample/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-loss-admission
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossSampleStop/first-run/Stopped
+          - lease-model::mutations/LossSampleStop/partial-inventory/Stopped
+          - lease-model::mutations/LossSampleStop/skip-install/Stopped
+          - lease-model::mutations/LossSampleStop/old-cutoff/Stopped
+          - lease-model::mutations/LossSample/origin/Bound
+          - lease-model::mutations/LossSample/continuity/Bound
+          - lease-model::mutations/LossSampleStop/revision/Stopped
+          - lease-model::mutations/LossSample/term/Bound
+          - lease-model::mutations/LossSample/predecessor/Bound
+          - lease-model::mutations/LossSample/skip-proposal-role/Bound
+          - lease-model::mutations/LossSample/changed-operation/Bound
+          - lease-model::mutations/LossSample/changed-term/Bound
+          - lease-model::mutations/LossSample/displaced-intent/Bound
+          - lease-model::mutations/LossSample/skip-role/Eligible
+  - capabilities:
+      - feature:lease-model-witness-loss-admission
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossSample/none/NoFreshRetry/NoFreshRetry
+          - lease-model::witnesses/LossSample/none/NoRefusal/NoRefusal
+  - capabilities:
+      - feature:lease-model-proof-loss-commit
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/LossCommit/none/pass
+          - lease-model::proofs/LossCommitInherited/none/pass
+          - lease-model::proofs/LossCommitOverwrite/none/pass
+          - lease-model::proofs/LossCommitRenewed/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-loss-commit
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossCommit/skip-install-wait/Guarantee
+          - lease-model::mutations/LossCommit/ignore-grant-cutoff/Guarantee
+          - lease-model::mutations/LossCommit/omit-stop-tail/Guarantee
+          - lease-model::mutations/LossCommit/omit-wake-error/Guarantee
+          - lease-model::mutations/LossCommit/duplicate-receipt/ExactCommit
+          - lease-model::mutations/LossCommitOverwrite/stale-receipt/ExactCredits
+          - lease-model::mutations/LossCommitOverwrite/index-only-receipt/ExactCredits
+          - lease-model::mutations/LossCommitOverwrite/keep-credits/ExactCredits
+          - lease-model::mutations/LossCommitOverwrite/forget-overwrite/PinsExact
+          - lease-model::mutations/LossCommitOverwrite/volatile-pin/PinsExact
+          - lease-model::mutations/LossCommitOverwrite/retire-on-learn/PinsExact
+          - lease-model::mutations/LossCommitOverwrite/retire-by-target/PinsExact
+          - lease-model::mutations/LossCommitOverwrite/record-conflict/RecordsExact
+  - capabilities:
+      - feature:lease-model-witness-loss-commit
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossCommit/none/NoDelayedRenewal/NoDelayedRenewal
+          - lease-model::witnesses/LossCommit/none/NoWakeInTail/NoWakeInTail
+          - lease-model::witnesses/LossCommit/none/NoDrainedRenewedCommit/NoDrainedRenewedCommit
+          - lease-model::witnesses/LossCommitInherited/none/NoInheritedCommit/NoInheritedCommit
+          - lease-model::witnesses/LossCommitInherited/none/NoInheritedApply/NoInheritedApply
+          - lease-model::witnesses/LossCommitOverwrite/none/NoOldReceipt/NoOldReceipt
+          - lease-model::witnesses/LossCommitOverwrite/none/NoIndexAlias/NoIndexAlias
+          - lease-model::witnesses/LossCommitOverwrite/none/NoDoublePin/NoDoublePin
+          - lease-model::witnesses/LossCommitOverwrite/none/NoConflictWithRetry/NoConflictWithRetry
+          - lease-model::witnesses/LossCommitOverwrite/none/NoRetryRecord/NoRetryRecord
+          - lease-model::witnesses/LossCommitRenewed/none/NoRenewedTurnover/NoRenewedTurnover
+  - capabilities:
+      - feature:lease-model-proof-loss-phases
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/LossPhases/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-loss-phases
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossPhases/unapplied-predecessor/Assigned
+          - lease-model::mutations/LossPhases/reuse-intent/Assigned
+  - capabilities:
+      - feature:lease-model-witness-loss-phases
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossPhases/none/NoDeferredIntent/NoDeferredIntent
+          - lease-model::witnesses/LossPhases/none/NoConfirmedRetry/NoConfirmedRetry
+  - capabilities:
+      - feature:lease-model-scheduled-two-phase-turnover
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/LossTurnover/none/pass
+  - capabilities:
+      - feature:lease-model-mutation-two-phase-turnover
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossTurnover/stale-sign/FreshRequiresContact
+          - lease-model::mutations/LossTurnover/accept-stale-grant/GrantRequestExact
+          - lease-model::mutations/LossTurnover/receipt-deadline/OriginalDeadline
+          - lease-model::mutations/LossTurnover/skip-install-wait/InstallationWait
+          - lease-model::mutations/LossTurnover/ignore-grant-cutoff/LocalCutoffWait
+          - lease-model::mutations/LossTurnover/confirm-before-apply/Assigned
+  - capabilities:
+      - feature:lease-model-witness-two-phase-turnover
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossTurnover/none/NoInstallationBoundTurnover/NoInstallationBoundTurnover
+          - lease-model::witnesses/LossTurnover/none/NoCutoffBoundTurnover/NoCutoffBoundTurnover
+  - capabilities:
       - feature:lease-model-proof-three-position-application
     checks:
       - job: core/lease-proofs
@@ -12535,7 +12654,7 @@ unhosted:
 uncovered:
   # These packages remain gated in the lease acceptance table.
   - capability: feature:lease-declare-loss
-    reason: Not cleared. LossDrain assumes exact commit and apply, PrefixMatch checks one receipt against a supplied identity and AdjacentApply tracks one pin; no check supplies the exact Raft boundary or several independent pins at once. Enforcement and voter targets also need readmission or an operator restoration path, and protected Raft transport or durable vote removal.
+    reason: LossCommit checks timed quorum commitment and independent pin retirement in a bounded log. LossSample assumes commitment for both phases. LossPhases covers a two-phase retry. LossTurnover checks four orders of two renewals and two elections. Store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority
