@@ -1216,14 +1216,9 @@ pub(in crate::apply) fn newly_fences(
     }
 }
 
-/// Cluster's half of a placement hold: checks the node and the ledger
-/// revision, records the hold and, for a fence, releases every reservation
-/// the node holds. `ingress_claims` reads Network's fact that published
-/// routes still claim assignments on the node; it is read only for an
-/// unfencing of a fenced node, after the revision and state checks, because
-/// only an unfencing can be refused by it.
-/// Returns `None` when the hold is already in place, and the plan with the
-/// committed fence's evidence otherwise.
+/// Commits placement exclusion and releases the reservations for which an
+/// administrative fence is sufficient proof. Protected permits stay charged
+/// until exact withdrawal, stop, abandonment or qualified loss.
 pub(in crate::apply) fn set_placement_hold(
     reader: &impl Reader,
     node: NodeActor,
@@ -1243,37 +1238,56 @@ pub(in crate::apply) fn set_placement_hold(
     if value.cluster.placement.fenced && !hold.fenced && ingress_claims()? {
         return Err(ErrorCode::IngressWithdrawalPending.into());
     }
-    if value.cluster.placement == hold {
-        return Ok(None);
-    }
-    value.cluster.placement = hold;
-    ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
-    // A committed fenced hold is the control plane's confirmation that the
-    // old node is excluded. Removal alone carries no such proof.
-    let mut exclusion = None;
-    // Admission and snapshot validation keep ordinary reservations within
-    // MAX_NODE_RESERVATIONS. Failover claims are exempt, so the ledger has
-    // no fixed size: this loop clears it in full whatever its length,
-    // because refusing a committed fence would stop Raft apply on every
-    // member while the rows themselves are consistent. Only a mismatched
-    // assignment index is corrupt.
+    let mut released = Vec::new();
+    let mut held = 0u32;
     if hold.fenced {
-        let mut released = Vec::new();
+        // Failover claims are exempt from the ordinary reservation limit.
+        // Check the whole ledger, including reservations that stay charged.
         for &workload in ledger.reservations.keys() {
             let key = RecordKey::AssignmentNode(workload);
             if reader.get(&key)? != Some(Record::AssignmentNode(node.node_id)) {
                 return Err(StoreError::Corrupt.into());
             }
-            released.push(workload);
+            if reservation_needs_exact_release(reader, node, workload)? {
+                held = held.checked_add(1).ok_or(StoreError::Corrupt)?;
+            } else {
+                released.push(workload);
+            }
         }
-        ledger.reservations.clear();
-        exclusion = Some(NodeExclusion {
-            node,
-            ledger_revision: ledger.revision,
-            released,
-        });
     }
-    Ok(Some((write_ledger(value, ledger, at)?, exclusion)))
+    let protected_outcome = (held != 0).then_some(Applied::ProtectedReservationsHeld { held });
+    if value.cluster.placement == hold {
+        return Ok(protected_outcome.map(|outcome| (Plan::new(outcome), None)));
+    }
+    value.cluster.placement = hold;
+    ledger.revision = ledger.revision.checked_add(1).ok_or(StoreError::Corrupt)?;
+    for workload in &released {
+        ledger.reservations.remove(workload);
+    }
+    let exclusion = hold.fenced.then_some(NodeExclusion {
+        node,
+        ledger_revision: ledger.revision,
+        released,
+    });
+    let mut plan = write_ledger(value, ledger, at)?;
+    if let Some(outcome) = protected_outcome {
+        plan.outcome = outcome;
+    }
+    Ok(Some((plan, exclusion)))
+}
+
+fn reservation_needs_exact_release(
+    reader: &impl Reader,
+    node: NodeActor,
+    workload: Uuid,
+) -> StorageResult<bool> {
+    let Some(slot) = replacement_reservation(reader, workload)? else {
+        return Ok(false);
+    };
+    let Some(permit) = permanent::report_permit(reader, slot.object, slot.replica)? else {
+        return Ok(false);
+    };
+    Ok(permit.node == node && permanent::permit_needs_exact_release(reader, slot.object, permit)?)
 }
 
 /// The node and ledger an assignment targets, at the revision the

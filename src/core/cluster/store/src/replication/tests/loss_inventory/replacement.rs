@@ -193,6 +193,8 @@ async fn replacement_applies_with_committed_placement_class(clustered: bool) {
         .await
         .unwrap()
         .is_none());
+    assert!(store.enable_vm_dispatch().await.unwrap());
+
     let release_current: MeshFenceCommand = serde_json::from_value(serde_json::json!({
         "ReleaseLostVm": { "authority": authority, "target": target, "loss": loss,
             "revocation": revocation, "profile_version": 1, "source": source, "mesh": ack() }
@@ -1072,4 +1074,188 @@ async fn legacy_vm_entries_and_snapshots_keep_local_placement() {
     .await
     .unwrap();
     db.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn fenced_hold_preserves_protected_permits_until_their_exact_release() {
+    use canaveral_domain::{
+        ErrorCode, NodeActor, PlacementHold, ReplicaReport, ReplicaState, StopEvidence,
+    };
+
+    let (group, authority) = make_loss_group(review_seed(605), tempfile::tempdir().unwrap()).await;
+    let store = group.node(0);
+    let [admitted, offered, legacy] = host::placed_mixed(store).await;
+    let controller = NodeActor {
+        node_id: authority.leader.node_id,
+        incarnation: authority.leader.incarnation,
+    };
+    let workload_host = Actor::Node(admitted.node);
+    let control = Actor::Node(controller);
+    let position = LeasePosition {
+        index: authority.membership.index,
+        term: authority.membership.term,
+        leader: authority.membership.leader,
+    };
+    let source = Uuid::from_u128(92_080);
+    let sequence = ProtectedSequence::new(
+        store.identity().installation_id,
+        &admitted,
+        source,
+        position,
+    );
+    assert_eq!(
+        store
+            .propose(sequence.admit(10, Uuid::from_u128(92_081)))
+            .await
+            .unwrap(),
+        Applied::Empty.into()
+    );
+    let ledger = || async {
+        let View::CapacityLedger(ledger) = store
+            .read(Query {
+                actor: Actor::Internal,
+                at: 10,
+                kind: QueryKind::CapacityLedger {
+                    node: admitted.node,
+                },
+            })
+            .await
+            .unwrap()
+            .unwrap()
+            .value
+        else {
+            panic!("missing capacity ledger");
+        };
+        ledger
+    };
+    let hold = |seq, expected_revision| {
+        command(
+            control,
+            seq,
+            None,
+            Mutation::SetPlacementHold {
+                node: admitted.node,
+                expected_revision,
+                hold: PlacementHold {
+                    fenced: true,
+                    draining: false,
+                },
+            },
+        )
+    };
+    let count = ledger().await;
+    assert_eq!(count.reservations.len(), 3);
+    let fence = store.propose(hold(92_082, count.revision)).await.unwrap();
+    let Outcome::V1(Applied::ProtectedReservationsHeld { held: 2, .. }) = fence else {
+        panic!("hold did not report retained protected reservations: {fence:?}");
+    };
+    let frozen = ledger().await;
+    assert!(frozen.reservations.contains_key(&admitted.workload_id));
+    assert!(frozen.reservations.contains_key(&offered.workload_id));
+    assert!(!frozen.reservations.contains_key(&legacy.workload_id));
+    assert_eq!(
+        store.propose(hold(92_083, frozen.revision)).await.unwrap(),
+        fence
+    );
+
+    for request in [
+        command(
+            control,
+            92_084,
+            None,
+            Mutation::Unassign {
+                node: admitted.node,
+                workload_id: admitted.workload_id,
+                expected_revision: frozen.revision,
+            },
+        ),
+        command(
+            control,
+            92_085,
+            None,
+            Mutation::WithdrawUnadmittedVm {
+                work: admitted.work(),
+            },
+        ),
+        command(
+            control,
+            92_086,
+            None,
+            Mutation::FencePermanentExecution {
+                object: admitted.object,
+                replica: admitted.replica,
+                permit_id: admitted.permit.id,
+            },
+        ),
+        command(
+            Actor::Internal,
+            92_087,
+            None,
+            Mutation::RetireProtectedExecution {
+                execution_generation: source,
+            },
+        ),
+    ] {
+        assert_eq!(
+            store.propose(request).await.unwrap(),
+            Applied::Rejected(ErrorCode::PermanentBusy).into()
+        );
+    }
+    assert!(matches!(
+        store
+            .propose(command(
+                control,
+                92_088,
+                None,
+                Mutation::WithdrawUnadmittedVm {
+                    work: offered.work()
+                },
+            ))
+            .await
+            .unwrap(),
+        Outcome::V1(Applied::Recorded { .. })
+    ));
+
+    assert!(matches!(
+        store
+            .propose(command(
+                workload_host,
+                92_089,
+                None,
+                Mutation::ReportPermanent {
+                    object: admitted.object,
+                    report: ReplicaReport {
+                        permit_id: admitted.permit.id,
+                        replica: admitted.replica,
+                        generation: admitted.generation,
+                        sequence: 1,
+                        exits: 0,
+                        restarts: 0,
+                        state: ReplicaState::Stopped,
+                        stop_evidence: Some(StopEvidence::ExitConfirmed),
+                    },
+                }
+            ))
+            .await
+            .unwrap(),
+        Outcome::V1(Applied::Recorded { .. })
+    ));
+    assert!(matches!(
+        store
+            .propose(command(
+                control,
+                92_090,
+                None,
+                Mutation::Unassign {
+                    node: admitted.node,
+                    workload_id: admitted.workload_id,
+                    expected_revision: ledger().await.revision,
+                }
+            ))
+            .await
+            .unwrap(),
+        Outcome::V1(Applied::Recorded { .. })
+    ));
+    assert!(ledger().await.reservations.is_empty());
+    group.close().await;
 }

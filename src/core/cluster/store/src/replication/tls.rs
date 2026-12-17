@@ -22,6 +22,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use x509_parser::{extensions::GeneralName, parse_x509_certificate};
 
 use crate::format::ALPN;
+const VM_DISPATCH_ALPN: &[u8] = b"canaveral-store/30-vm-dispatch";
 const IDENTITY_PREFIX: &str = "urn:canaveral:store:";
 
 /// Mutual TLS 1.3. In addition to trust chains and key possession, the lane
@@ -347,9 +348,9 @@ impl Credentials {
             .with_client_cert_verifier(client_verifier)
             .with_single_cert(vec![leaf.clone()], key.clone_key())
             .map_err(|_| refused())?;
-        client.alpn_protocols = vec![ALPN.to_vec()];
+        client.alpn_protocols = vec![VM_DISPATCH_ALPN.to_vec(), ALPN.to_vec()];
         client.resumption = rustls::client::Resumption::disabled();
-        server.alpn_protocols = vec![ALPN.to_vec()];
+        server.alpn_protocols = vec![VM_DISPATCH_ALPN.to_vec(), ALPN.to_vec()];
         server.send_tls13_tickets = 0;
         let expires = certificate_expiry(&leaf)?;
         Ok(Self {
@@ -366,6 +367,9 @@ impl Credentials {
 }
 
 impl Transport for TlsTransport {
+    fn supports_vm_dispatch(&self) -> bool {
+        true
+    }
     fn apply_trust(&self, trust: &AppliedTrust) -> io::Result<()> {
         let mut credentials = self.credentials.lock().unwrap();
         if credentials.enrolled.is_none()
@@ -426,6 +430,7 @@ impl Transport for TlsTransport {
                     .await
                     .map_err(handshake_error)?;
                 let (_, tls) = stream.get_ref();
+                let vm_dispatch = tls.alpn_protocol() == Some(VM_DISPATCH_ALPN);
                 let identity = tls_identity(
                     tls.peer_certificates(),
                     tls.alpn_protocol(),
@@ -444,7 +449,7 @@ impl Transport for TlsTransport {
                 let expires = own_expiry.min(certificate_expiry(
                     &tls.peer_certificates().ok_or_else(refused)?[0],
                 )?);
-                return channel(identity, stream, revision, expires);
+                return channel(identity, stream, revision, expires, vm_dispatch);
             }
             Err(unavailable())
         })
@@ -487,6 +492,7 @@ impl Transport for TlsTransport {
                 })?;
 
             let (_, tls) = stream.get_ref();
+            let vm_dispatch = tls.alpn_protocol() == Some(VM_DISPATCH_ALPN);
             let identity = tls_identity(
                 tls.peer_certificates(),
                 tls.alpn_protocol(),
@@ -500,7 +506,7 @@ impl Transport for TlsTransport {
             let expires = own_expiry.min(certificate_expiry(
                 &tls.peer_certificates().ok_or_else(refused)?[0],
             )?);
-            channel(identity, stream, revision, expires)
+            channel(identity, stream, revision, expires, vm_dispatch)
         })
     }
 }
@@ -598,7 +604,7 @@ fn tls_identity(
     enrolled: Option<&EnrolledPeers>,
     trust: Option<&AppliedTrust>,
 ) -> io::Result<PeerIdentity> {
-    if alpn != Some(ALPN) {
+    if alpn != Some(ALPN) && alpn != Some(VM_DISPATCH_ALPN) {
         return Err(protocol_mismatch());
     }
     let [leaf] = certificates.ok_or_else(refused)? else {
@@ -678,12 +684,13 @@ fn channel(
     stream: impl AsyncRead + AsyncWrite + Send + 'static,
     revision: tokio::sync::watch::Receiver<u64>,
     expires: SystemTime,
+    vm_dispatch: bool,
 ) -> io::Result<Channel> {
     let lifetime = Lifetime::new(revision, expires)?;
     let (receive, send) = tokio::io::split(stream);
     Ok(Channel {
         peer: identity,
-        send: Box::new(TlsSend(send, lifetime.clone())),
+        send: Box::new(TlsSend(send, lifetime.clone(), vm_dispatch)),
         receive: Box::new(TlsReceive(receive, lifetime)),
     })
 }
@@ -734,12 +741,16 @@ impl Lifetime {
     }
 }
 
-struct TlsSend<W>(W, Lifetime);
+struct TlsSend<W>(W, Lifetime, bool);
 
 impl<W: AsyncWrite + Send + Unpin> SendFrames for TlsSend<W> {
+    fn supports_vm_dispatch(&self) -> bool {
+        self.2
+    }
+
     fn send(&mut self, frame: Vec<u8>) -> Task<'_, io::Result<()>> {
         Box::pin(async move {
-            let Self(stream, lifetime) = self;
+            let Self(stream, lifetime, _) = self;
             lifetime.check()?;
             if frame.is_empty() || frame.len() > MAX_FRAME_BYTES {
                 return Err(invalid());

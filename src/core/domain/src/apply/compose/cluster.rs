@@ -278,7 +278,7 @@ fn set_placement_hold(
     else {
         return Ok(Plan::new(Applied::Empty));
     };
-    if hold.draining {
+    if hold.draining && (!hold.fenced || exclusion.is_some()) {
         permanent::drain(&mut plan, reader, node)?;
     }
     if let Some(exclusion) = exclusion {

@@ -137,6 +137,9 @@ fence records an incarnation watermark, or control attests positive proof
 for a specific permit via `FencePermanentExecution`. The latter can record
 proof for an old incarnation after re-enrolment. Clearing a scheduling hold
 does not clear durable fence evidence.
+For the cluster VM lane, administrative fencing closes scheduling authority.
+Release follows an exact withdrawal, confirmed stop, exact pre-dispatch
+abandonment, or the committed qualified loss path.
 
 When control commits replacement, slot retirement or deletion, it removes
 fenced runs from the resource's tracked runs so they cannot block the slot.

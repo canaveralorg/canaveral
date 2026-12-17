@@ -46,7 +46,8 @@ pub(super) fn append_relay(payload: &Payload) -> AppendRelay {
             | Prepared::LeaderIntent(_)
             | Prepared::LeaderConfirmation { .. }
             | Prepared::MeshFence(_)
-            | Prepared::ReleaseLossRetention(_),
+            | Prepared::ReleaseLossRetention(_)
+            | Prepared::VmDispatchSupport(_),
         )
         | Payload::Membership(_)
         | Payload::Control(..) => AppendRelay::LeaderOnly,

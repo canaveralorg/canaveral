@@ -217,6 +217,7 @@ fn suffix_backoff_survives_calls_and_caps() {
 type Reply = oneshot::Sender<io::Result<Response>>;
 
 pub(super) struct Session {
+    vm_dispatch: bool,
     peer: PeerIdentity,
     preferred: bool,
     tx: mpsc::Sender<OutboundFrame>,
@@ -284,6 +285,7 @@ impl Session {
         let (closed, stop) = watch::channel(false);
         let (requests, input) = mpsc::channel(MAX_IN_FLIGHT);
         let session = Arc::new(Self {
+            vm_dispatch: channel.send.supports_vm_dispatch(),
             peer: channel.peer,
             preferred,
             tx,
@@ -435,7 +437,14 @@ impl Session {
             let session = self.clone();
             let snapshot = snapshot.clone();
             active.spawn(async move {
+                if !session.vm_dispatch && !matches!(lane.vm_dispatch_history().await, Ok(false)) {
+                    session.stop();
+                    return;
+                }
                 let response = match envelope.request(frame) {
+                    Ok(request) if !session.vm_dispatch && request.requires_vm_dispatch() => {
+                        Err(refused())
+                    }
                     Ok(request) => {
                         let timeout = if matches!(request, Request::SnapshotFinish) {
                             SNAPSHOT_TIMEOUT
@@ -490,6 +499,12 @@ impl Session {
             Request::Append(request, _) => Some(!request.entries.is_empty()),
             _ => None,
         };
+        if !self.vm_dispatch
+            && (request.requires_vm_dispatch() || lane.vm_dispatch_history().await?)
+        {
+            self.stop();
+            return Err(refused());
+        }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (reply, response) = oneshot::channel();
         {
@@ -567,6 +582,7 @@ async fn pending_requests_are_bounded_and_cancel_releases_capacity() {
     let session = Session {
         peer,
         preferred: false,
+        vm_dispatch: true,
         tx,
         closed,
         next: AtomicU64::new(0),
@@ -589,5 +605,104 @@ async fn pending_requests_are_bounded_and_cancel_releases_capacity() {
     drop(call);
     drop(pending);
     assert!(session.replies.lock().unwrap().is_empty());
+    store.shutdown().await.unwrap();
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn legacy_channels_cannot_send_feature_entries_or_activated_snapshots() {
+    use super::{
+        tests::vm_dispatch::clustered_create, MemoryNetwork, ReplicationOptions, TokioClock,
+    };
+    use crate::{
+        raft::{Entry, LogId, Payload, Prepared, Vote},
+        OpenOptions, SqliteStore,
+    };
+    use openraft::{raft::AppendEntriesRequest, vote::RaftLeaderId};
+
+    let local = PeerIdentity {
+        installation_id: Uuid::from_u128(61_000),
+        node_id: Uuid::from_u128(61_001),
+        epoch: 1,
+        incarnation: 1,
+    };
+    let peer = PeerIdentity {
+        node_id: Uuid::from_u128(61_002),
+        ..local
+    };
+    let network = MemoryNetwork::new(610, Arc::new(TokioClock));
+    let directory = tempfile::tempdir().unwrap();
+    let store = SqliteStore::create_replicated(
+        directory.path().join("store.db"),
+        OpenOptions::default(),
+        ReplicationOptions::new(network.attach(local).unwrap()),
+    )
+    .await
+    .unwrap();
+    crate::tests::bootstrap_with_failover(&store, true).await;
+    let lane = store.replication.as_ref().unwrap();
+    let legacy = || {
+        let (tx, outgoing) = mpsc::channel(MAX_IN_FLIGHT);
+        let (closed, _) = watch::channel(false);
+        (
+            Session {
+                peer,
+                preferred: false,
+                vm_dispatch: false,
+                tx,
+                closed,
+                next: AtomicU64::new(0),
+                replies: Mutex::default(),
+            },
+            outgoing,
+        )
+    };
+
+    let (session, mut outgoing) = legacy();
+    {
+        let mut ordinary = Box::pin(session.call(lane, Request::Progress, RPC_TIMEOUT));
+        // Database history is checked before the frame is queued.
+        tokio::select! {
+            _ = &mut ordinary => panic!("legacy progress refused before activation"),
+            result = outgoing.recv() => assert!(result.is_some()),
+        }
+    }
+
+    let command = clustered_create(local);
+    let vote = Vote::new_committed(1, local.node_id);
+    let new = LogId::new(vote.leader_id().to_committed(), 1);
+    let entry = Entry {
+        log_id: new,
+        payload: Payload::Normal(Prepared::local(command.clone())),
+    };
+    let append = Request::Append(
+        AppendEntriesRequest {
+            vote,
+            prev_log_id: None,
+            entries: vec![entry],
+            leader_commit: None,
+        },
+        false,
+    );
+    for request in [Request::Propose(command), append] {
+        let (session, mut outgoing) = legacy();
+        let reply = session
+            .call(lane, request, RPC_TIMEOUT)
+            .await
+            .err()
+            .expect("legacy channel must refuse this request");
+        assert_eq!(reply.kind(), io::ErrorKind::PermissionDenied);
+        assert!(outgoing.try_recv().is_err());
+    }
+
+    assert!(store.enable_vm_dispatch().await.unwrap());
+    let (session, mut outgoing) = legacy();
+    let reply = session
+        .call(lane, Request::SnapshotFinish, RPC_TIMEOUT)
+        .await
+        .err()
+        .expect("legacy channel must refuse this request");
+    assert_eq!(reply.kind(), io::ErrorKind::PermissionDenied);
+    assert!(outgoing.try_recv().is_err());
     store.shutdown().await.unwrap();
 }

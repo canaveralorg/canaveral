@@ -250,6 +250,9 @@ impl MeshExclusion {
 
 impl Replication {
     pub(super) async fn write_mesh_fence(&self, command: MeshFenceCommand) -> io::Result<Outcome> {
+        if matches!(command, MeshFenceCommand::ReleaseLostVm(_)) {
+            self.require_vm_dispatch().await?;
+        }
         self.require_voter().await?;
         self.allow_local(&[]).await?;
         let outcome = self
