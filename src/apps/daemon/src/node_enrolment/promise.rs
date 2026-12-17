@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 pub(super) enum Request {
     Roster,
     Reserve {
-        promise: canaveral_supervisor::promise::Request,
+        promise: Box<canaveral_supervisor::promise::Request>,
     },
 }
 
@@ -99,7 +99,7 @@ pub(super) async fn answer(
             {
                 return Err(unavailable());
             }
-            Statement::Reserved(promise)
+            Statement::Reserved(*promise)
         }
     };
     let key = key_from_base64(&ca.private_key)?;

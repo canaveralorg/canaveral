@@ -295,7 +295,7 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
             &roots[index],
             &hosts[index],
             PromiseRequest::Reserve {
-                promise: request(heartbeat),
+                promise: Box::new(request(heartbeat)),
             },
         )
     };
@@ -353,7 +353,7 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
         Some((&hosts[0].0, &expired)),
         Request::PromiseV1 {
             request: PromiseRequest::Reserve {
-                promise: request(first),
+                promise: Box::new(request(first)),
             },
         },
     )
@@ -394,7 +394,7 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
         Some((&other_key, &unapplied)),
         Request::PromiseV1 {
             request: PromiseRequest::Reserve {
-                promise: request(first),
+                promise: Box::new(request(first)),
             },
         },
     )
