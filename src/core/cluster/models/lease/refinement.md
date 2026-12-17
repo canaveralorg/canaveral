@@ -17,8 +17,8 @@ tests. The tables describe obligations for a later implementation.
 | `StoreAppend` | Sender term, matching local predecessor, local commit prefix, newly written loss entries and local reservations. | Persist term, the matching log splice and any new pins before the success response. Enforce the reservation gate on the actual durable write, including bulk replication. An overwritten but unresolved index retains its pin. |
 | `HearAppend`, `CommitPrefix` | Authenticated term/prefix match evidence already received and local voter configuration. | Advance the commit index through a current-term index with a quorum under Raft. Acks have one identity per voter. Commit advances over earlier entries without lease checks. |
 | `Apply` | Next local committed entry. For a grant reply, the leader's current term and the acknowledgements it has received. | Apply effects and resolve that slot's pin before advancing application. Persist the grant/owner state and the safe grant cutoff before acknowledging or opening another lease-sensitive slot. Recover the cutoff conservatively if the local monotonic origin changes. Keep the grant's original host timestamp in the reply. Reply only for an entry in the leader's own term and only with fresh majority contact; an inherited grant records its cutoff and gets no reply. |
-| `Campaign`, `Ballot` | Local term, durable vote and log freshness, candidate term and last-log evidence. | The wire model persists one vote per term before responding and keeps its log and vote across restart. With advanced OpenRaft leader IDs, preserve the full ordered vote and compare the full last log ID. |
-| `HearBallot`, `Install` | Authenticated term-bound election replies for the active campaign. | Install from the local quorum certificate and take a new local wait anchor. Clear volatile leadership evidence on restart. The stored entries and pins survive. |
+| `Campaign`, `Ballot` | Durable vote, candidate leadership and full last-log evidence. | Order votes by `(term, leader node ID)` and identify each leadership by that full pair. Persist the vote before responding and preserve the vote and log across restart. Compare freshness using the full log ID. |
+| `HearBallot`, `Install` | Authenticated election replies bound to the active campaign's full leadership identity. | Install from the local quorum certificate and take a new local wait anchor. Clear volatile leadership evidence on restart. The stored entries and pins survive. |
 | `Challenge`, `Promise` | Host send stamp and running-authority status. Voter's current membership authority, local reservation clock and unresolved pins. | Bind signed promises to their originating challenge, incarnation, epoch and list. Persist the reservation, including its physical stop tail, before reply. Use the same durable exclusion as the AppendEntries store path. |
 | `UseGrant`, `UsePromise` | Local monotonic clock, assignment and authenticated authority with original send stamp. | Extend only to the calculated send-time deadline. An exact replay is idempotent. Verify incarnation, epoch, current admission and revocations. Carry requires a blocking set under one eligible list and continuing live execution. A promise cannot create a new execution. |
 | `Start` | An authenticated placement message emitted on applying the committed assignment. Current incarnation, revocation position and generation validation are required for later starts beyond the one modelled generation. | Persist enough admission state to reject obsolete authority across restart. Applying a matching committed assignment precedes emitting the placement message. |
@@ -36,18 +36,19 @@ applied authority state before advertising readiness. A committed grant
 and a later loss must use the same applied prefix and conservative time
 origin. Verify that with stored entries inherited from a crashed leader.
 
-### Leader identity in the existing layers
+### Mapping model terms to OpenRaft leadership
 
-`RaftLease` and its wire/projection configurations model one vote per
-numeric term and use term and index for log freshness. `LossCommit` and
-its extensions `LossPhases`, `LossTurnover` and `LossReplay` serialize
-leadership changes into higher terms. `LossComposition`, `JointLease`,
-`MembershipTurnover`, `CommittedClock`, `OrdinaryRenewal` and
-`MaintenanceRaftTiming` also model leader changes as new terms or take
-those elections as inputs. `LossDrain` abstracts a leader as a counter.
-These layers do not establish safety across same-term leader changes.
-`RecoveryLogOrder` checks that case using the advanced OpenRaft identity
-`(term, leader node ID)` and the full log ID `(term, leader node ID, index)`.
+Canaveral uses OpenRaft's `leader_id_adv`. Its leadership checks bind the
+term to the leader node ID. Read each model term as one OpenRaft leadership
+`(term, leader node ID)`, ordered by that pair. Several leaders can be
+elected in one numeric term. At most one can commit in that term. Mapping
+the ordered leaderships to model terms is a refinement argument based on
+these rules. The checker does not verify the mapping mechanically.
+
+Recovery compares uncommitted tails across survivors. Two leaders of the
+same numeric term can leave entries in those tails, so recovery compares
+the full OpenRaft log ID `(term, leader node ID, index)`, in vote freshness
+order. `RecoveryLogOrder` checks that case explicitly.
 
 ## Membership and timing boundary
 
