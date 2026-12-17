@@ -85,11 +85,39 @@ A removal deletes one simulator: the one whose identifier the creation returned.
 Without a confirmed creation it is the only one in the set, and only if its name,
 type, runtime and data path are what the lease asked for.
 
-The store reads owner receipts, checks for interrupted creation and publishes
-new receipts through the directory it checked. It also opens assignment locks
-and publishes fence records relative to checked directories. CoreSimulator
-takes a device-set path. During removal, the driver checks that the name still
-refers to the held directory between tool calls.
+### Private storage
+
+A device's storage and the journals must be private: directories of the
+daemon's account that nobody else can enter. The store opens them one name at
+a time from `/`, never through a link, and checks the owner and mode on the
+directory it opened. Two layers keep a later use on that same directory.
+
+- **Held descriptors.** Finding or opening storage returns the checked
+  directory itself, not a path. Every record, owner receipt, lock, fence and
+  journal is read, written, renamed and deleted relative to a held directory.
+  This also covers the Android registration in the AVD home, the port
+  reservation and its listing, and the AVD's disk size. A removal compares
+  each name with the directory the journal recorded. It renames it within the
+  held storage root and deletes its contents through the held directory. A
+  directory is made private with `fchmod` on the directory that was checked.
+  If another directory takes the name meanwhile, nothing of it is touched.
+- **Trusted roots.** `xcrun simctl --set`, `avdmanager --path`,
+  `ANDROID_AVD_HOME`, the supervisor and the control companion only take a
+  path. At startup, and again whenever a root is opened, every directory from
+  `/` to the storage and journal roots has to be owned by root or the daemon's
+  account and not writable by group or others, as sshd's `StrictModes`
+  requires. A root-owned sticky directory such as `/tmp` is accepted, because
+  others cannot rename or remove a name of the daemon's in it. So only root
+  and the daemon's account can make such a path name something else. A root
+  that fails the check is refused with the same "real, private directory"
+  ownership error as storage that is not private.
+
+As a backstop, before a path is handed to the supervisor, to `avdmanager`, or to
+`simctl` to create, inspect or delete a simulator, the driver checks that the
+path still names the held directory, by device and inode. During removal it
+checks this between CoreSimulator calls too. The check cannot stop a swap just
+after it. The trusted roots make that swap impossible for anyone but root and
+the daemon's account.
 
 ## Changed from 0.9
 

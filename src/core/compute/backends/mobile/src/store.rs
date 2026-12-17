@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
@@ -68,15 +68,6 @@ pub fn digest(value: &Value) -> String {
         .collect()
 }
 
-/// Reads a bounded regular file without following a final link.
-pub fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    bounded_record(file, limit)
-}
-
 fn bounded_record(file: File, limit: u64) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     if !file.metadata()?.is_file() {
@@ -90,15 +81,14 @@ fn bounded_record(file: File, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 /// A record that exists but cannot be read is an error, never an absent record.
-pub fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    decode_record(read_regular(path, RECORD_LIMIT))
+pub fn read_at<T: DeserializeOwned>(directory: &File, name: &str) -> Result<Option<T>> {
+    decode_record(read_regular_at(directory, name, RECORD_LIMIT))
 }
 
-pub fn read_at<T: DeserializeOwned>(directory: &File, name: &str) -> Result<Option<T>> {
+/// Reads a bounded regular file in a held directory without following a final link.
+pub fn read_regular_at(directory: &File, name: &str, limit: u64) -> io::Result<Vec<u8>> {
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let data = open_at(directory, name, flags, Mode::empty())
-        .and_then(|file| bounded_record(file, RECORD_LIMIT));
-    decode_record(data)
+    bounded_record(open_at(directory, name, flags, Mode::empty())?, limit)
 }
 
 fn decode_record<T: DeserializeOwned>(data: io::Result<Vec<u8>>) -> Result<Option<T>> {
@@ -112,21 +102,7 @@ fn decode_record<T: DeserializeOwned>(data: io::Result<Vec<u8>>) -> Result<Optio
         .map_err(|_| MobileError::new(Code::Storage, "A device record is malformed."))
 }
 
-pub fn sync_dir(path: &Path) -> io::Result<()> {
-    File::open(path)?.sync_all()
-}
-
 /// Publishes a record by rename, durable before this returns.
-pub fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let failed = |error| io_error("A device record cannot be written", error);
-    let name = path
-        .file_name()
-        .ok_or_else(|| failed(io::Error::from(ErrorKind::InvalidInput)))?;
-    let parent = path.parent().filter(|path| !path.as_os_str().is_empty());
-    let directory = File::open(parent.unwrap_or(Path::new("."))).map_err(failed)?;
-    save_at(&directory, name, value)
-}
-
 pub fn save_at<T: Serialize>(directory: &File, name: &OsStr, value: &T) -> Result<()> {
     let publish = || -> io::Result<()> {
         let mut temporary = name.to_owned();
@@ -145,32 +121,6 @@ pub fn save_at<T: Serialize>(directory: &File, name: &OsStr, value: &T) -> Resul
         open_at(directory, ".", OFlags::RDONLY | DIRECTORY, Mode::empty())?.sync_all()
     };
     publish().map_err(|error| io_error("A device record cannot be written", error))
-}
-
-/// `None` when nothing is at the path. Links are reported, not followed.
-pub fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
-    match fs::symlink_metadata(path) {
-        Ok(found) => Ok(Some(found)),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(io_error("Device storage cannot be inspected", error)),
-    }
-}
-
-pub fn exists(path: &Path) -> Result<bool> {
-    Ok(metadata(path)?.is_some())
-}
-
-pub fn identity(path: &Path) -> Result<Option<String>> {
-    Ok(metadata(path)?.map(|found| identity_of(&found)))
-}
-
-pub fn remove_file(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            Err(io_error("A device record cannot be removed", error))
-        }
-        _ => Ok(()),
-    }
 }
 
 pub fn remove_file_at(directory: &File, name: &str) -> Result<()> {
@@ -267,7 +217,7 @@ const DIRECTORY: OFlags = OFlags::DIRECTORY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-fn open_directory_at(parent: impl AsFd, name: impl rustix::path::Arg) -> io::Result<File> {
+pub fn open_directory_at(parent: impl AsFd, name: impl rustix::path::Arg) -> io::Result<File> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     const SEARCH: OFlags = OFlags::PATH;
     #[cfg(target_vendor = "apple")]
@@ -277,7 +227,7 @@ fn open_directory_at(parent: impl AsFd, name: impl rustix::path::Arg) -> io::Res
     open_at(parent, name, DIRECTORY | SEARCH, Mode::empty())
 }
 
-fn open_at(
+pub fn open_at(
     parent: impl AsFd,
     name: impl rustix::path::Arg,
     flags: OFlags,
@@ -293,12 +243,12 @@ fn open_at(
     .map_err(Into::into)
 }
 
-/// The same `dev/ino` form as [`identity`].
-fn identity_of(found: &fs::Metadata) -> String {
+/// A `dev/ino` identity, as removal journals record it.
+pub fn identity_of(found: &fs::Metadata) -> String {
     format!("{}/{}", found.dev(), found.ino())
 }
 
-fn same_identity(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+pub fn same_identity(left: &fs::Metadata, right: &fs::Metadata) -> bool {
     (left.dev(), left.ino()) == (right.dev(), right.ino())
 }
 
@@ -306,17 +256,8 @@ pub fn private_dir(path: &Path) -> Result<File> {
     if !path.is_absolute() {
         return refuse(Code::InvalidSpec, "Device storage paths must be absolute.");
     }
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .map_err(|error| io_error("Device storage cannot be created", error))?;
-    let owned = metadata(path)?.is_some_and(|found| found.is_dir() && owned_by_us(found.uid()));
-    if owned {
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
-            .map_err(|error| io_error("Device storage cannot be made private", error))?;
-    }
-    confirm_private(path)
+    root_directory(path, true)?
+        .ok_or_else(|| MobileError::new(Code::Storage, "Device storage cannot be created."))
 }
 
 pub fn private_child(parent: &File, name: &str) -> Result<File> {
@@ -324,20 +265,93 @@ pub fn private_child(parent: &File, name: &str) -> Result<File> {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(error) => return Err(io_error("Device storage cannot be created", error.into())),
     }
-    let found = inspect_at(parent, name)?;
-    if found.is_some_and(|found| {
-        fd::FileType::from_raw_mode(found.st_mode).is_dir()
-            && owned_by_us(found.st_uid)
-            && found.st_mode & 0o7777 != 0o700
-    }) {
-        // The parent is private and the entry above was inspected without following links.
-        fd::chmodat(parent, name, Mode::RWXU, AtFlags::empty())
-            .map_err(|error| io_error("Device storage cannot be made private", error.into()))?;
-    }
-    confirm_private_child(parent, name)
+    make_private(open_directory_at(parent, name))
 }
 
-fn inspect_at(parent: &File, name: &str) -> Result<Option<fd::Stat>> {
+fn make_private(directory: io::Result<File>) -> Result<File> {
+    let inspected = |error| io_error("Device storage cannot be inspected", error);
+    let directory = match directory {
+        Ok(directory) => directory,
+        Err(error) if not_a_directory(&error) => return private_directory_required(),
+        Err(error) => return Err(inspected(error)),
+    };
+    let found = directory.metadata().map_err(inspected)?;
+    if !owned_by_us(found.uid()) {
+        return private_directory_required();
+    }
+    if found.mode() & 0o7777 != 0o700 {
+        let readable = open_at(&directory, ".", OFlags::RDONLY | DIRECTORY, Mode::empty())
+            .map_err(|error| io_error("Device storage cannot be made private", error))?;
+        fd::fchmod(&readable, Mode::RWXU)
+            .map_err(|error| io_error("Device storage cannot be made private", error.into()))?;
+    }
+    checked_private(Ok(directory))
+}
+
+/// Opens a storage or journal root by walking down from `/`, never through a link, and
+/// checks every directory on the way like sshd's `StrictModes`. Device tools only take a
+/// path, so nobody but root and this account may be able to change what a name on the
+/// way refers to. `None` when the root does not exist and `create` is false; with
+/// `create`, missing directories are made private and the root is made `0700`.
+pub fn root_directory(path: &Path, create: bool) -> Result<Option<File>> {
+    let inspected = |error| io_error("Device storage cannot be inspected", error);
+    let mut parts = path.components().peekable();
+    if parts.next() != Some(Component::RootDir) || parts.peek().is_none() {
+        return private_directory_required();
+    }
+    let mut directory = open_directory_at(fd::CWD, "/").map_err(inspected)?;
+    trusted_ancestor(&directory)?;
+    for part in parts {
+        let Component::Normal(name) = part else {
+            return private_directory_required();
+        };
+        let opened = match open_directory_at(&directory, name) {
+            Err(error) if error.kind() == ErrorKind::NotFound && create => {
+                match fd::mkdirat(&directory, name, Mode::RWXU) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(error) => {
+                        return Err(io_error("Device storage cannot be created", error.into()))
+                    }
+                }
+                open_directory_at(&directory, name)
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            opened => opened,
+        };
+        directory = match opened {
+            Ok(directory) => directory,
+            Err(error) if not_a_directory(&error) => return private_directory_required(),
+            Err(error) => return Err(inspected(error)),
+        };
+        trusted_ancestor(&directory)?;
+    }
+    if create {
+        make_private(Ok(directory)).map(Some)
+    } else {
+        Ok(Some(directory))
+    }
+}
+
+/// Owned by root or this account and writable by nobody else. A root-owned sticky
+/// directory such as `/tmp` is also accepted: others may add names there, but they cannot
+/// rename or remove one of ours, and a name they made first is theirs and is refused.
+fn trusted_ancestor(directory: &File) -> Result<()> {
+    let found = directory
+        .metadata()
+        .map_err(|error| io_error("Device storage cannot be inspected", error))?;
+    let sticky = found.mode() & 0o1000 != 0;
+    let trusted = match found.uid() {
+        0 => found.mode() & 0o022 == 0 || sticky,
+        uid => owned_by_us(uid) && found.mode() & 0o022 == 0,
+    };
+    if trusted {
+        Ok(())
+    } else {
+        private_directory_required()
+    }
+}
+
+pub fn inspect_at(parent: &File, name: impl rustix::path::Arg) -> Result<Option<fd::Stat>> {
     match fd::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) => Ok(Some(stat)),
         Err(Errno::NOENT) => Ok(None),
@@ -350,10 +364,79 @@ pub fn exists_at(parent: &File, name: &str) -> Result<bool> {
 }
 
 pub fn remove_empty_child(parent: &File, name: &str, held: &File) -> io::Result<()> {
+    still_named(parent, name.as_ref(), held)?;
+    fd::unlinkat(parent, name, AtFlags::REMOVEDIR)?;
+    Ok(())
+}
+
+pub fn sync_at(directory: &File) -> io::Result<()> {
+    open_at(directory, ".", OFlags::RDONLY | DIRECTORY, Mode::empty())?.sync_all()
+}
+
+pub fn entries(directory: &File) -> io::Result<Dir> {
+    Ok(Dir::new(open_at(
+        directory,
+        ".",
+        OFlags::RDONLY | DIRECTORY,
+        Mode::empty(),
+    )?)?)
+}
+
+/// The same `dev/ino` form as [`identity_of`], for an entry inspected without following it.
+// `st_dev` and `st_ino` are `u64` on Linux but not on macOS; std casts the same way.
+#[allow(clippy::unnecessary_cast)]
+pub fn stat_identity(found: &fd::Stat) -> String {
+    format!("{}/{}", found.st_dev as u64, found.st_ino as u64)
+}
+
+/// Fails unless `name` in `parent` is the held directory.
+fn still_named(parent: &File, name: &OsStr, held: &File) -> io::Result<()> {
     let current = open_directory_at(parent, name)?.metadata()?;
-    if !same_identity(&current, &held.metadata()?) {
-        return Err(io::Error::other("the directory changed"));
+    if same_identity(&current, &held.metadata()?) {
+        Ok(())
+    } else {
+        Err(io::Error::other("the directory changed"))
     }
+}
+
+/// Renames the held directory within its held parent, after checking that the old name
+/// is still that directory. A swap between the check and the rename is caught by
+/// whoever uses the new name next, because that compares it with the held directory too.
+pub fn rename_held_at(parent: &File, from: &str, to: &str, held: &File) -> io::Result<()> {
+    still_named(parent, from.as_ref(), held)?;
+    fd::renameat(parent, from, parent, to)?;
+    Ok(())
+}
+
+/// Deletes the contents of the held directory through its descriptor, then its name, which
+/// has to be that directory before and after. Only an empty directory loses its name, so
+/// a directory swapped in at the last moment is never emptied.
+pub fn remove_tree_at(parent: &File, name: &OsStr, directory: &File) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    still_named(parent, name, directory)?;
+    // Listed first, because some file systems skip entries that go during a listing.
+    let mut children = Vec::new();
+    for entry in entries(directory)? {
+        let entry = entry?;
+        let child = entry.file_name().to_bytes();
+        if !matches!(child, b"." | b"..") {
+            children.push(OsStr::from_bytes(child).to_owned());
+        }
+    }
+    for child in children {
+        match open_directory_at(directory, &*child) {
+            Ok(held) => remove_tree_at(directory, &child, &held)?,
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) if not_a_directory(&error) => {
+                match fd::unlinkat(directory, &*child, AtFlags::empty()) {
+                    Ok(()) | Err(Errno::NOENT) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    still_named(parent, name, directory)?;
     fd::unlinkat(parent, name, AtFlags::REMOVEDIR)?;
     Ok(())
 }
@@ -364,30 +447,17 @@ pub fn remove_empty_child(parent: &File, name: &str, held: &File) -> io::Result<
 pub struct FileLock(File);
 
 impl FileLock {
-    /// `None` when another holder has the lock and `wait` is false.
-    pub fn take(path: &Path, wait: bool) -> io::Result<Option<Self>> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
-        Self::acquire(file, wait)
-    }
-
-    fn now_at(directory: &File, name: &str, what: &str) -> Result<Self> {
-        let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let file = match open_at(directory, name, flags, Mode::RUSR | Mode::WUSR) {
-            Ok(file) => file,
-            // A directory removed by forget cannot acquire a new lock file.
-            Err(error) if error.kind() == ErrorKind::NotFound => return refuse(Code::Busy, what),
-            Err(error) => return Err(io_error("A device lock cannot be opened", error)),
-        };
-        Self::acquire(file, false)
+    pub fn now_at(directory: &File, name: &str, what: &str) -> Result<Self> {
+        Self::take_at(directory, name, false)
             .map_err(|error| io_error("A device lock cannot be opened", error))?
             .ok_or_else(|| MobileError::new(Code::Busy, what))
+    }
+
+    /// `None` when another holder has the lock and `wait` is false.
+    pub fn take_at(directory: &File, name: &str, wait: bool) -> io::Result<Option<Self>> {
+        let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let file = open_at(directory, name, flags, Mode::RUSR | Mode::WUSR)?;
+        Self::acquire(file, wait)
     }
 
     fn acquire(file: File, wait: bool) -> io::Result<Option<Self>> {
@@ -419,12 +489,6 @@ impl FileLock {
             Err(error) if not_a_directory(&error) => Ok(false),
             Err(error) => Err(inspected(error)),
         }
-    }
-
-    pub fn now(path: &Path, what: &str) -> Result<Self> {
-        Self::take(path, false)
-            .map_err(|error| io_error("A device lock cannot be opened", error))?
-            .ok_or_else(|| MobileError::new(Code::Busy, what))
     }
 }
 
@@ -461,11 +525,40 @@ struct OwnerReceipt {
 }
 
 pub enum Stored {
-    Present(PathBuf),
+    Present(Directory),
     /// This host never created storage for the assignment, or finished removing it.
-    Never,
+    Never(Option<Directory>),
     /// It was created, and it is gone without a removal. A volume may be unmounted.
     Missing,
+}
+
+#[derive(Debug)]
+pub struct Directory {
+    pub file: File,
+    pub path: PathBuf,
+}
+
+impl Directory {
+    pub fn read<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>> {
+        read_at(&self.file, name)
+    }
+
+    pub fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        save_at(&self.file, name.as_ref(), value)
+    }
+
+    pub fn exists(&self, name: &str) -> Result<bool> {
+        exists_at(&self.file, name)
+    }
+
+    pub fn remove(&self, name: &str) -> Result<()> {
+        remove_file_at(&self.file, name)
+    }
+
+    pub fn checked_path(&self) -> Result<&Path> {
+        recheck_private(&self.path, &self.file)?;
+        Ok(&self.path)
+    }
 }
 
 /// Two private roots: device storage, which is deleted with its device, and journals,
@@ -496,6 +589,8 @@ impl Layout {
                 "Device storage and its journals need separate absolute paths.",
             );
         }
+        root_directory(&storage, false)?;
+        root_directory(&journals, false)?;
         Ok(Self { storage, journals })
     }
 
@@ -503,12 +598,23 @@ impl Layout {
         self.storage.join(machine_id.to_string())
     }
 
-    pub fn journal(&self, machine_id: Uuid) -> PathBuf {
+    #[cfg(test)]
+    fn journal(&self, machine_id: Uuid) -> PathBuf {
         self.journals.join(machine_id.to_string())
     }
 
-    fn materialized(&self, machine_id: Uuid) -> PathBuf {
-        self.journal(machine_id).join(MATERIALIZED)
+    /// The assignment's checked journal directory, `None` when it does not exist.
+    pub fn journal_directory(&self, machine_id: Uuid) -> Result<Option<File>> {
+        let Some(journals) = root_directory(&self.journals, false)? else {
+            return Ok(None);
+        };
+        optional_private_child(&journals, &machine_id.to_string())
+    }
+
+    /// The assignment's checked journal directory, made private when it does not exist.
+    pub fn journal_created(&self, machine_id: Uuid) -> Result<File> {
+        let journals = private_dir(&self.journals)?;
+        private_child(&journals, &machine_id.to_string())
     }
 
     /// The record that an assignment is fenced for good. Its name holds the assignment's
@@ -518,11 +624,10 @@ impl Layout {
     }
 
     pub fn fenced(&self, binding: &Binding) -> Result<bool> {
-        exists(
-            &self
-                .journal(binding.machine_id)
-                .join(Self::fence_name(binding)),
-        )
+        self.journal_directory(binding.machine_id)?
+            .map_or(Ok(false), |journal| {
+                exists_at(&journal, &Self::fence_name(binding))
+            })
     }
 
     /// Needs no storage, so it also holds for a device that was never created.
@@ -543,11 +648,13 @@ impl Layout {
     /// Serializes every change to one assignment, across processes.
     pub fn lock(&self, machine_id: Uuid) -> Result<FileLock> {
         self.lock_by(machine_id, &|directory| {
-            FileLock::now_at(
-                directory,
-                ASSIGNMENT_LOCK,
-                "Another operation is working on this device.",
-            )
+            let busy =
+                || MobileError::new(Code::Busy, "Another operation is working on this device.");
+            match FileLock::take_at(directory, ASSIGNMENT_LOCK, false) {
+                Ok(lock) => lock.ok_or_else(busy),
+                Err(error) if error.kind() == ErrorKind::NotFound => Err(busy()),
+                Err(error) => Err(io_error("A device lock cannot be opened", error)),
+            }
         })
     }
 
@@ -558,7 +665,13 @@ impl Layout {
     ) -> Result<FileLock> {
         let journals = private_dir(&self.journals)?;
         let name = machine_id.to_string();
-        let journal = self.journal(machine_id);
+        let named = || -> Result<Option<fs::Metadata>> {
+            match open_directory_at(&journals, name.as_str()).and_then(|found| found.metadata()) {
+                Ok(found) => Ok(Some(found)),
+                Err(error) if not_a_directory(&error) => Ok(None),
+                Err(error) => Err(io_error("Removal journals cannot be inspected", error)),
+            }
+        };
         // A failure that may have come from a directory `forget` took away, kept in case
         // the attempts run out on it.
         let mut unsure = None;
@@ -585,7 +698,9 @@ impl Layout {
             };
             let Some(attempted) = attempted else {
                 // There was no directory to compare with.
-                unsure = if error.code == Code::Ownership && !exists(&journal)? {
+                unsure = if error.code == Code::Ownership
+                    && inspect_at(&journals, name.as_str())?.is_none()
+                {
                     None
                 } else {
                     Some(error)
@@ -595,7 +710,7 @@ impl Layout {
             let attempted = attempted
                 .metadata()
                 .map_err(|error| io_error("Removal journals cannot be inspected", error))?;
-            if metadata(&journal)?.is_some_and(|named| same_identity(&named, &attempted)) {
+            if named()?.is_some_and(|named| same_identity(&named, &attempted)) {
                 return Err(error);
             }
             unsure = if was_missing && error.code != Code::Busy {
@@ -615,17 +730,24 @@ impl Layout {
     /// a new lock that nothing here touches any more.
     pub fn forget(&self, machine_id: Uuid) -> Result<()> {
         let failed = |error| io_error("Removal journals cannot be deleted", error);
+        let journals = private_dir(&self.journals)?;
+        let name = machine_id.to_string();
+        let journal = open_directory_at(&journals, name.as_str()).map_err(failed)?;
         let dropped = format!("{FORGOTTEN}{machine_id}-{}", Uuid::new_v4());
-        fs::rename(self.journal(machine_id), self.journals.join(dropped)).map_err(failed)?;
-        sync_dir(&self.journals).map_err(failed)?;
+        rename_held_at(&journals, &name, &dropped, &journal).map_err(failed)?;
+        sync_at(&journals).map_err(failed)?;
         // What a crash leaves here is nobody's any more, and the next call takes it away.
-        for entry in fs::read_dir(&self.journals).map_err(failed)?.flatten() {
-            let name = entry.file_name();
-            if name
-                .to_str()
-                .is_some_and(|name| name.starts_with(FORGOTTEN))
-            {
-                let _ = fs::remove_dir_all(entry.path());
+        let mut leftovers = Vec::new();
+        for entry in entries(&journals).map_err(failed)?.flatten() {
+            if let Ok(name) = entry.file_name().to_str() {
+                if name.starts_with(FORGOTTEN) {
+                    leftovers.push(name.to_owned());
+                }
+            }
+        }
+        for name in leftovers {
+            if let Ok(held) = open_directory_at(&journals, name.as_str()) {
+                let _ = remove_tree_at(&journals, name.as_ref(), &held);
             }
         }
         Ok(())
@@ -633,51 +755,71 @@ impl Layout {
 
     /// Finds storage without creating it and confirms that it is this assignment's.
     pub fn find(&self, binding: &Binding) -> Result<Stored> {
-        let path = self.device(binding.machine_id);
-        if !exists(&path)? {
-            return Ok(if exists(&self.materialized(binding.machine_id))? {
-                Stored::Missing
-            } else {
-                Stored::Never
-            });
+        let directory = match root_directory(&self.storage, false)? {
+            Some(root) => optional_private_child(&root, &binding.machine_id.to_string())?,
+            None => None,
+        };
+        let journal = self.journal_directory(binding.machine_id)?;
+        self.classify(binding, directory, journal.as_ref())
+    }
+
+    fn classify(
+        &self,
+        binding: &Binding,
+        file: Option<File>,
+        journal: Option<&File>,
+    ) -> Result<Stored> {
+        match file {
+            Some(file) => {
+                let owned = has_owner(&file, binding)?;
+                let directory = Directory {
+                    file,
+                    path: self.device(binding.machine_id),
+                };
+                Ok(if owned {
+                    Stored::Present(directory)
+                } else {
+                    Stored::Never(Some(directory))
+                })
+            }
+            None if journal.map_or(Ok(false), |journal| exists_at(journal, MATERIALIZED))? => {
+                Ok(Stored::Missing)
+            }
+            None => Ok(Stored::Never(None)),
         }
-        let directory = confirm_private(&path)?;
-        Ok(if has_owner(&directory, binding)? {
-            Stored::Present(path)
-        } else {
-            Stored::Never
-        })
     }
 
     /// Opens this assignment's storage, creating it only when it never existed.
-    pub fn open(&self, binding: &Binding) -> Result<PathBuf> {
+    pub fn open(&self, binding: &Binding) -> Result<Directory> {
         let storage = private_dir(&self.storage)?;
         let name = binding.machine_id.to_string();
-        let journal = self.journal(binding.machine_id);
-        let (directory, owned) = if inspect_at(&storage, &name)?.is_some() {
-            let directory = confirm_private_child(&storage, &name)?;
-            let owned = has_owner(&directory, binding)?;
-            (directory, owned)
-        } else {
-            if exists(&journal.join(MATERIALIZED))? {
+        // Checked once and used for both the look and the record below.
+        let journal = self.journal_created(binding.machine_id)?;
+        let file = optional_private_child(&storage, &name)?;
+        let (directory, owned) = match self.classify(binding, file, Some(&journal))? {
+            Stored::Present(directory) => (directory, true),
+            Stored::Never(Some(directory)) => (directory, false),
+            Stored::Never(None) => {
+                let file = private_child(&storage, &name)?;
+                let path = self.device(binding.machine_id);
+                (Directory { file, path }, false)
+            }
+            Stored::Missing => {
                 return refuse(
                     Code::StorageMissing,
                     "This device's storage is gone; the device is never created twice.",
                 );
             }
-            (private_child(&storage, &name)?, false)
         };
         if !owned {
-            save_at(
-                &directory,
-                OWNER_RECEIPT.as_ref(),
+            directory.save(
+                OWNER_RECEIPT,
                 &OwnerReceipt {
                     fingerprint: binding.fingerprint.clone(),
                     binding: binding.value.clone(),
                 },
             )?;
         }
-        let journal = confirm_private(&journal)?;
         if inspect_at(&journal, MATERIALIZED)?.is_none() {
             save_at(
                 &journal,
@@ -685,12 +827,22 @@ impl Layout {
                 &serde_json::json!({ "version": 1 }),
             )?;
         }
-        Ok(self.device(binding.machine_id))
+        Ok(directory)
     }
 
     /// Records that a finished removal left nothing, so absence is expected again.
     pub fn clear_materialized(&self, machine_id: Uuid) -> Result<()> {
-        remove_file(&self.materialized(machine_id))
+        if let Some(journal) = self.journal_directory(machine_id)? {
+            remove_file_at(&journal, MATERIALIZED)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn optional_private_child(parent: &File, name: &str) -> Result<Option<File>> {
+    match open_directory_at(parent, name) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        directory => checked_private(directory).map(Some),
     }
 }
 
@@ -735,6 +887,35 @@ fn empty(directory: &File) -> Result<bool> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Test access by path, through the same descriptor-relative calls the store uses.
+    fn parent_of(path: &Path) -> (File, &str) {
+        let directory = open_unlinked(path.parent().unwrap()).unwrap();
+        (directory, path.file_name().unwrap().to_str().unwrap())
+    }
+
+    fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+        let (directory, name) = parent_of(path);
+        read_at(&directory, name)
+    }
+
+    fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+        let (directory, name) = parent_of(path);
+        save_at(&directory, name.as_ref(), value)
+    }
+
+    fn exists(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok()
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::symlink_metadata(path).unwrap().mode() & 0o7777
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
 
     fn temp() -> PathBuf {
         let path = fs::canonicalize(std::env::temp_dir())
@@ -770,7 +951,7 @@ mod tests {
         assert_eq!(read::<Value>(&path).unwrap(), None);
         save(&path, &json!({"a": 1.1})).unwrap();
         assert_eq!(read::<Value>(&path).unwrap(), Some(json!({"a": 1.1})));
-        assert_eq!(metadata(&path).unwrap().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(mode(&path), 0o600);
         let link = root.join("link.json");
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(read::<Value>(&link).is_err());
@@ -782,6 +963,14 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    fn same_directory(left: &Directory, right: &Directory) -> bool {
+        left.path == right.path
+            && same_identity(
+                &left.file.metadata().unwrap(),
+                &right.file.metadata().unwrap(),
+            )
+    }
+
     #[test]
     fn storage_is_bound_to_one_assignment() {
         let root = temp();
@@ -789,11 +978,16 @@ mod tests {
         let id = Uuid::new_v4();
         let mine = Binding::new(id, json!({"lease": 1}));
         let other = Binding::new(id, json!({"lease": 2}));
-        assert!(matches!(layout.find(&mine).unwrap(), Stored::Never));
+        assert!(matches!(layout.find(&mine).unwrap(), Stored::Never(None)));
         drop(layout.lock(id).unwrap());
-        let path = layout.open(&mine).unwrap();
-        assert_eq!(layout.open(&mine).unwrap(), path);
+        let storage = layout.open(&mine).unwrap();
+        assert!(same_directory(&layout.open(&mine).unwrap(), &storage));
+        let Stored::Present(found) = layout.find(&mine).unwrap() else {
+            panic!("the storage was not found");
+        };
+        assert!(same_directory(&found, &storage));
         assert_eq!(layout.open(&other).unwrap_err().code, Code::Ownership);
+        let path = storage.path.clone();
 
         // Storage copied from another assignment carries that assignment's receipt.
         let copy = Uuid::new_v4();
@@ -814,9 +1008,9 @@ mod tests {
         assert_eq!(layout.find(&unowned).err().unwrap().code, Code::Ownership);
 
         // So is one that others can enter, or a link.
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        chmod(&path, 0o755);
         assert_eq!(layout.find(&mine).err().unwrap().code, Code::Ownership);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        chmod(&path, 0o700);
         let moved = root.join("moved");
         fs::rename(&path, &moved).unwrap();
         std::os::unix::fs::symlink(&moved, &path).unwrap();
@@ -845,9 +1039,9 @@ mod tests {
         ] {
             assert_eq!(refused(&path), Code::Ownership, "{}", path.display());
         }
-        fs::set_permissions(&real, fs::Permissions::from_mode(0o750)).unwrap();
+        chmod(&real, 0o750);
         assert_eq!(refused(&real), Code::Ownership);
-        fs::set_permissions(&real, fs::Permissions::from_mode(0o700)).unwrap();
+        chmod(&real, 0o700);
 
         // A directory that took the name of one that was renamed away is checked for what
         // it is, whatever name a cache still holds for either of them.
@@ -862,26 +1056,140 @@ mod tests {
     }
 
     #[test]
-    fn records_stay_with_the_checked_directory_after_a_rename() {
+    fn making_storage_private_changes_the_opened_directory_only() {
+        let root = temp();
+        // An own directory that others could enter is made private, as before.
+        let open = root.join("open");
+        fs::create_dir(&open).unwrap();
+        chmod(&open, 0o755);
+        private_dir(&open).unwrap();
+        assert_eq!(mode(&open), 0o700);
+        let child = private_dir(&root.join("parent")).unwrap();
+        fs::create_dir(root.join("parent/child")).unwrap();
+        chmod(&root.join("parent/child"), 0o750);
+        private_child(&child, "child").unwrap();
+        assert_eq!(mode(&root.join("parent/child")), 0o700);
+
+        // A link is refused, and what it points at keeps its mode.
+        let target = root.join("target");
+        fs::create_dir(&target).unwrap();
+        chmod(&target, 0o755);
+        std::os::unix::fs::symlink(&target, root.join("link")).unwrap();
+        std::os::unix::fs::symlink(&target, root.join("parent/link")).unwrap();
+        assert_eq!(
+            private_dir(&root.join("link")).unwrap_err().code,
+            Code::Ownership
+        );
+        assert_eq!(
+            private_child(&child, "link").unwrap_err().code,
+            Code::Ownership
+        );
+        assert_eq!(mode(&target), 0o755);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn roots_need_ancestors_that_nobody_else_can_change() {
+        let root = temp();
+        let parent = root.join("parent");
+        fs::create_dir(&parent).unwrap();
+        let roots = |base: &Path| Layout::new(base.join("devices"), base.join("journals"));
+        assert!(roots(&parent).is_ok());
+        private_dir(&parent.join("devices")).unwrap();
+        for unsafe_mode in [0o775, 0o757, 0o777, 0o1777] {
+            chmod(&parent, unsafe_mode);
+            // At startup, and when a root is used later, whether it exists or not.
+            assert_eq!(roots(&parent).err().unwrap().code, Code::Ownership);
+            assert_eq!(
+                private_dir(&parent.join("devices")).unwrap_err().code,
+                Code::Ownership
+            );
+            assert_eq!(
+                root_directory(&parent.join("journals"), true)
+                    .unwrap_err()
+                    .code,
+                Code::Ownership
+            );
+        }
+        chmod(&parent, 0o755);
+        assert!(roots(&parent).is_ok());
+
+        // A link anywhere on the way is refused too.
+        std::os::unix::fs::symlink(&parent, root.join("link")).unwrap();
+        assert_eq!(
+            roots(&root.join("link")).err().unwrap().code,
+            Code::Ownership
+        );
+        // Root-owned directories on the way, including a sticky one such as `/tmp`, pass.
+        let sticky = fs::canonicalize("/tmp").unwrap();
+        assert!(roots(&sticky.join(format!("cvm-missing-{}", Uuid::new_v4()))).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The issue's scenario: storage is found or opened and checked, then the real directory
+    /// is moved away and a different private directory takes its name before the write.
+    /// Every record still goes to the directory that was checked.
+    #[test]
+    fn records_go_to_the_checked_directory_when_another_takes_its_name() {
         let root = temp();
         let layout = layout(&root);
         let binding = Binding::new(Uuid::new_v4(), json!({ "lease": 1 }));
         let lock = layout.lock(binding.machine_id).unwrap();
-        let path = layout.open(&binding).unwrap();
-        let directory = confirm_private(&path).unwrap();
+        let opened = layout.open(&binding).unwrap();
+        let Stored::Present(found) = layout.find(&binding).unwrap() else {
+            panic!("the storage was not found");
+        };
+        let path = layout.device(binding.machine_id);
         let moved = root.join("moved");
         fs::rename(&path, &moved).unwrap();
+        private_dir(&path).unwrap();
+        // The impostor even carries the assignment's receipt.
+        fs::copy(moved.join(OWNER_RECEIPT), path.join(OWNER_RECEIPT)).unwrap();
 
-        assert!(has_owner(&directory, &binding).unwrap());
-        save_at(&directory, "record.json".as_ref(), &json!(17)).unwrap();
-        assert_eq!(read::<u32>(&moved.join("record.json")).unwrap(), Some(17));
-        assert!(!exists(&path).unwrap());
-        assert_eq!(
-            recheck_private(&path, &directory).unwrap_err().code,
-            Code::Ownership
-        );
+        for (storage, value) in [(&opened, 17), (&found, 18)] {
+            storage.save("record.json", &json!(value)).unwrap();
+            assert_eq!(
+                read::<u32>(&moved.join("record.json")).unwrap(),
+                Some(value)
+            );
+            assert_eq!(storage.read::<u32>("record.json").unwrap(), Some(value));
+            assert!(!exists(&path.join("record.json")));
+            let lock = FileLock::now_at(&storage.file, "record.lock", "busy").unwrap();
+            assert!(exists(&moved.join("record.lock")));
+            assert!(!exists(&path.join("record.lock")));
+            drop(lock);
+            // A tool that only takes a path is never handed the impostor.
+            assert_eq!(storage.checked_path().unwrap_err().code, Code::Ownership);
+        }
 
         drop(lock);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_tree_is_removed_only_through_the_directory_that_was_checked() {
+        let root = temp();
+        let parent = private_dir(&root.join("parent")).unwrap();
+        let tree = root.join("parent/tree");
+        fs::create_dir_all(tree.join("a/b")).unwrap();
+        fs::write(tree.join("a/b/file"), "x").unwrap();
+        std::os::unix::fs::symlink(&root, tree.join("a/link")).unwrap();
+        let held = open_directory_at(&parent, "tree").unwrap();
+
+        // Another directory took the name: neither is touched.
+        fs::rename(&tree, root.join("parent/moved")).unwrap();
+        fs::create_dir_all(tree.join("other")).unwrap();
+        assert!(remove_tree_at(&parent, "tree".as_ref(), &held).is_err());
+        assert!(exists(&tree.join("other")));
+        assert!(exists(&root.join("parent/moved/a/b/file")));
+
+        // Under its own name it goes, and a link inside it is removed, not followed.
+        rename_held_at(&parent, "moved", "staged", &held).unwrap();
+        assert!(rename_held_at(&parent, "tree", "x", &held).is_err());
+        remove_tree_at(&parent, "staged".as_ref(), &held).unwrap();
+        assert!(!exists(&root.join("parent/staged")));
+        assert!(exists(&tree.join("other")));
+        assert!(exists(&root.join("parent")));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -891,12 +1199,12 @@ mod tests {
         let layout = layout(&root);
         let mine = Binding::new(Uuid::new_v4(), json!({}));
         drop(layout.lock(mine.machine_id).unwrap());
-        let path = layout.open(&mine).unwrap();
-        fs::remove_dir_all(&path).unwrap();
+        let storage = layout.open(&mine).unwrap();
+        fs::remove_dir_all(&storage.path).unwrap();
         assert!(matches!(layout.find(&mine).unwrap(), Stored::Missing));
         assert_eq!(layout.open(&mine).unwrap_err().code, Code::StorageMissing);
         layout.clear_materialized(mine.machine_id).unwrap();
-        assert!(matches!(layout.find(&mine).unwrap(), Stored::Never));
+        assert!(matches!(layout.find(&mine).unwrap(), Stored::Never(None)));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -912,6 +1220,10 @@ mod tests {
             .device(mine.machine_id)
             .join("canaveral-owner.json.x.tmp");
         fs::write(partial, "{").unwrap();
+        assert!(matches!(
+            layout.find(&mine).unwrap(),
+            Stored::Never(Some(_))
+        ));
         assert!(layout.open(&mine).is_ok());
         fs::remove_dir_all(root).unwrap();
     }
@@ -927,7 +1239,7 @@ mod tests {
         assert!(busy.retryable());
         drop(held);
         // The file is still there. 0.9 treated a leftover lock file as busy for ever.
-        assert!(exists(&layout.journal(id).join("assignment.lock")).unwrap());
+        assert!(exists(&layout.journal(id).join("assignment.lock")));
         assert!(layout.lock(id).is_ok());
         fs::remove_dir_all(root).unwrap();
     }
