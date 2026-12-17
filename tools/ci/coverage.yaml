@@ -1673,6 +1673,15 @@ coverage:
           - canaveral_store::replication::tests::renewal_lookup_keeps_interleaved_confirmations_and_refuses_after_prune
           - canaveral_store::replication::tests::renewal_confirmation_survives_sigkill_before_signing_and_retries_in_new_term
           - canaveral_store::replication::tests::renewal_apply_failure_preserves_the_previous_cutoff
+          - canaveral_store::replication::renewal::renewal_commit_evidence_refuses_another_leader_in_the_same_term
+  - capabilities:
+      - feature:raft-same-term-leader-turnover
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::raft::advanced_vote_and_log_order_include_the_same_term_leader
+          - canaveral_store::raft::unmatched_refuses_another_leader_in_the_same_term
+          - canaveral_store::replication::tests::deferred_vote_returns_a_higher_same_term_leader
   - capabilities:
       - trait:ConsensusGate.lease_aware_membership
       - trait:ConsensusGate.sign_membership_seal
@@ -3396,6 +3405,66 @@ coverage:
           - canaveral_domain::apply::cluster_tests::loss_cutoff_apply_requires_committed_failover
           - canaveral_store::replication::tests::promises::committed_cutoff_refuses_promises_only_for_the_exact_incarnation
   - capabilities:
+      - feature:lease-model-two-voter-promises
+    checks:
+      - job: core/lease-proofs
+        tests:
+          - lease-model::proofs/TwoVoterPromises/none/pass
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/TwoVoterPromises/wrong-target/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-incarnation/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-execution/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-installation/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-epoch/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-activation/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/old-boot/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/old-challenge/BindingPolicy
+          - lease-model::mutations/TwoVoterPromises/wrong-send/BindingPolicy
+          - lease-model::mutations/TwoVoterPromisesSafety/reply-before-durable/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/receipt-clock/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/wrong-send/PromiseBacked
+          - lease-model::mutations/TwoVoterPromisesSafety/old-boot/pass
+          - lease-model::mutations/TwoVoterPromisesSafety/old-challenge/pass
+          - lease-model::mutations/TwoVoterPromises/late-stop/DeadlineSound
+          - lease-model::mutations/TwoVoterPromises/revive-stopped/NoRevival
+          - lease-model::mutations/TwoVoterPromises/loss-over-hold/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/promise-over-pin/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/forget-hold/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/no-rebase/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/commit-with-one-pin/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/commit-without-pins/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/peer-hold-skip/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/volatile-pin/NoLossWithHold
+          - lease-model::mutations/TwoVoterPromises/skip-original-drain/NoDuplicate
+          - lease-model::mutations/TwoVoterPromises/replace-before-loss/NoDuplicate
+          - lease-model::mutations/TwoVoterPromises/global-pin/PinProgress
+          - lease-model::mutations/TwoVoterPromisesSafety/global-pin/pass
+          - lease-model::mutations/TwoVoterPromises/accept-expired/pass
+          - lease-model::mutations/TwoVoterPromises/reserve-without-clock/pass
+          - lease-model::mutations/TwoVoterPromises/reserve-with-fresh-contact/pass
+          - lease-model::mutations/TwoVoterPromises/reserve-after-loss/pass
+          - lease-model::mutations/TwoVoterPromises/rebase-retry/pass
+          - lease-model::mutations/TwoVoterPromises/commit-during-split/pass
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/TwoVoterPromises/none/NoBothContinue/NoBothContinue
+          - lease-model::witnesses/TwoVoterPromises/none/NoPinnedStops/NoPinnedStops
+          - lease-model::witnesses/TwoVoterPromises/none/NoSinglePinStops/NoSinglePinStops
+          - lease-model::witnesses/TwoVoterPromises/none/NoLostReplyRetry/NoLostReplyRetry
+          - lease-model::witnesses/TwoVoterPromises/none/NoReorderedReply/NoReorderedReply
+          - lease-model::witnesses/TwoVoterPromises/none/NoLateReply/NoLateReply
+          - lease-model::witnesses/TwoVoterPromises/none/NoVoterRetry/NoVoterRetry
+          - lease-model::witnesses/TwoVoterPromises/none/NoDurableRetryAfterCrash/NoDurableRetryAfterCrash
+          - lease-model::witnesses/TwoVoterPromises/none/NoReplyAcrossHostRestart/NoReplyAcrossHostRestart
+          - lease-model::witnesses/TwoVoterPromises/none/NoReservedReplyAcrossHostRestart/NoReservedReplyAcrossHostRestart
+          - lease-model::witnesses/TwoVoterPromises/none/NoReplyAfterHostClockBreak/NoReplyAfterHostClockBreak
+          - lease-model::witnesses/TwoVoterPromises/none/NoDrainThenReplace/NoDrainThenReplace
+          - lease-model::witnesses/TwoVoterPromises/none/NoClockDrainThenReplace/NoClockDrainThenReplace
+          - lease-model::witnesses/TwoVoterPromises/none/NoPeerHoldDrain/NoPeerHoldDrain
+          - lease-model::witnesses/TwoVoterPromises/none/NoSharedVoterPin/NoSharedVoterPin
+          - lease-model::witnesses/TwoVoterPromises/none/NoRestartedPinCommit/NoRestartedPinCommit
+  - capabilities:
       - feature:lease-model-composed-loss
     checks:
       - job: core/lease-loss-composition
@@ -4645,15 +4714,20 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::socket_gates_uid_version_framing_and_timeout
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::list_uses_an_exclusive_bounded_cursor
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::interruption_after_fence_never_exposes_an_unwritten_stop
-          - canaverald-bin::node_enrolment::supervisor::sessions::tests::a_prepare_with_an_uncertain_write_blocks_further_reservations
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::an_uncertain_prepare_write_is_resolved_without_restarting
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::unverified_start_and_retirement_leave_the_exact_journal_intact
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::start_readback_refuses_an_old_revision_closed_gate_or_wrong_origin
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::retirement_requires_its_terminal_session_and_fences_replay_after_restart
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::an_exited_qemu_with_a_process_in_the_scope_remains_uncertain
           - canaverald::compute::protected::session_device::tests::pinned_media_refuses_missing_and_changed_bytes
           - canaverald::compute::protected::session_device::tests::qemu_media_requires_native_architecture_and_builds_without_network
-          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::worker_negotiates_and_lists_without_a_provisioned_manifest
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::worker_negotiates_and_lists_with_a_malformed_manifest
           - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::start_requires_the_pinned_roster_signature_exact_challenge_and_new_watermark
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::live_session_requires_durable_dispatch_and_scope_proof_before_retiring
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::live_refuses_execution_conflicts_and_rechecks_mesh_in_the_run_loop
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::new_prepares_use_the_verified_roster_after_rotation_and_restart
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::an_unknown_operation_closes_without_a_reply
+          - canaverald-bin::node_enrolment::mesh::tests::legacy_cursor_does_not_become_a_replicated_revocation_readback
           - canaverald-bin::node_enrolment::supervisor::sessions::live::directories::tests::installed_scope_socket_paths_fit_and_cleanup_uses_exact_permit
 
   - capabilities:

@@ -13,9 +13,7 @@ use canaveral_vm::{
     qemu::{Config, QemuDriver},
     Limits,
 };
-use canaveral_vm::{
-    Boot, BootDisk, Driver, InstanceHandle, Network, RunRef, StopOutcome, SupervisorToken,
-};
+use canaveral_vm::{Boot, BootDisk, InstanceHandle, Network, RunRef, StopOutcome, SupervisorToken};
 use serde::Deserialize;
 use std::{
     fs,
@@ -26,12 +24,15 @@ use std::{
 };
 use uuid::Uuid;
 
-pub use canaveral_vm::{ReservedRun, VmState};
+#[cfg(feature = "testing")]
+pub use canaveral_vm::testing::MemoryDriver;
+pub use canaveral_vm::{Driver, ReservedRun, VmState};
+
 #[cfg(target_os = "linux")]
-type NativeDriver = QemuDriver;
+pub type NativeDriver = QemuDriver;
 #[cfg(not(target_os = "linux"))]
-type NativeDriver = canaveral_vm::testing::MemoryDriver;
-pub type Binding<'a> = DriverBinding<'a, NativeDriver, FileStore>;
+pub type NativeDriver = canaveral_vm::testing::MemoryDriver;
+pub type Binding<'a, D = NativeDriver> = DriverBinding<'a, D, FileStore>;
 
 pub struct PreparedSpec(canaveral_vm::VmSpec);
 
@@ -53,11 +54,11 @@ struct PinnedFile {
 }
 
 impl PinnedFile {
-    fn verify(&self) -> Result<(), MediaRefusal> {
+    fn open(&self) -> Result<fs::File, MediaRefusal> {
         if !self.path.is_absolute() {
             return Err(MediaRefusal::DigestMismatch);
         }
-        let mut file = fs::File::open(&self.path).map_err(|error| {
+        let file = fs::File::open(&self.path).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
                 MediaRefusal::ImageMissing
             } else {
@@ -71,6 +72,41 @@ impl PinnedFile {
         {
             return Err(MediaRefusal::DigestMismatch);
         }
+        Ok(file)
+    }
+
+    fn verify(&self) -> Result<(), MediaRefusal> {
+        self.verify_file(self.open()?)
+    }
+
+    fn copy_into(&self, path: &Path) -> Result<PathBuf, MediaRefusal> {
+        use std::{io::Seek, os::unix::fs::PermissionsExt};
+
+        let mut source = self.open()?;
+        let directory = path.parent().ok_or(MediaRefusal::DigestMismatch)?;
+        let mut staged =
+            tempfile::NamedTempFile::new_in(directory).map_err(|_| MediaRefusal::DigestMismatch)?;
+        io::copy(&mut source, &mut staged).map_err(|_| MediaRefusal::DigestMismatch)?;
+        staged.rewind().map_err(|_| MediaRefusal::DigestMismatch)?;
+        self.verify_file(staged.as_file_mut())?;
+        staged
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o400))
+            .map_err(|_| MediaRefusal::DigestMismatch)?;
+        staged
+            .as_file()
+            .sync_all()
+            .map_err(|_| MediaRefusal::DigestMismatch)?;
+        staged
+            .persist(path)
+            .map_err(|_| MediaRefusal::DigestMismatch)?;
+        fs::File::open(directory)
+            .and_then(|directory| directory.sync_all())
+            .map_err(|_| MediaRefusal::DigestMismatch)?;
+        Ok(path.to_owned())
+    }
+
+    fn verify_file(&self, mut file: impl Read) -> Result<(), MediaRefusal> {
         let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
         let mut buffer = [0; 64 * 1024];
         loop {
@@ -91,44 +127,58 @@ impl PinnedFile {
 }
 
 impl LinuxMedia {
-    pub fn verify(&self, spec: &VmSpec) -> Result<PreparedSpec, MediaRefusal> {
+    pub fn stage(&self, spec: &VmSpec, private: &Path) -> Result<PreparedSpec, MediaRefusal> {
         if spec.architecture != self.architecture || self.architecture != std::env::consts::ARCH {
             return Err(MediaRefusal::ArchitectureMismatch);
         }
+        self.disk.verify()?;
+        let kernel = self.kernel.copy_into(&private.join("kernel"))?;
+        let initrd = self
+            .initrd
+            .as_ref()
+            .map(|pin| pin.copy_into(&private.join("initrd")))
+            .transpose()?;
         let boot = ResolvedBoot {
             disk: BootDisk {
                 base: self.disk.path.clone(),
                 sha256: self.disk.digest,
             },
             boot: Boot::Kernel {
-                kernel: self.kernel.path.clone(),
-                initrd: self.initrd.as_ref().map(|file| file.path.clone()),
+                kernel,
+                initrd,
                 command_line: self.command_line.clone(),
             },
         };
-        let native = spec::host_spec(spec, boot, Network::None)?;
-        self.disk.verify()?;
-        self.kernel.verify()?;
-        if let Some(initrd) = &self.initrd {
-            initrd.verify()?;
-        }
-        Ok(PreparedSpec(native))
+        spec::host_spec(spec, boot, Network::None).map(PreparedSpec)
     }
 }
 
-pub struct Device {
-    driver: Arc<NativeDriver>,
+pub struct Device<D = NativeDriver> {
+    driver: Arc<D>,
     store: FileStore,
     instance: InstanceHandle,
     owner: SupervisorToken,
 }
 
-impl Device {
+impl Device<NativeDriver> {
     pub fn prepare(
         root: &Path,
         applied: AppliedPlacement,
         spec: PreparedSpec,
         trust: ConfigurationInput<'_>,
+    ) -> io::Result<Self> {
+        let driver = open_driver(applied.target.installation, root, &spec.0)?;
+        Device::prepare_with(root, applied, spec, trust, driver)
+    }
+}
+
+impl<D: Driver + Send + Sync + 'static> Device<D> {
+    pub fn prepare_with(
+        root: &Path,
+        applied: AppliedPlacement,
+        spec: PreparedSpec,
+        trust: ConfigurationInput<'_>,
+        driver: D,
     ) -> io::Result<Self> {
         let AppliedPlacement { target, placement } = applied;
         let mut store = FileStore::new(root.join("authority"));
@@ -156,7 +206,7 @@ impl Device {
                 owner
             }
         };
-        let driver = Arc::new(open_driver(target.installation, root, &spec.0)?);
+        let driver = Arc::new(driver);
         let instance = driver
             .for_supervisor(&owner)
             .prepare(target.workload, &spec.0)
@@ -174,7 +224,7 @@ impl Device {
         self,
         config: Supervision,
         timeout: Duration,
-        run: impl for<'a> FnOnce(Binding<'a>, &dyn Fn(&RunRef) -> bool) + Send + 'static,
+        run: impl for<'a> FnOnce(Binding<'a, D>, &dyn Fn(&RunRef) -> bool) + Send + 'static,
     ) -> io::Result<()> {
         let driver = self.driver.clone();
         let owner = self.owner;
@@ -261,11 +311,13 @@ mod tests {
                 .unwrap();
             PinnedFile { path, digest }
         };
+        let private = root.path().join("private");
+        fs::create_dir(&private).unwrap();
         let media = LinuxMedia {
             architecture: std::env::consts::ARCH.into(),
             disk: file("disk"),
             kernel: file("kernel"),
-            initrd: None,
+            initrd: Some(file("initrd")),
             command_line: "console=ttyS0".into(),
         };
         let mut spec = VmSpec {
@@ -281,7 +333,17 @@ mod tests {
             volumes: vec![],
             secrets: vec![],
         };
-        assert_eq!(media.verify(&spec).unwrap().0.network, Network::None);
+        let staged = media.stage(&spec, &private).unwrap().0;
+        assert_eq!(staged.network, Network::None);
+        // Simulate a pin file being replaced after Prepare and before QEMU exec.
+        fs::rename(root.path().join("kernel"), root.path().join("old-kernel")).unwrap();
+        fs::write(root.path().join("kernel"), b"different").unwrap();
+        fs::write(root.path().join("initrd"), b"different").unwrap();
+        let Boot::Kernel { kernel, initrd, .. } = staged.boot else {
+            panic!("missing private boot");
+        };
+        assert_eq!(fs::read(kernel).unwrap(), b"kernel");
+        assert_eq!(fs::read(initrd.unwrap()).unwrap(), b"initrd");
         spec.architecture = if media.architecture == "aarch64" {
             "x86_64"
         } else {
@@ -289,7 +351,7 @@ mod tests {
         }
         .into();
         assert!(matches!(
-            media.verify(&spec),
+            media.stage(&spec, &private),
             Err(MediaRefusal::ArchitectureMismatch)
         ));
     }

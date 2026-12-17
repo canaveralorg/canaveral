@@ -150,15 +150,43 @@ pub(super) struct FencedSlice(());
 
 impl FencedSlice {
     // Only the installed root broker handshake may supply this proof.
-    pub(super) fn from_startup_broker() -> Self {
+    #[cfg(target_os = "linux")]
+    pub(super) fn from_startup_broker(_: super::linux::StartupFence) -> Self {
         Self(())
+    }
+
+    #[cfg(test)]
+    fn fixture() -> Self {
+        Self(())
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RetiredEntry {
+    slot: Slot,
+    exact_digest: Fingerprint,
+}
+
+impl RetiredEntry {
+    fn new(exact: Exact) -> io::Result<Self> {
+        let bytes = serde_json::to_vec(&exact).map_err(io::Error::other)?;
+        Ok(Self {
+            slot: exact.key.slot(),
+            exact_digest: Fingerprint::of(&bytes),
+        })
+    }
+
+    fn matches(self, exact: Exact) -> bool {
+        Self::new(exact).is_ok_and(|candidate| candidate == self)
     }
 }
 
 pub(super) struct Journal {
     root: PathBuf,
     entries: BTreeMap<Slot, Entry>,
-    prepare_blocked: bool,
+    pending: BTreeMap<Slot, Entry>,
+    retired: BTreeMap<Slot, RetiredEntry>,
 }
 
 impl Journal {
@@ -175,23 +203,35 @@ impl Journal {
         // Make the directory durable before any file in it is acknowledged.
         fs::File::open(root.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()?;
         let mut entries = BTreeMap::new();
+        let mut retired = BTreeMap::new();
         for file in fs::read_dir(root)? {
             let file = file?;
             if file.path().extension().is_none_or(|ext| ext != "json") {
                 continue;
             }
-            let mut reader =
-                private_file::open_owned_credential(&file.path())?.take((FRAME_LIMIT + 1) as u64);
-            let mut bytes = Vec::new();
-            reader.read_to_end(&mut bytes)?;
-            if bytes.len() > FRAME_LIMIT {
-                return Err(io::ErrorKind::InvalidData.into());
+            let path = file.path();
+            let bytes = Self::read(&path)?;
+            if let Ok(entry) = serde_json::from_slice::<RetiredEntry>(&bytes) {
+                if path != Self::path(root, entry.slot)
+                    || entry.slot.installation.is_nil()
+                    || entry.slot.epoch == 0
+                    || entry.slot.permit == 0
+                {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                retired.insert(entry.slot, entry);
+                continue;
             }
             let mut entry: Entry = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             let slot = entry.exact.key.slot();
-            let path = Self::path(root, slot);
-            if path != file.path() || !entry.valid() {
+            if path != Self::path(root, slot) || !entry.valid() {
                 return Err(io::ErrorKind::InvalidData.into());
+            }
+            if entry.state == State::Retired {
+                let receipt = RetiredEntry::new(entry.exact)?;
+                Self::save(&path, &receipt, true)?;
+                retired.insert(slot, receipt);
+                continue;
             }
             let terminal = match entry.state {
                 State::Prepared => State::NeverStarted,
@@ -207,7 +247,8 @@ impl Journal {
         Ok(Self {
             root: root.into(),
             entries,
-            prepare_blocked: false,
+            pending: BTreeMap::new(),
+            retired,
         })
     }
 
@@ -218,7 +259,47 @@ impl Journal {
         ))
     }
 
-    fn save(path: &Path, entry: &Entry, replace: bool) -> io::Result<()> {
+    fn read(path: &Path) -> io::Result<Vec<u8>> {
+        let mut reader = private_file::open_owned_credential(path)?.take((FRAME_LIMIT + 1) as u64);
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        if bytes.len() > FRAME_LIMIT {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(bytes)
+    }
+
+    fn generation_in_use(&self, generation: Uuid) -> bool {
+        self.entries
+            .values()
+            .chain(self.pending.values())
+            .any(|entry| entry.exact.execution.execution_generation == generation)
+    }
+
+    fn settle_prepare(&mut self, slot: Slot) -> io::Result<()> {
+        let Some(entry) = self.pending.get(&slot) else {
+            return Ok(());
+        };
+        let path = Self::path(&self.root, slot);
+        match Self::read(&path) {
+            Ok(bytes) if serde_json::from_slice::<Entry>(&bytes).as_ref().ok() == Some(entry) => {
+                fs::File::open(&self.root)?.sync_all()?;
+            }
+            Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Self::save(&path, entry, false)?;
+            }
+            Err(error) => return Err(error),
+        }
+        let entry = self
+            .pending
+            .remove(&slot)
+            .ok_or(io::ErrorKind::InvalidData)?;
+        self.entries.insert(slot, entry);
+        Ok(())
+    }
+
+    fn save(path: &Path, entry: &impl Serialize, replace: bool) -> io::Result<()> {
         let bytes = serde_json::to_vec(entry).map_err(io::Error::other)?;
         if bytes.len() > FRAME_LIMIT {
             return Err(io::ErrorKind::InvalidData.into());
@@ -233,7 +314,6 @@ impl Journal {
             .range((after.map_or(Unbounded, Excluded), Unbounded));
         let sessions: Vec<_> = matching
             .by_ref()
-            .filter(|(_, entry)| entry.state != State::Retired)
             .take(PAGE_SIZE)
             .map(|(_, entry)| SessionView::from(entry))
             .collect();
@@ -245,6 +325,17 @@ impl Journal {
     }
 
     fn observe(&self, exact: Exact) -> Reply {
+        if self
+            .retired
+            .get(&exact.key.slot())
+            .is_some_and(|receipt| receipt.matches(exact))
+        {
+            return Reply::Observation(SessionView {
+                exact,
+                state: State::Retired,
+                stop_evidence: None,
+            });
+        }
         match self
             .entries
             .get(&exact.key.slot())
@@ -262,24 +353,21 @@ impl Journal {
         reserve: impl FnOnce() -> Option<(ProtectedExecution, Heartbeat)>,
     ) -> io::Result<Reply> {
         let slot = key.slot();
+        self.settle_prepare(slot)?;
+        if self.retired.contains_key(&slot) {
+            return Ok(Reply::Refused(Refusal::Conflict));
+        }
         let launch = vm_launch_digest(&spec);
         if let Some(entry) = self.entries.get(&slot) {
-            return Ok(
-                if entry.exact.key == key && entry.launch == launch && entry.state != State::Retired
-                {
-                    Reply::Prepared {
-                        session: entry.into(),
-                        launch,
-                        heartbeat: (entry.state == State::Prepared)
-                            .then(|| Box::new(entry.heartbeat)),
-                    }
-                } else {
-                    Reply::Refused(Refusal::Conflict)
-                },
-            );
-        }
-        if self.prepare_blocked {
-            return Ok(Reply::Uncertain);
+            return Ok(if entry.exact.key == key && entry.launch == launch {
+                Reply::Prepared {
+                    session: entry.into(),
+                    launch,
+                    heartbeat: (entry.state == State::Prepared).then(|| Box::new(entry.heartbeat)),
+                }
+            } else {
+                Reply::Refused(Refusal::Conflict)
+            });
         }
         let Some((execution, heartbeat)) = reserve() else {
             return Ok(Reply::Uncertain);
@@ -291,14 +379,11 @@ impl Journal {
             heartbeat,
             state: State::Prepared,
         };
-        if !entry.valid() {
-            self.prepare_blocked = true;
+        if !entry.valid() || self.generation_in_use(execution.execution_generation) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         if let Err(error) = Self::save(&Self::path(&self.root, slot), &entry, false) {
-            // A rename or driver reservation may already have taken effect.
-            // Reopen under the startup fence before accepting a new prepare.
-            self.prepare_blocked = true;
+            self.pending.insert(slot, entry);
             return Err(error);
         }
         let reply = Reply::Prepared {
@@ -309,6 +394,10 @@ impl Journal {
         self.entries.insert(slot, entry);
         Ok(reply)
     }
+    fn present(&self, slot: Slot) -> Option<&Entry> {
+        self.entries.get(&slot).or_else(|| self.pending.get(&slot))
+    }
+
     fn find(&self, exact: Exact) -> Option<&Entry> {
         self.entries
             .get(&exact.key.slot())
@@ -326,19 +415,27 @@ impl Journal {
     }
 
     fn retire(&mut self, exact: Exact, evidence: &Retirement) -> io::Result<Reply> {
-        let Some(entry) = self.find(exact) else {
-            return Ok(Reply::Refused(Refusal::InvalidRequest));
-        };
+        let slot = exact.key.slot();
         if !evidence.matches(exact) {
             return Ok(Reply::Refused(Refusal::InvalidRequest));
         }
-        match entry.state {
-            State::Retired => {}
-            State::Stopped | State::NeverStarted => {
-                self.state(exact, State::Retired)?;
-            }
-            _ => return Ok(Reply::Uncertain),
+        if self
+            .retired
+            .get(&slot)
+            .is_some_and(|receipt| receipt.matches(exact))
+        {
+            return Ok(Reply::Retired(exact));
         }
+        let Some(entry) = self.find(exact) else {
+            return Ok(Reply::Refused(Refusal::InvalidRequest));
+        };
+        if !matches!(entry.state, State::Stopped | State::NeverStarted) {
+            return Ok(Reply::Uncertain);
+        }
+        let receipt = RetiredEntry::new(exact)?;
+        Self::save(&Self::path(&self.root, slot), &receipt, true)?;
+        self.entries.remove(&slot);
+        self.retired.insert(slot, receipt);
         Ok(Reply::Retired(exact))
     }
 
@@ -418,7 +515,7 @@ enum Operation {
         signed: super::SignedRenewal,
     },
     Activate {
-        exact: Exact,
+        exact: Option<Exact>,
         handoff: Box<RosterHandoff>,
     },
     Retire {
@@ -438,6 +535,7 @@ struct MeshReadBack {
     sampled: Instant,
     open_until: Instant,
     gate_open: bool,
+    replicated: bool,
     revision: u64,
 }
 
@@ -453,6 +551,7 @@ impl MeshReadBack {
             && self.sampled >= challenge.sent
             && self.sampled <= now
             && self.gate_open
+            && self.replicated
             && now < self.open_until
             && required != 0
             && self.revision >= required

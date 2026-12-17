@@ -222,6 +222,8 @@ pub(super) struct Plan {
     scope: Scope,
     revision: u64,
     nonce: Uuid,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) replicated: bool,
     peers: Vec<PlannedPeer>,
     project_networks: ProjectNetworkProjection,
 }
@@ -340,6 +342,7 @@ impl Plan {
             scope,
             revision,
             nonce: request.nonce,
+            replicated: false,
             peers,
             project_networks: ProjectNetworkProjection::default(),
         })
@@ -512,8 +515,10 @@ struct Running<A, C, S> {
     subject: SubjectId,
     floor: Option<u64>,
     applied: Option<u64>,
+    applied_replicated: bool,
     verified: Option<PeerPlan>,
     observed_revision: Option<u64>,
+    observed_replicated: bool,
     deadline: Option<Duration>,
     challenge: Option<Challenge>,
     retry: RepairRetry,
@@ -568,7 +573,9 @@ struct RepairRetry {
 #[cfg(any(test, target_os = "linux"))]
 impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
     fn committed_read_back(&self) -> Option<u64> {
-        self.observed_revision.max(self.applied)
+        self.observed_revision
+            .filter(|_| self.observed_replicated)
+            .max(self.applied.filter(|_| self.applied_replicated))
     }
 
     fn challenge(&mut self) -> Uuid {
@@ -588,6 +595,7 @@ impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
 
     fn receive(&mut self, plan: Plan) -> Result<AppliedRevision, Refusal> {
         let challenge = self.challenge.take().ok_or(Refusal::NoChallenge)?;
+        let replicated = plan.replicated;
         let plan = plan
             .for_request(self.subject, challenge.nonce)
             .map_err(|_| Refusal::Binding)?;
@@ -622,6 +630,7 @@ impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
             self.floor = Some(self.floor.unwrap_or_default().max(plan.revision));
             let applied = self.mesh.apply(plan.clone()).map_err(Refusal::Apply)?;
             self.applied = Some(applied.revision);
+            self.applied_replicated = replicated;
             self.verified = Some(plan.clone());
             // A newer plan replaces any repair in progress.
             self.retry = RepairRetry::default();
@@ -639,6 +648,7 @@ impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
             .map_err(Refusal::Gate)?;
         self.deadline = Some(deadline);
         self.observed_revision = Some(plan.revision);
+        self.observed_replicated = replicated;
         Ok(stamp)
     }
 
@@ -779,6 +789,8 @@ pub(super) struct Status {
     /// unchanged plan can certify a later position than the native stamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     grant_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    grant_replicated: bool,
     /// A condition only an operator can clear, by its log name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     needs_operator: Option<String>,
@@ -808,6 +820,7 @@ impl Status {
             peers: Vec::new(),
             kernel_deadline: None,
             grant_revision: None,
+            grant_replicated: false,
             needs_operator: None,
         }
     }
@@ -843,6 +856,7 @@ pub(crate) fn status(runtime: &Path, state: &Path, live: bool) -> serde_json::Va
         .map_or_else(Status::unavailable, |status| status.status);
     let deadline = status.kernel_deadline.take();
     status.grant_revision = None;
+    status.grant_replicated = false;
     #[cfg(target_os = "linux")]
     if matches!(status.gate, GateState::Open) {
         let clock = canaveral_mesh::linux::LinuxClock::open().ok();
