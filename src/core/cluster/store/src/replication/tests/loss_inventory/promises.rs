@@ -1,0 +1,407 @@
+use super::*;
+use crate::{
+    database::{encode, sql_error},
+    raft::{Entry, LogId, Payload},
+    replication::{loss_history, promises::holds_target},
+};
+use canaveral_domain::persistence::{Record, RecordKey, Transaction};
+
+async fn admit_for_promise(
+    group: &Group,
+) -> (LeaderCommandAuthority, ProtectedSequence, PromiseRequest) {
+    let leader = group.node(0);
+    let authority = leader.leader_command_authority().await.unwrap();
+    for (index, gate) in group.gates.iter().enumerate() {
+        *gate.promise_timing.lock().unwrap() = Some(timing(1));
+        loss_clock(gate, 100 + index as u128, 10);
+        if !group.managed {
+            group
+                .node(index)
+                .pin_renewal_roster(authority.membership)
+                .await
+                .unwrap();
+        }
+    }
+    let [vm, ..] = host::placed(leader).await;
+    let mut run = ProtectedSequence::new(
+        leader.identity().installation_id,
+        &vm,
+        Uuid::from_u128(55_501),
+        LeasePosition {
+            term: authority.membership.term,
+            index: authority.membership.index,
+            leader: authority.membership.leader,
+        },
+    );
+    if group.managed {
+        enable_seals(group);
+        let voters = leader.view().await.unwrap().committed.voter_sets;
+        let digest = super::super::membership_seals::roster_digest(&voters, group);
+        run.admission.voter_keys_digest = digest;
+        run.renewal.voter_keys_digest = digest;
+    }
+    let execution = run.admission.execution;
+    let request = PromiseRequest {
+        target: execution.node.into(),
+        execution: Some(execution),
+        scope: leader.applied_promise_scopes().await.unwrap().remove(0),
+        challenge: Uuid::from_u128(55_502),
+        sent: RenewalInstant {
+            origin: execution.boot_origin,
+            elapsed_nanos: 20,
+        },
+        duration_nanos: LEASE_DURATION_NS,
+    };
+    assert_eq!(
+        leader
+            .propose(run.admit(10, Uuid::from_u128(55_503)))
+            .await
+            .unwrap(),
+        Applied::Empty.into()
+    );
+    (authority, run, request)
+}
+
+async fn commit_ordinary_grant(
+    group: &Group,
+    authority: LeaderCommandAuthority,
+    run: ProtectedSequence,
+) {
+    let mut command = run.renew(10, Uuid::from_u128(55_504));
+    let Command::V2(body) = &mut command;
+    let canaveral_domain::Mutation::RenewProtectedExecution {
+        committing_term, ..
+    } = &mut body.mutation
+    else {
+        unreachable!()
+    };
+    *committing_term = authority.term;
+    let grant = group
+        .node(0)
+        .propose_leader_command(authority, command)
+        .await
+        .unwrap();
+    assert_eq!(grant.outcome, Applied::Empty.into());
+    for index in 1..group.gates.len() {
+        group.applied(index, grant.applied.index).await;
+    }
+}
+
+async fn enable_failover_fixture(store: &SqliteStore) {
+    store
+        .database
+        .run(|handle| {
+            let tx = handle.connection.transaction().map_err(sql_error)?;
+            let mut rows = crate::records::Rows::new(&tx, None);
+            rows.put(
+                RecordKey::ProtectedHostFailover,
+                Record::ProtectedHostFailover,
+            )?;
+            tx.commit().map_err(sql_error)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+fn enable_seals(group: &Group) {
+    for (index, gate) in group.gates.iter().enumerate() {
+        *gate.seal_key.lock().unwrap() = Some(control_fixture_keys()[index].clone());
+    }
+}
+
+async fn pin_target(store: &SqliteStore, authority: LeaderCommandAuthority, target: LossSubject) {
+    let configuration = store.view().await.unwrap().committed;
+    let local = store.marker();
+    store
+        .database
+        .run(move |handle| {
+            let tx = handle.connection.transaction().map_err(sql_error)?;
+            let previous = crate::raft::last_applied(&tx)?.ok_or(StoreError::Corrupt)?;
+            let predecessor =
+                persistence::entry_identity_at(&tx, previous)?.ok_or(StoreError::Corrupt)?;
+            let id = LogId::new(*previous.committed_leader_id(), previous.index + 1);
+            let entry = Entry {
+                log_id: id,
+                payload: Payload::Normal(Prepared::LeaderConfirmation {
+                    intent: predecessor.position,
+                    request: Box::new(LeaderCommand {
+                        authority,
+                        command: leader_test_command(),
+                    }),
+                }),
+            };
+            let assigned = AssignedConfiguration {
+                installation_id: local.installation_id,
+                epoch: local.epoch,
+                entry: loss_history::entry_identity(id, &encode(&entry)?),
+                predecessor,
+                configuration,
+            };
+            loss_history::pin_confirmation(
+                &tx,
+                local.node_id,
+                HistoricalLossPin {
+                    subject: target,
+                    assigned,
+                },
+            )?;
+            tx.commit().map_err(sql_error)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn execution_bound_promise_requires_committed_authority_and_replays_without_a_hold() {
+    let mut group = Group::start(review_seed(555), 2).await;
+    let (authority, run, request) = admit_for_promise(&group).await;
+    let leader = group.node(0);
+    let index = leader.health().await.unwrap().last_applied.unwrap();
+    group.applied(1, index).await;
+    let follower = group.node(1);
+    // Enable the lease-aware policy for the admission check, then restore
+    // the original signing fixture while its ordinary renewal is committed.
+    enable_failover_fixture(follower).await;
+    *group.gates[1].seal_key.lock().unwrap() = Some(control_fixture_keys()[1].clone());
+    assert_eq!(
+        follower.reserve_promise(request.clone()).await.unwrap(),
+        None
+    );
+    *group.gates[1].seal_key.lock().unwrap() = None;
+    commit_ordinary_grant(&group, authority, run).await;
+    enable_seals(&group);
+    assert_eq!(leader.reserve_promise(request.clone()).await.unwrap(), None);
+
+    let mut stale_scope = request.clone();
+    let PromiseScope::Activation { activation, .. } = &mut stale_scope.scope else {
+        panic!("expected an activated scope");
+    };
+    activation.index += 1;
+    let mut unbound = request.clone();
+    unbound.execution = None;
+    let mut other_execution = request.clone();
+    other_execution
+        .execution
+        .as_mut()
+        .unwrap()
+        .execution_generation = Uuid::from_u128(55_505);
+    let mut other_target = request.clone();
+    other_target.target.incarnation += 1;
+    let mut wrong_clock = request.clone();
+    wrong_clock.sent.origin = Uuid::from_u128(55_506);
+    // The generation still has a committed grant. Each altered execution
+    // must independently disagree with that grant.
+    let mut different_boot = wrong_clock.clone();
+    different_boot.execution.as_mut().unwrap().boot_origin = wrong_clock.sent.origin;
+    let mut different_supervisor = request.clone();
+    different_supervisor
+        .execution
+        .as_mut()
+        .unwrap()
+        .supervisor_origin += 1;
+    let mut different_workload = request.clone();
+    different_workload.execution.as_mut().unwrap().workload_id = Uuid::from_u128(55_507);
+    for invalid in [
+        unbound,
+        stale_scope,
+        other_execution,
+        other_target,
+        wrong_clock,
+        different_boot,
+        different_supervisor,
+        different_workload,
+    ] {
+        assert_eq!(follower.reserve_promise(invalid).await.unwrap(), None);
+    }
+    assert_eq!(
+        follower.reserve_promise(request.clone()).await.unwrap(),
+        Some(request.clone())
+    );
+    let target = request.target;
+    follower
+        .database
+        .run(move |handle| {
+            assert!(holds_target(&handle.connection, target)?);
+            assert!(!holds_target(
+                &handle.connection,
+                LossSubject {
+                    incarnation: target.incarnation + 1,
+                    ..target
+                }
+            )?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    group.stop(1).await;
+    group.restart(1).await;
+    let follower = group.node(1);
+    let first = 20 + LEASE_DURATION_NS;
+    loss_clock(&group.gates[1], 101, first);
+    follower.refresh_promise_reservations().await.unwrap();
+    let held = request.scope.clone();
+    assert!(!follower
+        .update_gate_state(move |state| state.promise_scope_drained(&held))
+        .await
+        .unwrap());
+    loss_clock(&group.gates[1], 101, first + LEASE_DURATION_NS + 1);
+    follower.refresh_promise_reservations().await.unwrap();
+    let mut changed_retry = request.clone();
+    changed_retry.sent.elapsed_nanos += 1;
+    let mut older_challenge = request.clone();
+    older_challenge.challenge = Uuid::from_u128(55_508);
+    older_challenge.sent.elapsed_nanos -= 1;
+    for invalid in [changed_retry, older_challenge] {
+        assert_eq!(follower.reserve_promise(invalid).await.unwrap(), None);
+    }
+    assert_eq!(
+        follower.reserve_promise(request.clone()).await.unwrap(),
+        Some(request.clone())
+    );
+    let scope = request.scope.clone();
+    assert!(follower
+        .update_gate_state(move |state| state.promise_scope_drained(&scope))
+        .await
+        .unwrap());
+
+    pin_target(follower, authority, request.target).await;
+    let mut next = request;
+    next.challenge = Uuid::from_u128(55_509);
+    next.sent.elapsed_nanos += 2;
+    assert_eq!(follower.reserve_promise(next).await.unwrap(), None);
+    group.close().await;
+}
+
+async fn replace_voter_in_joint(group: &Group, stable: Revision) -> (Uuid, Revision) {
+    let leader = group.node(0);
+    let change = MembershipIntent {
+        operation_id: Uuid::from_u128(55_520),
+        expected_revision: stable,
+        change: MembershipChange::Transition {
+            voters: [group.id(0), group.id(2)].into(),
+            departing: [(group.id(1), DepartingVoter::Remove)].into(),
+        },
+    };
+    leader.prepare_membership(change.clone()).await.unwrap();
+    assert!(matches!(
+        leader.apply_membership(change.operation_id, stable).await,
+        Err(MembershipError::CheckpointRequired(_))
+    ));
+    let joint = leader.view().await.unwrap().committed;
+    assert_eq!(
+        joint.voter_sets,
+        vec![
+            [group.id(0), group.id(1)].into(),
+            [group.id(0), group.id(2)].into()
+        ]
+    );
+    let position = joint.revision.unwrap();
+    for index in 1..3 {
+        group.applied(index, position.index).await;
+    }
+    (change.operation_id, position)
+}
+
+#[tokio::test(start_paused = true)]
+async fn retiring_voter_cannot_reserve_in_an_unsealed_joint_transition() {
+    // Index 0 is B, index 1 is A, and index 2 is C in [A,B] -> [B,C].
+    let group = Group::start_config(review_seed(556), 3, 2, GateMode::Test, true).await;
+    let (authority, run, request) = admit_for_promise(&group).await;
+    commit_ordinary_grant(&group, authority, run).await;
+    // The existing grant can survive a control restart with lease-awareness
+    // disabled. The transition that follows therefore carries no seal.
+    for gate in &group.gates {
+        *gate.seal_key.lock().unwrap() = None;
+    }
+    let leader = group.node(0);
+    let retiring = group.node(1);
+    enable_failover_fixture(retiring).await;
+    let stable = retiring.reserve_promise(request.clone()).await.unwrap();
+    let (operation, joint) = replace_voter_in_joint(&group, authority.membership).await;
+    assert!(!retiring.read_control_state().await.unwrap().seal_required);
+    let without_keys = retiring.reserve_promise(request.clone()).await.unwrap();
+    *group.gates[1].seal_key.lock().unwrap() = Some(control_fixture_keys()[1].clone());
+    let keys_without_seal = retiring.reserve_promise(request.clone()).await.unwrap();
+    *group.gates[1].seal_key.lock().unwrap() = None;
+
+    apply_test_membership(leader, operation, joint)
+        .await
+        .unwrap();
+    assert_eq!(
+        leader.view().await.unwrap().committed.voter_sets,
+        vec![[group.id(0), group.id(2)].into()]
+    );
+    retiring
+        .database
+        .run(move |handle| {
+            assert!(!holds_target(&handle.connection, request.target)?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        (stable, without_keys, keys_without_seal),
+        (None, None, None)
+    );
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn sealed_joint_promise_replies_keep_independent_list_streams() {
+    let group = Group::start_config(review_seed(557), 3, 2, GateMode::Test, true).await;
+    let (authority, run, mut request) = admit_for_promise(&group).await;
+    commit_ordinary_grant(&group, authority, run).await;
+    let shared = group.node(0);
+    enable_failover_fixture(shared).await;
+    replace_voter_in_joint(&group, authority.membership).await;
+    assert!(shared.read_control_state().await.unwrap().seal_required);
+    let active = shared.applied_promise_scopes().await.unwrap();
+    let [old, incoming] = active.as_slice() else {
+        panic!("expected two active lists");
+    };
+    assert_eq!(&request.scope, old);
+    let old = request.clone();
+    request.scope = incoming.clone();
+    assert_eq!(
+        shared.reserve_promise(old.clone()).await.unwrap(),
+        Some(old.clone())
+    );
+    assert_eq!(
+        shared.reserve_promise(request.clone()).await.unwrap(),
+        Some(request.clone())
+    );
+
+    loss_clock(&group.gates[0], 100, 11 + LEASE_DURATION_NS);
+    shared.refresh_promise_reservations().await.unwrap();
+    let mut advanced_old = old;
+    advanced_old.challenge = Uuid::from_u128(55_521);
+    advanced_old.sent.elapsed_nanos += 1;
+    assert_eq!(
+        shared.reserve_promise(advanced_old.clone()).await.unwrap(),
+        Some(advanced_old)
+    );
+    assert_eq!(
+        shared.reserve_promise(request.clone()).await.unwrap(),
+        Some(request.clone())
+    );
+    assert!(shared
+        .update_gate_state(move |state| state.promise_scope_drained(&request.scope))
+        .await
+        .unwrap());
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn execution_bound_promise_refuses_a_stable_three_voter_roster() {
+    let group = Group::start(review_seed(558), 3).await;
+    let (authority, run, request) = admit_for_promise(&group).await;
+    commit_ordinary_grant(&group, authority, run).await;
+    enable_seals(&group);
+    let store = group.node(0);
+    enable_failover_fixture(store).await;
+    assert_eq!(store.reserve_promise(request).await.unwrap(), None);
+    group.close().await;
+}
