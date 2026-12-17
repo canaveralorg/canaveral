@@ -254,14 +254,25 @@ authority and the native stateless-VM trial open.
 ### Joint lease composition
 
 [`JointLease`](JointLease.tla) checks D112 from a committed joint view
-with old voters `{1,2,3}` and new voters `{2,3,4}`. A renewal grant
-for one already-running host is durably replicated and applied at a
-scheduled position. The model explores eligible and stale replies in
-one ReadIndex round, clock advancement, and observations of loss
-before and after replies. Signing requires an independent majority
-of each list in that same round. The five-second D109 bound sits
-below the model's ten-second ordinary lease. Delivery can cross
-finalization and keeps the original host deadline.
+with old voters `{1,2,3}` and new voters `{2,3,4}`. The signing
+configuration models exact grant storage per voter, commitment by both
+lists, and local application before signing. It varies eligible and
+stale replies in a separate ReadIndex round, with observations of voter
+loss before and after replies. The turnover configuration takes a
+completed storage exchange from one of two joint quorums as an input.
+Only members of that exchange acquire a cutoff on application. An
+elected successor can catch up from a certified committed prefix. A
+delivered grant keeps its original host deadline across finalization.
+
+The signing-authority check inspects the emitted certificate. Removing
+either list's fresh contact check, removing the own-term restriction,
+and letting a round start early or age beyond five seconds each violate
+that check. Relaxing those five restrictions together still passes
+physical safety in the bounded signing configuration. Exact joint
+grant commitment, local application, the original deadline and the
+loss waits remain in force in that test. Treating fresh contact as a
+substitute for the committed, applied grant does violate the physical
+invariant.
 
 The incumbent can leave a partly sealed cut. Its successor confirms
 the same joint prefix in a new term and resumes using any exact seals
@@ -273,6 +284,13 @@ scopes, with a second promise round when a loss slot is unresolved.
 Each reservation covers the physical stop tail, and each historical
 pin excludes new promises until the slot resolves.
 
+The joint election can select any voter eligible at the modelled prefix.
+An old-only leader can finish the transition. A new-list election then
+replaces it. A restart discards a pending promise exchange at the
+restarting voter and discards its signing round. Its durable holds
+survive. A changed clock origin restarts each active hold in full (D113).
+Older snapshots preserve local seals, reservations, and unresolved pins.
+
 Loss admission, per-voter storage, commitment, application and
 replacement are distinct steps. A new loss uses the maximum of the
 local installation time and applied grant cutoff. A successor can
@@ -282,19 +300,19 @@ suffix. An older snapshot preserves the unresolved pin, and applying
 a committed conflict at that index retires it. The physical invariant
 checks the first durable loss majority as well as recording and
 replacement. Other invariants check the authority and persistence
-rules directly, including refusals that need not cause an early loss
-in this bounded search.
+rules directly. Reusing an earlier term's proof of the same cut and
+dropping an overwritten pin violate their protocol invariants. The
+bounded physical invariant has no counterexample for either mutation.
 
-The search uses ticks 1–26, at most one turnover (ticks 4, 9 or 15),
-one snapshot installation, one transition and one protected host.
-Election, grant replication and application, exact-prefix proof
-collection, and promise-round delivery are abstract inputs. One
-controller and host time scale suffices here to compose the authority
-steps; the separate timing layers cover bounded drift and wake. The
-old issuer observes an election in this model's signing lane. Cached
-replies can arrive after the cut. Arbitrary wire schedules, transitions
-to a different cut after sealing, repeated grant and membership
-cycles, and native stop timing remain open. See the
+The search uses ticks 1–26, elections at scheduled times (4 or 15),
+one restart or snapshot install, one transition and one protected host.
+Election certificates, exact-prefix proof collection and promise
+delivery after durable reservation are abstract inputs. The model
+shares a controller and host time scale. Separate timing layers cover
+bounded drift and wake. The old issuer observes an election in the
+signing search. Cached replies can arrive after the cut. Arbitrary wire
+schedules, transitions to a different cut after sealing, repeated grant
+and membership cycles, and native stop timing remain open. See the
 [refinement contract](refinement.md#lease-aware-membership).
 
 ## Induction
@@ -569,18 +587,19 @@ LEASE_CACHE_DIR="$lease_cache" src/core/cluster/models/lease/check.sh full
 
 Use Java 21 and have curl, tar and Apache Ant available for a cold cache.
 The runner defaults to two workers and a 1 GiB
-heap. Full runs `proofs`, `loss-composition`, `joint-composition` and
-`projection`, including the unrestricted one- and two-voter step checks.
-The joint composition runs safety, mutations and witnesses together.
+heap. Full runs `proofs`, `loss-composition`, `joint-composition`,
+`joint-signing` and `projection`, including the unrestricted one- and
+two-voter step checks. Joint composition runs safety, mutations and
+witnesses. Joint signing checks the grant storage and signing steps.
 Mutations check intentionally broken guards; a few diagnostic
 mutations are expected to pass.
 Witnesses check reachability by negating the target predicate. Fast runs the routine proofs, mutations and witnesses and omits the
 largest step-limited Raft projections.
 
-The six required lease jobs run `proofs`, `loss-composition`,
-`joint-composition`, `projection`, `mutations` and `witnesses` in parallel
-on Linux with Java 21, two workers and a 2 GiB heap per job. Both
-composition jobs have 15-minute budgets. The runner verifies the artifact checksum
+The seven required lease jobs run `proofs`, `loss-composition`,
+`joint-composition`, `joint-signing`, `projection`, `mutations` and
+`witnesses` in parallel on Linux with Java 21, two workers and a 2 GiB
+heap per job. Each has a 15-minute budget. The runner verifies the artifact checksum
 on both cache hits and downloads. `check.sh inventory` lists the
 exact check IDs without Java or a download. Every listed configuration
 must declare exactly the specification, invariants and properties

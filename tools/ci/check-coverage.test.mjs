@@ -314,6 +314,7 @@ const leaseChecks = [
   'lease-model::mutations/PinInduction/volatile-pin/Retention',
   'lease-model::loss-composition/LossComposition/none/pass',
   'lease-model::joint-composition/JointLease/none/pass',
+  'lease-model::joint-signing/JointLeaseSigning/none/pass/SignatureSafe',
   'lease-model::witnesses/TargetPin/none/NoUnrelatedCarry/NoUnrelatedCarry',
 ];
 

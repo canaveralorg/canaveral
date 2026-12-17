@@ -328,6 +328,9 @@
     "core/lease-joint-composition": [
       "lease-model"
     ],
+    "core/lease-joint-signing": [
+      "lease-model"
+    ],
     "core/lease-projection": [
       "lease-model"
     ],

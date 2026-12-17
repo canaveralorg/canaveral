@@ -693,8 +693,13 @@ exact blocked suffix commits without reissuing a promise.
 inherited joint entry with a local seal producer, a timed carry and
 two possible loss positions. [JointLease](README.md#joint-lease-composition)
 adds D112's joint signing round, partial seal resumption, snapshot
-retention, and loss admission across the cut. Elections and exact-prefix
-certification are model inputs. The following obligations remain for the
+retention, and loss admission across the cut. Election certificates and
+exact-prefix certification are model inputs. The signing configuration
+models each voter's durable grant acknowledgement, joint commitment,
+and local application. The turnover configuration takes a completed
+grant replication exchange as an input and advances the cutoff only
+on its participating voters. Exact-prefix catch-up can later advance
+a successor's local cutoff. The following obligations remain for the
 Raft wire and store.
 
 Derive both voter lists from the exact entry and configuration at the
@@ -727,7 +732,9 @@ Snapshot installation must retain the local seal and unresolved
 historical pins, and preserve the applied grant cutoff or conservatively
 re-anchor it if its clock origin changed. A local overwrite cannot
 retire a pin. Retire a pin on applying the committed entry or conflict
-at its exact position.
+at its exact position. On restart discard incomplete exchanges while
+recovering durable reservations. A clock-origin change restarts the
+active hold in full under D113.
 
 A fresh loss under a successor waits from the later of its installation
 sample and its applied grant cutoff, with the established stop margin.

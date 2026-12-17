@@ -3417,28 +3417,20 @@ coverage:
       - job: core/lease-joint-composition
         tests:
           - lease-model::joint-composition/JointLease/none/pass
-          - lease-model::joint-composition/JointLeaseSafety/old-only-sign/SignatureSafe/SignatureSafe
-          - lease-model::joint-composition/JointLeaseSafety/new-only-sign/SignatureSafe/SignatureSafe
-          - lease-model::joint-composition/JointLeaseSafety/wrong-term-ack/SignatureSafe/SignatureSafe
-          - lease-model::joint-composition/JointLeaseSafety/other-round-ack/SignatureSafe/SignatureSafe
-          - lease-model::joint-composition/JointLeaseSafety/other-cut-ack/SignatureSafe/SignatureSafe
-          - lease-model::joint-composition/JointLeaseSafety/ignore-observed-loss/SignatureSafe/SignatureSafe
-          - lease-model::joint-composition/JointLeaseSafety/early-round/SignatureSafe/SignatureSafe
-          - lease-model::joint-composition/JointLeaseSafety/aged-round/SignatureSafe/SignatureSafe
-          - lease-model::joint-composition/JointLeaseSafety/sign-inherited/SignatureSafe/SignatureSafe
           - lease-model::joint-composition/JointLeaseSafety/receipt-deadline/OriginalDeadline/OriginalDeadline
           - lease-model::joint-composition/JointLeaseSafety/no-seal/Guarantee/Guarantee
-          - lease-model::joint-composition/JointLeaseSafety/wrong-cut-seal/ExactFinal/ExactFinal
+          - lease-model::joint-composition/JointLeaseSafety/wrong-cut-seal/Guarantee/Guarantee
           - lease-model::joint-composition/JointLeaseSafety/wrong-epoch-seal/ExactFinal/ExactFinal
           - lease-model::joint-composition/JointLeaseSafety/reuse-cut-proof/ExactFinal/ExactFinal
-          - lease-model::joint-composition/JointLeaseSafety/seal-before-drain/SealDrained/SealDrained
-          - lease-model::joint-composition/JointLeaseSafety/promise-after-seal/SealDrained/SealDrained
-          - lease-model::joint-composition/JointLeaseSafety/unseal-on-abandon/SealRetention/SealRetention
-          - lease-model::joint-composition/JointLeaseSafety/drop-snapshot-seal/SealRetention/SealRetention
+          - lease-model::joint-composition/JointLeaseSafety/seal-before-drain/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/promise-after-seal/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/unseal-on-abandon/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/drop-snapshot-seal/Guarantee/Guarantee
           - lease-model::joint-composition/JointLeaseSafety/drop-snapshot-pin/PinsExact/PinsExact
           - lease-model::joint-composition/JointLeaseSafety/drop-snapshot-cutoff/CutoffRetention/CutoffRetention
           - lease-model::joint-composition/JointLeaseSafety/drop-overwritten-pin/PinsExact/PinsExact
-          - lease-model::joint-composition/JointLeaseSafety/ignore-pin/PinnedPromiseSafe/PinnedPromiseSafe
+          - lease-model::joint-composition/JointLeaseSafety/ignore-pin/Guarantee/Guarantee
+          - lease-model::joint-composition/JointLeaseSafety/restart-drops-hold/Guarantee/Guarantee
           - lease-model::joint-composition/JointLeaseSafety/skip-install/TimedAdmission/TimedAdmission
           - lease-model::joint-composition/JointLeaseSafety/skip-cutoff/Guarantee/Guarantee
           - lease-model::joint-composition/JointLeaseSafety/old-only-loss/Guarantee/Guarantee
@@ -3457,6 +3449,25 @@ coverage:
           - lease-model::joint-composition/JointLease/none/NoPostFinalLoss/NoPostFinalLoss
           - lease-model::joint-composition/JointLease/none/NoOldOnlyWhileJoint/NoOldOnlyWhileJoint
           - lease-model::joint-composition/JointLease/none/NoNewOnlyWhileJoint/NoNewOnlyWhileJoint
+          - lease-model::joint-composition/JointLease/none/NoRemovedLeader/NoRemovedLeader
+          - lease-model::joint-composition/JointLease/none/NoRestartHold/NoRestartHold
+  - capabilities:
+      - feature:lease-model-joint-lease-signing
+    checks:
+      - job: core/lease-joint-signing
+        tests:
+          - lease-model::joint-signing/JointLeaseSigning/none/pass/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/old-only-sign/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/new-only-sign/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/wrong-term-ack/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/other-round-ack/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/other-cut-ack/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/ignore-observed-loss/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/early-round/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/aged-round/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/sign-inherited/SignatureSafe/SignatureSafe
+          - lease-model::joint-signing/JointLeaseSigning/contact-as-grant-proof/Guarantee
+          - lease-model::joint-signing/JointLeaseSigning/relax-signing/pass
   - capabilities:
       - feature:lease-model-mutation-membership-turnover
     checks:

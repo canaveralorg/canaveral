@@ -99,11 +99,11 @@ test('checker helpers and tests select inventory jobs and no product-only jobs',
 test('lease models and lab harness select their own core jobs when present', () => {
   const validate = { jobs: { validate: {} } };
   const core = { jobs: {
-    'lease-proofs': {}, 'lease-loss-composition': {}, 'lease-joint-composition': {}, 'lease-projection': {}, 'lease-mutations': {},
+    'lease-proofs': {}, 'lease-loss-composition': {}, 'lease-joint-composition': {}, 'lease-joint-signing': {}, 'lease-projection': {}, 'lease-mutations': {},
     'lease-witnesses': {}, 'lab-linux': {}, 'lab-macos': {}, foundation: {},
   } };
   for (const [path, enabled] of [
-    ['src/core/cluster/models/lease/proof.cfg', ['lease-proofs', 'lease-loss-composition', 'lease-joint-composition', 'lease-projection', 'lease-mutations', 'lease-witnesses']],
+    ['src/core/cluster/models/lease/proof.cfg', ['lease-proofs', 'lease-loss-composition', 'lease-joint-composition', 'lease-joint-signing', 'lease-projection', 'lease-mutations', 'lease-witnesses']],
     ['tools/lab/apple', ['lab-linux', 'lab-macos']],
     ['tools/lab/README.md', ['lab-linux', 'lab-macos']],
   ]) {
