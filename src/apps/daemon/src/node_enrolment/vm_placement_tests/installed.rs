@@ -34,10 +34,12 @@ async fn installed_supervisor_creates_and_deletes_one_kvm_guest() {
     .await;
     assert!(store.enable_vm_dispatch().await.unwrap());
     let endpoint = listener.local_addr().unwrap();
-    let (key, issued) = enrol_vm_hosts(&store, operator, &authority, directory.path(), 1)
-        .await
-        .pop()
-        .unwrap();
+    let inventory = canaverald::inventory(directory.path(), true).await.unwrap();
+    let (key, issued) =
+        enrol_vm_hosts_with_inventory(&store, operator, &authority, inventory.clone(), 1)
+            .await
+            .pop()
+            .unwrap();
     let subject = issued.subject;
     let node = subject.actor();
     let state = MemberState::placement_fixture(endpoint, authority.certificate.clone(), issued)
@@ -57,8 +59,42 @@ async fn installed_supervisor_creates_and_deletes_one_kvm_guest() {
             Applied::Resource(_)
         ));
     }
-    ensure_vm_capacity(&store, operator, subject).await;
-    let inventory = fixture_node(&store, subject.node_id).await.inventory;
+    let mut spec = vm_spec(std::env::consts::ARCH);
+    let PermanentConfig::Vm(vm) = &mut spec.workload else {
+        unreachable!();
+    };
+    vm.resources.memory_bytes = 384 << 20;
+    let operation = || {
+        let id = Uuid::new_v4();
+        Some(Operation {
+            id,
+            fingerprint: Fingerprint::of(id.as_bytes()),
+        })
+    };
+    let host = fixture_node(&store, subject.node_id).await;
+    assert!(matches!(
+        settle(
+            &store,
+            Command::V2(CommandV2 {
+                actor: operator,
+                at: now(),
+                operation: operation(),
+                if_match: Some(host.version),
+                mutation: Mutation::ConfigureNode {
+                    node,
+                    name: None,
+                    roles: None,
+                    tenancy: None,
+                    budgets: Some(NodeBudgets {
+                        permanent: vm.resources,
+                        ..host.cluster.budgets
+                    }),
+                },
+            }),
+        )
+        .await,
+        Applied::Resource(_)
+    ));
     assert!(matches!(
         settle(
             &store,
@@ -79,11 +115,6 @@ async fn installed_supervisor_creates_and_deletes_one_kvm_guest() {
         Applied::Resource(_) | Applied::Empty
     ));
 
-    let mut spec = vm_spec(std::env::consts::ARCH);
-    let PermanentConfig::Vm(vm) = &mut spec.workload else {
-        unreachable!();
-    };
-    vm.resources.memory_bytes = 384 << 20;
     let VmBoot::Linux { image } = &vm.boot else {
         unreachable!();
     };
@@ -161,7 +192,7 @@ async fn installed_supervisor_creates_and_deletes_one_kvm_guest() {
         Command::V2(CommandV2 {
             actor: operator,
             at: now(),
-            operation: None,
+            operation: operation(),
             if_match: None,
             mutation: Mutation::CreateClusterVm {
                 object,
@@ -250,7 +281,7 @@ async fn installed_supervisor_creates_and_deletes_one_kvm_guest() {
             Command::V2(CommandV2 {
                 actor: operator,
                 at: now(),
-                operation: None,
+                operation: operation(),
                 if_match: Some(version),
                 mutation: Mutation::DeletePermanent { object },
             })

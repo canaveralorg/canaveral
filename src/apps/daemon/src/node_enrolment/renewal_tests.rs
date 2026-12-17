@@ -1519,12 +1519,22 @@ pub(super) async fn enrol_vm_hosts(
     directory: &Path,
     count: u128,
 ) -> Vec<(KeyPair, Issued)> {
+    let inventory = canaverald::inventory(directory, false).await.unwrap();
+    enrol_vm_hosts_with_inventory(store, operator, issuer, inventory, count).await
+}
+
+pub(super) async fn enrol_vm_hosts_with_inventory(
+    store: &SqliteStore,
+    operator: Actor,
+    issuer: &Authority,
+    inventory: NodeInventory,
+    count: u128,
+) -> Vec<(KeyPair, Issued)> {
     let issuer_subject = SubjectId {
         installation_id: issuer.installation,
         node_id: issuer.node.node_id,
         incarnation: issuer.node.incarnation,
     };
-    let inventory = canaverald::inventory(directory, false).await.unwrap();
     let mut hosts = Vec::new();
     for index in 0..count {
         let subject = SubjectId {
