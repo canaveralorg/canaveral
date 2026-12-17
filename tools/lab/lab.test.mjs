@@ -483,7 +483,8 @@ test('group cut interruption stops submitted guest workers and releases every re
   writeFileSync(topology, JSON.stringify(record));
   const result = await lab.interrupt(cut, { ...env, LAB_TEST_GROUP_SIGNAL: 'cnv-lab-c1' });
   assert.equal(result.status, 143, result.stderr);
-  assert.deepEqual(labLocks(lab.home), []);
+  assert.deepEqual(labLocks(lab.home), [], result.stderr);
+  assert.ok(!existsSync(lab.path('.canaveral-lab-partitions')), result.stderr);
   assert.ok(!readdirSync(lab.home).some(name => name.startsWith('cut-')));
   assert.match(read(join(lab.root, 'cut', 'run.log')), /cleanup_status=0\nstatus=143/);
   assert.match(read(join(lab.root, 'cut', 'cnv-lab-c1.log')), /cleanup_finished/);
@@ -499,7 +500,8 @@ test('group interruption times out a hung start and still releases the reservati
   assert.match(read(join(lab.root, 'cut', 'run.log')), /cnv-lab-c1 group-start timed_out/);
   assert.match(read(join(lab.root, 'cut', 'run.log')), /cleanup_status=1\nstatus=143/);
   assert.match(read(join(lab.root, 'cut', 'cnv-lab-c1.log')), /cleanup_finished/);
-  assert.deepEqual(labLocks(lab.home), []);
+  assert.deepEqual(labLocks(lab.home), [], result.stderr);
+  assert.ok(!existsSync(lab.path('.canaveral-lab-partitions')), result.stderr);
   assert.ok(!readdirSync(lab.home).some(name => name.startsWith('cut-')));
 });
 

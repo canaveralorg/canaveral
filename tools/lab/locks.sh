@@ -29,7 +29,9 @@ lock_partition_guard() {
   for ((attempt=0; attempt<100; attempt++)); do
     if mkdir "$guard" 2>/dev/null; then
       held_partition_guard=$guard
-      return
+      # On Bash 5.2, a bare return in an EXIT trap can propagate the
+      # interrupted exit status and stop cleanup under errexit.
+      return 0
     fi
     sleep 0.02
   done
