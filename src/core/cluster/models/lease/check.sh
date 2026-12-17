@@ -196,6 +196,8 @@ TimingWide4 inv:ClockEnvelope inv:Guarantee spec:Spec
 TimingWide4Base inv:Guarantee inv:Inv inv:TimingPermit spec:Base
 TimingWide4Induction inv:Guarantee inv:Inv inv:TimingPermit spec:Induction
 TwoSplit inv:Guarantee inv:SingleRecovery spec:Spec
+TwoVoterPromises inv:DeadlineSound inv:NoDuplicate inv:NoLossWithHold inv:NoRevival inv:PinProgress inv:SplitProgress spec:Spec
+TwoVoterPromisesSafety inv:DeadlineSound inv:NoDuplicate inv:NoLossWithHold inv:NoRevival spec:Spec
 UnsealedFinal inv:Agreement inv:Guarantee inv:LocalPins inv:ProjectionInvariant prop:ProjectionStep spec:Spec
 DECLARATIONS
     return 1
@@ -675,10 +677,39 @@ MUTATIONS
     check TimingWide4 HostTiming none NoAwakeReplacement NoAwakeReplacement
 }
 
+two_voter_promises() {
+    check TwoVoterPromises TwoVoterPromises none pass
+    for mutation in wrong-target wrong-incarnation wrong-execution wrong-installation wrong-epoch \
+            wrong-activation old-boot old-challenge wrong-send reply-before-durable receipt-clock late-stop; do
+        check TwoVoterPromises TwoVoterPromises "$mutation" DeadlineSound
+    done
+    check TwoVoterPromises TwoVoterPromises revive-stopped NoRevival
+    for mutation in loss-over-hold promise-over-pin forget-hold no-rebase commit-with-one-pin \
+            commit-without-pins; do
+        check TwoVoterPromises TwoVoterPromises "$mutation" NoLossWithHold
+    done
+    for mutation in skip-original-drain replace-before-loss; do
+        check TwoVoterPromises TwoVoterPromises "$mutation" NoDuplicate
+    done
+    check TwoVoterPromises TwoVoterPromises global-pin PinProgress
+    check TwoVoterPromisesSafety TwoVoterPromises global-pin pass
+    for mutation in accept-expired reserve-without-clock reserve-with-fresh-contact \
+            reserve-after-loss rebase-retry commit-during-split; do
+        check TwoVoterPromises TwoVoterPromises "$mutation" pass
+    done
+    for witness in NoBothContinue NoPinnedStops NoSinglePinStops NoLostReplyRetry NoReorderedReply \
+            NoLateReply NoVoterRetry NoDurableRetryAfterCrash NoReplyAcrossHostRestart \
+            NoReservedReplyAcrossHostRestart NoReplyAfterHostClockBreak NoDrainThenReplace \
+            NoClockDrainThenReplace; do
+        check TwoVoterPromises TwoVoterPromises none "$witness" "$witness"
+    done
+}
+
 run_suite() (
     suite=$1
     proofs
     regressions
+    two_voter_promises
 )
 
 joint_signing() {
