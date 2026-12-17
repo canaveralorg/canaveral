@@ -172,7 +172,7 @@ sent at or after the cutoff, and it installs and reads back the current
 peer plan before it reopens its gate.
 
 The authenticated ingress snapshot reply carries `meshRevision`, the
-applied control position read before the ingress projection commits.
+Raft index at which the ingress projection committed.
 Ingress first restricts existing listeners and flows to the committed
 projection. It prepares new packet gates only if that snapshot covers the
 mesh grant's position, which the worker reports with the local deadline.
@@ -180,6 +180,12 @@ If the mesh grant advances during the fetch, a snapshot from before its
 position can still restrict traffic. Renewing requires the next snapshot
 to cover that position. Missing position evidence or a clock-origin
 mismatch prevents activation.
+
+During a rolling upgrade, an upgraded ingress node refuses snapshots from
+older controllers that omit `meshRevision`. An older ingress node rejects
+the new field. Coordinate the controller, ingress node and its mesh worker
+upgrade for each serving path so both the snapshot and the grant carry
+position evidence.
 
 ## Claim a hostname
 

@@ -41,8 +41,7 @@ pub(super) struct Reply {
     pub recipient: SubjectId,
     pub controller: NodeActor,
     pub projection: Option<Box<IngressProjection>>,
-    /// Applied Raft position read before the projection was committed. The
-    /// projection includes all changes through at least this position.
+    /// The exact Raft index at which the ingress projection committed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -690,7 +689,8 @@ mod tests {
         }
     }
 
-    struct TestPlatform;
+    #[derive(Default)]
+    struct TestPlatform(Option<tokio::sync::mpsc::UnboundedSender<IngressProjection>>);
 
     impl canaverald::ingress::Connector for TestPlatform {
         fn connect<'a>(
@@ -705,12 +705,12 @@ mod tests {
 
     impl canaverald::ingress::Platform for TestPlatform {
         fn connector(&self) -> Arc<dyn canaverald::ingress::Connector> {
-            Arc::new(Self)
+            Arc::new(Self::default())
         }
 
         fn prepare<'a>(
             &'a self,
-            _: &'a IngressProjection,
+            projection: &'a IngressProjection,
             _: canaverald::ingress::Horizon,
             _: &'a [canaverald::ingress::BoundAddress],
         ) -> Pin<
@@ -720,14 +720,27 @@ mod tests {
                     + 'a,
             >,
         > {
-            unreachable!("the fixture stops at the snapshot request")
+            self.0
+                .as_ref()
+                .expect("the fixture stops at the snapshot request")
+                .send(projection.clone())
+                .unwrap();
+            Box::pin(std::future::ready(Ok(canaverald::ingress::PreparedPorts {
+                ports: Vec::new(),
+                gates: BTreeMap::new(),
+                address_in_use: BTreeSet::new(),
+            })))
         }
 
         fn withdrawn(
             &self,
             _: IngressRetirement,
         ) -> Pin<Box<dyn Future<Output = std::io::Result<()>> + Send + '_>> {
-            unreachable!("no ingress routes to withdraw in this test")
+            assert!(
+                self.0.is_some(),
+                "no ingress routes to withdraw in this test"
+            );
+            Box::pin(std::future::ready(Ok(())))
         }
     }
 
@@ -747,7 +760,7 @@ mod tests {
         let driving = drive_platform(
             directory.path(),
             recipient,
-            Arc::new(TestPlatform),
+            Arc::new(TestPlatform::default()),
             || Some(Arc::new(TestClock)),
             |_| std::future::ready(None),
             |request| {
@@ -773,6 +786,122 @@ mod tests {
         tokio::select! {
             _ = driving => panic!("ingress driver exited"),
             _ = verify => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn ingress_driver_prepares_no_gate_while_revocation_is_held_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let recipient = SubjectId {
+            installation_id: Uuid::from_u128(1),
+            node_id: Uuid::from_u128(2),
+            incarnation: 1,
+        };
+        let controller = NodeActor {
+            node_id: Uuid::from_u128(3),
+            incarnation: 1,
+        };
+        let route = Object {
+            collection: Collection::Permanent {
+                project: ProjectScope {
+                    organisation_id: Uuid::from_u128(4),
+                    project_id: Uuid::from_u128(5),
+                },
+                resource_kind: PermanentKind::Route,
+            },
+            id: Uuid::from_u128(6),
+        };
+        let revoked = IngressRetirement {
+            route,
+            generation: 1,
+        };
+        let (boot, now) = canaveral_supervisor::BootClock::open()
+            .unwrap()
+            .sample_non_decreasing()
+            .unwrap();
+        let grant = mesh::Grant {
+            boot,
+            deadline: Duration::from_nanos(now.0) + Duration::from_secs(30),
+            revision: Some(12),
+            remaining_ms: 30_000,
+        };
+        let (sent, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (prepared, mut preparations) = tokio::sync::mpsc::unbounded_channel();
+        let driving = drive(
+            directory.path(),
+            recipient,
+            Some(Arc::new(TestPlatform(Some(prepared)))),
+            |node| {
+                assert_eq!(node, controller.node_id);
+                std::future::ready(Some(grant))
+            },
+            |request| {
+                let sent = &sent;
+                async move {
+                    let Request::Snapshot { nonce, .. } = request else {
+                        panic!("expected a snapshot request");
+                    };
+                    let (respond, reply) = tokio::sync::oneshot::channel();
+                    assert!(sent.send((nonce, respond)).is_ok());
+                    Ok(reply.await.unwrap())
+                }
+            },
+        );
+        let verify = async {
+            let (nonce, respond) = requests.recv().await.unwrap();
+            let mut projection = IngressProjection {
+                version: INGRESS_PROJECTION_VERSION,
+                node: recipient.actor(),
+                revision: 1,
+                clock: 10,
+                grant_deadline: 45,
+                limits: IngressLimits::default(),
+                preparations: Vec::new(),
+                publications: vec![IngressPublication {
+                    route,
+                    generation: 1,
+                    port: 9000,
+                    addresses: vec!["192.0.2.1".parse().unwrap()],
+                    assignment_id: Uuid::from_u128(7),
+                    source: "10.128.0.2".parse().unwrap(),
+                    source_slice_generation: 1,
+                    project_connections: 1,
+                    backends: Vec::new(),
+                }],
+                withdrawals: Vec::new(),
+                hostname_challenges: Vec::new(),
+                hostname_http: Vec::new(),
+                hostname_https: Vec::new(),
+            };
+            let reply = |nonce, position, projection| Reply {
+                nonce,
+                recipient,
+                controller,
+                projection: Some(Box::new(projection)),
+                mesh_revision: Some(position),
+                certificate: None,
+            };
+            assert!(respond.send(reply(nonce, 11, projection.clone())).is_ok());
+
+            // The next request is the barrier proving the stale snapshot
+            // completed its driver turn. Keep the withdrawal pending until
+            // we verify that the newer grant did not prepare a packet gate.
+            let (nonce, respond) = requests.recv().await.unwrap();
+            assert!(matches!(
+                preparations.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ));
+            projection.revision = 2;
+            projection.publications.clear();
+            projection.withdrawals.push(revoked);
+            assert!(respond.send(reply(nonce, 12, projection)).is_ok());
+            let prepared = preparations.recv().await.unwrap();
+            assert_eq!(prepared.revision, 2);
+            assert_eq!(prepared.withdrawals, [revoked]);
+        };
+        tokio::select! {
+            _ = driving => panic!("ingress driver exited"),
+            result = tokio::time::timeout(Duration::from_secs(8), verify) => result.unwrap(),
         }
     }
 

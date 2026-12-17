@@ -455,7 +455,7 @@ impl ReplicationOptions {
 const WRITE_QUEUE: usize = 64;
 const WRITE_BATCH: usize = 32;
 const LEADER_COMMAND_CAPACITY: usize = 8;
-type ProposalReply = oneshot::Sender<io::Result<Outcome>>;
+type ProposalReply = oneshot::Sender<io::Result<(u64, Outcome)>>;
 type QueuedWrite = (Prepared, ProposalReply);
 type SubmittedBatch = (WriteStream, Option<Option<WriteReply>>);
 type WriteReply = Result<openraft::raft::WriteResult<Types>, openraft::errors::Fatal<Types>>;
@@ -927,11 +927,17 @@ impl Replication {
         }
     }
 
-    pub(crate) async fn write_local(&self, command: Command) -> io::Result<Outcome> {
-        self.write(Prepared::local(command)).await
+    pub(crate) async fn write_local(&self, command: Command) -> io::Result<(u64, Outcome)> {
+        self.write_with_index(Prepared::local(command)).await
     }
 
     async fn write(&self, prepared: Prepared) -> io::Result<Outcome> {
+        self.write_with_index(prepared)
+            .await
+            .map(|(_, outcome)| outcome)
+    }
+
+    async fn write_with_index(&self, prepared: Prepared) -> io::Result<(u64, Outcome)> {
         self.require_voter().await?;
         let Prepared::Command { command, .. } = &prepared else {
             return Err(refused());
@@ -1006,7 +1012,7 @@ impl Replication {
                     None => responses.next().await,
                 } {
                     if let Some(outcome) = result.response {
-                        let _ = reply.send(Ok(outcome));
+                        let _ = reply.send(Ok((result.log_id.index, outcome)));
                     }
                 }
             }

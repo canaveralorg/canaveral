@@ -571,6 +571,10 @@ impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
             nonce,
             boot: self.clock.boot_id(),
             sent: self.clock.now(),
+            // With admission closed, this is a fresh challenge sent after
+            // closure. Its linearizable controller read must catch up before
+            // reopening, so there is no live lease for the reply to extend.
+            // A challenge sent before closure keeps its original deadline.
             previous_deadline: self.deadline,
         });
         nonce

@@ -2151,7 +2151,8 @@ async fn ingress_snapshot_uses_authenticated_ingress_node_over_mtls() {
         _ => panic!("unexpected authenticated projection reply"),
     };
     assert!(reply.matches(nonce, leaf.subject, authority.node, true));
-    assert!(reply.mesh_revision.unwrap() >= before);
+    // This fixture makes no other writes between the reads and the request.
+    assert_eq!(reply.mesh_revision, Some(before + 1));
     let projection = reply.projection.unwrap();
     assert_eq!(projection.node, leaf.subject.actor());
     assert!(projection.publications.is_empty());
