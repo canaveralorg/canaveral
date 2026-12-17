@@ -815,40 +815,39 @@ mod tests {
             route,
             generation: 1,
         };
-        let (boot, now) = canaveral_supervisor::BootClock::open()
-            .unwrap()
-            .sample_non_decreasing()
-            .unwrap();
+        let boot = Uuid::from_u128(8);
+        let now = 10_000_000_000;
         let grant = mesh::Grant {
             boot,
-            deadline: Duration::from_nanos(now.0) + Duration::from_secs(30),
+            deadline: Duration::from_nanos(now) + Duration::from_secs(30),
             revision: Some(12),
             remaining_ms: 30_000,
         };
         let (sent, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (probed, mut probes) = tokio::sync::mpsc::unbounded_channel();
         let (prepared, mut preparations) = tokio::sync::mpsc::unbounded_channel();
-        let driving = drive(
+        let driving = drive_platform(
             directory.path(),
             recipient,
-            Some(Arc::new(TestPlatform(Some(prepared)))),
+            Arc::new(TestPlatform(Some(prepared))),
+            || Some(Arc::new(FixedClock((boot, now)))),
             |node| {
-                assert_eq!(node, controller.node_id);
-                std::future::ready(Some(grant))
+                let (respond, reply) = tokio::sync::oneshot::channel();
+                assert!(probed.send((node, respond)).is_ok());
+                async { reply.await.unwrap() }
             },
             |request| {
                 let sent = &sent;
                 async move {
-                    let Request::Snapshot { nonce, .. } = request else {
-                        panic!("expected a snapshot request");
-                    };
                     let (respond, reply) = tokio::sync::oneshot::channel();
-                    assert!(sent.send((nonce, respond)).is_ok());
+                    assert!(sent.send((request, respond)).is_ok());
                     Ok(reply.await.unwrap())
                 }
             },
         );
         let verify = async {
-            let (nonce, respond) = requests.recv().await.unwrap();
+            let (request, respond) = requests.recv().await.unwrap();
+            assert!(matches!(request, Request::Snapshot { .. }));
             let mut projection = IngressProjection {
                 version: INGRESS_PROJECTION_VERSION,
                 node: recipient.actor(),
@@ -881,12 +880,18 @@ mod tests {
                 mesh_revision: Some(position),
                 certificate: None,
             };
-            assert!(respond.send(reply(nonce, 11, projection.clone())).is_ok());
+            assert!(respond
+                .send(reply(request.nonce(), 11, projection.clone()))
+                .is_ok());
+            let (node, respond) = probes.recv().await.unwrap();
+            assert_eq!(node, controller.node_id);
+            assert!(respond.send(Some(grant)).is_ok());
 
             // The next request is the barrier proving the stale snapshot
             // completed its driver turn. Keep the withdrawal pending until
             // we verify that the newer grant did not prepare a packet gate.
-            let (nonce, respond) = requests.recv().await.unwrap();
+            let (request, respond) = requests.recv().await.unwrap();
+            assert!(matches!(request, Request::Snapshot { .. }));
             assert!(matches!(
                 preparations.try_recv(),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty)
@@ -894,14 +899,21 @@ mod tests {
             projection.revision = 2;
             projection.publications.clear();
             projection.withdrawals.push(revoked);
-            assert!(respond.send(reply(nonce, 12, projection)).is_ok());
+            assert!(respond.send(reply(request.nonce(), 12, projection)).is_ok());
+            let (node, respond) = probes.recv().await.unwrap();
+            assert_eq!(node, controller.node_id);
+            assert!(respond.send(Some(grant)).is_ok());
             let prepared = preparations.recv().await.unwrap();
             assert_eq!(prepared.revision, 2);
             assert_eq!(prepared.withdrawals, [revoked]);
+            let (request, _respond) = requests.recv().await.unwrap();
+            assert!(
+                matches!(request, Request::Withdrawn { withdrawal, .. } if withdrawal == revoked)
+            );
         };
         tokio::select! {
             _ = driving => panic!("ingress driver exited"),
-            result = tokio::time::timeout(Duration::from_secs(8), verify) => result.unwrap(),
+            result = tokio::time::timeout(Duration::from_secs(15), verify) => result.unwrap(),
         }
     }
 
