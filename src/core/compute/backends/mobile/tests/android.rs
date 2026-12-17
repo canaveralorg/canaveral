@@ -1185,6 +1185,59 @@ fn a_removal_never_deletes_what_was_swapped_in() {
     assert!(lab.ini(&mine).exists());
 }
 
+/// The issue's scenario through the driver: while `avdmanager` creates the AVD, the
+/// storage directory is moved away and another private directory, with this assignment's
+/// owner receipt, takes its name. Every later record goes to the directory that was
+/// checked, and nothing is launched with the path that now names the other one.
+#[test]
+fn a_directory_that_takes_the_storage_name_gets_nothing_and_launches_nothing() {
+    let lab = lab();
+    let (mine, lease) = leased();
+    let storage = lab.world.storage(mine.machine_id);
+    let moved = lab.world.root.join("d/moved");
+    let (from, to) = (storage.clone(), moved.clone());
+    lab.world.during("avdmanager", move || {
+        fs::rename(&from, &to).unwrap();
+        fs::create_dir(&from).unwrap();
+        fs::set_permissions(&from, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        fs::copy(
+            to.join("canaveral-owner.json"),
+            from.join("canaveral-owner.json"),
+        )
+        .unwrap();
+    });
+    assert_eq!(
+        code(lab.run(&mine, grant(lease, 1, 240.0))),
+        Code::Ownership
+    );
+
+    let names = |path: &Path| -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(path)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&storage), ["canaveral-owner.json"]);
+    for record in ["avd-created.json", "endpoint.json"] {
+        assert!(moved.join(record).exists(), "{record}");
+    }
+    let config = fs::read_to_string(moved.join("device.avd/config.ini")).unwrap();
+    assert!(
+        config.ends_with("disk.dataPartition.size=12G\n"),
+        "{config}"
+    );
+    assert!(!moved.join("launch.json").exists());
+    assert!(lab.world.state().processes.is_empty());
+    assert!(!lab
+        .world
+        .state()
+        .calls
+        .iter()
+        .any(|call| call.iter().any(|arg| arg.contains("supervise"))));
+}
+
 #[test]
 fn a_foreign_virtual_device_is_not_removed() {
     let spoil: [fn(&Lab, &Machine); 5] = [
@@ -1238,4 +1291,132 @@ fn a_withdrawn_offer_never_strands_a_lease() {
     lab.world.enforce();
     driver.remove(&mine, Uuid::nil(), Ended::Released).unwrap();
     lab.assert_gone(&mine);
+}
+
+/// Driver construction repairs an existing storage or journals root the same way a later
+/// use does: through a descriptor held on it, or not at all. A root that macOS cannot hold
+/// for search or reading is refused as not private and keeps its mode.
+#[test]
+fn startup_repairs_existing_roots_only_through_a_held_descriptor() {
+    use std::os::unix::fs::PermissionsExt;
+    for restrictive in [0o300, 0o600, 0o000, 0o200] {
+        let held = !cfg!(target_vendor = "apple") || restrictive & 0o500 != 0;
+        for root in ["d", "j"] {
+            let world = World::new();
+            let path = world.root.join(root);
+            fs::create_dir(&path).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(restrictive)).unwrap();
+            let made = AndroidDriver::new(config(&world), world.clone(), world.clone());
+            let shown = format!("{root} {restrictive:o}");
+            let mode = fs::metadata(&path).unwrap().mode() & 0o7777;
+            if held {
+                assert!(made.is_ok(), "{shown}");
+                assert_eq!(mode, 0o700, "{shown}");
+            } else {
+                assert_eq!(code(made.map(|_| ())), Code::Ownership, "{shown}");
+                assert_eq!(mode, restrictive, "{shown}");
+            }
+        }
+    }
+}
+
+/// While `avdmanager` creates the AVD, the AVD home is moved away and another private
+/// directory takes its name. Launch hands the supervisor the AVD home that provisioning
+/// checked, which no longer has that name, so it launches nothing instead of reopening
+/// the path and accepting the other directory.
+#[test]
+fn an_avd_home_that_takes_the_name_after_provisioning_launches_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = lab();
+    let (mine, lease) = leased();
+    let avds = lab.world.root.join("d/avds");
+    let (from, to) = (avds.clone(), lab.world.root.join("d/avds-moved"));
+    lab.world.during("avdmanager", move || {
+        fs::rename(&from, &to).unwrap();
+        fs::create_dir(&from).unwrap();
+        fs::set_permissions(&from, fs::Permissions::from_mode(0o700)).unwrap();
+    });
+    assert_eq!(
+        code(lab.run(&mine, grant(lease, 1, 240.0))),
+        Code::Ownership
+    );
+    assert!(lab.file(&mine, "avd-created.json").exists());
+    assert!(!lab.file(&mine, "launch.json").exists());
+    assert!(lab.world.state().processes.is_empty());
+    assert!(!lab
+        .world
+        .state()
+        .calls
+        .iter()
+        .any(|call| call.iter().any(|arg| arg.contains("supervise"))));
+}
+
+/// An existing storage or journals root that group or others could change is refused at
+/// driver construction before any repair, so nothing they put there before is ever taken
+/// over as private.
+#[test]
+fn startup_refuses_roots_that_others_could_change() {
+    use std::os::unix::fs::PermissionsExt;
+    for reachable in [0o777, 0o770, 0o707, 0o775, 0o757] {
+        for root in ["d", "j"] {
+            let world = World::new();
+            let path = world.root.join(root);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("planted"), "theirs").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(reachable)).unwrap();
+            let made = AndroidDriver::new(config(&world), world.clone(), world.clone());
+            let shown = format!("{root} {reachable:o}");
+            assert_eq!(code(made.map(|_| ())), Code::Ownership, "{shown}");
+            let mode = fs::metadata(&path).unwrap().mode() & 0o7777;
+            assert_eq!(mode, reachable, "{shown}");
+            assert!(path.join("planted").exists(), "{shown}");
+        }
+    }
+}
+
+/// The port scan reads endpoint records only from private storage of this account. A
+/// device directory in the storage root that others could reach is foreign, and the
+/// launch stops before reserving a port from it.
+#[test]
+fn the_port_scan_refuses_endpoints_outside_private_storage() {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = lab();
+    let (mine, lease) = leased();
+    let storage = lab.world.root.join("d");
+    fs::create_dir(&storage).unwrap();
+    fs::set_permissions(&storage, fs::Permissions::from_mode(0o700)).unwrap();
+    let planted = storage.join(Uuid::new_v4().to_string());
+    fs::create_dir(&planted).unwrap();
+    fs::write(planted.join("endpoint.json"), r#"{"port":5554}"#).unwrap();
+    fs::set_permissions(&planted, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        code(lab.run(&mine, grant(lease, 1, 240.0))),
+        Code::Ownership
+    );
+    assert!(!lab.file(&mine, "endpoint.json").exists());
+    assert!(!lab.file(&mine, "launch.json").exists());
+    assert!(lab.world.state().processes.is_empty());
+}
+
+/// A storage or journals root from an earlier release, owned by the daemon and readable
+/// but not writable by others, is tightened to `0700` at driver construction and keeps
+/// what it holds.
+#[test]
+fn startup_upgrades_a_readable_root_to_private() {
+    use std::os::unix::fs::PermissionsExt;
+    for readable in [0o755, 0o750, 0o705] {
+        for root in ["d", "j"] {
+            let world = World::new();
+            let path = world.root.join(root);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("kept"), "ours").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(readable)).unwrap();
+            let shown = format!("{root} {readable:o}");
+            AndroidDriver::new(config(&world), world.clone(), world.clone())
+                .unwrap_or_else(|error| panic!("{shown}: {error:?}"));
+            let mode = fs::metadata(&path).unwrap().mode() & 0o7777;
+            assert_eq!(mode, 0o700, "{shown}");
+            assert!(path.join("kept").exists(), "{shown}");
+        }
+    }
 }
