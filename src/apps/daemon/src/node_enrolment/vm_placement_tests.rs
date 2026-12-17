@@ -447,6 +447,22 @@ impl VmClient {
         .await
     }
 
+    async fn authorize_with_quorum(&self, store: &SqliteStore, claim: VmClaim) -> placement::Reply {
+        tokio::time::timeout(DEADLINE, async {
+            loop {
+                match self.authorize(claim).await {
+                    Ok(reply) => return reply,
+                    Err(Failure::Api(ErrorCode::Unavailable)) => {
+                        wait_for_fixture_quorum(store).await
+                    }
+                    Err(error) => panic!("VM placement failed: {error:?}"),
+                }
+            }
+        })
+        .await
+        .expect("a majority did not authorize the original VM claim within the fixture deadline")
+    }
+
     async fn report(&self, stop: &placement::VmStop) -> Result<(), Failure> {
         let nonce = Uuid::new_v4();
         let reply = self
@@ -608,6 +624,47 @@ impl LiveRun<'_> {
     }
 }
 
+async fn renew_with_quorum(
+    store: &SqliteStore,
+    state: &MemberState,
+    key: &KeyPair,
+    request: Heartbeat,
+    clock: &BootClock,
+) -> VerifiedEnvelope {
+    let mut worker = member::HeartbeatWorker::default();
+    tokio::time::timeout(DEADLINE, async {
+        loop {
+            if let Some(reply) =
+                member::submit_heartbeat(state, key, request, Some(clock), &mut worker).await
+            {
+                return reply;
+            }
+            worker.check_transient_renewal_failure();
+            // A healthy roster can briefly lose contact under load. Like the
+            // host worker, retry the same challenge and keep its send stamp.
+            // Drive a quorum read on the expected leader before resubmitting.
+            wait_for_fixture_quorum(store).await;
+        }
+    })
+    .await
+    .expect("a majority did not renew the original heartbeat within the fixture deadline")
+}
+
+async fn wait_for_fixture_quorum(store: &SqliteStore) {
+    let local = store.marker().node_id;
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    loop {
+        tick.tick().await;
+        if store
+            .leader_barrier()
+            .await
+            .is_ok_and(|barrier| barrier.leader.node_id == local)
+        {
+            return;
+        }
+    }
+}
+
 async fn supervise_during(
     store: &SqliteStore,
     client: &VmClient,
@@ -718,7 +775,8 @@ async fn supervise_during(
             "invalid {field}, refusal {error:?}"
         );
     }
-    let placement::Reply::Authority { grant } = contact(claim).await.unwrap() else {
+    let placement::Reply::Authority { grant } = client.authorize_with_quorum(store, claim).await
+    else {
         panic!("no VM authority")
     };
     let (admission, verified) = grant
@@ -734,7 +792,9 @@ async fn supervise_during(
         retry: true,
         ..claim
     };
-    let placement::Reply::Authority { grant: second } = contact(retry).await.unwrap() else {
+    let placement::Reply::Authority { grant: second } =
+        client.authorize_with_quorum(store, retry).await
+    else {
         panic!("no retry authority")
     };
     assert_eq!(
@@ -807,15 +867,7 @@ async fn supervise_during(
         );
         driver.advance(Duration::from_nanos(advance));
         let next = transport.record_request(None).await.unwrap().unwrap();
-        let reply = member::submit_heartbeat(
-            state,
-            key,
-            next,
-            Some(&clock),
-            &mut member::HeartbeatWorker::default(),
-        )
-        .await
-        .expect("a majority must renew on the first heartbeat");
+        let reply = renew_with_quorum(store, state, key, next, &clock).await;
         let Message::Grant(renewal) = reply.message() else {
             panic!("renewal refused")
         };

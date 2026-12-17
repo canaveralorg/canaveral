@@ -873,6 +873,22 @@ enum ContactFailure {
 }
 
 impl HeartbeatWorker {
+    #[cfg(test)]
+    pub(super) fn check_transient_renewal_failure(&self) {
+        assert!(
+            !self.failures.is_empty()
+                && self.failures.keys().all(|failure| {
+                    matches!(
+                        failure,
+                        ContactFailure::Refused(renewal::Refused::Unavailable)
+                            | ContactFailure::Timeout
+                    )
+                }),
+            "unexpected renewal contact failures: {:?}",
+            self.failures
+        );
+    }
+
     fn condition(&mut self, condition: ContactFailure) {
         let count = self.failures.entry(condition).or_default();
         *count = count.saturating_add(1);
