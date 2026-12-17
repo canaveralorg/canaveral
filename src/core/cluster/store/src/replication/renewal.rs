@@ -401,7 +401,7 @@ impl ClockHistory {
     }
 
     // Include breaks seen by another clock consumer since the last durable
-    // promise observation. A process restart alone does not break the clock.
+    // promise observation. A new session cannot account for earlier breaks.
     pub(super) fn promise_sample(
         &self,
         gate: &dyn super::ConsensusGate,

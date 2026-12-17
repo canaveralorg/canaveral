@@ -650,10 +650,11 @@ after a log splice. A snapshot leaves the receiver's journal in place.
 
 `LossComposition` uses a continuous voter clock, including across restart.
 With continuous time the runtime retires each hold only after its full
-original interval. After an origin change or an observed break in
-continuity it keeps the outstanding rows and starts each full interval
-again at the first qualified sample. A return to a same-origin watermark
-starts that interval with zero elapsed time. The host deadline still runs
+original interval. After a process restart, origin change or observed
+break in continuity it keeps the outstanding rows and starts each full
+interval again at the first qualified sample. A previous process may
+have observed a break before persisting it. A return to a same-origin
+watermark starts that interval with zero elapsed time. The host deadline still runs
 from the original challenge send. Thus the runtime on a changed clock
 may defer a loss write or a seal after the continuous-clock model would
 permit it. It cannot grant an earlier write, make a usable promise last

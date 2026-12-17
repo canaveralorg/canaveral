@@ -9,12 +9,13 @@ use crate::{
     records::Rows,
     Database, SqliteStore,
 };
-use canaveral_domain::{StorageResult, StoreError};
+use canaveral_domain::{StorageResult, StoreError, LEASE_DURATION_NS};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const KEY: &str = "promise_reservations";
+pub(super) const MAX_RESERVATIONS: usize = 512;
 
 /// One complete voter list, including installation, epoch and incarnations.
 /// A joint configuration supplies two independent lists.
@@ -69,13 +70,9 @@ impl Journal {
 
     fn observe(&mut self, db: &Database, gate: &dyn ConsensusGate) -> Option<RenewalInstant> {
         let (now, (session, generation)) = db.renewal_clock().promise_sample(gate);
-        self.uncertain |= self.clock_generation.is_some_and(|(previous, known)| {
-            if previous == session {
-                known != generation
-            } else {
-                generation != 0
-            }
-        });
+        self.uncertain |= self
+            .clock_generation
+            .is_some_and(|known| known != (session, generation));
         self.clock_generation = Some((session, generation));
         let Some(now) = now.filter(|now| !now.origin.is_nil()) else {
             self.uncertain = true;
@@ -114,6 +111,7 @@ impl Journal {
             || request.target.incarnation == 0
             || request.challenge.is_nil()
             || request.sent.origin.is_nil()
+            || !(1..=LEASE_DURATION_NS).contains(&request.duration_nanos)
             || !request.scope.0.contains(&local)
             || super::loss_history::pins_target(tx, request.target.node_id)?
         {
@@ -148,6 +146,10 @@ impl Journal {
             hold.request.target == request.target && hold.request.challenge == request.challenge
         }) {
             return Ok((known.request == request).then_some(request));
+        }
+        // Never evict an active hold to make room for a new challenge.
+        if self.reservations.len() >= MAX_RESERVATIONS {
+            return Ok(None);
         }
         self.reservations.push(Reservation {
             request: request.clone(),

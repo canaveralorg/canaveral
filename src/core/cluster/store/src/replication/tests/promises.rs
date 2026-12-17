@@ -1,4 +1,5 @@
 use super::*;
+mod review;
 
 const TIMING: LossTiming = LossTiming {
     slow_host_ppm: 500_000,
@@ -110,9 +111,10 @@ async fn restart_before_reply_and_snapshot_keep_the_receivers_hold() {
         .await
         .unwrap();
     assert!(!drained(group.node(0), &promise.scope).await);
-    sample(&group, 0, 100, 10 + HOLD - 1).await;
+    sample(&group, 0, 100, 15).await;
+    sample(&group, 0, 100, 15 + HOLD - 1).await;
     assert!(!drained(group.node(0), &promise.scope).await);
-    sample(&group, 0, 100, 10 + HOLD).await;
+    sample(&group, 0, 100, 15 + HOLD).await;
     assert!(drained(group.node(0), &promise.scope).await);
     assert!(!drained(group.node(1), &promise.scope).await);
     group.close().await;
@@ -161,9 +163,10 @@ async fn a_discontinuity_restarts_each_original_hold_and_catch_up_earns_no_time(
     group.stop(0).await;
     group.restart(0).await;
     assert!(!drained(group.node(0), &promise.scope).await);
-    sample(&group, 0, 901, 120 + HOLD - 1).await;
+    sample(&group, 0, 901, 125).await;
+    sample(&group, 0, 901, 125 + HOLD - 1).await;
     assert!(!drained(group.node(0), &promise.scope).await);
-    sample(&group, 0, 901, 120 + HOLD).await;
+    sample(&group, 0, 901, 125 + HOLD).await;
     assert!(drained(group.node(0), &promise.scope).await);
     group.close().await;
 }
