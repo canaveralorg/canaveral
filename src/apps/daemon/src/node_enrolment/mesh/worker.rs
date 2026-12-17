@@ -295,8 +295,11 @@ mod native {
             subject,
             floor: floor.get(),
             applied: applied.get(),
+            applied_replicated: false,
+
             verified: None,
             observed_revision: None,
+            observed_replicated: false,
             deadline: None,
             challenge: None,
             retry: RepairRetry::default(),
@@ -574,6 +577,7 @@ mod native {
                     .deadline
                     .map(|deadline| (running.clock.boot_id(), deadline)),
                 grant_revision: running.observed_revision,
+                grant_replicated: running.observed_replicated,
                 needs_operator: None,
             }
         }

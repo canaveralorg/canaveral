@@ -232,6 +232,9 @@ enum Request {
     MeshV1 {
         request: mesh::Request,
     },
+    MeshV2 {
+        request: mesh::Request,
+    },
     IngressV1 {
         request: ingress::Request,
     },
@@ -251,6 +254,7 @@ impl Request {
             | Self::Checkpoint { .. }
             | Self::Heartbeat { .. }
             | Self::MeshV1 { .. }
+            | Self::MeshV2 { .. }
             | Self::IngressV1 { .. }
             | Self::PlacementV1 { .. }
             | Self::OutputPollV1 { .. } => Err(crypto_error()),

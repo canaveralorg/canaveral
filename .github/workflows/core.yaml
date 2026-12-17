@@ -60,7 +60,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo build --locked -p canaverald --bin canaverald
-          bash tools/ci/check-supervisor-systemd.sh target/debug/canaverald
+          fixture=$(mktemp -d "$RUNNER_TEMP/supervisor-start.XXXXXXXX")
+          CANAVERAL_CI_SUPERVISOR_FIXTURE="$fixture" cargo test --locked -p canaverald --bin canaverald export_systemd_startup_fixture
+          bash tools/ci/check-supervisor-systemd.sh target/debug/canaverald "$fixture"
+
       - name: Check the assembled API contract
         run: cargo test -p canaveral-api-gen -p canaveral-api -p canaveral-contract-probe --all-features --locked
       - name: Report the RFB parser seed

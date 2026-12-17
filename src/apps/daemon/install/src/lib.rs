@@ -1281,6 +1281,13 @@ pub mod testing {
     //! Fake account and service-manager operations for integration tests.
     pub use crate::tests::{Fake, FixtureDaemon};
 
+    pub fn supervisor_definition() -> String {
+        crate::Platform::Linux
+            .layout()
+            .supervisor()
+            .supervisor_definition()
+    }
+
     #[cfg(unix)]
     pub fn api_ready(address: std::net::SocketAddr, deadline: std::time::Instant) -> bool {
         assert!(address.ip().is_loopback());

@@ -20,7 +20,7 @@ use canaveral_supervisor::{
 use canaverald::{
     compute::media::MediaRefusal,
     compute::protected::session_device::{
-        Binding, Device, LinuxMedia, PreparedSpec, ReservedRun, VmState,
+        Binding, Device, Driver, LinuxMedia, PreparedSpec, ReservedRun, VmState,
     },
     control_proof::Checkpoint,
     control_renewal::HostRenewalTrust,
@@ -63,7 +63,7 @@ impl Manifest {
                 == canaveral_domain::PermanentProtection::FailoverProtected
     }
 
-    fn resolve(&self, key: Key, spec: &VmSpec) -> Result<PreparedSpec, Refusal> {
+    fn resolve(&self, key: Key, spec: &VmSpec, private: &Path) -> Result<PreparedSpec, Refusal> {
         let Collection::Permanent {
             project,
             resource_kind: canaveral_domain::PermanentKind::Vm,
@@ -82,7 +82,7 @@ impl Manifest {
         if candidates.next().is_some() {
             return Err(Refusal::ImageMismatch);
         }
-        pin.media.verify(spec).map_err(|error| match error {
+        pin.media.stage(spec, private).map_err(|error| match error {
             MediaRefusal::ImageMissing => Refusal::ImageMissing,
             MediaRefusal::ArchitectureMismatch | MediaRefusal::DigestMismatch => {
                 Refusal::ImageMismatch
@@ -98,20 +98,7 @@ pub(in super::super) struct Worker(mpsc::SyncSender<Job>);
 
 impl Worker {
     pub(in super::super) fn spawn(directory: &Path, journal: Journal) -> io::Result<Self> {
-        let file = directory.join("placement.json");
-        let manifest = match private_file::open_owned_credential(&file) {
-            Ok(pin) => Some(
-                serde_json::from_reader(pin.take(FRAME_LIMIT as u64)).map_err(io::Error::other)?,
-            ),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
-        let state = Live {
-            journal,
-            manifest,
-            directory: directory.join("vm"),
-            runs: BTreeMap::new(),
-        };
+        let state = Live::open(directory, journal)?;
         let (send, receive) = mpsc::sync_channel::<Job>(8);
         std::thread::Builder::new()
             .name("vm-session-journal".into())
@@ -135,14 +122,105 @@ impl Worker {
     }
 }
 
+type SampleClock = Arc<dyn Fn() -> Option<(Uuid, Instant)> + Send + Sync>;
+type ScopeProbe = Arc<dyn Fn(Uuid) -> io::Result<bool> + Send + Sync>;
+type RunFactory = dyn Fn(Key, Option<Uuid>, PreparedSpec, HostRenewalTrust, &Path, ScopeProbe) -> io::Result<Run>
+    + Send
+    + Sync;
+
 struct Live {
     journal: Journal,
     manifest: Option<Manifest>,
     directory: PathBuf,
     runs: BTreeMap<Slot, Run>,
+    scope_empty: ScopeProbe,
+    new_run: Box<RunFactory>,
+    trust: Option<HostRenewalTrust>,
+    roster_file: PathBuf,
 }
 
 impl Live {
+    fn open(directory: &Path, journal: Journal) -> io::Result<Self> {
+        let read = |file: &Path| {
+            private_file::open_owned_credential(file).and_then(|pin| {
+                serde_json::from_reader(pin.take(FRAME_LIMIT as u64)).map_err(io::Error::other)
+            })
+        };
+        let manifest: Option<Manifest> =
+            private_file::open_owned_credential(&directory.join("placement.json"))
+                .ok()
+                .and_then(|pin| serde_json::from_reader(pin.take(FRAME_LIMIT as u64)).ok());
+        let roster_file = directory.join("verified-roster.json");
+        let trust = manifest.as_ref().and_then(|manifest| {
+            let checkpoint: Checkpoint = match read(&roster_file) {
+                Ok(checkpoint) => checkpoint,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    manifest.checkpoint.clone()
+                }
+                Err(_) => return None,
+            };
+            if checkpoint.installation_id != manifest.checkpoint.installation_id
+                || checkpoint.epoch != manifest.checkpoint.epoch
+                || checkpoint.position.index < manifest.checkpoint.position.index
+            {
+                return HostRenewalTrust::from_verified_checkpoint(&manifest.checkpoint);
+            }
+            HostRenewalTrust::from_verified_checkpoint(&checkpoint)
+        });
+        let directory = directory.join("vm");
+        for &slot in journal.retired.keys() {
+            directories::retire(&directory, slot)?;
+        }
+        Ok(Self {
+            journal,
+            manifest,
+            directory,
+            trust,
+            roster_file,
+            runs: BTreeMap::new(),
+            scope_empty: Arc::new(generation_scope_empty),
+            new_run: Box::new(|key, generation, spec, trust, root, probe| {
+                let clock = Arc::new(BootClock::open().ok_or(io::ErrorKind::Unsupported)?);
+                spawn_run(
+                    key,
+                    generation,
+                    spec,
+                    trust,
+                    root,
+                    LaunchRuntime {
+                        clock: Arc::new(move || clock.sample_non_decreasing()),
+                        scope_empty: probe,
+                    },
+                    Device::prepare,
+                )
+            }),
+        })
+    }
+
+    fn activate(
+        &mut self,
+        exact: Option<Exact>,
+        handoff: Box<RosterHandoff>,
+    ) -> Result<Reply, Failure> {
+        let Some(current) = &self.trust else {
+            return Ok(Reply::Uncertain);
+        };
+        let Some(chain) = anchored_successors(current, &handoff) else {
+            return Ok(Reply::Refused(Refusal::InvalidGrant));
+        };
+        if let Some(trust) = chain.last() {
+            let checkpoint = &handoff.steps.last().ok_or(Failure::Network)?.checkpoint;
+            let bytes = serde_json::to_vec(checkpoint).map_err(|_| Failure::Network)?;
+            private_file::write_durable(&self.roster_file, &bytes, true)
+                .map_err(|_| Failure::Network)?;
+            self.trust = Some(trust.clone());
+        }
+        match exact {
+            Some(exact) => self.with_run(exact, Action::Activate(handoff)),
+            None => Ok(Reply::Activated),
+        }
+    }
+
     fn drive(mut self, inbox: mpsc::Receiver<Job>) {
         loop {
             match inbox.recv_timeout(POLL) {
@@ -157,10 +235,14 @@ impl Live {
     }
 
     fn reconcile(&mut self) {
+        let pending: Vec<_> = self.journal.pending.keys().copied().collect();
+        for slot in pending {
+            let _ = self.journal.settle_prepare(slot);
+        }
         self.runs.retain(|_, run| {
             let status = run.status();
             let Some(entry) = self.journal.find(run.exact) else {
-                return false;
+                return self.journal.pending.contains_key(&run.exact.key.slot());
             };
             if status.state != State::Prepared
                 && entry.state != status.state
@@ -190,9 +272,7 @@ impl Live {
             Operation::Deliver { exact, signed } => {
                 self.with_run(exact, Action::Deliver(signed))?
             }
-            Operation::Activate { exact, handoff } => {
-                self.with_run(exact, Action::Activate(handoff))?
-            }
+            Operation::Activate { exact, handoff } => self.activate(exact, handoff)?,
             Operation::Stop { exact } => {
                 if let Some(run) = self
                     .runs
@@ -241,7 +321,7 @@ impl Live {
         generation: Option<Uuid>,
     ) -> Result<Reply, Failure> {
         let slot = key.slot();
-        if let Some(entry) = self.journal.entries.get(&slot) {
+        if let Some(entry) = self.journal.present(slot) {
             if generation
                 .is_some_and(|generation| generation != entry.exact.execution.execution_generation)
             {
@@ -252,39 +332,44 @@ impl Live {
                 .prepare(key, spec, || None)
                 .map_err(|_| Failure::Network);
         }
-        let Some(manifest) = self.manifest.as_ref() else {
+        if self.journal.retired.contains_key(&slot)
+            || generation.is_some_and(|id| self.journal.generation_in_use(id))
+        {
+            return Ok(Reply::Refused(Refusal::Conflict));
+        }
+        let (Some(manifest), Some(trust)) = (self.manifest.as_ref(), self.trust.clone()) else {
             return Ok(Reply::Uncertain);
         };
         if !manifest.placement(key) || generation.is_some_and(|id| id.is_nil()) {
             return Ok(Reply::Refused(Refusal::InvalidRequest));
         }
-        let media = match manifest.resolve(key, &spec) {
+        let root = directories::prepare(&self.directory, slot).map_err(|_| Failure::Network)?;
+        let media = match manifest.resolve(key, &spec, &root) {
             Ok(media) => media,
-            Err(refusal) => return Ok(Reply::Refused(refusal)),
-        };
-        let Some(trust) = HostRenewalTrust::from_verified_checkpoint(&manifest.checkpoint) else {
-            return Ok(Reply::Uncertain);
+            Err(refusal) => {
+                directories::retire(&self.directory, slot).map_err(|_| Failure::Network)?;
+                return Ok(Reply::Refused(refusal));
+            }
         };
         let mut launched = None;
-        let reply = self
-            .journal
-            .prepare(key, spec, || {
-                let run = spawn_run(
-                    key,
-                    generation,
-                    media,
-                    trust,
-                    &directories::prepare(&self.directory, slot).ok()?,
-                )
-                .ok()?;
-                let reserved = (run.exact.execution, run.heartbeat);
-                launched = Some(run);
-                Some(reserved)
-            })
-            .map_err(|_| Failure::Network)?;
+        let reply = self.journal.prepare(key, spec, || {
+            let run = (self.new_run)(
+                key,
+                generation,
+                media,
+                trust,
+                &root,
+                self.scope_empty.clone(),
+            )
+            .ok()?;
+            let reserved = (run.exact.execution, run.heartbeat);
+            launched = Some(run);
+            Some(reserved)
+        });
         if let Some(run) = launched {
             self.runs.insert(slot, run);
         }
+        let reply = reply.map_err(|_| Failure::Network)?;
         Ok(reply)
     }
 
@@ -305,7 +390,7 @@ impl Live {
         let Some(run) = self.runs.get(&exact.key.slot()) else {
             return Ok(Reply::Uncertain);
         };
-        let Some(now) = run.clock.sample_non_decreasing().map(|(_, time)| time) else {
+        let Some(now) = (run.clock)().map(|(_, time)| time) else {
             return Ok(Reply::Uncertain);
         };
         if launch != entry.launch
@@ -381,7 +466,7 @@ struct Run {
     exact: Exact,
     heartbeat: Heartbeat,
     initial_trust: HostRenewalTrust,
-    clock: Arc<BootClock>,
+    clock: SampleClock,
     state: Arc<Mutex<Status>>,
     inbox: mpsc::SyncSender<(Action, mpsc::SyncSender<Reply>)>,
 }
@@ -413,12 +498,24 @@ enum Action {
     Stop,
 }
 
-fn spawn_run(
+struct LaunchRuntime {
+    clock: SampleClock,
+    scope_empty: ScopeProbe,
+}
+
+fn spawn_run<D: Driver + Send + Sync + 'static>(
     key: Key,
     generation: Option<Uuid>,
     spec: PreparedSpec,
     trust: HostRenewalTrust,
     root: &Path,
+    runtime: LaunchRuntime,
+    prepare: impl FnOnce(
+        &Path,
+        AppliedPlacement,
+        PreparedSpec,
+        canaveral_supervisor::renewal::ConfigurationInput<'_>,
+    ) -> io::Result<Device<D>>,
 ) -> io::Result<Run> {
     private_file::private_state_dir(root)?;
     fs::File::open(root.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()?;
@@ -433,10 +530,8 @@ fn spawn_run(
         workload: permanent_assignment(key.work.object, key.work.replica),
     };
     let applied = AppliedPlacement { target, placement };
-    let clock = Arc::new(BootClock::open().ok_or(io::ErrorKind::Unsupported)?);
-    let (boot, _) = clock
-        .sample_non_decreasing()
-        .ok_or(io::ErrorKind::Unsupported)?;
+    let LaunchRuntime { clock, scope_empty } = runtime;
+    let (boot, _) = clock().ok_or(io::ErrorKind::Unsupported)?;
     let timing = Timing::new(TimingLimits {
         fast_rate_ppm: 1_001_000,
         max_duration_ns: LEASE_DURATION_NS,
@@ -446,7 +541,7 @@ fn spawn_run(
         timer_quantum_ns: 25_000_000,
     })
     .map_err(|_| io::ErrorKind::InvalidInput)?;
-    let native = Device::prepare(root, applied, spec, trust.configuration())?;
+    let native = prepare(root, applied, spec, trust.configuration())?;
     let (send, receive) = mpsc::sync_channel(1);
     let (prepared, ready) = mpsc::sync_channel(1);
     let state = Arc::new(Mutex::new(Status {
@@ -498,6 +593,7 @@ fn spawn_run(
                 trust,
                 state: thread_state,
                 clock: thread_clock,
+                scope_empty,
                 exact,
                 heartbeat,
                 stopping: false,
@@ -521,16 +617,17 @@ struct RunLoop {
     reserved: Option<ReservedRun>,
     trust: HostRenewalTrust,
     state: Arc<Mutex<Status>>,
-    clock: Arc<BootClock>,
+    clock: SampleClock,
+    scope_empty: ScopeProbe,
     exact: Exact,
     heartbeat: Heartbeat,
     stopping: bool,
 }
 
 impl RunLoop {
-    fn drive(
+    fn drive<D: Driver + Send + Sync + 'static>(
         &mut self,
-        binding: &mut Binding<'_>,
+        binding: &mut Binding<'_, D>,
         applied: AppliedPlacement,
         stop: impl Fn() -> bool,
     ) {
@@ -550,10 +647,7 @@ impl RunLoop {
                             VmState::Stopped | VmState::ExitedUnverified
                         )),
                 binding.mutation_quiesced(),
-                || {
-                    generation_scope_empty(self.exact.execution.execution_generation)
-                        .unwrap_or(false)
-                },
+                || (self.scope_empty)(self.exact.execution.execution_generation).unwrap_or(false),
             ) {
                 terminal
             } else if tick.report.inventory.state() == VmState::Running && !self.stopping {
@@ -587,7 +681,7 @@ impl RunLoop {
             let result = match action {
                 Action::Start(grant, mesh, required) if !self.stopping => {
                     if let Some(run) = self.reserved.take() {
-                        if self.clock.sample_non_decreasing().is_some_and(|(_, now)| {
+                        if (self.clock)().is_some_and(|(_, now)| {
                             mesh.current(self.exact, self.heartbeat.request, now, required)
                         }) {
                             launched = true;
@@ -647,33 +741,14 @@ impl RunLoop {
         }
     }
 
-    fn activate(&mut self, binding: &mut Binding<'_>, handoff: &RosterHandoff) -> bool {
-        if handoff.verify().is_err() {
-            return false;
-        }
-        let Some(anchor) = HostRenewalTrust::from_verified_checkpoint(&handoff.anchor) else {
+    fn activate<D: Driver + Send + Sync + 'static>(
+        &mut self,
+        binding: &mut Binding<'_, D>,
+        handoff: &RosterHandoff,
+    ) -> bool {
+        let Some(chain) = anchored_successors(&self.trust, handoff) else {
             return false;
         };
-        let config = anchor.configuration();
-        let policy = config.roster.policy(config.duration);
-        let chain = std::iter::once(anchor).chain(
-            handoff
-                .steps
-                .iter()
-                .filter_map(|step| HostRenewalTrust::from_verified_checkpoint(&step.checkpoint)),
-        );
-        let current = self.trust.configuration();
-        let current = current.roster.policy(current.duration);
-        if policy != current
-            && !handoff.steps.iter().any(|step| {
-                HostRenewalTrust::from_verified_checkpoint(&step.checkpoint).is_some_and(|trust| {
-                    let config = trust.configuration();
-                    config.roster.policy(config.duration) == current
-                })
-            })
-        {
-            return false;
-        }
         for next in chain {
             let previous = self.trust.configuration();
             let incoming = next.configuration();
@@ -690,6 +765,25 @@ impl RunLoop {
         }
         true
     }
+}
+
+fn anchored_successors(
+    current: &HostRenewalTrust,
+    handoff: &RosterHandoff,
+) -> Option<Vec<HostRenewalTrust>> {
+    handoff.verify().ok()?;
+    let policy = |trust: &HostRenewalTrust| {
+        let config = trust.configuration();
+        config.roster.policy(config.duration)
+    };
+    let chain: Vec<_> = std::iter::once(&handoff.anchor)
+        .chain(handoff.steps.iter().map(|step| &step.checkpoint))
+        .map(HostRenewalTrust::from_verified_checkpoint)
+        .collect::<Option<_>>()?;
+    let pinned = chain
+        .iter()
+        .position(|trust| policy(trust) == policy(current))?;
+    Some(chain.into_iter().skip(pinned + 1).collect())
 }
 
 fn terminal_state(

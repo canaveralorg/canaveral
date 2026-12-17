@@ -813,17 +813,27 @@ pub(super) async fn contact_mesh(
     let Phase::Active { certificate } = &state.phase else {
         return Err(crypto_error());
     };
-    let mut stream = connect(
-        &state.endpoints,
-        &state.authorities,
-        Some((key, certificate)),
-    )
-    .await?;
-    write_frame(&mut stream, &Request::MeshV1 { request }, REQUEST_LIMIT).await?;
-    match read_frame(&mut stream, mesh::REPLY_BYTES).await? {
-        Reply::MeshV1 { plan } => Ok(plan),
-        Reply::Rejected { code } => Err(Failure::Api(code)),
-        _ => Err(crypto_error()),
+    let exchange = async |message| {
+        let mut stream = connect(
+            &state.endpoints,
+            &state.authorities,
+            Some((key, certificate)),
+        )
+        .await?;
+        write_frame(&mut stream, &message, REQUEST_LIMIT).await?;
+        match read_frame(&mut stream, mesh::REPLY_BYTES).await? {
+            Reply::MeshV1 { plan } => Ok(plan),
+            Reply::Rejected { code } => Err(Failure::Api(code)),
+            _ => Err(crypto_error()),
+        }
+    };
+    match exchange(Request::MeshV2 {
+        request: request.clone(),
+    })
+    .await
+    {
+        Err(Failure::Network) => exchange(Request::MeshV1 { request }).await,
+        result => result,
     }
 }
 

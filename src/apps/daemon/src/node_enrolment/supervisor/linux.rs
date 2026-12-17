@@ -189,13 +189,15 @@ async fn deadline<T>(task: impl std::future::Future<Output = io::Result<T>>) -> 
     timeout(REQUEST_BOUND, task).await?
 }
 
+pub(super) struct StartupFence(());
+
 async fn worker() -> io::Result<()> {
     let owner = user(SUPERVISOR)?.uid;
     let daemon = user(DAEMON)?;
     if owner.is_root() || owner == daemon.uid || owner != nix::unistd::geteuid() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    deadline(async {
+    let fenced = deadline(async {
         let name = std::env::var_os(SCOPE_BROKER_ENV).ok_or(io::ErrorKind::NotFound)?;
         let gate = unix::UnixStream::connect_addr(&SocketAddr::from_abstract_name(
             name.as_encoded_bytes(),
@@ -209,12 +211,12 @@ async fn worker() -> io::Result<()> {
         if gate.read_u8().await? != 1 {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(())
+        Ok(StartupFence(()))
     })
     .await?;
     let journal = sessions::Journal::recover(
         Path::new("/var/lib/canaveral-supervisor/sessions"),
-        sessions::FencedSlice::from_startup_broker(),
+        sessions::FencedSlice::from_startup_broker(fenced),
     )?;
     let sessions =
         sessions::live::Worker::spawn(Path::new("/var/lib/canaveral-supervisor"), journal)?;

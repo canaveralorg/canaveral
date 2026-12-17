@@ -17,17 +17,14 @@ fn an_exited_qemu_with_a_process_in_the_scope_remains_uncertain() {
 }
 
 #[tokio::test]
-async fn worker_negotiates_and_lists_without_a_provisioned_manifest() {
+async fn worker_negotiates_and_lists_with_a_malformed_manifest() {
     use std::os::unix::fs::PermissionsExt;
     let root = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in("/tmp")
         .unwrap();
-    let journal = Journal::recover(
-        &root.path().join("sessions"),
-        FencedSlice::from_startup_broker(),
-    )
-    .unwrap();
+    let journal = Journal::recover(&root.path().join("sessions"), FencedSlice::fixture()).unwrap();
+    private_file::write_durable(&root.path().join("placement.json"), b"{malformed", false).unwrap();
     let worker = Worker::spawn(root.path(), journal).unwrap();
     let (mut client, server) = UnixStream::pair().unwrap();
     let uid = client.peer_cred().unwrap().uid();
@@ -127,4 +124,479 @@ fn start_requires_the_pinned_roster_signature_exact_challenge_and_new_watermark(
         ..admission
     };
     assert!(initial_grant(exact, zero, heartbeat, &sign(heartbeat, 0), &roster).is_none());
+}
+
+struct Lifecycle {
+    root: tempfile::TempDir,
+    live: Live,
+    spec: VmSpec,
+    key: Key,
+    signer: rcgen::KeyPair,
+    clock_reads: Arc<std::sync::atomic::AtomicU64>,
+    scope: Arc<std::sync::atomic::AtomicUsize>,
+    probed_scope: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Lifecycle {
+    fn new() -> Self {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use canaveral_domain::PublicControlCa;
+        use std::{os::unix::fs::PermissionsExt, sync::atomic::Ordering};
+        let root = tempfile::Builder::new()
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")
+            .unwrap();
+        let boot = Uuid::new_v4();
+        let fixture = super::super::tests::fixture(6, boot, State::Prepared);
+        let key = fixture.exact.key;
+        let leader = Uuid::new_v4();
+        let signer = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut cert = rcgen::CertificateParams::default();
+        cert.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        let certificate = cert.self_signed(&signer).unwrap();
+        let ca = PublicControlCa::from_base64(&STANDARD.encode(certificate.der())).unwrap();
+        let mesh_key = Uuid::new_v4();
+        let checkpoint = Checkpoint {
+            installation_id: key.installation,
+            epoch: key.epoch,
+            position: canaverald::control_proof::Position {
+                term: 1,
+                index: 4,
+                leader,
+            },
+            predecessor: None,
+            voter_sets: vec![[leader].into()],
+            authorities: [(leader, ca)].into(),
+            endpoints: Default::default(),
+            api_endpoints: Default::default(),
+            peers: Default::default(),
+            leaf_pins: Default::default(),
+            final_disposition: None,
+            alternate_leaf_pins: Default::default(),
+        };
+        let mut spec = fixture.spec;
+        spec.architecture = std::env::consts::ARCH.into();
+        spec.resources.cpu_millicores = 1000;
+        spec.resources.memory_bytes = 128 << 20;
+        spec.boot = VmBoot::Linux {
+            image: canaveral_domain::ImageRef { id: mesh_key },
+        };
+        let Collection::Permanent { project, .. } = key.work.object.collection else {
+            unreachable!()
+        };
+        let file = |name: &str| {
+            let path = root.path().join(name);
+            fs::write(&path, name).unwrap();
+            serde_json::json!({ "path": path, "digest": ring::digest::digest(&ring::digest::SHA256, name.as_bytes()).as_ref() })
+        };
+        let manifest = serde_json::json!({
+            "checkpoint": checkpoint,
+            "host": key.work.node(),
+            "images": [{
+                "project": project, "id": mesh_key,
+                "media": {"architecture": spec.architecture, "disk": file("disk"),
+                    "kernel": file("kernel"), "initrd": file("initrd"), "command_line": "console=ttyS0"}
+            }]
+        });
+        private_file::write_durable(
+            &root.path().join("placement.json"),
+            &serde_json::to_vec(&manifest).unwrap(),
+            false,
+        )
+        .unwrap();
+        let journal =
+            Journal::recover(&root.path().join("sessions"), FencedSlice::fixture()).unwrap();
+        let mut live = Live::open(root.path(), journal).unwrap();
+        let clock_reads = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let reads = clock_reads.clone();
+        let scope = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let probed_scope = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
+        let scope_state = scope.clone();
+        let probed = probed_scope.clone();
+        let missing = root.path().join("missing.scope");
+        live.scope_empty = Arc::new(move |_| {
+            let mode = scope_state.load(Ordering::Acquire);
+            probed.store(mode, Ordering::Release);
+            match mode {
+                0 => Ok(false),
+                1 => Err(io::ErrorKind::PermissionDenied.into()),
+                _ => crate::node_enrolment::supervisor::populated(&missing).map(|p| !p),
+            }
+        });
+        live.new_run = Box::new(move |key, generation, spec, trust, root, scope_empty| {
+            let reads = reads.clone();
+            spawn_run(
+                key,
+                generation,
+                spec,
+                trust,
+                root,
+                LaunchRuntime {
+                    clock: Arc::new(move || {
+                        Some((boot, Instant(reads.fetch_add(1, Ordering::AcqRel))))
+                    }),
+                    scope_empty,
+                },
+                |root, applied, spec, trust| {
+                    Device::prepare_with(
+                        root,
+                        applied,
+                        spec,
+                        trust,
+                        canaverald::compute::protected::session_device::MemoryDriver::new(
+                            key.installation,
+                        ),
+                    )
+                },
+            )
+        });
+        Self {
+            root,
+            live,
+            spec,
+            key,
+            signer,
+            clock_reads,
+            scope,
+            probed_scope,
+        }
+    }
+
+    fn wait_scope_probe(&self, mode: usize) {
+        use std::sync::atomic::Ordering;
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        while self.probed_scope.load(Ordering::Acquire) != mode {
+            assert!(
+                std::time::Instant::now() < until,
+                "scope {mode} was never probed"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn prepare(&mut self, generation: Option<Uuid>) -> (Exact, Heartbeat) {
+        let reply = self
+            .live
+            .apply(Operation::Prepare {
+                key: self.key,
+                spec: self.spec.clone(),
+                replacement: generation,
+            })
+            .unwrap();
+        let Reply::Prepared {
+            session,
+            heartbeat: Some(heartbeat),
+            ..
+        } = reply
+        else {
+            panic!("expected prepared heartbeat: {reply:?}");
+        };
+        (session.exact, *heartbeat)
+    }
+
+    fn start(
+        &self,
+        exact: Exact,
+        heartbeat: Heartbeat,
+        required: u64,
+        open_until: u64,
+    ) -> Operation {
+        use canaveral_domain::LeasePosition;
+        use canaveral_supervisor::renewal::{LogId, RenewalGrant};
+        use rcgen::SigningKey;
+        let log = heartbeat.policy.roster;
+        let pos = |index| LeasePosition {
+            index,
+            term: log.term,
+            leader: log.leader,
+        };
+        let envelope = Message::Grant(RenewalGrant {
+            heartbeat,
+            required_revocation: required,
+            issuer: log.leader,
+            renewal: LogId {
+                index: log.index + 2,
+                ..log
+            },
+        })
+        .encode()
+        .unwrap();
+        let signature = self
+            .signer
+            .sign(&Message::signing_bytes(&envelope))
+            .unwrap();
+        Operation::Start {
+            exact,
+            launch: vm_launch_digest(&self.spec),
+            admission: Box::new(LeaseAdmission {
+                execution: exact.execution,
+                binding: LeaseBinding::Vm,
+                permit_id: exact.key.work.permit.id,
+                admission: pos(log.index + 1),
+                required_revocation: required,
+                roster: pos(log.index),
+                voter_keys_digest: heartbeat.policy.voter_keys_digest,
+            }),
+            mesh: MeshReadBack {
+                installation: exact.key.installation,
+                epoch: exact.key.epoch,
+                host: exact.execution.node,
+                challenge: heartbeat.request,
+                boot: heartbeat.request.origin.boot,
+                sampled: heartbeat.request.sent,
+                open_until: Instant(open_until),
+                gate_open: true,
+                replicated: true,
+                revision: required,
+            },
+            signed: SignedRenewal {
+                envelope,
+                signature,
+            },
+        }
+    }
+
+    fn observe_until(&mut self, exact: Exact, desired: State) {
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let reply = self.live.apply(Operation::Observe { exact }).unwrap();
+            let state = match reply {
+                Reply::Observation(session) | Reply::Live { session, .. } => session.state,
+                _ => panic!("missing observation: {reply:?}"),
+            };
+            if state == desired {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "observed {reply:?}, wanted {desired:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn retirement(exact: Exact) -> Operation {
+        Operation::Retire {
+            exact,
+            evidence: Box::new(Retirement::Terminal {
+                execution: exact.execution,
+                permit: exact.key.work.permit.id,
+                position: canaveral_domain::LeasePosition {
+                    term: 1,
+                    index: 30,
+                    leader: Uuid::from_u128(31),
+                },
+            }),
+        }
+    }
+}
+
+#[test]
+fn live_session_requires_durable_dispatch_and_scope_proof_before_retiring() {
+    use std::sync::atomic::Ordering;
+
+    let mut trial = Lifecycle::new();
+    let (exact, heartbeat) = trial.prepare(None);
+    let permit_dir = directories::prepare(&trial.live.directory, exact.key.slot()).unwrap();
+    let journal_file = Journal::path(&trial.live.journal.root, exact.key.slot());
+    let saved = fs::read(&journal_file).unwrap();
+    fs::remove_file(&journal_file).unwrap();
+    fs::create_dir(&journal_file).unwrap();
+    let start = trial.start(exact, heartbeat, 5, 1_000);
+    assert!(matches!(trial.live.apply(start), Err(Failure::Network)));
+    trial.observe_until(exact, State::Prepared);
+
+    fs::remove_dir(&journal_file).unwrap();
+    private_file::write_durable(&journal_file, &saved, false).unwrap();
+    let start = trial.start(exact, heartbeat, 5, 1_000);
+    trial.live.apply(start).unwrap();
+    trial.observe_until(exact, State::Running);
+    assert!(matches!(
+        trial.live.apply(Lifecycle::retirement(exact)),
+        Ok(Reply::Uncertain)
+    ));
+    assert!(permit_dir.is_dir());
+
+    let stop = trial.live.apply(Operation::Stop { exact }).unwrap();
+    assert!(matches!(stop, Reply::Uncertain));
+    trial.observe_until(exact, State::Uncertain);
+    assert!(matches!(
+        trial.live.apply(Lifecycle::retirement(exact)),
+        Ok(Reply::Uncertain)
+    ));
+    assert!(permit_dir.is_dir());
+
+    trial.scope.store(1, Ordering::Release);
+    trial.wait_scope_probe(1);
+    // Stop waits for the actor to process the scope sample or exit.
+    assert!(matches!(
+        trial.live.apply(Operation::Stop { exact }),
+        Ok(Reply::Uncertain)
+    ));
+    assert!(matches!(
+        trial.live.apply(Lifecycle::retirement(exact)),
+        Ok(Reply::Uncertain)
+    ));
+    assert!(permit_dir.is_dir());
+
+    let saved = fs::read(&journal_file).unwrap();
+    fs::remove_file(&journal_file).unwrap();
+    fs::create_dir(&journal_file).unwrap();
+    trial.scope.store(2, Ordering::Release);
+    trial.wait_scope_probe(2);
+    assert!(matches!(
+        trial.live.apply(Operation::Stop { exact }),
+        Ok(Reply::Uncertain)
+    ));
+    fs::remove_dir(&journal_file).unwrap();
+    private_file::write_durable(&journal_file, &saved, false).unwrap();
+    trial.observe_until(exact, State::Stopped);
+    assert!(
+        matches!(trial.live.apply(Operation::Stop { exact }), Ok(Reply::Observation(SessionView {
+        exact: observed, stop_evidence: Some(StopEvidence::ExitConfirmed), ..
+    })) if observed == exact)
+    );
+
+    // Simulate power loss after the retirement receipt was journaled, before
+    // the private directory could be removed.
+    let Operation::Retire { evidence, .. } = Lifecycle::retirement(exact) else {
+        unreachable!()
+    };
+    assert!(matches!(
+        trial.live.journal.retire(exact, &evidence),
+        Ok(Reply::Retired(_))
+    ));
+    assert!(permit_dir.is_dir());
+    let tombstone = fs::read(&journal_file).unwrap();
+    assert!(tombstone.len() < 256);
+    assert!(serde_json::from_slice::<RetiredEntry>(&tombstone)
+        .unwrap()
+        .matches(exact));
+    drop(trial.live);
+    let journal =
+        Journal::recover(&trial.root.path().join("sessions"), FencedSlice::fixture()).unwrap();
+    let mut recovered = Live::open(trial.root.path(), journal).unwrap();
+    assert!(!permit_dir.exists());
+    assert!(matches!(
+        recovered.apply(Lifecycle::retirement(exact)),
+        Ok(Reply::Retired(_))
+    ));
+    assert!(matches!(
+        recovered.apply(Operation::Prepare {
+            key: trial.key,
+            spec: trial.spec,
+            replacement: None,
+        }),
+        Ok(Reply::Refused(Refusal::Conflict))
+    ));
+}
+
+#[test]
+fn live_refuses_execution_conflicts_and_rechecks_mesh_in_the_run_loop() {
+    use std::sync::atomic::Ordering;
+
+    let mut trial = Lifecycle::new();
+    let generation = Uuid::new_v4();
+    let (exact, heartbeat) = trial.prepare(Some(generation));
+    assert!(matches!(
+        trial.live.apply(Operation::Prepare {
+            key: trial.key,
+            spec: trial.spec.clone(),
+            replacement: Some(Uuid::new_v4()),
+        }),
+        Ok(Reply::Refused(Refusal::Conflict))
+    ));
+    let mut other = trial.key;
+    other.work.permit.id += 1;
+    assert!(matches!(
+        trial.live.apply(Operation::Prepare {
+            key: other,
+            spec: trial.spec.clone(),
+            replacement: Some(generation),
+        }),
+        Ok(Reply::Refused(Refusal::Conflict))
+    ));
+
+    let request = trial.start(exact, heartbeat, 6, 1_000);
+    assert!(matches!(
+        trial.live.apply(request),
+        Ok(Reply::Refused(Refusal::InvalidGrant))
+    ));
+    // Live's first check sees the last valid nanosecond. The run loop reads
+    // the same clock at the deadline, so it must decline to start.
+    let end = trial.clock_reads.load(Ordering::Acquire) + 1;
+    trial.scope.store(2, Ordering::Release);
+    let request = trial.start(exact, heartbeat, 5, end);
+    trial.live.apply(request).unwrap();
+    trial.observe_until(exact, State::NeverStarted);
+}
+
+#[test]
+fn new_prepares_use_the_verified_roster_after_rotation_and_restart() {
+    use rcgen::SigningKey;
+
+    let mut trial = Lifecycle::new();
+    let anchor = trial.live.manifest.as_ref().unwrap().checkpoint.clone();
+    let mut checkpoint = anchor.clone();
+    checkpoint.position.index += 1;
+    checkpoint.predecessor = Some(anchor.id().unwrap());
+    // This is the committed checkpoint encoding consumed by Proof::verify.
+    let mut statement = b"canaveral/committed-control-checkpoint/1\0".to_vec();
+    serde_json::to_writer(&mut statement, &checkpoint).unwrap();
+    let signatures = [(
+        checkpoint.position.leader,
+        trial.signer.sign(&statement).unwrap(),
+    )]
+    .into();
+    let handoff = RosterHandoff {
+        anchor,
+        steps: vec![canaverald::control_proof::Proof {
+            checkpoint: checkpoint.clone(),
+            signatures,
+        }],
+    };
+    assert!(matches!(
+        trial.live.apply(Operation::Activate {
+            exact: None,
+            handoff: Box::new(handoff)
+        }),
+        Ok(Reply::Activated)
+    ));
+    let (_, heartbeat) = trial.prepare(None);
+    assert_eq!(heartbeat.policy.roster.index, checkpoint.position.index);
+
+    drop(trial.live);
+    let journal =
+        Journal::recover(&trial.root.path().join("sessions"), FencedSlice::fixture()).unwrap();
+    let recovered = Live::open(trial.root.path(), journal).unwrap();
+    assert_eq!(
+        recovered.trust.unwrap().configuration().roster.id.index,
+        checkpoint.position.index
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn export_systemd_startup_fixture() {
+    let Some(directory) = std::env::var_os("CANAVERAL_CI_SUPERVISOR_FIXTURE") else {
+        return;
+    };
+    let directory = PathBuf::from(directory);
+    let entry = super::super::tests::fixture(6, Uuid::from_u128(6_221), State::Running);
+    Journal::save(
+        &Journal::path(&directory, entry.exact.key.slot()),
+        &entry,
+        false,
+    )
+    .unwrap();
+    fs::write(
+        directory.join("generation"),
+        entry.exact.execution.execution_generation.to_string(),
+    )
+    .unwrap();
+    fs::write(
+        directory.join("canaveral-supervisor.service"),
+        canaveral_install::testing::supervisor_definition(),
+    )
+    .unwrap();
 }
