@@ -261,6 +261,18 @@ pub(crate) fn stage_host_contact(contact: HostContact) -> Staged {
     Staged::new(ContactId::new(contact.node.node_id), contact)
 }
 
+/// The execution generation reserved by a qualified replacement, if any.
+pub(crate) fn replacement_generation(
+    reader: &dyn Reader,
+    permit: Version,
+) -> StorageResult<Option<Uuid>> {
+    match reader.get(&RecordKey::ReplacementGeneration(permit))? {
+        Some(Record::LeaseExecution(generation)) => Ok(Some(generation)),
+        None => Ok(None),
+        _ => Err(StoreError::Corrupt),
+    }
+}
+
 /// Whether to apply the entire command at retirement durability. Node
 /// fences may release multiple VMs. An older permit can have a recorded
 /// stop and a live admission, so its release also needs this durability.
@@ -462,12 +474,10 @@ pub(crate) fn check_admission(
         }
         _ => return Ok(Err(LeaseRefusal::NotAdmitted)),
     };
-    match reader.get(&RecordKey::ReplacementGeneration(admission.permit_id))? {
-        Some(Record::LeaseExecution(generation))
-            if generation == execution.execution_generation => {}
-        Some(Record::LeaseExecution(_)) => return Ok(Err(LeaseRefusal::ExecutionMismatch)),
-        None => {}
-        _ => return Err(StoreError::Corrupt),
+    if replacement_generation(reader, admission.permit_id)?
+        .is_some_and(|generation| generation != execution.execution_generation)
+    {
+        return Ok(Err(LeaseRefusal::ExecutionMismatch));
     }
     match admission.binding {
         LeaseBinding::Vm => {

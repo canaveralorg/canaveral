@@ -205,6 +205,14 @@ pub enum QueryKind {
     PlanEphemeralAdmission,
     NodeDefaults,
     ExplainPlacement(crate::PlacementRequest),
+    ClusterVmOffers {
+        after: Option<Uuid>,
+    },
+    PlanClusterVm {
+        object: Object,
+        generation: Version,
+        observed_at: Timestamp,
+    },
     PlanPlacement {
         workload_id: Uuid,
         request: crate::PlacementRequest,
@@ -314,6 +322,10 @@ pub enum View {
     SetupUsable,
     PermanentReconcile {
         items: Vec<crate::PermanentReconcileItem>,
+        next_after: Option<Uuid>,
+    },
+    ClusterVmOffers {
+        offer: Option<Box<crate::ClusterVmOffer>>,
         next_after: Option<Uuid>,
     },
     PermanentExecution(Box<crate::PermanentExecution>),

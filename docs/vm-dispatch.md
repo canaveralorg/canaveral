@@ -12,8 +12,15 @@ deadlines.
 A cluster VM has `PermanentProtection::FailoverProtected` from its committed
 create. An absent marker means local placement. Control checks the committed VM
 role, host-only status, architecture, tenancy, permanent budget and recent
-contact before proposing work. It offers only committed work, with the exact
-reservation and permit. Initial placement, moves and replacements share dispatch.
+contact before proposing work. Initial placement uses the existing permanent
+placement scan and local-leader proposal path. It reads a reservation before
+issuing its permit. If no host matches, the VM detail shows
+`placement_blocked` / `no_eligible_host`. Initial placement requires a
+contact for the exact incarnation no more than 45 wall-clock seconds old,
+three enrolment report intervals. A future contact does not qualify.
+The enrolled daemon pages its committed offers over placement mTLS. Each offer
+reads the spec, permit, generation and any replacement execution UUID together.
+Initial placement, moves and replacements share dispatch.
 
 Before emitting a cluster VM create, unadmitted-permit withdrawal or loss-only
 release, the leader must wait for the committed VM dispatch gate. Activation

@@ -437,6 +437,23 @@ impl PlacementReconciler {
                 self.confirm_route_removal(store, replicated, signal, item.object)
                     .await?;
             }
+            if let Some(item) = items.first().filter(|item| {
+                matches!(
+                    item.object.collection,
+                    Collection::Permanent {
+                        resource_kind: PermanentKind::Vm,
+                        ..
+                    }
+                )
+            }) {
+                if replicated
+                    && store.leader_command_authority().await.is_ok()
+                    && store.vm_dispatch_enabled().await.unwrap_or(false)
+                {
+                    self.reconcile_cluster_vm(store, signal, item.object)
+                        .await?;
+                }
+            }
             self.current = items.first().and_then(|item| {
                 matches!(
                     item.object.collection,
@@ -470,6 +487,180 @@ impl PlacementReconciler {
             }
         }
         Ok(true)
+    }
+
+    async fn reconcile_cluster_vm(
+        &self,
+        store: &SqliteStore,
+        signal: Option<&ChangeSignal>,
+        object: Object,
+    ) -> Result<(), Failure> {
+        let replica = 0;
+        let View::PermanentExecution(view) = self
+            .read(store, QueryKind::PermanentExecution { object, replica })
+            .await?
+        else {
+            return Err(local("unexpected VM execution state"));
+        };
+        if view.protection != PermanentProtection::FailoverProtected {
+            return Ok(());
+        }
+        let generation = view.resource.generation;
+        let deleting = view.resource.state == PermanentState::Deleting;
+        let finished = view.permit.is_some_and(|permit| {
+            view.reservation
+                .is_some_and(|slot| slot.node == permit.node)
+                && permit.reservation_revision == view.reservation_revision
+                && view.resource.observed.iter().any(|report| {
+                    report.permit_id == permit.id
+                        && report.state == ReplicaState::Stopped
+                        && report.stop_evidence.is_some()
+                })
+        });
+        if deleting
+            || finished
+            || view
+                .reservation
+                .is_some_and(|slot| slot.generation != generation)
+        {
+            return self
+                .release_cluster_vm(store, signal, object, &view, deleting)
+                .await;
+        }
+        if view.restart_blocked {
+            return Ok(());
+        }
+        let mutation = match view.reservation {
+            Some(reservation) if reservation.generation == generation => {
+                if view.permit.is_some_and(|permit| {
+                    permit.node == reservation.node
+                        && permit.generation == generation
+                        && permit.reservation_revision == view.reservation_revision
+                }) {
+                    return Ok(());
+                }
+                Mutation::PermitPermanentReport {
+                    object,
+                    replica,
+                    generation,
+                    node: reservation.node,
+                }
+            }
+            Some(_) => return Ok(()),
+            None => {
+                let decision = self
+                    .read(
+                        store,
+                        QueryKind::PlanClusterVm {
+                            object,
+                            generation,
+                            observed_at: crate::node_enrolment::now(),
+                        },
+                    )
+                    .await?;
+                match decision {
+                    View::PlacementDecision(PlacementDecision::Place {
+                        node,
+                        expected_revision,
+                        ..
+                    }) => Mutation::AssignPermanent {
+                        object,
+                        replica,
+                        generation,
+                        node,
+                        expected_revision,
+                    },
+                    View::PlacementDecision(PlacementDecision::Blocked { .. }) => return Ok(()),
+                    _ => return Err(local("unexpected VM placement decision")),
+                }
+            }
+        };
+        self.submit_cluster_vm(store, signal, mutation).await?;
+        Ok(())
+    }
+
+    async fn release_cluster_vm(
+        &self,
+        store: &SqliteStore,
+        signal: Option<&ChangeSignal>,
+        object: Object,
+        view: &PermanentExecution,
+        deleting: bool,
+    ) -> Result<(), Failure> {
+        let Some(slot) = view.reservation else {
+            if deleting {
+                self.submit_cluster_vm(store, signal, Mutation::ConfirmPermanentRemoval { object })
+                    .await?;
+            }
+            return Ok(());
+        };
+        if let Some(permit) = view.permit.filter(|permit| {
+            permit.node == slot.node
+                && permit.generation == slot.generation
+                && permit.reservation_revision == view.reservation_revision
+        }) {
+            let work = PermanentWork {
+                object,
+                replica: 0,
+                permit,
+            };
+            if !matches!(
+                self.submit_cluster_vm(store, signal, Mutation::WithdrawUnadmittedVm { work })
+                    .await?,
+                Applied::Rejected(ErrorCode::PermanentBusy)
+            ) {
+                return Ok(());
+            }
+        }
+        let View::CapacityLedger(ledger) = store
+            .read(Query {
+                actor: Actor::Internal,
+                at: 0,
+                kind: QueryKind::CapacityLedger { node: slot.node },
+            })
+            .await
+            .map_err(|_| Failure::Network)?
+            .map_err(Failure::Api)?
+            .value
+        else {
+            return Err(local("unexpected VM capacity ledger"));
+        };
+        // Domain apply requires exact stop evidence whenever a permit was admitted.
+        self.submit_cluster_vm(
+            store,
+            signal,
+            Mutation::Unassign {
+                node: slot.node,
+                workload_id: permanent_assignment(object, 0),
+                expected_revision: ledger.revision,
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn submit_cluster_vm(
+        &self,
+        store: &SqliteStore,
+        signal: Option<&ChangeSignal>,
+        mutation: Mutation,
+    ) -> Result<Applied, Failure> {
+        let (_, Outcome::V1(applied)) = store
+            .propose_local_with_index(Command::V2(CommandV2 {
+                actor: Actor::Node(self.controller),
+                at: 0,
+                operation: None,
+                if_match: None,
+                mutation,
+            }))
+            .await
+            .map_err(|_| Failure::Network)?;
+        if !matches!(applied, Applied::Rejected(_)) {
+            if let Some(signal) = signal {
+                signal.notify();
+            }
+        }
+        Ok(applied)
     }
 
     /// One look at a slot: read its committed state and submit at most one

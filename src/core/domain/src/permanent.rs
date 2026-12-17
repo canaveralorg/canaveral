@@ -292,6 +292,15 @@ pub struct PermanentSlot {
     pub generation: Version,
 }
 
+/// An enrolled VM host's committed launch inputs read together.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClusterVmOffer {
+    pub work: crate::PermanentWork,
+    pub spec: VmSpec,
+    pub replacement: Option<Uuid>,
+}
+
 /// Linearizable view for a scheduler or the node holding this execution grant.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PermanentExecution {
