@@ -116,6 +116,8 @@ LossCommit inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:Pref
 LossCommitInherited inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:Spec
 LossCommitOverwrite inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:Spec
 LossCommitRenewed inv:ExactCommit inv:ExactCredits inv:Guarantee inv:PinsExact inv:PrefixAgreement inv:RecordsExact spec:Spec
+LossComposition inv:ExactCommit inv:ExactMatch inv:MajorityAfterDrain inv:PinsExact inv:RecordedAfterDrain inv:ReplacementAfterDrain spec:Spec
+LossCompositionCompletion spec:Spec
 LossDrain inv:Guarantee spec:Spec
 LossDrainTurnover inv:Guarantee spec:Spec
 LossDrainTurnoverWake inv:Guarantee spec:Spec
@@ -312,6 +314,21 @@ proofs() {
     check LossTurnover LossTurnover confirm-before-apply Assigned
     for target in NoInstallationBoundTurnover NoCutoffBoundTurnover; do
         check LossTurnover LossTurnover none "$target" "$target"
+    done
+    for mutation in promise-ignores-pins skip-install; do
+        check LossCompositionCompletion LossComposition "$mutation" MajorityAfterDrain MajorityAfterDrain
+        check LossCompositionCompletion LossComposition "$mutation" ReplacementAfterDrain ReplacementAfterDrain
+    done
+    for mutation in omit-tail old-cutoff ignore-reservation; do
+        check LossCompositionCompletion LossComposition "$mutation" ReplacementAfterDrain ReplacementAfterDrain
+    done
+    check LossCompositionCompletion LossComposition minority-commit CompletedExactCommit CompletedExactCommit
+    for mutation in volatile-pin drop-overwritten-pin snapshot-drops-history; do
+        check LossCompositionCompletion LossComposition "$mutation" CompletedPinsExact CompletedPinsExact
+    done
+    for target in NoCrashRetry NoSnapshotRetry NoInheritedLoss NoDeferredLoss \
+            NoPinnedPromise NoChainedPromise NoDeposedGrant; do
+        check LossCompositionCompletion LossComposition none "$target" "$target"
     done
     check LossReplay LossReplay none pass
     for mutation in lose-sample lose-pending torn-row; do
@@ -615,9 +632,10 @@ run_suite() (
 dispatch() {
     mode=$1
     case "$mode" in
-        fast) run_suite positive; run_suite mutations; run_suite witnesses ;;
-        full) dispatch proofs; dispatch projection ;;
+        fast) dispatch proofs; dispatch loss-composition; dispatch mutations; dispatch witnesses ;;
+        full) dispatch proofs; dispatch loss-composition; dispatch projection ;;
         proofs) run_suite positive ;;
+        loss-composition) check LossComposition LossComposition none pass ;;
         projection)
             check RaftProjectionFree RaftLease none pass
             check RaftProjectionPair RaftLease none pass
@@ -635,11 +653,12 @@ case "${1:-fast}" in
     inventory)
         inventory=true
         dispatch proofs
+        dispatch loss-composition
         dispatch projection
         dispatch mutations
         dispatch witnesses
         ;;
-    fast|full|proofs|projection|mutations|witnesses|soak)
+    fast|full|proofs|loss-composition|projection|mutations|witnesses|soak)
         prepare
         dispatch "${1:-fast}"
         ;;
@@ -648,6 +667,6 @@ case "${1:-fast}" in
         prepare
         dispatch "$@"
         ;;
-    *) printf 'Usage: %s [fast|full|proofs|projection|mutations|witnesses|soak|inventory|tlc-revision|one NAME MODULE MUTATION EXPECTED [INVARIANT]]\n' "$0" >&2
+    *) printf 'Usage: %s [fast|full|proofs|loss-composition|projection|mutations|witnesses|soak|inventory|tlc-revision|one NAME MODULE MUTATION EXPECTED [INVARIANT]]\n' "$0" >&2
        exit 2 ;;
 esac

@@ -3324,6 +3324,40 @@ coverage:
           - lease-model::witnesses/LossTurnover/none/NoInstallationBoundTurnover/NoInstallationBoundTurnover
           - lease-model::witnesses/LossTurnover/none/NoCutoffBoundTurnover/NoCutoffBoundTurnover
   - capabilities:
+      - feature:lease-model-composed-loss
+    checks:
+      - job: core/lease-loss-composition
+        tests:
+          - lease-model::loss-composition/LossComposition/none/pass
+  - capabilities:
+      - feature:lease-model-composed-loss-mutations
+    checks:
+      - job: core/lease-mutations
+        tests:
+          - lease-model::mutations/LossCompositionCompletion/promise-ignores-pins/MajorityAfterDrain/MajorityAfterDrain
+          - lease-model::mutations/LossCompositionCompletion/promise-ignores-pins/ReplacementAfterDrain/ReplacementAfterDrain
+          - lease-model::mutations/LossCompositionCompletion/skip-install/MajorityAfterDrain/MajorityAfterDrain
+          - lease-model::mutations/LossCompositionCompletion/skip-install/ReplacementAfterDrain/ReplacementAfterDrain
+          - lease-model::mutations/LossCompositionCompletion/omit-tail/ReplacementAfterDrain/ReplacementAfterDrain
+          - lease-model::mutations/LossCompositionCompletion/old-cutoff/ReplacementAfterDrain/ReplacementAfterDrain
+          - lease-model::mutations/LossCompositionCompletion/ignore-reservation/ReplacementAfterDrain/ReplacementAfterDrain
+          - lease-model::mutations/LossCompositionCompletion/minority-commit/CompletedExactCommit/CompletedExactCommit
+          - lease-model::mutations/LossCompositionCompletion/volatile-pin/CompletedPinsExact/CompletedPinsExact
+          - lease-model::mutations/LossCompositionCompletion/drop-overwritten-pin/CompletedPinsExact/CompletedPinsExact
+          - lease-model::mutations/LossCompositionCompletion/snapshot-drops-history/CompletedPinsExact/CompletedPinsExact
+  - capabilities:
+      - feature:lease-model-composed-loss-witnesses
+    checks:
+      - job: core/lease-witnesses
+        tests:
+          - lease-model::witnesses/LossCompositionCompletion/none/NoCrashRetry/NoCrashRetry
+          - lease-model::witnesses/LossCompositionCompletion/none/NoSnapshotRetry/NoSnapshotRetry
+          - lease-model::witnesses/LossCompositionCompletion/none/NoInheritedLoss/NoInheritedLoss
+          - lease-model::witnesses/LossCompositionCompletion/none/NoDeferredLoss/NoDeferredLoss
+          - lease-model::witnesses/LossCompositionCompletion/none/NoPinnedPromise/NoPinnedPromise
+          - lease-model::witnesses/LossCompositionCompletion/none/NoChainedPromise/NoChainedPromise
+          - lease-model::witnesses/LossCompositionCompletion/none/NoDeposedGrant/NoDeposedGrant
+  - capabilities:
       - feature:lease-model-scheduled-loss-recovery
     checks:
       - job: core/lease-proofs
@@ -13013,7 +13047,7 @@ unhosted:
 uncovered:
   # These packages remain gated in the lease acceptance table.
   - capability: feature:lease-declare-loss
-    reason: LossCommit checks timed quorum commitment and exact pin retirement. LossReplay combines two renewals, restart and two-phase loss through inheritance or retry in scheduled runs. General store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
+    reason: LossComposition checks bounded interleavings of two renewals, two elections, a voter fault and durable loss commitment. General store recovery, asynchronous quorum contact, native fencing and safe readmission remain open.
   - capability: feature:lease-promises
     reason: Fixed two-voter mixed safety at fixed rate extremes and probe/retry progress from stabilization pass in the models. The authenticated follower-solicited proof, durable retry interface and three-voter and joint composition still need actual transport integration.
   - capability: feature:lease-maintenance-authority
