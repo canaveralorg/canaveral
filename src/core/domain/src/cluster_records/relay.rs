@@ -262,6 +262,7 @@ fn credential_authorized(mutation: &Mutation) -> bool {
         | Mutation::FailEphemeral { .. }
         | Mutation::DestroyEphemeral { .. }
         | Mutation::AssignPermanent { .. }
+        | Mutation::WithdrawUnadmittedVm { .. }
         | Mutation::SetPermanentProtection { .. }
         | Mutation::UpdatePermanentRun { .. }
         | Mutation::ReportServiceProbe { .. }
@@ -311,6 +312,7 @@ fn credential_authorized(mutation: &Mutation) -> bool {
         | Mutation::ReleaseEphemeral { .. }
         | Mutation::IssueLeaseKey { .. }
         | Mutation::CreatePermanent { .. }
+        | Mutation::CreateClusterVm { .. }
         | Mutation::EditPermanent { .. }
         | Mutation::DeletePermanent { .. }
         | Mutation::ManagePermanent { .. }

@@ -15,7 +15,7 @@ pub(super) use cluster::view as cluster_view;
 // Cluster's reservation port for Environment, with `cluster_view::node_at`,
 // `assignment_reserved` and `compose::cluster`'s assignment handoff.
 pub(super) use cluster::{
-    could_ever_place, expect_ledger_revision, mark_replaced_vm_fenced, placement_nodes,
+    could_ever_place, expect_ledger_revision, fence_vm_permit, placement_nodes,
     replacement_reservation,
 };
 // Only `compose::cluster` calls Cluster's own command handler.
@@ -239,7 +239,7 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
         RefreshPermanentVolumes { object, .. } => {
             return permanent::internal_path(object, "volume-status")
         }
-        CreatePermanent { object, .. } => {
+        CreatePermanent { object, .. } | CreateClusterVm { object, .. } => {
             return permanent::path(object, "PUT", Action::WritePermanent)
         }
         EditPermanent { object, .. } => {
@@ -299,6 +299,7 @@ pub(super) fn mutation_access(mutation: &Mutation) -> Decision<Access> {
             return Ok(cluster::internal_access("publish-control-ca", node.node_id))
         }
         AssignPermanent { object, .. } => return permanent::internal_path(object, "assign"),
+        WithdrawUnadmittedVm { work } => return permanent::internal_path(work.object, "withdraw"),
         Assign { .. } | Unassign { .. } => {
             return Ok(cluster::internal_access("scheduler", Uuid::nil()))
         }
@@ -614,6 +615,7 @@ pub(super) fn prepare(
         | Mutation::GrantVolumeAttachments { .. }
         | Mutation::RefreshPermanentVolumes { .. } => storage::prepare(reader, identity, command),
         Mutation::CreatePermanent { .. }
+        | Mutation::CreateClusterVm { .. }
         | Mutation::EditPermanent { .. }
         | Mutation::DeletePermanent { .. }
         | Mutation::ManagePermanent { .. }

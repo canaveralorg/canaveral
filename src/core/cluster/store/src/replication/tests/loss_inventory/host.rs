@@ -8,6 +8,14 @@ use canaveral_domain::{
 
 /// Place three VM replicas on the same host enrolled after the voter roster is pinned.
 pub(super) async fn placed(store: &SqliteStore) -> [VmExecutionFixture; 3] {
+    place(store, false).await
+}
+
+pub(super) async fn placed_cluster(store: &SqliteStore) -> [VmExecutionFixture; 3] {
+    place(store, true).await
+}
+
+async fn place(store: &SqliteStore, clustered: bool) -> [VmExecutionFixture; 3] {
     let at = committed_clock(store).await;
     let View::Resource(Resource::Node(local)) = store
         .read(Query {
@@ -151,7 +159,24 @@ pub(super) async fn placed(store: &SqliteStore) -> [VmExecutionFixture; 3] {
 
     let mut fixtures = Vec::with_capacity(plans.len());
     for plan in plans {
-        applied(plan.create()).await;
+        let mut create = plan.create();
+        if clustered {
+            let Command::V2(body) = &mut create;
+            let Mutation::CreatePermanent {
+                object,
+                spec,
+                manager,
+            } = body.mutation.clone()
+            else {
+                unreachable!();
+            };
+            body.mutation = Mutation::CreateClusterVm {
+                object,
+                spec,
+                manager,
+            };
+        }
+        applied(create).await;
         let Applied::Resource(Resource::Node(assigned)) =
             applied(plan.assign(host.cluster.ledger_revision)).await
         else {
@@ -161,7 +186,24 @@ pub(super) async fn placed(store: &SqliteStore) -> [VmExecutionFixture; 3] {
         let Applied::PermanentPermit(permit) = applied(plan.permit()).await else {
             panic!("no VM permit");
         };
-        fixtures.push(plan.placed(permit));
+        if clustered {
+            assert_eq!(
+                permit.protection,
+                canaveral_domain::PermanentProtection::FailoverProtected
+            );
+            assert_eq!(permit.node, plan.node);
+            assert!(permit.reservation_revision.is_some());
+            fixtures.push(VmExecutionFixture {
+                object: plan.object,
+                replica: 0,
+                workload_id: plan.workload_id(),
+                permit,
+                generation: permit.generation,
+                node: plan.node,
+            });
+        } else {
+            fixtures.push(plan.placed(permit));
+        }
     }
     fixtures.try_into().unwrap()
 }
