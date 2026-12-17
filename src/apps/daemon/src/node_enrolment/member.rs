@@ -737,7 +737,7 @@ pub(crate) async fn run_member(
         }) => Ok(()),
         _ = super::ingress::drive(
             directory, subject, services.ingress,
-            |controller| mesh::probe_grant(&ingress_probe, controller),
+            |controller| mesh::probe_live_grant(&ingress_probe, controller),
             |request| {
                 let state = ingress_latest.borrow().clone();
                 async move { contact_ingress(&state, key, request).await }
@@ -1524,7 +1524,9 @@ pub(super) async fn contact_placement(
         #[cfg(test)]
         let expected = if matches!(
             &request,
-            placement::Request::AuthorizeVm { .. } | placement::Request::ReportVmStop { .. }
+            placement::Request::AuthorizeVm { .. }
+                | placement::Request::ReportVmStop { .. }
+                | placement::Request::AbandonVmStart { .. }
         ) && state.authorities.len() == 4
             && state.checkpoint.as_ref().is_some_and(|checkpoint| {
                 checkpoint.validates_pins(state.installation_id, &state.authorities)

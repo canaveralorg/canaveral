@@ -79,7 +79,7 @@ pub(super) async fn reply(
         .find(|host| host.id == node.node_id)
         .ok_or_else(crypto_error)?;
     let mut certificate = None;
-    let projection = match request {
+    let (projection, mesh_revision) = match request {
         ingress::Request::Snapshot {
             observations,
             challenge_ack,
@@ -88,26 +88,33 @@ pub(super) async fn reply(
             if !store.ephemeral_clock_available().await.unwrap_or(false) {
                 return Err(Failure::Api(ErrorCode::ServiceClockUnavailable));
             }
-            let Applied::IngressProjection(projection) = propose(
-                store.as_ref(),
-                services.signal,
-                Actor::Node(node),
-                Mutation::IssueIngressProjection {
-                    node,
-                    identity_revision: host.cluster.identity.revision,
-                    observations,
-                    challenge_ack,
-                },
-                None,
-            )
-            .await?
-            else {
-                return Err(crypto_error());
+            let (index, Outcome::V1(outcome)) = store
+                .propose_local_with_index(Command::V2(CommandV2 {
+                    actor: Actor::Node(node),
+                    at: now(),
+                    operation: None,
+                    if_match: None,
+                    mutation: Mutation::IssueIngressProjection {
+                        node,
+                        identity_revision: host.cluster.identity.revision,
+                        observations,
+                        challenge_ack,
+                    },
+                }))
+                .await
+                .map_err(|_| Failure::Api(ErrorCode::Unavailable))?;
+            if let Some(signal) = services.signal {
+                signal.notify();
+            }
+            let projection = match outcome {
+                Applied::IngressProjection(projection) => projection,
+                Applied::Rejected(code) => return Err(Failure::Api(code)),
+                _ => return Err(crypto_error()),
             };
             if !store.ephemeral_clock_available().await.unwrap_or(false) {
                 return Err(Failure::Api(ErrorCode::ServiceClockUnavailable));
             }
-            Some(projection)
+            (Some(projection), Some(index))
         }
         ingress::Request::Certificate { listener, .. } => {
             if !store.ephemeral_clock_available().await.unwrap_or(false) {
@@ -156,7 +163,7 @@ pub(super) async fn reply(
                 chain_pem: material.chain_pem,
                 private_key,
             });
-            None
+            (None, None)
         }
         ingress::Request::Withdrawn { withdrawal, .. } => {
             let mutation = Mutation::ConfirmIngressWithdrawal {
@@ -176,13 +183,14 @@ pub(super) async fn reply(
                 Some(Operation { id, fingerprint }),
             )
             .await?;
-            None
+            (None, None)
         }
     };
     Ok(ingress::Reply {
         nonce,
         recipient: subject,
         controller: services.ca.node,
+        mesh_revision,
         projection,
         certificate,
     })

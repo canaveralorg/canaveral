@@ -163,6 +163,30 @@ jq -e 'select(.state == "inert")' <<<"$publication"
 
 A route is deleted only after its publication is withdrawn. A deleted route stays `Deleting` until control confirms its removal, which the control daemon does on its reconciliation scan once Network holds no claim or hostname for it. While a claim or hostname still holds the route, the confirmation is refused with `ingress_withdrawal_pending` and control tries again on a later pass.
 
+### Lease expiry and reconnect
+
+The Linux executor bounds its packet gates by the mesh worker's absolute
+deadline on the same suspend-counting boot clock. The listener and flow
+cutoffs can end earlier. After expiry, the mesh worker needs a challenge
+sent at or after the cutoff, and it installs and reads back the current
+peer plan before it reopens its gate.
+
+The authenticated ingress snapshot reply carries `meshRevision`, the
+Raft index at which the ingress projection committed.
+Ingress first restricts existing listeners and flows to the committed
+projection. It prepares new packet gates only if that snapshot covers the
+mesh grant's position, which the worker reports with the local deadline.
+If the mesh grant advances during the fetch, a snapshot from before its
+position can still restrict traffic. Renewing requires the next snapshot
+to cover that position. Missing position evidence or a clock-origin
+mismatch prevents activation.
+
+During a rolling upgrade, an upgraded ingress node refuses snapshots from
+older controllers that omit `meshRevision`. An older ingress node rejects
+the new field. Coordinate the controller, ingress node and its mesh worker
+upgrade for each serving path so both the snapshot and the grant carry
+position evidence.
+
 ## Claim a hostname
 
 The hostname workflow reserves web ports, records the project claim, and

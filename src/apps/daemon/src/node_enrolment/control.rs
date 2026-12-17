@@ -1686,7 +1686,8 @@ async fn placement_reply(
             if !services.replicated || !services.renewal.enabled() {
                 return Err(Failure::Api(ErrorCode::Unavailable));
             }
-            if nonce.is_nil() || work.node() != subject.actor() {
+            if nonce.is_nil() || work.node() != subject.actor() || heartbeat.request.challenge == 0
+            {
                 return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
             }
             let execution = renewal::execution(*heartbeat);
@@ -1703,7 +1704,10 @@ async fn placement_reply(
                 Actor::Node(subject.actor()),
                 Mutation::UpdatePermanentRun {
                     work,
-                    update: canaveral_domain::PermanentRunUpdate::AbandonVmStart { execution },
+                    update: canaveral_domain::PermanentRunUpdate::AbandonVmStart {
+                        execution,
+                        start_challenge: Some(heartbeat.request.challenge),
+                    },
                 },
                 Some(Operation { id, fingerprint }),
             )
@@ -3342,7 +3346,7 @@ mod tests {
         let (probe, mut probes) = mesh::probe_channel();
         let probe_task = tokio::spawn(async move {
             while let Some((_, response)) = probes.recv().await {
-                let _ = response.send(Some(15_000));
+                let _ = response.send(Some(mesh::placement_test_grant(15_000)));
             }
         });
         let state = MemberState::placement_fixture(endpoint, trusted[0].clone(), certificate);
@@ -3720,7 +3724,7 @@ mod tests {
         let probe_task = tokio::spawn(async move {
             while let Some((target, response)) = probes.recv().await {
                 assert_eq!(target, controller.node_id);
-                let _ = response.send(Some(15_000));
+                let _ = response.send(Some(mesh::placement_test_grant(15_000)));
             }
         });
         let poll = || placement::Request::Poll {

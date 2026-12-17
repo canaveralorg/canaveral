@@ -1295,7 +1295,10 @@ fn apply_run_update(
         _ => ExitObservation::Member,
     };
     let update = match change {
-        RunChange::Update(PermanentRunUpdate::AbandonVmStart { execution }) => {
+        RunChange::Update(PermanentRunUpdate::AbandonVmStart {
+            execution,
+            start_challenge,
+        }) => {
             let Some(value) = value.as_ref() else {
                 return Err(ErrorCode::PermanentReportAuthority.into());
             };
@@ -1320,7 +1323,21 @@ fn apply_run_update(
             {
                 return Err(ErrorCode::PermanentReportAuthority.into());
             }
-            if !unobserved || run.hold.is_some() {
+            // The first grant can be lost before dispatch. A different
+            // challenge requires the supervisor to have run and armed the VM.
+            if !unobserved
+                || run.hold.is_some()
+                || crate::cluster_records::ledger(
+                    &plan.view(reader),
+                    execution.execution_generation,
+                )?
+                .is_some_and(|entry| {
+                    entry.admission().execution == execution
+                        && entry.admission().permit_id == work.permit.id
+                        && start_challenge
+                            .is_some_and(|challenge| entry.renewed_after_start(challenge))
+                })
+            {
                 return Err(ErrorCode::PermanentBusy.into());
             }
             // A committed stop also makes a delayed first admission for this

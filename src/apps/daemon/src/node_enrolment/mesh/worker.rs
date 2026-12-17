@@ -573,6 +573,7 @@ mod native {
                 kernel_deadline: running
                     .deadline
                     .map(|deadline| (running.clock.boot_id(), deadline)),
+                grant_revision: running.observed_revision,
                 needs_operator: None,
             }
         }

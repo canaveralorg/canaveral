@@ -1,5 +1,5 @@
 use super::*;
-use canaverald::ingress::{Clock, Platform, Refusal, Report};
+use canaverald::ingress::{Clock, Horizon, Platform, Refusal, Report};
 use std::collections::{BTreeMap, BTreeSet};
 
 // Up to 512 TCP publications plus bounded HTTP-01 grants with explicit addresses.
@@ -41,6 +41,9 @@ pub(super) struct Reply {
     pub recipient: SubjectId,
     pub controller: NodeActor,
     pub projection: Option<Box<IngressProjection>>,
+    /// The exact Raft index at which the ingress projection committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<CertificateDelivery>,
 }
@@ -92,6 +95,7 @@ impl Reply {
             && self.recipient == recipient
             && self.controller == controller
             && self.projection.is_none()
+            && self.mesh_revision.is_none()
             && self
                 .certificate
                 .as_ref()
@@ -110,11 +114,37 @@ impl Reply {
             && self.controller == controller
             && self.certificate.is_none()
             && self.projection.is_some() == snapshot
+            && self.mesh_revision.is_some() == snapshot
             && self.projection.as_ref().is_none_or(|projection| {
                 projection.version == INGRESS_PROJECTION_VERSION
                     && projection.node == recipient.actor()
             })
     }
+}
+
+fn lease_horizon(
+    clock: &dyn Clock,
+    boot: Uuid,
+    sent: u64,
+    mesh_revision: Option<u64>,
+    grant: mesh::Grant,
+) -> Option<Horizon> {
+    let (observed_boot, now) = clock.sample()?;
+    let deadline: u64 = grant.deadline.as_nanos().try_into().ok()?;
+    let remaining = deadline.checked_sub(now)?;
+    if boot != grant.boot
+        || boot != observed_boot
+        || now < sent
+        || mesh_revision? < grant.revision?
+        || remaining < INGRESS_ACTIVATION_MARGIN_SECONDS * 1_000_000_000
+    {
+        return None;
+    }
+    Some(Horizon {
+        boot,
+        sent_nanos: sent,
+        lease_deadline_nanos: deadline,
+    })
 }
 
 pub(super) async fn exchange(
@@ -196,7 +226,7 @@ pub(super) async fn drive<F, Fut, P, Probe>(
     F: FnMut(Request) -> Fut,
     Fut: std::future::Future<Output = Result<Reply, Failure>>,
     P: FnMut(Uuid) -> Probe,
-    Probe: std::future::Future<Output = Option<u64>>,
+    Probe: std::future::Future<Output = Option<mesh::Grant>>,
 {
     let Some(platform) = platform else {
         return std::future::pending::<()>().await;
@@ -206,6 +236,7 @@ pub(super) async fn drive<F, Fut, P, Probe>(
         recipient,
         platform,
         || canaveral_supervisor::BootClock::open().map(|clock| Arc::new(clock) as Arc<dyn Clock>),
+        || rustix::process::getrlimit(rustix::process::Resource::Nofile).current,
         probe,
         contact,
     )
@@ -217,13 +248,14 @@ async fn drive_platform<F, Fut, P, Probe>(
     recipient: SubjectId,
     platform: Arc<dyn Platform>,
     open_clock: impl Fn() -> Option<Arc<dyn Clock>>,
+    read_descriptor_limit: impl Fn() -> Option<u64>,
     mut probe: P,
     mut contact: F,
 ) where
     F: FnMut(Request) -> Fut,
     Fut: std::future::Future<Output = Result<Reply, Failure>>,
     P: FnMut(Uuid) -> Probe,
-    Probe: std::future::Future<Output = Option<u64>>,
+    Probe: std::future::Future<Output = Option<mesh::Grant>>,
 {
     let mut retry = Duration::from_millis(700);
     loop {
@@ -233,6 +265,7 @@ async fn drive_platform<F, Fut, P, Probe>(
                 recipient,
                 platform.clone(),
                 clock,
+                read_descriptor_limit(),
                 &mut probe,
                 &mut contact,
             )
@@ -290,6 +323,7 @@ async fn run<F, Fut, P, Probe>(
     recipient: SubjectId,
     platform: Arc<dyn Platform>,
     clock: Arc<dyn Clock>,
+    descriptor_limit: Option<u64>,
     mut probe: P,
     contact: &mut F,
 ) -> Result<(), Failure>
@@ -297,14 +331,13 @@ where
     F: FnMut(Request) -> Fut,
     Fut: std::future::Future<Output = Result<Reply, Failure>>,
     P: FnMut(Uuid) -> Probe,
-    Probe: std::future::Future<Output = Option<u64>>,
+    Probe: std::future::Future<Output = Option<mesh::Grant>>,
 {
-    use canaverald::ingress::{Engine, Horizon};
+    use canaverald::ingress::Engine;
     let engine = Engine::spawn(recipient.actor(), clock.clone(), platform.connector())
         .map_err(|_| local("could not start ingress forwarding reactor"))?;
     let file = directory.join("ingress-withdrawals.json");
     let (mut journal, mut created) = load_withdrawals(&file, recipient)?;
-    let descriptor_limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
     let mut capacity_refused = false;
     let mut cadence = Duration::from_millis(INGRESS_FASTEST_REFRESH_MILLIS);
     let mut observations = IngressObservations::default();
@@ -383,24 +416,14 @@ where
                 }));
             continue;
         }
-        let Some((probe_boot, probe_start)) = clock.sample() else {
+        let Some(grant) = probe(reply.controller.node_id).await else {
             continue;
         };
-        let Some(remaining) = probe(reply.controller.node_id).await else {
-            continue;
-        };
-        if probe_boot != boot || remaining < INGRESS_ACTIVATION_MARGIN_SECONDS * 1000 {
-            continue;
-        }
-        let Some(lease_deadline_nanos) =
-            probe_start.checked_add(remaining.saturating_mul(1_000_000))
+        // Restriction above may close old streams even when the new grant
+        // cannot be used. No packet gate is prepared until catch-up succeeds.
+        let Some(horizon) = lease_horizon(clock.as_ref(), boot, sent, reply.mesh_revision, grant)
         else {
             continue;
-        };
-        let horizon = Horizon {
-            boot,
-            sent_nanos: sent,
-            lease_deadline_nanos,
         };
         projection.publications.retain(|publication| {
             !journal.pending.contains(&IngressRetirement {
@@ -463,6 +486,54 @@ fn complete_observations(
 mod tests {
     use super::*;
     use std::{future::Future, pin::Pin};
+
+    #[test]
+    fn ingress_renews_only_after_the_snapshot_covers_the_mesh_grant() {
+        let boot = Uuid::from_u128(1);
+        let sent = Duration::from_secs(20).as_nanos() as u64;
+        let grant = |revision, deadline| mesh::Grant {
+            boot,
+            deadline: Duration::from_secs(deadline),
+            revision,
+            remaining_ms: 20_000,
+        };
+        let clock = |now| (boot, Duration::from_secs(now).as_nanos() as u64);
+
+        assert!(lease_horizon(
+            &FixedClock(clock(20)),
+            boot,
+            sent,
+            Some(11),
+            grant(Some(11), 20)
+        )
+        .is_none());
+        // A newly available mesh grant cannot extend the snapshot held back
+        // before revision 12 revoked a backend.
+        let renewed = grant(Some(12), 40);
+        assert!(lease_horizon(&FixedClock(clock(21)), boot, sent, Some(11), renewed).is_none());
+        assert!(lease_horizon(&FixedClock(clock(21)), boot, sent, None, renewed).is_none());
+        assert!(lease_horizon(
+            &FixedClock(clock(21)),
+            boot,
+            sent,
+            Some(12),
+            grant(None, 40)
+        )
+        .is_none());
+        let horizon = lease_horizon(&FixedClock(clock(21)), boot, sent, Some(12), renewed).unwrap();
+        assert_eq!(horizon.lease_deadline_nanos, clock(40).1);
+        assert!(lease_horizon(&FixedClock(clock(19)), boot, sent, Some(12), renewed).is_none());
+        let rebooted = FixedClock((Uuid::from_u128(2), clock(21).1));
+        assert!(lease_horizon(&rebooted, boot, sent, Some(12), renewed).is_none());
+    }
+
+    struct FixedClock((Uuid, u64));
+
+    impl Clock for FixedClock {
+        fn sample(&self) -> Option<(Uuid, u64)> {
+            Some(self.0)
+        }
+    }
 
     #[test]
     fn ingress_reports_every_listener_in_one_bounded_request() {
@@ -621,7 +692,8 @@ mod tests {
         }
     }
 
-    struct TestPlatform;
+    #[derive(Default)]
+    struct TestPlatform(Option<tokio::sync::mpsc::UnboundedSender<IngressProjection>>);
 
     impl canaverald::ingress::Connector for TestPlatform {
         fn connect<'a>(
@@ -636,12 +708,12 @@ mod tests {
 
     impl canaverald::ingress::Platform for TestPlatform {
         fn connector(&self) -> Arc<dyn canaverald::ingress::Connector> {
-            Arc::new(Self)
+            Arc::new(Self::default())
         }
 
         fn prepare<'a>(
             &'a self,
-            _: &'a IngressProjection,
+            projection: &'a IngressProjection,
             _: canaverald::ingress::Horizon,
             _: &'a [canaverald::ingress::BoundAddress],
         ) -> Pin<
@@ -651,14 +723,27 @@ mod tests {
                     + 'a,
             >,
         > {
-            unreachable!("the fixture stops at the snapshot request")
+            self.0
+                .as_ref()
+                .expect("the fixture stops at the snapshot request")
+                .send(projection.clone())
+                .unwrap();
+            Box::pin(std::future::ready(Ok(canaverald::ingress::PreparedPorts {
+                ports: Vec::new(),
+                gates: BTreeMap::new(),
+                address_in_use: BTreeSet::new(),
+            })))
         }
 
         fn withdrawn(
             &self,
             _: IngressRetirement,
         ) -> Pin<Box<dyn Future<Output = std::io::Result<()>> + Send + '_>> {
-            unreachable!("no ingress routes to withdraw in this test")
+            assert!(
+                self.0.is_some(),
+                "no ingress routes to withdraw in this test"
+            );
+            Box::pin(std::future::ready(Ok(())))
         }
     }
 
@@ -678,8 +763,9 @@ mod tests {
         let driving = drive_platform(
             directory.path(),
             recipient,
-            Arc::new(TestPlatform),
+            Arc::new(TestPlatform::default()),
             || Some(Arc::new(TestClock)),
+            || None,
             |_| std::future::ready(None),
             |request| {
                 assert!(matches!(request, Request::Snapshot { .. }));
@@ -704,6 +790,147 @@ mod tests {
         tokio::select! {
             _ = driving => panic!("ingress driver exited"),
             _ = verify => {}
+        }
+    }
+
+    async fn driver_step<T>(events: &mut tokio::sync::mpsc::UnboundedReceiver<T>, step: &str) -> T {
+        tokio::time::timeout(Duration::from_secs(30), events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {step}"))
+            .unwrap_or_else(|| panic!("driver closed the channel before {step}"))
+    }
+
+    #[tokio::test]
+    async fn ingress_driver_prepares_no_gate_while_revocation_is_held_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let recipient = SubjectId {
+            installation_id: Uuid::from_u128(1),
+            node_id: Uuid::from_u128(2),
+            incarnation: 1,
+        };
+        let controller = NodeActor {
+            node_id: Uuid::from_u128(3),
+            incarnation: 1,
+        };
+        let route = Object {
+            collection: Collection::Permanent {
+                project: ProjectScope {
+                    organisation_id: Uuid::from_u128(4),
+                    project_id: Uuid::from_u128(5),
+                },
+                resource_kind: PermanentKind::Route,
+            },
+            id: Uuid::from_u128(6),
+        };
+        let revoked = IngressRetirement {
+            route,
+            generation: 1,
+        };
+        let boot = Uuid::from_u128(8);
+        let now = 10_000_000_000;
+        let grant = mesh::Grant {
+            boot,
+            deadline: Duration::from_nanos(now) + Duration::from_secs(30),
+            revision: Some(12),
+            remaining_ms: 30_000,
+        };
+        let (sent, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let (probed, mut probes) = tokio::sync::mpsc::unbounded_channel();
+        let (prepared, mut preparations) = tokio::sync::mpsc::unbounded_channel();
+        let driving = drive_platform(
+            directory.path(),
+            recipient,
+            Arc::new(TestPlatform(Some(prepared))),
+            || Some(Arc::new(FixedClock((boot, now)))),
+            // The fake platform opens no listeners. Simulate enough capacity
+            // for the projection even on runners with a low soft limit.
+            || Some(20_000),
+            |node| {
+                let (respond, reply) = tokio::sync::oneshot::channel();
+                assert!(probed.send((node, respond)).is_ok());
+                async { reply.await.unwrap() }
+            },
+            |request| {
+                let sent = &sent;
+                async move {
+                    let (respond, reply) = tokio::sync::oneshot::channel();
+                    assert!(sent.send((request, respond)).is_ok());
+                    Ok(reply.await.unwrap())
+                }
+            },
+        );
+        let verify = async {
+            let (request, respond) = driver_step(&mut requests, "the first snapshot request").await;
+            assert!(matches!(request, Request::Snapshot { .. }));
+            let mut projection = IngressProjection {
+                version: INGRESS_PROJECTION_VERSION,
+                node: recipient.actor(),
+                revision: 1,
+                clock: 10,
+                grant_deadline: 45,
+                limits: IngressLimits::default(),
+                preparations: Vec::new(),
+                publications: vec![IngressPublication {
+                    route,
+                    generation: 1,
+                    port: 9000,
+                    addresses: vec!["192.0.2.1".parse().unwrap()],
+                    assignment_id: Uuid::from_u128(7),
+                    source: "10.128.0.2".parse().unwrap(),
+                    source_slice_generation: 1,
+                    project_connections: 1,
+                    backends: Vec::new(),
+                }],
+                withdrawals: Vec::new(),
+                hostname_challenges: Vec::new(),
+                hostname_http: Vec::new(),
+                hostname_https: Vec::new(),
+            };
+            let reply = |nonce, position, projection| Reply {
+                nonce,
+                recipient,
+                controller,
+                projection: Some(Box::new(projection)),
+                mesh_revision: Some(position),
+                certificate: None,
+            };
+            assert!(respond
+                .send(reply(request.nonce(), 11, projection.clone()))
+                .is_ok());
+            let (node, respond) =
+                driver_step(&mut probes, "the probe for the stale snapshot").await;
+            assert_eq!(node, controller.node_id);
+            assert!(respond.send(Some(grant)).is_ok());
+
+            // The next request is the barrier proving the stale snapshot
+            // completed its driver turn. Keep the withdrawal pending until
+            // we verify that the newer grant did not prepare a packet gate.
+            let (request, respond) =
+                driver_step(&mut requests, "the catch-up snapshot request").await;
+            assert!(matches!(request, Request::Snapshot { .. }));
+            assert!(matches!(
+                preparations.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ));
+            projection.revision = 2;
+            projection.publications.clear();
+            projection.withdrawals.push(revoked);
+            assert!(respond.send(reply(request.nonce(), 12, projection)).is_ok());
+            let (node, respond) = driver_step(&mut probes, "the probe after catch-up").await;
+            assert_eq!(node, controller.node_id);
+            assert!(respond.send(Some(grant)).is_ok());
+            let prepared = driver_step(&mut preparations, "gate preparation after catch-up").await;
+            assert_eq!(prepared.revision, 2);
+            assert_eq!(prepared.withdrawals, [revoked]);
+            let (request, _respond) =
+                driver_step(&mut requests, "the withdrawal acknowledgement").await;
+            assert!(
+                matches!(request, Request::Withdrawn { withdrawal, .. } if withdrawal == revoked)
+            );
+        };
+        tokio::select! {
+            _ = driving => panic!("ingress driver exited"),
+            _ = verify => {},
         }
     }
 
@@ -746,6 +973,7 @@ mod tests {
             recipient: subject,
             controller,
             certificate: None,
+            mesh_revision: Some(12),
             projection: Some(Box::new(IngressProjection {
                 version: INGRESS_PROJECTION_VERSION,
                 node: subject.actor(),
@@ -762,6 +990,9 @@ mod tests {
             })),
         };
         assert!(reply.matches(nonce, subject, controller, true));
+        reply.mesh_revision = None;
+        assert!(!reply.matches(nonce, subject, controller, true));
+        reply.mesh_revision = Some(12);
         assert!(!reply.matches(Uuid::from_u128(7), subject, controller, true));
         assert!(!reply.matches(
             nonce,

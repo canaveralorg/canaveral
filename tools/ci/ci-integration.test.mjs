@@ -720,7 +720,7 @@ test('core jobs from main run only when their own inputs change', () => {
   assert.deepEqual(jobsFor(['tools/ci/linux-mesh-fixture.test.mjs']), ['linux-mesh-wire']);
   assert.deepEqual(jobsFor(['src/core/compute/supervisor/src/lib.rs']), ['host-supervisor']);
   assert.deepEqual(jobsFor(['src/core/compute/backends/vm/providers/apple/helper/Sources/CanaveralVMHelper/Wire.swift']), ['apple-helper', 'swift-package', 'tools', 'vm-driver', 'vm-firecracker', 'vm-linux']);
-  assert.deepEqual(jobsFor(['src/core/cluster/models/lease/RaftLease.tla']), ['lease-mutations', 'lease-projection', 'lease-proofs', 'lease-witnesses']);
+  assert.deepEqual(jobsFor(['src/core/cluster/models/lease/RaftLease.tla']), ['lease-loss-composition', 'lease-mutations', 'lease-projection', 'lease-proofs', 'lease-witnesses']);
   assert.deepEqual(jobsFor(['tools/lab/lab']), ['lab-linux', 'lab-macos']);
   assert.deepEqual(jobsFor(['tools/release/package.mjs']), ['tools']);
   assert.deepEqual(jobsFor(['tools/lab/image-trial/guest.sh']), ['linux-agent', 'tools']);
@@ -804,7 +804,7 @@ test('a ready pull request omits only ready-scoped jobs that its merge tree leav
   // builder edit keeps the tool tests.
   const lease = ready({ 'src/core/cluster/models/lease/Spec.tla': 'new' }).plan;
   assert.deepEqual(lease.omitted.toSorted(), readyScoped.filter(id => !id.startsWith('core/lease-')).sort());
-  for (const id of ['lease-proofs', 'lease-projection', 'lease-mutations', 'lease-witnesses']) assert.equal(lease.core[id], true, id);
+  for (const id of ['lease-proofs', 'lease-loss-composition', 'lease-projection', 'lease-mutations', 'lease-witnesses']) assert.equal(lease.core[id], true, id);
   assert.equal(ready({ 'tools/build/linux-guest-builder/feature.txt': 'new' }).plan.core.tools, true);
 
   // Fail closed: unknown inputs, workflow and CI policy changes, the full
