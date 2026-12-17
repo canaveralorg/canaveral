@@ -2699,7 +2699,8 @@ async fn wait_for_raft_leader(work: &WorkingDirectory, matches: impl Fn(&Value) 
     .expect("local status did not report the expected Raft leadership")
 }
 
-// Runs only while the control daemon is stopped.
+// Runs only while the control daemon is stopped. Fixture daemons run without
+// `--ordinary-renewal`.
 async fn open_fixture_replica(control: &WorkingDirectory) -> canaveral_store::SqliteStore {
     use canaveral_store::{
         replication::{MemoryNetwork, PeerIdentity, ReplicationOptions, TokioClock},
@@ -2718,6 +2719,12 @@ async fn open_fixture_replica(control: &WorkingDirectory) -> canaveral_store::Sq
         .attach(PeerIdentity::from_marker(local, 1))
         .unwrap();
     let mut options = ReplicationOptions::new(transport);
+    // Replay the log under the gate the fixture daemons wrote it with. A
+    // stop can leave the daemon's last leader command committed but not yet
+    // applied, and only the durable-admission gate can apply it on reopen.
+    options.gate = std::sync::Arc::new(canaverald::control_renewal::ControlRenewalGate::new(
+        canaverald::control_features::OrdinaryRenewal::Disabled,
+    ));
     options.membership_domain_effect = Some(std::sync::Arc::new(canaverald::ControlDomainEffect));
     let store = SqliteStore::open_replicated(path.join("store/state.sqlite3"), local, options)
         .await
