@@ -220,17 +220,19 @@ controller reservation and proposal formulas are inputs to that calibration
 and remain on the controller side.
 
 Before an arm or extension, the binding must successfully commit the record.
-Version 6 has a bounded JSON payload and a SHA-256 checksum in a versioned
+The authority record has a bounded JSON payload and a SHA-256 checksum in a versioned
 header. The local store writes a private temporary file, syncs it, atomically
 renames it over the record, and syncs the containing directory. The directory
 must be trusted, owner-only, and have one writer. The record carries placement
 and admission watermarks, the process counter, outstanding challenge, original
 send time and accepted grant, candidate deadline, and last report. Decoding
 checks generation identity and timestamp ordering before accepting evidence. A record
-of an older version is refused rather than reinterpreted, so it takes the load
-failure path below and fences the workload. Version 5 adds the VM supervisor
-token, which never changes after provisioning. Version 6 adds transition
-receipts and rejects earlier layouts rather than restoring them as authority. A successful
+from version 5 or earlier takes the load failure path below and fences the
+workload. Version 6 introduced transition receipts and retains the VM supervisor
+token issued at provisioning. Version 7 keeps that layout and allows a pending
+start to name its generation. Readers accept versions 6 and 7. The next
+successful save of a version 6 record publishes version 7 with its transition
+receipt. A successful
 write followed by a crash may leave only the older timer armed. `DriverBinding::recover`
 uses the record as a floor and collects inventory before taking any new
 authority. All load failures, including a missing record, fence the workload.
@@ -258,12 +260,12 @@ A refused reserved start discards its authority, even when a pending expiry
 receipt later succeeds. Recovery never reconstructs a launch reservation.
 If the driver still reports an earlier stopped UUID, the supervisor keeps
 the reserved UUID as an unresolved superseded run. A new start requires
-matching halt proof or a new boot. Older readers reject a record containing
-a named pending start, so keep that record with a compatible supervisor.
+matching halt proof or a new boot. A supervisor that only reads version 6
+refuses all version 7 records, including containment reads.
 
 Recovery has an authorized stop for a surviving run. When `load` refuses the
 record, the binding still reads the target and token of a checksummed
-current-version record through `Store::containment`. It uses that token only
+supported record through `Store::containment`. It uses that token only
 to observe, pause and stop the run, never to start, arm, resume or admit. Pause
 and stop always use the token-scoped handle: without a token the binding
 refuses them with `SupervisorTokenRequired` before reaching the driver, and a
