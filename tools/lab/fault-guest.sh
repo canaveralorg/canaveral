@@ -41,15 +41,22 @@ route_to_peer() {
     refuse 'the peer routes other endpoints; a direct address cut would be incomplete'
 }
 
-daemon=canaveral-core.service
+validate_daemon_target() {
+  local LC_ALL=C
+  [[ $daemon =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@:-]*\.service$ ]] ||
+    refuse 'expected one systemd daemon service name'
+  [[ $daemon_binary =~ ^(/[a-zA-Z0-9_.-]+)+/canaverald$ ]] ||
+    refuse 'expected an absolute path to the canaverald binary'
+}
+
 daemon_identity() {
   local pid invocation
   systemctl is-active --quiet "$daemon" || refuse "start $daemon in the guest first"
   pid=$(systemctl show --property=MainPID --value "$daemon")
   invocation=$(systemctl show --property=InvocationID --value "$daemon")
   [[ $pid =~ ^[1-9][0-9]*$ && $pid != 1 && $invocation =~ ^[0-9a-f]{32}$ &&
-     $(readlink "/proc/$pid/exe") == /usr/lib/canaveral-core/canaverald ]] ||
-    refuse 'the installed daemon is not the active main process'
+     $(readlink "/proc/$pid/exe") == "$daemon_binary" ]] ||
+    refuse "the active main process of $daemon is not $daemon_binary"
   printf '%s %s\n' "$invocation" "$pid"
 }
 
@@ -151,7 +158,7 @@ worker() {
         event applied
         return
       fi
-      # Freeze the installed service as a unit. A systemd job automatically
+      # Freeze the daemon service as a unit. A systemd job automatically
       # thaws the unit before a restart. Never leave a new process stopped.
       [[ $(systemctl show -p FreezerState --value "$daemon") == running ]] ||
         refuse 'the daemon unit is not running or was already frozen'
@@ -194,8 +201,8 @@ restore() {
 write_worker() {
   {
     printf 'set -euo pipefail\nexport LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin\n'
-    printf 'id=%q mode=%q seconds=%q daemon=%q table=%q iface=%q own=%q peer=%q state=%q\n' \
-      "$id" "$mode" "$seconds" "$daemon" "$table" "$iface" "$own" "$peer" "$state"
+    printf 'id=%q mode=%q seconds=%q daemon=%q daemon_binary=%q table=%q iface=%q own=%q peer=%q state=%q\n' \
+      "$id" "$mode" "$seconds" "$daemon" "$daemon_binary" "$table" "$iface" "$own" "$peer" "$state"
     declare -f refuse event daemon_identity signal_daemon qmp partition worker restore
     # shellcheck disable=SC2016 # Write the worker's dispatch literally.
     printf 'case $1 in worker) worker ;; restore) restore ;; *) exit 2 ;; esac\n'
@@ -226,7 +233,7 @@ run_service() {
 }
 
 apply_fault() {
-  local mode=$1 seconds=$2 iface=$3 own=$4 peer=$5
+  local mode=$1 seconds=$2 iface=$3 own=$4 peer=$5 daemon=$6 daemon_binary=$7
   case $mode in
     partition|partition-one-way)
       command -v nft >/dev/null || refuse 'install nftables in the guest before partitioning'
@@ -235,14 +242,17 @@ apply_fault() {
     vm-pause)
       [[ -c /dev/kvm && -x /opt/canaveral-lab/bin/node ]] || refuse 'vm-pause requires nested KVM and the lab Node executable'
       ;;
-    daemon-pause|daemon-kill) ;;
+    daemon-pause|daemon-kill)
+      validate_daemon_target
+      event "daemon_target unit=$daemon binary=$daemon_binary"
+      ;;
     guest-power-off)
       [[ $seconds == 0 ]] || refuse 'guest-power-off takes no duration'
-      [[ $(readlink -f /usr/sbin/poweroff) == /usr/bin/systemctl ]] || refuse 'expected the systemd poweroff utility'
+      local -a poweroff=(/usr/bin/systemctl poweroff --force --force --no-wall)
       systemd-run --quiet --collect --unit="canaveral-lab-fault-$id" \
         --on-active=3s --timer-property=AccuracySec=100ms --property=RuntimeMaxSec=5s \
-        /usr/sbin/poweroff --force --no-sync --no-wtmp --no-wall
-      event poweroff_scheduled
+        "${poweroff[@]}"
+      event "poweroff_scheduled method=${poweroff[*]}"
       return
       ;;
     *) refuse 'unknown fault mode' ;;

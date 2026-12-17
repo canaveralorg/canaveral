@@ -239,10 +239,10 @@ tools/lab/lab fault cnv-lab-a cnv-lab-b partition-one-way "$TMPDIR/fault-a-to-b"
 | Mode | Effect |
 | --- | --- |
 | `partition` | Drop IPv4 packets in both directions between the two guests' directly routed `user-v2` addresses. |
-| `partition-one-way` | Drop IPv4 packets from `NAME` to `PEER`. Reply-dependent traffic such as ping or TCP can fail in both directions. |
-| `daemon-pause` | Freeze the installed `canaveral-core.service` cgroup with systemd, then thaw it. Keep the supervisor outside this unit. |
-| `daemon-kill` | Send `SIGKILL` to that main daemon. The unit's restart policy still applies. |
-| `guest-power-off` | Schedule an immediate systemd `poweroff --force --no-sync` inside `NAME`, with a short delay to record the request. The command succeeds when Lima reports `Stopped`. Use `lab start NAME` to boot it again. |
+| `partition-one-way` | Drop IPv4 packets from `NAME` to `PEER`. TCP loses acknowledgments and WireGuard can lose both directions when its handshake needs a reply. |
+| `daemon-pause` | Freeze the configured daemon's systemd cgroup, then thaw it. Keep the supervisor in a separate unit. |
+| `daemon-kill` | Send `SIGKILL` to the configured unit's main daemon. The unit's restart policy still applies. |
+| `guest-power-off` | Schedule `systemctl poweroff --force --force --no-wall` inside `NAME` after a short delay to record the request. This skips process termination and filesystem unmounts. The command succeeds when Lima reports `Stopped`. Use `lab start NAME` to boot it again. |
 | `vm-pause` | Pause and resume a dedicated nested KVM/QEMU fixture through its private QMP monitor. |
 
 Partitions require `nftables` in `NAME`. The command discovers both addresses
@@ -253,17 +253,38 @@ matches only the selected interfaces and IPv4 address pair. A timed set
 element expires in the guest kernel if table cleanup is interrupted.
 Other addresses, interfaces and traffic in independently routed namespaces
 need their own fixture. Inspect the guest logs for the scoped counters.
+Proof 1.5 still needs a message-level one-way cut that keeps the transport
+usable for traffic in the allowed direction.
 
-Daemon faults require the installed system unit whose main executable
-is `/usr/lib/canaveral-core/canaverald`. A separately launched daemon, worker
-or supervisor needs its own fixture. The guest's transient systemd service
-enforces the worker deadline and performs cleanup after an SSH disconnect.
-The host command holds the lab lifecycle lock while collecting results.
+Daemon faults require an active systemd service with `canaverald` as its
+main process. The defaults are `canaveral-core.service` and
+`/usr/lib/canaveral-core/canaverald`. Staging a phase1 runtime only copies
+the binaries. Start its daemon as a guest systemd service before injecting
+a daemon fault, and pass the actual service name and executable path on
+the Mac. Use `CANAVERAL_LAB_PROFILE=phase1` with the dedicated
+`CANAVERAL_LAB_HOME` for existing phase1 control and host slots.
+
+```sh
+CANAVERAL_LAB_FAULT_DAEMON_UNIT=phase1-control.service \
+CANAVERAL_LAB_FAULT_DAEMON_BINARY="/opt/canaveral-lab/runtimes/$PIN/canaverald" \
+  tools/lab/lab fault cnv-lab-c1 cnv-lab-h1 daemon-pause "$TMPDIR/pause-c1" 45
+```
+
+Run cuts on different pairs in parallel, even when they share an actor.
+Run daemon faults, guest power-offs or fixture pauses concurrently on
+different actors. Give every command its own evidence directory and choose
+a running witness that will stay up. A fault can run while a probe is active
+on the same guests. Lifecycle commands are exclusive with faults and probes.
+
+The guest's transient systemd service enforces the worker deadline and
+performs cleanup after an SSH disconnect.
 If cleanup fails, the actor log reports the retained state directory. After
 checking the fixture identity, retry cleanup inside that guest with
 `sudo bash "$state/worker" restore`, using that directory as `state`.
 
-For `vm-pause`, start a standalone disposable QEMU fixture with KVM and add
+For `vm-pause`, provide the lab Node executable at
+`/opt/canaveral-lab/bin/node` in the actor guest. Start a standalone
+disposable QEMU fixture with KVM and add
 the following arguments to its launch command inside `NAME`. Create
 `/run/canaveral-lab-qemu` as a root-owned directory with mode `0700`, and
 launch QEMU as root so it owns the socket. Keep the fixture under the
@@ -274,19 +295,18 @@ rehearsal operator's exclusive control until cleanup finishes.
 ```
 
 The command checks the fixture name, KVM and run state, and resumes only
-through the same socket. Use a standalone fixture so the command cannot
-override a Canaveral supervisor's fencing decision. This exercises the
-nested guest's QEMU pause state. Lima VZ has no pause command, and this
-mode provides no evidence of Linux node suspend, macOS sleep, or service
-behavior while the outer Lima guest is suspended.
+through the same socket. The fixture runs independently of the Canaveral
+supervisor's workload VM. Proofs of supervisor fencing, Linux node suspend
+and macOS sleep need their own workload and timing evidence.
 
 The directory holds `run.log` with the run ID, host timestamps and final
 status, `actor.log` with the affected guest's events, and `peer.log` with
 the witness guest's before and after markers. Guest events include UTC
 and uptime. The host timestamps both sides of each guest call. The two
 readiness samples bound the clock offset within the call duration. Allow
-for that uncertainty when comparing events. For power-off, the actor marker records scheduling and the
-host records Lima's stopped status. A preflight refusal or interruption
+for that uncertainty when comparing events. For power-off, the actor marker
+records the scheduled method and the host records when it observed Lima's
+stopped status. A preflight refusal or interruption
 can leave partial evidence. The fault logs record injection and cleanup.
 Capture workload, packet delivery and control-plane outcomes separately
 for any D106 run.

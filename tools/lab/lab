@@ -86,6 +86,8 @@ Fault targets two distinct ready, running lab guests. Modes are partition,
 partition-one-way (NAME to PEER), daemon-pause, daemon-kill, guest-power-off,
 and vm-pause (a dedicated nested QEMU fixture). Partition and pause require
 SECONDS (1–300). Use a new directory for the evidence from both guests.
+CANAVERAL_LAB_FAULT_DAEMON_UNIT and CANAVERAL_LAB_FAULT_DAEMON_BINARY
+override the daemon service name and absolute executable path.
 HELP
 }
 
@@ -190,6 +192,10 @@ case "$profile" in
     [[ -n ${CANAVERAL_LAB_HOME:-} ]] || die 'the cluster profile needs an explicit dedicated CANAVERAL_LAB_HOME'
     create_options=(--nested-virt=false --cpus=2 --memory=4 --disk=16)
     nested=false
+    ;;
+  phase1)
+    [[ $verb == fault && -n ${CANAVERAL_LAB_HOME:-} ]] ||
+      die 'phase1 fault support requires an explicit dedicated CANAVERAL_LAB_HOME'
     ;;
   *) die 'unknown lab capacity profile' ;;
 esac
@@ -357,20 +363,15 @@ limactl() { command limactl --tty=false "$@"; }
 # Supervised steps run the binary directly, so an interrupt signals limactl itself.
 limactl_bin=$(type -P limactl)
 
-lock_held=false
+# shellcheck source=tools/lab/locks.sh
+source "$script_dir/locks.sh"
 cleanup=()
 on_exit() {
   local path
   for path in ${cleanup[@]+"${cleanup[@]}"}; do rm -rf -- "$path"; done
-  if $lock_held; then rmdir "$LIMA_HOME/.canaveral-lab-lock" 2>/dev/null || true; fi
+  unlock_lab
 }
 trap on_exit EXIT
-
-lock_lifecycle() {
-  mkdir "$LIMA_HOME/.canaveral-lab-lock" 2>/dev/null ||
-    die "another lab lifecycle command is active (if none is, remove $LIMA_HOME/.canaveral-lab-lock)"
-  lock_held=true
-}
 
 # Invariant III: run a lifecycle step as a child so an interrupt can end it
 # and then recover before releasing the lock.
