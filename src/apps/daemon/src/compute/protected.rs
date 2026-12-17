@@ -9,7 +9,7 @@
 //! placement authority comes from the control client through `authorize`.
 
 use super::journal;
-use crate::control_renewal::{HostRenewalTrust, SupervisorHeartbeat};
+use crate::control_renewal::{HostRenewalTrust, SupervisorHeartbeat, VerifiedRosterHandoff};
 use canaveral_domain::{
     permanent_assignment, Collection, LeaseAdmission, LeaseBinding, PermanentKind,
     PermanentProtection, PermanentWork, ReplicaReport, ReplicaState, StopEvidence, LEASE_EPOCH,
@@ -592,6 +592,10 @@ impl ProtectedVmHost {
             };
             if let Some(receiver) = &mut inbox {
                 match receiver.try_recv() {
+                    Ok(SupervisorHeartbeat::Activate { handoff, reply }) => {
+                        let _ = reply.send(Self::activate_roster(binding, &handoff));
+                        continue;
+                    }
                     Ok(message) => {
                         message.dispatch(&mut binding.renewal_client());
                         continue;
@@ -608,6 +612,21 @@ impl ProtectedVmHost {
         RenewalExit { attachment, report }
     }
 
+    fn activate_roster<D: Driver + 'static>(
+        binding: &mut DriverBinding<'_, D, FileStore>,
+        handoff: &VerifiedRosterHandoff,
+    ) -> Result<(), Outcome> {
+        let path = handoff.anchored_path(binding.pinned_renewal_policy())?;
+        if let [current] = path {
+            return binding.apply_renewal_configuration(Some(current.configuration()));
+        }
+        for pair in path.windows(2) {
+            binding
+                .activate_renewal_configuration(pair[0].configuration(), pair[1].configuration())?;
+        }
+        Ok(())
+    }
+
     fn attach_renewals<D: Driver + 'static>(
         &self,
         binding: &mut DriverBinding<'_, D, FileStore>,
@@ -616,6 +635,14 @@ impl ProtectedVmHost {
         trust: &HostRenewalTrust,
     ) -> Result<(), ProtectedRefusal> {
         let config = self.renewal_config(admission, work, trust)?;
+        if binding
+            .pinned_renewal_policy()
+            .is_some_and(|policy| policy.roster.index > config.roster.id.index)
+        {
+            return Err(ProtectedRefusal::Supervisor(Some(
+                Outcome::WrongRenewalPolicy,
+            )));
+        }
         if self.owned_run(binding, work, admission)?.inventory.state() != VmState::Running {
             return Err(ProtectedRefusal::AdmissionMismatch);
         }

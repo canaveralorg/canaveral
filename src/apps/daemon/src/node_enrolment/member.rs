@@ -4,7 +4,11 @@ use canaveral_supervisor::{
     renewal::{Heartbeat, Message, VerifiedEnvelope, HEARTBEAT_INTERVAL},
     BootClock, Outcome as SupervisorOutcome,
 };
-use canaverald::control_renewal::{roster_from_verified_checkpoint, HostHeartbeats};
+#[cfg(test)]
+use canaverald::control_renewal::roster_from_verified_checkpoint;
+use canaverald::control_renewal::{
+    renewal_roster_from_verified_checkpoint, HostHeartbeats, RosterHandoff,
+};
 use clap::Args;
 use rustls::pki_types::ServerName;
 use std::{collections::BTreeMap, os::unix::fs::MetadataExt, path::PathBuf};
@@ -60,6 +64,8 @@ pub(crate) struct MemberState {
     _bundle_revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     checkpoint: Option<Checkpoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    renewal_handoff: Option<RosterHandoff>,
     private_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_mesh_key: Option<mesh::LocalKey>,
@@ -95,6 +101,7 @@ impl MemberState {
             authorities: vec![ca],
             _bundle_revision: 0,
             checkpoint: None,
+            renewal_handoff: None,
             private_key: String::new(),
             pending_mesh_key: None,
             phase: Phase::Active { certificate },
@@ -188,6 +195,7 @@ impl MemberState {
             authorities,
             _bundle_revision: 0,
             checkpoint: None,
+            renewal_handoff: None,
             private_key: private_key.to_owned(),
             pending_mesh_key: None,
             phase: Phase::Active {
@@ -306,6 +314,7 @@ pub(crate) async fn join(args: Join) -> Result<serde_json::Value, Failure> {
                 authorities: offer.authorities.clone(),
                 _bundle_revision: 0,
                 checkpoint: None,
+                renewal_handoff: None,
                 private_key: STANDARD.encode(key()?.serialize_der()),
                 pending_mesh_key: Some(mesh),
                 phase: Phase::Pending {
@@ -473,6 +482,45 @@ impl MemberState {
         self.checkpoint = Some(checkpoint);
         Ok(changed)
     }
+
+    fn remember_renewal_path(
+        &mut self,
+        anchor: &Checkpoint,
+        steps: Vec<Proof>,
+    ) -> Result<(), Failure> {
+        if steps.is_empty() {
+            return Ok(());
+        }
+        let mut path = self
+            .renewal_handoff
+            .take()
+            .filter(|path| {
+                path.steps
+                    .last()
+                    .is_some_and(|step| step.checkpoint == *anchor)
+            })
+            .unwrap_or_else(|| RosterHandoff {
+                anchor: anchor.clone(),
+                steps: Vec::new(),
+            });
+        path.steps.extend(steps);
+        while path.steps.len() > canaverald::control_proof::RETAINED_STEPS {
+            path.anchor = path.steps.remove(0).checkpoint;
+        }
+        self.renewal_handoff = Some(path);
+        // Fit the replayable suffix into the existing private state limit.
+        // A supervisor behind the retained anchor runs out its old deadline.
+        while serde_json::to_vec(self).map_err(|_| crypto_error())?.len() > REPLY_LIMIT * 2 {
+            let Some(path) = self.renewal_handoff.as_mut() else {
+                break;
+            };
+            path.anchor = path.steps.remove(0).checkpoint;
+            if path.steps.is_empty() {
+                self.renewal_handoff = None;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn check_issuer(authorities: &[PublicControlCa], issued: Option<&Issued>) -> Result<(), Failure> {
@@ -499,17 +547,18 @@ async fn verify_update(
     latest: &Checkpoint,
     key: &KeyPair,
     certificate: &Issued,
-) -> Result<Checkpoint, Failure> {
+) -> Result<Vec<Proof>, Failure> {
     let fork = || local("conflicting control checkpoint chain");
     let unavailable = || local("control checkpoint quorum evidence is unavailable");
     anchor.validate().map_err(|_| fork())?;
     latest.validate().map_err(|_| fork())?;
     let mut verified = anchor.clone();
+    let mut steps = Vec::new();
     let key = Arc::new(key.serialize_der());
     let certificate = Arc::new(certificate.clone());
     for _ in 0..=canaverald::control_proof::RETAINED_STEPS {
         if verified == *latest {
-            return Ok(verified);
+            return Ok(steps);
         }
         if verified.position.index >= latest.position.index
             || verified.installation_id != latest.installation_id
@@ -571,7 +620,8 @@ async fn verify_update(
         if passed.next().is_some() || next.checkpoint.position.index <= verified.position.index {
             return Err(fork());
         }
-        verified = next.checkpoint;
+        verified = next.checkpoint.clone();
+        steps.push(next);
     }
     Err(unavailable())
 }
@@ -654,7 +704,7 @@ async fn contact(
         let latest = trust
             .checkpoint
             .ok_or_else(|| local("control checkpoint is missing"))?;
-        let verified = tokio::time::timeout(
+        let steps = tokio::time::timeout(
             DEADLINE,
             verify_update(
                 anchor,
@@ -665,7 +715,9 @@ async fn contact(
         )
         .await
         .map_err(|_| Failure::Network)??;
-        updated.adopt_checkpoint(verified, renewed.as_ref())?
+        let changed = updated.adopt_checkpoint(latest, renewed.as_ref())?;
+        updated.remember_renewal_path(anchor, steps)?;
+        changed
     } else {
         updated.update_trust(trust, renewed.as_ref())?
     };
@@ -850,6 +902,7 @@ struct PendingHeartbeat {
 #[derive(Default)]
 pub(super) struct HeartbeatWorker {
     pending: PendingHeartbeat,
+    activated: Option<Position>,
     next_endpoint: usize,
     preferred: Option<SocketAddr>,
     failures: BTreeMap<ContactFailure, u64>,
@@ -905,6 +958,25 @@ async fn renewal_tick(
     clock: Option<&BootClock>,
     worker: &mut HeartbeatWorker,
 ) {
+    if let Some((checkpoint, handoff)) = state
+        .checkpoint
+        .as_ref()
+        .zip(state.renewal_handoff.as_ref())
+    {
+        if worker.activated != Some(checkpoint.position) {
+            if handoff
+                .steps
+                .last()
+                .is_none_or(|step| step.checkpoint != *checkpoint)
+                || !matches!(execution.activate_roster(handoff).await, Some(Ok(())))
+            {
+                worker.condition(ContactFailure::SupervisorUnavailable);
+                return;
+            }
+            worker.activated = Some(checkpoint.position);
+            worker.pending = PendingHeartbeat::default();
+        }
+    }
     let request = match execution.record_request(worker.pending.challenge).await {
         Some(Ok(request)) => request,
         Some(Err(SupervisorOutcome::NoOutstandingRequest))
@@ -950,7 +1022,7 @@ pub(super) async fn submit_heartbeat(
             return None;
         };
         let checkpoint = state.checkpoint.as_ref()?;
-        let roster = roster_from_verified_checkpoint(checkpoint)?;
+        let roster = renewal_roster_from_verified_checkpoint(checkpoint)?;
         let roots = roster
             .keys
             .keys()
@@ -1115,7 +1187,7 @@ impl HeartbeatContact<'_> {
     }
 
     fn hint(&self, leader: &renewal::LeaderContact) -> Result<&PublicControlCa, ContactFailure> {
-        if !self.roster.keys.contains_key(&leader.id)
+        if !self.roster.can_sign(leader.id)
             || !self
                 .checkpoint
                 .endpoints
@@ -1850,6 +1922,7 @@ pub(super) async fn recover_fixture(
         authorities,
         _bundle_revision: 0,
         checkpoint: None,
+        renewal_handoff: None,
         private_key: STANDARD.encode(key.serialize_der()),
         pending_mesh_key: None,
         phase: Phase::Active { certificate },
@@ -1952,6 +2025,7 @@ mod tests {
             authorities: vec![],
             _bundle_revision: 0,
             checkpoint: Some(checkpoint.clone()),
+            renewal_handoff: None,
             private_key: private_key.clone(),
             pending_mesh_key: None,
             phase: Phase::Active {
@@ -2006,6 +2080,7 @@ mod tests {
             authorities: checkpoint.authorities.values().cloned().collect(),
             _bundle_revision: 0,
             checkpoint: Some(checkpoint),
+            renewal_handoff: None,
             private_key: String::new(),
             pending_mesh_key: None,
             phase: Phase::Active {
@@ -2138,6 +2213,7 @@ mod tests {
             authorities: checkpoint.authorities.values().cloned().collect(),
             _bundle_revision: 0,
             checkpoint: Some(checkpoint),
+            renewal_handoff: None,
             private_key: String::new(),
             pending_mesh_key: None,
             phase: Phase::Active {
@@ -2301,6 +2377,7 @@ mod tests {
             authorities,
             _bundle_revision: 0,
             checkpoint: None,
+            renewal_handoff: None,
             private_key: String::new(),
             pending_mesh_key: None,
             phase: Phase::Pending {

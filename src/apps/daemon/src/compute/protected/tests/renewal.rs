@@ -265,6 +265,87 @@ fn the_binding_and_journal_must_name_the_same_instance_and_permit() {
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 #[tokio::test]
+async fn authenticated_mailbox_handoff_activates_joint_then_final_at_the_existing_deadline() {
+    let control = Arc::new(Control::new());
+    let handoff = control.handoff().await;
+    let rig = Arc::new(pinned(&control));
+    rig.prepare_renewable(&control).unwrap();
+    let (transport, receiver) = HostHeartbeats::channel();
+    let (host, signer) = (rig.clone(), control.clone());
+    let (done, completion) = tokio::sync::oneshot::channel();
+    let runner = rig
+        .host
+        .spawn(
+            Arc::new(rig.memory.clone()),
+            rig.work,
+            move |mut binding| {
+                let live = host.launch_renewable(&mut binding, &signer);
+                let deadline = binding.report().inventory.armed().unwrap().deadline;
+                let exit = host.host.drive_renewals(
+                    &mut binding,
+                    host.work,
+                    &live,
+                    &signer.trust,
+                    receiver,
+                );
+                let _ = done.send((deadline, exit));
+            },
+        )
+        .unwrap();
+    let observation = tokio::time::timeout(TIMEOUT, async {
+        let initial = transport.record_request(None).await.unwrap().unwrap();
+        let mut forged = handoff.clone();
+        forged.steps[1].signatures.clear();
+        assert_eq!(
+            transport.activate_roster(&forged).await,
+            Some(Err(Outcome::WrongRenewalPolicy))
+        );
+        assert_eq!(
+            transport
+                .record_request(Some(initial.request.challenge))
+                .await,
+            Some(Ok(initial))
+        );
+        let mut joint = handoff.clone();
+        joint.steps.truncate(1);
+        assert_eq!(transport.activate_roster(&joint).await, Some(Ok(())));
+        assert_eq!(
+            transport
+                .record_request(Some(initial.request.challenge))
+                .await,
+            Some(Err(Outcome::NoOutstandingRequest))
+        );
+        let current = transport.record_request(None).await.unwrap().unwrap();
+        assert_eq!(current.policy.roster.index, 3);
+        assert_eq!(current.term_floor, 3);
+        assert_eq!(transport.activate_roster(&handoff).await, Some(Ok(())));
+        assert_eq!(
+            transport.activate_roster(&joint).await,
+            Some(Err(Outcome::WrongRenewalPolicy))
+        );
+        let current = transport.record_request(None).await.unwrap().unwrap();
+        assert_eq!(current.policy.roster.index, 5);
+        assert_eq!(current.term_floor, 4);
+        drop(transport);
+        rig.memory.advance(Duration::from_nanos(LEASE_DURATION_NS));
+        completion.await.unwrap()
+    })
+    .await;
+    if observation.is_err() {
+        rig.memory
+            .advance(Duration::from_nanos(2 * LEASE_DURATION_NS));
+    }
+    let (deadline, exit) = observation.expect("activation and expiry reached their boundaries");
+    runner.join().unwrap().unwrap();
+    exit.attachment.unwrap();
+    assert_eq!(exit.report.inventory.state(), VmState::Stopped);
+    assert_eq!(
+        exit.report.protected_lease_expired.unwrap().due,
+        deadline.due
+    );
+}
+
+#[tokio::test]
 async fn signed_mailbox_renewal_extends_the_watchdog_from_the_original_send() {
     let control = Arc::new(Control::new());
     let rig = Arc::new(pinned(&control));
