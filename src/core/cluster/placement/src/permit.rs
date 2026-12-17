@@ -2,7 +2,7 @@
 //! replica of a permanent workload, the work it names and the stable slot
 //! identity a reservation is taken under.
 
-use crate::{Fingerprint, NodeActor, Object, Version};
+use crate::{Fingerprint, NodeActor, Object, ProtectedExecution, Version};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -117,11 +117,20 @@ pub enum PermanentResolution {
     rename_all_fields = "camelCase"
 )]
 pub enum PermanentRunUpdate {
-    Track { retiring: bool },
-    MarkDispatched { operation_id: Uuid, unstarted: bool },
+    Track {
+        retiring: bool,
+    },
+    MarkDispatched {
+        operation_id: Uuid,
+        unstarted: bool,
+    },
     Hold(PermanentHold),
     Resolve(PermanentResolution),
     Observe(PermanentObservation),
+    /// The supervised VM owner irreversibly abandoned this exact start before dispatch.
+    AbandonVmStart {
+        execution: ProtectedExecution,
+    },
     Cleaned,
 }
 

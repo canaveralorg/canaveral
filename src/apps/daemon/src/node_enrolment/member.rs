@@ -1546,6 +1546,11 @@ pub(super) async fn contact_placement(
             _ => None,
         };
         #[cfg(any(test, feature = "native-host-fixture"))]
+        let abandoned = match &request {
+            placement::Request::AbandonVmStart { nonce, .. } => Some(*nonce),
+            _ => None,
+        };
+        #[cfg(any(test, feature = "native-host-fixture"))]
         let vm_stop = match &request {
             placement::Request::ReportVmStop { nonce, stop } => {
                 if state.checkpoint.is_none()
@@ -1696,6 +1701,12 @@ pub(super) async fn contact_placement(
             } if claim.is_some_and(|claim| claim.nonce == nonce) => {
                 Err(local("host_executor_shared_container_host"))
             }
+            #[cfg(any(test, feature = "native-host-fixture"))]
+            Reply::PlacementV1 {
+                reply: reply @ placement::Reply::VmStartAbandoned { nonce, recipient },
+            } if abandoned == Some(nonce) && recipient == certificate.subject => Ok(reply),
+            #[cfg(any(test, feature = "native-host-fixture"))]
+            Reply::PlacementV1 { .. } if abandoned.is_some() => Err(crypto_error()),
             Reply::PlacementV1 {
                 reply:
                     placement::Reply::FenceFloor {
