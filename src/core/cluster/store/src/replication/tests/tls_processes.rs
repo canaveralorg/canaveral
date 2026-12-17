@@ -426,15 +426,18 @@ async fn tls_child() {
                     .await
                     .unwrap();
                 for _ in 0..10 {
-                    let key = KeyPair::try_from(control_fixture_keys()[0].as_slice()).unwrap();
-                    let signature = store
-                        .sign_renewal(&receipt, move |evidence, command| {
-                            let message =
-                                serde_json::to_vec(&(evidence.confirmation, command)).unwrap();
-                            key.sign(&message).unwrap()
-                        })
-                        .await
-                        .unwrap();
+                    let signature = sign_after_fixture_quorum(&store, authority, async || {
+                        store
+                            .sign_renewal(&receipt, |evidence, command| {
+                                let key = KeyPair::try_from(control_fixture_keys()[0].as_slice())
+                                    .unwrap();
+                                let message =
+                                    serde_json::to_vec(&(evidence.confirmation, command)).unwrap();
+                                key.sign(&message).unwrap()
+                            })
+                            .await
+                    })
+                    .await;
                     assert!(!signature.is_empty());
                 }
                 json!(store.renewal_cutoff().await.unwrap().unwrap().through)

@@ -1305,6 +1305,31 @@ async fn propose_over_mtls(
 ) -> Reply {
     let ca = &voters[leader].ca.certificate;
     let client = &voters[0];
+    renew_over_mtls(
+        endpoint,
+        ca,
+        (&client.leaf_key, &client.issued),
+        heartbeat,
+        previous_term,
+    )
+    .await
+}
+
+pub(super) async fn renew_over_mtls(
+    endpoint: SocketAddr,
+    ca: &PublicControlCa,
+    client: (&KeyPair, &Issued),
+    heartbeat: Heartbeat,
+    previous_term: Option<u64>,
+) -> Reply {
+    let exchange = async |attempt| {
+        let mut stream = connect_heartbeat(endpoint, ca, client).await;
+        send_heartbeat(&mut stream, heartbeat, attempt).await;
+        tokio::time::timeout(DEADLINE, read_frame::<Reply>(&mut stream, REPLY_LIMIT))
+            .await
+            .unwrap()
+            .unwrap()
+    };
     // A loaded leader can refuse the quorum write as busy or unavailable.
     // Like a host, retry the same heartbeat, marking the attempt as a retry
     // once a refusal no longer proves it stayed out of the store's queue.
@@ -1312,14 +1337,23 @@ async fn propose_over_mtls(
     let mut submitted = None;
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            let Reply::RenewalReady { term } =
-                heartbeat_exchange(endpoint, ca, client, heartbeat, None).await
-            else {
-                panic!("seed {SEED}: missing local leader term");
+            let term = match exchange(None).await {
+                Reply::RenewalReady { term } => term,
+                Reply::RenewalRefused {
+                    reason: renewal::Refused::Busy | renewal::Refused::Unavailable,
+                    ..
+                } => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+                reply => panic!(
+                    "seed {SEED}: missing local leader term: {}",
+                    renewal_reply_summary(&reply)
+                ),
             };
             assert!(previous_term.is_none_or(|previous| term > previous));
             let attempt = renewal::Attempt::new(term, submitted == Some(term));
-            let reply = heartbeat_exchange(endpoint, ca, client, heartbeat, Some(attempt)).await;
+            let reply = exchange(Some(attempt)).await;
             match reply {
                 Reply::RenewalRefused {
                     reason: renewal::Refused::Busy,

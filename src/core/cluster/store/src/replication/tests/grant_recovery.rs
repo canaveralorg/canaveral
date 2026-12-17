@@ -127,21 +127,45 @@ async fn signing_with_one_stopped_voter_survives_repeated_reply_cuts() {
     let follower = group.id(1);
     let leader = group.id(0);
     let stopped = group.id(2);
-    for _ in 0..3 {
-        for _ in 0..3 {
-            store
+    let follower_losses = || {
+        lane.renewal_peer_losses
+            .lock()
+            .unwrap()
+            .get(&follower)
+            .copied()
+            .unwrap_or_default()
+    };
+    let sign = async || {
+        sign_after_fixture_quorum(store, authority, async || {
+            let before = follower_losses();
+            let result = store
                 .sign_renewal_with_check(
                     &grant,
                     async {
-                        // A failed dial to the stopped voter during signing
-                        // cannot invalidate the two voters that replied.
+                        // Only the stopped voter loses contact here. This
+                        // must not invalidate an otherwise fresh majority.
                         lane.record_renewal_peer_loss(stopped);
                         Ok(())
                     },
                     |_, _, ()| (),
                 )
-                .await
-                .unwrap();
+                .await;
+            if result == Err(RenewalError::MajorityContactStale) {
+                // A reply dropped during a cut may time out after recovery.
+                // Retry only when the live voter's observations also changed.
+                assert_ne!(
+                    before,
+                    follower_losses(),
+                    "loss of the stopped voter blocked signing"
+                );
+            }
+            result
+        })
+        .await;
+    };
+    for _ in 0..3 {
+        for _ in 0..3 {
+            sign().await;
         }
         group.network.cut(follower, leader, true);
         assert!(store
@@ -150,7 +174,7 @@ async fn signing_with_one_stopped_voter_survives_repeated_reply_cuts() {
             .is_err());
         group.network.cut(follower, leader, false);
     }
-    store.sign_renewal(&grant, |_, _| ()).await.unwrap();
+    sign().await;
     group.close().await;
 }
 

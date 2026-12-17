@@ -16,6 +16,33 @@ use std::{
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(30);
 
+async fn sign_after_fixture_quorum<T>(
+    store: &SqliteStore,
+    authority: LeaderCommandAuthority,
+    mut attempt: impl AsyncFnMut() -> Result<T, RenewalError>,
+) -> T {
+    tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            match attempt().await {
+                Ok(signed) => return signed,
+                Err(RenewalError::MajorityContactStale) => {}
+                Err(error) => panic!("fixture renewal signing failed: {error:?}"),
+            }
+            let mut tick = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                tick.tick().await;
+                if let Ok(barrier) = store.leader_barrier().await {
+                    assert_eq!(barrier.leader, authority.leader);
+                    assert_eq!(barrier.through.term, authority.term);
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("fixture did not sign with a fresh majority before its deadline")
+}
+
 struct Group {
     seed: u64,
     network: MemoryNetwork,
@@ -8086,14 +8113,21 @@ async fn renewal_signing_uses_durable_same_term_prefix_and_receiver_clock() {
         Err::<(), _>(RenewalError::SigningLaneTimeout)
     );
     let evidence = {
-        let signing = source.sign_renewal(&receipt, move |proof, applied| {
-            assert_eq!(applied, &command);
-            proof
-        });
-        tokio::pin!(signing);
-        assert!(futures_util::poll!(&mut signing).is_pending());
-        drop(writer);
-        signing.await.unwrap()
+        let mut writer = Some(writer);
+        sign_after_fixture_quorum(source, authority, async || {
+            let command = command.clone();
+            let signing = source.sign_renewal(&receipt, move |proof, applied| {
+                assert_eq!(applied, &command);
+                proof
+            });
+            tokio::pin!(signing);
+            if let Some(writer) = writer.take() {
+                assert!(futures_util::poll!(&mut signing).is_pending());
+                drop(writer);
+            }
+            signing.await
+        })
+        .await
     };
     group.gates[0]
         .renewal_clock_step
@@ -8289,7 +8323,10 @@ async fn renewal_roster_refusal_survives_suffix_overwrite_and_reopen() {
     group.gates[0]
         .renewal_clock_step
         .store(1, Ordering::Release);
-    source.sign_renewal(&receipt, |_, _| ()).await.unwrap();
+    sign_after_fixture_quorum(source, authority, async || {
+        source.sign_renewal(&receipt, |_, _| ()).await
+    })
+    .await;
 
     let mut flushed = source.database.flushed_appends();
     for index in 1..3 {
@@ -11049,15 +11086,18 @@ async fn fresh_loss_waits_across_renewal_catchup_restart_and_elections() {
     group.gates[0]
         .renewal_clock_step
         .store(1, Ordering::Release);
-    let database = leader.database.clone();
-    leader
-        .sign_renewal(&initial, move |proof, applied| {
-            assert!(database.renewal_clock().sampling_locked());
-            assert_eq!(proof.confirmation, initial_at);
-            assert_eq!(applied, &heartbeat);
-        })
-        .await
-        .unwrap();
+    sign_after_fixture_quorum(leader, first, async || {
+        let database = leader.database.clone();
+        let heartbeat = heartbeat.clone();
+        leader
+            .sign_renewal(&initial, move |proof, applied| {
+                assert!(database.renewal_clock().sampling_locked());
+                assert_eq!(proof.confirmation, initial_at);
+                assert_eq!(applied, &heartbeat);
+            })
+            .await
+    })
+    .await;
     group.gates[0]
         .renewal_clock_step
         .store(0, Ordering::Release);
@@ -11112,13 +11152,16 @@ async fn fresh_loss_waits_across_renewal_catchup_restart_and_elections() {
     group.gates[1]
         .renewal_clock_step
         .store(1, Ordering::Release);
-    leader
-        .sign_renewal(&latest, move |proof, applied| {
-            assert_eq!(proof.confirmation, latest_at);
-            assert_eq!(applied, &heartbeat);
-        })
-        .await
-        .unwrap();
+    sign_after_fixture_quorum(leader, second, async || {
+        let heartbeat = heartbeat.clone();
+        leader
+            .sign_renewal(&latest, move |proof, applied| {
+                assert_eq!(proof.confirmation, latest_at);
+                assert_eq!(applied, &heartbeat);
+            })
+            .await
+    })
+    .await;
     group.gates[1]
         .renewal_clock_step
         .store(0, Ordering::Release);

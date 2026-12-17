@@ -305,17 +305,14 @@ impl ControlLink<'_> {
             exclude_boot,
             "both native workers reported the same boot"
         );
-        let reply = client.authorize(claim).await.unwrap();
+        let reply = client.authorize_with_quorum(store, claim).await;
         send(stream, &reply).await;
         let next: Heartbeat = read_frame(stream, REQUEST_LIMIT).await.unwrap();
         assert_eq!(next.execution, claim.heartbeat.execution);
         assert_eq!(next.request.origin, claim.heartbeat.request.origin);
         assert!(next.request.sent > claim.heartbeat.request.sent);
-        let term = store.leader_command_authority().await.unwrap().term;
-        let mut tls = connect_heartbeat(self.endpoint, self.ca, (&client.key, issued)).await;
-        send_heartbeat(&mut tls, next, Some(renewal::Attempt::new(term, false))).await;
-        let grant: Reply = read_frame(&mut tls, REPLY_LIMIT).await.unwrap();
-        drop(tls);
+        let grant =
+            renew_over_mtls(self.endpoint, self.ca, (&client.key, issued), next, None).await;
         send(stream, &grant).await;
         // The parent can read the halt report but can no longer send grants.
         stream.shutdown().await.unwrap();

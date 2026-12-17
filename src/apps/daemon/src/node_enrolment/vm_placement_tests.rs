@@ -1,5 +1,5 @@
 use super::super::renewal_replication_tests::{
-    connect_heartbeat, elected, four_vm_voters, send_heartbeat, TestVoter, CLUSTER,
+    connect_heartbeat, elected, four_vm_voters, renew_over_mtls, send_heartbeat, TestVoter, CLUSTER,
 };
 use super::*;
 use crate::node_enrolment::{first_placement::VmClaim, member};
