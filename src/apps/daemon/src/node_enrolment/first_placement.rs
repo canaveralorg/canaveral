@@ -28,9 +28,74 @@ pub(super) struct Grant {
     signature: String,
 }
 
-impl Claim {
+// Each wire operation fixes its binding kind. A VM request can never
+// substitute for a container claim or omit its pinned launch digest.
+#[cfg(any(test, feature = "native-host-fixture"))]
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct VmClaim {
+    pub nonce: Uuid,
+    pub work: PermanentWork,
+    pub heartbeat: Heartbeat,
+    pub retry: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Start {
+    nonce: Uuid,
+    work: PermanentWork,
+    heartbeat: Heartbeat,
+    retry: bool,
+    binding: LeaseBinding,
+}
+
+impl From<Claim> for Start {
+    fn from(claim: Claim) -> Self {
+        Self {
+            nonce: claim.nonce,
+            work: claim.work,
+            heartbeat: claim.heartbeat,
+            retry: claim.retry,
+            binding: LeaseBinding::Container {
+                work: claim.work,
+                launch: claim.launch,
+            },
+        }
+    }
+}
+
+#[cfg(any(test, feature = "native-host-fixture"))]
+impl From<VmClaim> for Start {
+    fn from(claim: VmClaim) -> Self {
+        Self {
+            nonce: claim.nonce,
+            work: claim.work,
+            heartbeat: claim.heartbeat,
+            retry: claim.retry,
+            binding: LeaseBinding::Vm,
+        }
+    }
+}
+
+impl Start {
     fn validate(self, subject: SubjectId) -> Result<(), Failure> {
         let execution = renewal::execution(self.heartbeat);
+        if self.binding == LeaseBinding::Vm
+            && (!matches!(
+                self.work.object.collection,
+                Collection::Permanent {
+                    resource_kind: PermanentKind::Vm,
+                    ..
+                }
+            ) || self.work.replica != 0
+                || self.work.permit.protection != PermanentProtection::Local
+                || self.work.permit.reservation_revision.is_none()
+                || self.work.permit.id == 0
+                || execution.boot_origin.is_nil()
+                || execution.supervisor_origin == 0)
+        {
+            return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
+        }
         if self.nonce.is_nil()
             || self.work.node() != subject.actor()
             || execution.node != subject.actor()
@@ -49,11 +114,7 @@ impl Claim {
 
     fn matches(self, admission: LeaseAdmission) -> bool {
         admission.execution == renewal::execution(self.heartbeat)
-            && admission.binding
-                == (LeaseBinding::Container {
-                    work: self.work,
-                    launch: self.launch,
-                })
+            && admission.binding == self.binding
             && admission.permit_id == self.work.permit.id
             && admission.voter_keys_digest == self.heartbeat.policy.voter_keys_digest
             && admission.roster == position(self.heartbeat.policy.roster)
@@ -77,15 +138,13 @@ fn applied(position: LogPosition) -> LeasePosition {
 }
 
 impl Grant {
-    /// The caller obtained this complete reply from the pinned placement
-    /// server. The horizon additionally needs a fresh signed store grant.
-    pub(super) fn verify(
+    fn verify_signed(
         &self,
-        claim: Claim,
+        claim: Start,
         subject: SubjectId,
         issuer: NodeActor,
         checkpoint: &Checkpoint,
-    ) -> Result<PlacementAuthority, Failure> {
+    ) -> Result<VerifiedEnvelope, Failure> {
         claim.validate(subject)?;
         let roster = roster_from_verified_checkpoint(checkpoint).ok_or_else(crypto_error)?;
         let decode = |value: &str| STANDARD.decode(value).map_err(|_| crypto_error());
@@ -107,6 +166,34 @@ impl Grant {
         {
             return Err(crypto_error());
         }
+        Ok(verified)
+    }
+
+    #[cfg(any(test, feature = "native-host-fixture"))]
+    pub(super) fn verified_vm(
+        &self,
+        claim: VmClaim,
+        subject: SubjectId,
+        issuer: NodeActor,
+        checkpoint: &Checkpoint,
+    ) -> Result<(LeaseAdmission, VerifiedEnvelope), Failure> {
+        let reply = self.verify_signed(claim.into(), subject, issuer, checkpoint)?;
+        Ok((self.admission, reply))
+    }
+
+    /// The caller obtained this complete reply from the pinned placement
+    /// server. The horizon additionally needs a fresh signed store grant.
+    pub(super) fn verify(
+        &self,
+        claim: Claim,
+        subject: SubjectId,
+        issuer: NodeActor,
+        checkpoint: &Checkpoint,
+    ) -> Result<PlacementAuthority, Failure> {
+        let verified = self.verify_signed(claim.into(), subject, issuer, checkpoint)?;
+        let Message::Grant(grant) = verified.message() else {
+            return Err(crypto_error());
+        };
         let target = grant.heartbeat.execution.target;
         let placement = grant.heartbeat.execution.placement;
         Ok(PlacementAuthority::from_verified(
@@ -145,8 +232,9 @@ pub(super) async fn issue(
     subject: SubjectId,
     credentials: (&PublicControlCa, &str),
     lane: &Arc<renewal::Lane>,
-    claim: Claim,
+    claim: impl Into<Start>,
 ) -> Result<Grant, Failure> {
+    let claim = claim.into();
     claim.validate(subject)?;
     lane.check_membership(store)
         .await
@@ -166,6 +254,27 @@ pub(super) async fn issue(
         || roster.id.leader != authority.membership.leader
     {
         return Err(Failure::Api(ErrorCode::Unavailable));
+    }
+    // The VM ledger stores the permit ID, not its reservation revision.
+    // Bind the entire supplied permit to the committed execution before
+    // proposal, including on retries. Apply rechecks the current VM facts.
+    if claim.binding == LeaseBinding::Vm {
+        let view = store
+            .read(Query {
+                actor: Actor::Node(subject.actor()),
+                at: 0,
+                kind: QueryKind::PermanentExecution {
+                    object: claim.work.object,
+                    replica: claim.work.replica,
+                },
+            })
+            .await
+            .map_err(|error| store_unavailable("read_vm_permit", error))?
+            .map_err(Failure::Api)?;
+        if !matches!(view.value, View::PermanentExecution(view) if view.runnable && view.permit == Some(claim.work.permit) && view.reservation_revision == claim.work.permit.reservation_revision)
+        {
+            return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
+        }
     }
     let response = store
         .read(Query {
@@ -196,10 +305,7 @@ pub(super) async fn issue(
         }
         let admission = LeaseAdmission {
             execution: renewal::execution(claim.heartbeat),
-            binding: LeaseBinding::Container {
-                work: claim.work,
-                launch: claim.launch,
-            },
+            binding: claim.binding,
             permit_id: claim.work.permit.id,
             admission: applied(barrier.through),
             required_revocation: 0,

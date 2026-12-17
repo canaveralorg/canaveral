@@ -12,6 +12,11 @@ handle without it. Recovery uses the token of a refused record only to stop a
 surviving run; without a token, or with one the instance does not match,
 recovery cannot stop it.
 
+Version 7 reads version 6 records and upgrades them on save. Before downgrading
+to a version 6 supervisor, confirm that protected runs have halted and follow
+the placement recovery procedure. A version 6 reader refuses version 7,
+including the token needed for containment.
+
 Hosted Linux and macOS run the deterministic driver and recovery tests through
 the `core/host-supervisor` matrix job in the required core workflow. The
 process entry point, driver interlocks and native timing trials remain integration

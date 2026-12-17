@@ -1,8 +1,9 @@
+import { bootMedia } from './phase1-media.mjs';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync,
+  chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync,
   rmSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -18,7 +19,7 @@ const provisionScript = fileURLToPath(new URL('./provision.sh', import.meta.url)
 const GiB = 1024 ** 3;
 const token = 'ab'.repeat(16);
 
-function fixture(t) {
+function fixture(t, { freshHome = false } = {}) {
   // Lima's socket path budget applies even with the fake backend.
   const prefix = process.env.CANAVERAL_LAB_TEST_TMPDIR;
   const root = mkdtempSync(prefix ? `${prefix}/` : '/tmp/cnv-lab-test.');
@@ -26,8 +27,10 @@ function fixture(t) {
   const bin = join(root, 'bin');
   mkdirSync(bin);
   const limaHome = join(root, 'h');
-  mkdirSync(limaHome, { mode: 0o700 });
-  writeFileSync(join(limaHome, '.canaveral-lab-home'), '');
+  if (!freshHome) {
+    mkdirSync(limaHome, { mode: 0o700 });
+    writeFileSync(join(limaHome, '.canaveral-lab-home'), '');
+  }
   const log = join(root, 'calls');
   const executable = (name, body) => writeFileSync(join(bin, name), body, { mode: 0o755 });
   copyFileSync(stub, join(bin, 'limactl'));
@@ -39,8 +42,8 @@ case "$1" in
 esac
 `);
   executable('memory_pressure', '#!/bin/sh\nprintf "System-wide memory free percentage: %s%%\\n" "${LAB_TEST_MEMORY_FREE:-91}"\n');
-  executable('sysctl', '#!/bin/sh\ncase "$2" in hw.logicalcpu) echo "${LAB_TEST_CPUS:-14}" ;; hw.memsize) echo 38654705664 ;; vm.loadavg) echo "{ ${LAB_TEST_LOAD:-5.32} 5.50 5.47 }" ;; esac\n');
-  executable('ps', '#!/bin/sh\nexit 0\n');
+  executable('sysctl', '#!/bin/sh\ncase "$2" in hw.logicalcpu) echo "${LAB_TEST_CPUS:-14}" ;; hw.memsize) echo "${LAB_TEST_MEMORY_BYTES:-38654705664}" ;; vm.loadavg) echo "{ ${LAB_TEST_LOAD:-5.32} 5.50 5.47 }" ;; esac\n');
+  executable('ps', '#!/bin/sh\nprintf "%s\\n" "${LAB_TEST_PS-1 /sbin/launchd}"\nexit "${LAB_TEST_PS_STATUS:-0}"\n');
   executable('df', `#!/bin/bash
 echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
 echo "disk 100000000 10000000 \${LAB_TEST_FREE_KIB:-90000000} 1% /"
@@ -645,6 +648,623 @@ test('cluster profile sizes three guests and reserves host resources', t => {
   assert.match(create('cnv-lab-c5').stderr, /dedicated Lima home/);
 });
 
+const KiBPerGiB = GiB / 1024;
+const phase1Env = {
+  CANAVERAL_LAB_PROFILE: 'phase1',
+  LAB_TEST_FREE_KIB: String(146 * KiBPerGiB),
+};
+
+const stageCommit = 'a'.repeat(40);
+const stageNames = ['canaverald', 'canaveral', 'qemu-helper', 'qemu-native'];
+const stageHash = bytes => createHash('sha256').update(bytes).digest('hex');
+const stageJson = value => Buffer.from(JSON.stringify(value, null, 2) + '\n');
+function phase1Build(files) {
+  const binaries = files.map((bytes, i) => ({ name: stageNames[i], sha256: stageHash(bytes), size: bytes.length }));
+  return {
+    target: 'linux-arm64', commit: stageCommit, versions: { canaverald: '0.10.0', canaveral: '0.10.0' },
+    binaries, state_format: { schema: 3, raft: 2, snapshot: 'S1' }, openapi_sha256: stageHash('api\n'),
+  };
+}
+
+// Minimal ELF headers with a null section. These fixtures never execute on the host.
+function phase1Elf(name) {
+  const bytes = Buffer.alloc(128);
+  bytes.write('\x7fELF\x02\x01\x01', 'latin1');
+  bytes.writeUInt16LE(183, 18);
+  bytes.writeBigUInt64LE(64n, 40);
+  bytes.writeUInt16LE(64, 58);
+  bytes.writeUInt16LE(1, 60);
+  return Buffer.concat([bytes, Buffer.from(name)]);
+}
+
+function stageFixture(t) {
+  const lab = fixture(t, { freshHome: true });
+  const guest = 'cnv-lab-h1';
+  const create = lab.run(['create', guest], phase1Env);
+  assert.equal(create.status, 0, create.stderr);
+  const dir = join(lab.root, 'build with spaces');
+  mkdirSync(dir);
+  const files = stageNames.map(phase1Elf);
+  files.forEach((bytes, i) => writeFileSync(join(dir, stageNames[i]), bytes));
+  const manifest = stageJson(phase1Build(files));
+  const stage = (env = {}, record = manifest, pin = stageHash(record), ref = stageCommit) => {
+    writeFileSync(join(dir, 'phase1.json'), record);
+    return lab.run(['stage', guest, dir, ref, pin], {
+      ...phase1Env, LAB_TEST_INSTANCE_STATUS: 'Running', ...env,
+    });
+  };
+  return { lab, guest, dir, files, manifest, stage };
+}
+
+test('phase1 stage sends only a pinned build to a running owned slot and verifies the receipt', t => {
+  const { lab, stage, guest, manifest, files } = stageFixture(t);
+  const before = lab.calls().filter(c => c === 'shell').length;
+  assert.match(stage({ CANAVERAL_LAB_PROFILE: 'default' }).stderr, /requires the phase1 profile/);
+  assert.match(stage({ LAB_TEST_INSTANCE_STATUS: 'Stopped' }).stderr, /running guest/);
+  const patch = lab.path(guest, '.test-patch');
+  writeFileSync(patch, '.sshAddress = "0.0.0.0"');
+  assert.match(stage().stderr, /loopback SSH/);
+  writeFileSync(patch, '.config.mounts = [{location:"~"}]');
+  assert.match(stage().stderr, /altered guest/);
+  unlinkSync(patch);
+  assert.equal(lab.calls().filter(c => c === 'shell').length, before);
+  const result = stage();
+  assert.equal(result.status, 0, result.stderr);
+  const pin = stageHash(manifest);
+  assert.deepEqual(JSON.parse(result.stdout), {
+    guest, commit: stageCommit, build_sha256: pin, version: '0.10.0', target: 'linux-arm64',
+    directory: '/opt/canaveral-lab/runtimes/' + pin,
+  });
+  assert.deepEqual(readFileSync(lab.archive), Buffer.concat([manifest, ...files]));
+  assert.match(stage({ LAB_TEST_STAGE_REPLY: '{}' }).stderr, /did not confirm/);
+  assert.match(stage({ LAB_TEST_FAIL: 'stage' }).stderr, /transfer or verification failed/);
+  assert.equal(existsSync(lab.path('.canaveral-lab-lock')), false);
+  unlinkSync(lab.path(guest, '.canaveral-lab-provisioned'));
+  assert.match(stage().stderr, /provisioned/);
+  unlinkSync(lab.path(guest, '.canaveral-lab-owner'));
+  assert.match(stage().stderr, /not owned/);
+});
+
+test('phase1 stage interruption releases the lock and leaves a running guest ready', async t => {
+  const { lab, dir, guest, manifest } = stageFixture(t);
+  writeFileSync(join(dir, 'phase1.json'), manifest);
+  const result = await lab.interrupt(['stage', guest, dir, stageCommit, stageHash(manifest)], {
+    ...phase1Env, LAB_TEST_INSTANCE_STATUS: 'Running', LAB_TEST_HANG: 'stage',
+  });
+  assert.equal(result.status, 143, result.stderr);
+  assert.equal(stateOf(lab.path(guest)), 'state ready');
+  assert.equal(existsSync(lab.path('.canaveral-lab-lock')), false);
+  assert.ok(!lab.calls().includes('stop'));
+});
+
+test('phase1 stage rejects a wrong ref, digest, manifest, platform or binary before transfer', t => {
+  const { lab, dir, files, manifest, stage } = stageFixture(t);
+  const before = lab.calls().filter(c => c === 'shell').length;
+  assert.match(stage({}, manifest, 'b'.repeat(64)).stderr, /digest/);
+  assert.match(stage({}, manifest, undefined, 'b'.repeat(40)).stderr, /Wrong phase 1/);
+  assert.match(stage({}, Buffer.concat([manifest, Buffer.from('\n')])).stderr, /record/);
+  for (const patch of [{ target: 'linux-x86_64' }, { test_data: true }, { binaries: [] },
+    { versions: { canaverald: '1.0.0', canaveral: '1.1.0' } }]) {
+    assert.notEqual(stage({}, stageJson({ ...phase1Build(files), ...patch })).status, 0);
+  }
+  const helper = join(dir, 'qemu-helper');
+  files[2].writeUInt16LE(62, 18);
+  writeFileSync(helper, files[2]);
+  assert.match(stage().stderr, /differs from the build record/);
+  assert.match(stage({}, stageJson(phase1Build(files))).stderr, /executable for linux-arm64/);
+  unlinkSync(helper);
+  symlinkSync(join(dir, 'canaveral'), helper);
+  assert.notEqual(stage().status, 0);
+  assert.equal(lab.calls().filter(c => c === 'shell').length, before);
+});
+
+// The Linux job uses the GNU tools in the guest. Adapt the differing BSD
+// command options on macOS, keeping the real byte streams and digests.
+function linuxStageTools(lab) {
+  lab.executable('uname', '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac\n');
+  if (process.platform !== 'darwin') return;
+  lab.executable('sha256sum', '#!/bin/sh\nexec shasum -a 256 "$@"\n');
+  lab.executable('stat', '#!/bin/bash\ncase "$2" in %s) statfmt=%z ;; %a) statfmt=%Lp ;; esac\nexec /usr/bin/stat -f "$statfmt" "${!#}"\n');
+  lab.executable('dd', `#!/bin/bash
+for arg do
+  case $arg in count=*) exec /bin/dd bs=1 count="\${arg#count=}" 2>/dev/null ;; esac
+done
+exit 2
+`);
+  lab.executable('mv', '#!/bin/bash\n[[ $1 == -nT && $2 == -- ]] || exit 2\n[[ -e $4 || -L $4 ]] || exec /bin/mv "$3" "$4"\n');
+  lab.executable('timeout', '#!/bin/sh\nshift 3\nexec "$@"\n');
+}
+
+function stageScripts() {
+  return [
+    '#!/bin/sh\ncase "$1" in --version) echo canaverald 0.10.0 ;; --state-format-version) echo schema=3 raft=2 snapshot=S1 ;; --openapi) echo api ;; *) exit 2 ;; esac\n',
+    '#!/bin/sh\necho canaveral 0.10.0\n',
+    '#!/bin/sh\nexit 2\n',
+    '#!/bin/sh\ntest "$1" = --list && echo "real_qemu_kvm_boot: test"\n',
+  ].map(text => Buffer.from(text));
+}
+
+test('phase1 builder pins all four artifacts and refuses a different source or missing probe', t => {
+  const lab = fixture(t);
+  linuxStageTools(lab);
+  const scripts = stageScripts();
+  const build = phase1Build(scripts);
+  const source = join(lab.root, 'checkout');
+  mkdirSync(join(source, 'src/core/api'), { recursive: true });
+  mkdirSync(join(source, 'tools/lab'), { recursive: true });
+  const builder = join(source, 'tools/lab/build-phase1.sh');
+  copyFileSync(new URL('./build-phase1.sh', import.meta.url), builder);
+  writeFileSync(join(source, 'src/core/api/openapi.json'), 'api\n');
+  scripts.forEach((bytes, i) => writeFileSync(join(source, stageNames[i]), bytes, { mode: 0o755 }));
+  const { openapi_sha256, ...release } = build;
+  writeFileSync(join(source, 'release-build.json'), stageJson({ ...release, binaries: build.binaries.slice(0, 2) }));
+  lab.executable('git', '#!/bin/sh\ncase "$1" in rev-parse) echo ' + stageCommit + ' ;; status) exit 0 ;; *) exit 2 ;; esac\n');
+  // Write a local fixture file. This test never invokes the real Cargo toolchain.
+  writeFileSync(join(lab.root, 'bin', 'cargo'), `#!/bin/bash
+set -eu
+out="$CARGO_TARGET_DIR/release"
+mkdir -p "$out/examples"
+case "$1" in
+  build)
+    cp canaverald canaveral "$out"
+    cp qemu-helper "$out/examples" ;;
+  test)
+    [[ " $* " == *' --no-run '* ]] || exit 2
+    cp qemu-native "$out"
+    jq -cn --arg exe "$out/qemu-native" '{reason:"compiler-artifact",target:{name:"native",kind:["test"]},executable:$exe}' ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+  lab.executable('node', `#!/bin/bash
+[[ $1 == tools/release/cli.mjs && $2 == describe && $3 == --build && $5 == --target && $6 == linux-arm64 ]] || exit 2
+cp release-build.json "$4/build.json"
+`);
+  const run = ref => spawnSync('bash', [builder, ref], {
+    cwd: lab.root, encoding: 'utf8', env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH },
+  });
+  assert.match(run('b'.repeat(40)).stderr, /clean checkout/);
+  const result = run(stageCommit);
+  assert.equal(result.status, 0, result.stderr);
+  const dir = /^directory=(.*)$/m.exec(result.stdout)[1];
+  const bytes = readFileSync(join(dir, 'phase1.json'));
+  assert.deepEqual(bytes, stageJson(build));
+  assert.ok(result.stdout.includes(stageHash(bytes)));
+  writeFileSync(join(source, 'qemu-native'), '#!/bin/sh\necho other: test\n');
+  assert.notEqual(run(stageCommit).status, 0);
+  writeFileSync(join(source, 'qemu-helper'), source);
+  assert.match(run(stageCommit).stderr, /builder path/);
+});
+
+test('phase1 guest verifies all bytes before probing and publishes only a complete runtime', t => {
+  const lab = fixture(t);
+  linuxStageTools(lab);
+  const receiver = readFileSync(new URL('./stage-guest.sh', import.meta.url), 'utf8');
+  const files = stageScripts();
+  const build = phase1Build(files);
+  const runtimes = join(lab.root, 'runtimes');
+  function run(record = build, change = bytes => bytes) {
+    const manifest = stageJson(record);
+    const parts = [manifest, ...files];
+    return spawnSync('bash', ['-c', receiver, 'stage-guest', stageCommit, stageHash(manifest),
+      ...parts.map(p => String(p.length))], {
+      env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH },
+      cwd: lab.root, input: change(Buffer.concat(parts)), encoding: 'utf8',
+    });
+  }
+  assert.notEqual(run(build, bytes => bytes.subarray(0, -1)).status, 0);
+  assert.notEqual(run(build, bytes => Buffer.concat([bytes, Buffer.from([0])])).status, 0);
+  assert.match(run(build, bytes => { bytes[bytes.length - 1] ^= 1; return bytes; }).stderr, /SHA-256 mismatch for qemu-native/);
+  assert.match(run({ ...build, openapi_sha256: 'b'.repeat(64) }).stderr, /SHA-256 mismatch/);
+  assert.match(run({ ...build, state_format: { ...build.state_format, raft: 3 } }).stderr, /state-format-version/);
+  assert.deepEqual(readdirSync(runtimes), []);
+  const pin = stageHash(stageJson(build));
+  for (let i = 0; i < 2; i++) {
+    const result = run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).build_sha256, pin);
+    assert.deepEqual(readdirSync(runtimes), [pin]);
+  }
+  const binary = join(runtimes, pin, 'canaverald');
+  writeFileSync(binary, 'different');
+  assert.match(run().stderr, /published runtime differs/);
+  assert.equal(read(binary), 'different');
+  assert.deepEqual(readdirSync(runtimes), [pin]);
+});
+
+// Header-only media fixtures. Neither the kernel nor the ELF runs in a test.
+function probeInputs() {
+  const kernel = Buffer.alloc(128);
+  kernel.writeUInt32LE(0x644d5241, 56);
+  kernel.writeBigUInt64LE(128n, 16);
+  const busybox = Buffer.alloc(256);
+  busybox.write('\x7fELF\x02\x01\x01', 'latin1');
+  busybox.writeUInt16LE(2, 16);
+  busybox.writeUInt16LE(183, 18);
+  busybox.writeUInt32LE(1, 20);
+  busybox.writeBigUInt64LE(192n, 24);
+  busybox.writeBigUInt64LE(64n, 32);
+  busybox.writeUInt16LE(64, 52);
+  busybox.writeUInt16LE(56, 54);
+  busybox.writeUInt16LE(1, 56);
+  busybox.writeUInt32LE(1, 64);
+  busybox.writeUInt32LE(5, 68);
+  busybox.writeBigUInt64LE(256n, 96);
+  busybox.writeBigUInt64LE(256n, 104);
+  return { kernel, busybox };
+}
+
+test('phase1 boot media is reproducible with a serial userspace marker and static ARM64 inputs', () => {
+  const { kernel, busybox } = probeInputs();
+  const { marker, initrd } = bootMedia(kernel, busybox);
+  assert.deepEqual(bootMedia(kernel, busybox), { marker, initrd });
+  assert.equal(initrd.length % 512, 0);
+  const listing = spawnSync('cpio', ['-it'], { input: initrd, encoding: 'utf8' });
+  assert.equal(listing.status, 0, listing.stderr);
+  assert.deepEqual(listing.stdout.trim().split('\n'), ['bin', 'bin/busybox', 'dev', 'dev/console', 'dev/null', 'init']);
+  assert.ok(initrd.includes(busybox));
+  assert.ok(initrd.includes('#!/bin/busybox sh\n'));
+  assert.ok(initrd.includes(marker));
+  assert.ok(initrd.includes('CANAVERAL_PHASE1_HEARTBEAT'));
+  kernel[90] = 1;
+  assert.notEqual(bootMedia(kernel, busybox).marker, marker);
+  assert.throws(() => bootMedia(kernel.subarray(0, 64), busybox), /Image/);
+  kernel[24] = 1;
+  assert.throws(() => bootMedia(kernel, busybox), /Image/);
+  kernel[24] = 0;
+  for (const [at, value] of [[18, 62], [56, 255], [64, 3], [68, 0], [96, 1]]) {
+    const bad = Buffer.from(busybox);
+    bad[at] = value;
+    assert.throws(() => bootMedia(kernel, bad), /BusyBox/);
+  }
+  busybox.writeUInt16LE(2, 56);
+  busybox.writeUInt32LE(2, 120);
+  busybox.writeBigUInt64LE(192n, 128);
+  busybox.writeBigUInt64LE(32n, 152);
+  busybox.writeBigUInt64LE(32n, 160);
+  busybox.writeBigUInt64LE(1n, 192);
+  assert.throws(() => bootMedia(kernel, busybox), /BusyBox/);
+});
+
+function probeFixture(t) {
+  const { lab, dir, guest, manifest } = stageFixture(t);
+  const { kernel, busybox } = probeInputs();
+  const image = join(dir, 'Image');
+  const tools = join(dir, 'busybox');
+  writeFileSync(image, kernel);
+  writeFileSync(tools, busybox);
+  const args = ['boot-probe', guest, stageHash(manifest), image, stageHash(kernel), tools, stageHash(busybox)];
+  const env = { ...phase1Env, LAB_TEST_INSTANCE_STATUS: 'Running' };
+  return { lab, args, env, kernel, busybox, guest };
+}
+
+test('phase1 boot probe binds both host slots to the staged runtime and identical media', t => {
+  const { lab, args, env, kernel, busybox } = probeFixture(t);
+  const { initrd, marker } = bootMedia(kernel, busybox);
+  const second = lab.run(['create', 'cnv-lab-h2'], phase1Env);
+  assert.equal(second.status, 0, second.stderr);
+  const ids = new Set();
+  for (const guest of ['cnv-lab-h1', 'cnv-lab-h2']) {
+    args[1] = guest;
+    const run = lab.run(args, env);
+    assert.equal(run.status, 0, run.stderr);
+    const receipt = JSON.parse(run.stdout);
+    assert.equal(receipt.guest, guest);
+    assert.equal(receipt.build_sha256, args[2]);
+    assert.equal(receipt.marker, marker);
+    assert.equal(receipt.initrd_sha256, stageHash(initrd));
+    assert.equal(receipt.busybox_sha256, stageHash(busybox));
+    assert.equal(receipt.kernel_sha256, stageHash(kernel));
+    assert.deepEqual(readFileSync(lab.archive), Buffer.concat([kernel, initrd]));
+    ids.add(receipt.run_id);
+  }
+  assert.equal(ids.size, 2);
+});
+
+test('phase1 boot probe refuses altered hosts, media and stale receipts and handles cancellation', async t => {
+  const { lab, args, env, guest } = probeFixture(t);
+  const before = lab.calls().filter(c => c === 'shell').length;
+  assert.match(lab.run(args).stderr, /phase1 host/);
+  assert.match(lab.run(['boot-probe', 'cnv-lab-c1', ...args.slice(2)], env).stderr, /phase1 host/);
+  assert.match(lab.run(args, phase1Env).stderr, /running guest/);
+  const patch = lab.path(guest, '.test-patch');
+  writeFileSync(patch, '.config.mounts = [{location:"~"}]');
+  assert.match(lab.run(args, env).stderr, /altered guest/);
+  unlinkSync(patch);
+  for (const index of [4, 6]) {
+    const altered = args.slice();
+    altered[index] = 'a'.repeat(64);
+    assert.match(lab.run(altered, env).stderr, /trusted input/);
+  }
+  assert.equal(lab.calls().filter(c => c === 'shell').length, before);
+  for (const change of [{ run_id: 'old' }, { uid: 0 }, { finished: 1 }, { initrd_sha256: 'wrong' }]) {
+    const result = lab.run(args, { ...env, LAB_TEST_BOOT_PATCH: JSON.stringify(change) });
+    assert.match(result.stderr, /did not confirm/);
+    assert.equal(result.stdout, '');
+  }
+  assert.match(lab.run(args, { ...env, LAB_TEST_FAIL: 'boot-probe' }).stderr, /transfer or verification failed/);
+  const interrupted = await lab.interrupt(args, { ...env, LAB_TEST_HANG: 'boot-probe' });
+  assert.equal(interrupted.status, 143, interrupted.stderr);
+  assert.equal(existsSync(lab.path('.canaveral-lab-lock')), false);
+  assert.equal(stateOf(lab.path(guest)), 'state ready');
+  assert.ok(!lab.calls().includes('stop'));
+});
+
+test('phase1 guest boot verifies streams and executables and requires one passing lifecycle', t => {
+  const lab = fixture(t);
+  linuxStageTools(lab);
+  const bin = join(lab.root, 'bin');
+  const stat = join(bin, 'stat');
+  if (existsSync(stat)) renameSync(stat, stat + '-linux');
+  lab.executable('stat', `#!/bin/bash
+if [[ $* == '-c %u:%a /etc/canaveral-lab-guest' ]]; then echo 0:600; exit; fi
+if [[ -x "$0-linux" ]]; then exec "$0-linux" "$@"; fi
+exec /usr/bin/stat "$@"
+`);
+  lab.executable('id', '#!/bin/sh\necho 1001\n');
+  lab.executable('uname', '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo aarch64 ;; -r) echo 6.8.0 ;; esac\n');
+  lab.executable('dpkg-query', '#!/bin/sh\necho 1:8.2.2+ds\n');
+  // No real privilege change, service or VM. Exercise the exact argument
+  // boundaries and clean environment delivered to the staged test program.
+  lab.executable('sudo', `#!/bin/bash
+set -eu
+if [[ $1 == -n && $2 == systemctl && $3 == stop ]]; then echo "$4" >> stopped; exit; fi
+[[ $1 == -n && $2 == systemd-run ]] || exit 2
+for flag in --wait --collect --pipe --uid=1001 --gid=1001 SupplementaryGroups=kvm KillMode=control-group RuntimeMaxSec=90s \
+  --unit=canaveral-lab-boot-${'1'.repeat(32)}.service /usr/bin/flock --nonblock --no-fork; do
+  [[ " $* " == *" $flag "* ]] || exit 3
+done
+while [[ $1 != /usr/bin/env ]]; do shift; done
+[[ $2 == -i ]] || exit 4
+echo called >> calls
+case $BOOT_RESULT in
+  fail) exit 2 ;;
+  empty) echo 'test result: ok. 0 passed; 0 failed; 0 ignored;'; exit ;;
+  other) echo 'test another ... ok'; echo 'test result: ok. 1 passed; 0 failed; 0 ignored;'; exit ;;
+esac
+exec "$@"
+`);
+  const files = stageScripts();
+  files[3] = Buffer.from(`#!/bin/bash
+set -eu
+[[ $* == '--ignored --exact real_qemu_kvm_boot --test-threads=1 --color never' && -z \${BOOT_RESULT:-} ]]
+[[ -x $CNV_QEMU_HELPER && -f $CNV_QEMU_BASE && -s $CNV_QEMU_KERNEL && -s $CNV_QEMU_INITRD ]]
+[[ $CNV_QEMU_CMDLINE == 'console=ttyAMA0 rdinit=/init panic=-1' ]]
+grep -aFq "$CNV_QEMU_SERIAL_MARKER" "$CNV_QEMU_INITRD"
+echo 'test real_qemu_kvm_boot ... ok'
+echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out'
+`);
+  const manifest = stageJson(phase1Build(files));
+  const pin = stageHash(manifest);
+  const runtime = join(lab.root, 'runtimes', pin);
+  mkdirSync(runtime, { recursive: true, mode: 0o700 });
+  writeFileSync(join(runtime, 'phase1.json'), manifest);
+  files.forEach((bytes, i) => writeFileSync(join(runtime, stageNames[i]), bytes, { mode: 0o700 }));
+  const { kernel, busybox } = probeInputs();
+  const { initrd, marker } = bootMedia(kernel, busybox);
+  const stream = Buffer.concat([kernel, initrd]);
+  const args = ['1'.repeat(32), pin, stageHash(kernel), stageHash(initrd), stageHash(Buffer.alloc(1024 * 1024)), marker,
+    String(kernel.length), String(initrd.length)];
+  const script = readFileSync(new URL('./boot-guest.sh', import.meta.url), 'utf8');
+  function run(input = stream, result = 'pass') {
+    const reply = spawnSync('bash', ['-c', script, 'boot-guest', ...args], {
+      env: { ...process.env, PATH: bin + ':' + process.env.PATH, BOOT_RESULT: result },
+      cwd: lab.root, input, encoding: 'utf8',
+    });
+    assert.ok(!readdirSync(lab.root).some(name => name.startsWith('.boot.')));
+    return reply;
+  }
+  assert.match(run(stream.subarray(0, -1)).stderr, /truncated/);
+  assert.match(run(Buffer.concat([stream, kernel])).stderr, /unexpected bytes/);
+  const corrupt = Buffer.from(stream);
+  corrupt[kernel.length + 1] ^= 1;
+  assert.match(run(corrupt).stderr, /digest mismatch/);
+  for (const i of [2, 3]) {
+    const binary = join(runtime, stageNames[i]);
+    writeFileSync(binary, 'tampered');
+    assert.match(run().stderr, /digest mismatch/);
+    writeFileSync(binary, files[i]);
+  }
+  assert.equal(existsSync(join(lab.root, 'calls')), false);
+  for (const result of ['fail', 'empty', 'other']) {
+    const reply = run(stream, result);
+    assert.notEqual(reply.status, 0);
+    assert.equal(reply.stdout, '');
+  }
+  const reply = run();
+  assert.equal(reply.status, 0, reply.stderr);
+  assert.deepEqual(read(join(lab.root, 'calls')).trim().split('\n'), Array(4).fill('called'));
+  assert.equal(read(join(lab.root, 'stopped')), 'canaveral-lab-boot-' + '1'.repeat(32) + '.service\n');
+  const receipt = JSON.parse(reply.stdout);
+  assert.equal(receipt.marker, marker);
+  assert.equal(receipt.initrd_sha256, stageHash(initrd));
+  assert.equal(receipt.uid, 1001);
+  assert.equal(receipt.kernel_release, '6.8.0');
+  assert.equal(receipt.qemu_package, '1:8.2.2+ds');
+  assert.equal(receipt.commit, stageCommit);
+});
+
+const hostAgent = (pid, dir) => `${pid} /opt/homebrew/bin/limactl hostagent --pidfile ${dir}/ha.pid`;
+
+test('phase1 is opt-in and creates only its six nested role slots', t => {
+  const lab = fixture(t, { freshHome: true });
+  const create = (name, env = {}, flags = []) => lab.run(['create', name, ...flags], { ...phase1Env, ...env });
+  assert.match(create('cnv-lab-c1', { CANAVERAL_LAB_HOME: '' }).stderr, /explicit dedicated/);
+  assert.match(create('cnv-lab-c1', {}, ['--no-nested']).stderr, /requires nested/);
+  for (const name of ['cnv-lab-c0', 'cnv-lab-c5', 'cnv-lab-h3', 'cnv-lab-other']) {
+    assert.match(create(name).stderr, /only cnv-lab-c1/);
+  }
+  assert.match(lab.run(['executor-native', 'cnv-lab-c1', '/unused', 'HEAD'], phase1Env).stderr, /prebuilt binaries/);
+  assert.deepEqual(lab.calls(), []);
+  assert.equal(existsSync(lab.home), false);
+  for (const name of ['c1', 'c2', 'c3', 'h1', 'h2', 'c4']) {
+    const guest = `cnv-lab-${name}`;
+    const result = create(guest);
+    assert.equal(result.status, 0, result.stderr);
+    const cpus = name.startsWith('c') ? 1 : 2;
+    assert.deepEqual(JSON.parse(read(lab.path(guest, '.test-shape'))), {
+      cpus, memory: cpus * 2 * GiB, disk: 16 * GiB, nested: true,
+    });
+    const role = name.startsWith('c') ? 'control' : 'host';
+    assert.ok(read(lab.path(guest, '.canaveral-lab-owner')).endsWith(`profile phase1\nnested true\nrole ${role}\n`));
+    assert.equal(stateOf(lab.path(guest)), 'state ready');
+  }
+  assert.equal(read(lab.path('.canaveral-lab-home')), 'phase1\n');
+  assert.equal(statSync(lab.home).mode & 0o777, 0o700);
+  assert.equal(lab.calls().filter(call => call === '--nested-virt=true').length, 6);
+  assert.equal(lab.calls().join(' ').match(/bash -s -- phase1/g)?.length, 6);
+});
+
+test('phase1 provisions a runtime without downloading build tools', t => {
+  const lab = fixture(t);
+  const calls = join(lab.root, 'runtime');
+  lab.executable('sudo', '#!/bin/sh\nprintf "%s\\n" "$*" >> "$LAB_TEST_PROVISION"\n');
+  lab.executable('mkdir', '#!/bin/sh\nexit 0\n');
+  lab.executable('curl', '#!/bin/sh\nexit 47\n');
+  const result = spawnSync('bash', [provisionScript, 'phase1'], {
+    env: { ...process.env, PATH: join(lab.root, 'bin') + ':' + process.env.PATH, LAB_TEST_PROVISION: calls },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /runtime tools ready/);
+  const commands = read(calls);
+  for (const name of ['qemu-system-arm', 'qemu-utils', 'jq', 'nftables', 'iproute2', 'kmod']) {
+    assert.ok(commands.split(/\s+/).includes(name));
+  }
+  assert.doesNotMatch(commands, /build-essential|pkg-config|git|sysctl/);
+  assert.match(commands, /install -m 0600 \/dev\/null \/etc\/canaveral-lab-guest/);
+});
+
+test('phase1 reserves the full six guests from the first create', t => {
+  const lab = fixture(t, { freshHome: true });
+  const create = env => lab.run(['create', 'cnv-lab-c1'], { ...phase1Env, ...env });
+  assert.match(create({ LAB_TEST_CPUS: '11' }).stderr, /four logical CPUs/);
+  assert.match(create({ LAB_TEST_CPUS: 'unknown' }).stderr, /cannot read the host logical CPU count/);
+  assert.match(create({ LAB_TEST_MEMORY_BYTES: String(32 * GiB), LAB_TEST_MEMORY_FREE: '74' }).stderr, /need 24 GiB of free memory/);
+  assert.match(create({ LAB_TEST_LOAD: '12' }).stderr, /load below 12/);
+  assert.match(create({ LAB_TEST_FREE_KIB: String(146 * KiBPerGiB - 1) }).stderr, /146 GiB free/);
+  assert.ok(!lab.calls().includes('create'));
+  const result = create({ LAB_TEST_CPUS: '12', LAB_TEST_MEMORY_BYTES: String(32 * GiB), LAB_TEST_MEMORY_FREE: '75', LAB_TEST_LOAD: '11.99' });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('phase1 accounts for active role sizes and other Lima homes', t => {
+  const lab = fixture(t, { freshHome: true });
+  const control = 'cnv-lab-c1';
+  const host = 'cnv-lab-h1';
+  const create = (name, env = {}) => lab.run(['create', name], { ...phase1Env, ...env });
+  for (const name of [control, host]) {
+    const result = create(name);
+    assert.equal(result.status, 0, result.stderr);
+  }
+  for (const name of [control, host]) {
+    writeFileSync(lab.path(name, '.test-status'), 'Running');
+  }
+  const other = join(realpathSync(lab.root), 'other home', control);
+  mkdirSync(other, { recursive: true, mode: 0o700 });
+  writeFileSync(join(other, 'lima.yaml'), template);
+  writeFileSync(join(other, '.test-status'), 'Running');
+  copyFileSync(lab.path(control, '.test-shape'), join(other, '.test-shape'));
+  const active = [
+    hostAgent(51, realpathSync(lab.path(control))),
+    hostAgent(52, realpathSync(lab.path(host))),
+    hostAgent(53, other),
+  ];
+  const env = { LAB_TEST_PS: active.join('\n'), LAB_TEST_MEMORY_FREE: '50', LAB_TEST_CPUS: '13' };
+  assert.match(create('cnv-lab-h2', { ...env, LAB_TEST_CPUS: '12' }).stderr, /four logical CPUs/);
+  assert.match(create('cnv-lab-h2', { ...env, LAB_TEST_MEMORY_FREE: '49' }).stderr, /need 18 GiB of free memory/);
+  const running = lab.calls().filter(call => call === 'start').length;
+  const restart = lab.run(['start', host], { ...phase1Env, ...env });
+  assert.equal(restart.status, 0, restart.stderr);
+  assert.equal(lab.calls().filter(call => call === 'start').length, running);
+  const result = create('cnv-lab-h2', env);
+  assert.equal(result.status, 0, result.stderr);
+
+  assert.match(create('cnv-lab-c2', { ...env, LAB_TEST_PS: active.slice(1).join('\n') }).stderr, /cannot verify the active phase1 Lima inventory/);
+  assert.match(create('cnv-lab-c2', { ...env, LAB_TEST_PS: [...active, hostAgent(54, other)].join('\n') }).stderr, /cannot verify the active phase1 Lima inventory/);
+  for (const patch of ['.memory = null', '.dir = "/wrong"', 'empty', '., .', '.cpus = -1', '.status = "Stopped"']) {
+    writeFileSync(join(other, '.test-patch'), patch);
+    assert.match(create('cnv-lab-c2', env).stderr, /cannot account for active host virtual machines/, patch);
+  }
+});
+
+test('phase1 credits allocated disk blocks and refuses unreadable inventories', t => {
+  const lab = fixture(t, { freshHome: true });
+  const first = lab.run(['create', 'cnv-lab-c1'], phase1Env);
+  assert.equal(first.status, 0, first.stderr);
+  const create = env => lab.run(['create', 'cnv-lab-c2'], { ...phase1Env, ...env });
+  for (const patch of [
+    'empty', '., .', 'del(.cpus)', '.memory = 2', '.disk = 16',
+    '.status = "Unknown"', '.dir = "/wrong"', 'del(.config.nestedVirtualization)',
+  ]) {
+    assert.match(create({ LAB_TEST_INVENTORY_PATCH: patch }).stderr, /phase1 Lima inventory/, patch);
+  }
+  assert.match(create({ LAB_TEST_FAIL: 'list' }).stderr, /cannot list Lima instances/);
+  assert.match(create({ LAB_TEST_PS_STATUS: '2' }).stderr, /cannot account for active host virtual machines/);
+  assert.match(create({ LAB_TEST_PS: '51 /tmp/CanaveralVMHelper' }).stderr, /cannot account for active host virtual machines/);
+  const disk = lab.path('cnv-lab-c1', 'diffdisk');
+  symlinkSync(lab.path('cnv-lab-c1', 'lima.yaml'), disk);
+  assert.match(create().stderr, /cannot size the phase1 disk/);
+  unlinkSync(disk);
+  writeFileSync(disk, '');
+  const secondLink = join(lab.root, 'linked-disk');
+  linkSync(disk, secondLink);
+  assert.match(create().stderr, /cannot size the phase1 disk/);
+  unlinkSync(secondLink);
+  lab.executable('du', `#!/bin/sh
+[ -z "\${LAB_TEST_DU_FAILURE:-}" ] || exit 2
+printf '%s\\t%s\\n' ${KiBPerGiB} "$2"
+`);
+  assert.match(create({ LAB_TEST_DU_FAILURE: '1' }).stderr, /cannot size the phase1 disk/);
+  assert.match(create({ LAB_TEST_FREE_KIB: String(145 * KiBPerGiB - 1) }).stderr, /145 GiB free/);
+  const result = create({ LAB_TEST_FREE_KIB: String(145 * KiBPerGiB) });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('phase1 keeps profiles separate and validates stored roles on restart', async t => {
+  const legacy = fixture(t);
+  for (const profile of ['default', 'cluster']) {
+    const create = legacy.run(['create', 'cnv-lab-c1'], { CANAVERAL_LAB_PROFILE: profile });
+    assert.equal(create.status, 0, create.stderr);
+    const before = legacy.calls().length;
+    assert.match(legacy.run(['create', 'cnv-lab-h1'], phase1Env).stderr, /fresh dedicated/);
+    assert.equal(legacy.calls().length, before);
+    assert.equal(legacy.run(['destroy', 'cnv-lab-c1'], { CANAVERAL_LAB_PROFILE: profile }).status, 0);
+  }
+  const lab = fixture(t, { freshHome: true });
+  const name = 'cnv-lab-h1';
+  const interrupted = await lab.interrupt(['create', name], { ...phase1Env, LAB_TEST_HANG: 'create' });
+  assert.equal(interrupted.status, 143, interrupted.stderr);
+  assert.match(read(lab.path('.canaveral-lab-pending', name)), /profile phase1\nnested true\nrole host\nstate interrupted/);
+  const before = lab.calls().length;
+  for (const profile of ['default', 'cluster']) {
+    const env = { CANAVERAL_LAB_PROFILE: profile };
+    for (const [verb, guest] of [['create', 'cnv-lab-c1'], ['start', name], ['clean', name]]) {
+      assert.match(lab.run([verb, guest], env).stderr, /dedicated capacity profile/);
+    }
+  }
+  assert.equal(lab.calls().length, before);
+  const cleaned = lab.run(['clean', name], phase1Env);
+  assert.equal(cleaned.status, 0, cleaned.stderr);
+  const created = lab.run(['create', name], phase1Env);
+  assert.equal(created.status, 0, created.stderr);
+  const owner = lab.path(name, '.canaveral-lab-owner');
+  const stamp = read(owner);
+  for (const edited of [stamp.replace('role host', 'role control'), stamp.replace('phase1', 'default'), stamp.replace('nested true', 'nested false')]) {
+    writeFileSync(owner, edited);
+    assert.match(lab.run(['start', name], phase1Env).stderr, /invalid phase1 profile, role or ownership/);
+    assert.match(lab.run(['create', 'cnv-lab-c1'], phase1Env).stderr, /invalid phase1 profile, role or ownership/);
+  }
+  writeFileSync(owner, stamp);
+  writeFileSync(lab.path(name, '.test-patch'), '.config.nestedVirtualization = false');
+  assert.match(lab.run(['start', name], phase1Env).stderr, /nested virtualisation/);
+  assert.equal(stateOf(lab.path(name)), 'state config-refused');
+  unlinkSync(lab.path(name, '.test-patch'));
+  for (const verb of ['start', 'stop', 'destroy']) {
+    const result = lab.run([verb, name], phase1Env);
+    assert.equal(result.status, 0, result.stderr);
+  }
+});
+
 test('cluster provisioning supplies network tools and persists IPv4 forwarding', t => {
   const lab = fixture(t);
   const provision = fileURLToPath(new URL('./provision.sh', import.meta.url));
@@ -1142,6 +1762,137 @@ test('macOS host budget reserves each guest and enforces the load bound', () => 
   assert.equal(budget('89', '11.99', '1').status, 0);
   assert.equal(budget('90', '12', '2').status, 1);
   assert.equal(budget('90', 'unknown', '2').status, 2);
+});
+
+function installerPlanFixture(t, fromDisk = false) {
+  const lab = fixture(t);
+  const host = fileURLToPath(new URL('./apple-host', import.meta.url));
+  const image = join(lab.root, 'restore image.ipsw');
+  writeFileSync(image, 'fixture', { mode: 0o444 });
+  mkdirSync(lab.path('one'));
+  mkdirSync(lab.path('two'));
+  lab.executable('sysctl', `#!/bin/sh
+case "$2" in
+  hw.logicalcpu) echo "\${PLAN_CPUS:-13}" ;;
+  hw.memsize) echo 34359738368 ;;
+  vm.loadavg) echo "{ \${PLAN_LOAD:-2.00} 2.00 2.00 }" ;;
+  kern.hv_support) echo 1 ;;
+  kern.memorystatus_vm_pressure_level) echo "\${PLAN_PRESSURE:-1}" ;;
+  *) exit 2 ;;
+esac
+`);
+  lab.executable('ps', `#!/bin/sh
+[ "$PLAN_INVENTORY" != fail ] || exit 1
+[ "$PLAN_INVENTORY" != empty ] || exit 0
+printf '%s\\n' "101 limactl hostagent --pidfile $PLAN_HOME/one/ha.pid" \\
+  "102 limactl hostagent --pidfile $PLAN_HOME/two/ha.pid"
+`);
+  lab.executable('limactl', `#!/bin/sh
+case "$4" in
+  one) cpus=2 ;;
+  two) cpus=3 ;;
+  *) exit 2 ;;
+esac
+printf '{"name":"%s","cpus":%s,"memory":2147483648,"vmType":"vz"}\\n' "\${PLAN_NAME:-$4}" "$cpus"
+`);
+  lab.executable('stat', `#!/bin/sh
+case "$2:$3" in
+  '%d:/private/tmp') echo 1 ;;
+  '%d %Lp %z:'*) echo "\${PLAN_DEVICE:-2} \${PLAN_MODE:-444} \${PLAN_BYTES:-7}" ;;
+  *) exit 2 ;;
+esac
+`);
+  lab.executable('df', `#!/bin/sh
+echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+case "$2" in
+  /private/tmp) echo "/dev/disk1s1 100000000 10000000 \${PLAN_INTERNAL_KIB:-69206017} 30% /System/Volumes/Data" ;;
+  *) echo "/dev/disk2s1 200000000 10000000 \${PLAN_EXTERNAL_KIB:-147849216} 20% /Volumes/External" ;;
+esac
+`);
+  lab.executable('diskutil', `#!/bin/sh
+case "$3" in
+  /dev/disk1s1) echo true ;;
+  /dev/disk2s1) echo false ;;
+  *) exit 2 ;;
+esac
+`);
+  lab.executable('plutil', '#!/bin/sh\ncat\n');
+  const source = fromDisk ? ['--from-disk', image] : [image];
+  return (overrides, ...args) => spawnSync(host, ['installer-plan', ...source, ...args], {
+    env: { ...process.env, PATH: `${join(lab.root, 'bin')}:${process.env.PATH}`, PLAN_HOME: lab.home, ...overrides },
+    encoding: 'utf8',
+  });
+}
+
+test('macOS installer plan accounts for active Lima CPUs and checks the exact headroom boundary', (t) => {
+  const plan = installerPlanFixture(t);
+  const exact = plan({});
+  assert.equal(exact.status, 0, exact.stderr);
+  assert.match(exact.stdout, /13 logical CPUs, 5 active Lima vCPUs, 4 guest vCPUs, 4 reserved for the host \(13 required\)/);
+  assert.match(exact.stdout, /Projected after 1 guest/);
+  assert.match(exact.stdout, /Internal: 69206017 KiB available, 69206017 required\. External: 147849216 KiB available, 147849216 required/);
+
+  const below = plan({ PLAN_CPUS: '12', PLAN_LOAD: '12', PLAN_INTERNAL_KIB: '69206016' });
+  assert.equal(below.status, 1);
+  assert.match(below.stderr, /CPU budget must leave four logical CPUs/);
+  assert.match(below.stderr, /memory and load budget/);
+  assert.match(below.stderr, /split disk budget/);
+  assert.match(below.stdout, /12 logical CPUs.*13 required/);
+  assert.match(below.stdout, /Internal: 69206016 KiB available, 69206017 required/);
+  assert.match(plan({ PLAN_MODE: '644' }).stderr, /must be read-only/);
+  assert.equal(plan({ PLAN_PRESSURE: '2' }).status, 1);
+  assert.match(plan({ PLAN_DEVICE: '1' }).stderr, /must be on a separate filesystem/);
+});
+
+test('macOS installer compact plan preserves host reserves for a 2 CPU 4 GiB guest', (t) => {
+  const plan = installerPlanFixture(t);
+  const limits = { PLAN_CPUS: '11', LAB_TEST_MEMORY_FREE: '53' };
+  const compact = overrides => plan({ ...limits, ...overrides }, '--compact');
+  const fit = compact({});
+  assert.equal(fit.status, 0, fit.stderr);
+  assert.match(fit.stdout, /5 active Lima vCPUs, 2 guest vCPUs, 4 reserved for the host \(11 required\)/);
+  assert.match(fit.stdout, /at 4 GiB: 40\.50%/);
+  assert.equal(plan(limits).status, 1);
+  assert.equal(compact({ PLAN_CPUS: '10' }).status, 1);
+  assert.equal(compact({ LAB_TEST_MEMORY_FREE: '52' }).status, 1);
+  assert.equal(compact({ PLAN_PRESSURE: '2' }).status, 1);
+  assert.equal(compact({ PLAN_LOAD: '12' }).status, 1);
+  assert.equal(compact({ PLAN_INTERNAL_KIB: '69206016' }).status, 1);
+  assert.equal(compact({ PLAN_INVENTORY: 'fail' }).status, 1);
+  assert.equal(plan({}, '--small').status, 2);
+  assert.equal(plan({}, '--compact', '--compact').status, 2);
+});
+
+test('macOS installer disk copy reserves a full guest disk without staging another IPSW', (t) => {
+  const plan = installerPlanFixture(t, true);
+  const limits = { PLAN_BYTES: String(40 * GiB), PLAN_INTERNAL_KIB: '69206016' };
+  const copy = overrides => plan({ ...limits, ...overrides }, '--compact');
+  const fit = copy({});
+  assert.equal(fit.status, 0, fit.stderr);
+  assert.match(fit.stdout, /Restored disk: 42949672960 bytes. No IPSW staging/);
+  assert.match(fit.stdout, /69206016 required.*147849216 required/);
+  assert.equal(plan(limits).status, 0);
+  assert.equal(installerPlanFixture(t)({ ...limits, PLAN_BYTES: '1' }).status, 1);
+  assert.equal(copy({ PLAN_INTERNAL_KIB: '69206015' }).status, 1);
+  assert.equal(copy({ PLAN_EXTERNAL_KIB: '147849215' }).status, 1);
+  assert.equal(copy({ PLAN_BYTES: String(40 * GiB - 1) }).status, 1);
+  assert.equal(copy({ PLAN_BYTES: String(40 * GiB + 1) }).status, 1);
+  assert.equal(copy({ PLAN_MODE: '600' }).status, 1);
+  assert.equal(copy({ PLAN_DEVICE: '1' }).status, 1);
+  assert.equal(copy({ PLAN_INVENTORY: 'fail' }).status, 1);
+  assert.equal(copy({ PLAN_CPUS: '10' }).status, 1);
+  assert.equal(copy({ LAB_TEST_MEMORY_FREE: '52' }).status, 1);
+});
+
+test('macOS installer plan fails closed when host inventory cannot be collected', (t) => {
+  const plan = installerPlanFixture(t);
+  assert.equal(plan({ PLAN_INVENTORY: 'empty' }).status, 1);
+  assert.equal(plan({ PLAN_NAME: 'other' }).status, 1);
+  const result = plan({ PLAN_INVENTORY: 'fail' });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /cannot account for active VMs/);
+  assert.match(result.stdout, /Projected after 1 guest/);
+  assert.match(result.stdout, /Internal: .* External: /);
 });
 
 test('macOS split disk guard checks both volumes even when the internal check fails', (t) => {
