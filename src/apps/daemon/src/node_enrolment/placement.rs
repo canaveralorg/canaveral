@@ -58,7 +58,10 @@ pub(super) enum Request {
         nonce: Uuid,
         stop: Box<VmStop>,
     },
-    #[cfg(any(test, feature = "native-host-fixture"))]
+    VmSpec {
+        nonce: Uuid,
+        work: PermanentWork,
+    },
     AuthorizeVm {
         claim: Box<super::first_placement::VmClaim>,
     },
@@ -143,6 +146,13 @@ pub(super) enum Reply {
         controller: NodeActor,
         recipient: SubjectId,
         stop: Box<VmStop>,
+    },
+    VmSpec {
+        nonce: Uuid,
+        controller: NodeActor,
+        recipient: SubjectId,
+        work: PermanentWork,
+        spec: Box<VmSpec>,
     },
     Authority {
         grant: Box<super::first_placement::Grant>,
@@ -1172,6 +1182,7 @@ mod tests {
                     }
                 }
                 Request::ReportVmStop { .. }
+                | Request::VmSpec { .. }
                 | Request::AuthorizeVm { .. }
                 | Request::AbandonVmStart { .. }
                 | Request::Authorize { .. }
@@ -1247,6 +1258,7 @@ mod tests {
             let mut exchange = |request, _: mesh::Probe| {
                 ready(match request {
                     Request::ReportVmStop { .. }
+                    | Request::VmSpec { .. }
                     | Request::AuthorizeVm { .. }
                     | Request::AbandonVmStart { .. }
                     | Request::Authorize { .. }
@@ -1405,6 +1417,7 @@ mod tests {
         let mut exchange = |request, _: mesh::Probe| {
             ready(Ok(match request {
                 Request::ReportVmStop { .. }
+                | Request::VmSpec { .. }
                 | Request::AuthorizeVm { .. }
                 | Request::AbandonVmStart { .. }
                 | Request::Authorize { .. }
@@ -1612,6 +1625,7 @@ mod tests {
         let mut exchange = |request, _: mesh::Probe| {
             ready(match request {
                 Request::ReportVmStop { .. }
+                | Request::VmSpec { .. }
                 | Request::AuthorizeVm { .. }
                 | Request::AbandonVmStart { .. }
                 | Request::Authorize { .. }

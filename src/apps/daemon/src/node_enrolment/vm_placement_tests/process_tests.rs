@@ -393,6 +393,7 @@ fn run_guest<G: Guest>(
             let (run, admitted) = host
                 .launch_with_renewal(binding, work, &trust, |heartbeat| {
                     let claim = VmClaim {
+                        launch: None,
                         work,
                         heartbeat,
                         nonce: Uuid::new_v4(),

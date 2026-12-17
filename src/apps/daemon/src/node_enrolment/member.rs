@@ -1604,6 +1604,63 @@ pub(super) async fn contact_placement(
     request: placement::Request,
     probe: mesh::Probe,
 ) -> Result<placement::Reply, Failure> {
+    let protected = match &request {
+        placement::Request::AuthorizeVm { claim }
+            if claim.work.permit.protection == PermanentProtection::FailoverProtected =>
+        {
+            Some(**claim)
+        }
+        _ => None,
+    };
+    let Some(claim) = protected else {
+        return exchange_placement(state, key, request, probe).await;
+    };
+    let current = || async {
+        let nonce = Uuid::new_v4();
+        match exchange_placement(
+            state,
+            key,
+            placement::Request::VmSpec {
+                nonce,
+                work: claim.work,
+            },
+            probe.clone(),
+        )
+        .await?
+        {
+            placement::Reply::VmSpec { spec, .. } => Ok(*spec),
+            _ => Err(crypto_error()),
+        }
+    };
+    let operation = || exchange_placement(state, key, request, probe.clone());
+    authorize_current_vm(claim.launch, current, operation).await
+}
+
+async fn authorize_current_vm<T>(
+    prepared_launch: Option<Fingerprint>,
+    mut current: impl AsyncFnMut() -> Result<VmSpec, Failure>,
+    authorize: impl AsyncFnOnce() -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    use canaverald::compute::spec::vm_launch_digest;
+    let check = |spec: &VmSpec| {
+        if prepared_launch == Some(vm_launch_digest(spec)) {
+            Ok(())
+        } else {
+            Err(Failure::Api(ErrorCode::PermanentReportAuthority))
+        }
+    };
+    check(&current().await?)?;
+    let grant = authorize().await?;
+    check(&current().await?)?;
+    Ok(grant)
+}
+
+async fn exchange_placement(
+    state: &MemberState,
+    key: &KeyPair,
+    request: placement::Request,
+    probe: mesh::Probe,
+) -> Result<placement::Reply, Failure> {
     let Phase::Active { certificate } = &state.phase else {
         return Err(crypto_error());
     };
@@ -1622,15 +1679,18 @@ pub(super) async fn contact_placement(
             }
             other => other,
         })?;
-        #[cfg(any(test, feature = "native-host-fixture"))]
-        let vm = matches!(
-            &request,
-            placement::Request::AuthorizeVm { .. }
-                | placement::Request::ReportVmStop { .. }
-                | placement::Request::AbandonVmStart { .. }
-        );
-        #[cfg(not(any(test, feature = "native-host-fixture")))]
-        let vm = false;
+        let vm_spec = match &request {
+            placement::Request::VmSpec { nonce, work } => Some((*nonce, *work)),
+            _ => None,
+        };
+        let vm = match &request {
+            placement::Request::AuthorizeVm { .. } | placement::Request::VmSpec { .. } => true,
+            #[cfg(any(test, feature = "native-host-fixture"))]
+            placement::Request::ReportVmStop { .. } | placement::Request::AbandonVmStart { .. } => {
+                true
+            }
+            _ => false,
+        };
         let verify_voter = if vm {
             placement_voter
         } else {
@@ -1646,7 +1706,6 @@ pub(super) async fn contact_placement(
             placement::Request::Authorize { claim } => Some(**claim),
             _ => None,
         };
-        #[cfg(any(test, feature = "native-host-fixture"))]
         let vm = match &request {
             placement::Request::AuthorizeVm { claim } => Some(**claim),
             _ => None,
@@ -1752,6 +1811,21 @@ pub(super) async fn contact_placement(
             placement::REPLY_BYTES
         };
         match read_frame(&mut stream, reply_limit).await? {
+            Reply::PlacementV1 {
+                reply:
+                    reply @ placement::Reply::VmSpec {
+                        nonce,
+                        controller,
+                        recipient,
+                        work,
+                        ..
+                    },
+            } if vm_spec == Some((nonce, work))
+                && controller == serving
+                && recipient == certificate.subject =>
+            {
+                Ok(reply)
+            }
             #[cfg(any(test, feature = "native-host-fixture"))]
             Reply::PlacementV1 {
                 reply:
@@ -1784,7 +1858,6 @@ pub(super) async fn contact_placement(
             Reply::PlacementV1 {
                 reply: placement::Reply::Authority { grant },
             } => {
-                #[cfg(any(test, feature = "native-host-fixture"))]
                 if let Some(vm) = vm {
                     grant.verified_vm(
                         vm,
@@ -1959,6 +2032,54 @@ pub(super) async fn recover_fixture(
 mod tests {
     use super::*;
     use canaverald::control_renewal::SupervisorHeartbeat;
+
+    #[tokio::test]
+    async fn vm_launch_is_checked_before_admission_and_before_returning_start() {
+        use canaveral_domain::testing::compute::vm_spec;
+        use canaverald::compute::spec::vm_launch_digest;
+        use std::{cell::RefCell, collections::VecDeque};
+
+        let spec = |arch| match vm_spec(arch).workload {
+            PermanentConfig::Vm(vm) => vm,
+            _ => unreachable!(),
+        };
+        let prepared = spec("aarch64");
+        let changed = spec("x86_64");
+        let launch = Some(vm_launch_digest(&prepared));
+        let run = async |first, second: Option<Result<VmSpec, Failure>>| {
+            let events = RefCell::new(Vec::new());
+            let mut replies: VecDeque<_> = std::iter::once(first).chain(second).collect();
+            let reply = authorize_current_vm(
+                launch,
+                async || {
+                    events.borrow_mut().push("read");
+                    replies.pop_front().unwrap()
+                },
+                async || {
+                    events.borrow_mut().push("admit");
+                    Ok(42)
+                },
+            )
+            .await;
+            (reply, events.into_inner())
+        };
+        assert!(matches!(
+            run(Ok(changed.clone()), None).await,
+            (Err(Failure::Api(ErrorCode::PermanentReportAuthority)), events) if events == ["read"]
+        ));
+        assert!(matches!(
+            run(Ok(prepared.clone()), Some(Ok(changed))).await,
+            (Err(Failure::Api(ErrorCode::PermanentReportAuthority)), events) if events == ["read", "admit", "read"]
+        ));
+        assert!(matches!(
+            run(Ok(prepared.clone()), Some(Err(Failure::Network))).await,
+            (Err(Failure::Network), events) if events == ["read", "admit", "read"]
+        ));
+        assert!(matches!(
+            run(Ok(prepared.clone()), Some(Ok(prepared))).await,
+            (Ok(42), events) if events == ["read", "admit", "read"]
+        ));
+    }
 
     #[tokio::test]
     async fn control_contact_distinguishes_unreachable_transport_and_authentication() {

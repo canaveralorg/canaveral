@@ -4,7 +4,9 @@ use canaveral_supervisor::{
     renewal::{Heartbeat, LeaseDuration, Message, VerifiedEnvelope},
     Admission, AppliedPlacement, Grant as SupervisorGrant, PlacementAuthority,
 };
-use canaverald::control_renewal::roster_from_verified_checkpoint;
+use canaverald::{
+    compute::spec::vm_launch_digest, control_renewal::roster_from_verified_checkpoint,
+};
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,12 +32,13 @@ pub(super) struct Grant {
 
 // Each wire operation fixes its binding kind. A VM request can never
 // substitute for a container claim or omit its pinned launch digest.
-#[cfg(any(test, feature = "native-host-fixture"))]
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct VmClaim {
     pub nonce: Uuid,
     pub work: PermanentWork,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<Fingerprint>,
     pub heartbeat: Heartbeat,
     pub retry: bool,
 }
@@ -47,6 +50,7 @@ pub(super) struct Start {
     heartbeat: Heartbeat,
     retry: bool,
     binding: LeaseBinding,
+    vm_launch: Option<Fingerprint>,
 }
 
 impl From<Claim> for Start {
@@ -56,6 +60,7 @@ impl From<Claim> for Start {
             work: claim.work,
             heartbeat: claim.heartbeat,
             retry: claim.retry,
+            vm_launch: None,
             binding: LeaseBinding::Container {
                 work: claim.work,
                 launch: claim.launch,
@@ -64,7 +69,6 @@ impl From<Claim> for Start {
     }
 }
 
-#[cfg(any(test, feature = "native-host-fixture"))]
 impl From<VmClaim> for Start {
     fn from(claim: VmClaim) -> Self {
         Self {
@@ -73,11 +77,46 @@ impl From<VmClaim> for Start {
             heartbeat: claim.heartbeat,
             retry: claim.retry,
             binding: LeaseBinding::Vm,
+            vm_launch: claim.launch,
         }
     }
 }
 
 impl Start {
+    fn protected_vm(self) -> bool {
+        self.binding == LeaseBinding::Vm
+            && self.work.permit.protection == PermanentProtection::FailoverProtected
+    }
+
+    fn accepts_revocation(self, admission: LeaseAdmission) -> bool {
+        if self.protected_vm() {
+            (1..=admission.admission.index).contains(&admission.required_revocation)
+        } else {
+            admission.required_revocation == 0
+        }
+    }
+
+    fn check_vm_permit(self, view: &canaveral_domain::PermanentExecution) -> Result<(), Failure> {
+        let exact = current_vm_permit(self.work, view);
+        let launch_matches = if self.protected_vm() {
+            matches!(
+                &view.resource.spec.workload,
+                canaveral_domain::PermanentConfig::Vm(spec)
+                    if view.resource.spec.cluster_vm() && Some(vm_launch_digest(spec)) == self.vm_launch
+            )
+        } else {
+            self.vm_launch.is_none()
+        };
+        (exact && launch_matches)
+            .then_some(())
+            .ok_or(Failure::Api(ErrorCode::PermanentReportAuthority))
+    }
+
+    async fn read_vm_permit(self, store: &SqliteStore, subject: SubjectId) -> Result<(), Failure> {
+        let view = vm_permit(store, subject, self.work).await?;
+        self.check_vm_permit(&view)
+    }
+
     fn validate(self, subject: SubjectId) -> Result<(), Failure> {
         let execution = renewal::execution(self.heartbeat);
         if self.binding == LeaseBinding::Vm
@@ -90,6 +129,7 @@ impl Start {
             ) || self.work.replica != 0
                 || self.work.permit.reservation_revision.is_none()
                 || self.work.permit.id == 0
+                || self.protected_vm() != self.vm_launch.is_some()
                 || execution.boot_origin.is_nil()
                 || execution.supervisor_origin == 0)
         {
@@ -118,6 +158,56 @@ impl Start {
             && admission.voter_keys_digest == self.heartbeat.policy.voter_keys_digest
             && admission.roster == position(self.heartbeat.policy.roster)
     }
+}
+
+async fn vm_permit(
+    store: &SqliteStore,
+    subject: SubjectId,
+    work: PermanentWork,
+) -> Result<Box<PermanentExecution>, Failure> {
+    let reply = store
+        .read(Query {
+            actor: Actor::Node(subject.actor()),
+            at: 0,
+            kind: QueryKind::PermanentExecution {
+                object: work.object,
+                replica: work.replica,
+            },
+        })
+        .await
+        .map_err(|error| store_unavailable("read_vm_permit", error))?
+        .map_err(Failure::Api)?;
+    match reply.value {
+        View::PermanentExecution(view) => Ok(view),
+        _ => Err(crypto_error()),
+    }
+}
+
+pub(super) async fn committed_vm_spec(
+    store: &SqliteStore,
+    subject: SubjectId,
+    work: PermanentWork,
+) -> Result<VmSpec, Failure> {
+    let view = vm_permit(store, subject, work).await?;
+    if work.node() != subject.actor()
+        || work.replica != 0
+        || work.permit.protection != PermanentProtection::FailoverProtected
+        || !current_vm_permit(work, &view)
+        || !view.resource.spec.cluster_vm()
+    {
+        return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
+    }
+    match view.resource.spec.workload {
+        PermanentConfig::Vm(spec) => Ok(spec),
+        _ => Err(crypto_error()),
+    }
+}
+
+fn current_vm_permit(work: PermanentWork, view: &PermanentExecution) -> bool {
+    view.runnable
+        && view.resource.generation == work.generation()
+        && view.permit == Some(work.permit)
+        && view.reservation_revision == work.permit.reservation_revision
 }
 
 fn position(id: canaveral_supervisor::renewal::LogId) -> LeasePosition {
@@ -161,14 +251,13 @@ impl Grant {
             || grant.renewal.index <= self.admission.admission.index
             || grant.renewal.term < self.admission.admission.term
             || grant.required_revocation != self.admission.required_revocation
-            || grant.required_revocation != 0
+            || !claim.accepts_revocation(self.admission)
         {
             return Err(crypto_error());
         }
         Ok(verified)
     }
 
-    #[cfg(any(test, feature = "native-host-fixture"))]
     pub(super) fn verified_vm(
         &self,
         claim: VmClaim,
@@ -254,26 +343,21 @@ pub(super) async fn issue(
     {
         return Err(Failure::Api(ErrorCode::Unavailable));
     }
-    // The VM ledger stores the permit ID, not its reservation revision.
-    // Bind the entire supplied permit to the committed execution before
-    // proposal, including on retries. Apply rechecks the current VM facts.
+    // Bind the entire permit and launch configuration to one committed view.
+    // Apply rechecks the exact admission and the runnable binding.
     if claim.binding == LeaseBinding::Vm {
-        let view = store
-            .read(Query {
-                actor: Actor::Node(subject.actor()),
-                at: 0,
-                kind: QueryKind::PermanentExecution {
-                    object: claim.work.object,
-                    replica: claim.work.replica,
-                },
-            })
-            .await
-            .map_err(|error| store_unavailable("read_vm_permit", error))?
-            .map_err(Failure::Api)?;
-        if !matches!(view.value, View::PermanentExecution(view) if view.runnable && view.permit == Some(claim.work.permit) && view.reservation_revision == claim.work.permit.reservation_revision)
-        {
+        if claim.protected_vm() {
+            let enabled = store
+                .vm_dispatch_enabled()
+                .await
+                .map_err(|error| store_unavailable("check_vm_dispatch_gate", error))?;
+            if !enabled {
+                return Err(Failure::Api(ErrorCode::Unavailable));
+            }
+        } else if !cfg!(any(test, feature = "native-host-fixture")) {
             return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
         }
+        claim.read_vm_permit(store, subject).await?;
     }
     let response = store
         .read(Query {
@@ -290,7 +374,7 @@ pub(super) async fn issue(
         return Err(crypto_error());
     };
     let admission = if let Some(admission) = existing {
-        if !claim.matches(admission) {
+        if !claim.matches(admission) || !claim.accepts_revocation(admission) {
             return Err(Failure::Api(ErrorCode::PermanentReportAuthority));
         }
         admission
@@ -307,7 +391,11 @@ pub(super) async fn issue(
             binding: claim.binding,
             permit_id: claim.work.permit.id,
             admission: applied(barrier.through),
-            required_revocation: 0,
+            required_revocation: if claim.protected_vm() {
+                barrier.through.index
+            } else {
+                0
+            },
             roster: position(roster.id),
             voter_keys_digest: claim.heartbeat.policy.voter_keys_digest,
         };
@@ -342,6 +430,11 @@ pub(super) async fn issue(
             }
         }
     };
+    // Admission may commit while a spec change or stop passes the first read.
+    // Recheck the same launch digest against current committed work before issuing Start.
+    if claim.protected_vm() {
+        claim.read_vm_permit(store, subject).await?;
+    }
     // Both initial and continuing horizons use the store's issuer obligation.
     // The host treats this result as first-placement authority only via this
     // authenticated route and its outstanding start request.
@@ -395,9 +488,7 @@ mod tests {
     };
     use std::collections::{BTreeMap, BTreeSet};
 
-    #[test]
-    fn first_placement_checks_signed_horizon_and_full_committed_binding() {
-        let (subject, dispatch) = super::super::executor::tests::fixture();
+    fn checkpoint_for(subject: SubjectId) -> (NodeActor, KeyPair, Checkpoint) {
         let issuer = NodeActor {
             node_id: Uuid::from_u128(55),
             incarnation: 1,
@@ -425,6 +516,13 @@ mod tests {
             final_disposition: None,
             alternate_leaf_pins: Default::default(),
         };
+        (issuer, key, checkpoint)
+    }
+
+    #[test]
+    fn first_placement_checks_signed_horizon_and_full_committed_binding() {
+        let (subject, dispatch) = super::super::executor::tests::fixture();
+        let (issuer, key, checkpoint) = checkpoint_for(subject);
         let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
         let work = dispatch.work;
         let heartbeat = Heartbeat {
@@ -564,5 +662,155 @@ mod tests {
         grant.admission.binding = exact;
         grant.signature = STANDARD.encode([1; 64]);
         assert!(grant.verify(claim, subject, issuer, &checkpoint).is_err());
+    }
+    #[test]
+    fn protected_vm_admission_requires_the_committed_launch_and_signed_revocation() {
+        use canaveral_domain::testing::compute::{vm_object, vm_spec};
+
+        let (subject, dispatch) = super::super::executor::tests::fixture();
+        let Collection::Permanent { project, .. } = dispatch.work.object.collection else {
+            unreachable!();
+        };
+        let work = PermanentWork {
+            object: vm_object(project, Uuid::from_u128(77)),
+            replica: 0,
+            permit: ReportPermit {
+                protection: PermanentProtection::FailoverProtected,
+                ..dispatch.work.permit
+            },
+        };
+        let spec = vm_spec("x86_64");
+        let PermanentConfig::Vm(vm) = &spec.workload else {
+            unreachable!();
+        };
+        let launch = vm_launch_digest(vm);
+        let (issuer, key, checkpoint) = checkpoint_for(subject);
+        let roster = roster_from_verified_checkpoint(&checkpoint).unwrap();
+        let heartbeat = Heartbeat {
+            execution: Execution {
+                target: canaveral_supervisor::Target {
+                    installation: subject.installation_id,
+                    host: subject.node_id,
+                    workload: permanent_assignment(work.object, work.replica),
+                },
+                placement: canaveral_supervisor::Placement {
+                    epoch: EPOCH,
+                    incarnation: subject.incarnation,
+                    generation: work.generation(),
+                },
+                generation: Uuid::from_u128(9),
+            },
+            request: Request {
+                origin: ClockOrigin {
+                    boot: Uuid::from_u128(19),
+                    supervisor: 1,
+                },
+                challenge: 11,
+                sent: Instant(500),
+            },
+            policy: roster.policy(LeaseDuration(LEASE_DURATION_NS)),
+            term_floor: 1,
+        };
+        let claim = VmClaim {
+            nonce: Uuid::from_u128(11),
+            work,
+            launch: Some(launch),
+            heartbeat,
+            retry: false,
+        };
+        let start = Start::from(claim);
+        let mut view = PermanentExecution {
+            resource: PermanentResource {
+                id: work.object.id,
+                project,
+                spec,
+                version: work.generation(),
+                generation: work.generation(),
+                state: PermanentState::Desired,
+                managed_by: PermanentManager::Direct,
+                drift: None,
+                observed: vec![],
+                conditions: vec![],
+                replica_steps: vec![],
+                ingress_routes: vec![],
+            },
+            permit: Some(work.permit),
+            runnable: true,
+            reservation: None,
+            reservation_revision: work.permit.reservation_revision,
+            protection: PermanentProtection::FailoverProtected,
+            runs: vec![],
+            restart_blocked: false,
+            restart_reserved: false,
+            refresh_service_readiness: false,
+            retiring_replica: None,
+            volumes: VolumeRequirements {
+                node: None,
+                access: VolumeAccess::Ready,
+            },
+            restart_due: false,
+        };
+        assert!(start.validate(subject).is_ok());
+        assert!(start.check_vm_permit(&view).is_ok());
+        assert!(Start::from(VmClaim {
+            launch: None,
+            ..claim
+        })
+        .validate(subject)
+        .is_err());
+        let PermanentConfig::Vm(vm) = &mut view.resource.spec.workload else {
+            unreachable!();
+        };
+        vm.architecture = "aarch64".into();
+        assert!(start.check_vm_permit(&view).is_err());
+        let PermanentConfig::Vm(vm) = &mut view.resource.spec.workload else {
+            unreachable!();
+        };
+        vm.architecture = "x86_64".into();
+        view.resource.generation += 1;
+        assert!(start.check_vm_permit(&view).is_err());
+        view.resource.generation -= 1;
+        view.permit.as_mut().unwrap().id += 1;
+        assert!(start.check_vm_permit(&view).is_err());
+
+        let grant = |committed, signed_revocation| {
+            let signed = Message::Grant(RenewalGrant {
+                heartbeat,
+                issuer: issuer.node_id,
+                renewal: LogId {
+                    index: 15,
+                    ..roster.id
+                },
+                required_revocation: signed_revocation,
+            })
+            .encode()
+            .unwrap();
+            Grant {
+                nonce: claim.nonce,
+                recipient: subject,
+                admission: LeaseAdmission {
+                    execution: renewal::execution(heartbeat),
+                    binding: LeaseBinding::Vm,
+                    permit_id: work.permit.id,
+                    admission: LeasePosition {
+                        index: 11,
+                        ..position(roster.id)
+                    },
+                    required_revocation: committed,
+                    roster: position(roster.id),
+                    voter_keys_digest: heartbeat.policy.voter_keys_digest,
+                },
+                envelope: STANDARD.encode(&signed),
+                signature: STANDARD.encode(key.sign(&Message::signing_bytes(&signed)).unwrap()),
+            }
+        };
+        assert!(grant(11, 11)
+            .verified_vm(claim, subject, issuer, &checkpoint)
+            .is_ok());
+        for (committed, signed) in [(0, 0), (12, 12), (11, 10)] {
+            assert!(grant(committed, signed)
+                .verified_vm(claim, subject, issuer, &checkpoint)
+                .is_err());
+        }
     }
 }

@@ -1726,7 +1726,28 @@ async fn placement_reply(
                 recipient: subject,
             }
         }
-        #[cfg(any(test, feature = "native-host-fixture"))]
+        placement::Request::VmSpec { nonce, work } => {
+            if !services.replicated
+                || !services.renewal.enabled()
+                || !store
+                    .vm_dispatch_enabled()
+                    .await
+                    .map_err(|_| Failure::Network)?
+            {
+                return Err(Failure::Api(ErrorCode::Unavailable));
+            }
+            if nonce.is_nil() {
+                return Err(Failure::Api(ErrorCode::InvalidRequest));
+            }
+            let spec = super::first_placement::committed_vm_spec(store, subject, work).await?;
+            placement::Reply::VmSpec {
+                nonce,
+                controller,
+                recipient: subject,
+                work,
+                spec: Box::new(spec),
+            }
+        }
         placement::Request::AuthorizeVm { claim } => {
             if !services.replicated || !services.renewal.enabled() {
                 return Err(Failure::Api(ErrorCode::Unavailable));
