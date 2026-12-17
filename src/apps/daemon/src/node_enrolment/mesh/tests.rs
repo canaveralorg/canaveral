@@ -251,6 +251,82 @@ fn plan_binding_replay_and_deadline_keep_the_gate_closed() {
     assert!(machine.packet(peer, [31; 32], 9));
 }
 
+#[test]
+fn forwarding_waits_for_revocation_catch_up_after_local_expiry() {
+    let temp = tempfile::tempdir().unwrap();
+    let sent = Duration::from_secs(3);
+    let time = Cell::new(sent);
+    let local = subject();
+    let mut machine = Machine::fresh(temp.path(), local, &time);
+    let revoked = Uuid::from_u128(3);
+    let retained = Uuid::from_u128(4);
+    let mut first = plan(local, 10, machine.running.challenge());
+    first.peers.push(PlannedPeer {
+        node: retained,
+        incarnation: 1,
+        public_key: STANDARD.encode([41; 32]),
+        endpoint: "192.0.2.4:51820".parse().unwrap(),
+    });
+    machine.receive(first.clone()).unwrap();
+
+    let deadline = sent + GRANT_DURATION;
+    time.set(deadline - Duration::from_millis(1));
+    let mut stale = first.clone();
+    stale.nonce = machine.running.challenge();
+    stale.revision = 11;
+    let mut caught_up = stale.clone();
+    caught_up.revision = 12;
+    caught_up.peers.retain(|peer| peer.node != revoked);
+    assert!(machine.packet(revoked, [31; 32], 9));
+
+    // Revision 12 is committed while the revision 11 answer is held back.
+    // The local dataplane stops even if the worker has handled no messages.
+    time.set(deadline);
+    assert!(!machine.packet(revoked, [31; 32], 9));
+    assert!(!machine.packet(retained, [41; 32], 1));
+    assert!(matches!(
+        machine.receive(stale),
+        Err(Refusal::RenewalAfterExpiry)
+    ));
+    assert!(!machine.packet(retained, [41; 32], 1));
+
+    // Reconnection alone does not reopen the gate. The new challenge must
+    // be answered with the committed plan and the adapter must enforce it.
+    caught_up.nonce = machine.running.challenge();
+    assert!(!machine.packet(retained, [41; 32], 1));
+    assert_eq!(machine.receive(caught_up).unwrap().revision, 12);
+    assert!(!machine.packet(revoked, [31; 32], 9));
+    assert!(machine.packet(retained, [41; 32], 1));
+}
+
+#[test]
+fn a_reversed_clock_refuses_the_outstanding_mesh_grant_and_closes_admission() {
+    let temp = tempfile::tempdir().unwrap();
+    let time = Cell::new(Duration::from_secs(3));
+    let local = subject();
+    let mut machine = Machine::fresh(temp.path(), local, &time);
+    let peer = Uuid::from_u128(3);
+    let first = plan(local, 10, machine.running.challenge());
+    machine.receive(first).unwrap();
+    time.set(Duration::from_secs(4));
+    let pending = plan(local, 11, machine.running.challenge());
+    time.set(Duration::from_secs(3));
+    assert!(matches!(
+        machine.receive(pending.clone()),
+        Err(Refusal::ClockDiscontinuity)
+    ));
+    assert!(!machine.packet(peer, [31; 32], 9));
+    time.set(Duration::from_secs(5));
+    assert!(matches!(
+        machine.receive(pending),
+        Err(Refusal::NoChallenge)
+    ));
+    assert!(!machine.packet(peer, [31; 32], 9));
+    let fresh = plan(local, 11, machine.running.challenge());
+    machine.receive(fresh).unwrap();
+    assert!(machine.packet(peer, [31; 32], 9));
+}
+
 /// Runs `run` under a JSON subscriber and returns the level and condition of
 /// each event that names one.
 pub(crate) fn conditions<T>(run: impl FnOnce() -> T) -> (T, Vec<(String, String)>) {
@@ -971,6 +1047,7 @@ fn installed_prefixes_need_a_fresh_report_with_an_open_gate() {
                 gate,
                 peers: vec![peer(3, true), peer(4, false)],
                 kernel_deadline: Some((boot, Duration::from_secs(120))),
+                grant_revision: Some(12),
                 needs_operator: None,
             },
         };
@@ -1002,10 +1079,16 @@ fn installed_prefixes_need_a_fresh_report_with_an_open_gate() {
 
     write(GateState::Open, fresh);
     assert_eq!(read(), expected, "only verified direct paths count");
-    assert_eq!(grant(2), Some(20_000), "a local controller has no peer");
+    let expected_grant = Some(Grant {
+        boot,
+        deadline: Duration::from_secs(120),
+        revision: Some(12),
+        remaining_ms: 20_000,
+    });
+    assert_eq!(grant(2), expected_grant, "a local controller has no peer");
     assert_eq!(
         grant(3),
-        Some(20_000),
+        expected_grant,
         "the kernel deadline bounds the grant"
     );
     assert_eq!(
@@ -1125,6 +1208,7 @@ fn a_missing_underlay_route_is_named_and_marks_its_paths_unverified() {
         gate: GateState::Open,
         peers: vec![peer(3, 1), peer(4, 3)],
         kernel_deadline: None,
+        grant_revision: None,
         needs_operator: None,
     };
     let owned = HostRoute {

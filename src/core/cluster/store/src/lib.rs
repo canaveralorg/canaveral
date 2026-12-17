@@ -749,6 +749,22 @@ impl SqliteStore {
     }
 }
 
+impl SqliteStore {
+    /// Submit an ordinary proposal on the local replicated leader and
+    /// return the exact committed Raft index of this outcome. This path
+    /// never forwards the proposal.
+    pub async fn propose_local_with_index(
+        &self,
+        command: Command,
+    ) -> StorageResult<(u64, Outcome)> {
+        let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
+        if !matches_identity(&command, self.identity()) || !replication::bounded_command(&command) {
+            return Err(StoreError::Unavailable);
+        }
+        replication::timeout(lane, lane.write_local(command)).await
+    }
+}
+
 impl Store for SqliteStore {
     /// Replicated time advances only with same-term evidence on a stable
     /// single voter. Ordinary proposals may tick only on a standalone store.
@@ -788,9 +804,9 @@ impl Store for SqliteStore {
             return Box::pin(async move {
                 use replication::ProposalRoute;
                 match replication::timeout(lane, lane.proposal_route(&command)).await? {
-                    ProposalRoute::Local => {
-                        replication::timeout(lane, lane.write_local(command)).await
-                    }
+                    ProposalRoute::Local => replication::timeout(lane, lane.write_local(command))
+                        .await
+                        .map(|(_, outcome)| outcome),
                     ProposalRoute::Forward => lane.forward_write(command).await,
                     ProposalRoute::VoterRequired => {
                         Ok(Applied::Rejected(ErrorCode::VoterRequired).into())

@@ -394,6 +394,49 @@ directory for the next run. This rehearsal relies on a cooperative
 source, has no workload network or persistent disk, and leaves host loss,
 independent voter machines and production dispatch unverified.
 
+## Phase 1 proof 9 ingress expiry and catch-up
+
+This live trial remains open. Use the existing single-voter ingress issuer,
+an enrolled Linux ingress node, and separate client and backend paths.
+Stage the phase 1 runtime above and use a control link that can be cut
+independently of the ingress data path. Phase 1 acceptance requires the
+stateless VM on the integrated workload network. The existing TCP service
+fixture can rehearse the cut while that integration is pending. The opaque
+relay is disconnected in production. Run its trial separately once it has
+an integrated grant and packet path.
+
+1. Publish a TCP route with a backend to revoke and one to retain. From a
+   separate client, keep streams active and attempt new connections. Tag
+   traffic with sequence numbers and record delivery at both backends.
+   Record the ingress node's boot ID, local mesh lease deadline and
+   applied revision before cutting control contact. Capture the worker's
+   private `mesh-status.json` report from its configured runtime directory
+   for the deadline and mesh grant position.
+2. Use [the fault harness](../../docs/lab.md#inject-faults-in-two-linux-guests)
+   to run `lab fault INGRESS CONTROL partition EVIDENCE_DIR SECONDS`
+   for longer than the last mesh lease. Keep the data and observation
+   paths reachable. The fault harness cuts directly routed guest IPv4
+   links. A routed namespace topology needs a compatible fault fixture.
+   While the cut is active, commit the revocation and record its position
+   on control. Verify that ingress still reports the earlier position.
+3. Keep sending traffic through expiry. On the ingress node's boot clock,
+   record the last forwarded packet and first refusal. Check both new
+   admissions and established streams against the local lease deadline.
+   Correlate ingress, backend and control logs with the fault run ID and
+   timestamps from both sides.
+4. Restore the link. Correlate mesh read-back of the revocation and
+   installation of the ingress snapshot with the first forwarded packet.
+   Only the retained backend may receive traffic. The revoked backend
+   must stay silent. In a separate run, hold the catch-up snapshot while
+   letting the mesh grant through and verify that the stale ingress
+   snapshot cannot reopen forwarding. This last assertion needs a
+   message-level fixture in addition to the pairwise cut.
+
+Record the actual workload, revisions, deadlines, clock uncertainty,
+captures, first and last delivery, and fault receipts in the
+[results log](cluster-results.md). A transport outage alone is insufficient
+evidence. The data path must remain available for the cut to test fencing.
+
 ## Provision and build
 
 Set `CANAVERAL_LAB_PROFILE=cluster` and set `CANAVERAL_LAB_HOME` to a

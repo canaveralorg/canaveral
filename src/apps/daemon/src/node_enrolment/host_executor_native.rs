@@ -463,7 +463,7 @@ async fn enrolled_container_stops_when_its_control_grants_end() {
     let _admission = tokio::spawn(async move {
         while let Some((node, reply)) = probes.recv().await {
             assert_eq!(node, controller.node_id);
-            let _ = reply.send(Some(15_000));
+            let _ = reply.send(Some(mesh::placement_test_grant(15_000)));
         }
     });
     let output_relay = Arc::new(canaverald::container_output::Relay::default());
