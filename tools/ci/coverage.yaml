@@ -1948,6 +1948,14 @@ coverage:
           - coverage-checker::undeclared skipped test fails
           - coverage-checker::expired quarantine fails
   - capabilities:
+      - trait:Driver.start_reserved_paused
+    checks:
+      - job: core/vm-driver
+        tests:
+          - canaveral_vm::testing::tests::memory_reserved_start_can_halt_an_interrupted_launch
+          - canaveral_vm::testing::tests::memory_reserved_start_rejects_conflict_and_stale_reference
+          - canaveral_vm::testing::tests::memory_reserved_start_requires_exact_supervisor_and_instance
+  - capabilities:
       - trait:Driver.probe
       - trait:Driver.list
       - trait:Driver.prepare
@@ -7753,6 +7761,14 @@ coverage:
       - job: core/host-supervisor
         tests: [supervision::earlier_records_are_refused_and_fence]
   - capabilities:
+      - feature:supervisor-record-version-upgrade
+      - supervisor-record-error:WrittenByNewerSupervisor
+    checks:
+      - job: core/host-supervisor
+        tests:
+          - canaveral_supervisor::record::tests::cnvs_golden
+          - canaveral_supervisor::record::tests::file_store_upgrades_v6_through_the_existing_receipt
+  - capabilities:
       - feature:supervisor-oracle-escalated-halt-time
     checks:
       - job: core/host-supervisor
@@ -8629,6 +8645,14 @@ coverage:
           - canaverald::compute::protected::tests::a_reloaded_supervisor_record_relaunches_only_with_fresh_authority
           - canaverald::compute::protected::tests::a_refused_record_may_only_stop_a_surviving_run
           - canaverald::compute::protected::tests::an_admission_for_another_execution_is_refused
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
+          - canaverald::compute::protected::tests::renewal::a_pinned_start_requires_control_to_sign_the_reserved_generation_and_challenge
+          - canaverald::compute::protected::tests::renewal::interrupted_prepare_cannot_change_or_drop_the_renewal_pin
+          - canaverald::compute::protected::tests::renewal::only_the_admitted_live_generation_can_open_the_mailbox
+          - canaverald::compute::protected::tests::renewal::the_binding_and_journal_must_name_the_same_instance_and_permit
+          - canaverald::compute::protected::tests::renewal::signed_mailbox_renewal_extends_the_watchdog_from_the_original_send
+          - canaverald::compute::protected::tests::renewal::expiry_preempts_a_queued_request_and_does_not_wait_for_transport
+          - canaverald::compute::protected::tests::renewal::refused_mailbox_keeps_ticking_and_reports_unconfirmed_stop
 
   # CVRL-97 acceptance, one group per item. Real-hardware driver suites stay
   # with their own jobs and are not claimed here.
@@ -10364,6 +10388,9 @@ coverage:
     checks:
       - job: core/host-supervisor
         tests:
+          - supervision::renewal_tests::displaced_reserved_intent_survives_file_store_recovery_without_halt_proof
+          - supervision::renewal_tests::refused_reserved_start_cannot_fund_an_ordinary_start_after_receipt_retry
+          - supervision::renewal_tests::reserved_intent_names_the_run_before_dispatch_and_contains_a_lost_reply
           - supervision::renewal_tests::expiry_is_published_only_after_durable_evidence_and_keeps_history
           - canaveral_supervisor::record::tests::expiry_files_survive_boot_changes_and_deduplicate_by_execution
   - capabilities:
