@@ -562,11 +562,12 @@ checks the lease itself, and no record format changed (D60). Nothing in
 `serve` calls `canaverald::compute` yet: wiring it into `serve` belongs to
 CVRL-103 and CVRL-105.
 
-Control accepts a supervised VM start abandonment only before dispatch and
-before a grant is recorded. Initial and subsequent grants both record a lease
-renewal. Once that renewal is committed, abandonment returns `permanent_busy`
-even if the grant reply was lost. The execution then requires confirmed exit
-or fencing to retire.
+The host can abandon a supervised start whose journal has yet to record
+dispatch. Control accepts abandonment if the lease ledger has no recorded
+grant or its last grant matches the abandoned start challenge. This covers a
+lost initial grant reply. A later renewal requires a running, armed VM and causes
+abandonment to return `permanent_busy`. The execution then requires confirmed
+exit or fencing to retire.
 
 ### Service readiness and endpoints
 

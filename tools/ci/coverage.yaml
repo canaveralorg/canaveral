@@ -8913,12 +8913,13 @@ coverage:
     checks:
       - job: core/foundation
         tests:
-          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::an_admitted_vm_start_without_a_grant_can_be_abandoned_after_supervisor_restart
-          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_accept_abandonment_of_an_unrenewed_vm_start
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::four_voters_accept_abandonment_after_the_initial_grant
+          - canaverald-bin::node_enrolment::control::renewal_tests::vm_placement_tests::control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mtls
       - job: core/foundation-store
         tests:
           - canaveral_domain::apply::compute::compute_tests::cleaning_an_unobserved_admitted_vm_requires_absence_evidence
-          - canaveral_domain::apply::compute::compute_tests::abandonment_refuses_a_renewed_vm_start
+          - canaveral_domain::apply::compute::compute_tests::abandonment_accepts_the_initial_grant_but_refuses_a_later_renewal
           - canaveral_domain::apply::compute::compute_tests::abandonment_before_admission_closes_the_permit_to_a_delayed_request
   - capabilities:
       - feature:compute-acceptance-uncertain-start

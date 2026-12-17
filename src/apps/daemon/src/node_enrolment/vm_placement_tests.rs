@@ -64,6 +64,20 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
     let (terminal, next, admission, retry) =
         supervise(&store, &client, &checkpoint, work, false).await;
     let generation = terminal.execution.execution_generation;
+    assert!(matches!(
+        client
+            .exchange(placement::Request::AbandonVmStart {
+                nonce: Uuid::new_v4(),
+                work,
+                heartbeat: Box::new(retry.heartbeat),
+            })
+            .await,
+        Err(Failure::Api(ErrorCode::PermanentBusy))
+    ));
+    assert_eq!(
+        admission_for_execution(&store, generation).await,
+        Some(admission)
+    );
     let report = terminal.report;
     assert_eq!(report.exits, 1);
     // Exercise the local node command and its durable retirement. The
@@ -161,7 +175,7 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
 }
 
 #[tokio::test]
-async fn an_admitted_vm_start_without_a_grant_can_be_abandoned_after_supervisor_restart() {
+async fn a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart() {
     let RenewalFixture {
         directory,
         store,
@@ -267,13 +281,16 @@ async fn an_admitted_vm_start_without_a_grant_can_be_abandoned_after_supervisor_
         heartbeat,
         retry: false,
     };
+    let placement::Reply::Authority { grant } = client.authorize(claim).await.unwrap() else {
+        panic!("no VM authority");
+    };
+    let (admission, _) = grant
+        .verified_vm(claim, subject, subject.actor(), &checkpoint)
+        .unwrap();
     let generation = heartbeat.execution.generation;
-    // Simulate Control committing admission before it loses the start
-    // request. Issuing the initial grant would also record a renewal.
-    admit_heartbeat(&store, subject, heartbeat).await;
-    let admission = admission_for_execution(&store, generation).await.unwrap();
     let mut other = claim;
     other.heartbeat.execution.generation = Uuid::new_v4();
+    assert!(client.authorize(other).await.is_err());
     drop(release);
     runner.join().unwrap().unwrap();
     let trust = HostRenewalTrust::from_verified_checkpoint(&checkpoint).unwrap();
@@ -408,21 +425,6 @@ async fn an_admitted_vm_start_without_a_grant_can_be_abandoned_after_supervisor_
         client.authorize(other).await.unwrap(),
         placement::Reply::Authority { .. }
     ));
-    assert!(matches!(
-        client
-            .exchange(placement::Request::AbandonVmStart {
-                nonce: Uuid::new_v4(),
-                work: other.work,
-                heartbeat: Box::new(other.heartbeat),
-            })
-            .await,
-        Err(Failure::Api(ErrorCode::PermanentBusy))
-    ));
-    assert!(
-        admission_for_execution(&store, other.heartbeat.execution.generation)
-            .await
-            .is_some()
-    );
     stop.send(()).unwrap();
     server.await.unwrap();
 }
@@ -1197,7 +1199,7 @@ async fn move_stopped(
 }
 
 #[tokio::test]
-async fn four_voters_accept_abandonment_of_an_unrenewed_vm_start() {
+async fn four_voters_accept_abandonment_after_the_initial_grant() {
     let _cluster = CLUSTER.lock().await;
     let (mut voters, stores, _network, operator) = four_vm_voters().await;
     let leader = elected(&voters, &stores, None).await;
@@ -1237,7 +1239,10 @@ async fn four_voters_accept_abandonment_of_an_unrenewed_vm_start() {
         heartbeat,
         retry: false,
     };
-    admit_heartbeat(store, subject, heartbeat).await;
+    assert!(matches!(
+        client.authorize(claim).await.unwrap(),
+        placement::Reply::Authority { .. }
+    ));
     let execution_generation = heartbeat.execution.generation;
     assert!(admission_for_execution(store, execution_generation)
         .await
