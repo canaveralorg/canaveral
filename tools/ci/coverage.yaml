@@ -1673,6 +1673,15 @@ coverage:
           - canaveral_store::replication::tests::renewal_lookup_keeps_interleaved_confirmations_and_refuses_after_prune
           - canaveral_store::replication::tests::renewal_confirmation_survives_sigkill_before_signing_and_retries_in_new_term
           - canaveral_store::replication::tests::renewal_apply_failure_preserves_the_previous_cutoff
+          - canaveral_store::replication::renewal::renewal_commit_evidence_refuses_another_leader_in_the_same_term
+  - capabilities:
+      - feature:raft-same-term-leader-turnover
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::raft::advanced_vote_and_log_order_include_the_same_term_leader
+          - canaveral_store::raft::unmatched_refuses_another_leader_in_the_same_term
+          - canaveral_store::replication::tests::deferred_vote_returns_a_higher_same_term_leader
   - capabilities:
       - trait:ConsensusGate.lease_aware_membership
       - trait:ConsensusGate.sign_membership_seal
