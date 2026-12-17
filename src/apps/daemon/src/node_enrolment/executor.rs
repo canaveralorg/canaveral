@@ -514,16 +514,16 @@ impl Queue {
     }
 }
 
-/// The executor's first placement and renewals are issued by the sole
-/// control voter, the same rule control applies before it starts ordinary
-/// renewal. A checkpoint with any other voter is refused by that rule's name
-/// before control is contacted. Learners are not in the checkpoint; control
-/// refuses those.
+/// The container executor's placement and project-endpoint reads require
+/// a sole control voter.
+#[cfg(any(target_os = "linux", test))]
+const CONTAINER_EXECUTOR_REQUIRES_SINGLE_VOTER: &str = "ordinary_renewal_requires_single_voter";
+
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn sole_control_voter(
     checkpoint: &Checkpoint,
 ) -> Result<(Uuid, canaveral_supervisor::renewal::Roster), Failure> {
-    let single_voter = super::renewal::StartupRefusal::RequiresSingleVoter.condition();
+    let single_voter = CONTAINER_EXECUTOR_REQUIRES_SINGLE_VOTER;
     let voters: std::collections::BTreeSet<_> = checkpoint.voter_sets.iter().flatten().collect();
     if checkpoint.voter_sets.len() != 1 || voters.len() != 1 {
         tracing::warn!(
@@ -1298,7 +1298,7 @@ pub(super) mod tests {
             assert!(matches!(
                 sole_control_voter(&checkpoint),
                 Err(Failure::Local(name))
-                if name == super::super::renewal::StartupRefusal::RequiresSingleVoter.condition()
+                if name == CONTAINER_EXECUTOR_REQUIRES_SINGLE_VOTER
             ));
         }
     }

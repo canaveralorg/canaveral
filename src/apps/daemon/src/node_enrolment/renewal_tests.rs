@@ -741,14 +741,14 @@ async fn applied_confirmation_produces_a_grant_from_the_committed_voter_key() {
 }
 
 #[tokio::test]
-async fn production_renewal_refuses_heartbeats_after_a_committed_membership_intent() {
+async fn production_renewal_refuses_membership_after_grant() {
     use canaveral_store::replication::{ControlEndpoints, MembershipChange, MembershipIntent};
 
     let fixture = RenewalFixture::start().await;
     let store = &fixture.store;
     let request = heartbeat_for(fixture.subject, &fixture.checkpoint);
     admit_heartbeat(store, fixture.subject, request).await;
-    let lane = Arc::new(renewal::Lane::for_single_voter(store).await.unwrap());
+    let lane = Arc::new(renewal::Lane::for_fixed_roster(store).await.unwrap());
     let envelope = STANDARD.encode(Message::Request(request).encode().unwrap());
     let credentials = (
         &fixture.authority.certificate,
@@ -765,47 +765,27 @@ async fn production_renewal_refuses_heartbeats_after_a_committed_membership_inte
             attempt,
         )
     };
-    assert!(matches!(answer(None).await, Reply::RenewalReady { .. }));
+    let attempt = first_attempt(store).await;
+    assert!(matches!(answer(Some(attempt)).await, Reply::Renewal { .. }));
+    let cutoff = store.renewal_cutoff().await.unwrap().unwrap();
     let revision = store.view().await.unwrap().committed.revision.unwrap();
-    let operation_id = Uuid::new_v4();
-    store
-        .prepare_membership(MembershipIntent {
-            operation_id,
-            expected_revision: revision,
-            change: MembershipChange::UpdateEndpoints {
-                identity: fixture.subject.replication_identity(),
-                endpoints: ControlEndpoints::default(),
-                leaf_spki: None,
-            },
-        })
-        .await
-        .unwrap();
-    assert!(matches!(
-        renewal::Lane::for_single_voter(store).await,
-        Err(renewal::StartupRefusal::RosterUnsettled)
-    ));
-    for attempt in [None, Some(first_attempt(store).await)] {
-        assert!(matches!(
-            answer(attempt).await,
-            Reply::RenewalRefused {
-                reason: renewal::Refused::RenewalMembershipChanged,
-                ..
-            }
-        ));
-    }
-    assert!(matches!(
-        renewal::grant(
-            store,
-            &fixture.checkpoint,
-            request,
-            credentials,
-            first_attempt(store).await,
-            &lane
-        )
-        .await,
-        Err(renewal::Refused::RenewalMembershipChanged)
-    ));
-    assert_eq!(store.renewal_cutoff().await.unwrap(), None);
+    assert_eq!(
+        store
+            .prepare_membership(MembershipIntent {
+                operation_id: Uuid::new_v4(),
+                expected_revision: revision,
+                change: MembershipChange::UpdateEndpoints {
+                    identity: fixture.subject.replication_identity(),
+                    endpoints: ControlEndpoints::default(),
+                    leaf_spki: None,
+                },
+            })
+            .await,
+        Err(canaveral_store::replication::MembershipError::PolicyRefused)
+    );
+    assert!(store.view().await.unwrap().pending_intent.is_none());
+    assert!(matches!(answer(None).await, Reply::RenewalReady { .. }));
+    assert_eq!(store.renewal_cutoff().await.unwrap(), Some(cutoff));
     Arc::try_unwrap(fixture.store)
         .ok()
         .unwrap()
@@ -1934,7 +1914,10 @@ async fn signing_rechecks_retired_admission_after_confirmation() {
             leaf_spki: None,
         },
     };
-    store.prepare_membership(change).await.unwrap();
+    assert_eq!(
+        store.prepare_membership(change).await,
+        Err(canaveral_store::replication::MembershipError::PolicyRefused)
+    );
     assert!(store
         .apply_membership(operation_id, authority.membership)
         .await
