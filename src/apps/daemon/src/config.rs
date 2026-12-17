@@ -81,6 +81,8 @@ async fn bootstrap_host_enrolment_backs_off_until_success_or_terminal_failure() 
 #[derive(Args, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    #[arg(skip)]
+    installed_join: bool,
     #[arg(long, env = "CANAVERAL_CORE_BIND")]
     pub bind: Option<SocketAddr>,
     /// Address other control nodes and operators use for the HTTP API.
@@ -194,6 +196,8 @@ pub struct Serve {
     config: Option<PathBuf>,
     #[arg(long)]
     system: bool,
+    #[arg(long, hide = true)]
+    stage_join: bool,
     #[command(flatten)]
     overrides: Settings,
 }
@@ -282,6 +286,9 @@ impl Serve {
         let paths = paths(self.system)?;
         let file = read_settings(self.config, &paths.config)?;
         let resolved = compose::ResolvedServe::resolve(self.overrides, file, paths)?;
+        if self.stage_join {
+            return compose::stage_join(resolved).await;
+        }
         let composition = compose::compose(resolved, signals).await?;
         compose::run(
             composition,

@@ -208,6 +208,10 @@ impl MemberState {
         Ok((subject, key))
     }
 
+    pub(crate) fn require_active(&self) -> Result<(), Failure> {
+        self.local_identity().map(|_| ())
+    }
+
     pub(super) async fn control_admission(
         &mut self,
         directory: &Path,
