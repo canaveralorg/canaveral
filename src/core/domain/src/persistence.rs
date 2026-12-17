@@ -25,6 +25,7 @@ use crate::{
 };
 use uuid::Uuid;
 
+pub use crate::apply::compose::{replace_stateless_vm, replacement_receipt};
 pub use crate::apply::{
     PruneTarget, Reader, ReceiptBudget, ReceiptKey, ReceiptPrincipal, Record, RecordKey,
     SetupRecord, Transaction,
@@ -35,8 +36,9 @@ pub use crate::cluster_records::{
 /// The sealed keys of Cluster's protected-execution records. Only Cluster
 /// builds them; the persistence adapter decodes and reads them.
 pub use crate::cluster_records::{
-    lab_loss_timing, lookup_protected_host_loss, protected_host_loss, protected_host_loss_target,
-    record_protected_host_loss, AdmissionId, ContactId, PermitId,
+    lab_loss_timing, lookup_protected_host_loss, protected_host_authority_closed,
+    protected_host_loss, protected_host_loss_target, record_protected_host_loss, AdmissionId,
+    ContactId, PermitId,
 };
 pub use canaveral_domain_cluster::LeaseLedger;
 

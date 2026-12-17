@@ -55,6 +55,7 @@ impl From<StoreMarker> for ReplicaMarker {
 /// before serving, so a missing database is never interpreted as a fresh node.
 pub(crate) struct BootstrapReplica {
     ordinary_renewal: canaverald::control_features::OrdinaryRenewal,
+    protected_host_failover: bool,
     renewal_freshness: Duration,
     provision: Provision,
     authority: Authority,
@@ -482,6 +483,7 @@ impl BootstrapReplica {
         }
         Ok(Self {
             ordinary_renewal: Default::default(),
+            protected_host_failover: false,
             renewal_freshness: canaveral_store::replication::DEFAULT_RENEWAL_FRESHNESS,
             provision,
             authority,
@@ -623,6 +625,7 @@ impl BootstrapReplica {
         };
         Ok(Some(Self {
             ordinary_renewal: Default::default(),
+            protected_host_failover: false,
             renewal_freshness: canaveral_store::replication::DEFAULT_RENEWAL_FRESHNESS,
             provision,
             authority,
@@ -634,9 +637,11 @@ impl BootstrapReplica {
         &mut self,
         feature: canaverald::control_features::OrdinaryRenewal,
         freshness: Duration,
+        protected_host_failover: bool,
     ) {
         self.ordinary_renewal = feature;
         self.renewal_freshness = freshness;
+        self.protected_host_failover = protected_host_failover;
     }
 
     pub(crate) async fn open(
@@ -734,9 +739,10 @@ impl BootstrapReplica {
         }
         let options = || {
             let mut options = ReplicationOptions::new(transport.clone());
-            options.gate = Arc::new(canaverald::control_renewal::ControlRenewalGate::new(
-                self.ordinary_renewal,
-            ));
+            options.gate = Arc::new(
+                canaverald::control_renewal::ControlRenewalGate::new(self.ordinary_renewal)
+                    .with_failover(self.protected_host_failover),
+            );
             if self.provision.bind.port() != 0 {
                 options.advertised_addresses.push(self.provision.bind);
             }
@@ -1042,6 +1048,7 @@ mod tests {
         assert!(TcpListener::bind(bound).await.is_err());
         let mut replica = BootstrapReplica {
             ordinary_renewal: Default::default(),
+            protected_host_failover: false,
             renewal_freshness: canaveral_store::replication::DEFAULT_RENEWAL_FRESHNESS,
             provision: Provision {
                 marker: StoreMarker {
@@ -1132,6 +1139,7 @@ mod tests {
             drop(transport);
             replica = BootstrapReplica {
                 ordinary_renewal: Default::default(),
+                protected_host_failover: false,
                 renewal_freshness: canaveral_store::replication::DEFAULT_RENEWAL_FRESHNESS,
                 provision: load(&path.join(BOOTSTRAP_FILE)).unwrap().unwrap(),
                 authority: load(&path.join(CA_FILE)).unwrap().unwrap(),

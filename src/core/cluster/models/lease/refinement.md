@@ -420,14 +420,23 @@ without a loss record. Treat the committed record as a decision
 record with its own status. A record supplies no observation of a
 physical stop. Unprotected workloads may continue to run.
 
-**Gated beyond that scope.** The record has no consumer. It changes no mesh or storage
-permissions, leaves ordinary renewal policy in force, and supplies no
-start, reattachment or readmission
-authority. Package (g) owns later enforcement of committed mesh and
-storage revocations. Before enforcement, require (h) readmission or
-an explicit operator restoration path and a rule that keeps Raft
-transport reachable or durably removes the vote first. Targeting a
-voter or a node acquiring a vote and packages (e)–(h) remain gated.
+**D115 cutoff.** With failover disabled, the record leaves ordinary renewal
+policy in force. With failover enabled, the same committed apply closes new
+protected admissions, renewals, and durable promises for the exact host
+incarnation. An inert record can be superseded only by a fresh timed
+confirmation. Its original position and elapsed age supply no authority for
+replacement. An inherited cutoff applies under its original exact-prefix
+admission. The cutoff survives every leadership change and restart.
+
+Replacement requires D110 mesh exclusion for that exact incarnation.
+Survivor read-back is committed. A drain uses committed, deployment-qualified
+mesh clock bounds and same-origin samples, restarting the full wait when a
+successor cannot compare observations. Placement commits the source release,
+survivor assignment and fresh execution generation with one receipt bound
+to the cutoff and mesh revocation. Voters and learners stay outside this path.
+[LossCutoff](LossCutoff.tla) projects the D111 timed stop and D110 mesh
+confirmation as inputs and checks that reopening authority or consuming an
+inert record can create two live executions.
 
 ### Admission, timing and application
 
@@ -485,7 +494,7 @@ time horizon and a fixed roster.
    not inherit evidence from the original slot.
 5. Commit through Raft using durable exact-prefix majority evidence for
    the configuration effective at the decision index. Local apply
-   couples the inert loss record and pin retirement. An
+   couples the loss record, its enabled cutoff, and pin retirement. An
    inherited loss applies as part of the exact committed prefix using
    its original admission. Its new leader does not rerun the fresh
    loss timer on application. A locally stored or overwritten suffix

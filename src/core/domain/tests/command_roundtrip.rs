@@ -1699,6 +1699,18 @@ fn samples() -> Golden {
                 state: IngressState::Pending,
                 reason: IngressReason::ListenerPending,
             }),
+            Applied::StatelessReplacement(StatelessReplacement {
+                operation: id,
+                source: Uuid::from_u128(2),
+                loss: LeasePosition { term: 1, index: 4, leader: node.node_id },
+                revocation: 5,
+                work: PermanentWork {
+                    object: Object { collection: Collection::Permanent { project, resource_kind: PermanentKind::Vm }, id },
+                    replica: 0,
+                    permit: ReportPermit { id: 2, reservation_revision: Some(3), node, generation: 1, protection: PermanentProtection::Local },
+                },
+                execution_generation: Uuid::from_u128(3),
+            }),
             Applied::VolumeDispatch(dispatch),
             Applied::Recorded { version: 4 },
             Applied::PermanentVersionConflict { version: 2 },

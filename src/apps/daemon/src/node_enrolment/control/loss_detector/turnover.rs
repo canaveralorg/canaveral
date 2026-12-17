@@ -96,11 +96,12 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
             && entry.decision == PlacementDecision::blocked(ErrorCode::NodeNotActive)
     }));
     assert_eq!(
-        attempt_loss(writer, authority, &host, None, true).await,
+        attempt_loss(writer, authority, &host, None, true, false).await,
         LossAttempt::NoQualifiedTimingProfile
     );
 
     let mut profile = LossTimingProfile {
+        mesh_drain: None,
         version: 1,
         provenance: LossTimingProvenance::MeasuredLab,
         evidence: "synthetic lab bounds for the Raft fixture".into(),
@@ -126,7 +127,8 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
             authority,
             &rows.pop().unwrap(),
             committed.as_ref(),
-            lab
+            lab,
+            false,
         )
         .await,
         LossAttempt::MissingExecutionBounds
@@ -142,13 +144,13 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
     assert!(lab);
     assert_eq!(committed.as_ref(), Some(&profile));
     assert_eq!(
-        attempt_loss(writer, authority, &host, Some(&profile), false).await,
+        attempt_loss(writer, authority, &host, Some(&profile), false, false).await,
         LossAttempt::LabProfileOutsideLab
     );
 
     // This first qualified proposal installs the leader's own clock anchor.
     assert_eq!(
-        attempt_loss(writer, authority, &host, Some(&profile), true).await,
+        attempt_loss(writer, authority, &host, Some(&profile), true, false).await,
         LossAttempt::RaftAdmissionRefused
     );
     assert_eq!(writer.oldest_historical_loss_pin().await.unwrap(), None);
@@ -184,7 +186,7 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
     // The installation wait elapsed. This execution's later grant still drains.
     simulation.now[old].store(105 * SECOND + 1, Ordering::Release);
     assert_eq!(
-        attempt_loss(writer, authority, &host, Some(&profile), true).await,
+        attempt_loss(writer, authority, &host, Some(&profile), true, false).await,
         LossAttempt::RaftAdmissionRefused
     );
     assert_eq!(writer.oldest_historical_loss_pin().await.unwrap(), None);
@@ -198,7 +200,7 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
     // stop tail). At 100 seconds since the latest grant only the floor can refuse.
     simulation.now[old].store(140 * SECOND, Ordering::Release);
     assert_eq!(
-        attempt_loss(writer, authority, &host, Some(&profile), lab).await,
+        attempt_loss(writer, authority, &host, Some(&profile), lab, false).await,
         LossAttempt::RaftAdmissionRefused,
         "the 105-second policy floor still applies after the physical bound"
     );
@@ -213,7 +215,7 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
     for (index, deferred) in simulation.defer_confirmation.iter().enumerate() {
         deferred.store(index != old, Ordering::Release);
     }
-    let proposal = loss_command(&host, profile.version);
+    let proposal = loss_command(&host, profile.version, false);
     let mut conflicting = proposal.clone();
     let Command::V2(ref mut body) = conflicting;
     let Mutation::DeclareProtectedHostLost { ref mut node, .. } = body.mutation else {
@@ -248,7 +250,7 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
     let (authority, mut rows, committed, lab) = observe(successor, None).await.unwrap();
     let host = rows.pop().unwrap();
     assert!(host.liveness.suspect());
-    assert_eq!(loss_command(&host, profile.version), proposal);
+    assert_eq!(loss_command(&host, profile.version, false), proposal);
     assert_eq!(
         successor
             .lookup_loss_outcome(proposal.clone())
@@ -257,7 +259,7 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
         None
     );
     assert_eq!(
-        attempt_loss(successor, authority, &host, committed.as_ref(), lab).await,
+        attempt_loss(successor, authority, &host, committed.as_ref(), lab, false).await,
         LossAttempt::RaftAdmissionRefused
     );
 
@@ -275,7 +277,7 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
 
     simulation.now[new].store(105 * SECOND + 1, Ordering::Release);
     assert_eq!(
-        attempt_loss(successor, authority, &host, committed.as_ref(), lab).await,
+        attempt_loss(successor, authority, &host, committed.as_ref(), lab, false).await,
         LossAttempt::Recorded
     );
     let decision = successor
@@ -307,6 +309,13 @@ async fn timed_loss_refuses_missing_bounds_and_waits_out_pins_and_turnover() {
     assert_eq!(
         store.recorded_protected_host_loss(host.node).await.unwrap(),
         Some(decision)
+    );
+    assert_eq!(
+        store
+            .advance_stateless_replacement(host.node, &mut ReplacementObservation::default())
+            .await
+            .unwrap(),
+        ReplacementStep::Disabled
     );
     // The loss record has no workload or authority effects.
     assert!(matches!(

@@ -80,7 +80,10 @@ pub use loss_history::{
 pub use loss_retention::{LossRetentionHealth, LossRetentionLimits};
 mod membership;
 pub(crate) mod mesh_fencing;
-pub use mesh_fencing::{MeshDrainBounds, MeshExclusion, MESH_LEASE_DURATION};
+mod replacement;
+pub use canaveral_domain::MeshDrainBounds;
+pub use mesh_fencing::{MeshExclusion, MESH_LEASE_DURATION};
+pub use replacement::{ReplacementObservation, ReplacementStep};
 
 pub(crate) use control::{
     abort_control_intent, applied_trust, apply_control_membership, commit_control_intent,
@@ -381,6 +384,10 @@ pub trait ConsensusGate: Send + Sync {
 
     /// Read this replica's suspend-counting clock. Return None if continuity
     /// is uncertain. This callback must be fast, local and safe to call in apply.
+    fn protected_failover_enabled(&self) -> bool {
+        false
+    }
+
     fn renewal_clock(&self) -> Option<RenewalInstant> {
         None
     }

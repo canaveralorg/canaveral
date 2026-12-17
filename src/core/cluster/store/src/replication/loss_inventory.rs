@@ -54,9 +54,59 @@ pub(super) fn install(tx: &Connection) -> StorageResult<()> {
         "CREATE TEMP TABLE IF NOT EXISTS loss_cutoffs (
             execution BLOB PRIMARY KEY, sample BLOB NOT NULL
          ) WITHOUT ROWID;
-         DELETE FROM temp.loss_cutoffs;",
+         DELETE FROM temp.loss_cutoffs;
+         CREATE TEMP TABLE IF NOT EXISTS loss_reconfirm (
+            position INTEGER PRIMARY KEY, sample BLOB NOT NULL
+         );
+         DELETE FROM temp.loss_reconfirm;",
     )
     .map_err(sql_error)
+}
+
+pub(super) fn inert_position(
+    rows: &crate::records::Rows<'_>,
+    canaveral_domain::Command::V2(body): &Command,
+) -> StorageResult<Option<i64>> {
+    let canaveral_domain::Mutation::DeclareProtectedHostLost {
+        node,
+        close_authority: true,
+        ..
+    } = body.mutation
+    else {
+        return Ok(None);
+    };
+    canaveral_domain::persistence::protected_host_loss(rows, node)?
+        .filter(|loss| !loss.closes_authority())
+        .map(|loss| crate::database::sql_index(loss.confirmation.index))
+        .transpose()
+}
+
+pub(super) fn start_reconfirmation(
+    tx: &Connection,
+    position: i64,
+    now: RenewalInstant,
+) -> StorageResult<()> {
+    tx.execute(
+        "INSERT INTO temp.loss_reconfirm VALUES (?1, ?2) ON CONFLICT(position) DO NOTHING",
+        rusqlite::params![position, encode(&now)?],
+    )
+    .map_err(sql_error)?;
+    Ok(())
+}
+
+pub(super) fn reconfirmation(
+    tx: &Connection,
+    position: i64,
+) -> StorageResult<Option<RenewalInstant>> {
+    let sample: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT sample FROM temp.loss_reconfirm WHERE position = ?1",
+            [position],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql_error)?;
+    sample.as_deref().map(decode).transpose()
 }
 
 pub(super) fn record(

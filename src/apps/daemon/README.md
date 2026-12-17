@@ -936,3 +936,18 @@ a `reference` of the form `registry.example/repository@sha256:<digest>`.
 Control resolves the reference only for that project and only when its
 effective policy permits registry images. This path uses anonymous registry
 access.
+
+### Phase 1 stateless VM replacement
+
+Enable this path with `serve --protected-host-failover true`,
+`CANAVERAL_CORE_PROTECTED_HOST_FAILOVER`, or the `protected_host_failover`
+config setting on replicated control with ordinary renewal enabled. The
+setting defaults to false. An enabled timed loss atomically closes protected
+authority for the exact incarnation. Earlier inert losses require fresh
+timed confirmation.
+
+Add optional `meshDrain` to the qualified loss timing profile to permit a
+deadline drain when read-back is incomplete. It takes `slowSurvivorPpm`,
+`fastObserverPpm`, `survivorClockLossNs` and `observerErrorNs`. The two
+allowances have to be positive. See [the mesh revocation
+contract](../../core/cluster/mesh/guide.md#host-revocation).

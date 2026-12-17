@@ -5153,6 +5153,7 @@ fn loss_application_fixture(
         );
     }
     let profile = LossTimingProfile {
+        mesh_drain: None,
         version: 2,
         provenance,
         evidence: "synthetic measurement".into(),
@@ -5182,24 +5183,34 @@ fn loss_application_fixture(
     (tx, renewal)
 }
 
-fn apply_loss_fixture(
-    tx: &mut MemoryTransaction,
+fn loss_fixture_command(
+    tx: &MemoryTransaction,
     renewal: LeaseRenewal,
     profile_version: u64,
-) -> Outcome {
+    close_authority: bool,
+) -> Command {
     let mutation = Mutation::DeclareProtectedHostLost {
         node: HOST,
         execution: renewal.execution.execution_generation,
         expected: crate::protected_host_liveness(tx, HOST).unwrap(),
         profile_version,
+        close_authority,
     };
-    let command = Command::V2(CommandV2 {
+    Command::V2(CommandV2 {
         actor: Actor::Internal,
         at: 0,
         operation: Some(loss_detector_operation(&mutation)),
         if_match: None,
         mutation,
-    });
+    })
+}
+
+fn apply_loss_fixture(
+    tx: &mut MemoryTransaction,
+    renewal: LeaseRenewal,
+    profile_version: u64,
+) -> Outcome {
+    let command = loss_fixture_command(tx, renewal, profile_version, false);
     crate::record_protected_host_loss(
         tx,
         &command,
@@ -5209,6 +5220,57 @@ fn apply_loss_fixture(
         },
     )
     .unwrap()
+}
+
+#[test]
+fn loss_cutoff_replaces_inert_authority_and_keeps_its_receipt() {
+    let (mut tx, renewal) = loss_application_fixture(false, LossTimingProvenance::MeasuredNative);
+    let inert = loss_fixture_command(&tx, renewal, 2, false);
+    let cutoff = loss_fixture_command(&tx, renewal, 2, true);
+    assert_ne!(inert, cutoff);
+    assert_eq!(
+        apply_loss_fixture(&mut tx, renewal, 2),
+        Applied::Empty.into()
+    );
+    assert_eq!(crate::check_lease_renewal(&tx, &renewal).unwrap(), Ok(()));
+    assert_eq!(
+        crate::lookup_protected_host_loss(&tx, &cutoff).unwrap(),
+        None
+    );
+    assert_eq!(
+        crate::record_protected_host_loss(
+            &mut tx,
+            &cutoff,
+            LeasePosition {
+                index: renewal.admission.index + 2,
+                ..renewal.admission
+            }
+        )
+        .unwrap(),
+        Applied::Empty.into()
+    );
+    assert_eq!(
+        crate::check_lease_renewal(&tx, &renewal).unwrap(),
+        Err(LeaseRefusal::NotAdmitted)
+    );
+    for operation in [&inert, &cutoff] {
+        assert_eq!(
+            crate::lookup_protected_host_loss(&tx, operation).unwrap(),
+            Some(Applied::Empty.into())
+        );
+    }
+    assert!(crate::protected_host_loss(&tx, HOST)
+        .unwrap()
+        .unwrap()
+        .closes_authority());
+    assert!(!crate::protected_host_authority_closed(
+        &tx,
+        NodeActor {
+            incarnation: HOST.incarnation + 1,
+            ..HOST
+        }
+    )
+    .unwrap());
 }
 
 #[test]

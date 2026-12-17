@@ -12351,7 +12351,7 @@ async fn loss_history_binds_both_assigned_phases_and_refuses_overwritten_evidenc
         .replication
         .as_ref()
         .unwrap()
-        .prepare_loss(authority)
+        .prepare_loss(authority, None)
         .await
         .unwrap();
     assert_eq!(
@@ -12825,7 +12825,7 @@ async fn loss_history_crash_child() {
         .replication
         .as_ref()
         .unwrap()
-        .prepare_loss(authority)
+        .prepare_loss(authority, None)
         .await
         .unwrap();
     let vote = backend.read_vote().await.unwrap().unwrap();

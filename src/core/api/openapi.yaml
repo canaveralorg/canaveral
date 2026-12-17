@@ -478,6 +478,7 @@ components:
                   - capability_publish_uncertain
                   - lease_key_claim_raced
                   - voter_required
+                  - mesh_fence_capacity
                   - loss_retention_full
                   - control_quorum_unavailable
                   - control_leader_required
@@ -2357,6 +2358,7 @@ components:
       - internal
       - unavailable
       - voter_required
+      - mesh_fence_capacity
       - loss_retention_full
       - control_quorum_unavailable
       - control_leader_required

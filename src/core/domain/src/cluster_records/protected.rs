@@ -419,6 +419,9 @@ pub(crate) fn check_admission(
     if execution.epoch != LEASE_EPOCH {
         return Ok(Err(LeaseRefusal::UnsupportedEpoch));
     }
+    if super::protected_host_authority_closed(reader, execution.node)? {
+        return Ok(Err(LeaseRefusal::NotAdmitted));
+    }
     if admission.permit_id == 0
         || !admission.admission.is_valid()
         || !(admission.roster.is_valid() || admission.roster.is_genesis())
@@ -452,6 +455,13 @@ pub(crate) fn check_admission(
         }
         _ => return Ok(Err(LeaseRefusal::NotAdmitted)),
     };
+    match reader.get(&RecordKey::ReplacementGeneration(admission.permit_id))? {
+        Some(Record::LeaseExecution(generation))
+            if generation == execution.execution_generation => {}
+        Some(Record::LeaseExecution(_)) => return Ok(Err(LeaseRefusal::ExecutionMismatch)),
+        None => {}
+        _ => return Err(StoreError::Corrupt),
+    }
     match admission.binding {
         LeaseBinding::Vm => {
             if !node.cluster.roles.host.contains(&HostRole::Vm) {

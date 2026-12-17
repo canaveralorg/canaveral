@@ -397,3 +397,74 @@ async fn holds_defer_loss_and_unresolved_pins_refuse_only_the_target() {
     assert!(receipt.is_ok());
     group.close().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn committed_cutoff_refuses_promises_only_for_the_exact_incarnation() {
+    use canaveral_domain::{
+        persistence::{Record, RecordKey, Transaction},
+        Actor, CommandV2, Mutation, NodeActor,
+    };
+    let group = Group::start_with_gate(review_seed(515), 1, GateMode::Test).await;
+    authorize(&group, 0);
+    let promise = request(&group, target()).await;
+    let store = group.node(0);
+    let actor = NodeActor {
+        node_id: promise.target.node_id,
+        incarnation: promise.target.incarnation,
+    };
+    for close_authority in [false, true] {
+        let leader = store.identity().node_id;
+        store
+            .database
+            .run(move |handle| {
+                let mutation = Mutation::DeclareProtectedHostLost {
+                    node: actor,
+                    execution: Uuid::from_u128(238),
+                    expected: canaveral_domain::ProtectedHostLiveness {
+                        renewal_revision: 0,
+                        silent_intervals: 3,
+                    },
+                    profile_version: 1,
+                    close_authority,
+                };
+                let command = Command::V2(CommandV2 {
+                    actor: Actor::Internal,
+                    at: 0,
+                    if_match: None,
+                    operation: Some(canaveral_domain::loss_detector_operation(&mutation)),
+                    mutation,
+                });
+                let record = serde_json::from_value(serde_json::json!({
+                    "command": command,
+                    "confirmation": { "term": 1, "index": 10, "leader": leader },
+                    "provenance": "measured-lab",
+                    "evidence": "simulated cutoff",
+                }))
+                .unwrap();
+                let tx = handle
+                    .connection
+                    .transaction()
+                    .map_err(crate::database::sql_error)?;
+                let mut rows = crate::records::Rows::new(&tx, None);
+                rows.put(
+                    RecordKey::ProtectedHostLoss(actor),
+                    Record::ProtectedHostLoss(Box::new(record)),
+                )?;
+                tx.commit().map_err(crate::database::sql_error)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            store.reserve_promise(promise.clone()).await.unwrap(),
+            (!close_authority).then(|| promise.clone())
+        );
+    }
+    let mut next = promise;
+    next.target.incarnation += 1;
+    assert_eq!(
+        store.reserve_promise(next.clone()).await.unwrap(),
+        Some(next)
+    );
+    group.close().await;
+}

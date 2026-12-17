@@ -593,6 +593,8 @@ pub enum Mutation {
         execution: Uuid,
         expected: crate::ProtectedHostLiveness,
         profile_version: u64,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        close_authority: bool,
     },
     SetLossTimingProfile {
         profile: Box<crate::LossTimingProfile>,
@@ -642,6 +644,7 @@ pub enum Applied {
     /// when the trigger fits without one or no node can be freed for it.
     EphemeralHold(Option<crate::EphemeralHoldGrant>),
     PermanentPermit(crate::ReportPermit),
+    StatelessReplacement(crate::StatelessReplacement),
     VolumeDispatch(crate::VolumeDispatch),
     PermanentReceipt {
         version: Version,

@@ -326,7 +326,11 @@ pub(super) async fn place_host_vm(
 
 /// Gives an enrolled host the fixture VM's permanent budget and returns the
 /// current revision to use for placement.
-async fn ensure_vm_capacity(store: &SqliteStore, operator: Actor, subject: SubjectId) -> Version {
+pub(super) async fn ensure_vm_capacity(
+    store: &SqliteStore,
+    operator: Actor,
+    subject: SubjectId,
+) -> Version {
     let host = fixture_node(store, subject.node_id).await;
     configure_vm_capacity(store, operator, subject, &host, host_vm(subject, 0).id).await;
     vm_host_revision(store, subject).await
@@ -456,7 +460,7 @@ pub(super) async fn admit_heartbeat(store: &SqliteStore, subject: SubjectId, hea
     admit_with_permit(store, subject, heartbeat, permit.id).await;
 }
 
-async fn admit_with_permit(
+pub(super) async fn admit_with_permit(
     store: &SqliteStore,
     subject: SubjectId,
     heartbeat: Heartbeat,
@@ -1492,7 +1496,7 @@ pub(super) async fn enrol_renewal_hosts(
 }
 
 /// Enrols and activates host-only VM peers with independent credentials.
-async fn enrol_vm_hosts(
+pub(super) async fn enrol_vm_hosts(
     store: &SqliteStore,
     operator: Actor,
     issuer: &Authority,

@@ -14,7 +14,10 @@ pub(super) use cluster::{
 pub(super) use cluster::view as cluster_view;
 // Cluster's reservation port for Environment, with `cluster_view::node_at`,
 // `assignment_reserved` and `compose::cluster`'s assignment handoff.
-pub(super) use cluster::{could_ever_place, expect_ledger_revision, placement_nodes};
+pub(super) use cluster::{
+    could_ever_place, expect_ledger_revision, mark_replaced_vm_fenced, placement_nodes,
+    replacement_reservation,
+};
 // Only `compose::cluster` calls Cluster's own command handler.
 pub(super) use cluster::prepare as cluster_commands;
 // Cluster's handlers still find objects through Identity's tenant lookup.

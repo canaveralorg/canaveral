@@ -197,7 +197,11 @@ pub(crate) fn has_operation(command: &Command) -> bool {
 }
 
 impl Replication {
-    pub(super) async fn prepare_loss(&self, authority: LeaderCommandAuthority) -> io::Result<()> {
+    pub(super) async fn prepare_loss(
+        &self,
+        authority: LeaderCommandAuthority,
+        command: Option<Command>,
+    ) -> io::Result<()> {
         use openraft::ReadPolicy;
         if self.command_authority().await? != authority {
             return Err(super::unavailable());
@@ -253,6 +257,16 @@ impl Replication {
                 });
                 if previous.is_none() && now.is_some() {
                     super::loss_inventory::install(&tx)?;
+                }
+                if let (Some(now), Some(command)) = (now, command.as_ref()) {
+                    let rows = Rows::new(
+                        &tx,
+                        #[cfg(test)]
+                        None,
+                    );
+                    if let Some(position) = super::loss_inventory::inert_position(&rows, command)? {
+                        super::loss_inventory::start_reconfirmation(&tx, position, now)?;
+                    }
                 }
                 let next = now.map(|observed| {
                     let installation = previous.map_or(observed, |prior| prior.installation);
@@ -314,20 +328,31 @@ fn timed_admission(
     {
         return Ok(None);
     }
-    let admission = LossAdmission {
-        assigned,
-        phase,
-        subject,
-        installation: anchor.installation,
-        sampled_at: now,
-        cutoff_revision: revision,
-        grant_cutoff: cutoff,
-    };
     let rows = Rows::new(
         tx,
         #[cfg(test)]
         None,
     );
+    let installation =
+        if let Some(position) = super::loss_inventory::inert_position(&rows, request.command())? {
+            let Some(start) = super::loss_inventory::reconfirmation(tx, position)?
+                .filter(|&start| continuous(start, now))
+            else {
+                return Ok(None);
+            };
+            start
+        } else {
+            anchor.installation
+        };
+    let admission = LossAdmission {
+        assigned,
+        phase,
+        subject,
+        installation,
+        sampled_at: now,
+        cutoff_revision: revision,
+        grant_cutoff: cutoff,
+    };
     if !super::loss_inventory::drained(tx, &rows, gate, &admission, request.command())?
         || !gate.authorize_timed_loss(&admission, request.command(), &rows)
     {

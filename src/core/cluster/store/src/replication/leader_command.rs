@@ -287,7 +287,7 @@ impl Replication {
             let prepared = super::transport::deadline(
                 self.clock(),
                 super::RPC_TIMEOUT,
-                self.prepare_loss(authority),
+                self.prepare_loss(authority, Some(command.clone())),
             )
             .await;
             if let Err(error) = prepared {

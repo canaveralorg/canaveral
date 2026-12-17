@@ -37,6 +37,7 @@ pub(super) struct ResolvedServe {
     acme_wrapping_key_file: PathBuf,
     control: bool,
     ordinary_renewal: OrdinaryRenewal,
+    protected_host_failover: bool,
     renewal_freshness: Duration,
     loss_timing_profile: Option<PathBuf>,
     loss_timing_lab: bool,
@@ -76,6 +77,13 @@ impl ResolvedServe {
         let control = flags.control.or(file.control).unwrap_or(true);
         let ordinary_renewal =
             ordinary_renewal(flags.ordinary_renewal.or(file.ordinary_renewal), control)?;
+        let protected_host_failover = flags
+            .protected_host_failover
+            .or(file.protected_host_failover)
+            .unwrap_or(false);
+        if protected_host_failover && !ordinary_renewal.enabled() {
+            return Err(local("protected_host_failover_requires_ordinary_renewal"));
+        }
         let renewal_freshness = flags
             .renewal_freshness_seconds
             .or(file.renewal_freshness_seconds)
@@ -208,6 +216,7 @@ impl ResolvedServe {
             acme_wrapping_key_file,
             control,
             ordinary_renewal,
+            protected_host_failover,
             renewal_freshness,
             loss_timing_profile: flags.loss_timing_profile.or(file.loss_timing_profile),
             loss_timing_lab,
@@ -328,6 +337,7 @@ pub(super) struct Control {
     acme_wrapping_key_file: PathBuf,
     control: bool,
     ordinary_renewal: OrdinaryRenewal,
+    protected_host_failover: bool,
     loss_timing_profile: Option<LossTimingProfile>,
     loss_timing_lab: bool,
     host: bool,
@@ -362,6 +372,7 @@ pub(super) async fn compose(
         acme_wrapping_key_file,
         control,
         ordinary_renewal,
+        protected_host_failover,
         renewal_freshness,
         loss_timing_profile,
         loss_timing_lab,
@@ -469,7 +480,11 @@ pub(super) async fn compose(
     }
     let (store, replication) = match &mut replica {
         Some(replica) => {
-            replica.set_ordinary_renewal(ordinary_renewal, renewal_freshness);
+            replica.set_ordinary_renewal(
+                ordinary_renewal,
+                renewal_freshness,
+                protected_host_failover,
+            );
             let enrolment_endpoints =
                 replica.record_enrolment(&state, enrolment.bound_address(), enrolment_advertise)?;
             let (store, transport) = replica
@@ -525,6 +540,7 @@ pub(super) async fn compose(
         acme_wrapping_key_file,
         control,
         ordinary_renewal,
+        protected_host_failover,
         loss_timing_profile,
         loss_timing_lab,
         host,
@@ -589,6 +605,7 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
         acme_wrapping_key_file,
         control,
         ordinary_renewal,
+        protected_host_failover,
         loss_timing_profile,
         loss_timing_lab,
         host,
@@ -823,7 +840,7 @@ async fn run_control(role: Control, launch: Launch) -> Result<(), Failure> {
                 () = canaverald::acme::run_hostname_orders(&store, acme_directory,
                     || private_file::hostname_wrapping_key(&acme_wrapping_key_file)),
                     if control && replication.is_some() && acme_enabled => Err(local("hostname order worker stopped")),
-                () = node_enrolment::loss_detector::run(&store, loss_timing_profile.as_ref(), ordinary_renewal.enabled()),
+                () = node_enrolment::loss_detector::run(&store, loss_timing_profile.as_ref(), ordinary_renewal.enabled(), protected_host_failover),
                     if control && replication.is_some() && (ordinary_renewal.enabled() || loss_timing_profile.is_some()) => Err(local("protected host detector stopped")),
                 () = drive_clock(&store, replication.is_some(), change_signal.as_ref()), if control => Err(local("clock driver stopped")),
             };
@@ -905,6 +922,7 @@ mod tests {
             PathBuf::from("/nonexistent/state/hostname-wrapping-key")
         );
         assert!(!resolved.ordinary_renewal.enabled());
+        assert!(!resolved.protected_host_failover);
         assert_eq!(resolved.renewal_freshness, Duration::from_secs(5));
         assert!(resolved.enrolment.is_ok());
     }

@@ -191,6 +191,8 @@ pub enum ErrorCode {
     MacosGuestLimit,
     /// `membership_fanout_exceeded`
     MembershipFanoutExceeded,
+    /// `mesh_fence_capacity`
+    MeshFenceCapacity,
     /// `method_not_allowed`
     MethodNotAllowed,
     /// `no_eligible_node`
@@ -408,6 +410,7 @@ impl ErrorCode {
         Self::LossRetentionFull,
         Self::MacosGuestLimit,
         Self::MembershipFanoutExceeded,
+        Self::MeshFenceCapacity,
         Self::MethodNotAllowed,
         Self::NoEligibleNode,
         Self::NoRole,
@@ -563,6 +566,7 @@ impl ErrorCode {
             Self::LossRetentionFull => "loss_retention_full",
             Self::MacosGuestLimit => "macos_guest_limit",
             Self::MembershipFanoutExceeded => "membership_fanout_exceeded",
+            Self::MeshFenceCapacity => "mesh_fence_capacity",
             Self::MethodNotAllowed => "method_not_allowed",
             Self::NoEligibleNode => "no_eligible_node",
             Self::NoRole => "no_role",
@@ -721,6 +725,7 @@ impl From<&str> for ErrorCode {
             "loss_retention_full" => Self::LossRetentionFull,
             "macos_guest_limit" => Self::MacosGuestLimit,
             "membership_fanout_exceeded" => Self::MembershipFanoutExceeded,
+            "mesh_fence_capacity" => Self::MeshFenceCapacity,
             "method_not_allowed" => Self::MethodNotAllowed,
             "no_eligible_node" => Self::NoEligibleNode,
             "no_role" => Self::NoRole,

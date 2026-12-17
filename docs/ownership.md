@@ -127,7 +127,7 @@ several owners' rows in one plan.
 | Writer | Keys |
 | --- | --- |
 | Identity | OrganisationGrant, ProjectGrant, Password, AccountMemberships, MembershipRevision, OrganisationWatchRevision, ProjectWatchRevision, OrganisationRevision, Session, SessionId, BootstrapSetup, ProjectKey, Setup, PendingSetup, LeaseCredential |
-| Cluster | NodeDefaults, JoinVerifier, JoinBinding, HostContact, LeaseAdmission, LeasePermit, ProtectedHostLiveness, LossTimingProfile, ProtectedHostLoss, CapacityLedger, AssignmentNode, AssignmentRevision, PermanentReservation, PermanentUsage, PermanentPermit, PermanentPermitSequence, PermanentFence, PermanentDrain, PermanentExecutionFence |
+| Cluster | NodeDefaults, JoinVerifier, JoinBinding, HostContact, LeaseAdmission, LeasePermit, ProtectedHostLiveness, LossTimingProfile, ProtectedHostLoss, StatelessReplacement, ReplacementGeneration, CapacityLedger, AssignmentNode, AssignmentRevision, PermanentReservation, PermanentUsage, PermanentPermit, PermanentPermitSequence, PermanentFence, PermanentDrain, PermanentExecutionFence |
 | Storage | Volume*, ExecutionVolumes, PinnedServiceImages |
 | Network | MeshPlacementAdmission, ProjectNetwork*, Ingress*, Hostname*, SharedWeb*, ProjectHostnames, NodeHostname* |
 | Environment | Ephemeral* |
@@ -181,7 +181,7 @@ restores snapshots. It cannot originate policy changes.
 | Writer | Record variants |
 | --- | --- |
 | Identity | LeaseCredential, Password, AccessRevision, Memberships, Session, Setup, PendingSetup |
-| Cluster | CapacityLedger, AssignmentNode, PermanentUsage, PermanentReservation, PermanentPermit, JoinBinding, HostContact, LeaseLedger, LeaseExecution, ProtectedHostLiveness, LossTimingProfile, ProtectedHostLoss |
+| Cluster | CapacityLedger, AssignmentNode, PermanentUsage, PermanentReservation, PermanentPermit, JoinBinding, HostContact, LeaseLedger, LeaseExecution, ProtectedHostLiveness, LossTimingProfile, ProtectedHostLoss, StatelessReplacement |
 | Storage | PinnedServiceImages, Volume* |
 | Network | Hostname*, SharedWebListeners, Ingress*, MeshPlacementAdmission, ProjectNetwork* |
 | Container | RemoteProgress, Service* |

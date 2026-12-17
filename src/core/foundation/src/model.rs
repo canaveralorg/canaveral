@@ -309,6 +309,7 @@ errors! {
     Internal => ("internal", 500, "Internal error"),
     Unavailable => ("unavailable", 503, "Store unavailable"),
     VoterRequired => ("voter_required", 503, "Send the request to a control voter"),
+    MeshFenceCapacity => ("mesh_fence_capacity", 503, "Mesh fencing capacity reached"),
     LossRetentionFull => ("loss_retention_full", 503, "Loss retention limit reached"),
     ControlQuorumUnavailable => ("control_quorum_unavailable", 503, "Control quorum unavailable"),
     ControlLeaderRequired => ("control_leader_required", 503, "Retry on the control leader"),
