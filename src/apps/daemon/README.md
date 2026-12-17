@@ -735,7 +735,7 @@ continuity and each voter's observed transport losses before signing. Set
 `--renewal-freshness-seconds`, `CANAVERAL_CORE_RENEWAL_FRESHNESS_SECONDS`,
 or `"renewal_freshness_seconds"` to a positive whole number of seconds below
 the 90-second lease duration. The default is five seconds, one heartbeat
-interval, pending D30 confirmation. Lease expiry on the host still runs
+interval (D109). Lease expiry on the host still runs
 from the heartbeat's original send time, even when control is unreachable.
 
 A process that

@@ -166,7 +166,7 @@ protected workloads, run `canaverald status --local` on each voter. Record the
 matching `renewalRosterPin.revision` on all voters with `membershipChanged`
 false. Use a single agreed `renewal_freshness_seconds` value throughout the
 rehearsal. See the [protected heartbeat settings](../../src/apps/daemon/README.md#protected-execution-heartbeats)
-for the pending D30 default and the setting's bounds.
+for the D109 default and the setting's bounds.
 
 Use the supervised build above. Stage that build on both hosts and run
 the boot probe first. With operator approval for this KVM rehearsal,

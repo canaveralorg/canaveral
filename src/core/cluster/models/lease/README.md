@@ -112,7 +112,7 @@ not distinguished.
 Limits: these are scheduled checks, not an unrestricted proof. The free
 configurations either have one voter, where the guard is vacuous, or
 stop before a two-voter grant. `OrdinaryRenewal` still takes commit and
-apply as trusted inputs. The freshness bound (D30) and discarding
+apply as trusted inputs. The freshness bound (D109) and discarding
 acknowledgements after an observed loss of contact are implementation
 requirements in the [signing contract](refinement.md#commit-and-signing),
 not model checks. `Guarantee` is shown not to rest on the guard in two

@@ -210,7 +210,7 @@ recovery. The supervisor rejects every non-ordinary authority envelope.
    the freshness bound, not observation, limits how long an isolated
    leader can still sign; the host deadline still runs from the
    heartbeat's send time. The configurable default is one heartbeat
-   interval (five seconds), pending D30 confirmation. The bound is strictly
+   interval (five seconds) under D109. The bound is strictly
    below the lease duration. The signer snapshots the pinned voters'
    loss counters and samples its suspend-counting clock before ReadIndex.
    At signing, any counter change or elapsed time beyond the bound
