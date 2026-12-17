@@ -44,6 +44,15 @@ impl<H: Host> Installer<'_, H> {
             }
             .contains(&manifest.account.uid)
             || manifest.blobs.iter().any(|digest| !is_hash(digest))
+            || manifest.supervisor_account.as_ref().is_some_and(|account| {
+                self.layout.platform != Platform::Linux
+                    || manifest.deployment.mode != crate::InstallMode::HostJoin
+                    || !(600..1000).contains(&account.uid)
+                    || account.uid != account.gid
+                    || account.uid == manifest.account.uid
+                    || account.gid == manifest.account.gid
+                    || uuid::Uuid::parse_str(&account.marker).is_err()
+            })
             || (manifest.active && manifest.release.is_none())
         {
             return Err(foreign());
@@ -59,6 +68,10 @@ impl<H: Host> Installer<'_, H> {
             release.version()?;
             if !is_hash(&release.binary_sha256)
                 || !is_hash(&release.definition_sha256)
+                || release
+                    .supervisor_sha256
+                    .as_ref()
+                    .is_some_and(|digest| manifest.supervisor_account.is_none() || !is_hash(digest))
                 || release
                     .state_format
                     .as_ref()
@@ -138,9 +151,7 @@ impl<H: Host> Installer<'_, H> {
     pub(super) fn prune_assets(&self, manifest: &Manifest, keep: Option<&Release>) -> Result<()> {
         self.check_assets(manifest)?;
         for name in self.host.children(self.layout.assets)? {
-            if keep.is_some_and(|release| {
-                name == release.binary_sha256 || name == release.definition_sha256
-            }) {
+            if keep.is_some_and(|release| release.assets().any(|digest| *digest == name)) {
                 continue;
             }
             if name == STATE_BACKUP {
@@ -157,9 +168,7 @@ impl<H: Host> Installer<'_, H> {
             let keep = manifest.release.as_ref();
             self.prune_assets(manifest, keep)?;
             manifest.blobs.retain(|name| {
-                keep.is_some_and(|release| {
-                    *name == release.binary_sha256 || *name == release.definition_sha256
-                })
+                keep.is_some_and(|release| release.assets().any(|digest| digest == name))
             });
             manifest.cleanup = false;
             self.save(manifest)?;

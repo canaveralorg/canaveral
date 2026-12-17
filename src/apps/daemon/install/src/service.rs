@@ -1,6 +1,6 @@
 use crate::{
     host::{command, output_text},
-    layout::{ENABLED, LABEL, LAUNCH_TARGET, UNIT},
+    layout::{LABEL, LAUNCH_TARGET},
     Deployment, Error, Host, InstallMode, Kind, Layout, Platform, Result,
 };
 use serde::Deserialize;
@@ -11,7 +11,27 @@ use std::{
 
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 const LAUNCHCTL: &str = "/bin/launchctl";
-const UNIT_DROP_IN_DIRECTORIES: [&str; 2] = ["canaveral-core.service.d", "canaveral-.service.d"];
+pub(crate) const VM_SLICE: &str = "/sys/fs/cgroup/canaveral.slice/canaveral-vm.slice";
+
+pub(crate) fn require_vm_scope_halt(host: &impl Host) -> Result<()> {
+    let events_path = format!("{VM_SLICE}/cgroup.events");
+    if host.entry(&events_path)?.is_none() {
+        return if host.entry(VM_SLICE)?.is_none() {
+            Ok(())
+        } else {
+            Err(Error::Invalid("cannot confirm protected VM slice is empty"))
+        };
+    }
+    let events = host.read(&events_path, 4096)?;
+    if events
+        .split(|byte| *byte == b'\n')
+        .any(|line| line == b"populated 0")
+    {
+        Ok(())
+    } else {
+        Err(Error::Invalid("cannot confirm protected VM slice is empty"))
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Service {
@@ -45,10 +65,10 @@ fn inspect_inner(
     match layout.platform {
         Platform::Linux => {
             check_systemd_overrides(host, layout)?;
-            let enabled = match host.entry(ENABLED)? {
+            let enabled = match host.entry(layout.enablement())? {
                 None => false,
                 Some(entry) if managed && entry.kind == Kind::Symlink && entry.uid == 0 => {
-                    if host.link_target(ENABLED)? != Path::new(layout.definition) {
+                    if host.link_target(layout.enablement())? != Path::new(layout.definition) {
                         return Err(foreign());
                     }
                     true
@@ -61,7 +81,7 @@ fn inspect_inner(
                     "show",
                     "--all",
                     "--property=LoadState,FragmentPath,DropInPaths,ActiveState,MainPID",
-                    UNIT,
+                    layout.service,
                 ],
             )?;
             let body = output_text(&output)?;
@@ -171,11 +191,14 @@ fn check_systemd_overrides(host: &impl Host, layout: Layout) -> Result<()> {
         "/usr/lib/systemd/system",
         "/run/systemd/generator.late",
     ] {
-        let path = format!("{base}/{UNIT}");
+        let path = format!("{base}/{}", layout.service);
         if path != layout.definition && host.entry(&path)?.is_some() {
             return Err(Error::Foreign(path));
         }
-        for directory in UNIT_DROP_IN_DIRECTORIES {
+        for directory in [
+            format!("{}.d", layout.service),
+            "canaveral-.service.d".into(),
+        ] {
             let path = format!("{base}/{directory}");
             if host.entry(&path)?.is_some() {
                 return Err(Error::Foreign(path));
@@ -191,7 +214,7 @@ pub(crate) fn stop(host: &impl Host, layout: Layout) -> Result<()> {
     }
     match layout.platform {
         Platform::Linux => {
-            command(host, SYSTEMCTL, &["stop", UNIT])?;
+            command(host, SYSTEMCTL, &["stop", layout.service])?;
         }
         Platform::MacOs => {
             command(host, LAUNCHCTL, &["bootout", LAUNCH_TARGET])?;
@@ -209,13 +232,13 @@ pub(crate) fn start(host: &impl Host, layout: Layout) -> Result<()> {
                 return Err(Error::Invalid("systemd did not load the installed unit"));
             }
             if !service.enabled {
-                command(host, SYSTEMCTL, &["enable", UNIT])?;
+                command(host, SYSTEMCTL, &["enable", layout.service])?;
                 if !inspect(host, layout, true)?.enabled {
                     return Err(Error::Invalid("systemd did not enable the installed unit"));
                 }
             }
             if !service.running {
-                command(host, SYSTEMCTL, &["start", UNIT])?;
+                command(host, SYSTEMCTL, &["start", layout.service])?;
             }
         }
         Platform::MacOs => {
@@ -232,7 +255,7 @@ pub(crate) fn start(host: &impl Host, layout: Layout) -> Result<()> {
 
 pub(crate) fn disable(host: &impl Host, layout: Layout) -> Result<()> {
     if layout.platform == Platform::Linux && inspect(host, layout, true)?.enabled {
-        host.remove_file(ENABLED)?;
+        host.remove_file(layout.enablement())?;
     }
     Ok(())
 }

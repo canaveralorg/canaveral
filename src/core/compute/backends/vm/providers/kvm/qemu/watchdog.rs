@@ -20,11 +20,12 @@ use rustix::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, BufReader, Read, Write},
     os::fd::AsRawFd,
-    os::unix::net::{UnixListener, UnixStream},
+    os::linux::net::SocketAddrExt,
+    os::unix::net::{SocketAddr, UnixListener, UnixStream},
     path::Path,
     process::{Child, Stdio},
     time::Duration,
@@ -74,8 +75,12 @@ pub fn run_helper(arguments: &[OsString]) -> Option<io::Result<()>> {
                 .and_then(|value| value.parse().ok())
                 .ok_or(io::ErrorKind::InvalidInput)?;
             let dir = Path::new(dir);
-            let result =
-                process::take_inherited_base(fd).and_then(|base| watch(dir, generation, base));
+            let result = process::take_inherited_base(fd).and_then(|base| {
+                if let Some(broker) = std::env::var_os(super::SCOPE_BROKER_ENV) {
+                    enter_scope(&broker, generation)?;
+                }
+                watch(dir, generation, base)
+            });
             if result.is_err() {
                 record_unclassified_failure(dir, generation);
             }
@@ -86,6 +91,39 @@ pub fn run_helper(arguments: &[OsString]) -> Option<io::Result<()>> {
         super::firecracker_adapter::ENTRY => Some(super::firecracker_adapter::run(&arguments[1..])),
         _ => None,
     }
+}
+
+fn enter_scope(broker: &OsStr, generation: Uuid) -> io::Result<()> {
+    let limit = BootInstant::after(super::START_TIMEOUT);
+    let address = SocketAddr::from_abstract_name(broker.as_encoded_bytes())?;
+    let mut socket = UnixStream::connect_addr(&address)?;
+    if !socket_peercred(&socket)?.uid.is_root() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    socket.set_write_timeout(Some(super::START_TIMEOUT))?;
+    socket.set_read_timeout(Some(super::START_TIMEOUT))?;
+    socket.write_all(b"S")?;
+    socket.write_all(generation.as_bytes())?;
+    let mut acknowledgement = [0];
+    socket.read_exact(&mut acknowledgement)?;
+    if acknowledgement != [1] {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let expected = format!(
+        "0::{}/{}",
+        super::VM_SLICE_CGROUP,
+        super::vm_scope(generation)
+    );
+    while !limit.expired() {
+        if fs::read_to_string("/proc/self/cgroup")?
+            .lines()
+            .any(|line| line == expected)
+        {
+            return Ok(());
+        }
+        limit.sleep_slice();
+    }
+    Err(io::ErrorKind::TimedOut.into())
 }
 
 fn record_unclassified_failure(dir: &Path, generation: Uuid) {

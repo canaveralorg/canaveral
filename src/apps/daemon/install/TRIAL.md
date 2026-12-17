@@ -294,3 +294,26 @@ successful activation and reboot, record the same member identity, a live
 member report without a Raft store on the host, and Raft catch-up on the
 learner. Exercise keep-state removal and reinstall for both roles. Retire
 the membership through the cluster before purging the local state.
+
+On a Linux host-join trial, check that `canaveral-supervisor.service` is absent
+while staged and active after enrolment. Check that the renewal socket and
+journal have the supervisor UID, which differs from the daemon UID. During
+an upgrade check both services, then confirm keep-state removal removes both
+units and preserves the supervisor journal. A bootstrap or control-join
+trial must have no supervisor unit.
+
+Protected VM trials must also record the watchdog and QEMU scope and the
+supervisor unit's cgroup before injecting faults. Freeze only the supervisor
+unit for that case. Record halt timestamps on the boot clock and verify
+startup admission remains closed until surviving scopes are empty. The
+stand-in tests do not exercise installed systemd behavior or KVM timing.
+
+On an approved Linux fixture with a dedicated writable cgroup v2 subtree,
+the process test can exercise the kernel freezer without starting a VM.
+
+```sh
+CANAVERAL_TEST_FREEZER=/path/to/delegated/cgroup \
+  cargo test --locked -p canaverald --features native-host-fixture --bin canaverald \
+  node_enrolment::supervisor::tests::separate_watchdog_halts_with_supervisor_cgroup_frozen \
+  -- --ignored --exact
+```

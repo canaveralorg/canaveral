@@ -434,9 +434,39 @@ The daemon wiring package must quiesce or contain every outstanding driver
 worker before replacing its binding. A timeout alone does not establish that
 an old driver mutation has finished.
 
-The library and hosted fixtures supply the host state machine and driver
-binding. A service entry point, IPC, independent interlocks, and native
-timing and physical-containment trials are integration work.
+Linux host-join installations publish `canaveral-supervisor.service` beside
+the daemon. The worker runs as `canaveral-supervisor` and keeps its authority
+journal in its private state directory. The daemon uses the length-framed
+Unix socket protocol exercised by the separate-process fixture. Both sides
+check the peer UID. The supervisor verifies forwarded control signatures
+using the roster pinned to its binding. The daemon can neither present a
+placement grant as a renewal nor mutate a driver through this socket.
+
+The privileged broker has two operations. It certifies the startup fence
+and submits the connecting watchdog's kernel-pinned pidfd to systemd as a
+transient scope. Names derive from the execution UUID. Each watchdog checks
+its own membership before spawning QEMU. The broker supplies neither VM
+arguments nor elevated execution credentials. Scopes have no restart
+policy and retain their deadline when the daemon or the supervisor service
+stalls. This path requires cgroup v2 with `cgroup.kill`, Linux 6.5 or later for
+`SO_PEERPIDFD`, and systemd 255 or later for `PIDFDs`.
+
+The startup and shutdown fences kill any surviving scopes in the dedicated
+slice and require `populated 0` for the whole subtree. When the slice is
+absent, it contains no scopes. A failed read or a populated slice at the
+recovery bound leaves admission closed. The machine retains the authority
+journal, and recovery of a binding denies old authority and durably advances
+its process origin. Scope emptiness allows the service to accept requests.
+The binding still requires matching halt evidence before it permits another
+execution of the workload. Restart neither renews nor resumes the old run.
+
+A process stop or a freeze of only the supervisor unit leaves the VM-scope
+watchdog runnable. The policy for a freeze that includes both cgroups remains
+open. The macOS service must satisfy the same proven-halt gate. Its Apple
+Virtualization containment path remains in CVRL-171, so installed macOS
+services provide no protected VM admission. VM dispatch must attach admitted
+bindings to the Linux renewal service in the next package. Native timing and
+physical-containment trials remain open.
 
 The inventory oracle exhausts 11,837,184 six-step continuations from five
 prepared checkpoints: empty, running, paused, awaiting a stop of a replaced

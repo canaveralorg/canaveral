@@ -43,6 +43,19 @@ use std::{
 use uuid::Uuid;
 
 pub use self::watchdog::run_helper;
+
+/// Private service configuration for protected QEMU watchdog launches.
+#[doc(hidden)]
+pub const SCOPE_BROKER_ENV: &str = "CANAVERAL_VM_SCOPE_BROKER";
+#[doc(hidden)]
+pub const VM_SLICE: &str = "canaveral-vm.slice";
+#[doc(hidden)]
+pub const VM_SLICE_CGROUP: &str = "/canaveral.slice/canaveral-vm.slice";
+
+#[doc(hidden)]
+pub fn vm_scope(generation: Uuid) -> String {
+    format!("canaveral-vm-{generation}.scope")
+}
 use self::wire::BootInstant;
 use self::{
     process::{Identity, Process},
@@ -971,6 +984,16 @@ impl QemuDriver {
         // this call holds `handover`, so it hears about its own launch alone.
         let (handover, watchdog_end) = UnixStream::pair().map_err(|_| cannot_launch())?;
         let mut command = quiet_command(&self.config.helper);
+        if run.supervised {
+            if let Some(broker) = std::env::var_os(SCOPE_BROKER_ENV) {
+                // A delegated lab subtree could otherwise move the watchdog
+                // outside the scope the installed service will fence.
+                if run.cgroup_subtree.is_some() {
+                    return Err(cannot_launch());
+                }
+                command.env(SCOPE_BROKER_ENV, broker);
+            }
+        }
         command.args([
             watchdog::WATCH,
             dir.to_str().expect("validated path"),

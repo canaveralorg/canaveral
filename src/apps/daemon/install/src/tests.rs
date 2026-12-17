@@ -7,6 +7,7 @@ use std::process::Command;
 use std::{cell::RefCell, collections::BTreeMap, fs, path::Path};
 
 const MARKER: &str = "1e1394fc-1558-478a-939c-457a9c5e0cb9";
+const SUPERVISOR_MARKER: &str = "2e1394fc-1558-478a-939c-457a9c5e0cb9";
 const OLD: &[u8] = b"working daemon image";
 #[cfg(test)]
 const NEW: &[u8] = b"replacement daemon image";
@@ -38,6 +39,10 @@ struct FakeState {
     commands: Vec<Vec<String>>,
     account: bool,
     group: bool,
+    supervisor_account: bool,
+    supervisor_group: bool,
+    supervisor_loaded: bool,
+    supervisor_running: bool,
     incomplete_import: bool,
     /// useradd committed passwd but not shadow.
     shadow_missing: bool,
@@ -466,6 +471,42 @@ impl Host for Fake {
         let group = self.account().group();
         let group_record = format!("/Groups/{group}");
         let group_import = format!("{}/group.import", self.layout.assets);
+        let supervisor = self.layout.supervisor();
+        let supervisor_account = Account {
+            uid: 601,
+            gid: 601,
+            marker: SUPERVISOR_MARKER.into(),
+        };
+        let supervisor_group = supervisor_account.group();
+        match (program, args) {
+            ("/usr/bin/getent", ["passwd", name])
+                if *name == supervisor.account || *name == "601" =>
+            {
+                return Ok(if state.supervisor_account {
+                    output(0, format!("{}:x:601:601:Canaveral Core {SUPERVISOR_MARKER}:/nonexistent:/usr/sbin/nologin\n", supervisor.account))
+                } else {
+                    output(2, "")
+                });
+            }
+            ("/usr/bin/getent", ["shadow", name]) if *name == supervisor.account => {
+                return Ok(if state.supervisor_account {
+                    output(0, format!("{}:!:1::::::\n", supervisor.account))
+                } else {
+                    output(2, "")
+                });
+            }
+            ("/usr/bin/getent", ["group", name]) if *name == supervisor_group || *name == "601" => {
+                return Ok(if state.supervisor_group {
+                    output(0, format!("{supervisor_group}:x:601:\n"))
+                } else {
+                    output(2, "")
+                });
+            }
+            ("/usr/bin/id", ["-G", name]) if *name == supervisor.account => {
+                return Ok(output(0, "601\n"))
+            }
+            _ => {}
+        }
         match (program, args) {
             ("/usr/bin/getent", ["passwd", name]) if *name == account || *name == uid => {
                 return Ok(if present {
@@ -572,9 +613,27 @@ impl Host for Fake {
                 assert!(!state.group);
                 state.group = true;
             }
+            ("/usr/sbin/groupadd", ["--system", "--gid", "601", name])
+                if *name == supervisor_group =>
+            {
+                assert!(!state.supervisor_group);
+                state.supervisor_group = true;
+            }
             ("/usr/sbin/groupdel", [name]) if *name == group => {
                 assert!(!state.account);
                 state.group = false;
+            }
+            ("/usr/sbin/groupdel", [name]) if *name == supervisor_group => {
+                assert!(!state.supervisor_account);
+                state.supervisor_group = false;
+            }
+            ("/usr/sbin/useradd", options) if options.last() == Some(&supervisor.account) => {
+                assert!(options.windows(2).any(|pair| pair == ["--uid", "601"]));
+                assert!(!state.supervisor_account);
+                state.supervisor_account = true;
+            }
+            ("/usr/sbin/userdel", [name]) if *name == supervisor.account => {
+                state.supervisor_account = false;
             }
             ("/usr/sbin/useradd", _) if state.interrupt_useradd => {
                 // useradd commits passwd before shadow.
@@ -683,7 +742,50 @@ impl Host for Fake {
                 ));
             }
             ("/usr/bin/systemctl", ["daemon-reload"]) => {
-                state.loaded = state.entries.contains_key(self.layout.definition)
+                state.loaded = state.entries.contains_key(self.layout.definition);
+                state.supervisor_loaded = state.entries.contains_key(supervisor.definition);
+            }
+            (
+                "/usr/bin/systemctl",
+                ["show", "--all", "--property=LoadState,FragmentPath,DropInPaths,ActiveState,MainPID", name],
+            ) if *name == supervisor.service => {
+                if !state.supervisor_loaded {
+                    return Ok(output(1, "LoadState=not-found\nFragmentPath=\nDropInPaths=\nActiveState=inactive\nMainPID=0\n"));
+                }
+                let (active, pid) = if state.supervisor_running {
+                    ("active", 101)
+                } else {
+                    ("inactive", 0)
+                };
+                return Ok(output(0, format!("LoadState=loaded\nFragmentPath={}\nDropInPaths=\nActiveState={active}\nMainPID={pid}\n", supervisor.definition)));
+            }
+            ("/usr/bin/systemctl", ["enable", name]) if *name == supervisor.service => {
+                assert!(state.supervisor_loaded);
+                let enabled = supervisor.enablement();
+                drop(state);
+                if self.entry(parent(enabled))?.is_none() {
+                    self.directory(parent(enabled), 0o755, 0, 0);
+                }
+                state = self.state.borrow_mut();
+                state
+                    .links
+                    .insert(enabled.into(), supervisor.definition.into());
+                state.entries.insert(
+                    enabled.into(),
+                    Entry {
+                        kind: Kind::Symlink,
+                        uid: 0,
+                        gid: 0,
+                        mode: 0o777,
+                    },
+                );
+            }
+            ("/usr/bin/systemctl", ["start", name]) if *name == supervisor.service => {
+                assert!(state.supervisor_loaded && state.supervisor_account);
+                state.supervisor_running = true;
+            }
+            ("/usr/bin/systemctl", ["stop", name]) if *name == supervisor.service => {
+                state.supervisor_running = false;
             }
             ("/usr/bin/systemctl", ["enable", UNIT]) => {
                 assert!(state.loaded);
@@ -845,7 +947,11 @@ impl Host for Fake {
     }
 
     fn new_marker(&self) -> String {
-        MARKER.into()
+        if self.path(self.layout.manifest).exists() {
+            SUPERVISOR_MARKER.into()
+        } else {
+            MARKER.into()
+        }
     }
 
     fn api_ready(&self, _address: std::net::SocketAddr, _deadline: std::time::Instant) -> bool {
@@ -1195,6 +1301,13 @@ fn joining_services_stage_and_recover_at_each_journal_boundary() {
             let installed = expected.installer().install("1.0.0").unwrap();
             assert_eq!(installed.change, InstallChange::Installed);
             assert!(installed.setup_credential_file.is_none());
+            assert_eq!(
+                expected
+                    .entry(expected.layout.supervisor().definition)
+                    .unwrap()
+                    .is_some(),
+                platform == Platform::Linux && mode == InstallMode::HostJoin,
+            );
             let steps = expected.state.borrow().mutations;
             let release = boot_release(&expected).unwrap();
             let snapshot = expected.snapshot();
@@ -2324,4 +2437,76 @@ fn native_entry_points_report_unsupported() {
         uninstall_current(Removal::KeepState),
         Err(Error::Unsupported)
     ));
+}
+
+#[test]
+fn isolated_supervisor_follows_linux_host_service_lifecycle() {
+    for platform in PLATFORMS {
+        let host = Fake::new(platform);
+        let installer = host.installer();
+        let supervisor = host.layout.supervisor();
+        let enabled = platform == Platform::Linux;
+        let deployment = Deployment {
+            mode: InstallMode::HostJoin,
+            network: Network::default(),
+        };
+        installer
+            .install_with_options(
+                "1.0.0",
+                InstallOptions {
+                    deployment: Some(deployment),
+                    stage: true,
+                    ..InstallOptions::default()
+                },
+            )
+            .unwrap();
+        assert!(host.entry(supervisor.definition).unwrap().is_none());
+        host.state.borrow_mut().join_verified = true;
+        installer.install("1.0.0").unwrap();
+        assert_eq!(
+            host.entry(supervisor.definition).unwrap().is_some(),
+            enabled
+        );
+        assert_eq!(host.state.borrow().supervisor_running, enabled);
+        let core = fs::read_to_string(host.path(host.layout.definition)).unwrap();
+        assert_eq!(core.contains("CANAVERAL_VM_SUPERVISOR_SOCKET"), enabled);
+        if enabled {
+            let unit = fs::read_to_string(host.path(supervisor.definition)).unwrap();
+            assert!(unit.contains("User=canaveral-supervisor\n"));
+            assert!(unit.contains("--vm-supervisor-fence\n"));
+            assert!(unit.contains("KillMode=control-group\n"));
+            assert!(!unit.contains("PartOf="));
+            let manifest = installer.load().unwrap().unwrap();
+            assert_ne!(
+                manifest.account.uid,
+                manifest.supervisor_account.unwrap().uid
+            );
+        }
+
+        host.state.borrow_mut().image = NEW.into();
+        assert_eq!(
+            installer.install("1.1.0").unwrap().change,
+            InstallChange::Upgraded
+        );
+        assert_eq!(host.state.borrow().supervisor_running, enabled);
+        if enabled {
+            let events = format!("{}/cgroup.events", service::VM_SLICE);
+            host.directory(service::VM_SLICE, 0o755, 0, 0);
+            host.file(&events, b"populated 1\n", 0o444, 0, 0);
+            assert!(matches!(
+                installer.uninstall(Removal::KeepState),
+                Err(Error::Invalid("cannot confirm protected VM slice is empty"))
+            ));
+            assert!(host.entry(supervisor.definition).unwrap().is_some());
+            host.file(&events, b"populated 0\n", 0o444, 0, 0);
+        }
+        installer.uninstall(Removal::KeepState).unwrap();
+        assert!(!host.state.borrow().supervisor_running);
+        assert!(host.entry(supervisor.definition).unwrap().is_none());
+        assert!(host.entry(supervisor.enablement()).unwrap().is_none());
+        assert_eq!(host.entry(supervisor.state).unwrap().is_some(), enabled);
+        installer.uninstall(Removal::DeleteAllState).unwrap();
+        assert!(host.entry(supervisor.state).unwrap().is_none());
+        assert!(!host.state.borrow().supervisor_account);
+    }
 }
