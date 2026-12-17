@@ -4930,7 +4930,10 @@ coverage:
           - canaveral_mobile::store::tests::restrictive_modes_of_own_directories_are_repaired
           - canaveral_mobile::store::tests::a_held_directory_is_never_renamed_over_another
           - canaveral_mobile::store::tests::acl_entries_that_let_others_change_a_directory_are_refused
+          - canaveral_mobile::store::tests::acl_entries_with_generic_or_unknown_rights_are_refused
           - android::a_directory_that_takes_the_storage_name_gets_nothing_and_launches_nothing
+          - android::startup_repairs_existing_roots_only_through_a_held_descriptor
+          - android::an_avd_home_that_takes_the_name_after_provisioning_launches_nothing
   - capabilities:
       - feature:swift-package-build
       - feature:swift-package-hosted-suites

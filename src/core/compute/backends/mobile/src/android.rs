@@ -5,9 +5,9 @@ use crate::host::{Command, CommandRunner, Host, Platform, RunFailure, Supervisor
 use crate::lease::{self, Grant, GrantSource, Launch, Lease, SupervisorRecord};
 use crate::removal::{HeldRegistration, Registration, Removal};
 use crate::store::{
-    entries, exists_at, inspect_at, open_at, open_directory_at, private_dir, read_at,
-    read_identified_at, read_regular_at, root_directory, Binding, Directory, FileLock, Layout,
-    Stored,
+    entries, exists_at, inspect_at, open_at, open_directory_at, private_child, private_dir,
+    read_at, read_identified_at, read_regular_at, root_directory, Binding, Directory, FileLock,
+    Layout, Stored,
 };
 use crate::{AndroidDevice, Arch, Assignment, Code, MobileError, Result};
 use rustix::fs::{FileType, Mode, OFlags};
@@ -159,12 +159,12 @@ impl AndroidDriver {
         self.config.storage.join("avds")
     }
 
-    /// The AVD home, held and checked. The tools find it by path through `ANDROID_AVD_HOME`.
-    fn avd_home(&self) -> Result<Directory> {
-        let path = self.avds();
+    /// The AVD home in the held storage root, checked. The tools find it by path through
+    /// `ANDROID_AVD_HOME`.
+    fn avd_home(&self, root: &File) -> Result<Directory> {
         Ok(Directory {
-            file: private_dir(&path)?,
-            path,
+            file: private_child(root, "avds")?,
+            path: self.avds(),
         })
     }
 
@@ -446,13 +446,15 @@ impl AndroidDriver {
         // Nothing is spawned before its launch record exists, so a reservation without one
         // is left over from a host that stopped in between. It is simply made again.
         storage.remove(ENDPOINT)?;
-        if !self.provision(machine, binding, storage)? {
+        // The storage root and the AVD home are opened once, so the port reservation and
+        // the supervisor get the directories that provisioning checked.
+        let root = private_dir(&self.config.storage)?;
+        let Some(avds) = self.provision(machine, binding, storage, &root)? else {
             return Ok(report(
                 Phase::Failed,
                 "Creating the virtual device did not complete and is never repeated; remove the device.",
             ));
-        }
-        let root = private_dir(&self.config.storage)?;
+        };
         let _ports = FileLock::now_at(
             &root,
             "ports.lock",
@@ -461,7 +463,6 @@ impl AndroidDriver {
         let port = self.free_port(&root)?;
         storage.save(ENDPOINT, &Endpoint { port })?;
         // The emulator finds its AVD through the AVD home, by path.
-        let avds = self.avd_home()?;
         lease.start(
             storage,
             &[&avds],
@@ -487,9 +488,16 @@ impl AndroidDriver {
         ))
     }
 
-    /// Creates the AVD once. False when an earlier creation never confirmed its outcome.
-    fn provision(&self, machine: &Machine, binding: &Binding, storage: &Directory) -> Result<bool> {
-        let (name, avds) = (machine.device_name(), self.avd_home()?);
+    /// Creates the AVD once and returns the AVD home it checked. `None` when an earlier
+    /// creation never confirmed its outcome.
+    fn provision(
+        &self,
+        machine: &Machine,
+        binding: &Binding,
+        storage: &Directory,
+        root: &File,
+    ) -> Result<Option<Directory>> {
+        let (name, avds) = (machine.device_name(), self.avd_home(root)?);
         let avd = storage.path.join(AVD);
         let wanted =
             |found: &Creation| found.name == name && found.fingerprint == binding.fingerprint;
@@ -497,7 +505,7 @@ impl AndroidDriver {
             let directory = inspect_at(&storage.file, AVD)?
                 .is_some_and(|found| FileType::from_raw_mode(found.st_mode).is_dir());
             return if wanted(&created) && directory {
-                Ok(true)
+                Ok(Some(avds))
             } else {
                 refuse(
                     Code::Ownership,
@@ -509,7 +517,7 @@ impl AndroidDriver {
             || storage.exists(AVD)?
             || exists_at(&avds.file, &format!("{name}.ini"))?
         {
-            return Ok(false);
+            return Ok(None);
         }
         let creation = Creation {
             name: name.clone(),
@@ -543,11 +551,11 @@ impl AndroidDriver {
                 storage.remove(CREATE_STARTED)?;
                 return Err(error);
             }
-            Err(_) => return Ok(false),
+            Err(_) => return Ok(None),
         }
         self.size_disk(storage, machine.resources.disk_gib)?;
         storage.save(CREATED, &creation)?;
-        Ok(true)
+        Ok(Some(avds))
     }
 
     /// Whether an unconfirmed creation can still be at work. An `avdmanager` that runs

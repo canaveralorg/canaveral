@@ -97,12 +97,14 @@ later use on that same directory.
   directory itself, not a path. Every record, owner receipt, lock, fence and
   journal is read, written and deleted relative to a held directory. This also
   covers the port reservation and its listing, and the AVD's disk size. A
-  directory is made private by changing the mode of the directory that was
-  opened. On Linux that goes through its `/proc/self/fd` link, so a mode such
-  as `0300` or `0600` is repaired as before. Without `/proc`, the owner needs
-  read access to the directory. On macOS a directory without the owner's
-  search bit is changed by name in its checked parent, without following a
-  link.
+  directory is made private only by changing the mode of a descriptor held on
+  it, never by name. On Linux that goes through its `/proc/self/fd` link, so
+  any mode is repaired. Without `/proc`, the owner needs read access to the
+  directory. macOS holds a directory for search, or for reading when the
+  owner's search bit is missing, so `0300` or `0600` is repaired. A directory
+  that can be held neither way, such as one of mode `0000`, is refused as not
+  private and keeps its mode. Driver construction repairs existing storage and
+  journal roots the same way.
 - **Removal.** One journal directory is held from the first look to the
   completion. The Android driver reads the registration in the held AVD home
   and hands that directory and the identity of the file it read to the
@@ -118,10 +120,13 @@ later use on that same directory.
   `/` to the storage and journal roots has to be owned by root or the daemon's
   account and not writable by group or others, as sshd's `StrictModes`
   requires. A root-owned sticky directory such as `/tmp` is accepted, because
-  others cannot rename or remove a name of the daemon's in it. On macOS an
-  ACL entry that allows anyone to add, delete or rename entries, delete the
-  directory, or change its ACL or owner is refused too; deny entries are fine.
-  Private storage refuses any allow entry. On Linux a POSIX ACL's named
+  others cannot rename or remove a name of the daemon's in it. On macOS each
+  ACL allow entry is read with its full rights mask, which the kernel also
+  expands from generic rights. It is accepted only when every bit is on a
+  read-only list: list, search, and reading attributes, extended attributes or
+  the ACL. A mutating, generic or unknown bit is refused, and so is an entry
+  kind other than allow and deny; deny entries are fine. Private storage
+  refuses any allow entry. On Linux a POSIX ACL's named
   entries are limited by its mask, which the group bits of the mode show, so
   the mode check covers them. So only root and the daemon's account can make
   such a path name something else. A root that fails the check is refused
@@ -131,7 +136,9 @@ later use on that same directory.
 As a backstop, the path of each held directory a tool uses is checked to
 still name that directory, by device and inode, at every handoff:
 
-- the storage, the AVD home and the device set before the supervisor starts;
+- the storage, the AVD home and the device set before the supervisor starts.
+  Launch passes the AVD home and device set that provisioning held, never a
+  reopened one;
 - the AVD home and the storage before `avdmanager`;
 - the device set before each `simctl` call and each look at the simulator's
   processes;

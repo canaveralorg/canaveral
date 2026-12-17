@@ -478,13 +478,14 @@ impl IosDriver {
         self.require_offered(machine)?;
         let lease = self.lease(machine, binding);
         lease.require_current(&grant())?;
-        let Some(udid) = self.provision(machine, binding, storage)? else {
+        // The device set that provisioning checked is the one the supervisor gets.
+        let Some((udid, held)) = self.provision(machine, binding, storage)? else {
             return Ok(report(
                 Phase::Failed,
                 "Creating the simulator did not complete and is never repeated; remove the device.",
             ));
         };
-        let (held, companion) = (Self::device_set(storage)?, Self::companion(&storage.path));
+        let companion = Self::companion(&storage.path);
         let set = held.path.clone();
         let argv = vec![
             self.config.idb_companion.to_string_lossy().into_owned(),
@@ -526,15 +527,17 @@ impl IosDriver {
         ))
     }
 
-    /// Creates the private device set and its one simulator, once. `None` when an earlier
-    /// creation never confirmed its outcome; removal takes away whatever it left.
+    /// Creates the private device set and its one simulator, once. Returns the simulator and
+    /// the device set it was checked in. `None` when an earlier creation never confirmed its
+    /// outcome; removal takes away whatever it left.
     fn provision(
         &self,
         machine: &Machine,
         binding: &Binding,
         storage: &Directory,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<(String, Directory)>> {
         let set = Self::set(&storage.path);
+        let mut held = None;
         if !storage.exists(CREATED)? {
             if storage.exists(CREATE_STARTED)? || storage.exists(DEVICE_SET)? {
                 return Ok(None);
@@ -570,8 +573,12 @@ impl IosDriver {
                 _ => return Ok(None),
             }
             save_at(parent, CREATED.as_ref(), &creation)?;
+            held = Some(Directory {
+                file: directory,
+                path: set,
+            });
         }
-        let device = self.simulator(machine, binding, storage)?;
+        let (device, set) = self.simulator_in(machine, binding, storage, held)?;
         // Only the supervisor ever boots a leased simulator.
         if device.state != "Shutdown" {
             return refuse(
@@ -579,7 +586,7 @@ impl IosDriver {
                 "A new simulator must be shut down before its supervised boot.",
             );
         }
-        Ok(Some(device.udid))
+        Ok(Some((device.udid, set)))
     }
 
     /// The single simulator of the lease's own device set, matching its creation receipt
@@ -590,6 +597,19 @@ impl IosDriver {
         binding: &Binding,
         storage: &Directory,
     ) -> Result<Simulator> {
+        self.simulator_in(machine, binding, storage, None)
+            .map(|(device, _)| device)
+    }
+
+    /// [`Self::simulator`], looked up in `set` when the device set is already held, and
+    /// returned with the set it was found in.
+    fn simulator_in(
+        &self,
+        machine: &Machine,
+        binding: &Binding,
+        storage: &Directory,
+        set: Option<Directory>,
+    ) -> Result<(Simulator, Directory)> {
         let foreign = || {
             refuse(
                 Code::Ownership,
@@ -608,7 +628,10 @@ impl IosDriver {
         if fingerprint != binding.fingerprint || device_set != Self::set(&storage.path) {
             return foreign();
         }
-        let set = Self::device_set(storage)?;
+        let set = match set {
+            Some(set) => set,
+            None => Self::device_set(storage)?,
+        };
         let mut found = self.inventory(&set)?;
         let Some(device) = found.pop().filter(|_| found.is_empty()) else {
             return foreign();
@@ -625,7 +648,7 @@ impl IosDriver {
         {
             return foreign();
         }
-        Ok(Simulator { udid, ..device })
+        Ok((Simulator { udid, ..device }, set))
     }
 
     // Stop proof

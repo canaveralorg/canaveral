@@ -1292,3 +1292,61 @@ fn a_withdrawn_offer_never_strands_a_lease() {
     driver.remove(&mine, Uuid::nil(), Ended::Released).unwrap();
     lab.assert_gone(&mine);
 }
+
+/// Driver construction repairs an existing storage or journals root the same way a later
+/// use does: through a descriptor held on it, or not at all. A root that macOS cannot hold
+/// for search or reading is refused as not private and keeps its mode.
+#[test]
+fn startup_repairs_existing_roots_only_through_a_held_descriptor() {
+    use std::os::unix::fs::PermissionsExt;
+    for restrictive in [0o300, 0o600, 0o000, 0o200] {
+        let held = !cfg!(target_vendor = "apple") || restrictive & 0o500 != 0;
+        for root in ["d", "j"] {
+            let world = World::new();
+            let path = world.root.join(root);
+            fs::create_dir(&path).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(restrictive)).unwrap();
+            let made = AndroidDriver::new(config(&world), world.clone(), world.clone());
+            let shown = format!("{root} {restrictive:o}");
+            let mode = fs::metadata(&path).unwrap().mode() & 0o7777;
+            if held {
+                assert!(made.is_ok(), "{shown}");
+                assert_eq!(mode, 0o700, "{shown}");
+            } else {
+                assert_eq!(code(made.map(|_| ())), Code::Ownership, "{shown}");
+                assert_eq!(mode, restrictive, "{shown}");
+            }
+        }
+    }
+}
+
+/// While `avdmanager` creates the AVD, the AVD home is moved away and another private
+/// directory takes its name. Launch hands the supervisor the AVD home that provisioning
+/// checked, which no longer has that name, so it launches nothing instead of reopening
+/// the path and accepting the other directory.
+#[test]
+fn an_avd_home_that_takes_the_name_after_provisioning_launches_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = lab();
+    let (mine, lease) = leased();
+    let avds = lab.world.root.join("d/avds");
+    let (from, to) = (avds.clone(), lab.world.root.join("d/avds-moved"));
+    lab.world.during("avdmanager", move || {
+        fs::rename(&from, &to).unwrap();
+        fs::create_dir(&from).unwrap();
+        fs::set_permissions(&from, fs::Permissions::from_mode(0o700)).unwrap();
+    });
+    assert_eq!(
+        code(lab.run(&mine, grant(lease, 1, 240.0))),
+        Code::Ownership
+    );
+    assert!(lab.file(&mine, "avd-created.json").exists());
+    assert!(!lab.file(&mine, "launch.json").exists());
+    assert!(lab.world.state().processes.is_empty());
+    assert!(!lab
+        .world
+        .state()
+        .calls
+        .iter()
+        .any(|call| call.iter().any(|arg| arg.contains("supervise"))));
+}
