@@ -88,7 +88,6 @@ impl Start {
                     ..
                 }
             ) || self.work.replica != 0
-                || self.work.permit.protection != PermanentProtection::Local
                 || self.work.permit.reservation_revision.is_none()
                 || self.work.permit.id == 0
                 || execution.boot_origin.is_nil()

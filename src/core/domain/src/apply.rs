@@ -238,6 +238,7 @@ fn terminal(reader: &impl Reader, mutation: &Mutation) -> StorageResult<bool> {
         }
         Mutation::ConfirmIngressWithdrawal { .. }
         | Mutation::Unassign { .. }
+        | Mutation::WithdrawUnadmittedVm { .. }
         | Mutation::FinishServiceScaleDown { .. }
         | Mutation::ConfirmPermanentRemoval { .. }
         | Mutation::FencePermanentExecution { .. }

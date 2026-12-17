@@ -17,6 +17,7 @@ fn composes(mutation: &Mutation) -> bool {
             | Mutation::Assign { .. }
             | Mutation::SetPlacementHold { .. }
             | Mutation::Unassign { .. }
+            | Mutation::WithdrawUnadmittedVm { .. }
             | Mutation::RemoveNode { .. }
     )
 }
@@ -54,7 +55,8 @@ pub(in crate::apply) fn prepare(
             expected_revision,
         } => {
             let resource = permanent::row(reader, *object)?;
-            if permanent::protection(reader, *object)? != PermanentProtection::Local
+            let protection = permanent::protection(reader, *object)?;
+            if (protection != PermanentProtection::Local && !resource.spec.cluster_vm())
                 || resource.state != PermanentState::Desired
                 || resource.generation != *generation
                 || *replica >= resource.spec.replica_count()
@@ -123,6 +125,7 @@ pub(in crate::apply) fn prepare(
             expected_revision,
             hold,
         } => set_placement_hold(reader, holds, *node, *expected_revision, *hold, at),
+        Mutation::WithdrawUnadmittedVm { work } => withdraw_unadmitted_vm(reader, *work, at),
         Mutation::Unassign {
             node,
             expected_revision,
@@ -216,6 +219,43 @@ fn assign<H: PlacementHolds>(
     if let Ok(Some(hold)) = hold {
         holds.consume(&mut plan, reader, node.node_id, hold)?;
     }
+    Ok(plan)
+}
+
+fn withdraw_unadmitted_vm(
+    reader: &impl Reader,
+    work: PermanentWork,
+    at: Timestamp,
+) -> Decision<Plan> {
+    let workload = permanent_assignment(work.object, work.replica);
+    if !matches!(
+        work.object.collection,
+        Collection::Permanent {
+            resource_kind: PermanentKind::Vm,
+            ..
+        }
+    ) || work.permit.protection != PermanentProtection::FailoverProtected
+        || permanent::report_permit(reader, work.object, work.replica)? != Some(work.permit)
+        || mutation::replacement_reservation(reader, workload)?
+            != Some(PermanentReservation {
+                object: work.object,
+                replica: work.replica,
+                node: work.node(),
+                generation: work.generation(),
+            })
+    {
+        return Err(ErrorCode::PermanentPlacementStale.into());
+    }
+    if crate::cluster_records::permit_has_admission(
+        &scope::OwnerView::reader(reader),
+        work.permit.id,
+    )? {
+        return Err(ErrorCode::PermanentBusy.into());
+    }
+    storage::ensure_detached(reader, work.permit)?;
+    let revision = mutation::lease_revision(reader, work.node(), workload)?;
+    let mut plan = unassign(reader, work.node(), workload, revision, at)?;
+    mutation::fence_vm_permit(&mut plan, work.permit);
     Ok(plan)
 }
 

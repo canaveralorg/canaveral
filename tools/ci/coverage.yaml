@@ -8895,6 +8895,18 @@ coverage:
         tests:
           - http::permanent_cli_and_project_watch_use_the_same_resource_versions
   - capabilities:
+      - command:CreateClusterVm
+      - command:WithdrawUnadmittedVm
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_domain::apply::cluster_tests::permanent_tests::cluster_vm_create_and_edit_require_stateless_linux
+          - canaveral_domain::apply::cluster_tests::permanent_tests::vm_protection_is_fixed_at_creation
+          - canaveral_domain::apply::cluster_tests::permanent_tests::assign_permanent_refuses_protected_non_vms
+          - canaveral_domain::apply::cluster_tests::permanent_tests::cluster_vm_assignment_uses_the_committed_host_only_vm_role
+          - canaveral_store::replication::tests::loss_inventory::replacement::a_dispatched_permit_without_an_admission_can_be_withdrawn
+          - canaveral_store::replication::tests::loss_inventory::replacement::legacy_vm_entries_and_snapshots_keep_local_placement
+  - capabilities:
       - command:CreatePermanent
       - command:EditPermanent
       - command:DeletePermanent
@@ -11328,8 +11340,10 @@ coverage:
           - canaveral_domain::apply::cluster_tests::loss_apply_requires_lab_mode_committed_at_bootstrap
           - canaveral_domain::apply::cluster_tests::loss_apply_refuses_a_superseded_timing_profile
           - canaveral_store::replication::tests::loss_inventory::replacement::replacement_apply_checks_mesh_proof_receipt_and_destination_generation
+          - canaveral_store::replication::tests::loss_inventory::replacement::cluster_vm_replacement_skips_a_dual_role_destination
           - canaveral_store::replication::tests::loss_inventory::replacement::committed_joint_loss_closes_authority_with_mixed_local_settings
           - canaveral_store::replication::tests::loss_inventory::replacement::legacy_initialise_entry_and_reopened_store_default_failover_off
+          - canaveral_store::replication::tests::loss_inventory::replacement::lost_vm_delete_and_edit_release_without_placing_the_old_generation
   - capabilities:
       - feature:lease-control-heartbeat-mtls
       - feature:lease-control-same-term-transport-retry

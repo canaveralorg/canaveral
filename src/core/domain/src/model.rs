@@ -237,6 +237,11 @@ pub enum Mutation {
         spec: Box<PermanentSpec>,
         manager: PermanentManager,
     },
+    CreateClusterVm {
+        object: Object,
+        spec: Box<PermanentSpec>,
+        manager: PermanentManager,
+    },
     EditPermanent {
         object: Object,
         patch: serde_json::Value,
@@ -401,6 +406,9 @@ pub enum Mutation {
         node: NodeActor,
         expected_revision: Version,
         hold: PlacementHold,
+    },
+    WithdrawUnadmittedVm {
+        work: crate::PermanentWork,
     },
     Unassign {
         node: NodeActor,

@@ -2,8 +2,9 @@ use super::{mesh_fencing, LeaderCommandAuthority, LossSubject, RenewalInstant};
 use crate::{database::sql_error, raft::LogId, records::Rows, SqliteStore};
 use canaveral_domain::{
     persistence::{
-        lab_loss_timing, loss_timing_profile, mesh_fences, protected_host_failover,
-        protected_host_loss, replace_stateless_vm, replacement_receipt,
+        lab_loss_timing, loss_timing_profile, lost_vm_needs_release, mesh_fences,
+        protected_host_failover, protected_host_loss, release_lost_vm, replace_stateless_vm,
+        replacement_receipt,
     },
     Actor, Applied, ErrorCode, LeaseBinding, LeasePosition, LossTimingProfile, NodeActor,
     NodeState, Outcome, Query, QueryKind, StorageResult, StoreError, View,
@@ -22,6 +23,7 @@ pub enum ReplacementStep {
     Revoked,
     WaitingForMesh,
     Placed,
+    Released,
     Complete,
     Refused(ErrorCode),
 }
@@ -81,6 +83,7 @@ pub(crate) fn apply(
     mut rows: Rows<'_>,
     position: LogId,
     command: ReplacementCommand,
+    release_only: bool,
 ) -> StorageResult<Outcome> {
     let ReplacementCommand {
         authority,
@@ -93,7 +96,7 @@ pub(crate) fn apply(
     } = command;
     if let Some(receipt) = replacement_receipt(&rows, source)? {
         return Ok(
-            if receipt.loss == loss && receipt.revocation == revocation {
+            if !release_only && receipt.loss == loss && receipt.revocation == revocation {
                 Applied::StatelessReplacement(receipt).into()
             } else {
                 rejected(ErrorCode::OperationConflict)
@@ -177,13 +180,18 @@ pub(crate) fn apply(
     tx.execute_batch("SAVEPOINT stateless_replacement")
         .map_err(sql_error)?;
     rows.track_command_writes();
-    let result = replace_stateless_vm(&mut rows, admission, loss, revocation)?;
+    let result = if release_only {
+        release_lost_vm(&mut rows, admission)?.map(|()| Applied::Empty)
+    } else {
+        replace_stateless_vm(&mut rows, admission, loss, revocation)?
+            .map(Applied::StatelessReplacement)
+    };
     match result {
-        Ok(receipt) => {
+        Ok(applied) => {
             super::renewal::retire(tx, rows.retired_vms().iter().copied())?;
             tx.execute_batch("RELEASE stateless_replacement")
                 .map_err(sql_error)?;
-            Ok(Applied::StatelessReplacement(receipt).into())
+            Ok(applied.into())
         }
         Err(code) => {
             tx.execute_batch("ROLLBACK TO stateless_replacement; RELEASE stateless_replacement")
@@ -237,8 +245,13 @@ impl SqliteStore {
                         && admission.execution.node == target
                         && admission.binding == LeaseBinding::Vm
                     {
-                        source = Some(admission.execution.execution_generation);
-                        return Ok(false);
+                        let Some(release_only) = lost_vm_needs_release(rows, admission)? else {
+                            return Ok(true);
+                        };
+                        if source.is_none() || release_only {
+                            source = Some((admission.execution.execution_generation, release_only));
+                        }
+                        return Ok(!release_only);
                     }
                     Ok(true)
                 })?;
@@ -251,7 +264,7 @@ impl SqliteStore {
         let Some(profile) = profile else {
             return Ok(ReplacementStep::UnqualifiedProfile);
         };
-        let Some(source) = source else {
+        let Some((source, release_only)) = source else {
             return Ok(ReplacementStep::Complete);
         };
         let Some((&revocation, _)) = snapshot
@@ -315,20 +328,22 @@ impl SqliteStore {
             }
             MeshProof::Drained { start, end: now }
         };
-        match self
-            .write_mesh_fence(mesh_fencing::MeshFenceCommand::Replace(Box::new(
-                ReplacementCommand {
-                    authority,
-                    target,
-                    loss: loss.confirmation,
-                    revocation,
-                    profile_version: profile.version,
-                    source,
-                    mesh,
-                },
-            )))
-            .await?
-        {
+        let command = Box::new(ReplacementCommand {
+            authority,
+            target,
+            loss: loss.confirmation,
+            revocation,
+            profile_version: profile.version,
+            source,
+            mesh,
+        });
+        let command = if release_only {
+            mesh_fencing::MeshFenceCommand::ReleaseLostVm(command)
+        } else {
+            mesh_fencing::MeshFenceCommand::Replace(command)
+        };
+        match self.write_mesh_fence(command).await? {
+            Outcome::V1(Applied::Empty) if release_only => Ok(ReplacementStep::Released),
             Outcome::V1(Applied::StatelessReplacement(_)) => Ok(ReplacementStep::Placed),
             Outcome::V1(Applied::Rejected(code)) => Ok(ReplacementStep::Refused(code)),
             _ => Err(StoreError::Corrupt),
