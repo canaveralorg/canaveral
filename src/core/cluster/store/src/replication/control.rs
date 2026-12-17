@@ -768,12 +768,20 @@ pub(super) fn eligible_admission(
             ca,
             leaf_spki,
             ..
-        } => Ok(effect.eligible_learner(
-            rows.node(peer.identity.node_id)?.as_ref(),
-            peer,
-            ca,
-            leaf_spki.as_deref(),
-        )),
+        } => {
+            let node = rows.node(peer.identity.node_id)?;
+            let fences = canaveral_domain::persistence::mesh_fences(&rows)?;
+            // Membership must never depend on an already revoked mesh key.
+            Ok(node.as_ref().is_none_or(|node| {
+                fences.allows(
+                    canaveral_domain::NodeActor {
+                        node_id: node.id,
+                        incarnation: node.cluster.incarnation,
+                    },
+                    &node.cluster.identity.mesh_public_key,
+                )
+            }) && effect.eligible_learner(node.as_ref(), peer, ca, leaf_spki.as_deref()))
+        }
         MembershipChange::Transition { voters, .. } => {
             let membership: Membership = raft_state(tx, MEMBERSHIP)?.ok_or(StoreError::Corrupt)?;
             let previous: BTreeSet<_> = membership.voter_ids().collect();
@@ -815,10 +823,20 @@ pub(crate) fn node_write_rejection(
     };
     let state = control_state(tx)?;
     let voters: BTreeSet<_> = membership.voter_ids().collect();
+    let fences = canaveral_domain::persistence::mesh_fences(rows)?;
     for (id, before) in writes {
         let Some(member) = membership.get_node(id) else {
             continue;
         };
+        if let Some(after) = rows.node(*id)? {
+            let actor = canaveral_domain::NodeActor {
+                node_id: after.id,
+                incarnation: after.cluster.incarnation,
+            };
+            if !fences.allows(actor, &after.cluster.identity.mesh_public_key) {
+                return Ok(Some(ErrorCode::Forbidden));
+            }
+        }
         let after = node_row(rows, *id)?;
         if member_write_needs_membership(member.incarnation(), before.as_ref(), after.as_ref()) {
             return Ok(Some(ErrorCode::ControlMembershipRequired));

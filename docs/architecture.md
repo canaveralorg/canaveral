@@ -242,7 +242,7 @@ Canaveral layers three mechanisms:
    before it carries traffic again. The check sits in the mesh layer and does
    not depend on the daemon being responsive. Exclusion counts as confirmed
    when the revocation is committed and every other node has either applied
-   it or run out of lease.
+   it or run out of lease (D109).
 3. **Self-stop.** A failover-protected workload runs under a small supervisor
    process, separate from the daemon, that stops the workload when the node's
    lease runs out (D31). Release 0.9 supervised leased devices this way, and
@@ -1355,5 +1355,6 @@ the offered options.
 | D106 | Virtual machines as phase 1 evidence (16 December 2026) | Phase 1 items 1, 2 and 4 to 10 may be shown with Linux hosts and control nodes in virtual machines on one Mac, each running the workload VM under nested KVM, with faults injected inside the guests and timestamps from both sides. Real machines remain required for item 3 on a Mac (real macOS sleep), item 11 (the home-network soak) and every item with a Mac host running Apple virtualisation. D104 still applies to release trials. See [what phase 1 must prove](#what-phase-1-must-prove). |
 | D107 | Phase 0 macOS installer trial (16 December 2026, owner decision) | A clean macOS 15 or later VM on Apple silicon can run the full 0.10.0 single-node [installer trial](lab.md#phase-0-macos-installer-trial). A dedicated second Mac is unnecessary because the guest runs its own launchd, account database and persistent state across a guest reboot. Record the virtual environment explicitly. This amends D18 and D104 for this installer proof only. See D108 for Linux. |
 | D108 | Phase 0 Linux installer trials (16 December 2026, owner decision) | A clean Linux x86-64 or arm64 VM can run the full 0.10.0 single-node [installer trial](lab.md#phase-0-linux-installer-trial). The guest exercises its own systemd, accounts and persistent store across a reboot before setup. Record the virtual environment and any CPU emulation. Together with D107 this amends D18 and D104 for all Phase 0 proofs. No dedicated physical trial machine is required. Phase 1 requirements are unchanged. |
+| D109 | Mesh fencing (lead decision, 17 Dec 2026) | Control commits a mesh key revocation for the exact lost or excluded host incarnation. Surviving peers remove the key, routes and sessions from their enforced plans and report committed read-back. A survivor that misses the revocation stops forwarding at its own mesh deadline, 20 seconds from its original plan challenge on the suspend-counting boot clock. The target's supervisor enforces its execution deadline. Mesh exclusion is confirmed after every survivor has acknowledged or drained its old mesh authority. Fresh plans include missed revocations before forwarding can resume. A revoked host needs confirmed cleanup, a new incarnation and a fresh key. Phase 1's host-only revocation refuses voters and learners and does not run automatically from loss records. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.

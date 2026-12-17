@@ -1,0 +1,330 @@
+use super::{timeout, PeerIdentity, RenewalInstant, Replication};
+use crate::{
+    raft::{LogId, Prepared},
+    records::Rows,
+    SqliteStore,
+};
+use canaveral_domain::{
+    persistence::{mesh_fences, Record, RecordKey, Transaction},
+    Applied, ErrorCode, MeshReadBack, MeshRevocation, NodeActor, NodeState, Outcome, StorageResult,
+    StoreError,
+};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use std::{io, time::Duration};
+use uuid::Uuid;
+
+pub const MESH_LEASE_DURATION: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum MeshFenceCommand {
+    Revoke(NodeActor),
+    ReadBack {
+        origin: PeerIdentity,
+        survivor: NodeActor,
+        through: u64,
+    },
+    Cleaned {
+        target: NodeActor,
+        successor: NodeActor,
+        successor_key: String,
+    },
+}
+
+fn actor(node: &canaveral_domain::Node) -> NodeActor {
+    NodeActor {
+        node_id: node.id,
+        incarnation: node.cluster.incarnation,
+    }
+}
+
+pub(crate) fn apply(
+    tx: &Connection,
+    mut rows: Rows<'_>,
+    position: LogId,
+    command: MeshFenceCommand,
+) -> StorageResult<Outcome> {
+    let mut fences = mesh_fences(&rows)?;
+    let refused = || Ok(Applied::Rejected(ErrorCode::Forbidden).into());
+    match command {
+        MeshFenceCommand::Revoke(target) => {
+            if fences
+                .revocations
+                .values()
+                .any(|fence| fence.target == target)
+            {
+                return Ok(Applied::Empty.into());
+            }
+            // A joint configuration, an outstanding membership operation,
+            // voters and learners all stay outside this host-only path.
+            if !super::loss_history::apply_eligible(
+                tx,
+                super::LossSubject {
+                    node_id: target.node_id,
+                    incarnation: target.incarnation,
+                },
+            )? {
+                return refused();
+            }
+            let Some(node) = rows.node(target.node_id)? else {
+                return refused();
+            };
+            if actor(&node) != target
+                || node.cluster.roles.control
+                || node.cluster.state == NodeState::Joining
+            {
+                return refused();
+            }
+            let membership: crate::raft::Membership =
+                crate::database::raft_state(tx, crate::raft::MEMBERSHIP)?
+                    .ok_or(StoreError::Corrupt)?;
+            for (id, _) in membership.nodes() {
+                if rows.node(*id)?.is_some_and(|member| {
+                    member.cluster.identity.mesh_public_key == node.cluster.identity.mesh_public_key
+                }) {
+                    return refused();
+                }
+            }
+            fences.revocations.insert(
+                position.index,
+                MeshRevocation {
+                    target,
+                    public_key: node.cluster.identity.mesh_public_key.clone(),
+                    cleaned: None,
+                },
+            );
+        }
+        MeshFenceCommand::ReadBack {
+            origin,
+            survivor,
+            through,
+        } => {
+            let membership = crate::database::raft_state(tx, crate::raft::MEMBERSHIP)?
+                .ok_or(StoreError::Corrupt)?;
+            let Some(node) = rows.node(survivor.node_id)? else {
+                return refused();
+            };
+            if !super::raft_voter(origin, &membership)
+                || actor(&node) != survivor
+                || node.cluster.state != NodeState::Active
+                || through >= position.index
+            {
+                return refused();
+            }
+            if !fences.needs_ack(survivor, through) {
+                return Ok(Applied::Empty.into());
+            }
+            fences.read_back.insert(
+                survivor.node_id,
+                MeshReadBack {
+                    incarnation: survivor.incarnation,
+                    through,
+                },
+            );
+        }
+        MeshFenceCommand::Cleaned {
+            target,
+            successor,
+            successor_key,
+        } => {
+            let Some(node) = rows.node(successor.node_id)? else {
+                return refused();
+            };
+            if actor(&node) != successor
+                || successor.node_id != target.node_id
+                || successor.incarnation <= target.incarnation
+                || node.cluster.state != NodeState::Active
+                || node.cluster.identity.mesh_public_key != successor_key
+                || fences
+                    .revocations
+                    .values()
+                    .any(|fence| fence.public_key == successor_key)
+            {
+                return refused();
+            }
+            let Some(fence) = fences
+                .revocations
+                .values_mut()
+                .find(|fence| fence.target == target)
+            else {
+                return refused();
+            };
+            if fence.cleaned.is_some() {
+                return Ok(Applied::Empty.into());
+            }
+            fence.cleaned = Some(successor);
+        }
+    }
+    rows.put(RecordKey::MeshFences, Record::MeshFences(fences))?;
+    Ok(Applied::Empty.into())
+}
+
+/// Deployment-qualified clock bounds for a survivor's mesh packet deadline.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshDrainBounds {
+    pub slow_survivor_ppm: u32,
+    pub fast_observer_ppm: u32,
+    pub survivor_clock_loss_ns: u64,
+    pub observer_error_ns: u64,
+}
+
+impl MeshDrainBounds {
+    fn wait_ns(self) -> Option<u64> {
+        if !(1..=1_000_000).contains(&self.slow_survivor_ppm) || self.fast_observer_ppm < 1_000_000
+        {
+            return None;
+        }
+        let horizon = MESH_LEASE_DURATION.as_nanos() + u128::from(self.survivor_clock_loss_ns);
+        u64::try_from(
+            (horizon * u128::from(self.fast_observer_ppm))
+                .div_ceil(u128::from(self.slow_survivor_ppm)),
+        )
+        .ok()?
+        .checked_add(self.observer_error_ns)
+    }
+}
+
+/// Observation of one committed revocation. A sample is taken after a
+/// linearizable read. An older mesh plan's challenge must predate that
+/// revocation, so a full drain from this sample bounds every old grant.
+pub struct MeshExclusion {
+    installation: Uuid,
+    epoch: u64,
+    pub revision: u64,
+    pub pending: Vec<NodeActor>,
+    // Older incarnations can still have an outstanding grant. A newer
+    // incarnation's acknowledgement cannot cover them.
+    older_incarnations: bool,
+    observed: Option<RenewalInstant>,
+}
+
+impl MeshExclusion {
+    pub fn all_acknowledged(&self) -> bool {
+        self.pending.is_empty() && !self.older_incarnations
+    }
+
+    pub fn confirmed_since(&self, before: &Self, bounds: MeshDrainBounds) -> bool {
+        self.installation == before.installation
+            && self.epoch == before.epoch
+            && self.revision == before.revision
+            && (self.all_acknowledged()
+                || matches!((before.observed, self.observed, bounds.wait_ns()),
+                    (Some(start), Some(now), Some(wait))
+                    if !start.origin.is_nil() && now.origin == start.origin
+                        && now.elapsed_nanos.checked_sub(start.elapsed_nanos)
+                            .is_some_and(|elapsed| elapsed >= wait)))
+    }
+}
+
+impl Replication {
+    pub(super) async fn write_mesh_fence(&self, command: MeshFenceCommand) -> io::Result<Outcome> {
+        self.require_voter().await?;
+        self.allow_local(&[]).await?;
+        self.node()?
+            .client_write(Prepared::MeshFence(Box::new(command)))
+            .await
+            .map_err(io::Error::other)?
+            .data
+            .ok_or_else(super::unavailable)
+    }
+}
+
+impl SqliteStore {
+    /// Explicit, leader-local revocation. No loss or placement path calls this.
+    pub async fn revoke_mesh(&self, target: NodeActor) -> StorageResult<Outcome> {
+        self.write_mesh_fence(MeshFenceCommand::Revoke(target))
+            .await
+    }
+
+    /// Trusted recovery entry point. The caller must have verified the
+    /// successor's cleanup against the committed assignments before calling.
+    pub async fn confirm_mesh_cleanup(
+        &self,
+        target: NodeActor,
+        successor: NodeActor,
+        successor_key: String,
+    ) -> StorageResult<Outcome> {
+        self.write_mesh_fence(MeshFenceCommand::Cleaned {
+            target,
+            successor,
+            successor_key,
+        })
+        .await
+    }
+
+    async fn write_mesh_fence(&self, command: MeshFenceCommand) -> StorageResult<Outcome> {
+        let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
+        timeout(lane, lane.write_mesh_fence(command)).await
+    }
+
+    /// Commit authenticated mesh worker read-back, through the leader if needed.
+    pub async fn acknowledge_mesh(
+        &self,
+        survivor: NodeActor,
+        through: u64,
+    ) -> StorageResult<Outcome> {
+        let lane = self.replication.as_ref().ok_or(StoreError::Unavailable)?;
+        timeout(lane, async {
+            lane.require_voter().await?;
+            if lane.local_leader().await? {
+                return lane
+                    .write_mesh_fence(MeshFenceCommand::ReadBack {
+                        origin: lane.local,
+                        survivor,
+                        through,
+                    })
+                    .await;
+            }
+            let leader = lane.known_leader().await?;
+            let response = lane
+                .rpc(
+                    &leader,
+                    super::Request::MeshReadBack { survivor, through },
+                    super::RPC_TIMEOUT,
+                )
+                .await?;
+            match response {
+                super::Response::Outcome(outcome) => Ok(outcome),
+                _ => Err(super::unavailable()),
+            }
+        })
+        .await
+    }
+
+    /// Read the exclusion required by replacement. Take a new observation
+    /// after a clock discontinuity and a full drain after that observation.
+    pub async fn mesh_exclusion(
+        &self,
+        target: NodeActor,
+        sample_clock: impl FnOnce() -> Option<RenewalInstant>,
+    ) -> StorageResult<Option<MeshExclusion>> {
+        let Some(snapshot) = self.read_control_snapshot().await? else {
+            return Ok(None);
+        };
+        let Some((&revision, _)) = snapshot
+            .mesh_fences
+            .revocations
+            .iter()
+            .find(|(_, fence)| fence.target == target)
+        else {
+            return Ok(None);
+        };
+        let pending = snapshot
+            .nodes
+            .iter()
+            .map(actor)
+            .filter(|&node| node != target && !snapshot.mesh_fences.acknowledged(node, revision))
+            .collect();
+        Ok(Some(MeshExclusion {
+            installation: snapshot.installation_id,
+            epoch: snapshot.epoch,
+            revision,
+            pending,
+            older_incarnations: snapshot
+                .nodes
+                .iter()
+                .any(|node| node.cluster.incarnation > 1),
+            observed: sample_clock(),
+        }))
+    }
+}

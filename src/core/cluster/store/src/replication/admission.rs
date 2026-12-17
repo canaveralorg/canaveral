@@ -45,6 +45,7 @@ pub(super) fn append_relay(payload: &Payload) -> AppendRelay {
             | Prepared::ArchiveTrust(_)
             | Prepared::LeaderIntent(_)
             | Prepared::LeaderConfirmation { .. }
+            | Prepared::MeshFence(_)
             | Prepared::ReleaseLossRetention(_),
         )
         | Payload::Membership(_)

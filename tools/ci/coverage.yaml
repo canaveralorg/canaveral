@@ -12810,6 +12810,16 @@ coverage:
           - canaveral_store::tests::foreign_or_newer_store_refused
           - canaveral_store::replication::tests::tls_processes::obsolete_alpn_is_refused_as_a_version_mismatch
   - capabilities:
+      - feature:cluster-committed-mesh-fence-exclusion
+    checks:
+      - job: core/foundation-store
+        tests:
+          - canaveral_store::replication::tests::mesh_fencing::mesh_fence_survives_election_and_waits_for_ack_or_deadline
+          - canaveral_store::replication::tests::mesh_fencing::mesh_fence_requires_cleanup_of_a_new_incarnation_and_key
+      - job: core/foundation
+        tests:
+          - canaverald-bin::node_enrolment::control::mesh_fencing_tests::committed_revocation_reaches_peers_and_a_reachable_stale_peer_expires
+  - capabilities:
       - feature:ingress-grant-needs-a-fresh-mesh-report
     checks:
       - job: core/foundation
