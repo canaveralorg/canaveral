@@ -319,6 +319,16 @@ to a different cut after sealing, repeated grant and membership cycles,
 and native stop timing remain open. See the
 [refinement contract](refinement.md#lease-aware-membership).
 
+`JointLeaseActivation` explores four activations with two alternating
+voter lists. It reuses the same voter identities while keeping each
+activation's seals separate. The search reaches a promise on the
+recreated list, seals that list after the promise's stop tail, and
+records loss under the following list. A list-only seal can instead
+reuse the first activation's majority and replace an execution while
+its recreated-list promise is live. Ignoring older unscoped holds
+also allows replacement before their stop tail. This search takes
+exact joint-prefix proof and the other loss waits as inputs.
+
 ## Induction
 
 TLC checks a base configuration with only stuttering after Init.

@@ -105,6 +105,7 @@ JointBlockingProjection inv:Agreement inv:Guarantee inv:LocalPins inv:Projection
 JointLeaderLoss inv:Agreement inv:Guarantee inv:LocalPins inv:ProjectionInvariant prop:ProjectionStep spec:Spec
 JointRecovery inv:Guarantee inv:SingleRecovery spec:Spec
 JointLease inv:CutoffRetention inv:ExactFinal inv:ExactLoss inv:Guarantee inv:NoJointRecovery inv:OriginalDeadline inv:PinsExact inv:SealDrained inv:SealRetention inv:TimedAdmission spec:Spec
+JointLeaseActivation inv:ActivationGuarantee spec:ActivationSpec
 JointLeaseSafety inv:Guarantee spec:Spec
 JointLeaseSigning inv:Guarantee spec:Spec
 JointTiming inv:Guarantee spec:Spec
@@ -643,6 +644,13 @@ joint_signing() {
 }
 
 joint_composition() {
+    check JointLeaseActivation JointLease none pass
+    for mutation in list-only-seal ignore-unscoped-hold; do
+        check JointLeaseActivation JointLease "$mutation" ActivationGuarantee
+    done
+    for witness in NoRecreatedPromise NoRecreatedCut; do
+        check JointLeaseActivation JointLease none "$witness" "$witness"
+    done
     check JointLease JointLease none pass
     while read -r mutation invariant; do
         check JointLeaseSafety JointLease "$mutation" "$invariant" "$invariant"

@@ -731,6 +731,16 @@ on its participating voters. Exact-prefix catch-up can later advance
 a successor's local cutoff. The following obligations remain for the
 Raft wire and store.
 
+D114 assigns a new scope when a voter list is introduced. Preserve
+that identity through joint and final application and through metadata
+changes that leave the list intact. Each retired scope keeps its own
+durable seals. A seal for a prior activation of the same voter identities
+can neither authorize finalization nor retire holds in the later scope.
+Read older unscoped reservations conservatively until their full holds
+drain. The original placement admission remains immutable. Check each
+renewal and its replay against that renewal's exact applied roster
+evidence in addition to the original execution admission.
+
 Derive both voter lists from the exact entry and configuration at the
 authority position. Joint renewal and loss each need a separate majority
 of each list. At signing, count only the leader and eligible responders

@@ -3433,6 +3433,11 @@ coverage:
     checks:
       - job: core/lease-joint-composition
         tests:
+          - lease-model::joint-composition/JointLeaseActivation/none/pass
+          - lease-model::joint-composition/JointLeaseActivation/list-only-seal/ActivationGuarantee
+          - lease-model::joint-composition/JointLeaseActivation/ignore-unscoped-hold/ActivationGuarantee
+          - lease-model::joint-composition/JointLeaseActivation/none/NoRecreatedPromise/NoRecreatedPromise
+          - lease-model::joint-composition/JointLeaseActivation/none/NoRecreatedCut/NoRecreatedCut
           - lease-model::joint-composition/JointLease/none/pass
           - lease-model::joint-composition/JointLeaseSafety/receipt-deadline/OriginalDeadline/OriginalDeadline
           - lease-model::joint-composition/JointLeaseSafety/no-seal/Guarantee/Guarantee
