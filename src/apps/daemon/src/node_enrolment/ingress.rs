@@ -236,6 +236,7 @@ pub(super) async fn drive<F, Fut, P, Probe>(
         recipient,
         platform,
         || canaveral_supervisor::BootClock::open().map(|clock| Arc::new(clock) as Arc<dyn Clock>),
+        || rustix::process::getrlimit(rustix::process::Resource::Nofile).current,
         probe,
         contact,
     )
@@ -247,6 +248,7 @@ async fn drive_platform<F, Fut, P, Probe>(
     recipient: SubjectId,
     platform: Arc<dyn Platform>,
     open_clock: impl Fn() -> Option<Arc<dyn Clock>>,
+    read_descriptor_limit: impl Fn() -> Option<u64>,
     mut probe: P,
     mut contact: F,
 ) where
@@ -263,6 +265,7 @@ async fn drive_platform<F, Fut, P, Probe>(
                 recipient,
                 platform.clone(),
                 clock,
+                read_descriptor_limit(),
                 &mut probe,
                 &mut contact,
             )
@@ -320,6 +323,7 @@ async fn run<F, Fut, P, Probe>(
     recipient: SubjectId,
     platform: Arc<dyn Platform>,
     clock: Arc<dyn Clock>,
+    descriptor_limit: Option<u64>,
     mut probe: P,
     contact: &mut F,
 ) -> Result<(), Failure>
@@ -334,7 +338,6 @@ where
         .map_err(|_| local("could not start ingress forwarding reactor"))?;
     let file = directory.join("ingress-withdrawals.json");
     let (mut journal, mut created) = load_withdrawals(&file, recipient)?;
-    let descriptor_limit = rustix::process::getrlimit(rustix::process::Resource::Nofile).current;
     let mut capacity_refused = false;
     let mut cadence = Duration::from_millis(INGRESS_FASTEST_REFRESH_MILLIS);
     let mut observations = IngressObservations::default();
@@ -762,6 +765,7 @@ mod tests {
             recipient,
             Arc::new(TestPlatform::default()),
             || Some(Arc::new(TestClock)),
+            || None,
             |_| std::future::ready(None),
             |request| {
                 assert!(matches!(request, Request::Snapshot { .. }));
@@ -787,6 +791,13 @@ mod tests {
             _ = driving => panic!("ingress driver exited"),
             _ = verify => {}
         }
+    }
+
+    async fn driver_step<T>(events: &mut tokio::sync::mpsc::UnboundedReceiver<T>, step: &str) -> T {
+        tokio::time::timeout(Duration::from_secs(30), events.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {step}"))
+            .unwrap_or_else(|| panic!("driver closed the channel before {step}"))
     }
 
     #[tokio::test]
@@ -831,6 +842,9 @@ mod tests {
             recipient,
             Arc::new(TestPlatform(Some(prepared))),
             || Some(Arc::new(FixedClock((boot, now)))),
+            // The fake platform opens no listeners. Simulate enough capacity
+            // for the projection even on runners with a low soft limit.
+            || Some(20_000),
             |node| {
                 let (respond, reply) = tokio::sync::oneshot::channel();
                 assert!(probed.send((node, respond)).is_ok());
@@ -846,7 +860,7 @@ mod tests {
             },
         );
         let verify = async {
-            let (request, respond) = requests.recv().await.unwrap();
+            let (request, respond) = driver_step(&mut requests, "the first snapshot request").await;
             assert!(matches!(request, Request::Snapshot { .. }));
             let mut projection = IngressProjection {
                 version: INGRESS_PROJECTION_VERSION,
@@ -883,14 +897,16 @@ mod tests {
             assert!(respond
                 .send(reply(request.nonce(), 11, projection.clone()))
                 .is_ok());
-            let (node, respond) = probes.recv().await.unwrap();
+            let (node, respond) =
+                driver_step(&mut probes, "the probe for the stale snapshot").await;
             assert_eq!(node, controller.node_id);
             assert!(respond.send(Some(grant)).is_ok());
 
             // The next request is the barrier proving the stale snapshot
             // completed its driver turn. Keep the withdrawal pending until
             // we verify that the newer grant did not prepare a packet gate.
-            let (request, respond) = requests.recv().await.unwrap();
+            let (request, respond) =
+                driver_step(&mut requests, "the catch-up snapshot request").await;
             assert!(matches!(request, Request::Snapshot { .. }));
             assert!(matches!(
                 preparations.try_recv(),
@@ -900,20 +916,21 @@ mod tests {
             projection.publications.clear();
             projection.withdrawals.push(revoked);
             assert!(respond.send(reply(request.nonce(), 12, projection)).is_ok());
-            let (node, respond) = probes.recv().await.unwrap();
+            let (node, respond) = driver_step(&mut probes, "the probe after catch-up").await;
             assert_eq!(node, controller.node_id);
             assert!(respond.send(Some(grant)).is_ok());
-            let prepared = preparations.recv().await.unwrap();
+            let prepared = driver_step(&mut preparations, "gate preparation after catch-up").await;
             assert_eq!(prepared.revision, 2);
             assert_eq!(prepared.withdrawals, [revoked]);
-            let (request, _respond) = requests.recv().await.unwrap();
+            let (request, _respond) =
+                driver_step(&mut requests, "the withdrawal acknowledgement").await;
             assert!(
                 matches!(request, Request::Withdrawn { withdrawal, .. } if withdrawal == revoked)
             );
         };
         tokio::select! {
             _ = driving => panic!("ingress driver exited"),
-            result = tokio::time::timeout(Duration::from_secs(15), verify) => result.unwrap(),
+            _ = verify => {},
         }
     }
 
