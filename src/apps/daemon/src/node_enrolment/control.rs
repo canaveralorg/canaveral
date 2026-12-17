@@ -50,6 +50,7 @@ struct Cluster {
     mesh_revision: u64,
     nodes: Vec<Node>,
     checkpoint: Option<Checkpoint>,
+    mesh_fences: canaveral_domain::MeshFences,
 }
 
 impl Cluster {
@@ -139,6 +140,7 @@ async fn cluster(store: &impl Store) -> Result<Cluster, Failure> {
         mesh_revision: reply.cursor.0,
         nodes,
         checkpoint: None,
+        mesh_fences: Default::default(),
     })
 }
 
@@ -170,6 +172,7 @@ async fn cluster_from_applied(
         mesh_revision: applied.applied.index,
         nodes: applied.nodes,
         checkpoint: Some(checkpoint),
+        mesh_fences: applied.mesh_fences,
     })
 }
 
@@ -876,7 +879,6 @@ struct Admission {
     ingress: std::sync::Mutex<ingress_control::RefreshWindow>,
     ingress_withdrawals: std::sync::Mutex<MemberWindow>,
     placement_attestations: std::sync::Mutex<BTreeMap<Uuid, MeshPlacementAdmission>>,
-    mesh_read_back: std::sync::Mutex<BTreeMap<Uuid, (u64, u64)>>,
     store_unavailable: StoreUnavailable,
 }
 
@@ -1006,7 +1008,6 @@ impl Default for Admission {
             ingress: std::sync::Mutex::default(),
             ingress_withdrawals: MemberWindow::new(64).into(),
             placement_attestations: std::sync::Mutex::default(),
-            mesh_read_back: std::sync::Mutex::default(),
             store_unavailable: StoreUnavailable::default(),
         }
     }
@@ -1935,6 +1936,14 @@ async fn mesh_reply(
         request,
     )
     .await?;
+    acknowledge_mesh(
+        services.store,
+        services.replicated,
+        &current,
+        subject,
+        request,
+    )
+    .await;
     let plan = mesh_plan_with_prefixes(
         services.store,
         services.replicated,
@@ -1945,25 +1954,31 @@ async fn mesh_reply(
         },
     )
     .await?;
-    if let Some(applied) = request.applied {
-        let mut acknowledgements = services
-            .limits
-            .mesh_read_back
-            .lock()
-            .expect("mesh read-back lock");
-        if acknowledgements.len() >= canaveral_mesh::MAX_PEERS {
-            acknowledgements.clear();
-        }
-        let identity_and_revision = (subject.incarnation, applied);
-        if acknowledgements
-            .get(&subject.node_id)
-            .is_none_or(|&before| before < identity_and_revision)
-        {
-            acknowledgements.insert(subject.node_id, identity_and_revision);
-            tracing::info!(node = %subject.node_id, incarnation = subject.incarnation, revision = applied, "member reported mesh read-back");
-        }
-    }
     Ok(plan)
+}
+
+async fn acknowledge_mesh(
+    store: &SqliteStore,
+    replicated: bool,
+    current: &Cluster,
+    subject: SubjectId,
+    request: &mesh::Request,
+) {
+    const ACK_BUDGET: Duration = Duration::from_millis(500);
+    let actor = subject.actor();
+    let Some(through) = request.applied.filter(|&through| {
+        replicated
+            && through <= current.mesh_revision
+            && current.mesh_fences.needs_ack(actor, through)
+    }) else {
+        return;
+    };
+    // Acknowledgements retry on the next fetch. A slow write must leave
+    // time for a fresh plan read so a caught-up peer can keep forwarding.
+    let result = tokio::time::timeout(ACK_BUDGET, store.acknowledge_mesh(actor, through)).await;
+    if !matches!(result, Ok(Ok(Outcome::V1(Applied::Empty)))) {
+        tracing::debug!(node = %actor.node_id, through, "mesh read-back awaits commit");
+    }
 }
 
 async fn publish_mesh(
@@ -1982,12 +1997,18 @@ async fn publish_mesh(
                 && node.cluster.incarnation == subject.incarnation
                 && node.cluster.state == NodeState::Active
                 && (node.cluster.roles.control || !node.cluster.roles.host.is_empty())
+                && current
+                    .mesh_fences
+                    .allows(subject.actor(), &node.cluster.identity.mesh_public_key)
         })
         .ok_or(Failure::Api(ErrorCode::InvalidCredentials))?;
     let Some(identity) = mesh::replacement(node, request)? else {
         return Ok(current);
     };
     let actor = subject.actor();
+    if !current.mesh_fences.allows(actor, &identity.mesh_public_key) {
+        return Err(Failure::Api(ErrorCode::InvalidCredentials));
+    }
     let mutation = Mutation::RotateNodeIdentity {
         node: actor,
         identity,
@@ -2042,6 +2063,18 @@ fn issue_mesh(
     {
         return Err(Failure::Api(ErrorCode::Unavailable));
     }
+    let members = mesh_members(&current.nodes)
+        .into_iter()
+        .filter(|peer| {
+            current.mesh_fences.allows(
+                NodeActor {
+                    node_id: peer.node,
+                    incarnation: peer.incarnation,
+                },
+                &peer.public_key,
+            )
+        })
+        .collect::<Vec<_>>();
     mesh::Plan::project(
         subject,
         canaveral_mesh::Scope {
@@ -2049,7 +2082,7 @@ fn issue_mesh(
             epoch: current.epoch,
         },
         current.mesh_revision,
-        &mesh_members(&current.nodes),
+        &members,
         request,
     )
 }
@@ -2214,6 +2247,7 @@ pub(crate) async fn run_local_mesh(
                 let current = cluster_for(store, replicated).await?;
                 let current =
                     publish_mesh(store, replicated, signal, current, subject, &request).await?;
+                acknowledge_mesh(store, replicated, &current, subject, &request).await;
                 mesh_plan_with_prefixes(store, replicated, current, subject, |current| {
                     issue_mesh(current, subject, &request)
                 })
@@ -2544,6 +2578,10 @@ async fn report(
 #[cfg(test)]
 #[path = "recovery_tests.rs"]
 mod recovery_tests;
+
+#[cfg(test)]
+#[path = "control/mesh_fencing_tests.rs"]
+mod mesh_fencing_tests;
 
 #[cfg(test)]
 #[path = "renewal_tests.rs"]
