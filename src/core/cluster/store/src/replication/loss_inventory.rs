@@ -16,13 +16,14 @@ pub struct LossTiming {
     pub lost_host_ns: u64,
     pub initiation_real_ns: u64,
     pub controller_error_ns: u64,
-    /// Deployment policy floor, applied after calculating the physical bound.
+    /// Deployment policy floor for declaring loss.
     pub minimum_wait_ns: u64,
 }
 
 impl LossTiming {
     pub(super) fn wait_ns(self) -> Option<u64> {
         self.hold_ns(LEASE_DURATION_NS)
+            .map(|bound| bound.max(self.minimum_wait_ns))
     }
 
     pub(super) fn hold_ns(self, duration_nanos: u64) -> Option<u64> {
@@ -41,7 +42,6 @@ impl LossTiming {
         u64::try_from(scaled.div_ceil(a * NOMINAL))
             .ok()?
             .checked_add(self.controller_error_ns)
-            .map(|bound| bound.max(self.minimum_wait_ns))
     }
 }
 
