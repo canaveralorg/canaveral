@@ -174,7 +174,11 @@ review and 0.41 seconds after it. The focused mutation run went from
   pin its activation without changing existing checkpoint signatures.
   The production voter checks the authenticated host, the applied
   revision and qualified timing. It probes for majority contact in that
-  exact configuration before reserving. After contact returns it serves
+  exact configuration for up to two seconds and also checks recent
+  authenticated voter contact. A stream coalesces its live hold, keeping
+  its older full duration if a later profile supplies a smaller bound.
+  The voter caps live streams and retained replies per host across
+  incarnations. After contact returns it serves
   eligible exact retries from the journal and refuses new reservations.
   The host-side verifier takes the original challenge and clock sample
   and verifies the raw signed replies against the roster again.

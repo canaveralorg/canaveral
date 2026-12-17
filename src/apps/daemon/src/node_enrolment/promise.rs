@@ -23,11 +23,12 @@ pub(super) async fn answer(
     store: &SqliteStore,
     subject: SubjectId,
     checkpoint: &Checkpoint,
+    applied_epoch: u64,
     ca: &Authority,
     request: Request,
 ) -> Result<Signed, Failure> {
     let unavailable = || Failure::Api(ErrorCode::Unavailable);
-    let roster = canaverald::control_renewal::renewal_roster_from_verified_checkpoint(checkpoint)
+    let roster = canaverald::control_renewal::renewal_roster_at_epoch(checkpoint, applied_epoch)
         .ok_or_else(unavailable)?;
     let issuer = ca.node.node_id;
     if !roster.can_sign(issuer) || checkpoint.authorities.get(&issuer) != Some(&ca.certificate) {
@@ -65,7 +66,7 @@ pub(super) async fn answer(
             let execution = renewal::execution(heartbeat);
             if execution.installation_id != subject.installation_id
                 || execution.node != subject.actor()
-                || execution.epoch != roster.epoch
+                || execution.epoch != applied_epoch
                 || heartbeat.policy != policy
                 || heartbeat.request.challenge == 0
             {

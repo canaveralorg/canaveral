@@ -731,7 +731,7 @@ async fn fixed_voters_with_clock(
         match &fixture {
             VoterFixture::Loss(simulation) => options.gate = Arc::new(simulation.gate(index)),
             VoterFixture::PromisePair(simulation) => {
-                options.renewal_freshness = Duration::from_secs(1);
+                options.renewal_freshness = Duration::from_secs(5);
                 options.gate = Arc::new(simulation.gate_with(index, OrdinaryRenewal::LeaseAware));
             }
             _ => {}

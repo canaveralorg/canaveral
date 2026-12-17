@@ -496,7 +496,7 @@ async fn restarted_voter_requires_a_seal_until_its_bound_hold_drains() {
 
 #[tokio::test(start_paused = true)]
 async fn reply_capacity_preserves_live_rows_and_prunes_a_retired_execution() {
-    // Use real reply keys and backing grant rows without provisioning 512 VMs.
+    // Use real reply keys and grants across hosts without provisioning 512 VMs.
     const CAPACITY: i64 = 512;
     let group = Group::start(review_seed(560), 2).await;
     let (authority, run, request) = admit_for_promise(&group).await;
@@ -524,7 +524,9 @@ async fn reply_capacity_preserves_live_rows_and_prunes_a_retired_execution() {
             for offset in 0..CAPACITY {
                 let generation = Uuid::from_u128(56_000 + offset as u128);
                 let execution = reply.execution.as_mut().unwrap();
+                execution.node.node_id = Uuid::from_u128(57_000 + offset as u128);
                 execution.execution_generation = generation;
+                reply.target = execution.node.into();
                 let Command::V2(body) = &mut command;
                 let canaveral_domain::Mutation::RenewProtectedExecution { renewal, .. } =
                     &mut body.mutation

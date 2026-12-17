@@ -23,6 +23,9 @@ const REPLY_PREFIX: &str = "promise_latest_reply/";
 // ASCII '0' immediately follows '/'. Bound the range on raft_state's key index.
 const REPLY_END: &str = "promise_latest_reply0";
 pub(super) const MAX_RESERVATIONS: usize = 512;
+// Bound each host's share even when it has multiple executions or activations.
+const MAX_HOST_STREAMS: usize = 32;
+const MAX_PROMISE_PROBE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// One complete voter list, including installation, epoch and incarnations.
 /// A joint configuration supplies two independent lists.
@@ -243,24 +246,54 @@ impl Journal {
                 return Ok((known == &request).then(|| known.clone()));
             }
         }
-        // Never evict an active hold to make room for a new challenge.
-        if contact.is_some_and(|round| round.majority)
-            || self.reservations.len() >= MAX_RESERVATIONS
-        {
+        if contact.is_some_and(|round| round.majority) {
+            return Ok(None);
+        }
+        let existing = request.execution.and_then(|_| {
+            self.reservations
+                .iter()
+                .position(|hold| hold.request.same_stream(&request))
+        });
+        if existing.is_none() && !self.has_room_for_stream(&request) {
             return Ok(None);
         }
         if let Some(key) = &reply_key {
-            if latest.is_none() && !room_for_reply(tx, &scopes)? {
-                return Ok(None);
+            if latest.is_none() {
+                let first = format!("{REPLY_PREFIX}{}/", request.target.node_id);
+                let end = format!("{REPLY_PREFIX}{}0", request.target.node_id);
+                if !room_for_reply(tx, &scopes, [&first, &end], MAX_HOST_STREAMS)?
+                    || !room_for_reply(tx, &scopes, [REPLY_PREFIX, REPLY_END], MAX_RESERVATIONS)?
+                {
+                    return Ok(None);
+                }
             }
             save_raft_state(tx, key, &request)?;
         }
-        self.reservations.push(Reservation {
+        let mut reservation = Reservation {
             request: request.clone(),
             started_at: now.elapsed_nanos,
             hold_nanos,
-        });
+        };
+        if let Some(index) = existing {
+            // Keep at least the full older hold from the newer start, even
+            // when the committed timing profile has since been shortened.
+            reservation.hold_nanos = hold_nanos.max(self.reservations[index].hold_nanos);
+            self.reservations[index] = reservation;
+        } else {
+            self.reservations.push(reservation);
+        }
         Ok(Some(request))
+    }
+
+    fn has_room_for_stream(&self, request: &PromiseRequest) -> bool {
+        self.reservations.len() < MAX_RESERVATIONS
+            && (request.execution.is_none()
+                || self
+                    .reservations
+                    .iter()
+                    .filter(|hold| hold.request.target.node_id == request.target.node_id)
+                    .count()
+                    < MAX_HOST_STREAMS)
     }
 }
 
@@ -302,7 +335,6 @@ impl PromiseRequest {
         self.target == LossSubject::from(execution.node)
             && self.sent.origin == execution.boot_origin
             && self.duration_nanos == LEASE_DURATION_NS
-            // Once #365 lands, the voter identity carries the committed epoch.
             && matches!(&self.scope, PromiseScope::Activation { voters, .. }
                 if voters.iter().all(|voter| voter.installation_id == execution.installation_id
                     && voter.epoch == execution.epoch))
@@ -332,23 +364,27 @@ fn has_committed_execution(tx: &Connection, execution: ProtectedExecution) -> St
     Ok(canaveral_domain::check_lease_renewal(&rows, &renewal)?.is_ok())
 }
 
-fn room_for_reply(tx: &Connection, scopes: &[PromiseScope]) -> StorageResult<bool> {
-    const RANGE: [&str; 2] = [REPLY_PREFIX, REPLY_END];
+fn room_for_reply(
+    tx: &Connection,
+    scopes: &[PromiseScope],
+    range: [&str; 2],
+    limit: usize,
+) -> StorageResult<bool> {
     let count: i64 = tx
         .query_row(
             "SELECT count(*) FROM raft_state WHERE key >= ?1 AND key < ?2",
-            RANGE,
+            range,
             |row| row.get(0),
         )
         .map_err(sql_error)?;
-    if count < MAX_RESERVATIONS as i64 {
+    if count < limit as i64 {
         return Ok(true);
     }
     let mut statement = tx
         .prepare("SELECT key, data FROM raft_state WHERE key >= ?1 AND key < ?2")
         .map_err(sql_error)?;
     let mut stale = Vec::new();
-    let mut rows = statement.query(RANGE).map_err(sql_error)?;
+    let mut rows = statement.query(range).map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
         let data: Vec<u8> = row.get(1).map_err(sql_error)?;
         let reply: PromiseRequest = crate::database::decode(&data)?;
@@ -365,7 +401,7 @@ fn room_for_reply(tx: &Connection, scopes: &[PromiseScope]) -> StorageResult<boo
         tx.execute("DELETE FROM raft_state WHERE key = ?1", [key])
             .map_err(sql_error)?;
     }
-    Ok(count.saturating_sub(stale.len() as i64) < MAX_RESERVATIONS as i64)
+    Ok(count.saturating_sub(stale.len() as i64) < limit as i64)
 }
 
 pub(super) fn activation_held(tx: &Connection) -> StorageResult<bool> {
@@ -390,6 +426,70 @@ pub(super) fn scope_drained(tx: &Connection, scope: &PromiseScope) -> StorageRes
             || (matches!(scope, PromiseScope::Activation { .. })
                 && (matches!(held, PromiseScope::Legacy(_)) || held.voters() == scope.voters()))
     }))
+}
+
+#[test]
+fn live_stream_capacity_is_shared_by_host_incarnations() {
+    let node_id = Uuid::from_u128(1);
+    let boot = Uuid::from_u128(2);
+    let execution = ProtectedExecution {
+        node: canaveral_domain::NodeActor {
+            node_id,
+            incarnation: 1,
+        },
+        installation_id: Uuid::from_u128(3),
+        workload_id: Uuid::from_u128(4),
+        generation: 1,
+        execution_generation: Uuid::from_u128(5),
+        epoch: 1,
+        boot_origin: boot,
+        supervisor_origin: 1,
+    };
+    let request = |execution: ProtectedExecution| PromiseRequest {
+        target: execution.node.into(),
+        execution: Some(execution),
+        scope: PromiseScope::Activation {
+            activation: Revision {
+                index: 1,
+                term: 1,
+                leader: Uuid::from_u128(6),
+            },
+            voters: vec![],
+        },
+        challenge: Uuid::from_u128(7),
+        sent: RenewalInstant {
+            origin: boot,
+            elapsed_nanos: 0,
+        },
+        duration_nanos: LEASE_DURATION_NS,
+    };
+    let journal = Journal {
+        reservations: (0..MAX_HOST_STREAMS)
+            .map(|stream| Reservation {
+                request: request(ProtectedExecution {
+                    execution_generation: Uuid::from_u128(100 + stream as u128),
+                    ..execution
+                }),
+                started_at: 0,
+                hold_nanos: LEASE_DURATION_NS,
+            })
+            .collect(),
+        ..Journal::default()
+    };
+    assert!(!journal.has_room_for_stream(&request(ProtectedExecution {
+        node: canaveral_domain::NodeActor {
+            node_id,
+            incarnation: 2
+        },
+        ..execution
+    })));
+    assert!(journal.has_room_for_stream(&request(ProtectedExecution {
+        node: canaveral_domain::NodeActor {
+            node_id: Uuid::from_u128(8),
+            incarnation: 1
+        },
+        ..execution
+    })));
 }
 
 #[test]
@@ -490,8 +590,6 @@ impl super::Replication {
     ) -> StorageResult<bool> {
         use super::wire::{Request, Response};
         use futures_util::{stream::FuturesUnordered, StreamExt};
-        use std::collections::BTreeSet;
-
         let roster = self
             .database
             .run(move |handle| raft_state::<Membership>(&handle.connection, MEMBERSHIP))
@@ -499,8 +597,11 @@ impl super::Replication {
             .filter(|membership| membership.log_id().map(Revision::from_log_id) == Some(revision))
             .ok_or(StoreError::Unavailable)?;
         let local = self.local;
-        let mut contacted = BTreeSet::from([local.node_id]);
-        let budget = self.options.renewal_freshness.min(super::RPC_TIMEOUT);
+        let mut contacted = self.recent_promise_contacts(&roster);
+        let budget = self.options.renewal_freshness.min(MAX_PROMISE_PROBE);
+        if has_majorities(&roster, &contacted) {
+            return Ok(true);
+        }
         let mut pending = FuturesUnordered::new();
         for voter in roster.voter_ids().filter(|id| *id != local.node_id) {
             let known = roster
@@ -512,7 +613,10 @@ impl super::Replication {
                 match self.rpc(&peer, Request::Voters, budget).await {
                     Ok(Response::Voters {
                         basis: Some(basis), ..
-                    }) if Revision::from_log_id(basis) == revision => Some(voter),
+                    }) if Revision::from_log_id(basis) == revision => {
+                        self.record_contact(peer.identity, None);
+                        Some(voter)
+                    }
                     _ => None,
                 }
             });
@@ -520,17 +624,39 @@ impl super::Replication {
         while let Some(reply) = pending.next().await {
             if let Some(voter) = reply {
                 contacted.insert(voter);
-                if roster
-                    .get_joint_config()
-                    .iter()
-                    .all(|list| list.intersection(&contacted).count() > list.len() / 2)
-                {
+                if has_majorities(&roster, &contacted) {
                     return Ok(true);
                 }
             }
         }
-        Ok(false)
+        // Include authenticated Raft contact received while the probe ran.
+        contacted.extend(self.recent_promise_contacts(&roster));
+        Ok(has_majorities(&roster, &contacted))
     }
+
+    fn recent_promise_contacts(&self, roster: &Membership) -> std::collections::BTreeSet<Uuid> {
+        let now = self.clock().now();
+        let contacts = self.contacts.lock().unwrap();
+        roster
+            .voter_ids()
+            .filter(|id| {
+                *id == self.local.node_id
+                    || contacts.get(id).is_some_and(|contact| {
+                        now.saturating_duration_since(contact.at) < self.options.renewal_freshness
+                            && roster.get_node(id).is_some_and(|member| {
+                                member.peer(self.local).identity == contact.identity
+                            })
+                    })
+            })
+            .collect()
+    }
+}
+
+fn has_majorities(roster: &Membership, contacted: &std::collections::BTreeSet<Uuid>) -> bool {
+    roster
+        .get_joint_config()
+        .iter()
+        .all(|list| list.intersection(contacted).count() > list.len() / 2)
 }
 
 impl SqliteStore {
@@ -642,11 +768,21 @@ impl SqliteStore {
         let (local, gate) = (*local, gate.clone());
         let guard = lane.authority.clone().lock_owned().await;
         let database = self.database.clone();
+        let contact_lane = lane.clone();
         let result = self
             .database
             .run(move |handle| {
                 let _guard = guard;
                 let tx = handle.connection.transaction().map_err(sql_error)?;
+                let contact = contact
+                    .map(|mut round| {
+                        let roster: Option<Membership> = raft_state(&tx, MEMBERSHIP)?;
+                        round.majority |= roster.is_some_and(|roster| {
+                            has_majorities(&roster, &contact_lane.recent_promise_contacts(&roster))
+                        });
+                        Ok::<_, StoreError>(round)
+                    })
+                    .transpose()?;
                 let mut journal = Journal::read(&tx)?;
                 let result = match journal.observe(&database, gate.as_ref()) {
                     Some(now) => {

@@ -316,7 +316,17 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
             code: ErrorCode::Unavailable
         }
     ));
+    // MemoryNetwork drops the request frames without closing either session.
+    // Wait out evidence of the preceding healthy quorum, then make sure the
+    // unanswered probe uses its own budget and leaves time for persistence.
+    tokio::time::sleep(Duration::from_millis(5250)).await;
+    let started = tokio::time::Instant::now();
     let old = signed(send(0, first).await);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(2) && elapsed < Duration::from_secs(4),
+        "dropped probe took {elapsed:?}"
+    );
     assert_applied_trust_serves_only_promises(
         endpoints[0],
         &roots[0],
@@ -417,6 +427,7 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
     assert_no_replacement(leader, &hosts).await;
 
     split(&network, &voters, true);
+    tokio::time::sleep(Duration::from_millis(5250)).await;
     let mut rounds = [first, hosts[1].2];
     for _ in 0..4 {
         for (index, heartbeat) in rounds.iter_mut().enumerate() {
@@ -462,6 +473,7 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
     let mut options = voters[0]
         .options(&network, &voters[0], OrdinaryRenewal::LeaseAware)
         .await;
+    options.renewal_freshness = Duration::from_secs(5);
     options.gate = Arc::new(simulation.gate_with(0, OrdinaryRenewal::LeaseAware));
     // The test transport drops cut rules when an endpoint closes.
     split(&network, &voters, true);
@@ -485,6 +497,7 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
         None
     );
     assert_no_replacement(&stores[0], &hosts).await;
+    assert_fresh_challenges_cannot_starve_another_host(&stores[0], &rounds).await;
     split(&network, &voters, false);
 
     for (stop, server) in servers.into_iter().flatten() {
@@ -499,6 +512,42 @@ async fn authenticated_pair_promises_cross_a_voter_restart_heal_and_second_cut()
             .await
             .unwrap();
     }
+}
+
+async fn assert_fresh_challenges_cannot_starve_another_host(
+    store: &SqliteStore,
+    heartbeats: &[Heartbeat; 2],
+) {
+    use canaveral_store::replication::{PromiseRequest, RenewalInstant};
+    let scope = store.applied_promise_scopes().await.unwrap().remove(0);
+    let request = |heartbeat: Heartbeat, offset| {
+        let execution = renewal::execution(heartbeat);
+        PromiseRequest {
+            target: execution.node.into(),
+            execution: Some(execution),
+            scope: scope.clone(),
+            challenge: Uuid::from_u128(u128::from(heartbeat.request.challenge + offset)),
+            sent: RenewalInstant {
+                origin: execution.boot_origin,
+                elapsed_nanos: heartbeat.request.sent.0 + offset,
+            },
+            duration_nanos: heartbeat.policy.duration.0,
+        }
+    };
+    // Exercise the same writer path as the channel, at a frozen voter
+    // clock, without waiting for several hundred network timeouts.
+    for offset in 1..=513 {
+        let attempt = request(heartbeats[0], offset);
+        assert!(
+            store.reserve_promise(attempt).await.unwrap().is_some(),
+            "stream filled the journal at {offset}"
+        );
+    }
+    let peer = request(heartbeats[1], 1);
+    assert_eq!(
+        store.reserve_promise(peer.clone()).await.unwrap(),
+        Some(peer)
+    );
 }
 
 #[test]

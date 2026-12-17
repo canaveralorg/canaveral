@@ -2358,7 +2358,15 @@ async fn promise_reply(
         .checkpoint
         .as_ref()
         .ok_or(Failure::Api(ErrorCode::Unavailable))?;
-    promise::answer(services.store, subject, checkpoint, services.ca, request).await
+    promise::answer(
+        services.store,
+        subject,
+        checkpoint,
+        current.epoch,
+        services.ca,
+        request,
+    )
+    .await
 }
 
 fn authenticate_renewal(

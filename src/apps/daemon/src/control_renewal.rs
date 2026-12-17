@@ -410,7 +410,12 @@ fn qualified_timing(
 }
 
 pub fn renewal_roster_from_verified_checkpoint(checkpoint: &Checkpoint) -> Option<Roster> {
-    if checkpoint.epoch != LEASE_EPOCH
+    renewal_roster_at_epoch(checkpoint, LEASE_EPOCH)
+}
+
+/// Project an authenticated checkpoint against the installation's applied epoch.
+pub fn renewal_roster_at_epoch(checkpoint: &Checkpoint, epoch: u64) -> Option<Roster> {
+    if checkpoint.epoch != epoch
         || !matches!(checkpoint.voter_sets.as_slice(), [_] | [_, _])
         || checkpoint.voter_sets.iter().any(BTreeSet::is_empty)
     {

@@ -1728,6 +1728,7 @@ coverage:
           - canaveral_store::replication::tests::membership_seals::joint_renewal_proves_its_own_roster_and_keeps_the_placement_admission
           - canaveral_store::replication::tests::membership_seals::joint_loss_waits_for_both_lists_after_installation
           - canaveral_store::replication::promises::recreated_list_drains_holds_from_its_previous_activation
+          - canaveral_store::replication::promises::live_stream_capacity_is_shared_by_host_incarnations
           - canaveral_store::replication::renewal::joint_contact_counts_each_voter_once_in_each_list
   - capabilities:
       - trait:ConsensusGate.renewal_execution_key
