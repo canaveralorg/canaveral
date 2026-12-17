@@ -1,7 +1,7 @@
 //! Durable promise retirement and its certificate at an applied joint cut.
 use super::{
-    archive::verify_control_signature, control, promises, Configuration, GateState,
-    MembershipError, PeerIdentity, PromiseScope, Replication, Revision, RPC_TIMEOUT,
+    archive::verify_control_signature, control, promises, Configuration, MembershipError,
+    PeerIdentity, PromiseScope, Replication, Revision, RPC_TIMEOUT,
 };
 use crate::{
     database::{raft_state, save_raft_state, sql_error},
@@ -111,7 +111,32 @@ pub(super) fn refuses(tx: &Connection, scope: &PromiseScope) -> StorageResult<bo
     })
 }
 
-pub(crate) fn admits(db: &Database, tx: &Connection, entries: &[Entry]) -> StorageResult<bool> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Admission {
+    Allowed,
+    Refused,
+    Hold,
+}
+
+fn log_hold(target: super::LossSubject) {
+    tracing::debug!(target_host = %target.node_id, incarnation = target.incarnation,
+        "membership change awaits durable promise drain");
+}
+
+fn refused(held: Option<super::LossSubject>) -> Admission {
+    if let Some(target) = held {
+        log_hold(target);
+        Admission::Hold
+    } else {
+        Admission::Refused
+    }
+}
+
+pub(crate) fn admits(
+    db: &Database,
+    tx: &Connection,
+    entries: &[Entry],
+) -> StorageResult<Admission> {
     let opted_in = db
         .gate()
         .is_some_and(|(_, gate)| gate.lease_aware_membership());
@@ -123,9 +148,14 @@ pub(crate) fn admits(db: &Database, tx: &Connection, entries: &[Entry]) -> Stora
         };
         let state = control::control_state(tx)?;
         let current = raft_state::<Membership>(tx, MEMBERSHIP)?;
-        let sealed_change = opted_in || state.seal_required;
-        if sealed_change && effect.is_none() && current.as_ref().is_some_and(control::trusted) {
-            return Ok(false);
+        // A restart can change the local opt-in while a host still relies on
+        // a promise. Only a durable drain can remove that obligation.
+        let held = promises::activation_hold(tx)?;
+        let sealed_change = opted_in || state.seal_required || held.is_some();
+        if effect.is_none()
+            && (held.is_some() || (sealed_change && current.as_ref().is_some_and(control::trusted)))
+        {
+            return Ok(refused(held));
         }
         let Some(effect) = effect else { continue };
         let reduces_joint = matches!(proposed.get_joint_config().as_slice(), [_])
@@ -136,11 +166,11 @@ pub(crate) fn admits(db: &Database, tx: &Connection, entries: &[Entry]) -> Stora
             && ((effect.step == super::MembershipStep::Joint && !effect.seal_required)
                 || (reduces_joint && effect.step != super::MembershipStep::Final))
         {
-            return Ok(false);
+            return Ok(refused(held));
         }
         let Some(seal) = &effect.lease_seal else {
             if effect.step == super::MembershipStep::Final && sealed_change {
-                return Ok(false);
+                return Ok(refused(held));
             }
             continue;
         };
@@ -150,14 +180,14 @@ pub(crate) fn admits(db: &Database, tx: &Connection, entries: &[Entry]) -> Stora
             || seal.term != entry.log_id.committed_leader_id().term
             || Cut::current(tx, local)?.as_ref() != Some(&seal.cut)
         {
-            return Ok(false);
+            return Ok(Admission::Refused);
         }
         let membership = current.ok_or(StoreError::Corrupt)?;
         if !seal.valid(&membership)? {
-            return Ok(false);
+            return Ok(Admission::Refused);
         }
     }
-    Ok(true)
+    Ok(Admission::Allowed)
 }
 
 pub(super) fn required_applied(entry: &Entry) -> Option<Revision> {
@@ -195,11 +225,8 @@ impl Replication {
                 {
                     return Ok(None);
                 }
-                let state = GateState::new(&tx);
-                if !state
-                    .promise_scope_drained(&cut.retiring)
-                    .map_err(|_| StoreError::Unavailable)?
-                {
+                if let Some(target) = promises::scope_hold(&tx, &cut.retiring)? {
+                    log_hold(target);
                     return Ok(None);
                 }
                 if refuses(&tx, &cut.retiring)?

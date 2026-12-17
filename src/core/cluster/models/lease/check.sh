@@ -683,7 +683,8 @@ two_voter_promises() {
             wrong-activation old-boot old-challenge wrong-send; do
         check TwoVoterPromises TwoVoterPromises "$mutation" BindingPolicy
     done
-    for mutation in reply-before-durable receipt-clock wrong-send; do
+    for mutation in reply-before-durable receipt-clock wrong-send wrong-target wrong-incarnation \
+            wrong-execution wrong-installation wrong-epoch wrong-activation; do
         check TwoVoterPromisesSafety TwoVoterPromises "$mutation" PromiseBacked
     done
     for mutation in old-boot old-challenge; do

@@ -178,7 +178,7 @@ impl<'a> Machine<'a> {
     }
 }
 
-fn subject() -> SubjectId {
+pub(super) fn subject() -> SubjectId {
     SubjectId {
         installation_id: Uuid::from_u128(1),
         node_id: Uuid::from_u128(2),
@@ -186,7 +186,7 @@ fn subject() -> SubjectId {
     }
 }
 
-fn plan(subject: SubjectId, revision: u64, nonce: Uuid) -> Plan {
+pub(super) fn plan(subject: SubjectId, revision: u64, nonce: Uuid) -> Plan {
     Plan {
         recipient: subject,
         scope: Scope {

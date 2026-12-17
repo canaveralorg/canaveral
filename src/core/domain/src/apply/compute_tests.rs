@@ -939,6 +939,30 @@ fn abandonment_before_admission_closes_the_permit_to_a_delayed_request() {
     assert_eq!(check(&world.tx, &admission), Err(LeaseRefusal::NotAdmitted));
 }
 
+#[test]
+fn abandonment_requires_the_committed_epoch() {
+    let mut world = world();
+    let vm = world.place(1);
+    let mut execution = admission_for(&vm).execution;
+    world
+        .tx
+        .put(RecordKey::InstallationEpoch, Record::InstallationEpoch(2))
+        .unwrap();
+    let update = |execution| PermanentRunUpdate::AbandonVmStart {
+        execution,
+        start_challenge: Some(1),
+    };
+    assert_eq!(
+        update_vm(&mut world.tx, vm.work(), update(execution)),
+        Applied::Rejected(ErrorCode::PermanentReportAuthority)
+    );
+    execution.epoch = 2;
+    assert!(matches!(
+        update_vm(&mut world.tx, vm.work(), update(execution)),
+        Applied::Resource(Resource::Permanent(_))
+    ));
+}
+
 fn ledger_revision(world: &World) -> Version {
     mutation::cluster_view::ledger(&OwnerView::reader(&world.tx), world.node.node_id)
         .unwrap()

@@ -688,7 +688,9 @@ impl RaftLogStorage<Types> for Backend {
                     fault.reach(crate::tests::Point::BeforeMembershipAppend);
                 }
                 let tx = handle.connection.transaction().map_err(sql_error)?;
-                if !crate::replication::membership_seal::admits(&db, &tx, &entries)? {
+                if crate::replication::membership_seal::admits(&db, &tx, &entries)?
+                    != crate::replication::membership_seal::Admission::Allowed
+                {
                     db.mark_gate_fault();
                     return Err(StoreError::Unavailable);
                 }
@@ -1021,6 +1023,11 @@ impl RaftStateMachine<Types> for Backend {
                 }
                 let result = (|| {
                 let tx = handle.connection.transaction().map_err(sql_error)?;
+                let rows = Rows::new(&tx, #[cfg(test)] None);
+                let epoch = canaveral_domain::persistence::installation_epoch(&rows)?;
+                if epoch != marker.epoch {
+                    return Err(StoreError::Corrupt);
+                }
                 let mut previous = last_applied(&tx)?;
                 let mut pending = crate::replication::pending(&tx)?;
                 let mut changed_pending = false;
@@ -1059,11 +1066,13 @@ impl RaftStateMachine<Types> for Backend {
                                 Some(peer) => {
                                     let membership: Membership = raft_state(&tx, MEMBERSHIP)?
                                         .ok_or(StoreError::Corrupt)?;
-                                    crate::replication::admission::permitted(
-                                        &command,
-                                        peer,
-                                        &membership,
-                                    )
+                                    peer.epoch == epoch
+                                        && peer.installation_id == marker.installation_id
+                                        && crate::replication::admission::permitted(
+                                            &command,
+                                            peer,
+                                            &membership,
+                                        )
                                 }
                             };
                             Some(if database.gate().is_some_and(|(_, gate)| gate.requires_leader_proof(&command) || gate.requires_single_voter(&command) || gate.is_renewal(&command) || gate.loss_subject(&command).is_some()) {

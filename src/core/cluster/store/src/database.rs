@@ -1,8 +1,8 @@
 use crate::{
     records::Rows, snapshot, OpenError, OpenIdentity, OpenOptions, SnapshotLimits, StoreMarker,
 };
-use canaveral_domain::persistence::{Reader, Record, RecordKey};
-use canaveral_domain::{Resource, StorageResult, StoreError, Subject};
+use canaveral_domain::persistence::{installation_epoch, Reader, Record, RecordKey};
+use canaveral_domain::{Resource, StorageResult, StoreError, Subject, INITIAL_EPOCH};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{de::DeserializeOwned, Serialize};
 use std::{
@@ -245,14 +245,17 @@ impl Database {
             OpenMode::Bootstrap(options) if !existing => Some(StoreMarker {
                 installation_id: options.installation_id.unwrap_or_else(Uuid::new_v4),
                 node_id: options.node_id.unwrap_or_else(Uuid::new_v4),
-                epoch: 1,
+                epoch: INITIAL_EPOCH,
             }),
             OpenMode::EmptyMember(identity) => Some(identity),
             _ => None,
         };
         if let Some(identity) = fresh {
-            if identity.epoch == 0 || i64::try_from(identity.epoch).is_err() {
-                return Err(OpenError::InvalidSchema);
+            if identity.epoch != INITIAL_EPOCH {
+                return Err(OpenError::EpochStateMismatch {
+                    marker: identity.epoch,
+                    committed: INITIAL_EPOCH,
+                });
             }
             for suffix in ["-wal", "-shm", "-journal"] {
                 if sidecar(&path, suffix)
@@ -961,7 +964,7 @@ fn inspect_existing(
     }
     let identity = read_identity(db, version)?;
     let (options, epoch) = match expected {
-        OpenIdentity::InitialEpoch(options) => (options, 1),
+        OpenIdentity::InitialEpoch(options) => (options, INITIAL_EPOCH),
         OpenIdentity::Marker(marker) => (
             OpenOptions {
                 installation_id: Some(marker.installation_id),
@@ -971,13 +974,13 @@ fn inspect_existing(
         ),
     };
     check_identity(identity, options)?;
+    check_local_state(db, identity)?;
     if identity.epoch != epoch {
         return Err(OpenError::ForeignEpoch {
             expected: epoch,
             found: identity.epoch,
         });
     }
-    check_local_state(db, identity)?;
     Ok((version, identity))
 }
 
@@ -994,13 +997,20 @@ fn check_local_state(db: &Connection, identity: StoreMarker) -> Result<(), OpenE
         #[cfg(test)]
         None,
     );
+    let committed = installation_epoch(&rows).map_err(OpenError::Storage)?;
+    if committed != identity.epoch {
+        return Err(OpenError::EpochStateMismatch {
+            marker: identity.epoch,
+            committed,
+        });
+    }
     // A row that cannot be read or decoded is a storage error; a readable row
     // of the wrong type or for another installation is a corrupt database.
     let installation = rows
         .get(&RecordKey::Subject(Subject::Installation))
         .map_err(OpenError::Storage)?;
     match installation {
-        None => Ok(()),
+        None if committed == INITIAL_EPOCH => Ok(()),
         Some(Record::Resource(Resource::Installation(installation)))
             if installation.id == identity.installation_id =>
         {
@@ -1023,7 +1033,7 @@ fn read_identity(db: &Connection, version: u32) -> Result<StoreMarker, OpenError
             .map_err(|_| OpenError::InvalidSchema)?,
         node_id: Uuid::from_slice(&node_id).map_err(|_| OpenError::InvalidSchema)?,
         epoch: if version < 3 {
-            1
+            INITIAL_EPOCH
         } else {
             let epoch = db
                 .query_row(
