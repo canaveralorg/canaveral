@@ -44,6 +44,56 @@ pub fn lease_admission(
         .map(|record| record.admission()))
 }
 
+/// Inspect one key of a complete transactional inventory. Check the permit
+/// index in both directions so an orphan cannot hide an execution. Emit each
+/// ledger once, including retired rows whose last grant can still be draining.
+pub fn lease_inventory_row(
+    reader: &dyn Reader,
+    key: &RecordKey,
+) -> StorageResult<Option<LeaseLedger>> {
+    let view = OwnerView::reader(reader);
+    match key {
+        RecordKey::LeaseAdmission(id) => {
+            let entry = view.get(id)?.ok_or(StoreError::Corrupt)?;
+            let admission = entry.admission();
+            if id.get() != admission.execution.execution_generation
+                || view.get(&PermitId::new(admission.permit_id))? != Some(id.get())
+            {
+                return Err(StoreError::Corrupt);
+            }
+            Ok(Some(entry))
+        }
+        RecordKey::LeasePermit(permit) => {
+            let id = view.get(permit)?.ok_or(StoreError::Corrupt)?;
+            let entry = ledger(&view, id)?.ok_or(StoreError::Corrupt)?;
+            if entry.admission().permit_id != permit.get() {
+                return Err(StoreError::Corrupt);
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// A restored grant must still name a live ledger and the same permit.
+/// Retired or superseded grants cannot be restored as active receipts.
+pub fn check_inventory_grant(
+    reader: &dyn Reader,
+    request: &LeaseRenewal,
+    term: u64,
+) -> StorageResult<()> {
+    let key = RecordKey::LeaseAdmission(AdmissionId::new(request.execution.execution_generation));
+    let entry = lease_inventory_row(reader, &key)?.ok_or(StoreError::Corrupt)?;
+    if entry.retired()
+        || entry.admission().execution != request.execution
+        || request.duration_nanos != LEASE_DURATION_NS
+        || !matches!(entry.record(request, term)?, Err(ErrorCode::AlreadyExists))
+    {
+        return Err(StoreError::Corrupt);
+    }
+    Ok(())
+}
+
 /// The lease ledger of an execution, retired or not.
 pub(crate) fn ledger(
     view: &OwnerView<'_>,
@@ -658,6 +708,34 @@ mod tests {
             required_revocation: 0,
             roster: position,
             voter_keys_digest: [15; 32],
+        }
+    }
+
+    #[test]
+    fn lease_inventory_checks_both_keys_and_retains_retired_rows() {
+        let admission = admission();
+        let id = admission.execution.execution_generation;
+        let key = RecordKey::LeaseAdmission(AdmissionId::new(id));
+        let index = RecordKey::LeasePermit(PermitId::new(admission.permit_id));
+        let mut ledger = LeaseLedger::new(admission);
+        for retired in [false, true] {
+            if retired {
+                ledger.retire();
+            }
+            let mut tx = rows();
+            tx.put(key.clone(), Record::LeaseLedger(Box::new(ledger)))
+                .unwrap();
+            assert_eq!(lease_inventory_row(&tx, &key), Err(StoreError::Corrupt));
+            tx.put(index.clone(), Record::LeaseExecution(id)).unwrap();
+            assert_eq!(lease_inventory_row(&tx, &key), Ok(Some(ledger)));
+            assert_eq!(lease_inventory_row(&tx, &index), Ok(None));
+            let alias = RecordKey::LeasePermit(PermitId::new(admission.permit_id + 1));
+            tx.put(alias.clone(), Record::LeaseExecution(id)).unwrap();
+            assert_eq!(lease_inventory_row(&tx, &alias), Err(StoreError::Corrupt));
+            tx.put(index.clone(), Record::LeaseExecution(Uuid::nil()))
+                .unwrap();
+            assert_eq!(lease_inventory_row(&tx, &key), Err(StoreError::Corrupt));
+            assert_eq!(lease_inventory_row(&tx, &index), Err(StoreError::Corrupt));
         }
     }
 
