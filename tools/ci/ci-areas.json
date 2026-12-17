@@ -322,6 +322,9 @@
     "core/lease-proofs": [
       "lease-model"
     ],
+    "core/lease-loss-composition": [
+      "lease-model"
+    ],
     "core/lease-projection": [
       "lease-model"
     ],
