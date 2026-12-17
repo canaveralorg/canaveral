@@ -21,6 +21,7 @@ cleanup() {
   if [[ -n $child ]]; then kill "$child" >/dev/null 2>&1 || true; fi
   if ((result != 0)); then
     cat "$root/test.log" 2>/dev/null || true
+    sudo find "$state/vm" -name launch-failure.json -type f -print -exec cat {} \; 2>/dev/null || true
     sudo journalctl -u "$service" --no-pager -n 60 || true
   fi
   sudo systemctl stop "$service" >/dev/null 2>&1 || true
