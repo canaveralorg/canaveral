@@ -550,7 +550,7 @@ impl Listener {
         if self.bound_address().is_none() {
             return Err(local("ordinary_renewal_requires_enrolment_listener"));
         }
-        let lane = renewal::Lane::for_single_voter(store)
+        let lane = renewal::Lane::for_fixed_roster(store)
             .await
             .map_err(|error| local(error.condition()))?;
         self.renewal = OrdinaryRenewal::FixedEpoch;

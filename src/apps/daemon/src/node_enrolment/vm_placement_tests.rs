@@ -1,5 +1,5 @@
 use super::super::renewal_replication_tests::{
-    connect_heartbeat, elected, four_vm_voters, send_heartbeat, TestVoter, CLUSTER,
+    connect_heartbeat, elected, four_vm_voters, renew_over_mtls, send_heartbeat, TestVoter, CLUSTER,
 };
 use super::*;
 use crate::node_enrolment::{first_placement::VmClaim, member};
@@ -32,7 +32,7 @@ async fn control_commits_the_reserved_vm_run_before_launch_and_renews_it_over_mt
         ..
     } = RenewalFixture::start().await;
     let endpoint = listener.local_addr().unwrap();
-    let lane = Arc::new(renewal::Lane::for_single_voter(&store).await.unwrap());
+    let lane = Arc::new(renewal::Lane::for_fixed_roster(&store).await.unwrap());
     let state = MemberState::placement_fixture(endpoint, authority.certificate, issued)
         .with_placement_checkpoint(checkpoint.clone());
     let object = host_vm(subject, 0);
@@ -188,7 +188,7 @@ async fn a_lost_vm_start_grant_can_be_abandoned_after_supervisor_restart() {
         ..
     } = RenewalFixture::start().await;
     let endpoint = listener.local_addr().unwrap();
-    let lane = Arc::new(renewal::Lane::for_single_voter(&store).await.unwrap());
+    let lane = Arc::new(renewal::Lane::for_fixed_roster(&store).await.unwrap());
     let state = MemberState::placement_fixture(endpoint, authority.certificate, issued)
         .with_placement_checkpoint(checkpoint.clone());
     let object = host_vm(subject, 0);
@@ -446,6 +446,23 @@ impl VmClient {
         })
         .await
     }
+
+    async fn authorize_with_quorum(&self, store: &SqliteStore, claim: VmClaim) -> placement::Reply {
+        tokio::time::timeout(2 * DEADLINE, async {
+            loop {
+                match self.authorize(claim).await {
+                    Ok(reply) => return reply,
+                    Err(Failure::Api(ErrorCode::Unavailable)) => {
+                        wait_for_fixture_quorum(store).await
+                    }
+                    Err(error) => panic!("VM placement failed: {error:?}"),
+                }
+            }
+        })
+        .await
+        .expect("a majority did not authorize the original VM claim within the fixture deadline")
+    }
+
     async fn report(&self, stop: &placement::VmStop) -> Result<(), Failure> {
         let nonce = Uuid::new_v4();
         let reply = self
@@ -607,6 +624,47 @@ impl LiveRun<'_> {
     }
 }
 
+async fn renew_with_quorum(
+    store: &SqliteStore,
+    state: &MemberState,
+    key: &KeyPair,
+    request: Heartbeat,
+    clock: &BootClock,
+) -> VerifiedEnvelope {
+    let mut worker = member::HeartbeatWorker::default();
+    tokio::time::timeout(DEADLINE, async {
+        loop {
+            if let Some(reply) =
+                member::submit_heartbeat(state, key, request, Some(clock), &mut worker).await
+            {
+                return reply;
+            }
+            worker.check_transient_renewal_failure();
+            // A healthy roster can briefly lose contact under load. Like the
+            // host worker, retry the same challenge and keep its send stamp.
+            // Drive a quorum read on the expected leader before resubmitting.
+            wait_for_fixture_quorum(store).await;
+        }
+    })
+    .await
+    .expect("a majority did not renew the original heartbeat within the fixture deadline")
+}
+
+async fn wait_for_fixture_quorum(store: &SqliteStore) {
+    let local = store.marker().node_id;
+    let mut tick = tokio::time::interval(Duration::from_millis(20));
+    loop {
+        tick.tick().await;
+        if store
+            .leader_barrier()
+            .await
+            .is_ok_and(|barrier| barrier.leader.node_id == local)
+        {
+            return;
+        }
+    }
+}
+
 async fn supervise_during(
     store: &SqliteStore,
     client: &VmClient,
@@ -659,16 +717,6 @@ async fn supervise_during(
         serial_log: false,
         agent_channel: true,
         additional_devices: vec![],
-    };
-    let trust = if trust.configuration().roster.keys.len() == 4 {
-        // The ordinary setup must still reject even a valid four-voter checkpoint.
-        assert!(host
-            .prepare_for_renewal(&*driver, work, &spec, &trust)
-            .is_err());
-        assert!(driver.list().unwrap().is_empty());
-        HostRenewalTrust::for_vm_lab(checkpoint).unwrap()
-    } else {
-        trust
     };
     host.prepare_for_renewal(&*driver, work, &spec, &trust)
         .unwrap();
@@ -727,7 +775,8 @@ async fn supervise_during(
             "invalid {field}, refusal {error:?}"
         );
     }
-    let placement::Reply::Authority { grant } = contact(claim).await.unwrap() else {
+    let placement::Reply::Authority { grant } = client.authorize_with_quorum(store, claim).await
+    else {
         panic!("no VM authority")
     };
     let (admission, verified) = grant
@@ -743,7 +792,9 @@ async fn supervise_during(
         retry: true,
         ..claim
     };
-    let placement::Reply::Authority { grant: second } = contact(retry).await.unwrap() else {
+    let placement::Reply::Authority { grant: second } =
+        client.authorize_with_quorum(store, retry).await
+    else {
         panic!("no retry authority")
     };
     assert_eq!(
@@ -816,15 +867,7 @@ async fn supervise_during(
         );
         driver.advance(Duration::from_nanos(advance));
         let next = transport.record_request(None).await.unwrap().unwrap();
-        let reply = member::submit_heartbeat(
-            state,
-            key,
-            next,
-            Some(&clock),
-            &mut member::HeartbeatWorker::default(),
-        )
-        .await
-        .unwrap();
+        let reply = renew_with_quorum(store, state, key, next, &clock).await;
         let Message::Grant(renewal) = reply.message() else {
             panic!("renewal refused")
         };
@@ -1020,7 +1063,7 @@ async fn drained_vm_moves_between_enrolled_hosts_only_after_the_exact_remote_sto
         .await
         .work();
     let destination_revision = ensure_vm_capacity(&store, operator, destination.subject).await;
-    let lane = Arc::new(renewal::Lane::for_single_voter(&store).await.unwrap());
+    let lane = Arc::new(renewal::Lane::for_fixed_roster(&store).await.unwrap());
     let (stop, server) =
         serve_renewal_listener(listener, store.clone(), directory.path().to_owned(), lane);
     let (first, renewed, admitted, first_claim) =
@@ -1220,7 +1263,7 @@ async fn four_voters_accept_abandonment_after_the_initial_grant() {
     let voter = &mut voters[leader];
     let listener = voter.listener.take().unwrap();
     let endpoint = listener.local_addr().unwrap();
-    let lane = Arc::new(renewal::Lane::for_vm_lab(store).await.unwrap());
+    let lane = Arc::new(renewal::Lane::for_fixed_roster(store).await.unwrap());
     let (stop, server) = serve_renewal_listener(
         listener,
         store.clone(),
@@ -1598,11 +1641,7 @@ async fn start_four_voter_lab() -> FourVoterLab {
     let mut lanes = Vec::new();
     let mut addresses = Vec::new();
     for (store, voter) in stores.iter().zip(&mut voters) {
-        assert!(matches!(
-            renewal::Lane::for_single_voter(store).await,
-            Err(renewal::StartupRefusal::RequiresSingleVoter)
-        ));
-        let lane = Arc::new(renewal::Lane::for_vm_lab(store).await.unwrap());
+        let lane = Arc::new(renewal::Lane::for_fixed_roster(store).await.unwrap());
         assert!(lane.permits_placement(&roster, LeaseBinding::Vm));
         for different in &changed {
             assert!(!lane.permits_placement(different, LeaseBinding::Vm));
@@ -1702,6 +1741,25 @@ async fn four_voter_move(cut: Cut) {
         async |live, mut last_granted, admission| {
             if cut == Cut::AfterDrain {
                 return last_granted;
+            }
+            if cut == Cut::OneWay {
+                use canaveral_store::replication::{
+                    ControlEndpoints, MembershipChange, MembershipError, MembershipIntent,
+                };
+                assert_eq!(
+                    store
+                        .prepare_membership(MembershipIntent {
+                            operation_id: Uuid::new_v4(),
+                            expected_revision: authority.membership,
+                            change: MembershipChange::UpdateEndpoints {
+                                identity: voters[old].subject.replication_identity(),
+                                endpoints: ControlEndpoints::default(),
+                                leaf_spki: None,
+                            },
+                        })
+                        .await,
+                    Err(MembershipError::PolicyRefused)
+                );
             }
             let (mut new, refused) = partition
                 .refuse_heartbeat(cut, live.transport, last_granted, admission, work)
@@ -1830,7 +1888,18 @@ async fn four_voter_move(cut: Cut) {
             .unwrap(),
         Some(evidence)
     );
-    successor.sign_renewal(&confirmed, |_, _| ()).await.unwrap();
+
+    tokio::time::timeout(DEADLINE, async {
+        loop {
+            match successor.sign_renewal(&confirmed, |_, _| ()).await {
+                Ok(()) => return,
+                Err(RenewalError::MajorityContactStale) => wait_for_fixture_quorum(successor).await,
+                Err(error) => panic!("successor could not sign the confirmed heartbeat: {error:?}"),
+            }
+        }
+    })
+    .await
+    .expect("successor did not sign the confirmed heartbeat within the fixture deadline");
 
     partition.split(&[]);
     tokio::time::timeout(2 * DEADLINE, async {

@@ -51,18 +51,20 @@ async fn grant(
         .await
         .unwrap();
     assert_eq!(receipt.outcome, Applied::Empty.into());
-    let expected = command.clone();
     let position = receipt.applied;
     group.gates[2]
         .renewal_clock_step
         .store(1, Ordering::Release);
-    store
-        .sign_renewal(&receipt, move |proof, applied| {
-            assert_eq!(proof.confirmation, position);
-            assert_eq!(applied, &expected);
-        })
-        .await
-        .unwrap();
+    sign_after_fixture_quorum(store, issuer, async || {
+        let expected = command.clone();
+        store
+            .sign_renewal(&receipt, move |proof, applied| {
+                assert_eq!(proof.confirmation, position);
+                assert_eq!(applied, &expected);
+            })
+            .await
+    })
+    .await;
     group.gates[2]
         .renewal_clock_step
         .store(0, Ordering::Release);

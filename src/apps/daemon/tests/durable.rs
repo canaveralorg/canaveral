@@ -728,6 +728,7 @@ async fn system_install_contract() {
             "observedAt",
             "raftLeader",
             "raftRunning",
+            "renewalRosterPin",
             "schemaVersion",
             "sizeBytes",
             "snapshotBuildFailures",
@@ -1016,7 +1017,7 @@ async fn first_voter_enrols_as_host_and_reopens_with_ordinary_renewal() {
     .unwrap();
     assert_eq!(rejected.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&rejected.stderr)
-        .contains("ordinary_renewal_requires_single_voter"));
+        .contains("ordinary_renewal_requires_stable_voter"));
     daemon.kill().await;
 
     let restarted = Daemon::from_child(
@@ -2347,7 +2348,7 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
         replicas.swap(0, 1);
     }
     let (mut second, second_raft, second_enrolment) = replicas.pop().unwrap();
-    let (survivor, _, _) = replicas.pop().unwrap();
+    let (survivor, survivor_raft, survivor_enrolment) = replicas.pop().unwrap();
     let (surviving_work, host) = if seed & 2 != 0 {
         (&hosts[1], &hosts[0])
     } else {
@@ -2622,6 +2623,59 @@ async fn three_daemons_grow_and_fence_lost_quorum() {
     let replacement: Value = serde_json::from_slice(&joined.stdout).unwrap();
     assert_eq!(replacement["nodeId"], retired);
     assert_eq!(replacement["incarnation"], 2);
+    let fixed = revision(status);
+    let second_api = second.address.port();
+    let survivor_api = survivor.address.port();
+    second.stop("-TERM").await;
+    survivor.stop("-TERM").await;
+    let enable = |work: &WorkingDirectory, api, raft, join| {
+        Daemon::command(work, api)
+            .args([
+                "--replication-bind",
+                &format!("127.0.0.1:{raft}"),
+                "--enrolment-bind",
+                &format!("127.0.0.1:{join}"),
+                "--ordinary-renewal",
+                "true",
+                "--renewal-freshness-seconds",
+                "3",
+            ])
+            .spawn()
+            .unwrap()
+    };
+    // Both promoted replicas can pin from durable state on a cold start.
+    let (second, survivor) = tokio::join!(
+        Daemon::from_child(enable(host, second_api, second_raft, second_enrolment)),
+        Daemon::from_child(enable(
+            surviving_work,
+            survivor_api,
+            survivor_raft,
+            survivor_enrolment
+        )),
+    );
+    for work in [host, surviving_work] {
+        timeout(TIMEOUT, async {
+            loop {
+                let status = work.local_status().await;
+                let pin = &status["renewalRosterPin"];
+                if !pin.is_null() {
+                    assert_eq!(pin["revision"], fixed);
+                    assert_eq!(pin["membershipChanged"], false);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("fixed roster pin missing from local status");
+    }
+    let refused = follow(
+        vec![second.address, survivor.address],
+        Uuid::new_v4(),
+        json!({"action":"prepare","expectedRevision":fixed,"change":change}),
+    )
+    .await;
+    assert_eq!(refused.status(), 403, "{}", refused.text().await.unwrap());
     second.stop("-TERM").await;
     survivor.stop("-TERM").await;
     eprintln!(
