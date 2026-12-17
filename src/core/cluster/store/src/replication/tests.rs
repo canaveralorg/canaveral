@@ -2,6 +2,7 @@ use super::*;
 mod grant_recovery;
 mod liveness;
 mod loss_inventory;
+mod mesh_fencing;
 mod tls_processes;
 use crate::{
     tests::{bootstrap, edit, leader_test_command, read_installation, sign_in_command},

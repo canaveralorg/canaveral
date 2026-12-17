@@ -102,6 +102,7 @@
     "canaveral-domain::cluster_records": "cluster",
     "canaveral-domain::container": "composition converted",
     "canaveral-domain::container_output": "container converted",
+    "canaveral-domain::mesh_authority": "cluster",
     "canaveral-domain::model": "unsplit foundation identity cluster environment compute container network storage CVRL-108",
     "canaveral-domain::network": "network converted",
     "canaveral-domain::operation": "identity converted",

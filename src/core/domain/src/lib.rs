@@ -7,6 +7,7 @@ mod apply;
 mod boundary_fixtures;
 mod cluster_records;
 mod container;
+mod mesh_authority;
 mod model;
 pub mod network;
 mod operation;
@@ -99,6 +100,7 @@ pub use container::{
     ServiceSpec, VisitAction, VisitPlacement, MAX_SERVICE_CONTAINERS, MAX_SERVICE_REPLICAS,
     SERVICE_ENDPOINT_CONSUMER_MARGIN_SECONDS, SERVICE_OBSERVATION_STALE_SECONDS,
 };
+pub use mesh_authority::{MeshFences, MeshReadBack, MeshRevocation};
 pub use model::{
     issuer_deadline, Applied, Collection, Command, CommandV2, ErrorCode, Fingerprint, Mutation,
     Object, Operation, Outcome, Problem, ProjectScope, Resource, Timestamp, Version,

@@ -138,7 +138,7 @@ impl<'a> Machine<'a> {
             publish_new_key: true,
             previous_public: None,
             floor: self.running.floor,
-            applied: self.running.applied,
+            applied: self.running.committed_read_back(),
         }
     }
 

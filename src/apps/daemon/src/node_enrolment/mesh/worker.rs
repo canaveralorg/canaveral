@@ -384,7 +384,7 @@ mod native {
                     turn: Turn {
                         nonce: running.challenge(),
                         floor: running.floor,
-                        applied: running.applied,
+                        applied: running.committed_read_back(),
                     },
                 },
                 Call::Apply { mut plan } => {

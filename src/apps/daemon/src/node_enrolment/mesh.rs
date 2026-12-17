@@ -32,7 +32,7 @@ fn worker_error(stage: &'static str, error: &canaveral_mesh::MeshError) {
     }
 }
 #[cfg(any(test, target_os = "linux"))]
-const GRANT_DURATION: Duration = Duration::from_secs(20);
+const GRANT_DURATION: Duration = canaveral_store::replication::MESH_LEASE_DURATION;
 /// First wait after a failed repair; it doubles per consecutive failure.
 #[cfg(any(test, target_os = "linux"))]
 const REPAIR_RETRY_FIRST: Duration = Duration::from_secs(2);
@@ -198,6 +198,8 @@ pub(super) struct Request {
     pub publish_new_key: bool,
     pub previous_public: Option<[u8; 32]>,
     pub floor: Option<u64>,
+    /// Committed plan position covered by verified native enforcement. A
+    /// newer plan with the same projection can be above the journal floor.
     pub applied: Option<u64>,
 }
 
@@ -271,7 +273,7 @@ pub(super) fn replacement(
     if request.nonce.is_nil()
         || !valid_mesh_endpoint(request.endpoint)
         || request.public_key == [0; 32]
-        || request.applied > request.floor
+        || (request.applied.is_some() && request.floor.is_none())
     {
         return Err(invalid());
     }
@@ -565,6 +567,10 @@ struct RepairRetry {
 
 #[cfg(any(test, target_os = "linux"))]
 impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
+    fn committed_read_back(&self) -> Option<u64> {
+        self.observed_revision.max(self.applied)
+    }
+
     fn challenge(&mut self) -> Uuid {
         let nonce = Uuid::new_v4();
         self.challenge = Some(Challenge {
@@ -620,7 +626,6 @@ impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
             // A newer plan replaces any repair in progress.
             self.retry = RepairRetry::default();
         }
-        self.observed_revision = Some(plan.revision);
         let stamp = self.mesh.enforced().ok_or(Refusal::NotEnforced)?;
         // Installation and read-back can outlast the previous deadline.
         let deadline = self.check_challenge(&challenge)?;
@@ -633,6 +638,7 @@ impl<A: Adapter, C: ContinuousClock + Copy, S: RevisionStore> Running<A, C, S> {
             }))
             .map_err(Refusal::Gate)?;
         self.deadline = Some(deadline);
+        self.observed_revision = Some(plan.revision);
         Ok(stamp)
     }
 

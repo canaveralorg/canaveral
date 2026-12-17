@@ -194,6 +194,7 @@ pub struct ControlSnapshot {
     pub epoch: u64,
     pub cursor: Cursor,
     pub nodes: Vec<canaveral_domain::Node>,
+    pub mesh_fences: canaveral_domain::MeshFences,
 }
 
 impl Configuration {
@@ -747,6 +748,7 @@ impl SqliteStore {
                     epoch: local.epoch,
                     cursor: observation.cursor,
                     nodes,
+                    mesh_fences: canaveral_domain::persistence::mesh_fences(rows)?,
                 }))
             })
             .await
