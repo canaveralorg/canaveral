@@ -266,6 +266,14 @@ already fenced) and a rejected one write no receipt and no state; they are
 answered from existing state. A retry of the first completion with its
 operation ID still replays while that receipt lasts.
 
+**A VM admission survives uncertain observations.** An empty dispatch
+log alone cannot clear an admitted run. Its owner must settle any pending
+start before attesting to a stop or absence. An accepted terminal report
+retires the admission for that exact permit. A historical stop can still
+have a live admission. A new validated stop operation repairs it, as does
+release or replacement of the confirmed permit. Replaying a stored
+receipt remains read-only.
+
 **Capacity returns are always admitted.** No other command class can fill
 the terminal budget, so no volume of scheduler, observation or ordinary
 commands can refuse a terminal command. The budget is still bounded,

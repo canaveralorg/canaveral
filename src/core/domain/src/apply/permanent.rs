@@ -229,12 +229,22 @@ fn confirmed_stop(
     let Some(permit) = report_permit(reader, object, replica)? else {
         return Ok(true);
     };
-    if value.observed.iter().any(|report| {
+    if let Some(report) = value.observed.iter().find(|report| {
         report.replica == replica
             && report.permit_id == permit.id
             && report.state == ReplicaState::Stopped
     }) {
-        return Ok(true);
+        let work = PermanentWork {
+            object,
+            replica,
+            permit,
+        };
+        if report.stop_evidence == Some(StopEvidence::ExitConfirmed)
+            || crate::cluster_records::live_vm_admission(&OwnerView::reader(reader), work)?
+                .is_none()
+        {
+            return Ok(true);
+        }
     }
     Ok(execution_fenced(reader, permit)?)
 }
@@ -246,6 +256,38 @@ fn execution_fenced(reader: &impl Reader, permit: ReportPermit) -> StorageResult
                 .get(&RecordKey::PermanentExecutionFence(permit.id))?
                 .is_some(),
     )
+}
+
+/// Release follows either confirmed exclusion or the stop check below.
+/// Resolve the pre-release reservation before its assignment is pruned.
+/// A prior permit can still belong to another host during a move.
+pub(super) fn retire_released_vm(
+    plan: &mut Plan,
+    reader: &impl Reader,
+    workload: Uuid,
+    node: NodeActor,
+) -> StorageResult<()> {
+    let Some(Record::PermanentReservation(reservation)) =
+        reader.get(&RecordKey::PermanentReservation(workload))?
+    else {
+        return Ok(());
+    };
+    let object = reservation.object;
+    let replica = reservation.replica;
+    if let Some(permit) =
+        report_permit(reader, object, replica)?.filter(|permit| permit.node == node)
+    {
+        retire_vm_admission(
+            plan,
+            reader,
+            PermanentWork {
+                object,
+                replica,
+                permit,
+            },
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn ensure_permanent_stopped(reader: &impl Reader, workload: Uuid) -> Decision<()> {
@@ -294,6 +336,15 @@ fn ensure_unbound(
             return Err(ErrorCode::PermanentBusy.into());
         }
         if let Some(permit) = report_permit(reader, object, replica)? {
+            retire_vm_admission(
+                plan,
+                reader,
+                PermanentWork {
+                    object,
+                    replica,
+                    permit,
+                },
+            )?;
             plan.put(
                 RecordKey::PermanentExecutionFence(permit.id),
                 Record::Pruned,
@@ -680,6 +731,21 @@ pub(super) fn cleanup_run_view(
     cleanup_run(reader, work)?.ok_or(ErrorCode::NotFound.into())
 }
 
+/// Stage only on an accepted terminal transition. A raw driver stop,
+/// exit or uncertain absence does not prove that the permit is finished.
+fn retire_vm_admission(
+    plan: &mut Plan,
+    reader: &impl Reader,
+    work: PermanentWork,
+) -> StorageResult<()> {
+    if let Some(retirement) =
+        crate::cluster_records::vm_admission_retirement(&plan.view(reader), work)?
+    {
+        plan.stage(retirement);
+    }
+    Ok(())
+}
+
 fn validate_report(
     reader: &impl Reader,
     object: Object,
@@ -1024,6 +1090,12 @@ fn accept_observation(
         Absent | Stopped if live && sample.uncertain_if_live => Some(ReplicaState::Uncertain),
         _ => None,
     };
+    if state == Some(ReplicaState::Stopped)
+        && run.first_dispatch.is_none()
+        && crate::cluster_records::live_vm_admission(&plan.view(reader), work)?.is_some()
+    {
+        return Err(ErrorCode::PermanentBusy.into());
+    }
     let changed = state.is_some_and(|state| {
         previous.is_none_or(|last| {
             last.state != state
@@ -1060,6 +1132,7 @@ fn accept_observation(
         }
     }
     if state == Some(ReplicaState::Stopped) {
+        retire_vm_admission(plan, reader, work)?;
         storage::mark_stopped(plan, reader, work)?;
     }
     // A definite observation clears a matching hold only after all report
@@ -1144,8 +1217,12 @@ fn change_run(
         if run.work != work {
             return Err(ErrorCode::PermanentReportAuthority.into());
         }
-    } else if !matches!(change, RunChange::Update(PermanentRunUpdate::Track { .. }))
-        || report_permit(reader, work.object, work.replica)? != Some(work.permit)
+    } else if !matches!(
+        change,
+        RunChange::Update(
+            PermanentRunUpdate::Track { .. } | PermanentRunUpdate::AbandonVmStart { .. }
+        )
+    ) || report_permit(reader, work.object, work.replica)? != Some(work.permit)
     {
         return Err(ErrorCode::PermanentReportAuthority.into());
     }
@@ -1158,19 +1235,19 @@ fn change_run(
         sample: None,
         exit: None,
     });
-    if before.is_none() {
-        if runs.len() >= MAX_TRACKED_RUNS {
-            return Err(ErrorCode::PermanentBusy.into());
-        }
-        plan.put(run_key(work), Record::PermanentWork(work));
-    }
     let reported = has_run_report(value, work);
     let (after, report_changed, freshness_changed) =
         apply_run_update(plan, reader, Some(value), run, change, reported)?;
     if after == before {
-        return Ok(false);
+        return Ok(before.is_none() && report_changed);
     }
     if let Some(run) = after {
+        if before.is_none() {
+            if runs.len() >= MAX_TRACKED_RUNS {
+                return Err(ErrorCode::PermanentBusy.into());
+            }
+            plan.put(run_key(work), Record::PermanentWork(work));
+        }
         runs.insert(work.permit.id, run);
     } else {
         plan.put(run_key(work), Record::Pruned);
@@ -1218,6 +1295,40 @@ fn apply_run_update(
         _ => ExitObservation::Member,
     };
     let update = match change {
+        RunChange::Update(PermanentRunUpdate::AbandonVmStart { execution }) => {
+            let Some(value) = value.as_ref() else {
+                return Err(ErrorCode::PermanentReportAuthority.into());
+            };
+            if value.spec.kind() != PermanentKind::Vm
+                || work.permit.protection != PermanentProtection::Local
+                || work.permit.reservation_revision.is_none()
+                || report_permit(reader, work.object, work.replica)? != Some(work.permit)
+                || execution.node != work.node()
+                || execution.workload_id != permanent_assignment(work.object, work.replica)
+                || execution.generation != work.generation()
+                || execution.epoch != LEASE_EPOCH
+                || execution.execution_generation.is_nil()
+                || execution.boot_origin.is_nil()
+                || execution.supervisor_origin == 0
+                || !matches!(
+                    reader.get(&RecordKey::Subject(Subject::Installation))?,
+                    Some(Record::Resource(Resource::Installation(installation)))
+                        if installation.id == execution.installation_id
+                )
+                || crate::cluster_records::live_vm_admission(&plan.view(reader), work)?
+                    .is_some_and(|entry| entry.admission().execution != execution)
+            {
+                return Err(ErrorCode::PermanentReportAuthority.into());
+            }
+            if !unobserved || run.hold.is_some() {
+                return Err(ErrorCode::PermanentBusy.into());
+            }
+            // A committed stop also makes a delayed first admission for this
+            // permit ineligible if the original request never reached apply.
+            retire_vm_admission(plan, reader, work)?;
+            run.retiring = true;
+            PermanentRunUpdate::Cleaned
+        }
         RunChange::Update(update) => update,
         RunChange::RemoteExit(sample) => {
             // A remote exit receipt follows confirmed host cleanup. A
@@ -1280,6 +1391,7 @@ fn apply_run_update(
         }
     };
     let after = match update {
+        PermanentRunUpdate::AbandonVmStart { .. } => unreachable!("checked above"),
         PermanentRunUpdate::Track { retiring } => {
             if retiring && !run.retiring {
                 run.retiring = true;
@@ -1351,6 +1463,14 @@ fn apply_run_update(
             {
                 return Err(ErrorCode::PermanentBusy.into());
             }
+            // An admission may already have returned a signed start to a
+            // protected VM owner. An empty local run log alone cannot
+            // establish absence in that case.
+            if unobserved
+                && crate::cluster_records::live_vm_admission(&plan.view(reader), work)?.is_some()
+            {
+                return Err(ErrorCode::PermanentBusy.into());
+            }
             if value.is_some()
                 && unobserved
                 && report_permit(reader, work.object, work.replica)? == Some(work.permit)
@@ -1378,6 +1498,7 @@ fn apply_run_update(
                 project_report(value, report);
                 report_changed = true;
             }
+            retire_vm_admission(plan, reader, work)?;
             storage::mark_stopped(plan, reader, work)?;
             plan.stage(container::stage_health(work.permit.id, None));
             None
@@ -2321,6 +2442,17 @@ pub(super) fn prepare(
                 if !confirmed_stop(reader, object, &value, *replica)? {
                     return Err(ErrorCode::PermanentBusy.into());
                 }
+                // A stop or fence committed before VM retirement was
+                // introduced may still have a live admission.
+                retire_vm_admission(
+                    &mut plan,
+                    reader,
+                    PermanentWork {
+                        object,
+                        replica: *replica,
+                        permit: previous,
+                    },
+                )?;
                 plan.put(
                     RecordKey::PermanentExecutionFence(previous.id),
                     Record::Pruned,
@@ -2367,24 +2499,27 @@ pub(super) fn prepare(
         ReportPermanent { report, .. } => {
             let (actor, permit) = report_authority.ok_or(StoreError::Corrupt)?;
             validate_report(reader, object, &value, actor, permit, report, true)?;
-            if report.state == ReplicaState::Stopped && has_reported_stop(&value, report) {
-                return Ok(Plan::new(Applied::Resource(Resource::Permanent(Box::new(
-                    value,
-                )))));
+            let work = PermanentWork {
+                object,
+                replica: report.replica,
+                permit,
+            };
+            if report.state == ReplicaState::Stopped {
+                if report.stop_evidence != Some(StopEvidence::ExitConfirmed)
+                    && crate::cluster_records::live_vm_admission(&plan.view(reader), work)?
+                        .is_some()
+                {
+                    return Err(ErrorCode::PermanentReportAuthority.into());
+                }
+                retire_vm_admission(&mut plan, reader, work)?;
+                if has_reported_stop(&value, report) {
+                    plan.outcome = Applied::Resource(Resource::Permanent(Box::new(value)));
+                    return Ok(plan);
+                }
+                storage::mark_stopped(&mut plan, reader, work)?;
             }
             if report.state == ReplicaState::Ready {
                 container::readiness::require_ready(reader, object, &value, permit)?;
-            }
-            if report.state == ReplicaState::Stopped {
-                storage::mark_stopped(
-                    &mut plan,
-                    reader,
-                    PermanentWork {
-                        object,
-                        replica: report.replica,
-                        permit,
-                    },
-                )?;
             }
             project_report(&mut value, report.clone());
         }
@@ -2396,12 +2531,21 @@ pub(super) fn prepare(
             if permit.id != *permit_id {
                 return Err(ErrorCode::PermanentReportAuthority.into());
             }
+            retire_vm_admission(
+                &mut plan,
+                reader,
+                PermanentWork {
+                    object,
+                    replica: *replica,
+                    permit,
+                },
+            )?;
             if execution_revision(reader, RecordKey::PermanentFence(permit.node))? >= permit.id
                 || reader
                     .get(&RecordKey::PermanentExecutionFence(permit.id))?
                     .is_some()
             {
-                // Already fenced: the fact is recorded, nothing to write.
+                // The fence itself is already recorded.
                 return Ok(plan);
             }
             plan.put(

@@ -12,7 +12,8 @@ vars == <<s,step>>
 Voters == 1..3
 Host == 4
 Epoch == 1
-MaxEntries == CASE Scenario = "turnover" -> 7
+MaxEntries == CASE Scenario = "recovery" -> 9
+                [] Scenario = "turnover" -> 7
                 [] Scenario = "phased" -> 5
                 [] Scenario = "renewed" -> 4
                 [] OTHER -> 3
@@ -117,7 +118,7 @@ AppendRenewal ==
     /\ FreshPredecessor /\ s.send # NoSend
     /\ ~HasKind(LeaderLog,"loss")
     /\ (~HasKind(LeaderLog,"renewal") \/
-        (Scenario = "turnover" /\ Frontier = 2 /\ Last(LeaderLog).send < s.send))
+        (Scenario \in {"turnover","recovery"} /\ Frontier = 2 /\ Last(LeaderLog).send < s.send))
     /\ AppendLeader(Entry("renewal",s.term,Host,s.send))
 
 AppendLoss ==
@@ -143,7 +144,8 @@ AtLeastAsFresh(candidate,voter) ==
    is used to qualify the candidate. *)
 Elect(candidate,other) ==
     LET votes == {candidate,other} IN
-    /\ (s.term = 1 \/ (Scenario = "turnover" /\ s.term = 2))
+    /\ (s.term = 1 \/ (Scenario = "turnover" /\ s.term = 2) \/
+        (Scenario = "recovery" /\ s.term \in 2..3))
     /\ candidate # s.leader
     /\ MajorityOf(votes,Voters)
     /\ \A v \in votes: AtLeastAsFresh(candidate,v)
@@ -197,7 +199,8 @@ Receive(v) ==
         exact == report.through = LeaderLog
         eligible ==
             /\ (scoped \/ Mutation = "stale-receipt")
-            /\ (exact \/ (Mutation = "index-only-receipt" /\ Len(report.through) = Frontier))
+            /\ (exact \/ (Mutation = "index-only-receipt" /\ Len(report.through) = Frontier)
+                      \/ (Mutation = "short-receipt" /\ Prefix(report.through,LeaderLog)))
             /\ (Mutation = "duplicate-receipt" \/ v \notin Reporters(s.credits))
             /\ Len(s.credits) < 2
     IN /\ report # NoReport

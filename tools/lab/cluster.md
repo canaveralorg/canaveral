@@ -56,6 +56,16 @@ Keep the commit and the printed SHA-256 of `phase1.json` with the build
 evidence. The digest identifies trusted output. It cannot authenticate
 an unknown builder.
 
+To include the [renewal probe](#check-renewal-and-watchdog-expiry-on-both-hosts),
+use the following build command instead. The reviewed commit must contain
+both the lab harness and the separate-process supervisor test. The builder
+requires the exact ignored test in the daemon test binary. It leaves the
+release daemon and CLI unchanged.
+
+```bash
+bash tools/lab/build-phase1.sh "$COMMIT" --supervised
+```
+
 Copy the printed runtime directory to the Mac. Use the commit and digest
 from the trusted build log as `COMMIT` and `PIN`. Set `BUILD_DIR` to the
 local directory. Reuse the profile, home and running guests from the
@@ -77,8 +87,8 @@ binary="$runtime/canaverald"
 
 Staging requires a running, owned, provisioned slot with its recorded
 role and effective configuration. The Mac checks the pinned record, all
-four file sizes and digests, Linux ARM64 headers and the glibc 2.36
-floor. The record is limited to 64 KiB and the four executables together
+file sizes and digests, Linux ARM64 headers and the glibc 2.36
+floor. The record is limited to 64 KiB and all executables together
 to 256 MiB. The guest verifies all bytes before running version, state
 format, OpenAPI and test inventory probes as the lab user. It publishes
 the directory only after every check passes. A replay verifies the
@@ -146,6 +156,57 @@ leaves the VM reconciler inactive. Enrolment, protected dispatch,
 placement, movement and failover still require integrated runs. D106 also
 requires fault evidence and timestamps from both sides. D104 still governs
 release trials.
+
+## Check renewal and watchdog expiry on both hosts
+
+Use the supervised build above. Stage that build on both hosts and run
+the boot probe first. With operator approval for this KVM rehearsal,
+reuse the same media, manifest, pins and evidence directory. Run the
+hosts in sequence.
+
+```bash
+set -euo pipefail
+renewal=$(mktemp -d "$evidence/renewal.XXXXXXXX")
+for host in cnv-lab-h1 cnv-lab-h2; do
+  "$lab" renewal-probe "$host" "$PIN" "$IMAGE" "$IMAGE_SHA256" \
+    "$BUSYBOX" "$BUSYBOX_SHA256" "$BUILD_DIR/phase1.json" > "$renewal/$host.json"
+done
+jq -se --arg commit "$COMMIT" --arg pin "$PIN" '
+  length == 2 and (map(.guest) | sort == ["cnv-lab-h1","cnv-lab-h2"]) and
+  all(.[]; .commit == $commit and .build_sha256 == $pin and
+           (.result | endswith("::separate_supervisor_confirms_real_kvm_watchdog_halt passed")) and
+           .generation != null and .boot_clock_ns.halt_record != null) and
+  (map(.run_id) | unique | length == 2) and
+  (map(.generation) | unique | length == 2) and
+  (map([.kernel_sha256,.busybox_sha256,.initrd_sha256,.base_sha256,.marker,
+        .supervisor_sha256,.helper_sha256]) | unique | length == 1)
+' "$renewal/cnv-lab-h1.json" "$renewal/cnv-lab-h2.json"
+```
+
+The parent runs one SQLite voter and forwards grants over a local socket.
+The child supervises one stateless VM. After a successful renewal the
+parent closes its grant channel and stays alive to report the halt.
+Both test processes must pass. The parent checks that Control keeps the
+reservation until it commits the matching stop.
+
+The Mac checks the test and helper digests against the pinned manifest.
+Each receipt names the VM generation and stores boot-clock nanoseconds as
+decimal strings to preserve precision. Compare times within one receipt.
+
+| Observation | Check |
+| --- | --- |
+| Boot and renewal | The marker arrives within 30 seconds. At least 12 seconds separate the initial and renewal requests. |
+| Running | QEMU confirms that generation is running after the first deadline and before the renewed deadline, 90 seconds after the renewal request. |
+| Halt | With supervisor ticks withheld, the child sees the watchdog halt record and confirms the same generation stopped by the renewed deadline plus 2.2 seconds. These are observation times. |
+
+The transient service has a 420-second limit plus five seconds for
+shutdown. The host allows 510 seconds including transfer. On interruption
+check `canaveral-lab-renewal-<run_id>.service` in the guest. The worker's
+private `/tmp` maps to a per-run `.renewal-*` directory in the lab root.
+Keep any remaining state private for recovery and verify cleanup before
+reusing the guest. The probe exercises one local voter and an independent
+watchdog on each host. Neither run moves a workload between hosts or
+tests daemon death, partitions or failover.
 
 ## Provision and build
 

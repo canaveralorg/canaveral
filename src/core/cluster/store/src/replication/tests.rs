@@ -9203,6 +9203,66 @@ async fn oversized_keyed_renewal_is_rejected_without_stalling_apply() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn batched_retirement_rolls_back_and_removes_only_matching_signing_evidence() {
+    let group = Group::start_group(review_seed(412), 1, GateMode::Test, false).await;
+    let store = group.node(0);
+    let authority = store.leader_command_authority().await.unwrap();
+    loss_clock(&group.gates[0], 412, 10);
+    store
+        .pin_renewal_roster(authority.membership)
+        .await
+        .unwrap();
+    let mut receipts = Vec::new();
+    for index in 0..3 {
+        let key = Uuid::from_u128(62_000 + index);
+        let command = heartbeat_fixture(store, 9_500 + index, &format!("execution {key}"));
+        let receipt = store
+            .propose_leader_command(authority, command.clone())
+            .await
+            .unwrap();
+        assert!(store
+            .renewal_commit_evidence(receipt.applied)
+            .await
+            .unwrap()
+            .is_some());
+        receipts.push((key, command, receipt.applied));
+    }
+    let keys = [receipts[0].0, receipts[2].0];
+    let cutoff = store.renewal_cutoff().await.unwrap().unwrap();
+    for commit in [false, true] {
+        store
+            .database
+            .run(move |handle| {
+                let tx = handle.connection.transaction().unwrap();
+                super::renewal::retire(&tx, keys.into_iter())?;
+                if commit {
+                    tx.commit().unwrap();
+                } else {
+                    tx.rollback().unwrap();
+                }
+                Ok(())
+            })
+            .await
+            .unwrap();
+        for (key, command, position) in &receipts {
+            let found = store
+                .lookup_renewal_confirmation(authority.term, command)
+                .await;
+            let evidence = store.renewal_commit_evidence(*position).await.unwrap();
+            if commit && keys.contains(key) {
+                assert!(matches!(found, Err(RenewalError::ConfirmationUnavailable)));
+                assert_eq!(evidence, None);
+            } else {
+                assert_eq!(found.unwrap().applied, *position);
+                assert_eq!(evidence.unwrap().confirmation, *position);
+            }
+        }
+        assert_eq!(store.renewal_cutoff().await.unwrap(), Some(cutoff));
+    }
+    group.close().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn active_renewal_receipts_survive_churn_snapshot_and_restart_until_retired() {
     let seed = review_seed(306);
     eprintln!("seed {seed}: active execution confirmation retention");
