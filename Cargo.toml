@@ -6,7 +6,7 @@ exclude = ["src/apps/console"]
 resolver = "2"
 
 [workspace.package]
-version = "0.10.0-rc.1"
+version = "0.10.0"
 edition = "2021"
 license = "MIT"
 publish = false
