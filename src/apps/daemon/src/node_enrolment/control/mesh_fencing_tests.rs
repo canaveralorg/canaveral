@@ -28,7 +28,25 @@ fn committed_revocation_reaches_peers_and_a_reachable_stale_peer_expires() {
             plan_node(survivor, survivor_key, endpoints[1]),
             plan_node(isolated, isolated_key, endpoints[2]),
         ],
-        checkpoint: None,
+        // The plan uses a committed Raft index for this replicated fixture.
+        checkpoint: Some(Checkpoint {
+            installation_id: old.installation_id,
+            epoch: EPOCH,
+            position: Position {
+                term: 1,
+                index: 1,
+                leader: Uuid::from_u128(1),
+            },
+            predecessor: None,
+            voter_sets: vec![[Uuid::from_u128(1)].into()],
+            authorities: Default::default(),
+            endpoints: Default::default(),
+            api_endpoints: Default::default(),
+            peers: Default::default(),
+            leaf_pins: Default::default(),
+            final_disposition: None,
+            alternate_leaf_pins: Default::default(),
+        }),
         mesh_fences: Default::default(),
     };
     let directory = tempfile::tempdir().unwrap();
@@ -49,6 +67,10 @@ fn committed_revocation_reaches_peers_and_a_reachable_stale_peer_expires() {
     live_peer
         .receive(issue_mesh(&cluster, survivor, &request).unwrap())
         .unwrap();
+    assert_eq!(
+        live_peer.request(survivor_key, survivor_addr).applied,
+        Some(10)
+    );
     let request = stale_peer.request(isolated_key, isolated_addr);
     stale_peer
         .receive(issue_mesh(&cluster, isolated, &request).unwrap())

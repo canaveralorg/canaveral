@@ -189,13 +189,15 @@ async fn deadline<T>(task: impl std::future::Future<Output = io::Result<T>>) -> 
     timeout(REQUEST_BOUND, task).await?
 }
 
+pub(super) struct StartupFence(());
+
 async fn worker() -> io::Result<()> {
     let owner = user(SUPERVISOR)?.uid;
     let daemon = user(DAEMON)?;
     if owner.is_root() || owner == daemon.uid || owner != nix::unistd::geteuid() {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    deadline(async {
+    let fenced = deadline(async {
         let name = std::env::var_os(SCOPE_BROKER_ENV).ok_or(io::ErrorKind::NotFound)?;
         let gate = unix::UnixStream::connect_addr(&SocketAddr::from_abstract_name(
             name.as_encoded_bytes(),
@@ -209,20 +211,22 @@ async fn worker() -> io::Result<()> {
         if gate.read_u8().await? != 1 {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok(())
+        Ok(StartupFence(()))
     })
     .await?;
-    let mut journal = sessions::Journal::recover(
+    let journal = sessions::Journal::recover(
         Path::new("/var/lib/canaveral-supervisor/sessions"),
-        sessions::FencedSlice::from_startup_broker(),
+        sessions::FencedSlice::from_startup_broker(fenced),
     )?;
+    let sessions =
+        sessions::live::Worker::spawn(Path::new("/var/lib/canaveral-supervisor"), journal)?;
     let listener = bind(Path::new(SOCKET), daemon.gid)?;
     use std::io::Write;
     std::io::stdout().write_all(&[1])?;
     std::io::stdout().flush()?;
     loop {
         let (connection, _) = listener.accept().await?;
-        let _ = sessions::answer(connection, daemon.uid.as_raw(), &mut journal).await;
+        let _ = sessions.answer(connection, daemon.uid.as_raw()).await;
     }
 }
 
@@ -239,6 +243,15 @@ fn bind(path: &Path, daemon_group: Gid) -> io::Result<UnixListener> {
     chown(path, None, Some(daemon_group))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o660))?;
     Ok(listener)
+}
+
+pub(super) fn generation_scope_empty(generation: Uuid) -> io::Result<bool> {
+    let root = Path::new(CGROUP_ROOT);
+    if rustix::fs::statfs(root)?.f_type != libc::CGROUP2_SUPER_MAGIC {
+        return Err(io::Error::other("protected VM scopes require cgroup v2"));
+    }
+    let scope = root.join(&VM_SLICE_CGROUP[1..]).join(vm_scope(generation));
+    super::populated(&scope).map(|populated| !populated)
 }
 
 async fn fence_installed_scopes() -> io::Result<()> {

@@ -37,6 +37,10 @@ pub mod service {
     };
 }
 
+#[cfg(any(target_os = "linux", feature = "testing"))]
+#[doc(hidden)]
+pub mod session_device;
+
 /// Why a protected launch did not proceed.
 #[derive(Debug, Eq, PartialEq)]
 pub enum ProtectedRefusal {

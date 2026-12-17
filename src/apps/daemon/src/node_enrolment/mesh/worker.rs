@@ -46,6 +46,8 @@ pub(super) struct Turn {
     pub nonce: Uuid,
     pub floor: Option<u64>,
     pub applied: Option<u64>,
+    #[serde(default)]
+    pub supports_replicated_plan: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -109,12 +111,16 @@ impl Client {
 
     pub(super) async fn prepare(&mut self) -> Result<Turn, Failure> {
         match self.call(Call::Prepare).await? {
-            Response::Turn { turn } => Ok(turn),
+            Response::Turn { mut turn } => {
+                turn.applied = turn.applied.filter(|_| turn.supports_replicated_plan);
+                Ok(turn)
+            }
             _ => Err(unavailable()),
         }
     }
 
-    pub(super) async fn apply(&mut self, plan: Plan) -> Result<Status, Failure> {
+    pub(super) async fn apply(&mut self, mut plan: Plan, turn: Turn) -> Result<Status, Failure> {
+        plan.replicated &= turn.supports_replicated_plan;
         self.result(Call::Apply { plan }).await
     }
 
@@ -135,6 +141,76 @@ impl Worker {
         Err(local(
             "mesh_unavailable: the native mesh worker requires Linux",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::node_enrolment::mesh::tests::{plan, subject, Machine};
+    use serde_json::{json, Value};
+    use std::cell::Cell;
+
+    #[tokio::test]
+    async fn legacy_worker_keeps_forwarding_without_replicated_provenance() {
+        for supports_replicated_plan in [false, true] {
+            let (client, mut worker) = UnixStream::pair().unwrap();
+            let mut client = Client(client);
+            let directory = tempfile::tempdir().unwrap();
+            let time = Cell::new(Duration::from_secs(3));
+            let subject = subject();
+            let mut machine = Machine::fresh(directory.path(), subject, &time);
+            let nonce = machine
+                .request([6; 32], "192.0.2.2:51820".parse().unwrap())
+                .nonce;
+            let daemon = async {
+                let turn = client.prepare().await.unwrap();
+                assert_eq!(turn.floor, Some(39));
+                assert_eq!(turn.applied, supports_replicated_plan.then_some(39));
+                let status = client
+                    .apply(plan(subject, 40, turn.nonce), turn)
+                    .await
+                    .unwrap();
+                assert!(matches!(status.gate, GateState::Open));
+                assert_eq!(status.grant_replicated, supports_replicated_plan);
+            };
+            let worker = async {
+                assert!(matches!(
+                    read_frame(&mut worker, REPLY_BYTES).await.unwrap(),
+                    Call::Prepare
+                ));
+                let mut turn = json!({"nonce": nonce, "floor": 39, "applied": 39});
+                if supports_replicated_plan {
+                    turn["supports_replicated_plan"] = json!(true);
+                }
+                write_frame(
+                    &mut worker,
+                    &json!({"type": "turn", "turn": turn}),
+                    REPLY_BYTES,
+                )
+                .await
+                .unwrap();
+                let call: Value = read_frame(&mut worker, REPLY_BYTES).await.unwrap();
+                assert_eq!(call["type"], "apply");
+                assert_eq!(
+                    call["plan"].get("replicated"),
+                    supports_replicated_plan.then_some(&Value::Bool(true))
+                );
+                let plan: Plan = serde_json::from_value(call["plan"].clone()).unwrap();
+                let status = Status {
+                    condition: Condition::MeshEnforced,
+                    gate: GateState::Open,
+                    grant_replicated: plan.replicated,
+                    ..Status::unavailable()
+                };
+                machine.receive(plan).unwrap();
+                assert!(machine.packet(Uuid::from_u128(3), [31; 32], 9));
+                write_frame(&mut worker, &Response::Status { status }, REPLY_BYTES)
+                    .await
+                    .unwrap();
+            };
+            tokio::join!(daemon, worker);
+        }
     }
 }
 
@@ -295,8 +371,11 @@ mod native {
             subject,
             floor: floor.get(),
             applied: applied.get(),
+            applied_replicated: false,
+
             verified: None,
             observed_revision: None,
+            observed_replicated: false,
             deadline: None,
             challenge: None,
             retry: RepairRetry::default(),
@@ -385,6 +464,7 @@ mod native {
                         nonce: running.challenge(),
                         floor: running.floor,
                         applied: running.committed_read_back(),
+                        supports_replicated_plan: true,
                     },
                 },
                 Call::Apply { mut plan } => {
@@ -574,6 +654,7 @@ mod native {
                     .deadline
                     .map(|deadline| (running.clock.boot_id(), deadline)),
                 grant_revision: running.observed_revision,
+                grant_replicated: running.observed_replicated,
                 needs_operator: None,
             }
         }

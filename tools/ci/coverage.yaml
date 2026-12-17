@@ -4756,8 +4756,22 @@ coverage:
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::socket_gates_uid_version_framing_and_timeout
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::list_uses_an_exclusive_bounded_cursor
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::interruption_after_fence_never_exposes_an_unwritten_stop
-          - canaverald-bin::node_enrolment::supervisor::sessions::tests::a_prepare_with_an_uncertain_write_blocks_further_reservations
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::an_uncertain_prepare_write_is_resolved_without_restarting
           - canaverald-bin::node_enrolment::supervisor::sessions::tests::unverified_start_and_retirement_leave_the_exact_journal_intact
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::start_readback_refuses_an_old_revision_closed_gate_or_wrong_origin
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::retirement_requires_its_terminal_session_and_fences_replay_after_restart
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::an_exited_qemu_with_a_process_in_the_scope_remains_uncertain
+          - canaverald::compute::protected::session_device::tests::pinned_media_refuses_missing_and_changed_bytes
+          - canaverald::compute::protected::session_device::tests::qemu_media_requires_native_architecture_and_builds_without_network
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::worker_negotiates_and_lists_with_a_malformed_manifest
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::start_requires_the_pinned_roster_signature_exact_challenge_and_new_watermark
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::live_session_requires_durable_dispatch_and_scope_proof_before_retiring
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::live_refuses_execution_conflicts_and_rechecks_mesh_in_the_run_loop
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::tests::new_prepares_use_the_verified_roster_after_rotation_and_restart
+          - canaverald-bin::node_enrolment::supervisor::sessions::tests::an_unknown_operation_closes_without_a_reply
+          - canaverald-bin::node_enrolment::mesh::tests::legacy_cursor_does_not_become_a_replicated_revocation_readback
+          - canaverald-bin::node_enrolment::mesh::worker::tests::legacy_worker_keeps_forwarding_without_replicated_provenance
+          - canaverald-bin::node_enrolment::supervisor::sessions::live::directories::tests::installed_scope_socket_paths_fit_and_cleanup_uses_exact_permit
 
   - capabilities:
       - feature:vm-linux-protected-scope-required

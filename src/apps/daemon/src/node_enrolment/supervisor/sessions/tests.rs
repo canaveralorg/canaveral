@@ -11,7 +11,7 @@ use canaveral_supervisor::{
 use std::os::unix::fs::PermissionsExt;
 use tokio::io::AsyncWriteExt;
 
-fn fixture(permit: u64, boot: Uuid, state: State) -> Entry {
+pub(super) fn fixture(permit: u64, boot: Uuid, state: State) -> Entry {
     let id = Uuid::from_u128;
     let object = Object {
         collection: Collection::Permanent {
@@ -116,7 +116,7 @@ fn temporary() -> tempfile::TempDir {
 }
 
 fn recover(root: &Path) -> Journal {
-    Journal::recover(root, FencedSlice::from_startup_broker()).unwrap()
+    Journal::recover(root, FencedSlice::fixture()).unwrap()
 }
 
 fn seed(journal: &Journal, entry: &Entry) {
@@ -203,6 +203,7 @@ async fn recovery_voids_prepared_and_reports_exact_stops() {
             request(Operation::Prepare {
                 key: entry.exact.key,
                 spec: entry.spec,
+                replacement: None,
             }),
         )
         .await;
@@ -240,6 +241,7 @@ async fn prepare_deduplicates_before_effect_and_keeps_uncertain_transport() {
         &request(Operation::Prepare {
             key,
             spec: entry.spec.clone(),
+            replacement: None,
         }),
         FRAME_LIMIT,
     )
@@ -358,16 +360,12 @@ async fn interruption_after_fence_never_exposes_an_unwritten_stop() {
     let entry = fixture(1, Uuid::new_v4(), State::Running);
     let journal = recover(temporary.path());
     seed(&journal, &entry);
-    let opened = Journal::recover_with(
-        temporary.path(),
-        FencedSlice::from_startup_broker(),
-        |_, terminal| {
-            assert_eq!(terminal.state, State::Stopped);
-            Err(io::Error::other(
-                "interrupted before terminal journal write",
-            ))
-        },
-    );
+    let opened = Journal::recover_with(temporary.path(), FencedSlice::fixture(), |_, terminal| {
+        assert_eq!(terminal.state, State::Stopped);
+        Err(io::Error::other(
+            "interrupted before terminal journal write",
+        ))
+    });
     assert!(opened.is_err());
     let path = Journal::path(temporary.path(), entry.exact.key.slot());
     let on_disk: Entry = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
@@ -380,24 +378,44 @@ async fn interruption_after_fence_never_exposes_an_unwritten_stop() {
 }
 
 #[test]
-fn a_prepare_with_an_uncertain_write_blocks_further_reservations() {
+fn an_uncertain_prepare_write_is_resolved_without_restarting() {
     let temporary = temporary();
     let entry = fixture(1, Uuid::new_v4(), State::Prepared);
+    let other = fixture(2, Uuid::new_v4(), State::Prepared);
     let mut journal = recover(temporary.path());
     seed(&journal, &entry);
     let key = entry.exact.key;
+    // The durable file exists but the reply from persistence failed.
     assert!(journal
         .prepare(key, entry.spec.clone(), || Some((
             entry.exact.execution,
             entry.heartbeat
         )))
         .is_err());
-    assert!(matches!(
-        journal.prepare(key, entry.spec, || panic!(
-            "a reservation may already exist"
-        )),
-        Ok(Reply::Uncertain)
-    ));
+    assert!(
+        matches!(journal.prepare(other.exact.key, other.spec, || Some((other.exact.execution, other.heartbeat))),
+        Ok(Reply::Prepared { session, .. }) if session.exact == other.exact)
+    );
+    assert!(
+        matches!(journal.prepare(key, entry.spec, || panic!("reuse the exact reservation")),
+        Ok(Reply::Prepared { session, .. }) if session.exact == entry.exact)
+    );
+    // The write failed before the file landed. A retry of the same key
+    // completes the original reservation instead of reserving again.
+    let third = fixture(3, Uuid::new_v4(), State::Prepared);
+    let path = Journal::path(temporary.path(), third.exact.key.slot());
+    fs::create_dir(&path).unwrap();
+    assert!(journal
+        .prepare(third.exact.key, third.spec.clone(), || Some((
+            third.exact.execution,
+            third.heartbeat
+        )))
+        .is_err());
+    fs::remove_dir(&path).unwrap();
+    assert!(
+        matches!(journal.prepare(third.exact.key, third.spec, || panic!("reuse the exact reservation")),
+        Ok(Reply::Prepared { session, .. }) if session.exact == third.exact)
+    );
 }
 
 #[tokio::test]
@@ -422,6 +440,19 @@ async fn unverified_start_and_retirement_leave_the_exact_journal_intact() {
         &mut journal,
         request(Operation::Start {
             exact,
+            launch: entry.launch,
+            mesh: MeshReadBack {
+                installation: exact.key.installation,
+                epoch: exact.key.epoch,
+                host: exact.execution.node,
+                challenge: entry.heartbeat.request,
+                boot: exact.execution.boot_origin,
+                sampled: Instant(21),
+                open_until: Instant(100),
+                gate_open: true,
+                replicated: true,
+                revision: 0,
+            },
             admission: Box::new(LeaseAdmission {
                 execution: exact.execution,
                 binding: LeaseBinding::Vm,
@@ -441,14 +472,166 @@ async fn unverified_start_and_retirement_leave_the_exact_journal_intact() {
     assert!(matches!(reply.reply, Reply::Refused(Refusal::InvalidGrant)));
     let mut restarted = recover(temporary.path());
     assert!(matches!(
-        exchange(&mut restarted, request(Operation::Retire { exact }))
-            .await
-            .reply,
-        Reply::Uncertain
+        exchange(
+            &mut restarted,
+            request(Operation::Retire {
+                exact,
+                evidence: Box::new(Retirement::Withdrawal {
+                    key: exact.key,
+                    position: LeasePosition {
+                        index: 0,
+                        ..position
+                    }
+                })
+            })
+        )
+        .await
+        .reply,
+        Reply::Refused(Refusal::InvalidRequest)
     ));
     assert!(
         matches!(exchange(&mut restarted, request(Operation::Observe { exact })).await.reply,
         Reply::Observation(view) if view.exact == exact && view.state == State::NeverStarted)
     );
     assert!(Journal::path(temporary.path(), exact.key.slot()).is_file());
+}
+
+#[test]
+fn start_readback_refuses_an_old_revision_closed_gate_or_wrong_origin() {
+    let entry = fixture(1, Uuid::new_v4(), State::Prepared);
+    let exact = entry.exact;
+    let challenge = entry.heartbeat.request;
+    let evidence = MeshReadBack {
+        installation: exact.key.installation,
+        epoch: exact.key.epoch,
+        host: exact.execution.node,
+        challenge,
+        boot: exact.execution.boot_origin,
+        sampled: Instant(25),
+        open_until: Instant(40),
+        gate_open: true,
+        replicated: true,
+        revision: 12,
+    };
+    assert!(evidence.current(exact, challenge, Instant(30), 12));
+    assert!(!evidence.current(exact, challenge, Instant(30), 13));
+    assert!(!evidence.current(exact, challenge, Instant(30), 0));
+    assert!(!evidence.current(exact, challenge, Instant(40), 12));
+    for wrong in [
+        MeshReadBack {
+            replicated: false,
+            ..evidence
+        },
+        MeshReadBack {
+            gate_open: false,
+            ..evidence
+        },
+        MeshReadBack {
+            sampled: Instant(19),
+            ..evidence
+        },
+        MeshReadBack {
+            sampled: Instant(31),
+            ..evidence
+        },
+        MeshReadBack {
+            boot: Uuid::new_v4(),
+            ..evidence
+        },
+        MeshReadBack {
+            host: NodeActor {
+                incarnation: evidence.host.incarnation - 1,
+                ..evidence.host
+            },
+            ..evidence
+        },
+        MeshReadBack {
+            challenge: Request {
+                challenge: challenge.challenge - 1,
+                ..challenge
+            },
+            ..evidence
+        },
+    ] {
+        assert!(!wrong.current(exact, challenge, Instant(30), 12));
+    }
+}
+
+#[test]
+fn retirement_requires_its_terminal_session_and_fences_replay_after_restart() {
+    use canaveral_domain::LeasePosition;
+    let temporary = temporary();
+    let entry = fixture(1, Uuid::new_v4(), State::Prepared);
+    let exact = entry.exact;
+    let mut journal = recover(temporary.path());
+    let evidence = Retirement::Terminal {
+        execution: exact.execution,
+        permit: exact.key.work.permit.id,
+        position: LeasePosition {
+            term: 1,
+            index: 10,
+            leader: Uuid::new_v4(),
+        },
+    };
+    journal
+        .prepare(exact.key, entry.spec.clone(), || {
+            Some((exact.execution, entry.heartbeat))
+        })
+        .unwrap();
+    assert!(matches!(
+        journal.retire(exact, &evidence).unwrap(),
+        Reply::Uncertain
+    ));
+    journal.state(exact, State::Stopped).unwrap();
+    let wrong = Retirement::Revocation {
+        installation: exact.key.installation,
+        epoch: exact.key.epoch,
+        host: NodeActor {
+            incarnation: 1,
+            ..exact.execution.node
+        },
+        position: LeasePosition {
+            term: 1,
+            index: 11,
+            leader: Uuid::new_v4(),
+        },
+    };
+    assert!(matches!(
+        journal.retire(exact, &wrong).unwrap(),
+        Reply::Refused(Refusal::InvalidRequest)
+    ));
+    assert!(
+        matches!(journal.retire(exact, &evidence).unwrap(), Reply::Retired(result) if result == exact)
+    );
+    let mut reopened = recover(temporary.path());
+    assert!(matches!(reopened.list(None), Reply::Sessions { sessions, .. } if sessions.is_empty()));
+    assert!(matches!(
+        reopened.prepare(exact.key, entry.spec, || panic!("retired permit")),
+        Ok(Reply::Refused(Refusal::Conflict))
+    ));
+    assert!(
+        matches!(reopened.retire(exact, &evidence).unwrap(), Reply::Retired(result) if result == exact)
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_operation_closes_without_a_reply() {
+    use tokio::io::AsyncReadExt;
+    let temporary = temporary();
+    let mut journal = recover(temporary.path());
+    let (mut client, server) = UnixStream::pair().unwrap();
+    let uid = client.peer_cred().unwrap().uid();
+    let request = serde_json::json!({
+        "version": VERSION,
+        "request": Uuid::new_v4(),
+        "operation": { "type": "future_operation" },
+    });
+    write_frame(&mut client, &request, FRAME_LIMIT)
+        .await
+        .unwrap();
+    assert!(matches!(
+        answer(server, uid, &mut journal).await,
+        Err(Failure::Network)
+    ));
+    assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
 }

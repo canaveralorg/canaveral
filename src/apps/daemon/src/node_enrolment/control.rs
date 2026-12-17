@@ -1420,10 +1420,16 @@ async fn connection(
         }
         return write_frame(&mut stream, &reply, reply_limit).await;
     }
-    if let Request::MeshV1 { request } = request {
+    let mesh_v2 = matches!(request, Request::MeshV2 { .. });
+    if let Request::MeshV1 { request } | Request::MeshV2 { request } = request {
         let (reply, named) = match peer {
             Some(chain) => match mesh_reply(services, &chain, &request).await {
-                Ok(plan) => (Reply::MeshV1 { plan }, None),
+                Ok(mut plan) => {
+                    if !mesh_v2 {
+                        plan.replicated = false;
+                    }
+                    (Reply::MeshV1 { plan }, None)
+                }
                 Err(Failure::Api(code)) => (Reply::Rejected { code }, None),
                 Err(failure) => (
                     Reply::Rejected {
@@ -2153,7 +2159,7 @@ fn issue_mesh(
             )
         })
         .collect::<Vec<_>>();
-    mesh::Plan::project(
+    let mut plan = mesh::Plan::project(
         subject,
         canaveral_mesh::Scope {
             installation: current.installation_id,
@@ -2162,7 +2168,9 @@ fn issue_mesh(
         current.mesh_revision,
         &members,
         request,
-    )
+    )?;
+    plan.replicated = current.checkpoint.is_some();
+    Ok(plan)
 }
 
 /// The Cluster-to-Network fact mapping for mesh plans: every active node

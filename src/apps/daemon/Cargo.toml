@@ -13,7 +13,7 @@ default = ["installer"]
 installer = ["dep:canaveral-install"]
 # Opens the local reconciler and the workload driver to the integration tests.
 # The self development dependency below turns it on for every test build.
-testing = []
+testing = ["canaveral-vm/testing"]
 native-host-fixture = ["canaveral-container/native-fixture", "canaveral-network/native-fixture"]
 lab-raft-faults = ["canaveral-store/lab-raft-faults"]
 

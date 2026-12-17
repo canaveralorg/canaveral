@@ -158,6 +158,13 @@ impl<'a, D: Driver + 'static, S: Store> DriverBinding<'a, D, S> {
         })
     }
 
+    /// Whether there is no timed-out driver mutation that could still create
+    /// or change this execution's scope. A caller must separately prove that
+    /// the exact scope is empty before reporting a stop.
+    pub fn mutation_quiesced(&self) -> bool {
+        self.pending_mutation.is_none()
+    }
+
     pub fn renewal_client(&mut self) -> RenewalClient<'_, 'a, D, S> {
         RenewalClient(self)
     }

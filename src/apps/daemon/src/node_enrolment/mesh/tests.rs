@@ -117,8 +117,11 @@ impl<'a> Machine<'a> {
                 subject,
                 floor: state.floor,
                 applied: state.applied,
+                applied_replicated: false,
+
                 verified: None,
                 observed_revision: None,
+                observed_replicated: false,
                 deadline: None,
                 challenge: None,
                 retry: RepairRetry::default(),
@@ -175,7 +178,7 @@ impl<'a> Machine<'a> {
     }
 }
 
-fn subject() -> SubjectId {
+pub(super) fn subject() -> SubjectId {
     SubjectId {
         installation_id: Uuid::from_u128(1),
         node_id: Uuid::from_u128(2),
@@ -183,7 +186,7 @@ fn subject() -> SubjectId {
     }
 }
 
-fn plan(subject: SubjectId, revision: u64, nonce: Uuid) -> Plan {
+pub(super) fn plan(subject: SubjectId, revision: u64, nonce: Uuid) -> Plan {
     Plan {
         recipient: subject,
         scope: Scope {
@@ -192,6 +195,7 @@ fn plan(subject: SubjectId, revision: u64, nonce: Uuid) -> Plan {
         },
         revision,
         nonce,
+        replicated: true,
         project_networks: ProjectNetworkProjection::default(),
         peers: vec![PlannedPeer {
             node: Uuid::from_u128(3),
@@ -1048,6 +1052,7 @@ fn installed_prefixes_need_a_fresh_report_with_an_open_gate() {
                 peers: vec![peer(3, true), peer(4, false)],
                 kernel_deadline: Some((boot, Duration::from_secs(120))),
                 grant_revision: Some(12),
+                grant_replicated: false,
                 needs_operator: None,
             },
         };
@@ -1209,6 +1214,7 @@ fn a_missing_underlay_route_is_named_and_marks_its_paths_unverified() {
         peers: vec![peer(3, 1), peer(4, 3)],
         kernel_deadline: None,
         grant_revision: None,
+        grant_replicated: false,
         needs_operator: None,
     };
     let owned = HostRoute {
@@ -1316,4 +1322,29 @@ fn a_missing_underlay_route_is_named_and_marks_its_paths_unverified() {
     );
     let (_, events) = check(Duration::from_secs(103));
     assert!(events.is_empty());
+}
+
+#[test]
+fn legacy_cursor_does_not_become_a_replicated_revocation_readback() {
+    let temp = tempfile::tempdir().unwrap();
+    let time = Cell::new(Duration::from_secs(3));
+    let local = subject();
+    let mut machine = Machine::fresh(temp.path(), local, &time);
+
+    let mut legacy = plan(local, 40, machine.running.challenge());
+    legacy.replicated = false;
+    assert!(machine.receive(legacy).is_ok());
+    assert_eq!(machine.running.observed_revision, Some(40));
+    assert!(!machine.running.observed_replicated);
+    assert_eq!(machine.running.committed_read_back(), None);
+
+    let older = plan(local, 39, machine.running.challenge());
+    assert!(machine.receive(older).is_err());
+    assert!(!machine.running.observed_replicated);
+    assert_eq!(machine.running.committed_read_back(), None);
+
+    let replicated = plan(local, 41, machine.running.challenge());
+    assert!(machine.receive(replicated).is_ok());
+    assert!(machine.running.observed_replicated);
+    assert_eq!(machine.running.committed_read_back(), Some(41));
 }

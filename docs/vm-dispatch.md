@@ -78,7 +78,13 @@ the daemon's existing connection. Keep those permissions. For each Start the
 daemon requests a fresh read-back after receiving the outstanding challenge and
 relays it with that challenge. Bind the read-back to the installation, epoch,
 host incarnation and boot origin. Include a same-boot sample time and the
-worker's gate expiry and applied plan revision. A sample before the challenge
+worker's gate expiry and applied plan revision. Require the worker's replicated
+provenance flag. Local control uses the store cursor and has no committed mesh
+revocations. The two revision domains can reach the same number even if the
+worker stays up across a control restart. Enrolled daemons request a tagged
+mesh plan over mTLS and fall back to legacy plans for ordinary mesh operation.
+The worker marks a revision as replicated only after applying that plan. A
+legacy plan cannot satisfy protected VM Start. A sample before the challenge
 was sent is stale. Refuse missing evidence, a closed or expired gate, a
 mismatched identity or origin, and a revision below the signed
 `required_revocation`. Enforced native revisions advance within an incarnation.
@@ -111,7 +117,7 @@ handles, process IDs as authority, or deadlines.
 | `Prepare` | `Prepared` returns the execution identity, spec digest and original heartbeat. Resolve the image ID in the supervisor's pinned project manifest and verify architecture and digest before admission. Replaying a key with identical inputs returns the same execution and current result until retirement, with at most one non-retired execution per permit. Refuse changed inputs for that key. Return a terminal replay with no heartbeat. |
 | `Start` | Takes the admission context, fresh mesh read-back and signed initial grant. Journal dispatch before starting paused inside the generation scope. Arm the watchdog before letting the VM run. Duplicate requests return the known outcome. |
 | `List` | `Sessions` returns up to 64 non-retired sessions in key order and a continuation cursor when more entries remain. Each item includes the work key, execution identity and state. A restarted daemon lists and matches them to committed state before retrying lifecycle effects. |
-| `Record`, `Deliver`, `Activate` | Record returns the exact outstanding heartbeat for the execution and retry challenge. Deliver forwards the signed reply. Activate uses the verified roster handoff from the supervisor's pin. A delivery receipt indicates receipt. Observe reports the applied deadline. |
+| `Record`, `Deliver`, `Activate` | Record returns the exact outstanding heartbeat for the execution and retry challenge. Deliver forwards the signed reply. Activate takes the verified roster handoff from the supervisor's pin. Omit `exact` to update the roster for future preparations, or provide it to update that running execution too. A delivery receipt indicates receipt. Observe reports the applied deadline. |
 | `Observe`, `Stop` | Both name the exact execution. Observe distinguishes prepared, running, uncertain, never started and confirmed stopped. Stop requests a halt and returns the terminal result only after proof and journaling. An in-progress reply directs the daemon to Observe. |
 | `Retire` | Requests retirement of the exact execution with the relayed committed terminal receipt, withdrawal or revocation described below. Duplicate retirement requests acknowledge the same disposition. |
 
@@ -119,14 +125,58 @@ Only a matching `Refused` response can establish a definite refusal. Its codes
 are `UnsupportedVersion`, `InvalidRequest`, `Conflict`, `InvalidGrant`,
 `ImageMissing` and `ImageMismatch`. Return one only when the supervisor knows
 the request produced no dispatch. It gives no evidence about another execution
-or an earlier request. A connection loss, timeout, malformed reply or unconfirmed
+or an earlier request. An unknown operation fails frame decoding and closes the exchange without a\nreply. A connection loss, timeout, malformed reply or unconfirmed
 driver effect is always uncertain. Reconcile through List or Observe. Do not
 withdraw a permit or submit another start on the strength of a transport error.
 
-The session inventory can negotiate version 2 and return recovered state before
-the QEMU adapter is wired. That endpoint cannot reserve a new execution or
-begin dispatch. Callers must get an actual `Prepared` reply with its heartbeat
-before asking control for admission.
+The Linux worker reads its initial checkpoint, enrolled host identity and pinned
+Linux media manifest from its own mode-0600 `placement.json` in the supervisor
+state directory. Entries bind project, image ID and native architecture to
+verified disk, kernel and optional initrd files. The directory and pins must be
+provisioned before offering work. Expose inventory when the pin is absent and
+refuse to reserve a new execution. Only a `Prepared` reply with a heartbeat
+allows the daemon to request admission. A replacement passes the execution UUID
+from its committed reservation to Prepare.
+
+Ordinary grant records carry the original accepted minimum. The initial VM
+grant must carry a nonzero committed required revocation position. Control can
+use the admission apply index as a conservative bound on revocations it has
+seen. Current initial grants use zero, so production cannot start until B signs
+the new value. The watchdog remains armed if the daemon loses the socket.
+
+### Version 2 payloads
+
+Requests have `version`, `request` and an `operation` tagged by `type`. A
+Start's `mesh` object has `installation`, `epoch`, `host`, `challenge`,
+`boot`, `sampled`, `open_until`, `gate_open`, `replicated` and `revision`.
+The two times are in nanoseconds on the same local boot clock. `host`
+identifies the node and its incarnation. `challenge` is the complete
+supervisor request, including its origin and send time.
+
+A Retire's `evidence` has a `type` and a committed `position`. The `terminal`
+variant also has `execution` and `permit`. `withdrawal` has `key`. `revocation`
+has `installation`, `epoch` and `host`.
+
+The response envelope has `version`, `request` and `reply`. A reply is tagged
+by `type` with its payload under `body`.
+
+| Reply type | Body |
+| --- | --- |
+| `live` | `session` and the optional supervisor-owned `deadline` |
+| `heartbeat` | The outstanding heartbeat |
+| `delivered` | Omitted. Observe the applied deadline separately. |
+| `activated` | Omitted. The requested roster activation completed. |
+| `retired` | The exact key and execution |
+
+Session states are `prepared`, `uncertain`, `running`, `never_started`,
+`stopped` and `retired`. List excludes retired sessions. Observe can still
+return the exact retired identity from its replay record.
+
+The supervisor copies and verifies kernel and initrd in its private permit
+directory before offering the heartbeat. Changing a media pin requires a
+supervisor restart, which fences all running protected VMs on the host. A
+missing or malformed manifest leaves inventory available and disables new
+prepares. Prepare uses the latest verified roster, persisted on activation.
 
 ## Stop, restart and retirement
 
@@ -140,19 +190,16 @@ keep the session uncertain.
 A daemon restart reconnects and grants no extra time. On supervisor restart the
 service fences the execution slice, then ties the result to each journaled
 generation and verifies its scope is empty before reporting a stop. A prepared
-execution from an earlier supervisor run or boot is void and can never start.
-`Machine::recover` increments the supervisor origin, discards the outstanding
-start challenge and retains only same-boot run observations. Startup persists the
-new counter and clears the saved challenge. `reserved_request` requires the
-current origin. That enforces rejection of the old grant across both restart and
-boot-origin change. It does not void or retire the outer session journal.
+execution from an earlier supervisor run or boot becomes durably
+`never_started`. It can never start. Prepare again with a new execution after
+committing the terminal result and retiring the old permit. `Machine::recover`
+increments the supervisor origin and invalidates the prior challenge.
 
-C must persist that void disposition and test recovery of a journaled Prepare
-before Start, both after a same-boot supervisor restart and after changing the
-boot origin. Replay the delayed old grant and assert that it cannot launch.
-After the truthful pre-dispatch abandonment or withdrawal and retirement, a
-fresh Prepare must get a new execution. Obtain a fresh permit if the old
-admission or a replacement reservation already fixes the execution UUID.
+An uncertain Prepare write is reconciled from its own file. A later Prepare for
+another permit can continue. Retired entries keep the permit slot and the
+digest of the exact execution as their replay record. The records use fewer
+than 256 bytes each and remain for the lifetime of the journal. Compaction
+requires a committed floor that forbids reuse of every permit it covers.
 
 The daemon requests Stop on generation change or withdrawal. It relays the
 terminal result or exact pre-dispatch abandonment to control, then relays the
@@ -166,9 +213,11 @@ Retire only after the supervisor journal records a confirmed stop or a proven
 never-started result for the exact execution. Both require its scope to be
 empty. Check that the relayed evidence names the exact execution or permit, or
 that a revocation names its exact host incarnation. A stale or wrong receipt
-can cost bookkeeping but cannot release a live scope or permit replay. Persist
-a retirement record that rejects that permit and execution before deleting
-session details or releasing private artifacts and media pins. Release only
+can cost bookkeeping but cannot release a live scope or permit replay. Before
+deleting session details or releasing private artifacts and media pins, persist
+a retirement record that blocks replay of that permit and Start for its exact
+execution, with reuse of the execution UUID under a new permit allowed at
+Prepare and refused at control admission. Release only
 artifacts or pins owned by the retired execution.
 
 Linux starts protected QEMU in the generation scope through the installed broker
