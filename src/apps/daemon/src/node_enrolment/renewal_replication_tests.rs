@@ -675,7 +675,19 @@ async fn fixed_voters_with_clock(
         &voters,
     )
     .await;
-    let checkpoint = control_proof::current(&stores[0]).await.unwrap();
+    let checkpoint = tokio::time::timeout(DEADLINE, async {
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        loop {
+            tick.tick().await;
+            match control_proof::current(&stores[0]).await {
+                Ok(checkpoint) => return checkpoint,
+                Err(control_proof::Refusal::EvidenceUnavailable) => continue,
+                Err(error) => panic!("could not verify the promoted roster: {error:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the promoted roster did not return a quorum-backed checkpoint");
     wait_applied(&stores, checkpoint.position.index).await;
     let markers = stores.iter().map(SqliteStore::marker).collect::<Vec<_>>();
     for store in stores {
@@ -802,6 +814,9 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
     let checkpoint = control_proof::current(&stores[old]).await.unwrap();
     let client = voters[0].subject;
     let endpoints = voters.iter().map(TestVoter::address).collect::<Vec<_>>();
+    for store in &stores {
+        renewal::Lane::for_fixed_roster(store).await.unwrap();
+    }
     let follower = (old + 1) % voters.len();
     let mut servers = vec![voters[follower].serve(stores[follower].clone())];
     assert_follower_refuses(
@@ -839,13 +854,45 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
         .lookup_renewal_confirmation(old_authority.term, &command)
         .await
         .unwrap();
+    let mut lane = renewal::Lane::for_fixed_roster(&stores[old]).await.unwrap();
+    let samples = AtomicU64::new(0);
+    lane.test_clock = Some(Arc::new(move || {
+        let next = samples.fetch_add(1, Ordering::AcqRel);
+        (
+            Uuid::from_u128(100 + u128::from(next)),
+            canaveral_supervisor::Instant(next),
+        )
+    }));
+    let signer = &voters[old].ca;
+    assert!(matches!(
+        renewal::grant(
+            &stores[old],
+            &checkpoint,
+            heartbeat,
+            (&signer.certificate, &signer.private_key),
+            renewal::Attempt::new(old_authority.term, true),
+            &Arc::new(lane),
+        )
+        .await,
+        Err(renewal::Refused::ClockUnavailable)
+    ));
     let mut stream =
         heartbeat_connection(endpoints[old], &voters[old].ca.certificate, &voters[0]).await;
     let old_id = voters[old].subject.node_id;
     for (index, voter) in voters.iter().enumerate() {
         if index != old {
-            network.cut(old_id, voter.subject.node_id, true);
             network.cut(voter.subject.node_id, old_id, true);
+        }
+    }
+    assert!(stores[old]
+        .sign_renewal(&old_receipt, |_, _| panic!(
+            "leader signed without incoming acks"
+        ))
+        .await
+        .is_err());
+    for (index, voter) in voters.iter().enumerate() {
+        if index != old {
+            network.cut(old_id, voter.subject.node_id, true);
         }
     }
     let new = elected(&voters, &stores, Some(old)).await;
@@ -942,6 +989,7 @@ async fn follower_and_deposed_leader_refuse_and_successor_keeps_send_stamp() {
     assert!(after.renewal.term > before.renewal.term);
     assert!(after.renewal.index > before.renewal.index);
     assert_eq!(after.issuer, voters[new].subject.node_id);
+
     for (stop, server) in servers {
         stop.send(()).unwrap();
         server.await.unwrap();
@@ -1304,6 +1352,31 @@ async fn propose_over_mtls(
 ) -> Reply {
     let ca = &voters[leader].ca.certificate;
     let client = &voters[0];
+    renew_over_mtls(
+        endpoint,
+        ca,
+        (&client.leaf_key, &client.issued),
+        heartbeat,
+        previous_term,
+    )
+    .await
+}
+
+pub(super) async fn renew_over_mtls(
+    endpoint: SocketAddr,
+    ca: &PublicControlCa,
+    client: (&KeyPair, &Issued),
+    heartbeat: Heartbeat,
+    previous_term: Option<u64>,
+) -> Reply {
+    let exchange = async |attempt| {
+        let mut stream = connect_heartbeat(endpoint, ca, client).await;
+        send_heartbeat(&mut stream, heartbeat, attempt).await;
+        tokio::time::timeout(DEADLINE, read_frame::<Reply>(&mut stream, REPLY_LIMIT))
+            .await
+            .unwrap()
+            .unwrap()
+    };
     // A loaded leader can refuse the quorum write as busy or unavailable.
     // Like a host, retry the same heartbeat, marking the attempt as a retry
     // once a refusal no longer proves it stayed out of the store's queue.
@@ -1311,14 +1384,23 @@ async fn propose_over_mtls(
     let mut submitted = None;
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            let Reply::RenewalReady { term } =
-                heartbeat_exchange(endpoint, ca, client, heartbeat, None).await
-            else {
-                panic!("seed {SEED}: missing local leader term");
+            let term = match exchange(None).await {
+                Reply::RenewalReady { term } => term,
+                Reply::RenewalRefused {
+                    reason: renewal::Refused::Busy | renewal::Refused::Unavailable,
+                    ..
+                } => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+                reply => panic!(
+                    "seed {SEED}: missing local leader term: {}",
+                    renewal_reply_summary(&reply)
+                ),
             };
             assert!(previous_term.is_none_or(|previous| term > previous));
             let attempt = renewal::Attempt::new(term, submitted == Some(term));
-            let reply = heartbeat_exchange(endpoint, ca, client, heartbeat, Some(attempt)).await;
+            let reply = exchange(Some(attempt)).await;
             match reply {
                 Reply::RenewalRefused {
                     reason: renewal::Refused::Busy,

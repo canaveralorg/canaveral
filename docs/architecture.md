@@ -271,6 +271,7 @@ the figures per installation within bounds that keep the guarantee below.
 | Moment | Default | What happens |
 | --- | --- | --- |
 | Heartbeat | every 5 s | A node reports to the control role. Each renewal extends the node's lease. |
+| Signing freshness | 5 s | The leader signs within this interval from the start of its majority round. The operator can adjust the bound below the lease duration (D109). |
 | Suspect | 15 s without a heartbeat | Nothing new is placed on the node. |
 | Lease end, on the node | 90 s after it sent its last renewed heartbeat | Supervisors stop the node's failover-protected workloads. |
 | Lost, in the cluster | 90 s without a renewal, plus a 15 s margin | The control role records the node as lost, then excludes it and starts replacements. |
@@ -312,7 +313,7 @@ cases, each of which a review raised:
 
 **Derived protocol and verification status.** The
 [lease model](../src/core/cluster/models/lease/README.md) checks the following under its stated
-finite bounds. D30 and D31 remain the timing and cut-off decisions.
+finite bounds. D30, D31 and D109 define timing, cut-offs and signing freshness.
 
 - **Only a leader with a current majority renews.** Design requirement:
   a control node that loses its majority stops renewing leases. It signs
@@ -1276,7 +1277,7 @@ the offered options.
 | D27 | VMs on Linux | QEMU for full VMs and desktops, plus a separate microVM monitor for sandboxes. libvirt was offered and not chosen. |
 | D28 | Sandbox monitor | Firecracker. |
 | D29 | Containers | containerd with runc. |
-| D30 | Failover timing | About two minutes, adjustable: suspect after 15 seconds of silence, lost after 90. |
+| D30 | Failover timing | About two minutes, adjustable: suspect after 15 seconds of silence, lost after 90. D109 sets the signing freshness bound. |
 | D31 | A cut-off node | **Amended 2026-12-06.** Stops its failover-protected workloads at the deadline. A node that can reach a control node reporting no majority keeps running unless its own pending loss is pinned and it cannot collect enough promises. It then stops at its deadline and its workloads stay down until a majority returns or the operator approves recovery. Pins are per target host so unrelated hosts retain minority continuation without letting a new promise conflict with an unresolved Raft loss. Superseded wording: “A node that can still reach a control node reporting no majority keeps running.” |
 | D32 | A returning node | Rejoins automatically. Its out-of-date cluster state is discarded; its old volume copies are kept as stale copies until resynchronised or discarded by the operator. |
 | D33 | Features built in 0.9 | Asked which of four built features stay (warm pools and snapshots; recording, live view and tunnels; events, usage and alerts; the qualification-record system): "Forget about it just focus on getting working vms and containers, simulators and browsers." |
@@ -1355,6 +1356,7 @@ the offered options.
 | D106 | Virtual machines as phase 1 evidence (16 December 2026) | Phase 1 items 1, 2 and 4 to 10 may be shown with Linux hosts and control nodes in virtual machines on one Mac, each running the workload VM under nested KVM, with faults injected inside the guests and timestamps from both sides. Real machines remain required for item 3 on a Mac (real macOS sleep), item 11 (the home-network soak) and every item with a Mac host running Apple virtualisation. D104 still applies to release trials. See [what phase 1 must prove](#what-phase-1-must-prove). |
 | D107 | Phase 0 macOS installer trial (16 December 2026, owner decision) | A clean macOS 15 or later VM on Apple silicon can run the full 0.10.0 single-node [installer trial](lab.md#phase-0-macos-installer-trial). A dedicated second Mac is unnecessary because the guest runs its own launchd, account database and persistent state across a guest reboot. Record the virtual environment explicitly. This amends D18 and D104 for this installer proof only. See D108 for Linux. |
 | D108 | Phase 0 Linux installer trials (16 December 2026, owner decision) | A clean Linux x86-64 or arm64 VM can run the full 0.10.0 single-node [installer trial](lab.md#phase-0-linux-installer-trial). The guest exercises its own systemd, accounts and persistent store across a reboot before setup. Record the virtual environment and any CPU emulation. Together with D107 this amends D18 and D104 for all Phase 0 proofs. No dedicated physical trial machine is required. Phase 1 requirements are unchanged. |
+| D109 | Renewal signing freshness (17 December 2026, owner decision) | The maximum age of the leader's majority round at signing defaults to five seconds, one heartbeat interval. The operator can adjust the bound. It must remain positive and strictly below the lease duration D. This completes D30's signing freshness bound. |
 | D111 | Protected host loss detection (17 December 2026, taken by the lead, awaiting owner confirmation) | Track protected hosts from their five-second renewal stream and commit suspect after 15 seconds of silence. Idle hosts keep inventory reporting. Detecting stale idle-host inventory for placement is follow-up work. Loss requires a versioned, Raft-committed timing profile that covers every execution the store checks. The profile carries an evidence reference and provenance (`measured-native`, `measured-lab` or `unqualified`). D106 lab measurements qualify only in installations whose bootstrap committed lab mode. With no qualified coverage, record suspect and report the loss refusal. Loss stays an inert record and failover remains gated. Native trials will determine production values. |
 
 D61–D66 were taken as recommended by the lead and await owner confirmation.

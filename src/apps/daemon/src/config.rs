@@ -132,9 +132,12 @@ pub struct Settings {
     pub runtime_dir: Option<PathBuf>,
     #[arg(long, env = "CANAVERAL_CORE_CONTROL", action = clap::ArgAction::Set)]
     pub control: Option<bool>,
-    /// Enable execution renewal on the enrolled single-voter control store.
+    /// Enable execution renewal on a stable, fixed control roster.
     #[arg(long, env = "CANAVERAL_CORE_ORDINARY_RENEWAL", action = clap::ArgAction::Set)]
     pub ordinary_renewal: Option<bool>,
+    /// Maximum age of a quorum probe when signing a protected renewal.
+    #[arg(long, env = "CANAVERAL_CORE_RENEWAL_FRESHNESS_SECONDS")]
+    pub renewal_freshness_seconds: Option<u64>,
     /// JSON profile to commit as versioned cluster loss timing configuration.
     #[arg(long, env = "CANAVERAL_CORE_LOSS_TIMING_PROFILE")]
     pub loss_timing_profile: Option<PathBuf>,

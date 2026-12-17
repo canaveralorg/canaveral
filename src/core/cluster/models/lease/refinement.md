@@ -209,8 +209,15 @@ recovery. The supervisor rejects every non-ordinary authority envelope.
    the leader has not observed cannot be told apart from contact, so
    the freshness bound, not observation, limits how long an isolated
    leader can still sign; the host deadline still runs from the
-   heartbeat's send time. The concrete bound belongs to the timing
-   decision D30. Without fresh contact, keep the applied entry and its
+   heartbeat's send time. The configurable default is one heartbeat
+   interval (five seconds) under D109. The bound is strictly
+   below the lease duration. The signer snapshots the pinned voters'
+   loss counters and samples its suspend-counting clock before ReadIndex.
+   At signing, count the leader and fresh same-term responders whose loss
+   counters still match the snapshot. A voter without an eligible reply
+   contributes nothing, including one whose dial is already in backoff.
+   Refuse if the remaining voters cannot form a majority or the elapsed
+   time exceeds the bound. Without fresh contact, keep the applied entry and its
    cut-off, send no reply, and let the host retry with a new heartbeat.
    This condition is necessary, not sufficient: item 3 still applies,
    and a quorum-contact time alone confers no signing authority.
@@ -236,6 +243,8 @@ recovery. The supervisor rejects every non-ordinary authority envelope.
 | Scenario | Required observation |
 | --- | --- |
 | Stale contact at signing | Commit a renewal with a majority, then cut the leader off in both directions before it signs, separately for each direction and with a delayed acknowledgement that arrives after the freshness bound. Hold signing until the bound has passed, and separately until the transport reports the loss. No signature is sent and the host stops at its existing deadline. Restore contact and show that a new heartbeat is signed. Remove the freshness check, and separately the observed-loss rule, and the test fails. |
+| Freshness guard regressions | `signing_refuses_an_aged_round_or_observed_voter_loss` checks the time boundary and an observed reply loss after ReadIndex. `signing_samples_clock_and_losses_before_read_index` holds the only available follower's reply path closed after queuing ReadIndex, then advances the leader's clock in the same origin or records loss before restoring replies. Moving either observation past ReadIndex independently turns the corresponding refusal into a signature. |
+| Stopped and flapping voters | `signing_with_one_stopped_voter_survives_repeated_reply_cuts` signs with the two live voters, refuses across three one-way cuts of the remaining follower, and signs when replies recover. `stopped_tls_voter_does_not_block_durable_renewal` stops one of three real TLS store processes and signs ten times against the same committed receipt. |
 | Unobserved cut inside the freshness bound | Cut the leader off after the acknowledgements and let it sign within the bound before any loss is observed. The host may use that grant, and a successor's replacement still waits until the host has stopped at the deadline from the heartbeat's send time. |
 | Deposed leader | A host reaching only the old leader sends a heartbeat after the election and gets no signature for it. It stops at the deadline from the last valid send stamp. |
 | Delayed, duplicated, and reordered grants | The deadline is the maximum of valid send stamps plus `D`. Reject a reply that reaches the host at or after its own stamp plus `D`. A deadline based on receipt time fails the test. |

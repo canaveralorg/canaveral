@@ -178,6 +178,10 @@ resamples while it runs. Without a usable observation it reports
 missing quorum, a non-voter attempting a read, a fence or other gate
 refusing the read, and a timeout. The control-set API's `current.leader`
 identifies the author of the committed membership revision.
+The same private report includes `renewalRosterPin`. On each control voter,
+its `revision` is the locally persisted pin and `membershipChanged` reports a
+latched refusal. The field is null without a pin or a live report. The pin
+read needs no quorum and reports only the daemon's own replica.
 
 ## Tests
 
@@ -714,12 +718,28 @@ integration remain later steps.
 
 ### Protected execution heartbeats
 
-Ordinary renewal defaults to off. Start the sole control voter with
+Ordinary renewal defaults to off. Start every voter of an established roster with
 `serve --ordinary-renewal true`, `CANAVERAL_CORE_ORDINARY_RENEWAL=true`, or
 `"ordinary_renewal": true` in its configuration. The replicated store must
-have one committed voter, the local control node, with no learners or
-membership change in progress. Startup requires an enrolment listener and
-durably pins the roster against the applied store state. A process that
+have one stable voter set, including the local control node, with no learners
+or membership change in progress. Startup requires an enrolment listener and
+durably pins the roster against the applied store state. Finish promotion and
+stop membership operations before enabling renewal. Before placing protected
+workloads, run `canaverald status --local` on every voter and match the exact
+`renewalRosterPin.revision` with `membershipChanged` false. This is an operator
+check. Authenticated activation is deferred with lease-aware membership.
+
+The signer commits the exact heartbeat in its term, then starts a fresh
+ReadIndex quorum round. At signing the term and roster must still agree,
+the clock must be continuous, and a majority must have acknowledged without
+an observed loss of contact. Set
+`--renewal-freshness-seconds`, `CANAVERAL_CORE_RENEWAL_FRESHNESS_SECONDS`,
+or `"renewal_freshness_seconds"` to a positive whole number of seconds below
+the 90-second lease duration. The default is five seconds, one heartbeat
+interval (D109). Lease expiry on the host still runs
+from the heartbeat's original send time, even when control is unreachable.
+
+A process that
 detects a roster change refuses new authority with
 `ordinary_renewal_membership_changed` in control logs and
 `renewal_membership_changed` in heartbeat responses. The store independently
@@ -735,7 +755,9 @@ proven absence after cleanup. An uncertain execution retains its hold. The
 member loop accepts an optional supervisor mailbox for other execution
 paths, but `serve` attaches none, so container supervisors use only their
 own enrolment connection. A
-replica with renewal off can apply committed admissions and renewals. The production setup is in
+replica with renewal off can apply committed admissions and renewals. The
+container executor's placement and project-endpoint operations still require
+one voter. The production setup is in
 [Enrolled Linux host supervisor](../../core/compute/backends/container/guide.md#enrolled-linux-host-supervisor).
 
 The control leader records protected-host silence in Raft. Three complete
@@ -765,7 +787,7 @@ proposal can delay suspect detection. Only full intervals after a sample
 can count toward suspicion.
 
 For staged VM execution, `ProtectedVmHost::prepare_for_renewal` pins the
-verified single-voter roster and lease duration when it creates the
+verified fixed roster and lease duration when it creates the
 supervisor record. An interrupted prepare can reuse only the exact initial
 record. Prepare creates no execution authority. The ordinary launch path
 refuses this pinned record.

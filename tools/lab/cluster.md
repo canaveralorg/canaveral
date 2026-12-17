@@ -313,6 +313,15 @@ release trials.
 
 ## Check renewal and watchdog expiry on both hosts
 
+For a fixed-roster rehearsal, finish control promotion with renewal disabled.
+Settle membership and remove learners before enabling `--ordinary-renewal true`
+on every voter. Leave membership unchanged after enabling. Before starting
+protected workloads, run `canaverald status --local` on each voter. Record the
+matching `renewalRosterPin.revision` on all voters with `membershipChanged`
+false. Use a single agreed `renewal_freshness_seconds` value throughout the
+rehearsal. See the [protected heartbeat settings](../../src/apps/daemon/README.md#protected-execution-heartbeats)
+for the D109 default and the setting's bounds.
+
 Use the supervised build above. Stage that build on both hosts and run
 the boot probe first. With operator approval for this KVM rehearsal,
 reuse the same media, manifest, pins and evidence directory. Run the

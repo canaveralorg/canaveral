@@ -113,7 +113,7 @@ not distinguished.
 Limits: these are scheduled checks, not an unrestricted proof. The free
 configurations either have one voter, where the guard is vacuous, or
 stop before a two-voter grant. `OrdinaryRenewal` still takes commit and
-apply as trusted inputs. The freshness bound (D30) and discarding
+apply as trusted inputs. The freshness bound (D109) and discarding
 acknowledgements after an observed loss of contact are implementation
 requirements in the [signing contract](refinement.md#commit-and-signing),
 not model checks. `Guarantee` is shown not to rest on the guard in two
@@ -1386,6 +1386,14 @@ distinct TLC states unless the entry is marked native or contract-only.
 | Package (h) recovery and return | RecoveryProof / RecoveryJointInduction; EpochAdmission / EpochAdmission | **Open.** Cut evidence is abstract. Prove the authentic roster and actual new-group voting and return in the same execution. | recovery, return |
 
 ### Order for clearing the remaining packages
+
+The fixed-roster daemon path uses a fresh ReadIndex round in the
+confirmation term, bounds the round with the suspend-counting clock
+and refuses when a pinned voter's observed-loss counter changes.
+The [implementation checks](refinement.md#required-implementation-tests)
+exercise the two rules independently. The [operator pin check](../../../../apps/daemon/README.md#protected-execution-heartbeats)
+precedes protected placement. Authenticated roster activation and
+lease-aware membership remain separate work.
 
 The model and interface work for (e) can proceed alongside the
 composed proof for (d). Once both are available, fixed-roster failover
